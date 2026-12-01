@@ -1,0 +1,244 @@
+# 模型适配与 LLM 执行器开发参考
+
+本文以当前实现为准，不把设计目标视为已经实现的行为。模型调用、工具执行与调度分层：适配器只处理一次模型请求；执行器处理一次被唤醒后的工具循环；Runtime 管理组织、信箱、历史提交、预算和休眠。
+
+## 1. 源码与公开边界
+
+| 文件 | 职责与导出 |
+| --- | --- |
+| [src/adapters/llm/index.ts](../../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`；原生 `fetch`，非流式 OpenAI-compatible Chat Completions |
+| [src/runners/llm-loop/index.ts](../../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`；单次 wake 的有界工具循环 |
+| [src/core/types/index.ts](../../src/core/types/index.ts) | 模型、消息、用量、执行器边界类型；无 provider SDK 依赖 |
+| [src/core/runtime/index.ts](../../src/core/runtime/index.ts) | 提供动态上下文、实际能力调用、usage 预算、取消与历史 revision 提交 |
+| [src/adapters/telemetry/index.ts](../../src/adapters/telemetry/index.ts) | 消费模型/工具事件并生成账本；模型价目用于费用估算 |
+| [src/cli/config.ts](../../src/cli/config.ts) | CLI 配置读取与另一层配置校验，不属于 adapter 构造函数 |
+
+精确签名：
+
+```ts
+new OpenAIAdapter(models: Record<string, ModelConfig>)
+adapter.complete(request: ModelRequest): Promise<ModelResponse>
+new LlmRunner(adapter: ModelAdapter, options?: { maxSteps?: number })
+runner.run(context: RunnerContext): Promise<RunnerResult>
+```
+
+关键类型（完整声明以类型文件为准）：
+
+```ts
+interface ModelConfig {
+  model: string;
+  baseUrl?: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  inputCostPerMillion?: number;
+  outputCostPerMillion?: number;
+  headers?: Record<string, string>;
+}
+interface ModelRequest {
+  model: string;                 // 配置别名，不是 provider 的模型 ID
+  messages: ChatMessage[];
+  capabilities: CapabilityDefinition[];
+  signal?: AbortSignal;
+}
+interface ModelResponse { message: ChatMessage; usage: Usage }
+interface Usage { inputTokens: number; outputTokens: number; totalTokens: number }
+interface ToolCall { id: string; name: string; arguments: string }
+interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  toolCalls?: ToolCall[];
+  toolCallId?: string;
+}
+interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage }
+```
+
+`RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)` 与 `emit(event)`。工具定义为 `{name, description, parameters: Record<string, unknown>}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
+
+## 2. OpenAIAdapter 配置解析
+
+### 2.1 别名、复制与凭据
+
+- 别名可以任意命名，不预设 strong/cheap 或角色档位。`request.model` 必须是配置表的**自有属性**；否则抛出 `Unknown model alias`。
+- 构造时复制配置表、各模型配置及 `headers`，修改调用方原对象不会更新这个 adapter；环境变量则每次请求重新读取。
+- `config.model` 在调用时须为非空白字符串，作为请求体 `model` 原样发送（不做 trim 后替换）。
+- key 解析是 `config.apiKey ?? process.env[config.apiKeyEnv]`（未配置环境变量名时不读环境变量）。若设置了 `apiKeyEnv` 而解析结果为假值，抛出 `Missing model credential environment variable: <name>`；已有非空显式 key 可满足此检查。显式空字符串不会回退到环境变量。
+- 未设置 `apiKeyEnv` 且没有 key 时可以无 Bearer key 请求本地/其他兼容服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
+- 先创建 `Headers(config.headers)`，再强制设 `content-type: application/json`；解析出非空 key 时设 `authorization: Bearer <key>`，覆盖自定义同名头。无 key 时自定义 authorization 头可保留。
+- `inputCostPerMillion` / `outputCostPerMillion` 不影响 HTTP 请求或路由，由 telemetry 装配使用。adapter 自身不校验价目；CLI loader 会检查有限且非负。
+
+### 2.2 URL 规则
+
+默认 `baseUrl` 为 `https://api.openai.com/v1`。通过 `new URL()` 解析，协议仅允许 `http:` / `https:`，拒绝 URL 内嵌用户名或密码。原生 URL/Headers/fetch 的非法输入也可直接抛错。
+
+去掉 pathname 末尾所有 `/` 后，若 pathname 不以 `/chat/completions` 结束则追加该后缀：
+
+| 输入 | 请求路径 |
+| --- | --- |
+| `https://example.invalid/v1/` | `/v1/chat/completions` |
+| `https://example.invalid/v1/chat/completions` | `/v1/chat/completions` |
+| `http://localhost:8000` | `/chat/completions` |
+
+不会自动补 `/v1`；query/hash 不主动清除（URL 对象保留它们，HTTP 不发送 fragment）。这不是任意 provider SDK，目标服务必须理解该兼容协议。
+
+### 2.3 请求体与 wire 工具名
+
+发送 `POST`，body 始终含 `{model, messages, stream:false}`；有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。
+
+领域能力名可以含 `.`，provider 函数名则采用下列稳定转换：
+
+1. 匹配 `/^[a-zA-Z0-9_-]{1,64}$/` 的名称原样发送。
+2. 其他名称发送 `claw_` 加 `sha256(name)` 的十六进制摘要前 56 字符（共 61 字符）。
+3. 每次请求为当前能力名与所有历史 `toolCalls` 名建逆映射；同一 wire 名对应不同领域名时抛出 `Capability wire-name collision`。摘要不是可独立反解的编码，逆映射依赖本次请求所见的名称表。
+4. 返回函数名命中映射时还原领域名；未知名称保持原样，再由 runner 的当前授权检查拒绝，adapter 不会凭空执行工具。
+
+这避免简单把 `.` 换 `_` 引起的 `workspace.read` / `workspace_read` 冲突；极端情况下安全原名恰等于另一名称的摘要 wire 名也会被显式拒绝。
+
+消息转换保持 `role/content`；`toolCalls` 转成 `tool_calls`，`toolCallId` 转成 `tool_call_id`。历史中的函数名也走相同转换，调用 ID 与 arguments 字符串保持不变。adapter 不修复调用方传入的不完整历史。
+
+## 3. HTTP 响应与用量校验
+
+按流读取响应字节并累计；超过 **4 × 1024 × 1024 字节**即取消 reader 并抛错。该限额同样用于错误响应；到达超限的那个 chunk 会先读入，但不再追加到已保存 chunks。响应最终按 UTF-8 解码。
+
+检查顺序与行为：
+
+1. 非 2xx：抛出含 HTTP status/statusText 与响应文本前 **2000 字符**的错误。
+2. 2xx：须是可解析的 JSON object；出现 `error` 属性即报 provider error（错误对象序列化前 2000 字符）。
+3. 必须有数组 `choices` 且 `choices[0]` 为 object；只使用第一项，不处理多候选。
+4. `finish_reason === 'length'` 或 `'content_filter'` 报错；其他值或缺失不单独拒绝。
+5. 第一项 `message.role` 必须为 `assistant`；`content` 只接受 string/null/undefined，undefined 归为 null。空字符串是有效文本，不等同于 null。
+6. 若有 `tool_calls`，必须为 array；每项必须有非空 string ID、`type:'function'`、object function、非空 string name 和 string arguments。同一响应内 ID 不得重复；不跨历史检查 ID 唯一性。
+7. content 为 null 且无工具调用时报错。arguments 是否是合法 JSON object **留给 runner**处理，因此模型可收到修正反馈。
+8. `usage` 缺失或 null 返回全零；非 object 报错。`prompt_tokens`、`completion_tokens` 缺失分别按 0；出现时必须为非负安全整数。`total_tokens` 缺失取输入+输出之和，出现时也须非负安全整数。**不验证 provider 给定 total 等于两项之和，不估算缺失 token。**
+
+映射为 `Usage.inputTokens/outputTokens/totalTokens`。当前完整响应校验失败就没有 `ModelResponse`，即使错误/截断响应内含 usage，也不会作为成功用量返回。
+
+> [!WARNING]
+> HTTP/provider 错误消息可能包含服务端响应正文。不要让上游服务在错误正文泄漏凭据；当前实现没有通用敏感信息脱敏层。
+
+## 4. LlmRunner 一次 wake 的协议
+
+### 4.1 历史所有权与动态配置
+
+runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`（包含工具调用对象）；不会修改入参历史。初始 signal 已取消时，直接返回复制历史与零 usage，不追加 inbox。
+
+未取消时，每条 wake message 追加一条 user 消息：
+
+```text
+[Message <id> from <from> at <timestamp>]
+<content>
+```
+
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求临时在历史前放 system 消息：当前 instructions，随后是 `Current actor: <name> (<id>)` 与 `Workspace: <workspace>`。临时生成的 system 消息不写入返回历史；已有历史中的 system 消息不会被清除。
+
+每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
+
+### 4.2 模型→工具→结果
+
+每个 step 代表**一次模型请求**，不代表一个工具。单次响应可能要求多个工具，当前按数组顺序**串行执行**：
+
+1. 调用 adapter，累加 response usage，并发出 `model.complete`。
+2. adapter 返回的 message 须为 assistant，否则抛错（自定义 adapter 应遵守完整类型/有效调用协议）。复制并追加 assistant message；非 null content 更新最终 `text`，后续 null 不清空已有 text。
+3. 无工具调用即发 `runner.yield(reason='model_done')` 并返回。这只是结束本次 wake，**不会自动调用 org.complete**；任务是否最终交付由能力调用和 Runtime 决定。
+4. 每个工具先检查 signal 与当前授权，再 `JSON.parse(arguments)`，要求结果为非 null、非数组 object；不执行通用 JSON Schema 校验，参数细节由 capability 负责。
+5. 调用 `context.invoke(name,args)`；将结果追加为 `role:'tool'`、匹配原 `toolCallId` 的消息，再进入下一次模型请求。
+6. 未授权、非法 JSON、非 object 参数、invoke 异常、结果 JSON 序列化异常均转成工具反馈 `{error,tool}`，发 `tool.error`，不直接中止循环。部分错误消息带修正提示；任意 invoke 异常只保留其错误文本，错误并不代表副作用必然没有发生。
+
+字符串结果原样使用，其他值 `JSON.stringify`，undefined 等无序列化结果转 `'null'`。超 **32000 字符**保留前后各 16000 字符并插入截断说明，实际返回长度会略大于 32000；错误反馈也走同一截断。此措施只约束进入对话的结果长度，不是通用序列化内存上限；workspace 工具另有收集侧限额。
+
+### 4.3 上限、错误、取消与 reset
+
+| 情形 | 精确行为 |
+| --- | --- |
+| `maxSteps` | 默认 **20**，构造时须为正安全整数；该 wake 最多请求模型 N 次（N 次里可调用多个工具） |
+| 达到上限 | 先完成最后一批工具结果，发 `runner.yield(reason='max_steps',steps=N)`，追加一条 Runtime user 提示，然后返回；不自动重试/自行再次唤醒 |
+| 非取消的模型异常 | 发 `model.error` 后重新抛出；本次调用没有 RunnerResult，之前已成功模型事件仍由 Runtime 计费/计预算 |
+| 取消中的模型异常 | 发 `model.error`，返回已有 history/usage，不重抛 |
+| 执行前取消 | 模型/工具前检查 signal；后续工具不 invoke，但已收到的 assistant 工具列表中每项仍填一个错误 tool result，保证可继续的配对历史 |
+| 工具执行中取消 | signal 经 context 传给 capability；须由工具合作响应。已完成工具可能仍发 tool.complete，之后停止继续调用模型 |
+| 已取消但 adapter 成功返回 | 仍处理成功 response 与 usage；工具全部按取消反馈配齐，然后返回 |
+
+adapter 把 signal 传给 native fetch，runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的；没有独立 HTTP timeout。应由上层 signal/实际工具超时止损。
+
+Runtime 的 ask_user/complete 会取消活动 wake；runner 返回部分用量与协议有效历史。resetHistory 则清除目标历史/旧 inbox、增加 revision、取消目标 wake，再排入一条 lesson 唤醒；即使旧 runner 返回历史，Runtime 也依据 revision 丢弃旧历史，避免污染重试。runner 自身不做快照恢复或 revision 管理。
+
+## 5. Telemetry 与预算契约
+
+runner 发出的事件都含 `minionId`、`model`；耗时来自 `performance.now()`，单位毫秒。runner 不主动填 timestamp（下游 telemetry 可补）。模型事件的 alias 在请求开始时捕获，调用中改配置也不改归因。
+
+| type | 顶层字段 | data |
+| --- | --- | --- |
+| `model.complete` | durationMs, usage, 请求开始时的 model | step（1 起）；promptCharacters；toolDescriptionCharacters |
+| `model.error` | durationMs, 请求开始时的 model | error, aborted |
+| `tool.complete` | durationMs | name, toolCallId |
+| `tool.error` | durationMs | name, toolCallId, error, aborted |
+| `runner.yield` | 无额外顶层指标 | reason（model_done/aborted/max_steps）, steps |
+
+`runner.yield(reason='aborted')` 只出现在已返回无工具 assistant 且此时 signal 已取消的分支；多数取消路径直接返回，**不保证每次 wake 都有 runner.yield**。工具事件用发事件时当前 alias，不保证等于此前模型请求 alias。
+
+`promptCharacters` 只是所有请求消息 content 字符数之和，排除 toolCalls 的 arguments 等结构；`toolDescriptionCharacters` 是 `JSON.stringify(context.capabilities).length`，包含完整工具定义而非仅 description。二者都是字符量代理指标，**不是 token 数或完整 HTTP body 大小**。
+
+实际 Runtime 每个 `model.complete` 立即累计 usage；即使后续模型失败也保留全局预算消耗。只要该 wake 已有带 usage 的 model.complete，Runtime 不再把 RunnerResult.usage 重复计入；无模型事件的自定义/scripted Runner 可只返回 aggregate usage。若自定义 runner 选择发事件，应为每次真实模型调用完整报告，不能只报一部分再指望返回总数补齐。FileTelemetry 按模型事件计算 token/费用，不把 minion.turn 聚合重复计算；仅返回 usage 的 scripted runner 不会凭空产生真实模型 token 事件。
+
+## 6. 最小替换示例
+
+以下示例按项目 NodeNext 约定使用 `.js` import；示意放在项目 `src/` 根下，若目录不同需调整相对路径。
+
+### 替换 ModelAdapter，保留工具循环
+
+```ts
+import type { ModelAdapter, ModelRequest, ModelResponse } from './core/types/index.js';
+import { LlmRunner } from './runners/llm-loop/index.js';
+
+class FixedAdapter implements ModelAdapter {
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    request.signal?.throwIfAborted();
+    return {
+      message: { role: 'assistant', content: '本次 wake 已结束；这不等于 Runtime 最终交付。' },
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    };
+  }
+}
+const runner = new LlmRunner(new FixedAdapter(), { maxSteps: 3 });
+```
+
+自定义 adapter 应返回规范 assistant message、有效工具 ID/arguments 和 Usage，并让底层 IO 响应 signal。若返回工具调用，下一次 request.messages 会含工具结果；不要把它们丢弃或重新生成不同 ID。
+
+### 替换整个 Runner
+
+```ts
+import type { Runner, RunnerContext, RunnerResult } from './core/types/index.js';
+
+class OneWakeRunner implements Runner {
+  async run(context: RunnerContext): Promise<RunnerResult> {
+    if (context.signal.aborted) return { history: [...context.history] };
+    const inbox = context.messages.map(message => ({
+      role: 'user' as const, content: `[${message.from}] ${message.content}`,
+    }));
+    return {
+      history: [...context.history, ...inbox, { role: 'assistant', content: '本轮结束' }],
+      usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    };
+  }
+}
+```
+
+传入 `new Runtime({workspace, runner:new OneWakeRunner(), capabilities})` 即可替换执行策略。该例不调用完成能力，因此若外层任务未交付，Runtime 可能触发有限死锁唤醒后停止。实际 runner 要调用能力时，应使用 `context.invoke`；不要导入具体 Runtime 来绕过能力边界。返回 history 时应返回完整新历史而非 delta；不返回 history 时 Runtime 才使用其文本 fallback 拼接。外部 CLI/其他异构执行器仍须自行实现合作式取消与用量报告，当前仓库没有提供这些适配器。
+
+## 7. 自动化证据与未验证边界
+
+可在仓库根执行 `npm run check`、`npm run build`；这些命令与测试不需要 live 模型 key。测试映射：
+
+| 测试文件/场景 | 覆盖内容 |
+| --- | --- |
+| [tests/model.test.ts](../../tests/model.test.ts) — local HTTP round trip | 原生 HTTP、别名到 provider model、Bearer、合法 wire 名、ID/结果往返、usage 累加 |
+| 同文件 — malformed arguments / unknown tools | 工具反馈不中断、拒绝实际 invoke |
+| 同文件 — alias / HTTP failure | 未配置 alias 与 429 诊断 |
+| [tests/composition.test.ts](../../tests/composition.test.ts) — actual LLM loop clarification | 真实 LlmRunner + Runtime + 内存假 adapter，ask_user→取消→resume 保留 tool ID 配对 |
+| 同文件 — transparent telemetry | usage 不双算、角色/模型归因、字符指标/耗时 |
+| [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |
+| [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI→配置→adapter→workspace.write→org.complete→state/ledger；2 次请求，usage 26、toolCalls 2 |
+
+> [!IMPORTANT]
+> 本地 fake OpenAI-compatible HTTP 服务验证的是实际网络协议与完整装配，不是真实 provider/真实模型行为验收；内存假 adapter 也不是 HTTP 测试。当前没有 live 凭据验证记录，不能据此承诺任意兼容网关、模型或组织策略都能直接工作。
+
+当前未实现：streaming、自动 retry/backoff、上下文压缩/裁剪、并行工具执行、结构化多模态 content、provider SDK 特性、动态修改 adapter 内模型表、自动 token 估算。schema/headers/功能支持取决于目标服务；响应校验、4MiB ceiling 和 wire 映射碰撞等每个分支并未都有专门持久化回归测试。最大步数、32k fallback 与取消多工具路径有实现保护，但不能把源码检查或一次性 smoke 等同于完整测试覆盖。

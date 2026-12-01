@@ -1,0 +1,28 @@
+# Dependencies and build products
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Python tooling (optional experiments)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Credentials and private local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+claw.config.local.json
+
+# Runtime state, snapshots, logs, and OS files
+.claw/
+*.log
+.DS_Store
+Thumbs.db

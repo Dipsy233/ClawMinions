@@ -1,0 +1,23 @@
+{
+  "defaultModel": "primary",
+  "models": {
+    "primary": {
+      "model": "your-model-name",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "inputCostPerMillion": 0,
+      "outputCostPerMillion": 0
+    }
+  },
+  "limits": {
+    "maxMinions": 32,
+    "maxConcurrent": 4,
+    "maxTurns": 100,
+    "maxTokens": 100000,
+    "maxDeadlockWakeups": 1
+  },
+  "maxSteps": 20,
+  "maxOutputChars": 12000,
+  "commandTimeoutMs": 30000,
+  "snapshot": "noop"
+}

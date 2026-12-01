@@ -1,0 +1,196 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Runtime } from '../src/core/runtime/index.js';
+import { createOrgCapabilities } from '../src/capabilities/org/index.js';
+import type { MinionSpec, Runner } from '../src/core/types/index.js';
+const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
+const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
+const spec = (name = 'root', extra: Partial<MinionSpec> = {}): MinionSpec => ({ name, instructions: 'No predefined role', model: 'custom', capabilities: grants, initialMessage: 'begin', ...extra });
+const opts = (runner: Runner) => ({ workspace: process.cwd(), runner, capabilities });
+
+test('runtime dynamically creates recursive team with arbitrary names/models', async () => {
+  let runtime: Runtime;
+  let madeMiddle = false;
+  runtime = new Runtime(opts({ run: async ctx => {
+    if (!ctx.minion.parentId && !madeMiddle) {
+      madeMiddle = true;
+      await runtime.spawn(ctx.minion.id, spec('orchid', { model: 'middle', capabilities: grants.filter(g => ['org.spawn', 'org.send'].includes(g.name)) }));
+    } else if (ctx.minion.name === 'orchid') {
+      await runtime.spawn(ctx.minion.id, spec('cobalt', { model: 'leaf', capabilities: [{ name: 'org.send', delegable: false }] }));
+      runtime.send(ctx.minion.id, runtime.rootId, 'See artifact: result.md');
+    } else if (ctx.minion.name === 'cobalt') runtime.complete(runtime.rootId, 'delivered');
+    return { usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
+  } }));
+  await runtime.start(spec());
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(runtime.list().length, 3);
+  assert.deepEqual(new Set(runtime.list().map(m => m.model)), new Set(['custom', 'middle', 'leaf']));
+  assert.ok(result.usage.totalTokens >= 3);
+});
+
+test('spawn/configure reject unheld and nondelegable capability amplification', async () => {
+  const runtime = new Runtime(opts({ run: async () => ({}) }));
+  const root = await runtime.start(spec());
+  const child = await runtime.spawn(root.id, spec('limited', { capabilities: [{ name: 'org.spawn', delegable: true }, { name: 'org.send', delegable: false }] }));
+  await assert.rejects(runtime.spawn(child.id, spec('bad', { capabilities: [{ name: 'org.complete', delegable: false }] })));
+  await assert.rejects(runtime.spawn(child.id, spec('bad2', { capabilities: [{ name: 'org.send', delegable: true }] })));
+  const leaf = await runtime.spawn(child.id, spec('leaf', { capabilities: [] }));
+  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'org.complete', delegable: false }] }));
+  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'org.send', delegable: true }] }));
+});
+
+test('unconnected peers cannot send; unrelated peers cannot reconfigure', async () => {
+  const runtime = new Runtime(opts({ run: async () => ({}) }));
+  const root = await runtime.start(spec());
+  const a = await runtime.spawn(root.id, spec('a'));
+  const b = await runtime.spawn(root.id, spec('b'));
+  assert.throws(() => runtime.send(a.id, b.id, 'disconnected'));
+  await assert.rejects(runtime.configure(a.id, b.id, { instructions: 'hijack' }));
+  runtime.connect(root.id, a.id, b.id);
+  assert.doesNotThrow(() => runtime.send(a.id, b.id, 'connected'));
+});
+
+test('mail during active turn queues without self reentry; other minions run concurrently', async () => {
+  let runtime: Runtime;
+  let active = 0, maxActive = 0;
+  const ids = new Set<string>(), turns = new Map<string, number>();
+  const seen: string[] = [];
+  runtime = new Runtime({ ...opts({ run: async ctx => {
+    assert.ok(!ids.has(ctx.minion.id), 'same minion reentered');
+    ids.add(ctx.minion.id); active++; maxActive = Math.max(maxActive, active);
+    try {
+      const n = (turns.get(ctx.minion.id) ?? 0) + 1; turns.set(ctx.minion.id, n);
+      seen.push(...ctx.messages.map(m => m.content));
+      if (ctx.minion.name === 'root' && n === 1) {
+        await runtime.spawn(ctx.minion.id, spec('a'));
+        await runtime.spawn(ctx.minion.id, spec('b'));
+      } else if (ctx.minion.name === 'a' && n === 1) {
+        runtime.send(runtime.rootId, ctx.minion.id, 'queued-during');
+        await new Promise(resolve => setImmediate(resolve));
+      } else if (ctx.minion.name === 'a' && n === 2) runtime.complete(runtime.rootId, 'ok');
+      else if (ctx.minion.name === 'b') await new Promise(resolve => setImmediate(resolve));
+      return {};
+    } finally { active--; ids.delete(ctx.minion.id); }
+  } }), limits: { maxConcurrent: 2, maxTurns: 12 } });
+  await runtime.start(spec());
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal(maxActive, 2);
+  assert.ok(seen.includes('queued-during'));
+});
+
+test('idle sleeps without model polling; bounded deadlock wake then stop', async () => {
+  let calls = 0;
+  const runtime = new Runtime({ ...opts({ run: async () => { calls++; return {}; } }), limits: { maxDeadlockWakeups: 1, maxTurns: 10 } });
+  await runtime.start(spec());
+  const result = await runtime.run();
+  assert.equal(result.status, 'stopped');
+  assert.match(result.reason ?? '', /deadlock|idle|quiescen/i);
+  assert.equal(calls, 2);
+});
+
+test('user clarification resumes with retained history', async () => {
+  let runtime: Runtime, turns = 0;
+  runtime = new Runtime(opts({ run: async ctx => {
+    if (++turns === 1) {
+      runtime.askUser(ctx.minion.id, 'Which format?');
+      return { history: [{ role: 'assistant', content: 'Need format.' }] };
+    }
+    assert.ok(ctx.messages.some(m => m.content === 'markdown'));
+    assert.ok(ctx.history.some(m => m.content === 'Need format.'));
+    runtime.complete(ctx.minion.id, 'markdown delivered'); return {};
+  } }));
+  await runtime.start(spec());
+  const first = await runtime.run();
+  assert.equal(first.status, 'waiting'); assert.equal(first.question, 'Which format?');
+  const last = await runtime.resume('markdown');
+  assert.equal(last.status, 'completed'); assert.equal(last.output, 'markdown delivered'); assert.equal(turns, 2);
+});
+
+test('configurable minion/turn/token budgets stop uncontrolled work', async () => {
+  const limited = new Runtime({ ...opts({ run: async () => ({}) }), limits: { maxMinions: 1 } });
+  const root = await limited.start(spec());
+  await assert.rejects(limited.spawn(root.id, spec('excess')));
+  const turns = new Runtime({ ...opts({ run: async () => ({}) }), limits: { maxTurns: 1, maxDeadlockWakeups: 5 } });
+  await turns.start(spec());
+  const tr = await turns.run(); assert.equal(tr.status, 'stopped'); assert.equal(tr.turns, 1);
+  const tokens = new Runtime({ ...opts({ run: async () => ({ usage: { inputTokens: 8, outputTokens: 2, totalTokens: 10 } }) }), limits: { maxTokens: 5 } });
+  await tokens.start(spec());
+  const result = await tokens.run(); assert.equal(result.status, 'stopped'); assert.equal(result.usage.totalTokens, 10); assert.match(result.reason ?? '', /token|budget/i);
+});
+
+test('tool invocation rejects ungranted tools; transparent state persisted', async () => {
+  const states: unknown[] = []; let runtime: Runtime;
+  runtime = new Runtime({ ...opts({ run: async ctx => {
+    assert.ok(!ctx.capabilities.some(c => c.name === 'secret'));
+    await assert.rejects(ctx.invoke('secret', {})); runtime.complete(ctx.minion.id, 'ok'); return {};
+  } }), capabilities: [...capabilities, { name: 'secret', description: 'private', parameters: {}, execute: async () => 'no' }], persistState: state => { states.push(state); } });
+  await runtime.start(spec()); assert.equal((await runtime.run()).status, 'completed'); assert.ok(states.length > 0);
+});
+
+test('history reset during active wake rejects stale history and recovers only with lesson', async () => {
+  let runtime: Runtime, count = 0;
+  runtime = new Runtime(opts({ run: async ctx => {
+    if (++count === 1) {
+      runtime.resetHistory(ctx.minion.id, ctx.minion.id, 'Use a smaller edit');
+      assert.equal(ctx.signal.aborted, true);
+      return { history: [{ role: 'assistant', content: 'FAILED STALE BRANCH' }] };
+    }
+    assert.ok(!ctx.history.some(m => /FAILED STALE/.test(m.content ?? '')));
+    assert.ok(ctx.messages.some(m => /Use a smaller edit/.test(m.content)));
+    runtime.complete(ctx.minion.id, 'recovered'); return {};
+  } }));
+  await runtime.start(spec()); assert.equal((await runtime.run()).status, 'completed'); assert.equal(count, 2);
+  assert.ok(!runtime.get(runtime.rootId).history.some(m => /FAILED STALE/.test(m.content ?? '')));
+});
+
+test('configuration changes refresh wake context and partial model usage survives failed turn', async () => {
+  let runtime: Runtime;
+  runtime = new Runtime(opts({ run: async ctx => {
+    await runtime.configure(ctx.minion.id, ctx.minion.id, { model: 'reconfigured', instructions: 'New instructions', capabilities: grants.filter(g => g.name !== 'org.send') });
+    assert.equal(ctx.minion.model, 'reconfigured');
+    assert.equal(ctx.minion.instructions, 'New instructions');
+    assert.ok(!ctx.capabilities.some(c => c.name === 'org.send'));
+    ctx.emit({ type: 'model.complete', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } });
+    throw new Error('later model failed');
+  } }));
+  await runtime.start(spec());
+  const result = await runtime.run(); assert.equal(result.status, 'stopped');
+  assert.equal(result.usage.totalTokens, 10, 'successful model step still consumes budget after later failure');
+});
+
+test('model events and returned aggregate usage are not double counted', async () => {
+  let runtime: Runtime;
+  runtime = new Runtime(opts({ run: async ctx => {
+    const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 };
+    ctx.emit({ type: 'model.complete', usage }); runtime.complete(ctx.minion.id, 'done'); return { usage };
+  } }));
+  await runtime.start(spec()); assert.equal((await runtime.run()).usage.totalTokens, 5);
+});
+
+test('contact reconfiguration replaces links and lifetime minion budget survives retirement', async () => {
+  const runtime = new Runtime({ ...opts({ run: async () => ({}) }), limits: { maxMinions: 3 } });
+  const root = await runtime.start(spec());
+  const a = await runtime.spawn(root.id, spec('a'));
+  const b = await runtime.spawn(root.id, spec('b'));
+  runtime.connect(root.id, a.id, b.id);
+  runtime.send(a.id, b.id, 'before narrowing');
+  await runtime.configure(root.id, a.id, { contacts: [root.id] });
+  assert.deepEqual(runtime.get(a.id).contacts, [root.id]);
+  assert.throws(() => runtime.send(a.id, b.id, 'after narrowing'), /connect/i);
+  await runtime.retire(root.id, b.id);
+  await assert.rejects(runtime.spawn(root.id, spec('replacement')), /budget|minion/i);
+});
+
+test('request-time model alias remains attributed after mid-request configuration', async () => {
+  const events: import('../src/core/types/index.js').RuntimeEvent[] = [];
+  let runtime: Runtime;
+  runtime = new Runtime({ ...opts({ run: async ctx => {
+    const requestedModel = ctx.minion.model;
+    await runtime.configure(ctx.minion.id, ctx.minion.id, { model: 'next-model' });
+    ctx.emit({ type: 'model.complete', model: requestedModel, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+    runtime.complete(ctx.minion.id, 'done'); return {};
+  } }), telemetry: { emit: event => events.push(event) } });
+  await runtime.start(spec()); await runtime.run();
+  assert.equal(events.find(e => e.type === 'model.complete')?.model, 'custom');
+});

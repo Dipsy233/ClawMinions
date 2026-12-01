@@ -1,0 +1,67 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { Runtime } from '../src/core/runtime/index.js';
+import { createWorkspaceCapabilities } from '../src/capabilities/workspace/index.js';
+import { createOrgCapabilities } from '../src/capabilities/org/index.js';
+import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
+import { FileTelemetry } from '../src/adapters/telemetry/index.js';
+import type { CapabilityGrant, Runner, RunnerContext } from '../src/core/types/index.js';
+
+// These policies are deterministic fixtures, NOT production role/workflow logic.
+// They prove mechanisms offline; they say nothing about live-model task quality.
+const modes = ['single', 'dynamic', 'recursive'] as const;
+const base = resolve(process.argv[2] ?? `.claw/experiments/${new Date().toISOString().replace(/[:.]/g, '-')}`);
+await mkdir(base, { recursive: true });
+const results = [];
+for (const mode of modes) {
+  const workspace = join(base, mode);
+  await mkdir(workspace, { recursive: true });
+  const telemetry = new FileTelemetry(join(workspace, '.claw'));
+  const capabilities = [...createWorkspaceCapabilities(), ...createOrgCapabilities(createSnapshotAdapter(workspace, 'noop'))];
+  let started = false;
+  const received = new Set<string>();
+  const invoke = (ctx: RunnerContext, name: string, args: Record<string, unknown>) => ctx.invoke(name, args);
+  const grants = (names: string[], delegable = false): CapabilityGrant[] => names.map((name) => ({ name, delegable }));
+  const runner: Runner = {
+    async run(ctx) {
+      if (ctx.minion.model === 'fixture-leaf') {
+        const filename = `${ctx.minion.name}.txt`;
+        await invoke(ctx, 'workspace.write', { path: filename, content: `${mode}: artifact from ${ctx.minion.id}\n` });
+        await invoke(ctx, 'org.send', { toId: ctx.minion.parentId, content: `ready: ${filename}` });
+        return {};
+      }
+      if (ctx.minion.model === 'fixture-branch') {
+        if (ctx.messages.some((message) => message.content.startsWith('ready:'))) {
+          await invoke(ctx, 'org.send', { toId: ctx.minion.parentId, content: 'ready: delta.txt (created by delegated child)' });
+        } else {
+          await invoke(ctx, 'org.spawn', { name: 'delta', instructions: 'Create delta.txt and report its path.', model: 'fixture-leaf', capabilities: grants(['workspace.write', 'org.send']), contacts: [ctx.minion.id], initialMessage: 'Produce the artifact.' });
+        }
+        return {};
+      }
+      if (!started) {
+        started = true;
+        if (mode === 'single') {
+          await invoke(ctx, 'workspace.write', { path: 'result.txt', content: 'Single-minion artifact.\n' });
+          await invoke(ctx, 'org.complete', { output: 'Created result.txt without creating a team.' });
+        } else if (mode === 'dynamic') {
+          for (const name of ['alpha', 'omega']) await invoke(ctx, 'org.spawn', { name, instructions: `Write ${name}.txt and report its path.`, model: 'fixture-leaf', capabilities: grants(['workspace.write', 'org.send']), contacts: [ctx.minion.id], initialMessage: 'Produce your artifact independently.' });
+        } else {
+          await invoke(ctx, 'org.spawn', { name: 'gamma', instructions: 'Independently recruit a collaborator and report its artifact.', model: 'fixture-branch', capabilities: grants(['org.spawn', 'org.send', 'workspace.write'], true), contacts: [ctx.minion.id], initialMessage: 'Recruit and produce a referenced artifact.' });
+        }
+      } else {
+        for (const message of ctx.messages) if (message.content.startsWith('ready:')) received.add(message.from);
+        if (received.size >= (mode === 'dynamic' ? 2 : 1)) await invoke(ctx, 'org.complete', { output: `${mode} collaboration finished; inspect workspace artifacts and .claw ledger.` });
+      }
+      return {};
+    },
+  };
+  const runtime = new Runtime({ workspace, runner, capabilities, telemetry, persistState: (state) => telemetry.persistState(state), limits: { maxTurns: 20, maxConcurrent: 4, maxDeadlockWakeups: 0 } });
+  await runtime.start({ name: 'initial', instructions: 'Offline scripted acceptance policy.', model: 'fixture-root', capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: `Run ${mode} fixture.` });
+  const result = await runtime.run();
+  const summary = telemetry.finish();
+  if (result.status !== 'completed') throw new Error(`${mode} fixture failed: ${JSON.stringify(result)}`);
+  results.push({ fixture: mode, kind: 'deterministic-offline-not-live-model', result, organization: runtime.list().map(({ history: _, ...member }) => member), summary });
+  console.log(`${mode}: ${result.status}, ${result.turns} turns, ${runtime.list().length} minions, ${summary.elapsedMs} ms`);
+}
+await writeFile(join(base, 'results.json'), `${JSON.stringify(results, null, 2)}\n`);
+console.log(`Offline results: ${base}`);
