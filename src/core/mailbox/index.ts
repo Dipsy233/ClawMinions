@@ -30,6 +30,13 @@ export class Mailboxes {
   }
   pending(id: string): number { return this.queues.get(id)?.length ?? 0; }
   drain(id: string): Message[] { return this.queues.get(id)?.splice(0) ?? []; }
+  /** Hand messages back ahead of anything that arrived meanwhile, preserving original order. */
+  requeue(id: string, messages: Message[]): void {
+    const queue = this.queues.get(id);
+    if (!queue) throw new Error(`Unknown mailbox: ${id}`);
+    queue.unshift(...messages.map(message => structuredClone(message)));
+  }
+  peek(id: string): Message[] { return structuredClone(this.queues.get(id) ?? []); }
   remove(id: string): void {
     this.queues.delete(id); this.links.delete(id);
     for (const peers of this.links.values()) peers.delete(id);

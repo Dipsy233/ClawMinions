@@ -54,7 +54,7 @@ createWorkspaceCapabilities(options?: {
 3. 对目标或最近已存在的祖先调用 `realpath`，拒绝符号链接解析到根外或 `.git` 的情况。仅 `ENOENT` 时向上寻找祖先；其他文件系统错误直接抛出。
 4. 返回原解析路径用于后续操作，而非将路径锁定或隔离。根内普通符号链接可被文件操作跟随，仍有检查与使用之间的竞态。
 
-不存在的工作区、权限不足、对目录读文件等情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
+`workspace.read`、`workspace.edit` 的目标文件和 `workspace.list` 的目录不存在（ENOENT）时，错误改写为 `Not found: <path>. If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.`，提示模型结束本轮、等消息，而不是在同一次 wake 里反复读取。不存在的工作区根、权限不足、对目录读文件等其他情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
 
 ### 2.2 `workspace.read`
 
@@ -206,6 +206,7 @@ interface SnapshotAdapter {
 - `restore(id)` 仅校验 ID 是否由当前实例生成，不改文件。
 - `diff(id)` 返回固定说明 `Noop snapshot: workspace changes are not captured or restored.`，不是变更计算。
 - 新实例/进程无法恢复以前的 noop ID；未知 ID 抛出 `Unknown noop snapshot`。
+- CLI 在 noop 模式下根本不注册 `org.snapshot/diff/restore`（`createOrgCapabilities()` 不传适配器），因为这三个工具什么也回退不了，每次请求却都要携带它们的 schema。noop 适配器仍可供库调用方和离线实验使用。
 
 ### 3.2 `git-shadow` 的实际流程
 

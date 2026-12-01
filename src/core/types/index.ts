@@ -40,6 +40,10 @@ export interface Minion extends MinionSpec {
   parentId?: string;
   status: string;
   history: ChatMessage[];
+  /** Runtime-managed: last assistant text of a completed wake (truncated). */
+  note?: string;
+  /** Runtime-managed: error of the last failed wake; cleared by the next successful wake. */
+  lastError?: string;
 }
 export interface RunnerContext {
   minion: Readonly<Minion>;
@@ -50,11 +54,15 @@ export interface RunnerContext {
   signal: AbortSignal;
   invoke(name: string, args: JsonObject): Promise<unknown>;
   emit(event: RuntimeEvent): void;
+  /** Reason to stop starting new model requests in this wake (e.g. token budget), else undefined. */
+  yieldRequested?(): string | undefined;
 }
 export interface RunnerResult {
   text?: string;
   history?: ChatMessage[];
   usage?: Usage;
+  /** Wake failed after the returned history/usage; the runtime commits both and reports the error. */
+  error?: string;
 }
 export interface Runner { run(context: RunnerContext): Promise<RunnerResult> }
 export interface RuntimeEvent {
@@ -73,6 +81,8 @@ export interface RuntimeLimits {
   maxTurns?: number;
   maxTokens?: number;
   maxDeadlockWakeups?: number;
+  /** One-time wrap-up notice to the initial minion at this many tokens; 0 disables. Default 80% of maxTokens. */
+  warnTokens?: number;
 }
 export interface RuntimeResult {
   status: 'completed' | 'waiting' | 'stopped';
@@ -82,6 +92,12 @@ export interface RuntimeResult {
   turns: number;
   usage: Usage;
 }
+export interface RetireResult {
+  /** Messages still queued for the retired minion; returned so the manager can reassign them. */
+  undelivered: Message[];
+  /** Messages its interrupted wake was working on (it may have acted on them partially). */
+  inProgress: Message[];
+}
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
   readonly rootId: string;
@@ -89,7 +105,7 @@ export interface RuntimePort {
   get(id: string): Minion;
   spawn(actorId: string, spec: MinionSpec): Promise<Minion>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
-  retire(actorId: string, targetId: string): Promise<void>;
+  retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject): void;
   askUser(actorId: string, question: string): void;
@@ -129,14 +145,28 @@ export interface ModelConfig {
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
 }
+export interface ModelRetryInfo {
+  /** 1-based retry number (the first request is not a retry). */
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  error: string;
+  status?: number;
+}
 export interface ModelRequest {
   model: string;
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
   signal?: AbortSignal;
+  /** Called before each backoff sleep when an adapter retries a transient failure. */
+  onRetry?(info: ModelRetryInfo): void;
 }
 export interface ModelResponse {
   message: ChatMessage;
   usage: Usage;
+  /** HTTP attempts used, including retries. */
+  attempts?: number;
+  /** UTF-8 size of the request body actually sent. */
+  requestBytes?: number;
 }
 export interface ModelAdapter { complete(request: ModelRequest): Promise<ModelResponse> }

@@ -14,10 +14,16 @@
     "maxConcurrent": 4,
     "maxTurns": 100,
     "maxTokens": 100000,
+    "warnTokens": 80000,
     "maxDeadlockWakeups": 1
   },
   "maxSteps": 20,
+  "maxStalledSteps": 3,
   "maxOutputChars": 12000,
   "commandTimeoutMs": 30000,
+  "requestTimeoutMs": 300000,
+  "maxRetries": 2,
+  "retryBaseDelayMs": 1000,
+  "maxRetryDelayMs": 30000,
   "snapshot": "noop"
 }

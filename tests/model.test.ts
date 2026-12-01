@@ -54,9 +54,101 @@ test('adapter rejects unknown aliases and HTTP failure with useful diagnostics',
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const adapter = new OpenAIAdapter({ rate: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1` } });
+  const adapter = new OpenAIAdapter({ rate: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1` } }, { maxRetries: 0 });
   const request = { model: 'rate', messages: [], capabilities: [] };
   await assert.rejects(adapter.complete({ ...request, model: 'absent' }), /alias|unknown|configured/i);
-  await assert.rejects(adapter.complete(request), /429|rate limited/i);
+  await assert.rejects(adapter.complete(request), /429.*rate limited.*\[1 attempt\]/is);
+});
+
+const okBody = JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } });
+async function scripted(t: { after(fn: () => void): void }, handler: (hit: number, res: import('node:http').ServerResponse) => void) {
+  let hits = 0;
+  const server = createServer(async (req, res) => { for await (const _ of req) { /* drain */ } handler(++hits, res); });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  return { baseUrl: `http://127.0.0.1:${address.port}/v1`, hits: () => hits };
+}
+
+test('adapter retries 524 and per-attempt timeouts with observable attempts, then succeeds', async t => {
+  const fixture = await scripted(t, (hit, res) => {
+    if (hit === 1) { res.statusCode = 524; res.end('origin timeout'); return; }
+    if (hit === 2) return; // never answers: the per-attempt timeout must fire
+    res.setHeader('content-type', 'application/json'); res.end(okBody);
+  });
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: fixture.baseUrl } }, { maxRetries: 2, retryBaseDelayMs: 1, requestTimeoutMs: 200 });
+  const retries: unknown[] = [];
+  const response = await adapter.complete({ model: 'm', messages: [], capabilities: [], onRetry: info => retries.push(info) });
+  assert.equal(response.message.content, 'ok'); assert.equal(response.attempts, 3); assert.ok((response.requestBytes ?? 0) > 0);
+  assert.equal(fixture.hits(), 3); assert.equal(retries.length, 2);
+  assert.equal((retries[0] as any).status, 524); assert.match((retries[1] as any).error, /timed out/);
+});
+
+test('adapter fails fast on credentials, quota, plain 4xx and over-long Retry-After', async t => {
+  const cases: Array<[number, string, Record<string, string>, RegExp]> = [
+    [401, '{"error":"bad key"}', {}, /401/],
+    [429, '{"error":{"code":"insufficient_quota"}}', {}, /insufficient_quota/],
+    [400, '{"error":"bad request"}', {}, /400/],
+    [503, 'busy', { 'retry-after': '120' }, /asked to wait 120s/],
+  ];
+  for (const [status, body, headers, pattern] of cases) {
+    const fixture = await scripted(t, (_hit, res) => { res.writeHead(status, headers); res.end(body); });
+    const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: fixture.baseUrl } }, { maxRetries: 3, retryBaseDelayMs: 1 });
+    await assert.rejects(adapter.complete({ model: 'm', messages: [], capabilities: [] }), pattern);
+    assert.equal(fixture.hits(), 1, `HTTP ${status} must not be retried`);
+  }
+});
+
+test('abort during retry backoff ends the request promptly without further attempts', async t => {
+  const fixture = await scripted(t, (_hit, res) => { res.statusCode = 503; res.end('overloaded'); });
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: fixture.baseUrl } }, { maxRetries: 5, retryBaseDelayMs: 10_000, maxRetryDelayMs: 60_000 });
+  const controller = new AbortController();
+  const started = Date.now();
+  const pending = adapter.complete({ model: 'm', messages: [], capabilities: [], signal: controller.signal, onRetry: () => setTimeout(() => controller.abort('stop'), 20) });
+  await assert.rejects(pending);
+  assert.ok(Date.now() - started < 3000); assert.equal(fixture.hits(), 1);
+});
+
+test('preflight reports every alias with a missing credential variable, without network access', () => {
+  const variable = `CLAW_PREFLIGHT_${process.pid}`;
+  delete process.env[variable];
+  const adapter = new OpenAIAdapter({ a: { model: 'x', apiKeyEnv: variable }, b: { model: 'x', apiKey: 'literal', apiKeyEnv: variable }, c: { model: 'x', baseUrl: 'ftp://example.invalid' } });
+  const problems = adapter.preflight();
+  assert.equal(problems.length, 2);
+  assert.match(problems[0]!, new RegExp(`a: environment variable ${variable}`)); assert.match(problems[1]!, /c: .*HTTP/);
+});
+
+test('runner returns partial history with an error instead of discarding completed steps', async () => {
+  let calls = 0;
+  const adapter = { complete: async () => {
+    if (++calls === 2) throw new Error('Model HTTP 524 origin timeout [3 attempts]');
+    return { message: { role: 'assistant' as const, content: null, toolCalls: [{ id: 'w1', name: 'workspace.read', arguments: '{"path":"a.md"}' }] }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  } };
+  const result = await new LlmRunner(adapter).run(context(async () => ({ content: 'a' })));
+  assert.match(result.error ?? '', /524/);
+  assert.deepEqual(result.history?.map(m => m.role), ['user', 'assistant', 'tool'], 'consumed message and finished tool step survive');
+  assert.equal(result.usage?.totalTokens, 2);
+});
+
+test('runner pauses a wake that only repeats identical calls with unchanged results', async () => {
+  let calls = 0;
+  const events: string[] = [];
+  const adapter = { complete: async () => { calls++; return { message: { role: 'assistant' as const, content: null, toolCalls: [{ id: `r${calls}`, name: 'workspace.read', arguments: calls % 2 ? '{"path":"x.md"}' : '{ "path": "x.md" }' }] }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; } };
+  const ctx = context(async () => { throw new Error('Not found: x.md'); });
+  ctx.emit = event => { if (event.type === 'runner.yield') events.push(String(event.data?.reason)); };
+  const result = await new LlmRunner(adapter, { maxStalledSteps: 2 }).run(ctx);
+  assert.equal(calls, 3, 'first call is new; two unchanged repeats pause the wake');
+  assert.deepEqual(events, ['stalled']);
+  assert.match(result.history?.filter(m => m.role === 'tool')[1]?.content ?? '', /same call and same result/);
+  assert.match(result.history?.at(-1)?.content ?? '', /paused/);
+});
+
+test('runner starts no model request once the runtime asks it to yield', async () => {
+  let calls = 0;
+  const adapter = { complete: async () => { calls++; return { message: { role: 'assistant' as const, content: 'x' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; } };
+  const ctx = context(async () => ({}));
+  ctx.yieldRequested = () => 'maxTokens';
+  const result = await new LlmRunner(adapter).run(ctx);
+  assert.equal(calls, 0); assert.equal(result.error, undefined); assert.equal(result.history?.length, 1);
 });
 

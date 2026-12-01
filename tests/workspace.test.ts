@@ -25,6 +25,9 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const output = text(await call('workspace.read', { path: 'large.txt' }));
   assert.ok(output.length < 1500); assert.match(output, /HEAD/); assert.match(output, /TAIL/); assert.match(output, /truncat/i);
   assert.match(text(await call('workspace.list', {})), /note.txt/);
+  await assert.rejects(call('workspace.read', { path: 'later.md' }), /Not found: later\.md\..*reply without tool calls/);
+  await assert.rejects(call('workspace.edit', { path: 'later.md', oldText: 'a', newText: 'b' }), /Not found: later\.md/);
+  await assert.rejects(call('workspace.list', { path: 'missing-dir' }), /Not found: missing-dir/);
 });
 
 test('shell truncates stdout/stderr, enforces timeout and accepts abort', async t => {

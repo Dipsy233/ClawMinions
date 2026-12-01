@@ -43,6 +43,43 @@ test('org restore validates management before touching workspace', async () => {
   assert.equal(restores, 1); assert.equal(resets, 1);
 });
 
+test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
+  assert.equal(createOrgCapabilities().length, 8);
+  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 11);
+  const capabilities = createOrgCapabilities();
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
+  const root = await runtime.start({ name: 'r', model: 'm', instructions: 'LONG ROOT INSTRUCTIONS', capabilities: grants });
+  const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
+  const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
+  const spawned = await call('org.spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'org.send', delegable: false }] }) as any;
+  assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'model', 'name', 'parentId', 'status']);
+  assert.deepEqual(spawned.capabilities, ['org.send']);
+  const roster = JSON.stringify(await call('org.list', {}));
+  assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["org\.list"/);
+  const detail = await call('org.list', { id: spawned.id }) as any;
+  assert.equal(detail.instructions, 'LONG CHILD INSTRUCTIONS'); assert.equal(detail.history, undefined);
+});
+
+test('ledger stamps runId and counts requests, retries, wire bytes and skipped tools', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-ledger-run-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const telemetry = new FileTelemetry(dir, {}, undefined, { runId: 'run-fixture' });
+  const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+  telemetry.emit({ type: 'model.retry', minionId: 'a', model: 'm', data: { attempt: 1 } });
+  telemetry.emit({ type: 'model.complete', minionId: 'a', model: 'm', usage, data: { requestBytes: 300 } });
+  telemetry.emit({ type: 'model.complete', minionId: 'b', model: 'm', usage, data: { requestBytes: 200 } });
+  telemetry.emit({ type: 'model.error', minionId: 'b', model: 'm', data: { error: 'HTTP 524' } });
+  telemetry.emit({ type: 'tool.skipped', minionId: 'b', data: { name: 'org.send' } });
+  telemetry.persistState({ status: 'stopped' });
+  const summary = telemetry.finish();
+  assert.equal(summary.runId, 'run-fixture');
+  assert.equal(summary.modelRequests, 3); assert.equal(summary.failedModelRequests, 1); assert.equal(summary.modelRetries, 1);
+  assert.deepEqual(summary.requestsByMinion, { a: 1, b: 2 }); assert.equal(summary.requestBytes, 500); assert.equal(summary.toolsSkipped, 1);
+  assert.equal(JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')).runId, 'run-fixture');
+  const events = (await readFile(join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(events.every(event => event.runId === 'run-fixture'));
+});
+
 test('actual LLM loop clarification abort preserves valid tool protocol for user continuation', async () => {
   const capabilities = createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' });
   let calls = 0;

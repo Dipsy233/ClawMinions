@@ -65,6 +65,18 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage }
 - 未设置 `apiKeyEnv` 且没有 key 时可以无 Bearer key 请求本地/其他兼容服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
 - 先创建 `Headers(config.headers)`，再强制设 `content-type: application/json`；解析出非空 key 时设 `authorization: Bearer <key>`，覆盖自定义同名头。无 key 时自定义 authorization 头可保留。
 - `inputCostPerMillion` / `outputCostPerMillion` 不影响 HTTP 请求或路由，由 telemetry 装配使用。adapter 自身不校验价目；CLI loader 会检查有限且非负。
+- `preflight(aliases?)` 对给定（缺省为全部）别名做静态检查，返回问题字符串数组：provider model 为空、baseUrl 非法、配置了 `apiKeyEnv` 但既无显式 `apiKey` 又无该环境变量。**不发网络请求**，所以不能证明密钥有效。CLI 在建运行目录前调用它，有问题即退出。请求时的凭据检查仍保留，供直接使用库的调用方。
+
+### 2.4 重试、超时与错误分类
+
+构造参数 `new OpenAIAdapter(models, {maxRetries=2, retryBaseDelayMs=1000, maxRetryDelayMs=30000, requestTimeoutMs=300000})`。
+
+- 每次尝试用 `AbortSignal.any([调用方 signal, AbortSignal.timeout(requestTimeoutMs)])`，超时覆盖等待响应头和读取响应体。
+- 可重试（抛 `ModelRequestError` 且 `retryable:true`）：HTTP 408/409/425/429/500–599（含 Cloudflare 524）；fetch 传输错误（连接拒绝/重置、DNS 等，消息带 cause code）；单次超时；HTTP 200 但 body 含 `error` 且其 code 属上述状态或文本像过载/限流/临时不可用。响应头 `x-should-retry: true/false` 优先。
+- 不重试：调用方 signal 已中断；响应正文含 insufficient_quota/quota exceeded/billing/usage limit 等额度类文本（即使是 429）；其他 4xx（401/403/400/404…）；无效 JSON、无 choices、`finish_reason=length/content_filter` 等响应结构错误；超过 4 MiB 的响应。
+- 等待时间：有 `retry-after-ms` / `retry-after`（秒或 HTTP 日期）时按服务端要求，否则 `retryBaseDelayMs × 2^(n-1)` 减去最多 25% 抖动。等待超过 `maxRetryDelayMs` 时**直接失败**，不截短后继续。退避期间调用方中断会立即结束。
+- 每次重试前调用 `request.onRetry({attempt, maxRetries, delayMs, error, status?})`；最终错误消息以 `[N attempts]` 结尾。成功时 `ModelResponse.attempts` 为尝试次数，`requestBytes` 为请求体 UTF-8 字节数（工具 schema 也在其中）。
+- 每次重试都是一次新的计费请求；失败尝试通常没有 usage，因此不进入 Token 账本，只记在 `model.retry` 与 `modelRetries`。
 
 ### 2.2 URL 规则
 
@@ -101,8 +113,8 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage }
 
 检查顺序与行为：
 
-1. 非 2xx：抛出含 HTTP status/statusText 与响应文本前 **2000 字符**的错误。
-2. 2xx：须是可解析的 JSON object；出现 `error` 属性即报 provider error（错误对象序列化前 2000 字符）。
+1. 非 2xx：抛出含 HTTP status/statusText 与响应文本前 **2000 字符**的错误（是否重试见 2.4）。
+2. 2xx：须是可解析的 JSON object；出现 `error` 属性即报 provider error（错误对象序列化前 2000 字符；是否重试见 2.4）。
 3. 必须有数组 `choices` 且 `choices[0]` 为 object；只使用第一项，不处理多候选。
 4. `finish_reason === 'length'` 或 `'content_filter'` 报错；其他值或缺失不单独拒绝。
 5. 第一项 `message.role` 必须为 `assistant`；`content` 只接受 string/null/undefined，undefined 归为 null。空字符串是有效文本，不等同于 null。
@@ -151,13 +163,17 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 | --- | --- |
 | `maxSteps` | 默认 **20**，构造时须为正安全整数；该 wake 最多请求模型 N 次（N 次里可调用多个工具） |
 | 达到上限 | 先完成最后一批工具结果，发 `runner.yield(reason='max_steps',steps=N)`，追加一条 Runtime user 提示，然后返回；不自动重试/自行再次唤醒 |
-| 非取消的模型异常 | 发 `model.error` 后重新抛出；本次调用没有 RunnerResult，之前已成功模型事件仍由 Runtime 计费/计预算 |
+| 非取消的模型异常 | adapter 重试耗尽或不可重试后，发 `model.error`，**不再抛出**：返回 `{history, usage, text?, error}`，history 含本次收到的消息和已完成的步骤。Runtime 提交这份历史，把成员置为 failed 并通知上级 |
+| 停滞 | 同一 wake 内，工具调用的名称+参数（JSON 归一化）与结果都和之前某次相同，记为重复，并在该结果后附提示；若一步里的调用全部是重复，计一次停滞，连续 `maxStalledSteps`（默认 3）次后发 `runner.yield(reason='stalled')`、追加一条 Runtime user 提示并返回。任何新调用或新结果都会清零计数 |
+| 预算让出 | 每次请求前调用 `context.yieldRequested?.()`；返回原因（如 `maxTokens`）时发 `runner.yield(reason=原因)` 并直接返回，不发请求 |
 | 取消中的模型异常 | 发 `model.error`，返回已有 history/usage，不重抛 |
 | 执行前取消 | 模型/工具前检查 signal；后续工具不 invoke，但已收到的 assistant 工具列表中每项仍填一个错误 tool result，保证可继续的配对历史 |
 | 工具执行中取消 | signal 经 context 传给 capability；须由工具合作响应。已完成工具可能仍发 tool.complete，之后停止继续调用模型 |
 | 已取消但 adapter 成功返回 | 仍处理成功 response 与 usage；工具全部按取消反馈配齐，然后返回 |
 
-adapter 把 signal 传给 native fetch，runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的；没有独立 HTTP timeout。应由上层 signal/实际工具超时止损。
+adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
+
+每次请求的 system 消息末尾都追加一行固定的机制说明：不带工具调用的回复会结束本次 wake，成员会休眠到有新消息，不要轮询别人的产出；独立的工具调用放在同一次回复里。这一行对所有成员生效，包括由模型创建、没有 prime 提示的成员。
 
 Runtime 的 ask_user/complete 会取消活动 wake；runner 返回部分用量与协议有效历史。resetHistory 则清除目标历史/旧 inbox、增加 revision、取消目标 wake，再排入一条 lesson 唤醒；即使旧 runner 返回历史，Runtime 也依据 revision 丢弃旧历史，避免污染重试。runner 自身不做快照恢复或 revision 管理。
 
@@ -167,15 +183,17 @@ runner 发出的事件都含 `minionId`、`model`；耗时来自 `performance.no
 
 | type | 顶层字段 | data |
 | --- | --- | --- |
-| `model.complete` | durationMs, usage, 请求开始时的 model | step（1 起）；promptCharacters；toolDescriptionCharacters |
+| `model.complete` | durationMs, usage, 请求开始时的 model | step（1 起）；toolCount；promptCharacters；toolDescriptionCharacters；requestBytes、attempts（adapter 提供时） |
+| `model.retry` | 请求开始时的 model | attempt, maxRetries, delayMs, error（前 500 字符）, status? |
 | `model.error` | durationMs, 请求开始时的 model | error, aborted |
 | `tool.complete` | durationMs | name, toolCallId |
 | `tool.error` | durationMs | name, toolCallId, error, aborted |
-| `runner.yield` | 无额外顶层指标 | reason（model_done/aborted/max_steps）, steps |
+| `tool.skipped` | 无 | name, toolCallId, arguments（前 1000 字符） |
+| `runner.yield` | 无额外顶层指标 | reason（model_done/aborted/max_steps/stalled/yieldRequested 给出的原因）, steps |
 
 `runner.yield(reason='aborted')` 只出现在已返回无工具 assistant 且此时 signal 已取消的分支；多数取消路径直接返回，**不保证每次 wake 都有 runner.yield**。工具事件用发事件时当前 alias，不保证等于此前模型请求 alias。
 
-`promptCharacters` 只是所有请求消息 content 字符数之和，排除 toolCalls 的 arguments 等结构；`toolDescriptionCharacters` 是 `JSON.stringify(context.capabilities).length`，包含完整工具定义而非仅 description。二者都是字符量代理指标，**不是 token 数或完整 HTTP body 大小**。
+`promptCharacters` 只是所有请求消息 content 字符数之和，排除 toolCalls 的 arguments 等结构；`toolDescriptionCharacters` 是 `JSON.stringify(context.capabilities).length`，包含完整工具定义而非仅 description。二者都是字符量代理指标，**不是 token 数**；实际请求体大小看 `requestBytes`。
 
 实际 Runtime 每个 `model.complete` 立即累计 usage；即使后续模型失败也保留全局预算消耗。只要该 wake 已有带 usage 的 model.complete，Runtime 不再把 RunnerResult.usage 重复计入；无模型事件的自定义/scripted Runner 可只返回 aggregate usage。若自定义 runner 选择发事件，应为每次真实模型调用完整报告，不能只报一部分再指望返回总数补齐。FileTelemetry 按模型事件计算 token/费用，不把 minion.turn 聚合重复计算；仅返回 usage 的 scripted runner 不会凭空产生真实模型 token 事件。
 
@@ -232,13 +250,18 @@ class OneWakeRunner implements Runner {
 | --- | --- |
 | [tests/model.test.ts](../../tests/model.test.ts) — local HTTP round trip | 原生 HTTP、别名到 provider model、Bearer、合法 wire 名、ID/结果往返、usage 累加 |
 | 同文件 — malformed arguments / unknown tools | 工具反馈不中断、拒绝实际 invoke |
-| 同文件 — alias / HTTP failure | 未配置 alias 与 429 诊断 |
+| 同文件 — alias / HTTP failure | 未配置 alias 与 429 诊断（maxRetries:0） |
+| 同文件 — retry / fail-fast / abort backoff | 524 与单次超时后第 3 次成功、onRetry 两次；401、额度类 429、400、Retry-After 120s 各只请求 1 次；退避中中断立即结束 |
+| 同文件 — preflight | 缺环境变量与非法 URL 被列出，显式 apiKey 满足检查 |
+| 同文件 — partial history / stalled / yield | 模型失败返回 error 与已完成步骤；重复相同调用两次后暂停；yieldRequested 时 0 次请求 |
+| [tests/recovery.test.ts](../../tests/recovery.test.ts) | Runner 返回 error 后成员 failed、只通知直接上级、收到消息后带原历史重试 |
 | [tests/composition.test.ts](../../tests/composition.test.ts) — actual LLM loop clarification | 真实 LlmRunner + Runtime + 内存假 adapter，ask_user→取消→resume 保留 tool ID 配对 |
 | 同文件 — transparent telemetry | usage 不双算、角色/模型归因、字符指标/耗时 |
 | [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |
-| [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI→配置→adapter→workspace.write→org.complete→state/ledger；2 次请求，usage 26、toolCalls 2 |
+| [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI 运行两次→配置→adapter→workspace.write→org.complete→各自 run 目录的 state/ledger；每次 2 个请求、13 个工具，usage 26、toolCalls 2、modelRequests 2 |
+| 同文件 — preflight | 缺别名凭据变量时退出 1，且不创建 `.claw` |
 
 > [!IMPORTANT]
 > 本地 fake OpenAI-compatible HTTP 服务验证的是实际网络协议与完整装配，不是真实 provider/真实模型行为验收；内存假 adapter 也不是 HTTP 测试。当前没有 live 凭据验证记录，不能据此承诺任意兼容网关、模型或组织策略都能直接工作。
 
-当前未实现：streaming、自动 retry/backoff、上下文压缩/裁剪、并行工具执行、结构化多模态 content、provider SDK 特性、动态修改 adapter 内模型表、自动 token 估算。schema/headers/功能支持取决于目标服务；响应校验、4MiB ceiling 和 wire 映射碰撞等每个分支并未都有专门持久化回归测试。最大步数、32k fallback 与取消多工具路径有实现保护，但不能把源码检查或一次性 smoke 等同于完整测试覆盖。
+当前未实现：streaming、跨别名自动故障转移、上下文压缩/裁剪、并行工具执行、结构化多模态 content、provider SDK 特性、动态修改 adapter 内模型表、自动 token 估算。schema/headers/功能支持取决于目标服务；响应校验、4MiB ceiling 和 wire 映射碰撞等每个分支并未都有专门持久化回归测试。最大步数、32k fallback 与取消多工具路径有实现保护，但不能把源码检查或一次性 smoke 等同于完整测试覆盖。

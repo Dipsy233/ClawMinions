@@ -42,7 +42,7 @@ npm run demo -- E:\disposable\claw-experiment
 
 离线 Runner 没有模型调用/标准 model.* 事件，所以 Token、modelMs、prompt/tool-description 字符与估价为 0 正常；也不发 LlmRunner 的 tool.* 事件，因此账本 toolCalls/toolMs 可为 0，**不表示没有调用文件或组织能力**。看实际产物、state 和 mailbox/minion/runtime 事件核对机制。
 
-FileTelemetry 的 events.jsonl 是追加，state/summary 覆盖，计数只对应当前实例，没有 runId。默认时间戳隔离运行；手动复用相同输出目录会混合旧事件并覆盖部分产物，做比较时使用全新目录。日志、历史和产物可能敏感，不要未经检查发布。
+离线 demo 的 FileTelemetry 不传 runId：events.jsonl 是追加，state/summary 覆盖，计数只对应当前实例。默认时间戳隔离运行；手动复用相同输出目录会混合旧事件并覆盖部分产物，做比较时使用全新目录。CLI 运行则总是写入 `<workspace>/.claw/runs/<runId>/` 并更新 `.claw/latest.json`，不会互相混合。日志、历史和产物可能敏感，不要未经检查发布。
 
 离线通过证明“这些确定性策略在当前机制下能运行”，不证明模型会自主选对组织、结果质量更高，或多人成本/速度优于单兵。本地假 HTTP 测试是另一类协议证据，也不是 live 模型实验。
 
@@ -57,6 +57,6 @@ FileTelemetry 的 events.jsonl 是追加，state/summary 覆盖，计数只对�
 | 递归分权 | 扩展一个子任务，让获授权的协调者必要时再招人 | 实际由中间成员创建孙成员、授权为可转授子集、有独立协调和验收产物 |
 | 恢复 | 快照后修改可丢弃文件，再明确要求恢复并保留短 lesson 重试 | HEAD/branch/用户 index 不被改写；范围内修改和新增文件回退；目标失败历史清除；不宣称外部副作用回退 |
 
-比较单兵/动态/递归时，统一输入、验收标准和配置，记录墙钟、model/tool 时间、峰值并发、正确性、Token、字符开销与配置价格估算；模型别名可做混合模型实验。不要把并发时长之和当墙钟，不要预设人数越多越快或越便宜。
+比较单兵/动态/递归时，统一输入、验收标准和配置，记录墙钟、model/tool 时间、峰值并发、正确性、Token、模型请求数（`modelRequests`、`requestsByMinion`，成本乘数是请求次数而不是 turn 数）、`requestBytes`、重试次数、字符开销与配置价格估算；这些都在对应 run 目录的 summary.json 里。模型别名可做混合模型实验。不要把并发时长之和当墙钟，不要预设人数越多越快或越便宜。
 
 **证据规则：**只有确实执行并人工验收的真实服务商/模型任务才能标记 live pass；无凭据时写“未执行”。`npm run demo` 成功只单独记录为“确定性离线机制通过”。

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
@@ -26,7 +27,8 @@ Options:
   --help             Print this help without accessing models
 
 Copy claw.config.example.json to claw.config.local.json, select model aliases,
-and set the referenced API key environment variable. Credentials stay local.
+and set the referenced API key environment variables (checked for every alias
+before the run starts). Each run writes .claw/runs/<runId>/ and .claw/latest.json.
 Model output and shell commands are not a sandbox; use a suitable host environment.
 `;
 
@@ -54,15 +56,28 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const goal = goalParts.join(' ').trim();
   if (!goal) { stdout.write(help); return 1; }
   const config = await loadConfig(configPath);
-  const stateDirectory = join(workspace, '.claw');
-  const telemetry = new FileTelemetry(stateDirectory, config.models, verbose ? (event) => stderr.write(`[${event.type}] ${event.minionId ?? ''}\n`) : undefined);
-  const capabilities = [
-    ...createWorkspaceCapabilities({ maxOutputChars: config.maxOutputChars, commandTimeoutMs: config.commandTimeoutMs }),
-    ...createOrgCapabilities(createSnapshotAdapter(workspace, snapshotMode ?? config.snapshot ?? 'noop')),
-  ];
-  const runtime = new Runtime({ workspace, runner: new LlmRunner(new OpenAIAdapter(config.models), { maxSteps: config.maxSteps }), capabilities, telemetry, limits: config.limits, persistState: (state) => telemetry.persistState(state) });
+  const adapter = new OpenAIAdapter(config.models, {
+    maxRetries: config.maxRetries, retryBaseDelayMs: config.retryBaseDelayMs,
+    maxRetryDelayMs: config.maxRetryDelayMs, requestTimeoutMs: config.requestTimeoutMs,
+  });
+  // Fail before creating run files or reaching any model: a child may pick any configured alias.
+  const problems = adapter.preflight();
+  if (problems.length) throw new Error(`Model configuration check failed:\n  - ${problems.join('\n  - ')}`);
   const promptPath = config.promptFile ? resolve(config.promptFile) : fileURLToPath(new URL('../prompts/prime.txt', import.meta.url));
   const instructions = await readFile(promptPath, 'utf8');
+  const snapshot = snapshotMode ?? config.snapshot ?? 'noop';
+  // One directory per run: events never mix across runs and earlier state/summary are kept.
+  const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+  const clawDirectory = join(workspace, '.claw');
+  const stateDirectory = join(clawDirectory, 'runs', runId);
+  const telemetry = new FileTelemetry(stateDirectory, config.models, verbose ? (event) => stderr.write(`[${event.type}] ${event.minionId ?? ''}\n`) : undefined, { runId });
+  await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId, directory: stateDirectory }, null, 2)}\n`, 'utf8');
+  const capabilities = [
+    ...createWorkspaceCapabilities({ maxOutputChars: config.maxOutputChars, commandTimeoutMs: config.commandTimeoutMs }),
+    // noop snapshots cannot roll anything back, so their three tools are not offered at all.
+    ...createOrgCapabilities(snapshot === 'noop' ? undefined : createSnapshotAdapter(workspace, snapshot)),
+  ];
+  const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits: config.limits, persistState: (state) => telemetry.persistState(state) });
   const stop = () => runtime.stop('Interrupted by user');
   process.once('SIGINT', stop);
   let reader: ReturnType<typeof createInterface> | undefined;

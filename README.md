@@ -159,16 +159,18 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 node dist/cli/index.js --config claw.config.local.json "你的目标"
 ```
 
-配置中的 `apiKeyEnv` 指定读取哪个环境变量；本地无认证兼容服务可省略。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`；需要工作区回退时显式选择 `"git-shadow"` 或传 `--snapshot git-shadow`。`--help` 不访问模型；`--verbose` 输出轻量事件。
+配置中的 `apiKeyEnv` 指定读取哪个环境变量；本地无认证兼容服务可省略。CLI 启动时会先检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"` 或传 `--snapshot git-shadow`。`--help` 不访问模型；`--verbose` 输出轻量事件。
 
 ### 行为与边界
 
 - 所有 Minion 使用同一种数据类型与运行机制，但可独立选择模型别名。初始 Minion 持有已装配能力；子成员只能获得其创建者可转授的子集。创建者可将招人权连同必要能力继续下放。
-- 通信需先连通。有消息才唤醒，同一成员不会重入；空闲不调用模型。未交付且全员休眠时有限次唤醒初始成员接管，然后明确止损。
-- `org.ask_user` 暂停并在终端接收答复；非交互输入遇到澄清会以等待状态退出，不会伪报成功。`org.complete` 才是最终交付。
-- `maxMinions` / `maxConcurrent` / `maxTurns` / `maxTokens` / `maxDeadlockWakeups` 可配置；其中 `maxMinions` 限制整个运行期间的创建次数，退役不会补充额度；Token 上限为调用返回后的软止损，不是账单硬限额。
-- 文件与 Shell 输出有头尾截断，文件读取支持行区间，局部编辑上限为 16 MiB（大文件需分块或外部工具处理）。Shell 支持超时/中止；**能力可见性不是 OS 沙箱**，请在适合任务的宿主环境执行。Shell/网络外部副作用无法靠文件快照撤销。
-- `.claw/state.json` 可读组织/状态；`events.jsonl` 记录事件；`summary.json` 汇总耗时、并发、Token、模型/成员分布与配置价格估算。Prompt/工具描述字符数为估算指标，不是精确 Token 分词。
+- 通信需先连通。有消息才唤醒，同一成员不会重入；空闲不调用模型。每个成员的系统提示末尾都附一句运行机制说明：不带工具调用的回复会结束本次唤醒，不要轮询别人的产出。未交付且全员休眠时，有限次唤醒初始成员接管，通知里附带各成员的状态和最后一句回复，然后明确止损。
+- 模型请求遇到 408/409/425/429/5xx（含 524）、连接错误或单次超时会有限重试（默认 2 次，指数退避，`Retry-After` 超过 `maxRetryDelayMs` 时直接失败）；凭据错误、普通 4xx、额度/账单类错误和无效响应不重试。重试本身也可能产生费用。
+- 成员唤醒失败（重试耗尽）时，已完成的步骤和收到的消息保留在它的历史里，成员进入 `failed` 并休眠，直到收到新消息；失败通知发给它的直接上级（上级已退役时向上找，最终是初始成员）。上级可发消息让它重试、用 `org.configure` 换模型，或用 `org.retire` 裁撤，裁撤会返回它未处理和处理中的消息以便转派。
+- `org.ask_user` 暂停并在终端接收答复，被暂停打断的成员在答复后会收到继续工作的提醒；非交互输入遇到澄清会以等待状态退出，不会伪报成功。`org.complete` 才是最终交付。
+- `maxMinions` / `maxConcurrent` / `maxTurns` / `maxTokens` / `warnTokens` / `maxDeadlockWakeups` 可配置；其中 `maxMinions` 限制整个运行期间的创建次数，退役不会补充额度。Token 达到 `warnTokens`（默认 `maxTokens` 的 80%）时提醒初始成员收尾；达到 `maxTokens` 后不再发起新的模型请求或唤醒，已在进行的这一步会做完（其中的 `org.send` 照常入队），然后停止。超出量以当时在途的请求为限，不是账单硬限额。
+- 文件与 Shell 输出有头尾截断，文件读取支持行区间，局部编辑上限为 16 MiB（大文件需分块或外部工具处理）。读取不存在的文件会提示“若在等别人产出，就结束本轮等消息”；同一次唤醒里连续 3 步只重复相同调用且结果不变时，本次唤醒自动暂停。Shell 支持超时/中止；**能力可见性不是 OS 沙箱**，请在适合任务的宿主环境执行。Shell/网络外部副作用无法靠文件快照撤销。
+- 每次 CLI 运行写入独立目录 `.claw/runs/<runId>/`（`events.jsonl`、`state.json`、`summary.json`，每条记录带 runId），`.claw/latest.json` 指向最近一次。`state.json` 可读组织/状态、仍在排队的消息和 dead letter；`summary.json` 汇总耗时、并发、模型请求数（按成员/模型）、重试次数、请求字节数、Token 与配置价格估算。Prompt/工具描述字符数为估算指标，不是精确 Token 分词。
 - `git-shadow` 不生成普通提交、不改分支或用户索引；仅工作区恰为 Git 根且检测可用时额外生成私有 tree，否则走目录备份。diff 是 A/M/D 摘要，不是完整 patch。恢复会撤销快照范围内新增文件，排除项与外部副作用不回退；`targetId` 只选择要清理的成员历史，不隔离共享文件。先在可丢弃工作区验证再用于重要文件。
 
 开发时以[开发指南](docs/DEVELOPER_GUIDE.md)为统一入口；其中记录真实默认值（例如工作区库默认输出 16000 字符、Shell 120000 ms，配置示例显式为 12000 / 30000）、测试覆盖和未实现边界。继续扩展前请先查[实现契约](docs/IMPLEMENTATION_CONTRACT.md)，真实模型验收按[实验床](experiments/README.md)记录，不把设想当现状。

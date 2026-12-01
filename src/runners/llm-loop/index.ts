@@ -4,6 +4,9 @@ import type {
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
+/** Mechanism facts every minion needs, whatever instructions its creator wrote. */
+const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Batch independent tool calls in one reply.';
+const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 function toolText(value: unknown): string {
   const text = typeof value === 'string' ? value : JSON.stringify(value) ?? 'null';
@@ -22,19 +25,35 @@ function argumentsObject(call: ToolCall): JsonObject {
   return args as JsonObject;
 }
 
+/** Same call regardless of whitespace in the model's JSON arguments. */
+function callKey(call: ToolCall): string {
+  let args = call.arguments;
+  try { args = JSON.stringify(JSON.parse(call.arguments)); } catch { /* keep raw text */ }
+  return `${call.name}\u0000${args}`;
+}
+
 function copyMessage(message: ChatMessage): ChatMessage {
   return { ...message, ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}) };
+}
+
+export interface LlmRunnerOptions {
+  /** Model requests per wake. Default 20. */
+  maxSteps?: number;
+  /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3. */
+  maxStalledSteps?: number;
 }
 
 /** One wake = a bounded tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
   private readonly maxSteps: number;
+  private readonly maxStalledSteps: number;
 
-  constructor(private readonly adapter: ModelAdapter, { maxSteps = 20 }: { maxSteps?: number } = {}) {
+  constructor(private readonly adapter: ModelAdapter, { maxSteps = 20, maxStalledSteps = 3 }: LlmRunnerOptions = {}) {
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error('maxSteps must be a positive integer');
+    if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 1) throw new Error('maxStalledSteps must be a positive integer');
     this.maxSteps = maxSteps;
+    this.maxStalledSteps = maxStalledSteps;
   }
-
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
     const history = context.history.map(copyMessage);
@@ -43,7 +62,10 @@ export class LlmRunner implements Runner {
     const emit = (event: RuntimeEvent): void => context.emit({
       minionId: context.minion.id, model: context.minion.model, ...event,
     });
-    const result = (): RunnerResult => ({ history, usage, ...(text === undefined ? {} : { text }) });
+    // Partial history is always returned, so completed steps and consumed messages survive a failure.
+    const result = (error?: string): RunnerResult => ({
+      history, usage, ...(text === undefined ? {} : { text }), ...(error === undefined ? {} : { error }),
+    });
     if (context.signal.aborted) return result();
     for (const message of context.messages) {
       history.push({
@@ -52,25 +74,34 @@ export class LlmRunner implements Runner {
       });
     }
 
+    const seen = new Map<string, string>();
+    let stalled = 0;
     for (let step = 0; step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
+      const pause = context.yieldRequested?.();
+      if (pause) {
+        emit({ type: 'runner.yield', data: { reason: pause, steps: step } });
+        return result();
+      }
       // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}`,
+        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}\n${PROTOCOL}`,
       };
       const messages = [system, ...history];
       const model = context.minion.model;
+      const capabilities = context.capabilities;
       const modelStarted = performance.now();
       let response;
       try {
         response = await this.adapter.complete({
-          model, messages, capabilities: context.capabilities, signal: context.signal,
+          model, messages, capabilities, signal: context.signal,
+          onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
         });
       } catch (error) {
         emit({ type: 'model.error', model, durationMs: performance.now() - modelStarted, data: { error: errorText(error), aborted: context.signal.aborted } });
         if (context.signal.aborted) return result();
-        throw error;
+        return result(errorText(error));
       }
       usage.inputTokens += response.usage.inputTokens;
       usage.outputTokens += response.usage.outputTokens;
@@ -79,11 +110,14 @@ export class LlmRunner implements Runner {
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
         data: {
           step: step + 1,
+          toolCount: capabilities.length,
           promptCharacters: messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0),
-          toolDescriptionCharacters: JSON.stringify(context.capabilities).length,
+          toolDescriptionCharacters: JSON.stringify(capabilities).length,
+          ...(response.requestBytes === undefined ? {} : { requestBytes: response.requestBytes }),
+          ...(response.attempts === undefined ? {} : { attempts: response.attempts }),
         },
       });
-      if (response.message.role !== 'assistant') throw new Error('ModelAdapter must return an assistant message');
+      if (response.message.role !== 'assistant') return result('ModelAdapter must return an assistant message');
       const assistant = copyMessage(response.message);
       history.push(assistant);
       if (assistant.content !== null) text = assistant.content;
@@ -94,11 +128,17 @@ export class LlmRunner implements Runner {
       }
       // Execute serially: org mutation and dependent workspace tools have meaningful ordering.
       // Even on abort, every already-issued call receives a result, keeping history API-valid.
+      let progressed = false;
       for (const call of calls) {
+        if (context.signal.aborted) {
+          // Keep the intent observable: skipped sends never reach a mailbox.
+          emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
+          history.push({ role: 'tool', content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }), toolCallId: call.id });
+          continue;
+        }
         const toolStarted = performance.now();
         let content: string;
         try {
-          if (context.signal.aborted) throw new Error('Tool skipped: wake was aborted; no action was executed.');
           if (!context.capabilities.some(capability => capability.name === call.name)) {
             throw new Error(`Tool ${call.name} is not currently granted. Use only the listed capabilities.`);
           }
@@ -109,9 +149,19 @@ export class LlmRunner implements Runner {
           content = toolText({ error: errorText(error), tool: call.name });
           emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, error: errorText(error), aborted: context.signal.aborted } });
         }
-        history.push({ role: 'tool', content, toolCallId: call.id });
+        const key = callKey(call);
+        const repeated = seen.get(key) === content;
+        seen.set(key, content);
+        if (!repeated) progressed = true;
+        history.push({ role: 'tool', content: repeated ? content + REPEAT_NOTE : content, toolCallId: call.id });
       }
       if (context.signal.aborted) return result();
+      stalled = progressed ? 0 : stalled + 1;
+      if (stalled >= this.maxStalledSteps) {
+        emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });
+        history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
+        return result();
+      }
     }
     emit({ type: 'runner.yield', data: { reason: 'max_steps', steps: this.maxSteps } });
     history.push({ role: 'user', content: `[Runtime: this wake reached its ${this.maxSteps}-step limit. Pause here; continue only on a new wake message.]` });

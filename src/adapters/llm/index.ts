@@ -36,7 +36,7 @@ async function responseText(response: Response): Promise<string> {
       size += item.value.byteLength;
       if (size > MAX_RESPONSE_BYTES) {
         await reader.cancel();
-        throw new Error(`Model response exceeds ${MAX_RESPONSE_BYTES} byte limit`);
+        throw new ResponseTooLarge();
       }
       chunks.push(item.value);
     }
@@ -46,6 +46,9 @@ async function responseText(response: Response): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+class ResponseTooLarge extends Error {
+  constructor() { super(`Model response exceeds ${MAX_RESPONSE_BYTES} byte limit`); }
+}
 function tokenCount(value: unknown, name: string): number {
   if (value === undefined) return 0;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
@@ -77,14 +80,106 @@ function toWireMessage(message: ChatMessage): JsonObject {
   return result;
 }
 
+/** Request-boundary failure with retry classification. Other adapter errors are never retried. */
+export class ModelRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number | undefined,
+    readonly retryable: boolean,
+    readonly attempts = 1,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message);
+    this.name = 'ModelRequestError';
+  }
+}
+
+export interface OpenAIAdapterOptions {
+  /** Retries after the first request for transient failures. Default 2; 0 disables. */
+  maxRetries?: number;
+  /** Exponential backoff base. Default 1000 ms (1s, 2s, 4s ... minus up to 25% jitter). */
+  retryBaseDelayMs?: number;
+  /** Longest wait accepted, including server Retry-After. Longer requested waits fail fast. Default 30000 ms. */
+  maxRetryDelayMs?: number;
+  /** Per-attempt timeout covering headers and body. Default 300000 ms. */
+  requestTimeoutMs?: number;
+}
+
+// Account/quota exhaustion is not transient even when sent as HTTP 429.
+const NON_RETRYABLE_BODY = /insufficient_quota|quota.?exceeded|out of budget|billing|usage.?limit.?(?:reached|exceeded)|account.?(?:suspended|deactivated)/i;
+const TRANSIENT_BODY = /overloaded|server.?busy|at capacity|rate.?limit|too many requests|temporarily.?unavailable|service.?unavailable|internal.?(?:server.?)?error|upstream|timed? ?out|try again/i;
+
+function retryableStatus(status: number): boolean {
+  return status === 408 || status === 409 || status === 425 || status === 429 || (status >= 500 && status <= 599);
+}
+
+/** Server-requested delay from retry-after-ms / retry-after (seconds or HTTP date). */
+function retryAfterMs(headers: Headers): number | undefined {
+  const ms = Number.parseFloat(headers.get('retry-after-ms') ?? '');
+  if (Number.isFinite(ms) && ms >= 0) return ms;
+  const value = headers.get('retry-after');
+  if (!value) return undefined;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+  const date = Date.parse(value);
+  return Number.isFinite(date) ? Math.max(0, date - Date.now()) : undefined;
+}
+
+function causeText(error: unknown): string {
+  if (!(error instanceof Error)) return String(error);
+  const cause = (error as Error & { cause?: unknown }).cause;
+  const code = cause && typeof cause === 'object' && 'code' in cause ? ` (${String((cause as { code: unknown }).code)})` : '';
+  return `${error.message}${code}`;
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason); return; }
+    const onAbort = (): void => { clearTimeout(timer); reject(signal!.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+function integerOption(value: number | undefined, fallback: number, name: string, minimum: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be an integer >= ${minimum}`);
+  return value;
+}
 /** Dependency-free non-streaming adapter for configured OpenAI-compatible endpoints. */
 export class OpenAIAdapter implements ModelAdapter {
   private readonly models: Record<string, ModelConfig>;
+  private readonly maxRetries: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly maxRetryDelayMs: number;
+  private readonly requestTimeoutMs: number;
 
-  constructor(models: Record<string, ModelConfig>) {
+  constructor(models: Record<string, ModelConfig>, options: OpenAIAdapterOptions = {}) {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
       alias, { ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) },
     ]));
+    this.maxRetries = integerOption(options.maxRetries, 2, 'maxRetries', 0);
+    this.retryBaseDelayMs = integerOption(options.retryBaseDelayMs, 1000, 'retryBaseDelayMs', 1);
+    this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
+    this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
+  }
+
+  /**
+   * Static startup check of aliases: provider model, URL and credential presence. No network
+   * access, so it proves only that a run will not fail later on a missing variable, not that a key is valid.
+   */
+  preflight(aliases: string[] = Object.keys(this.models)): string[] {
+    const problems: string[] = [];
+    for (const alias of aliases) {
+      if (!Object.hasOwn(this.models, alias)) { problems.push(`${alias}: unknown model alias`); continue; }
+      const config = this.models[alias]!;
+      if (typeof config.model !== 'string' || !config.model.trim()) problems.push(`${alias}: no provider model`);
+      try { endpoint(config.baseUrl); } catch (error) { problems.push(`${alias}: ${(error as Error).message}`); }
+      if (config.apiKeyEnv && !config.apiKey && !process.env[config.apiKeyEnv]) {
+        problems.push(`${alias}: environment variable ${config.apiKeyEnv} is not set`);
+      }
+    }
+    return problems;
   }
 
   async complete(request: ModelRequest): Promise<ModelResponse> {
@@ -116,44 +211,96 @@ export class OpenAIAdapter implements ModelAdapter {
       }));
       body.tool_choice = 'auto';
     }
-    const response = await fetch(endpoint(config.baseUrl), {
-      method: 'POST', headers, body: JSON.stringify(body), signal: request.signal,
-    });
-    const text = await responseText(response);
-    if (!response.ok) throw new Error(`Model HTTP ${response.status} ${response.statusText}: ${text.slice(0, 2000)}`);
+    const url = endpoint(config.baseUrl);
+    const wire = JSON.stringify(body);
+    const requestBytes = Buffer.byteLength(wire);
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const payload = await this.send(url, headers, wire, request.signal);
+        return { ...parseResponse(payload, names), attempts: attempt, requestBytes };
+      } catch (error) {
+        // Caller cancellation and non-transient failures (credentials, 4xx, invalid payloads) end immediately.
+        if (request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
+        const final = (message: string): ModelRequestError =>
+          new ModelRequestError(`${message} [${attempt} attempt${attempt === 1 ? '' : 's'}]`, error.status, error.retryable, attempt);
+        if (!error.retryable || attempt > this.maxRetries) throw final(error.message);
+        const backoff = this.retryBaseDelayMs * 2 ** (attempt - 1) * (1 - Math.random() * 0.25);
+        const delayMs = Math.round(error.retryAfterMs ?? backoff);
+        // A long server-requested wait is refused rather than shortened (it would likely fail again).
+        if (delayMs > this.maxRetryDelayMs) {
+          throw final(`${error.message}; server asked to wait ${Math.ceil(delayMs / 1000)}s, above maxRetryDelayMs`);
+        }
+        request.onRetry?.({ attempt, maxRetries: this.maxRetries, delayMs, error: error.message.slice(0, 500), ...(error.status === undefined ? {} : { status: error.status }) });
+        await sleep(delayMs, request.signal);
+      }
+    }
+  }
+
+  /** One HTTP attempt. Transport, timeout and transient-status failures become retryable ModelRequestErrors. */
+  private async send(url: URL, headers: Headers, body: string, parent?: AbortSignal): Promise<JsonObject> {
+    const timeout = AbortSignal.timeout(this.requestTimeoutMs);
+    const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+    const transport = (error: unknown): never => {
+      if (parent?.aborted) throw error;
+      if (timeout.aborted) throw new ModelRequestError(`Model request timed out after ${this.requestTimeoutMs} ms`, undefined, true);
+      throw new ModelRequestError(`Model transport error: ${causeText(error)}`, undefined, true);
+    };
+    let response: Response;
+    try { response = await fetch(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
+    let text: string;
+    try { text = await responseText(response); } catch (error) {
+      if (error instanceof ResponseTooLarge) throw error;
+      return transport(error);
+    }
+    if (!response.ok) {
+      const hint = response.headers.get('x-should-retry');
+      const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
+      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${text.slice(0, 2000)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+    }
     let payload: unknown;
     try { payload = JSON.parse(text); } catch { throw new Error('Model returned invalid JSON'); }
     if (!isObject(payload)) throw new Error('Model response must be an object');
-    if (payload.error !== undefined) throw new Error(`Model provider error: ${JSON.stringify(payload.error).slice(0, 2000)}`);
-    if (!Array.isArray(payload.choices) || !isObject(payload.choices[0])) throw new Error('Model response has no choices[0]');
-    const choice = payload.choices[0];
-    if (choice.finish_reason === 'length') throw new Error('Model output truncated (finish_reason=length); increase provider output limit or reduce context');
-    if (choice.finish_reason === 'content_filter') throw new Error('Model output blocked by provider content filter');
-    const message = choice.message;
-    if (!isObject(message) || message.role !== 'assistant') throw new Error('Model choice must contain an assistant message');
-    if (message.content !== null && message.content !== undefined && typeof message.content !== 'string') {
-      throw new Error('Model assistant content must be a string or null');
+    if (payload.error !== undefined) {
+      // Some gateways report upstream failures as HTTP 200 with an error object.
+      const detail = JSON.stringify(payload.error).slice(0, 2000);
+      const code = isObject(payload.error) ? Number(payload.error.code) : Number.NaN;
+      const status = Number.isInteger(code) ? code : undefined;
+      const retryable = !NON_RETRYABLE_BODY.test(detail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(detail));
+      throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable);
     }
-    const toolCalls: ToolCall[] = [];
-    if (message.tool_calls !== undefined) {
-      if (!Array.isArray(message.tool_calls)) throw new Error('Model tool_calls must be an array');
-      const ids = new Set<string>();
-      for (const value of message.tool_calls) {
-        if (!isObject(value) || typeof value.id !== 'string' || !value.id || value.type !== 'function' || !isObject(value.function)) {
-          throw new Error('Malformed model function tool call');
-        }
-        const fn = value.function;
-        if (typeof fn.name !== 'string' || !fn.name || typeof fn.arguments !== 'string') throw new Error('Malformed tool function name/arguments');
-        if (ids.has(value.id)) throw new Error(`Duplicate model tool-call id: ${value.id}`);
-        ids.add(value.id);
-        toolCalls.push({ id: value.id, name: names.get(fn.name) ?? fn.name, arguments: fn.arguments });
-      }
-    }
-    const content = typeof message.content === 'string' ? message.content : null;
-    if (content === null && !toolCalls.length) throw new Error('Model response has neither assistant content nor tool calls');
-    return {
-      message: { role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) },
-      usage: parseUsage(payload.usage),
-    };
+    return payload;
   }
+}
+
+function parseResponse(payload: JsonObject, names: Map<string, string>): ModelResponse {
+  if (!Array.isArray(payload.choices) || !isObject(payload.choices[0])) throw new Error('Model response has no choices[0]');
+  const choice = payload.choices[0];
+  if (choice.finish_reason === 'length') throw new Error('Model output truncated (finish_reason=length); increase provider output limit or reduce context');
+  if (choice.finish_reason === 'content_filter') throw new Error('Model output blocked by provider content filter');
+  const message = choice.message;
+  if (!isObject(message) || message.role !== 'assistant') throw new Error('Model choice must contain an assistant message');
+  if (message.content !== null && message.content !== undefined && typeof message.content !== 'string') {
+    throw new Error('Model assistant content must be a string or null');
+  }
+  const toolCalls: ToolCall[] = [];
+  if (message.tool_calls !== undefined) {
+    if (!Array.isArray(message.tool_calls)) throw new Error('Model tool_calls must be an array');
+    const ids = new Set<string>();
+    for (const value of message.tool_calls) {
+      if (!isObject(value) || typeof value.id !== 'string' || !value.id || value.type !== 'function' || !isObject(value.function)) {
+        throw new Error('Malformed model function tool call');
+      }
+      const fn = value.function;
+      if (typeof fn.name !== 'string' || !fn.name || typeof fn.arguments !== 'string') throw new Error('Malformed tool function name/arguments');
+      if (ids.has(value.id)) throw new Error(`Duplicate model tool-call id: ${value.id}`);
+      ids.add(value.id);
+      toolCalls.push({ id: value.id, name: names.get(fn.name) ?? fn.name, arguments: fn.arguments });
+    }
+  }
+  const content = typeof message.content === 'string' ? message.content : null;
+  if (content === null && !toolCalls.length) throw new Error('Model response has neither assistant content nor tool calls');
+  return {
+    message: { role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) },
+    usage: parseUsage(payload.usage),
+  };
 }

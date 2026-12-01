@@ -35,6 +35,12 @@ function integer(value: unknown, fallback: number, key: string): number {
   return value;
 }
 function checkAbort(signal: AbortSignal): void { signal.throwIfAborted(); }
+const WAIT_HINT = 'If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.';
+/** ENOENT becomes guidance; a wake spent re-reading a missing file only burns model requests. */
+function notFound(error: unknown, input: string): never {
+  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
+  throw error;
+}
 
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
 async function localPath(workspace: string, input: string): Promise<string> {
@@ -79,14 +85,16 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const output = new BoundedText(limit);
       let line = 1;
       const stream = createReadStream(file, { encoding: 'utf8', signal: ctx.signal });
-      for await (const chunk of stream) {
-        const parts = String(chunk).split('\n');
-        for (let i = 0; i < parts.length; i++) {
-          if (line >= start && line <= end) output.add(parts[i]! + (i < parts.length - 1 ? '\n' : ''));
-          if (i < parts.length - 1) line++;
+      try {
+        for await (const chunk of stream) {
+          const parts = String(chunk).split('\n');
+          for (let i = 0; i < parts.length; i++) {
+            if (line >= start && line <= end) output.add(parts[i]! + (i < parts.length - 1 ? '\n' : ''));
+            if (i < parts.length - 1) line++;
+          }
+          if (line > end) break;
         }
-        if (line > end) break;
-      }
+      } catch (error) { notFound(error, textArg(args, 'path')); }
       return { path: textArg(args, 'path'), startLine: start, endLine: Math.min(line, end), content: output.text('Use startLine/endLine for a narrower range.'), truncated: output.truncated };
     }),
     make('write', 'Write UTF-8 file, creating parent directories. This replaces existing content.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
@@ -100,7 +108,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
     make('edit', 'Replace exact local text. Default requires exactly one occurrence; replaceAll explicitly replaces every occurrence. Refuses files larger than 16 MiB; use a targeted shell script for those.', { path: string, oldText: string, newText: string, replaceAll: { type: 'boolean' } }, ['path', 'oldText', 'newText'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const file = await localPath(ctx.workspace, textArg(args, 'path'));
-      if ((await stat(file)).size > 16 * 1024 * 1024) throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
+      if ((await stat(file).catch(error => notFound(error, textArg(args, 'path')))).size > 16 * 1024 * 1024) throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
       const content = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
       const old = textArg(args, 'oldText');
       const replacement = textArg(args, 'newText');
@@ -127,7 +135,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           if (args.recursive === true && entry.isDirectory() && !['.claw', 'node_modules', 'dist', 'build', 'coverage'].includes(comparableName)) await walk(path.join(directory, entry.name), `${name}/`);
         }
       };
-      await walk(root, '');
+      await walk(root, '').catch(error => notFound(error, typeof args.path === 'string' ? args.path : '.'));
       const content = output.text('List a narrower path or disable recursive traversal.');
       return { entries: content, content, count, truncated: output.truncated };
     }),

@@ -20,7 +20,7 @@
 | [src/core/runtime/index.ts](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/预算，转发遥测/持久化 |
 | [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner` | 调 ModelAdapter，串行调用 context.invoke，返回历史并发出事件 |
 | [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter` | 别名配置→原生 fetch；消息/工具名称映射、响应与 usage 校验 |
-| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot)` | 将 RuntimePort 与 SnapshotAdapter 包装为 11 个普通能力 |
+| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?)`、`compactMember` | 将 RuntimePort 包装为 8 个普通能力；传入 SnapshotAdapter 时再加 3 个快照能力；结果使用紧凑成员视图 |
 | [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`BoundedText` | 5 个文件/Shell 能力及有界文本收集器；使用 context.workspace/signal |
 | [src/adapters/snapshot/index.ts](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode)` | noop 与 git-shadow 的 capture/diff/restore；交给 org 工具 |
 | [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换、汇总计数与估算价格 |
@@ -50,10 +50,11 @@
 | [experiments/offline-demo.ts](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 Runtime/工具/账本，不调 LLM |
 | [experiments/README.md](../experiments/README.md) | 实验运行、产物解释与尚未执行的真实模型任务卡 |
 | [tests/runtime.test.ts](../tests/runtime.test.ts) | 13 个纯运行时/自定义 Runner 测试 |
-| [tests/model.test.ts](../tests/model.test.ts) | 3 个适配器/runner 协议与错误测试 |
+| [tests/recovery.test.ts](../tests/recovery.test.ts) | 6 个失败挂起/交还/dead letter、裁撤返还、预算收尾、暂停续跑、死锁名单测试 |
+| [tests/model.test.ts](../tests/model.test.ts) | 10 个适配器/runner 协议、重试分类、preflight、部分历史与停滞暂停测试 |
 | [tests/workspace.test.ts](../tests/workspace.test.ts) | 4 个真实文件/Shell/Git/noop 测试 |
-| [tests/composition.test.ts](../tests/composition.test.ts) | 3 个账本、restore 前置校验、真实工具循环澄清协议测试 |
-| [tests/cli.test.ts](../tests/cli.test.ts) | 1 个编译 CLI + 本地 HTTP + 文件交付端到端测试 |
+| [tests/composition.test.ts](../tests/composition.test.ts) | 5 个账本、紧凑组织结果、restore 前置校验、真实工具循环澄清协议测试 |
+| [tests/cli.test.ts](../tests/cli.test.ts) | 2 个编译 CLI + 本地 HTTP 端到端（含两次运行隔离）与启动前凭据检查测试 |
 | [README.md](../README.md)、[docs/README.md](README.md) | 项目入口和文档导航；本手册、实现契约、3 个 reference 与原始设计组成完整文档集 |
 
 `dist/`、`node_modules/`、`.claw/` 是生成物，不是额外源码。仓库没有根 API barrel、插件自动发现器、服务端/Web 包或 MCP 入口。
@@ -61,8 +62,8 @@
 ## 3. 从命令行到交付的调用链
 
 1. `main()` 解析参数，`loadConfig()` 从当前进程目录解析配置路径。
-2. 创建 `<workspace>/.claw` 的 `FileTelemetry`；组合 5 个 workspace 能力和 11 个 org 能力。snapshot 模式按 CLI → config → noop 选择。
-3. 创建 `OpenAIAdapter(config.models)` → `LlmRunner(adapter)` → `Runtime({workspace, runner, capabilities, telemetry, limits, persistState})`。
+2. 创建 `OpenAIAdapter(config.models, 重试/超时选项)` 并对**全部**别名调用 `preflight()`；有问题则抛错退出（码 1），此时尚未建任何运行文件。
+3. 生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`，写 `.claw/latest.json`；组合 5 个 workspace 能力和 8 个 org 能力，snapshot 模式（CLI → config → noop）不是 noop 时再加 3 个快照能力。然后 `LlmRunner(adapter, {maxSteps, maxStalledSteps})` → `Runtime({workspace, runner, capabilities, telemetry, limits, persistState})`。
 4. 读取 prime.txt（或自定义 promptFile），附加可选模型别名清单。以 `name:'initial'`、defaultModel、全部已注册能力且 `delegable:true` 调 `start()`；goal 是初始消息。
 5. Runtime 从邮箱取出一批消息，在全局并发与 turn 预算内唤醒 Runner。同一成员一次最多一个 turn；无消息时睡眠，不定时调用模型。
 6. LlmRunner 将信箱消息转为 user 历史，每一步从 live context 重新生成 system/工具列表并选当前别名。Adapter 将请求送到兼容端点。
@@ -70,7 +71,7 @@
 8. 新成员/新消息唤醒调度器；org 操作改变组织，文件工具改变共享工作区。普通文本只结束 turn；必须 `org.complete` 才成为最终交付。
 9. ask_user 进入 waiting 并合作式取消活动 turn；TTY 答复经同实例 `resume()` 送回提问成员。完成/停止后等活动任务与持久化结束，CLI 写 summary，打印结果与账本路径。
 
-根成员 turn 失败会停止；子成员失败会通知根接管。无活动任务且无人交付/提问时，有限次唤醒根处理死锁，之后停止。状态快照是可读观测，不是可恢复的持久任务数据库。详细状态与 revision 规则见[核心参考](reference/CORE.md)。
+根成员 turn 失败会停止；子成员失败（重试耗尽）后保留历史、进入 `failed` 休眠，并通知最近的存活上级，直到收到新消息才再被调度。无活动任务且无人交付/提问时，有限次唤醒根处理死锁，之后停止。状态快照是可读观测，不是可恢复的持久任务数据库。详细状态与 revision 规则见[核心参考](reference/CORE.md)。
 
 ## 4. 安装、构建与 CLI
 
@@ -134,27 +135,32 @@ SIGINT 调 `runtime.stop('Interrupted by user')`，是合作式停止而非强�
 | `.inputCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；缺省按 0 估价，不是供应商实际账单 |
 | `limits` | 值须安全整数，除 maxDeadlockWakeups 可为 0 外均 >=1；未知数值键未显式拒绝 |
 | `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 20 |
+| `maxStalledSteps` | 连续多少步只重复本次 wake 中已出现过的相同调用且结果不变时暂停 wake；正安全整数，默认 3 |
+| `requestTimeoutMs` | 单次模型 HTTP 尝试的超时（含读响应体）；正安全整数，默认 300000；超时可重试 |
+| `maxRetries` | 瞬时失败的重试次数；非负整数，默认 2，0 关闭 |
+| `retryBaseDelayMs` | 指数退避基数（1×、2×、4×…，减去最多 25% 抖动）；正安全整数，默认 1000 |
+| `maxRetryDelayMs` | 可接受的最长等待（含服务端 Retry-After）；更长则直接失败；正安全整数，默认 30000 |
 | `maxOutputChars` | 工作区文本输出保留字符基数；正安全整数，**库默认 16000，示例显式 12000**；截断提示另计 |
 | `commandTimeoutMs` | shell 缺省超时；正安全整数，**库默认 120000，示例显式 30000** |
 | `snapshot` | 未提供 noop；truthy 值只能 noop / git-shadow；CLI 参数优先 |
 | `promptFile` | 可选自定义初始指令文件；相对**进程 cwd**，不是配置所在目录或 workspace；默认按模块位置读 src/dist/prompts/prime.txt |
 
-Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:100000`、`maxDeadlockWakeups:1`。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完；maxTokens 在 usage 返回/事件后止损，不是调用前的费用硬限额，并发请求可能超出。
+Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:100000`、`warnTokens:floor(maxTokens*0.8)`、`maxDeadlockWakeups:1`；limits 中的未知键会被 loadConfig 拒绝。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完。warnTokens（0 关闭）首次达到时给初始成员发一次收尾提醒。maxTokens 在 usage 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止；它不是调用前的费用硬限额，在途请求可能超出。
 
-loadConfig 不是完整 JSON-schema 验证器：不拒绝所有未知配置键，也不逐项验证 headers、key、promptFile 的类型。部分错误会延后到 adapter、文件读取或 Runtime。空字符串检测主要按源码 truthy/字符串长度，不应将它描述为全面 trim/严格 schema。直接调用库绕过 loadConfig 时，还需遵循各构造器的校验。Adapter 的 URL、环境变量、响应上限和 wire 工具名细节见[模型参考](reference/MODELS.md)。
+loadConfig 不是完整 JSON-schema 验证器：除 limits 外不拒绝未知配置键，也不逐项验证 headers、key、promptFile 的类型。部分错误会延后到 adapter、文件读取或 Runtime。空字符串检测主要按源码 truthy/字符串长度，不应将它描述为全面 trim/严格 schema。直接调用库绕过 loadConfig 时，还需遵循各构造器的校验。Adapter 的 URL、环境变量、响应上限和 wire 工具名细节见[模型参考](reference/MODELS.md)。
 
 ## 6. 组织与快照能力
 
-[createOrgCapabilities](../src/capabilities/org/index.ts) 返回 **11 个**能力，均是普通注册工具；schema 的 `additionalProperties:false` 是模型描述，**执行链没有通用 JSON-schema validator**。下面列出 schema 参数（`?` 为可选）；执行函数只做部分显式检查，实际组织约束由 Runtime 继续验证。
+[createOrgCapabilities](../src/capabilities/org/index.ts) 返回 **8 个**组织能力；传入 SnapshotAdapter 时再加 `org.snapshot/diff/restore` 共 **11 个**（CLI 在 noop 模式下不传，避免为无效工具支付 schema 开销）。它们均是普通注册工具；schema 的 `additionalProperties:false` 是模型描述，**执行链没有通用 JSON-schema validator**。下面列出 schema 参数（`?` 为可选）；执行函数只做部分显式检查，实际组织约束由 Runtime 继续验证。
 
 `MinionSpec` 的必需字段为 `name/instructions/model/capabilities`；grant 结构为 `{name:string, delegable:boolean}`。schema 中可选 `contacts:string[]`、`initialMessage:string`。TypeScript spec 另外支持 `metadata`，但 org.spawn/configure 暴露的 JSON schema 没列出它；不要宣称模型 schema 已支持任意 metadata。
 
 | 工具 | 参数 | 结果 / 约束 |
 | --- | --- | --- |
-| `org.list` | `{}` | 当前成员数组，去掉 history；不做局部联系人可见性过滤 |
-| `org.spawn` | `name, instructions, model, capabilities, contacts?, initialMessage?` | 完整 Minion（含 history）；操作方须持有 org.spawn，每项子授权须可转授，联系人须存活、受 lifetime 额度限制；自动连父子并排启动消息 |
-| `org.configure` | `targetId, patch`（上述 spec 字段子集） | 完整 Minion；自己/后代可管理；授权仍按**操作方**可转授子集校验，即使配置自己也不绕过；contacts 替换全部双向连接，initialMessage 改值不投递 |
-| `org.retire` | `targetId` | `{retired:true}`；自己/后代；中断目标、清邮箱/联系人，不递归退役后代；退役根会停止任务 |
+| `org.list` | `id?` | 无 id：紧凑名单（id/name/model/status/parentId、能力名、可转授能力名、contacts、截断的 note 与 lastError），不含 instructions/history；有 id：该成员完整 spec（去掉 history）。不做局部联系人可见性过滤 |
+| `org.spawn` | `name, instructions, model, capabilities, contacts?, initialMessage?` | 紧凑成员视图（不回显 instructions）；预算耗尽后拒绝；操作方须持有 org.spawn，每项子授权须可转授，联系人须存活、受 lifetime 额度限制；自动连父子并排启动消息 |
+| `org.configure` | `targetId, patch`（上述 spec 字段子集） | 紧凑成员视图；自己/后代可管理；授权仍按**操作方**可转授子集校验，即使配置自己也不绕过；contacts 替换全部双向连接，initialMessage 改值不投递 |
+| `org.retire` | `targetId` | `{retired:true, inProgress?, undelivered?}`：返回目标正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；自己/后代；中断目标、清邮箱/联系人，不递归退役后代；退役根会停止任务 |
 | `org.connect` | `leftId, rightId` | `{connected:true}`；两端存活，操作方管理至少一个端点；添加双向关系 |
 | `org.send` | `toId, content` | `{queued:true}`；目标存活且已连通，允许自发消息；不是广播 |
 | `org.ask_user` | `question` | `{waitingForUser:true}`；任何持有者都可发起，不限根；记录提问者、暂停并中断活动 turn |
@@ -173,21 +179,22 @@ string 辅助检查要求非空/非空白，但保留原文本。spawn 要求 ca
 
 | 文件 | 写入方式 / 内容 |
 | --- | --- |
-| `.claw/events.jsonl` | 每条 emit 同步 append 一行，缺 timestamp 时补 ISO 时间；已有文件跨运行继续追加 |
-| `.claw/state.json` | JSON 先写 state.json.tmp，再 rename 替换；Runtime 串行排持久化；组织、历史和状态可读 |
-| `.claw/summary.json` | `finish()` 覆盖，当前 FileTelemetry 实例的汇总；`summary()` 只返回结构化克隆和当前 elapsedMs |
+| `.claw/runs/<runId>/events.jsonl` | 每条 emit 同步 append 一行，带 runId，缺 timestamp 时补 ISO 时间 |
+| `.claw/runs/<runId>/state.json` | JSON 先写 state.json.tmp，再 rename 替换；Runtime 串行排持久化；组织、历史、状态、`queuedMessages`（前 100 条预览）、`deadLetters`、`budget` 可读 |
+| `.claw/runs/<runId>/summary.json` | `finish()` 写入当前 FileTelemetry 实例的汇总；`summary()` 只返回结构化克隆和当前 elapsedMs |
+| `.claw/latest.json` | `{runId, directory}`，指向最近一次 CLI 运行 |
 
-每个实例内存计数从零开始，**没有 runId，也不从旧事件重算计数**。同一目录多次运行，events 可以混有多次运行，而 state/summary 只有最近覆盖值；做对比实验应选独立目录。
+runId 形如 `2026-12-01T12-00-00-000Z-a1b2c3`。每个实例内存计数从零开始，不从旧事件重算计数。CLI 每次运行用新目录，所以不同运行的事件不会混在一起；直接构造 FileTelemetry 并复用同一目录时，仍是追加 events、覆盖 state/summary。
 
 ### 当前生产路径发出的事件
 
 | 来源 | type / 关键 data |
 | --- | --- |
 | Runtime 生命周期 | `runtime.start`；`runtime.complete` 的 output；`runtime.stop` 的 reason；`runtime.deadlock` 的 wakeup；`runtime.persistence_error` 的 error |
-| Runtime 组织 | `minion.spawn` 的 parentId；`minion.configure` 的 actorId/fields；`minion.retire` 的 actorId；`budget.minions` |
-| Runtime 邮箱/用户 | `mailbox.connect` 的 leftId/rightId；`mailbox.send` 的 to/messageId/content/metadata；`user.question` 的 question；`user.resume`；`history.reset` 的 actorId/lesson |
-| Runtime turn | `minion.wake` 的 messages/concurrent；`minion.turn` 的 durationMs、Runner 返回 usage；`minion.error` 的 error；`minion.sleep` 的 durationMs |
-| LlmRunner | `model.complete` 的 durationMs/usage，data.step/promptCharacters/toolDescriptionCharacters；`model.error` 的 error/aborted；`tool.complete` / `tool.error` 的 name/toolCallId（错误另有 error/aborted）；`runner.yield` 的 reason/steps |
+| Runtime 组织 | `minion.spawn` 的 parentId；`minion.configure` 的 actorId/fields；`minion.retire` 的 actorId/undelivered/inProgress；`budget.minions`；`budget.warning` 的 used/warnTokens/maxTokens；`budget.tokens` 的 used/maxTokens |
+| Runtime 邮箱/用户 | `mailbox.connect` 的 leftId/rightId；`mailbox.send` 的 to/messageId/content/metadata；`user.question` 的 question；`user.resume`；`history.reset` 的 actorId/lesson；`mailbox.dead_letter` 的 messageId/from/reason |
+| Runtime turn | `minion.wake` 的 messages/concurrent；`minion.turn` 的 durationMs、Runner 返回 usage；`minion.error` 的 error/handedBack；`minion.sleep` 的 durationMs |
+| LlmRunner | `model.complete` 的 durationMs/usage，data.step/toolCount/promptCharacters/toolDescriptionCharacters/requestBytes/attempts；`model.retry` 的 attempt/maxRetries/delayMs/error/status；`model.error` 的 error/aborted；`tool.complete` / `tool.error` 的 name/toolCallId（错误另有 error/aborted）；`tool.skipped` 的 name/toolCallId/arguments（前 1000 字符）；`runner.yield` 的 reason（model_done/aborted/max_steps/stalled/maxTokens）/steps |
 | org.restore | `snapshot.restored` 的 snapshotId/targetId；capture/diff 不自动发 snapshot 事件 |
 
 RuntimeEvent 还允许 timestamp/minionId/model 等通用字段；不是每种事件都有每个字段。Runner 的 model.complete 使用**请求时捕获的别名**，避免进行中 configure 把既有 usage 记到新模型。tool.* 是 LlmRunner 的观测；自定义 Runner 直接 invoke 不会自动得到同样工具时长统计。
@@ -200,9 +207,15 @@ RuntimeEvent 还允许 timestamp/minionId/model 等通用字段；不是每种�
 | `modelMs` / `toolMs` | 匹配的 model / tool 完成或错误事件 durationMs 之和；并发会重叠，不应与墙钟直接相加 |
 | `maxConcurrent` | 当前生产路径按 minion.wake 加活跃集合、minion.sleep 移除后的峰值；不是 HTTP 并发数 |
 | `turns` | minion.wake 次数；亦兼容 `turn.start/started` 命名，扩展时别双发造成双计 |
+| `modelRequests` / `failedModelRequests` | model.complete + model.error 次数（含被中断的请求）/ 其中 model.error 次数。一次 wake 可以有多次请求，成本乘数是请求次数而不是 turn 数 |
+| `modelRetries` | model.retry 次数；HTTP 尝试数约等于 modelRequests + modelRetries |
+| `requestsByMinion` / `requestsByModel` | 上述请求按成员/模型别名拆分 |
+| `requestBytes` | 成功请求的请求体 UTF-8 字节数之和（adapter 实测，含工具 schema） |
 | `toolCalls` | 匹配 tool 完成/错误事件次数，含失败尝试，不仅成功动作 |
+| `toolsSkipped` | 因 wake 被中断而未执行的工具调用数（tool.skipped） |
 | `errors` | type 包含 error 或 failed 就加一；同一失败可被不同层记录，不是去重根因数 |
-| `retries` | snapshot.restored 事件次数，**不是 HTTP 重试数** |
+| `restores` | snapshot.restored 事件次数（原 `retries` 字段改名，HTTP 重试见 modelRetries） |
+| `runId` | 构造时传入的 runId（CLI 总会传） |
 | `completed` | 收到 runtime.complete（亦兼容 runtime.completed/task.completed）后为 true |
 | `usage` | 只累加带 usage 的 `model.*` 事件；字段 inputTokens/outputTokens/totalTokens |
 | `byMinion` / `byModel` | 按事件成员/模型别名拆分上述 usage；缺相应键时不会生成对应分组 |
@@ -218,15 +231,16 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 5 个测试文件共 **24 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 6 个测试文件共 **40 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |
 | [runtime.test.ts](../tests/runtime.test.ts) / 13 | 任意名称/别名递归团队；spawn/configure 拒绝未持有/不可转授放大；未连通发送与无关管理拒绝；活动期邮件留待下 turn 且跨成员并发；空闲不轮询/有限死锁；澄清续跑；成员/turn/token 预算；未授权 invoke 与透明状态；历史重置抵挡过期返回；live 配置与失败前 usage；event/aggregate 不双计；contacts 替换和 lifetime 退役额度；请求时别名记账 |
-| [model.test.ts](../tests/model.test.ts) / 3 | 本地假 HTTP 的真实 OpenAIAdapter 往返、tool ID/安全 wire 名和别名路由；坏 JSON/未知工具变反馈；未知 alias 和 HTTP 错误诊断 |
+| [recovery.test.ts](../tests/recovery.test.ts) / 6 | 子成员失败保留历史、挂起到新消息、只通知直接上级；抛错 Runner 的消息按序交还、3 次后 dead letter、retire 返还剩余；预算提醒与到限收尾（在途 send 入队、无新 wake/spawn）；ask_user 恢复后提醒被打断成员；retire 运行中成员返还处理中消息；死锁通知附成员名单 |
+| [model.test.ts](../tests/model.test.ts) / 10 | 本地假 HTTP 的真实 OpenAIAdapter 往返、tool ID/安全 wire 名和别名路由；坏 JSON/未知工具变反馈；未知 alias 和 HTTP 错误诊断；524 与单次超时重试后成功；401/额度类 429/400/过长 Retry-After 不重试；退避期间中断；preflight；失败返回部分历史；重复调用停滞暂停；yieldRequested 时不发请求 |
 | [workspace.test.ts](../tests/workspace.test.ts) / 4 | 真实临时文件精确编辑/区间读取/头尾截断；shell 输出/超时/abort；脏 tracked/staged/untracked 快照保持 HEAD/branch/index；unborn Git、非 Git fallback、noop |
-| [composition.test.ts](../tests/composition.test.ts) / 3 | 账本 usage 单计、并发/耗时/价格/字符与文件；restore 管理校验在文件变更之前；真实 LlmRunner 澄清取消后 tool 协议完整并续跑 |
-| [cli.test.ts](../tests/cli.test.ts) / 1 | before hook 编译 dist 并复制提示词；子进程执行编译 CLI，经本地假 HTTP 调文件工具、最终交付，核对产物/state/events/summary |
+| [composition.test.ts](../tests/composition.test.ts) / 5 | 账本 usage 单计、并发/耗时/价格/字符与文件；紧凑 org 结果与 8/11 个工具；runId 与请求/重试/字节/跳过计数；restore 管理校验在文件变更之前；真实 LlmRunner 澄清取消后 tool 协议完整并续跑 |
+| [cli.test.ts](../tests/cli.test.ts) / 2 | before hook 编译 dist 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、latest.json、state/events/summary 与 13 个工具；缺凭据变量时退出 1 且不建 .claw |
 
 建议改动后运行 `npm run check && npm run build`，再跑 `npm run demo`；改 CLI 还查 `node dist/cli/index.js --help`。测试会建临时文件/运行 shell/Git，但不需要真实密钥。CLI 测试本身也运行 tsc，不改变“项目 typecheck 只 include src”的事实。
 
@@ -285,12 +299,13 @@ export const echoCapability: Capability = {
 ## 10. 已知限制与证据边界
 
 - Stage 4 外部 Agent CLI / MCP / Web UI 未实现；没有远程调度、持久化任务重载、多租户或完整插件系统。
-- 当前只提供非流式 Chat Completions 兼容适配器，没有流式输出、自动 HTTP 重试、独立 HTTP 超时、上下文压缩/精确 Token 预估；取消依赖 AbortSignal。兼容性以端点实际行为为准。
+- 当前只提供非流式 Chat Completions 兼容适配器，没有流式输出、上下文压缩/精确 Token 预估；重试只覆盖单次请求边界，没有跨别名自动故障转移（换模型由上级成员通过 org.configure 决定）；取消依赖 AbortSignal。兼容性以端点实际行为为准。
+- 失败挂起、dead letter、排队消息都只在内存与 state.json 中可见，没有持久 outbox，也不能从 state 重启恢复。
 - 所有成员共享一个目录，没有事务/单文件写锁/OS 沙箱；prime 提示的单写者是一种协作约定。Shell 可触及宿主机，网络/进程/外部副作用不被快照撤销。
 - 退役不递归清理后代，运行状态不支持重启恢复；不响应中断的 Runner/工具可能让等待结束变慢或挂起。
 - git-shadow 依赖可读写权限，恢复非原子、无全局暂停、排除项不按任意 .gitignore 解释；可能写入 Git object 库但不普通 commit，备份不自动 GC，重要工作区先做独立备份。
 - 输出截断保留数与最终含提示文本长度不同；文件编辑上限 16 MiB，大文件要用范围/外部工具。diff 是摘要而非 patch。
-- 账本无 runId、无秘密脱敏/加密/防篡改；计数不等价供应商账单。自定义组件若不发标准事件，部分指标为空或低估。
+- 账本无秘密脱敏/加密/防篡改；计数不等价供应商账单。自定义组件若不发标准事件，部分指标为空或低估。
 - 已有自动测试与离线/本地假 HTTP 证据；没有凭据支撑的真实模型质量、组织自发性、速度或成本优势结论。更大团队不保证更快更省。
 
 ## 11. 文档维护清单

@@ -1,16 +1,23 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import type {
-  JsonObject, Message, Minion, MinionSpec, RuntimeEvent, RuntimeLimits,
+  JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
   RuntimeOptions, RuntimePort, RuntimeResult, Usage,
 } from '../types/index.js';
 
-type Actor = { minion: Minion; revision: number; controller?: AbortController };
+/**
+ * suspended: the last wake failed; the minion sleeps until it receives a new message.
+ * claimed: messages taken by the running wake (returned as in-progress work if it is retired).
+ */
+type Actor = { minion: Minion; revision: number; controller?: AbortController; suspended?: boolean; claimed?: Message[] };
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-const defaults: Required<RuntimeLimits> = {
+const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
   maxMinions: 32, maxConcurrent: 4, maxTurns: 100, maxTokens: 100_000, maxDeadlockWakeups: 1,
 };
+/** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
+const MAX_DELIVERY_ATTEMPTS = 3;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const clip = (text: string, size: number): string => text.length > size ? `${text.slice(0, size)}…` : text;
 
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
 export class Runtime implements RuntimePort {
@@ -21,11 +28,17 @@ export class Runtime implements RuntimePort {
   private readonly limits: Required<RuntimeLimits>;
   private readonly usage = zeroUsage();
   private readonly actorUsage = new Map<string, Usage>();
+  private readonly deliveryAttempts = new Map<string, number>();
+  private readonly deadLetters: Array<{ message: Message; reason: string }> = [];
+  /** Minions whose wake was cut by a user-question pause; nudged on resume. */
+  private readonly interrupted = new Set<string>();
   private root = '';
   private nextId = 0;
   private nextMessage = 0;
   private turns = 0;
   private deadlockWakeups = 0;
+  private tokensExhausted = false;
+  private tokenWarned = false;
   private phase: 'running' | 'waiting' | 'completed' | 'stopped' = 'running';
   private output?: string;
   private question?: string;
@@ -37,9 +50,12 @@ export class Runtime implements RuntimePort {
 
   constructor(private readonly options: RuntimeOptions) {
     this.registry = new CapabilityRegistry(options.capabilities);
-    this.limits = { ...defaults, ...options.limits };
+    const supplied = Object.fromEntries(Object.entries(options.limits ?? {}).filter(([, value]) => value !== undefined));
+    const merged = { ...defaults, ...supplied } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
+    this.limits = { ...merged, warnTokens: merged.warnTokens ?? Math.floor(merged.maxTokens * 0.8) };
     for (const [key, value] of Object.entries(this.limits)) {
-      if (!Number.isFinite(value) || !Number.isInteger(value) || value < (key === 'maxDeadlockWakeups' ? 0 : 1)) {
+      const minimum = key === 'maxDeadlockWakeups' || key === 'warnTokens' ? 0 : 1;
+      if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
         throw new Error(`Invalid runtime limit ${key}: ${value}`);
       }
     }
@@ -65,6 +81,7 @@ export class Runtime implements RuntimePort {
 
   async spawn(actorId: string, spec: MinionSpec): Promise<Minion> {
     const parent = this.authorize(actorId, 'org.spawn');
+    if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     this.validateSpec(spec);
     this.registry.assertDelegable(parent.minion.capabilities, spec.capabilities);
     if (this.actors.size >= this.limits.maxMinions) {
@@ -100,17 +117,24 @@ export class Runtime implements RuntimePort {
     return this.view(target);
   }
 
-  async retire(actorId: string, targetId: string): Promise<void> {
+  async retire(actorId: string, targetId: string): Promise<RetireResult> {
     this.authorize(actorId, 'org.retire');
     const target = this.managed(actorId, targetId);
+    // Queued and in-progress work is returned to the retiring manager (and recorded) instead of vanishing.
+    const undelivered = this.mail.drain(targetId);
+    const inProgress = structuredClone(target.claimed ?? []);
+    for (const message of inProgress) this.deadLetter(message, `recipient ${targetId} retired mid-wake`);
+    for (const message of undelivered) this.deadLetter(message, `recipient ${targetId} retired`);
     target.minion.status = 'retired';
+    target.suspended = false;
     target.revision++;
     target.controller?.abort('retired');
     this.mail.remove(targetId);
-    this.emit({ type: 'minion.retire', minionId: targetId, data: { actorId } });
+    this.emit({ type: 'minion.retire', minionId: targetId, data: { actorId, undelivered: undelivered.length, inProgress: inProgress.length } });
     if (targetId === this.root) this.stop('root retired');
     this.changed();
     await this.persistence;
+    return { undelivered, inProgress };
   }
 
   connect(actorId: string, leftId: string, rightId: string): void {
@@ -137,6 +161,9 @@ export class Runtime implements RuntimePort {
     if (!question.trim()) throw new Error('Question must not be empty');
     this.phase = 'waiting'; this.question = question; this.askingActor = actorId;
     this.emit({ type: 'user.question', minionId: actorId, data: { question } });
+    for (const actor of this.actors.values()) {
+      if (actor.controller && actor.minion.id !== actorId) this.interrupted.add(actor.minion.id);
+    }
     this.abortActive('waiting for user');
     this.changed();
   }
@@ -154,7 +181,7 @@ export class Runtime implements RuntimePort {
     const target = this.managed(actorId, targetId);
     target.revision++;
     target.minion.history = [];
-    this.mail.drain(targetId);
+    for (const message of this.mail.drain(targetId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
     this.enqueue('system', targetId, `History reset after restore. Lesson: ${lesson}`);
     this.emit({ type: 'history.reset', minionId: targetId, data: { actorId, lesson } });
@@ -177,6 +204,14 @@ export class Runtime implements RuntimePort {
     this.phase = 'running'; this.question = undefined; this.askingActor = undefined;
     this.deadlockWakeups = 0;
     this.enqueue('user', recipient, content);
+    // Minions cut off by the pause keep their history but would otherwise sleep forever.
+    for (const id of this.interrupted) {
+      const actor = this.actors.get(id);
+      if (id !== recipient && actor && actor.minion.status !== 'retired' && !actor.suspended && !this.mail.pending(id)) {
+        this.enqueue('system', id, 'Your previous wake was interrupted while the user was asked a question. Continue your task from where it stopped.');
+      }
+    }
+    this.interrupted.clear();
     this.emit({ type: 'user.resume', minionId: recipient });
     this.changed();
     return this.run();
@@ -192,17 +227,18 @@ export class Runtime implements RuntimePort {
 
   private async drive(): Promise<RuntimeResult> {
     while (this.phase === 'running') {
-      if (this.usage.totalTokens >= this.limits.maxTokens) { this.stop('maxTokens'); break; }
-      const ready = [...this.actors.values()].filter(actor =>
-        actor.minion.status !== 'retired' && !this.active.has(actor.minion.id) && this.mail.pending(actor.minion.id));
-      for (const actor of ready) {
-        if (this.phase !== 'running' || this.active.size >= this.limits.maxConcurrent) break;
-        if (this.turns >= this.limits.maxTurns) break;
-        this.turns++;
-        const id = actor.minion.id;
-        // Defer execution until the active slot is registered (self-send remains nonreentrant).
-        const task = Promise.resolve().then(() => this.execute(actor)).finally(() => { this.active.delete(id); });
-        this.active.set(id, task);
+      // After the token budget is reached, running wakes drain (finish their current step) but nothing new starts.
+      if (!this.tokensExhausted) {
+        const ready = [...this.actors.values()].filter(actor => this.schedulable(actor) && !this.active.has(actor.minion.id));
+        for (const actor of ready) {
+          if (this.phase !== 'running' || this.tokensExhausted || this.active.size >= this.limits.maxConcurrent) break;
+          if (this.turns >= this.limits.maxTurns) break;
+          this.turns++;
+          const id = actor.minion.id;
+          // Defer execution until the active slot is registered (self-send remains nonreentrant).
+          const task = Promise.resolve().then(() => this.execute(actor)).finally(() => { this.active.delete(id); });
+          this.active.set(id, task);
+        }
       }
       if (this.active.size) {
         // New mail/spawns can use free slots while another minion is still running.
@@ -213,12 +249,13 @@ export class Runtime implements RuntimePort {
         continue;
       }
       if (this.phase !== 'running') break;
+      if (this.tokensExhausted) { this.stop('maxTokens'); break; }
       if (this.turns >= this.limits.maxTurns) { this.stop('maxTurns'); break; }
-      if ([...this.actors.values()].some(actor => this.mail.pending(actor.minion.id))) continue;
+      if ([...this.actors.values()].some(actor => this.schedulable(actor))) continue;
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
       this.deadlockWakeups++;
       this.emit({ type: 'runtime.deadlock', minionId: this.root, data: { wakeup: this.deadlockWakeups } });
-      this.enqueue('system', this.root, 'All minions are idle and the task has not been delivered. Resolve the deadlock, ask the user if needed, or deliver the result.');
+      this.enqueue('system', this.root, `All minions are idle and the task has not been delivered.${this.roster()}\nResolve it (message, reconfigure or retire members), ask the user if needed, or deliver the result.`);
       this.changed();
     }
     await Promise.all(this.active.values());
@@ -233,20 +270,26 @@ export class Runtime implements RuntimePort {
     const revision = actor.revision;
     const controller = new AbortController();
     actor.controller = controller;
+    actor.claimed = messages;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
     this.changed();
     let modelUsageReported = false;
+    let responsesAfterLimit = 0;
     const emitFromRunner = (event: RuntimeEvent): void => {
       if (event.type === 'model.complete' && event.usage) {
         modelUsageReported = true;
         this.addUsage(id, event.usage);
+        // Backstop for runners that ignore yieldRequested: after the limit, one in-flight response
+        // per wake is expected; a second one means a request was started past the limit.
+        if (this.tokensExhausted && ++responsesAfterLimit >= 2) controller.abort('maxTokens');
         this.changed();
-        if (this.usage.totalTokens >= this.limits.maxTokens && this.phase === 'running') this.stop('maxTokens');
       }
       this.emit({ model: actor.minion.model, ...event, minionId: id });
     };
+    const current = (): boolean => revision === actor.revision && actor.minion.status !== 'retired';
+    let failure: { error: string; handBack: Message[] } | undefined;
     try {
       const runtime = this;
       const context = {
@@ -256,6 +299,7 @@ export class Runtime implements RuntimePort {
         workspace: this.options.workspace,
         signal: controller.signal,
         emit: emitFromRunner,
+        yieldRequested: () => runtime.tokensExhausted ? 'maxTokens' : undefined,
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
           this.assertRunning();
@@ -268,30 +312,83 @@ export class Runtime implements RuntimePort {
       };
       const result = await this.options.runner.run(context);
       if (result.usage && !modelUsageReported) this.addUsage(id, result.usage);
-      if (revision === actor.revision && actor.minion.status !== 'retired') {
+      if (current()) {
+        // Returned history holds the consumed messages and every completed step, even when the wake failed.
         actor.minion.history = result.history ? structuredClone(result.history) : [
           ...actor.minion.history,
           ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}` })),
           ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
         ];
+        if (result.text !== undefined) actor.minion.note = clip(result.text, 240);
+        if (result.error !== undefined && !controller.signal.aborted) failure = { error: result.error, handBack: [] };
+        else if (result.error === undefined) delete actor.minion.lastError;
       }
       this.emit({ type: 'minion.turn', minionId: id, model: actor.minion.model, durationMs: Date.now() - started, usage: result.usage });
     } catch (error) {
-      if (!controller.signal.aborted) {
-        this.emit({ type: 'minion.error', minionId: id, data: { error: errorText(error) } });
-        if (id === this.root) this.stop(`runner error: ${errorText(error)}`);
-        else if (this.phase === 'running') this.enqueue('system', this.root, `Minion ${id} failed: ${errorText(error)}`);
-      } else if (this.isWaiting() && id !== this.askingActor && revision === actor.revision && actor.minion.status !== 'retired') {
-        for (const message of messages) this.mail.enqueue(message);
-      }
+      // A throwing runner committed no history, so its messages are handed back rather than lost.
+      if (!controller.signal.aborted) failure = { error: errorText(error), handBack: current() ? messages : [] };
+      else if (this.isWaiting() && id !== this.askingActor && current()) this.mail.requeue(id, messages);
     } finally {
-      if (actor.controller === controller) actor.controller = undefined;
-      if (actor.minion.status !== 'retired') actor.minion.status = this.mail.pending(id) ? 'queued' : 'idle';
+      if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; }
+      if (failure) this.fail(actor, failure.error, failure.handBack);
+      if (actor.minion.status !== 'retired') {
+        actor.minion.status = actor.suspended ? 'failed' : this.mail.pending(id) ? 'queued' : 'idle';
+      }
       this.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started });
       this.changed();
     }
   }
 
+  /** Failed wake: keep messages (bounded), suspend the minion and tell the nearest live manager. */
+  private fail(actor: Actor, error: string, handBack: Message[]): void {
+    const id = actor.minion.id;
+    actor.minion.lastError = clip(error, 1000);
+    this.emit({ type: 'minion.error', minionId: id, data: { error, handedBack: handBack.length } });
+    if (id === this.root) { this.stop(`runner error: ${error}`); return; }
+    const kept: Message[] = [];
+    for (const message of handBack) {
+      const attempts = (this.deliveryAttempts.get(message.id) ?? 0) + 1;
+      this.deliveryAttempts.set(message.id, attempts);
+      if (attempts >= MAX_DELIVERY_ATTEMPTS) this.deadLetter(message, `${attempts} failed wakes: ${clip(error, 200)}`);
+      else kept.push(message);
+    }
+    if (kept.length) this.mail.requeue(id, kept);
+    actor.suspended = true;
+    if (this.phase !== 'running' && this.phase !== 'waiting') return;
+    const queued = kept.length ? ` ${kept.length} unprocessed message(s) stay queued for it.` : '';
+    this.enqueue('system', this.manager(actor), `Minion ${id} (${clip(actor.minion.name, 60)}) failed: ${clip(error, 600)}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with org.configure first, or org.retire it (returns its unfinished messages) and reassign the work.`);
+  }
+
+  private schedulable(actor: Actor): boolean {
+    return actor.minion.status !== 'retired' && !actor.suspended && this.mail.pending(actor.minion.id) > 0;
+  }
+  /** Nearest live ancestor: failures go to whoever manages the minion, not always to the initial one. */
+  private manager(actor: Actor): string {
+    let id = actor.minion.parentId;
+    while (id) {
+      const parent = this.actors.get(id);
+      if (!parent) break;
+      if (parent.minion.status !== 'retired') return id;
+      id = parent.minion.parentId;
+    }
+    return this.root;
+  }
+  /** Compact member summary so a deadlock notice is actionable without an extra org.list request. */
+  private roster(): string {
+    const members = [...this.actors.values()].filter(actor => actor.minion.id !== this.root && actor.minion.status !== 'retired');
+    if (!members.length) return '';
+    const lines = members.slice(0, 20).map(({ minion, suspended }) => {
+      const pending = this.mail.pending(minion.id);
+      const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet';
+      return `- ${minion.id} "${clip(minion.name, 40)}" ${minion.status}${pending ? `, ${pending} queued` : ''}; ${detail}`;
+    });
+    if (members.length > 20) lines.push(`- ... ${members.length - 20} more (org.list)`);
+    return `\nMembers:\n${lines.join('\n')}`;
+  }
+  private deadLetter(message: Message, reason: string): void {
+    this.deadLetters.push({ message: structuredClone(message), reason });
+    this.emit({ type: 'mailbox.dead_letter', minionId: message.to, data: { messageId: message.id, from: message.from, reason } });
+  }
   private create(spec: MinionSpec, parentId?: string): Actor {
     const id = `minion-${this.nextId++}`;
     const minion: Minion = { ...structuredClone(spec), id, parentId, status: 'idle', history: [] };
@@ -344,9 +441,11 @@ export class Runtime implements RuntimePort {
   }
   private enqueue(from: string, to: string, content: string, metadata?: JsonObject): void {
     if (typeof content !== 'string') throw new Error('Message content must be a string');
+    const actor = this.liveActor(to);
     const message: Message = { id: `message-${this.nextMessage++}`, from, to, content, metadata, timestamp: new Date().toISOString() };
     this.mail.enqueue(message);
-    const actor = this.liveActor(to);
+    // A new message is the explicit signal that ends a failure suspension.
+    actor.suspended = false;
     if (actor.minion.status !== 'running') actor.minion.status = 'queued';
     this.emit({ type: 'mailbox.send', minionId: from, data: { to, messageId: message.id, content, metadata } });
     this.wakeup?.();
@@ -360,6 +459,23 @@ export class Runtime implements RuntimePort {
       const amount = usage[key];
       if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
     }
+    this.checkBudget();
+  }
+  /** Soft token limit: warn the initial minion once, then drain at the limit instead of aborting in-flight steps. */
+  private checkBudget(): void {
+    const used = this.usage.totalTokens;
+    const { maxTokens, warnTokens } = this.limits;
+    if (!this.tokensExhausted && used >= maxTokens) {
+      this.tokensExhausted = true;
+      this.emit({ type: 'budget.tokens', data: { used, maxTokens } });
+      this.wakeup?.();
+    } else if (!this.tokenWarned && warnTokens > 0 && used >= warnTokens && used < maxTokens) {
+      this.tokenWarned = true;
+      this.emit({ type: 'budget.warning', data: { used, warnTokens, maxTokens } });
+      if (this.phase === 'running' && this.actors.get(this.root)?.minion.status !== 'retired') {
+        this.enqueue('system', this.root, `Token budget notice: ${used} of ${maxTokens} tokens used. At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete.`);
+      }
+    }
   }
   private emit(event: RuntimeEvent): void {
     try { this.options.telemetry?.emit({ timestamp: new Date().toISOString(), ...event }); }
@@ -367,11 +483,16 @@ export class Runtime implements RuntimePort {
   }
   private changed(): void {
     if (!this.options.persistState) return;
+    const preview = (message: Message) => ({ id: message.id, from: message.from, to: message.to, content: clip(message.content, 300) });
+    const queued = [...this.actors.keys()].flatMap(id => this.mail.peek(id)).slice(0, 100).map(preview);
     const state: JsonObject = {
       rootId: this.root, status: this.phase, minions: this.list(), turns: this.turns,
       usage: { ...this.usage }, usageByMinion: Object.fromEntries([...this.actorUsage].map(([id, usage]) => [id, { ...usage }])),
       pendingMessages: Object.fromEntries([...this.actors.keys()].map(id => [id, this.mail.pending(id)])),
-      limits: { ...this.limits }, deadlockWakeups: this.deadlockWakeups,
+      queuedMessages: queued,
+      deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
+      limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted },
+      deadlockWakeups: this.deadlockWakeups,
       output: this.output, question: this.question, reason: this.reason,
     };
     this.persistence = this.persistence.then(() => this.options.persistState!(state)).catch(error => {
