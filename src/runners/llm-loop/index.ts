@@ -8,11 +8,92 @@ const WIRE_FOLD_THRESHOLD_CHARS = 80_000;
 const WIRE_FOLD_KEEP_RECENT = 6;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
-/** Mechanism facts every minion needs, whatever instructions its creator wrote. */
-const protocolFor = (hasSend: boolean): string => hasSend
-  ? 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites or redundant checks; once your work meets the goal and passes one focused check, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.'
-  : 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites or redundant checks; once your work meets the goal and passes one focused check, reply concisely without tool calls to finish this wake immediately. Batch independent tool calls in one reply.';
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
+
+/**
+ * Assemble a capability-gated, domain-agnostic system prompt for any minion at any depth.
+ * Static protocols come before dynamic status lines so prompt prefix caching stays warm across steps.
+ */
+export function buildSystemPrompt(
+  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'teamSummary'>,
+  options: { step: number; maxSteps: number },
+): string {
+  const capNames = new Set(context.capabilities.map(c => c.name));
+  const has = (name: string): boolean => capNames.has(name);
+  const canDelegate = has('org.spawn') || has('org.configure');
+  const hasSend = has('org.send');
+  const hasComplete = has('org.complete');
+  const hasWorkspace = [...capNames].some(name => name.startsWith('workspace.'));
+
+  const sections: string[] = [
+    context.minion.instructions,
+    `Current actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}`,
+  ];
+
+  const protocol: string[] = [
+    `Runtime: replying without tool calls ends this wake and puts you to sleep until a new message arrives—never poll for others' work. Be proportional and fast: batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant verification commands (one focused check is enough once verified).`,
+  ];
+
+  if (canDelegate) {
+    const waitHint = has('org.wait')
+      ? ' Batch org.wait in the very same reply as org.spawn to sleep until workers finish and wake once with all reports.'
+      : '';
+    const connectHint = has('org.connect') ? ' Establish contacts via org.connect before direct peer-to-peer messages.' : '';
+    const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
+    protocol.push(
+      `Delegation: survey only top-level structure/scope in 1–2 quick steps—do NOT read every sub-unit's details or run per-unit diagnostics yourself before delegating. When work naturally divides into multiple independent units, spawn specialized parallel minions immediately (even if units look concise, parallel minions generate and verify concurrently instead of stacking serial latency; assign one writer per file at a time); delegate org.spawn (delegable: true) to a sub-manager when a sub-scope itself splits further. Grant each minion only the capabilities it needs (delegable defaults to false), pick model aliases proportionally to sub-task difficulty, and tell workers to report concise paths/findings via org.send with yield:true.${waitHint}${connectHint}${listHint}`,
+    );
+  }
+
+  if (hasWorkspace) {
+    const toolsHint = has('workspace.read') && has('workspace.edit')
+      ? ' Prefer workspace.read (returns line numbers), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over rewriting whole files or using shell for file inspection.'
+      : '';
+    const shellHint = has('workspace.shell') ? ' Treat shell commands as direct actions, not a sandbox.' : '';
+    protocol.push(
+      `Workspace: keep artifacts in the shared workspace using relative paths, and exchange short intent plus file paths/line ranges instead of copying long contents.${toolsHint}${shellHint}`,
+    );
+  }
+
+  if (hasSend && !hasComplete) {
+    protocol.push('Reporting: once your assigned work meets its goal and passes one focused check, report concisely via org.send with yield:true to sleep immediately.');
+  } else if (hasSend && hasComplete) {
+    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply (or report via org.send with yield:true when reporting to an upstream minion).');
+  } else if (hasComplete) {
+    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply.');
+  } else {
+    protocol.push('Completion: once your work meets its goal and passes one focused check, reply concisely without tool calls to end this wake immediately.');
+  }
+
+  if (has('org.ask_user')) {
+    protocol.push('Clarification: call org.ask_user only when genuinely blocked on user intent or ambiguity, then yield.');
+  }
+  if (has('org.snapshot')) {
+    protocol.push('Snapshots: capture a snapshot before risky workspace edits; restore cannot undo external/network side effects, and on rollback keep a short lesson rather than the failed conversation.');
+  }
+
+  sections.push(protocol.join('\n'));
+
+  if (canDelegate) {
+    const meta: string[] = [];
+    const delegable = context.minion.capabilities.filter(g => g.delegable).map(g => g.name);
+    if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);
+    if (context.availableModels?.length) meta.push(`Available model aliases: ${context.availableModels.join(', ')}`);
+    if (meta.length) sections.push(meta.join('\n'));
+  }
+
+  const dynamic: string[] = [];
+  const team = context.teamSummary?.();
+  if (team) dynamic.push(`Live teammates: ${team}`);
+  if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
+    dynamic.push(
+      `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete, ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,
+    );
+  }
+  if (dynamic.length) sections.push(dynamic.join('\n'));
+
+  return sections.join('\n\n');
+}
 
 function toolText(value: unknown): string {
   const text = typeof value === 'string' ? value : JSON.stringify(value) ?? 'null';
@@ -113,22 +194,9 @@ export class LlmRunner implements Runner {
         if (extra.length) { appendMessages(extra); stalled = 0; }
       }
       // Rebuild instructions on each request so self-reconfiguration and team changes take effect immediately.
-      const team = context.teamSummary?.();
-      const canDelegate = context.capabilities.some(c => c.name === 'org.spawn' || c.name === 'org.configure');
-      const delegable = canDelegate
-        ? context.minion.capabilities.filter(g => g.delegable).map(g => g.name)
-        : [];
-      const delegableLine = delegable.length ? `\nDelegable capabilities: ${delegable.join(', ')}` : '';
-      const modelsLine = canDelegate && context.availableModels?.length
-        ? `\nAvailable model aliases: ${context.availableModels.join(', ')}`
-        : '';
-      const hasSend = context.capabilities.some(c => c.name === 'org.send');
-      const finalStepNote = this.maxSteps > 1 && step === this.maxSteps - 1
-        ? `\nFinal step (${step + 1}/${this.maxSteps}) of this wake: ${hasSend ? 'deliver via org.complete, report via org.send(yield:true), or yield cleanly' : 'deliver via org.complete or reply without tool calls to finish cleanly'}.`
-        : '';
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${modelsLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${protocolFor(hasSend)}`,
+        content: buildSystemPrompt(context, { step, maxSteps: this.maxSteps }),
       };
       const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;

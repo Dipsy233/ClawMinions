@@ -140,7 +140,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 <content>
 ```
 
-这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求临时在历史前放 system 消息：当前 instructions，随后是 `Current actor: <name> (<id>)` 与 `Workspace: <workspace>`。临时生成的 system 消息不写入返回历史；已有历史中的 system 消息不会被清除。
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装 system 消息，顺序为「静态优先、动态置尾」以保持前缀缓存命中：当前 instructions → `Current actor` / `Workspace` → 按当前持有能力动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`）→ 委派者的 `Delegable capabilities` / `Available model aliases` → 末尾动态行（`Live teammates`、`Final step`）。临时生成的 system 消息不写入返回历史；已有历史中的 system 消息不会被清除。
 
 每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
 
@@ -173,7 +173,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
 
-每次请求的 system 消息末尾都追加一行固定的机制说明：不带工具调用的回复会结束本次 wake，成员会休眠到有新消息，不要轮询别人的产出；独立的工具调用放在同一次回复里。这一行对所有成员生效，包括由模型创建、没有 prime 提示的成员。
+每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的总包、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。
 
 Runtime 的 ask_user/complete 会取消活动 wake；runner 返回部分用量与协议有效历史。resetHistory 则清除目标历史/旧 inbox、增加 revision、取消目标 wake，再排入一条 lesson 唤醒；即使旧 runner 返回历史，Runtime 也依据 revision 丢弃旧历史，避免污染重试。runner 自身不做快照恢复或 revision 管理。
 

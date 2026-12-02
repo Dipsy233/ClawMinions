@@ -1,6 +1,6 @@
 {
   "name": "clawminions",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "private": true,
   "type": "module",
   "description": "Thin, dynamically delegated multi-agent runtime",

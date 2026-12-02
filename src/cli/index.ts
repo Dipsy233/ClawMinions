@@ -105,7 +105,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   process.once('SIGTERM', stop);
   let reader: ReturnType<typeof createInterface> | undefined;
   try {
-    await runtime.start({ name: 'initial', instructions: `${instructions}\n\nConfigured model aliases: ${Object.keys(config.models).join(', ')}`, model: config.defaultModel, capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: goal });
+    await runtime.start({ name: 'initial', instructions, model: config.defaultModel, capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: goal });
     let result = await runtime.run();
     while (result.status === 'waiting') {
       stdout.write(`\n${result.question ?? 'The team needs your input.'}\n`);
