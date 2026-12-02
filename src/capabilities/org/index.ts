@@ -56,7 +56,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       }
       return ctx.runtime.list().map(compactMember);
     }),
-    tool('org.spawn', 'Spawn a minion with a delegable capability subset (delegable defaults false). Parent-child auto-connect; contacts takes extra peer IDs. Batch org.wait after parallel spawns.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
+    tool('org.spawn', 'Spawn a minion with a delegable capability subset (delegable defaults false; include org.send if it should message back). Parent-child auto-connect; batch org.wait after parallel spawns.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       const spec: MinionSpec = { ...(args as unknown as MinionSpec), capabilities: normalizeGrants(args.capabilities) };
       return compactMember(await ctx.runtime.spawn(ctx.minionId, spec));

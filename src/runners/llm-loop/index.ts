@@ -9,7 +9,9 @@ const WIRE_FOLD_KEEP_RECENT = 6;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 /** Mechanism facts every minion needs, whatever instructions its creator wrote. */
-const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites of the same file; once your artifact meets the goal, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.';
+const protocolFor = (hasSend: boolean): string => hasSend
+  ? 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites or redundant checks; once your work meets the goal and passes one focused check, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.'
+  : 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites or redundant checks; once your work meets the goal and passes one focused check, reply concisely without tool calls to finish this wake immediately. Batch independent tool calls in one reply.';
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 function toolText(value: unknown): string {
@@ -117,12 +119,13 @@ export class LlmRunner implements Runner {
         ? context.minion.capabilities.filter(g => g.delegable).map(g => g.name)
         : [];
       const delegableLine = delegable.length ? `\nDelegable capabilities: ${delegable.join(', ')}` : '';
+      const hasSend = context.capabilities.some(c => c.name === 'org.send');
       const finalStepNote = this.maxSteps > 1 && step === this.maxSteps - 1
-        ? `\nFinal step (${step + 1}/${this.maxSteps}) of this wake: deliver via org.complete, report via org.send(yield:true), or yield cleanly.`
+        ? `\nFinal step (${step + 1}/${this.maxSteps}) of this wake: ${hasSend ? 'deliver via org.complete, report via org.send(yield:true), or yield cleanly' : 'deliver via org.complete or reply without tool calls to finish cleanly'}.`
         : '';
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${PROTOCOL}`,
+        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${protocolFor(hasSend)}`,
       };
       const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;

@@ -276,3 +276,41 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
   assert.equal(history[2]!.content, big, 'original persisted history is not mutated');
 });
 
+test('adapter maps dotted tool names to readable wire names and falls back to hash on collision', async t => {
+  const sentTools: string[][] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const names = body.tools.map((tool: any) => tool.function.name);
+    sentTools.push(names);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: names[0], arguments: '{}' } }] } }],
+      usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false } });
+  const normal = await adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [{ name: 'workspace.read', description: 'read', parameters: { type: 'object' } }],
+  });
+  assert.deepEqual(sentTools[0], ['workspace__read']);
+  assert.equal(normal.message.toolCalls?.[0]?.name, 'workspace.read');
+
+  const collided = await adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [
+      { name: 'workspace.read', description: 'dotted', parameters: { type: 'object' } },
+      { name: 'workspace__read', description: 'underscored', parameters: { type: 'object' } },
+    ],
+  });
+  assert.match(sentTools[1]![0]!, /^claw_[a-f0-9]{56}$/);
+  assert.equal(sentTools[1]![1], 'workspace__read');
+  assert.equal(collided.message.toolCalls?.[0]?.name, 'workspace.read');
+});
+

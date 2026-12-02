@@ -440,7 +440,7 @@ export class Runtime implements RuntimePort {
       }
       if (!waiter.waitingFor && waiter.minion.status !== 'retired' && !waiter.suspended) {
         if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
-          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}). Continue with the next step.`);
+          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
         } else {
           this.wakeup?.();
         }
@@ -580,7 +580,9 @@ export class Runtime implements RuntimePort {
         // Also alert active workers so they stop extra polish loops and report back before the shared budget runs out.
         for (const actor of this.actors.values()) {
           if (actor.minion.id !== this.root && actor.minion.status === 'running') {
-            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Wrap up now and report your result via org.send with yield:true without extra polish loops.`);
+            const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
+            const action = hasSend ? 'report your result via org.send with yield:true' : 'reply concisely without tool calls to finish this wake';
+            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Wrap up now and ${action} without extra checks.`);
           }
         }
       }
