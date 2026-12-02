@@ -99,7 +99,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const limits = maxTokensOverride !== undefined
     ? { ...config.limits, maxTokens: maxTokensOverride, warnTokens: Math.floor(maxTokensOverride * 0.8) }
     : config.limits;
-  const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits, persistState: (state) => telemetry.persistState(state) });
+  const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits, validModels: Object.keys(config.models), persistState: (state) => telemetry.persistState(state) });
   const stop = () => runtime.stop('Interrupted by user');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

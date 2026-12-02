@@ -64,6 +64,8 @@ export interface RunnerContext {
   checkpoint?(history: ChatMessage[], text?: string): void;
   /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
   teamSummary?(): string | undefined;
+  /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */
+  availableModels?: string[];
 }
 export interface RunnerResult {
   text?: string;
@@ -137,6 +139,8 @@ export interface RuntimeOptions {
   capabilities: Capability[];
   telemetry?: Telemetry;
   limits?: RuntimeLimits;
+  /** Optional list of configured model aliases; if supplied, start/spawn/configure reject unknown aliases immediately. */
+  validModels?: string[];
   /** If supplied, runtime persists transparent org snapshot after state changes. */
   persistState?: (state: JsonObject) => void | Promise<void>;
 }
