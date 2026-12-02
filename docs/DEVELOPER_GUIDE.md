@@ -109,7 +109,8 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--workspace path` | 进程 cwd；相对路径用 resolve 变绝对路径，作为共享文件目录 |
 | `--snapshot noop\|git-shadow` | 覆盖 config.snapshot；否则配置，再否则 noop |
 | `--max-tokens N` | 覆盖 `limits.maxTokens`（并按 80% 重算 `warnTokens`） |
-| `--verbose` | 向 stderr 输出轻量事件（含步数、Token、耗时与工具名/错误） |
+| `--log path` | 额外将带时间戳的可读事件日志写入指定路径（默认始终写入 `.claw/runs/<runId>/run.log`） |
+| `--verbose` | 显式将实时事件流镜像输出到 stderr（默认仅写日志文件，保持终端清爽） |
 | 其他非选项参数 | 用空格连接为 goal，首尾 trim；建议将目标整体引用 |
 
 选项缺值或下一项以 `--` 开头会报错；未知 `--*` 报错；没有 `--` 结束选项模式，也不支持 `--config=...`。除了 `-h`，单短横线文本并非统一短选项。无目标时打印帮助、返回 1。

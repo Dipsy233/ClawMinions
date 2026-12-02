@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, stderr } from 'node:process';
@@ -42,8 +43,8 @@ export function buildModelHints(models: Record<string, ModelConfig>): Record<str
 
 const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
-Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--verbose] "goal"
-       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--verbose] ["answer or follow-up"]
+Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--log path] [--verbose] "goal"
+       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--log path] [--verbose] ["answer or follow-up"]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        npm start -- --config claw.config.local.json "goal"
 
@@ -52,13 +53,15 @@ Options:
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: config or noop)
   --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
+  --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path
-  --verbose          Print minion/tool/model event names to stderr
+  --verbose          Mirror event log to stderr in real time (default: quiet terminal, log to file only)
   --help             Print this help without accessing models
 
 Copy claw.config.example.json to claw.config.local.json, select model aliases,
 and set the referenced API key environment variables (checked for every alias
-before the run starts). Each run writes .claw/runs/<runId>/ and .claw/latest.json.
+before the run starts). Each run writes .claw/runs/<runId>/ (including run.log)
+and .claw/latest.json.
 Model output and shell commands are not a sandbox; use a suitable host environment.
 `;
 
@@ -70,18 +73,20 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   let workspace = process.cwd();
   let snapshotMode: 'noop' | 'git-shadow' | undefined;
   let maxTokensOverride: number | undefined;
+  let logPathOverride: string | undefined;
   let htmlPath: string | undefined;
   let verbose = false;
   const positional: string[] = [];
   for (let index = 0; index < rawArgs.length; index++) {
     const arg = rawArgs[index]!;
     if (arg === '--verbose') { verbose = true; continue; }
-    if (['--config', '--workspace', '--snapshot', '--max-tokens', '--html'].includes(arg)) {
+    if (['--config', '--workspace', '--snapshot', '--max-tokens', '--log', '--html'].includes(arg)) {
       const value = rawArgs[++index];
       if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--config') configPath = value;
       if (arg === '--workspace') workspace = resolve(value);
       if (arg === '--snapshot') { if (value !== 'noop' && value !== 'git-shadow') throw new Error('--snapshot must be noop or git-shadow'); snapshotMode = value; }
+      if (arg === '--log') logPathOverride = resolve(value);
       if (arg === '--html') htmlPath = resolve(value);
       if (arg === '--max-tokens') {
         const parsed = Number(value);
@@ -129,7 +134,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
   const clawDirectory = join(workspace, '.claw');
   const stateDirectory = join(clawDirectory, 'runs', runId);
-  const formatVerbose = (event: { type: string; minionId?: string; durationMs?: number; usage?: { totalTokens: number; cachedInputTokens?: number }; data?: Record<string, unknown> }): string => {
+  const runLogPath = join(stateDirectory, 'run.log');
+  if (logPathOverride) mkdirSync(dirname(logPathOverride), { recursive: true });
+  const formatEventLine = (event: { timestamp?: string; type: string; minionId?: string; durationMs?: number; usage?: { totalTokens: number; cachedInputTokens?: number }; data?: Record<string, unknown> }): string => {
     const actor = event.minionId ? ` ${event.minionId}` : '';
     if (event.type === 'model.complete') {
       const step = event.data?.step !== undefined ? ` step=${event.data.step}` : '';
@@ -140,9 +147,17 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     if (event.type === 'tool.complete') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}\n`;
     if (event.type === 'tool.error') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}: ${String(event.data?.error ?? '').slice(0, 160)}\n`;
+    if (event.type === 'user.question') return `[${event.type}]${actor} ${String(event.data?.question ?? '').replace(/\s+/g, ' ').slice(0, 160)}\n`;
     return `[${event.type}]${actor}\n`;
   };
-  const telemetry = new FileTelemetry(stateDirectory, config.models, verbose ? (event) => stderr.write(formatVerbose(event)) : undefined, { runId });
+  const logObserver = (event: { timestamp?: string; type: string; minionId?: string; durationMs?: number; usage?: { totalTokens: number; cachedInputTokens?: number }; data?: Record<string, unknown> }): void => {
+    const body = formatEventLine(event);
+    const stamped = `${event.timestamp ?? new Date().toISOString()} ${body}`;
+    appendFileSync(runLogPath, stamped, 'utf8');
+    if (logPathOverride && logPathOverride !== runLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
+    if (verbose) stderr.write(body);
+  };
+  const telemetry = new FileTelemetry(stateDirectory, config.models, logObserver, { runId });
   await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId, directory: stateDirectory }, null, 2)}\n`, 'utf8');
   const workspaceTracker = new WorkspaceTracker();
   const baseCapabilities = [
@@ -173,6 +188,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   let reader: ReturnType<typeof createInterface> | undefined;
+  let finalStatus = 'stopped';
   try {
     let result;
     if (hydratedState) {
@@ -194,11 +210,16 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     }
     while (result.status === 'waiting') {
       stdout.write(`\n${result.question ?? 'The team needs your input.'}\n`);
-      if (!stdin.isTTY) { stderr.write('Interactive clarification requires a terminal; task is waiting, not completed.\n'); return 2; }
+      if (!stdin.isTTY) {
+        finalStatus = 'waiting';
+        stderr.write(`Waiting for user input; resume with: clawminions resume "${stateDirectory}" "<answer>"\n`);
+        return 2;
+      }
       reader ??= createInterface({ input: stdin, output: stdout });
       const answer = await reader.question('> ');
       result = await runtime.resume(answer);
     }
+    finalStatus = result.status;
     stdout.write(`\n${result.output ?? result.reason ?? result.status}\n`);
     return result.status === 'completed' ? 0 : 2;
   } finally {
@@ -206,7 +227,14 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
     const summary = telemetry.finish();
-    stdout.write(`\nLedger: ${JSON.stringify(summary, null, 2)}\nState: ${stateDirectory}\n`);
+    const cached = summary.usage.cachedInputTokens ? ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')})` : '';
+    const minionsCount = runtime.list().length;
+    const sec = (summary.elapsedMs / 1000).toFixed(1);
+    stdout.write(
+      `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
+      + `Log: ${logPathOverride ?? runLogPath}\n`
+      + `State: ${stateDirectory}\n`,
+    );
   }
 }
 
