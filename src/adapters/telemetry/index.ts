@@ -32,7 +32,17 @@ export interface LedgerSummary {
   estimatedCost: number;
 }
 const zero = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-function add(target: Usage, usage: Usage): void { target.inputTokens += usage.inputTokens; target.outputTokens += usage.outputTokens; target.totalTokens += usage.totalTokens; }
+function add(target: Usage, usage: Usage): void {
+  target.inputTokens += usage.inputTokens;
+  target.outputTokens += usage.outputTokens;
+  target.totalTokens += usage.totalTokens;
+  if (typeof usage.cachedInputTokens === 'number' && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens >= 0) {
+    target.cachedInputTokens = (target.cachedInputTokens ?? 0) + usage.cachedInputTokens;
+  }
+  if (typeof usage.reasoningTokens === 'number' && Number.isFinite(usage.reasoningTokens) && usage.reasoningTokens >= 0) {
+    target.reasoningTokens = (target.reasoningTokens ?? 0) + usage.reasoningTokens;
+  }
+}
 function count(target: Record<string, number>, key: string | undefined): void { if (key) target[key] = (target[key] ?? 0) + 1; }
 
 export interface FileTelemetryOptions {

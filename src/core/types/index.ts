@@ -1,6 +1,11 @@
 /** Minimal replaceable boundaries. No provider SDK, filesystem, process or Git imports. */
 export type JsonObject = Record<string, unknown>;
-export interface CapabilityGrant { name: string; delegable: boolean }
+export interface CapabilityGrant {
+  name: string;
+  delegable: boolean;
+  /** When true, the minion holds & can delegate this capability, but its tool schema is omitted until activated via cap.activate. */
+  deferred?: boolean;
+}
 export interface Message {
   id: string;
   from: string;
@@ -22,11 +27,19 @@ export interface Usage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
+  /** Prompt tokens served from provider KV prefix cache, when reported. */
+  cachedInputTokens?: number;
+  /** Internal reasoning tokens included in output, when reported. */
+  reasoningTokens?: number;
 }
 export interface CapabilityDefinition {
   name: string;
   description: string;
   parameters: JsonObject;
+  /** Read-only capabilities may execute concurrently within a contiguous batch. */
+  readOnly?: boolean;
+  /** Optional bundle/namespace name (e.g. "github", "browser") for grouped delegation and lazy discovery. */
+  bundle?: string;
 }
 export interface MinionSpec {
   name: string;
@@ -66,6 +79,10 @@ export interface RunnerContext {
   teamSummary?(): string | undefined;
   /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */
   availableModels?: string[];
+  /** Optional per-alias hints (description / relative cost) shown to delegating minions. */
+  modelHints?: Record<string, string>;
+  /** Summary of deferred capability bundles held by this minion (zero prompt tax until activated or delegated). */
+  deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
 }
 export interface RunnerResult {
   text?: string;
@@ -118,10 +135,11 @@ export interface RuntimePort {
   retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
-  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[] };
+  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
   askUser(actorId: string, question: string): void;
   complete(actorId: string, output: string): void;
   resetHistory(actorId: string, targetId: string, lesson: string): void;
+  activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> };
 }
 export interface CapabilityContext {
   minionId: string;
@@ -141,6 +159,10 @@ export interface RuntimeOptions {
   limits?: RuntimeLimits;
   /** Optional list of configured model aliases; if supplied, start/spawn/configure reject unknown aliases immediately. */
   validModels?: string[];
+  /** Optional per-alias hints (description / relative cost) passed to delegating minions. */
+  modelHints?: Record<string, string>;
+  /** Optional objective workspace-change provider: returns relative paths written/edited by a minion. */
+  touchedFiles?: (minionId: string) => string[];
   /** If supplied, runtime persists transparent org snapshot after state changes. */
   persistState?: (state: JsonObject) => void | Promise<void>;
 }
@@ -151,6 +173,8 @@ export interface SnapshotAdapter {
 }
 export interface ModelConfig {
   model: string;
+  /** Optional short routing hint (e.g. speed, strength, cost tier) exposed to delegating minions. */
+  description?: string;
   baseUrl?: string;
   apiKey?: string;
   apiKeyEnv?: string;

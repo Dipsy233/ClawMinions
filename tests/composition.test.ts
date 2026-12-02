@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileTelemetry } from '../src/adapters/telemetry/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
+import { createDiscoveryCapability, createOrgCapabilities } from '../src/capabilities/org/index.js';
+import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
+import { buildModelHints } from '../src/cli/index.js';
+import { analyzeRun, renderTraceHtml, renderTraceText } from '../src/cli/trace.js';
 import { Runtime } from '../src/core/runtime/index.js';
 import { LlmRunner } from '../src/runners/llm-loop/index.js';
 import type { CapabilityContext, ModelAdapter } from '../src/core/types/index.js';
@@ -104,4 +107,265 @@ test('actual LLM loop clarification abort preserves valid tool protocol for user
   await runtime.start({ name: 'custom', model: 'local', instructions: 'Do task', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
   const first = await runtime.run(); assert.equal(first.status, 'waiting'); assert.equal(first.usage.totalTokens, 6);
   const last = await runtime.resume('markdown'); assert.equal(last.status, 'completed'); assert.equal(last.usage.totalTokens, 12); assert.equal(calls, 2);
+});
+
+test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints formats descriptions and relative cost', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-seed-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'notes.txt'), 'line1\nline2\nline3\nline4\n', 'utf8');
+  const capabilities = createOrgCapabilities();
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  const received: string[] = [];
+  const runtime = new Runtime({
+    workspace: dir,
+    capabilities,
+    runner: {
+      run: async ctx => {
+        if (ctx.minion.name === 'seeded') {
+          received.push(...ctx.messages.map(m => m.content));
+          runtime.complete(runtime.rootId, 'ok');
+        }
+        return {};
+      },
+    },
+  });
+  const root = await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: grants });
+  const ctx: CapabilityContext = { minionId: root.id, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} };
+  const spawnTool = capabilities.find(c => c.name === 'org.spawn')!;
+  await spawnTool.execute({
+    name: 'seeded',
+    model: 'm',
+    instructions: 'work',
+    capabilities: [],
+    initialMessage: 'Inspect seeded lines.',
+    seedFiles: [{ path: 'notes.txt', startLine: 2, endLine: 3 }],
+  }, ctx);
+  await assert.rejects(
+    spawnTool.execute({ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }, ctx),
+    /outside workspace/i,
+  );
+  // Ambiguous live name fails clearly while unique name succeeds.
+  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'a', capabilities: [] }, ctx);
+  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: [] }, ctx);
+  assert.throws(() => runtime.get('dup'), /Ambiguous minion name "dup"/);
+
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.match(received.join('\n'), /Inspect seeded lines\./);
+  assert.match(received.join('\n'), /--- notes\.txt \(lines 2-3\) ---\n2\| line2\n3\| line3/);
+
+  const hints = buildModelHints({
+    fast: { model: 'm-fast', description: 'cheap edits', inputCostPerMillion: 0.5, outputCostPerMillion: 1.5 },
+    strong: { model: 'm-strong', description: 'deep reasoning', inputCostPerMillion: 3, outputCostPerMillion: 15 },
+    plain: { model: 'm-plain' },
+  });
+  assert.deepEqual(hints, {
+    fast: 'cheap edits; ~1x cost',
+    strong: 'deep reasoning; ~9x cost',
+  });
+});
+
+test('telemetry aggregates cachedInputTokens and reasoningTokens across summary, byMinion, and byModel', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-cache-ledger-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const telemetry = new FileTelemetry(dir, { m: { inputCostPerMillion: 1, outputCostPerMillion: 2 } });
+  telemetry.emit({ type: 'model.complete', minionId: 'a', model: 'm', usage: { inputTokens: 100, outputTokens: 30, totalTokens: 130, cachedInputTokens: 60, reasoningTokens: 15 } });
+  telemetry.emit({ type: 'model.complete', minionId: 'a', model: 'm', usage: { inputTokens: 120, outputTokens: 20, totalTokens: 140, cachedInputTokens: 90, reasoningTokens: 5 } });
+  const summary = telemetry.finish();
+  assert.equal(summary.usage.cachedInputTokens, 150);
+  assert.equal(summary.usage.reasoningTokens, 20);
+  assert.equal(summary.byMinion.a?.cachedInputTokens, 150);
+  assert.equal(summary.byModel.m?.reasoningTokens, 20);
+});
+
+test('objective touchedFiles auto-attach on org.wait settlement and org.send, and seedFiles primes CAS read state', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-touched-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'a.txt'), 'a0\n', 'utf8');
+  await writeFile(join(dir, 'c.txt'), 'c0\n', 'utf8');
+  const tracker = new WorkspaceTracker();
+  const capabilities = [
+    ...createWorkspaceCapabilities({ tracker }),
+    ...createOrgCapabilities(undefined, { tracker }),
+  ];
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  let rootWakes = 0;
+  let rootSecondMessages: string[] = [];
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: root')) {
+        rootWakes++;
+        if (rootWakes === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                // Root modifies c.txt, then spawns child-c seeded with c.txt (must NOT false-conflict!).
+                { id: 'rw-c', name: 'workspace.write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
+                { id: 'sp-a', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['workspace.read', 'workspace.edit'], initialMessage: 'fix a' }) },
+                { id: 'sp-b', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['workspace.write', 'org.send'], initialMessage: 'make b' }) },
+                { id: 'sp-c', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['workspace.edit'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
+                { id: 'wt', name: 'org.wait', arguments: '{}' },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        rootSecondMessages = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'verified' }) }] },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      if (sys.includes('Current actor: leaf-a')) {
+        if (!req.messages.some(m => m.role === 'tool')) {
+          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ea', name: 'workspace.edit', arguments: JSON.stringify({ path: 'a.txt', oldText: 'a0', newText: 'a1' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+        }
+        return { message: { role: 'assistant', content: 'leaf-a updated a.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+      }
+      if (sys.includes('Current actor: leaf-b')) {
+        if (!req.messages.some(m => m.role === 'tool')) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'wb', name: 'workspace.write', arguments: JSON.stringify({ path: 'b.txt', content: 'b1\n' }) },
+                { id: 'sb', name: 'org.send', arguments: JSON.stringify({ toId: 'root', content: 'leaf-b created b', yield: true }) },
+              ],
+            },
+            usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+          };
+        }
+        return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+      }
+      if (sys.includes('Current actor: leaf-c')) {
+        if (!req.messages.some(m => m.role === 'tool')) {
+          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ec', name: 'workspace.edit', arguments: JSON.stringify({ path: 'c.txt', oldText: 'c1', newText: 'c2' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+        }
+        return { message: { role: 'assistant', content: 'leaf-c updated seeded c.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+      }
+      throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
+    },
+  };
+  const runtime = new Runtime({
+    workspace: dir,
+    capabilities,
+    runner: new LlmRunner(adapter),
+    touchedFiles: id => tracker.touchedFiles(id),
+  });
+  await runtime.start({ name: 'root', model: 'm', instructions: 'coordinate', capabilities: grants });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(await readFile(join(dir, 'c.txt'), 'utf8'), 'c2\n', 'seedFiles must prime CAS so child can edit parent-written file on step 1');
+  const joined = rootSecondMessages.join('\n');
+  assert.match(joined, /leaf-a.*\[files touched: a\.txt\]/);
+  assert.match(joined, /leaf-c.*\[files touched: c\.txt\]/);
+  assert.match(joined, /leaf-b created b\n\[Files touched by minion-2: b\.txt\]/);
+});
+
+test('capability bundles defer tool schemas until cap.activate or bundle:<name> delegation', async () => {
+  const ghCalls: string[] = [];
+  const ghList = {
+    name: 'github.list_issues', description: 'List GitHub issues', bundle: 'github', readOnly: true,
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    execute: async () => { ghCalls.push('list'); return { issues: ['#1'] }; },
+  };
+  const ghPr = {
+    name: 'github.create_pr', description: 'Create PR', bundle: 'github',
+    parameters: { type: 'object', properties: {}, additionalProperties: false },
+    execute: async () => { ghCalls.push('pr'); return { pr: 42 }; },
+  };
+  const capabilities = [...createOrgCapabilities(), createDiscoveryCapability(), ghList, ghPr];
+  const rootToolSnapshots: string[][] = [];
+  let rootSawCatalog = false;
+  let childToolNames: string[] = [];
+  let rootStep = 0;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: root')) {
+        rootStep++;
+        rootToolSnapshots.push(req.capabilities.map(c => c.name));
+        if (rootStep === 1) {
+          rootSawCatalog = /Deferred capability bundles.*github \(2 tools\)/.test(sys);
+          return {
+            message: {
+              role: 'assistant', content: null,
+              toolCalls: [
+                { id: 'sp', name: 'org.spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github'], initialMessage: 'list issues' }) },
+                { id: 'act', name: 'cap.activate', arguments: JSON.stringify({ bundle: 'github' }) },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        if (rootStep === 2) {
+          return {
+            message: {
+              role: 'assistant', content: null,
+              toolCalls: [
+                { id: 'pr', name: 'github.create_pr', arguments: '{}' },
+                { id: 'wt', name: 'org.wait', arguments: '{}' },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'bundles ok' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      // gh-worker
+      if (!req.messages.some(m => m.role === 'tool')) {
+        childToolNames = req.capabilities.map(c => c.name);
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'gl', name: 'github.list_issues', arguments: '{}' }] },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'listed #1' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
+  await runtime.start({
+    name: 'root', model: 'm', instructions: 'coordinate',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true, ...(c.bundle ? { deferred: true } : {}) })),
+  });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(rootSawCatalog, true, 'root must see deferred bundle catalog');
+  assert.equal(rootToolSnapshots[0]!.includes('github.list_issues'), false, 'deferred tools must not be sent on step 1');
+  assert.equal(rootToolSnapshots[1]!.includes('github.create_pr'), true, 'activated tools must appear on step 2');
+  assert.deepEqual(childToolNames.sort(), ['github.create_pr', 'github.list_issues'], 'bundle:github delegation must activate tools for child');
+  assert.deepEqual(ghCalls.sort(), ['list', 'pr']);
+});
+
+test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache drops, and renders text/HTML', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-trace-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  const base = Date.parse('2026-12-02T07:00:00.000Z');
+  const iso = (offsetMs: number) => new Date(base + offsetMs).toISOString();
+  const events = [
+    { runId: 'run-t1', type: 'runtime.start', minionId: 'minion-0', timestamp: iso(0) },
+    { runId: 'run-t1', type: 'minion.wake', minionId: 'minion-0', model: 'm', timestamp: iso(10) },
+    { runId: 'run-t1', type: 'model.complete', minionId: 'minion-0', model: 'm', durationMs: 2000, usage: { inputTokens: 3000, outputTokens: 200, totalTokens: 3200, cachedInputTokens: 2500 }, data: { step: 1 }, timestamp: iso(2010) },
+    { runId: 'run-t1', type: 'tool.complete', minionId: 'minion-0', model: 'm', durationMs: 100, data: { name: 'workspace.read' }, timestamp: iso(2110) },
+    { runId: 'run-t1', type: 'model.complete', minionId: 'minion-0', model: 'm', durationMs: 8000, usage: { inputTokens: 4000, outputTokens: 500, totalTokens: 4500, cachedInputTokens: 500 }, data: { step: 2 }, timestamp: iso(10110) },
+    { runId: 'run-t1', type: 'runtime.complete', minionId: 'minion-0', timestamp: iso(10120) },
+    { runId: 'run-t1', type: 'minion.sleep', minionId: 'minion-0', durationMs: 10110, timestamp: iso(10120) },
+  ];
+  await writeFile(join(dir, 'events.jsonl'), `${events.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  await writeFile(join(dir, 'state.json'), JSON.stringify({ runId: 'run-t1', status: 'completed', minions: [{ id: 'minion-0', name: 'initial', model: 'm' }] }), 'utf8');
+  const report = await analyzeRun(dir);
+  assert.equal(report.status, 'completed');
+  assert.equal(report.bottlenecks[0]?.step, 2);
+  assert.equal(report.cacheDrops.length, 1, 'drop from 2500 -> 500 must be flagged');
+  assert.equal(report.cacheDrops[0]?.step, 2);
+  const text = renderTraceText(report);
+  assert.match(text, /ClawMinions Trace: run-t1/);
+  assert.match(text, /KV Cache Drops \(1\)/);
+  const html = renderTraceHtml(report);
+  assert.match(html, /<!doctype html>/i);
+  assert.match(html, /Concurrent Swimlanes/);
+  assert.match(html, /2,500 → 500/);
 });

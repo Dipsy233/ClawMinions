@@ -203,15 +203,18 @@ test('LlmRunner sees budget warning on the next step within the same wake', asyn
   assert.equal(result.output, 'wrapped up');
 });
 
-test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummary when teammates exist', async () => {
+test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable across steps, and attaches live teamSummary at wire tail', async () => {
   let step = 0;
   let persistedMidWake = 0;
-  let sawTeamSummary = false;
+  let sawTeamSummaryAtTail = false;
+  let step1System = '';
+  let step2System = '';
   let latestState: any = null;
   const adapter: ModelAdapter = {
     async complete(req) {
       step++;
       if (step === 1) {
+        step1System = req.messages[0]?.content ?? '';
         return {
           message: {
             role: 'assistant',
@@ -225,8 +228,9 @@ test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummar
         // Flush pending microtasks so Runtime's serialized persistState callback completes, matching async I/O.
         await new Promise(resolve => setImmediate(resolve));
         persistedMidWake = latestState?.minions?.[0]?.history?.length ?? 0;
-        sawTeamSummary = /Live teammates:.*helper/.test(req.messages[0]?.content ?? '');
-        assert.match(req.messages[0]?.content ?? '', /Delegable capabilities:.*org\.spawn/);
+        step2System = req.messages[0]?.content ?? '';
+        sawTeamSummaryAtTail = /Live teammates:.*helper/.test(req.messages.at(-1)?.content ?? '');
+        assert.match(step2System, /Delegable capabilities:.*org\.spawn/);
         return {
           message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -245,7 +249,8 @@ test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummar
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.ok(persistedMidWake >= 3, `expected mid-wake checkpointed history >= 3 messages, got ${persistedMidWake}`);
-  assert.equal(sawTeamSummary, true, 'expected Live teammates summary in step 2 system prompt');
+  assert.equal(step2System, step1System, 'system prompt must stay byte-identical across steps for KV prefix caching');
+  assert.equal(sawTeamSummaryAtTail, true, 'expected Live teammates summary at the tail wire message');
 });
 
 test('org.wait batches fan-in reports into one coordinator wake and org.send(yield:true) skips trailing model step', async () => {
@@ -446,4 +451,167 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
   assert.equal(leadWakes, 2);
   assert.equal(leadSawModels, true, 'recursively delegated sub-lead must see Available model aliases');
   assert.equal(leadStatusDuringWait, 'waiting', 'sub-lead must report status=waiting while awaiting its workers');
+});
+
+test('org.wait auto-delivers full final replies for one-shot leaves without org.send, and resolves unique names for same-turn peer wiring', async () => {
+  let rootWakes = 0;
+  let rootSecondMessages: string[] = [];
+  let peerBReceivedFromA = false;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: initial')) {
+        rootWakes++;
+        if (rootWakes === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                // Spawn leaf-no-send WITHOUT org.send, and two peers wired by unique name in the exact same turn!
+                { id: 'sp-leaf', name: 'org.spawn', arguments: JSON.stringify({ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: [], initialMessage: 'check X' }) },
+                { id: 'sp-a', name: 'org.spawn', arguments: JSON.stringify({ name: 'peer-a', model: 'm', instructions: 'notify peer-b', capabilities: ['org.send'], initialMessage: 'ping peer-b' }) },
+                { id: 'sp-b', name: 'org.spawn', arguments: JSON.stringify({ name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send'], contacts: ['peer-a'], initialMessage: 'stand by' }) },
+                { id: 'wt', name: 'org.wait', arguments: JSON.stringify({ minionIds: ['solo-leaf', 'peer-b'] }) },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        rootSecondMessages = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'merged' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: solo-leaf')) {
+        const longReply = 'Detailed leaf findings: ' + 'X'.repeat(300) + ' END_MARKER';
+        return { message: { role: 'assistant', content: longReply }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+      }
+      if (sys.includes('Current actor: peer-a')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'pa-send', name: 'org.send', arguments: JSON.stringify({ toId: 'peer-b', content: 'from-peer-a', yield: true }) }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      if (sys.includes('Current actor: peer-b')) {
+        const allUser = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '').join('\n');
+        if (!allUser.includes('from-peer-a')) {
+          return { message: { role: 'assistant', content: 'waiting for peer-a' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+        }
+        peerBReceivedFromA = true;
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'pb-send', name: 'org.send', arguments: JSON.stringify({ toId: 'initial', content: 'peer-b got from-peer-a', yield: true }) }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(peerBReceivedFromA, true, 'same-turn contacts:["peer-a"] and toId:"peer-b" name resolution must work');
+  const joined = rootSecondMessages.join('\n');
+  assert.match(joined, /Detailed leaf findings:.*END_MARKER/, 'org.wait must include full (>240 char) final reply of leaf without org.send');
+  assert.match(joined, /peer-b got from-peer-a/, 'direct org.send message from peer-b must also be present');
+  assert.doesNotMatch(joined, /peer-b.*no final reply/, 'peer-b already sent via org.send and must not be duplicated');
+});
+
+test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token-budget, and completed multi-turn follow-up', async () => {
+  // 1) Waiting run (delegated ask_user) hydrated into a fresh Runtime instance.
+  let savedWaiting: JsonObject = {};
+  const r1 = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      await r1.spawn(ctx.minion.id, spec('asker', { capabilities: only('org.ask_user', 'org.complete'), initialMessage: 'clarify' }));
+      return {};
+    }
+    r1.askUser(ctx.minion.id, 'Output language?');
+    return { history: [{ role: 'assistant', content: 'Asked user.' }] };
+  }, { persistState: s => { savedWaiting = s; } });
+  await r1.start(spec('root'));
+  assert.equal((await r1.run()).status, 'waiting');
+  assert.equal(savedWaiting.askingActor, 'minion-1');
+
+  let hydratedWait!: Runtime;
+  hydratedWait = Runtime.hydrate(savedWaiting, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        assert.equal(ctx.minion.name, 'asker');
+        assert.ok(ctx.history.some(m => m.content === 'Asked user.'));
+        assert.ok(ctx.messages.some(m => m.content === 'Chinese'));
+        hydratedWait.complete(ctx.minion.id, 'done in Chinese');
+        return {};
+      },
+    },
+  });
+  const waitDone = await hydratedWait.continueRun('Chinese');
+  assert.equal(waitDone.status, 'completed');
+  assert.equal(waitDone.output, 'done in Chinese');
+
+  // 2) Stopped run (maxTokens) hydrated with higher maxTokens override.
+  let savedStopped: JsonObject = {};
+  const r2 = make(async ctx => {
+    ctx.emit({ type: 'model.complete', usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } });
+    return { text: 'halfway done' };
+  }, { limits: { maxTokens: 50 }, persistState: s => { savedStopped = s; } });
+  await r2.start(spec('root'));
+  const stopped = await r2.run();
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.reason, 'maxTokens');
+
+  let hydratedStop!: Runtime;
+  hydratedStop = Runtime.hydrate(savedStopped, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        assert.ok(ctx.history.some(m => m.content === 'halfway done'));
+        hydratedStop.complete(ctx.minion.id, 'finished after budget bump');
+        return {};
+      },
+    },
+  });
+  await assert.rejects(hydratedStop.continueRun(), /Token budget already exhausted/);
+  const stopDone = await hydratedStop.continueRun(undefined, { maxTokens: 500 });
+  assert.equal(stopDone.status, 'completed');
+  assert.equal(stopDone.output, 'finished after budget bump');
+
+  // 3) Completed run hydrated for multi-turn follow-up preserving history and teammates.
+  let savedCompleted: JsonObject = {};
+  const r3 = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      r3.complete(ctx.minion.id, 'v1 delivered');
+      return { text: 'v1 delivered' };
+    }
+    return {};
+  }, { persistState: s => { savedCompleted = s; } });
+  await r3.start(spec('root'));
+  assert.equal((await r3.run()).status, 'completed');
+
+  let hydratedFollowup!: Runtime;
+  hydratedFollowup = Runtime.hydrate(savedCompleted, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        assert.ok(ctx.history.some(m => m.content === 'v1 delivered'));
+        assert.ok(ctx.messages.some(m => m.content === 'Shorten section 2'));
+        hydratedFollowup.complete(ctx.minion.id, 'v2 delivered');
+        return {};
+      },
+    },
+  });
+  await assert.rejects(hydratedFollowup.continueRun(), /requires a follow-up/i);
+  const followup = await hydratedFollowup.continueRun('Shorten section 2');
+  assert.equal(followup.status, 'completed');
+  assert.equal(followup.output, 'v2 delivered');
 });
