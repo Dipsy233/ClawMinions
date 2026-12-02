@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { OpenAIAdapter } from '../src/adapters/llm/index.js';
-import { LlmRunner, compactWireHistory } from '../src/runners/llm-loop/index.js';
+import { LlmRunner, buildSystemPrompt, compactWireHistory } from '../src/runners/llm-loop/index.js';
 import type { RunnerContext } from '../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
@@ -312,5 +312,40 @@ test('adapter maps dotted tool names to readable wire names and falls back to ha
   assert.match(sentTools[1]![0]!, /^claw_[a-f0-9]{56}$/);
   assert.equal(sentTools[1]![1], 'workspace__read');
   assert.equal(collided.message.toolCalls?.[0]?.name, 'workspace.read');
+});
+
+test('buildSystemPrompt gates protocol blocks by granted capabilities and keeps dynamic status at the tail', () => {
+  const cap = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
+  const leaf = buildSystemPrompt({
+    minion: { id: 'm2', name: 'leaf', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
+    workspace: '/repo',
+    capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
+    availableModels: ['primary', 'fast'],
+    teamSummary: () => 'root (minion-0): waiting',
+  }, { step: 0, maxSteps: 20 });
+  assert.match(leaf, /^Fix module A/);
+  assert.match(leaf, /Workspace:/);
+  assert.match(leaf, /Reporting:.*org\.send with yield:true/);
+  assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:/);
+  assert.ok(leaf.indexOf('Reporting:') < leaf.indexOf('Live teammates:'), 'static protocol must precede dynamic teammates line');
+
+  const lead = buildSystemPrompt({
+    minion: {
+      id: 'm1', name: 'domain-lead', instructions: 'Own domain X', model: 'primary',
+      capabilities: [{ name: 'org.spawn', delegable: true }, { name: 'org.wait', delegable: false }, { name: 'org.send', delegable: false }],
+      status: 'running', history: [],
+    },
+    workspace: '/repo',
+    capabilities: [cap('org.spawn'), cap('org.wait'), cap('org.send'), cap('org.snapshot')],
+    availableModels: ['primary', 'fast'],
+    teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
+  }, { step: 19, maxSteps: 20 });
+  assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/);
+  assert.match(lead, /Snapshots:/);
+  assert.match(lead, /Delegable capabilities: org\.spawn/);
+  assert.match(lead, /Available model aliases: primary, fast/);
+  assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:/);
+  assert.ok(lead.indexOf('Available model aliases:') < lead.indexOf('Live teammates:'));
+  assert.ok(lead.indexOf('Live teammates:') < lead.indexOf('Final step (20/20)'));
 });
 

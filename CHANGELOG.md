@@ -2,6 +2,13 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.7 (2026-12-02)
+
+- **能力驱动的通用分层系统提示词（`buildSystemPrompt`）**：
+  - 将原先集中在 `prime.txt` 且偏代码/单测场景的分工与工具规则拆解为「极简入口身份 + 运行时按能力动态拼装的去领域化通用协议」：`src/prompts/prime.txt` 仅保留初始总包身份定位；`LlmRunner` 导出 `buildSystemPrompt`，按成员实际持有的能力子集按需注入 `Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`、`Clarification`、`Snapshots` 协议块。
+  - **多级递归自动继承 & 一线执行零冗余**：任何层级持有 `org.spawn`/`org.configure` 的管理者都自动获得通用分权与并行吞吐策略（1–2 步轻摸底、独立单元尽早并发并同轮合并 `org.spawn` + `org.wait`、下放 `delegable: true` 与 `yield: true` 汇报约定），不再依赖用户提示词或上级重复粘贴；无委派/交付/快照权限的一线成员不支付无关协议 Token（实测 step-1 仅约 1.6k–1.9k tokens）。
+  - **KV Prefix Cache 友好排布与去重**：将静态协议与半静态能力/模型别名列表统一前置，把每步变化的 `Live teammates` 与 `Final step` 置放末尾，并移除 CLI 在初始指令里重复拼接的 `Configured model aliases`。
+
 ## 0.0.6 (2026-12-02)
 
 - **多级递归 `org.wait` 与 `waiting` 状态**：为调用 `org.wait` 的成员引入显式 `waiting` 状态（`org.list`、`Live teammates` 与死锁花名册均可见其等待对象），修复二级域负责人递归派发三级子成员并调用 `org.wait` 时误变 `idle` 导致上级总包被提前唤醒的缺陷。
