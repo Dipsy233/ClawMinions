@@ -70,7 +70,19 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
   const clawDirectory = join(workspace, '.claw');
   const stateDirectory = join(clawDirectory, 'runs', runId);
-  const telemetry = new FileTelemetry(stateDirectory, config.models, verbose ? (event) => stderr.write(`[${event.type}] ${event.minionId ?? ''}\n`) : undefined, { runId });
+  const formatVerbose = (event: { type: string; minionId?: string; durationMs?: number; usage?: { totalTokens: number }; data?: Record<string, unknown> }): string => {
+    const actor = event.minionId ? ` ${event.minionId}` : '';
+    if (event.type === 'model.complete') {
+      const step = event.data?.step !== undefined ? ` step=${event.data.step}` : '';
+      const tokens = event.usage ? ` tokens=${event.usage.totalTokens}` : '';
+      const sec = event.durationMs !== undefined ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : '';
+      return `[${event.type}]${actor}${step}${tokens}${sec}\n`;
+    }
+    if (event.type === 'tool.complete') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}\n`;
+    if (event.type === 'tool.error') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}: ${String(event.data?.error ?? '').slice(0, 160)}\n`;
+    return `[${event.type}]${actor}\n`;
+  };
+  const telemetry = new FileTelemetry(stateDirectory, config.models, verbose ? (event) => stderr.write(formatVerbose(event)) : undefined, { runId });
   await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId, directory: stateDirectory }, null, 2)}\n`, 'utf8');
   const capabilities = [
     ...createWorkspaceCapabilities({ maxOutputChars: config.maxOutputChars, commandTimeoutMs: config.commandTimeoutMs }),
@@ -80,6 +92,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits: config.limits, persistState: (state) => telemetry.persistState(state) });
   const stop = () => runtime.stop('Interrupted by user');
   process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
   let reader: ReturnType<typeof createInterface> | undefined;
   try {
     await runtime.start({ name: 'initial', instructions: `${instructions}\n\nConfigured model aliases: ${Object.keys(config.models).join(', ')}`, model: config.defaultModel, capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: goal });
@@ -96,6 +109,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   } finally {
     reader?.close();
     process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
     const summary = telemetry.finish();
     stdout.write(`\nLedger: ${JSON.stringify(summary, null, 2)}\nState: ${stateDirectory}\n`);
   }

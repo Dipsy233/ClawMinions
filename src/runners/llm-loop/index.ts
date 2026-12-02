@@ -5,7 +5,7 @@ import type {
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 /** Mechanism facts every minion needs, whatever instructions its creator wrote. */
-const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Batch independent tool calls in one reply.';
+const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites of the same file; once your artifact meets the goal, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.';
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 function toolText(value: unknown): string {
@@ -90,10 +90,11 @@ export class LlmRunner implements Runner {
         const extra = context.drainMessages?.() ?? [];
         if (extra.length) { appendMessages(extra); stalled = 0; }
       }
-      // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
+      // Rebuild instructions on each request so self-reconfiguration and team changes take effect immediately.
+      const team = context.teamSummary?.();
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}\n${PROTOCOL}`,
+        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${team ? `\nLive teammates: ${team}` : ''}\n${PROTOCOL}`,
       };
       const messages = [system, ...history];
       const model = context.minion.model;
@@ -144,6 +145,7 @@ export class LlmRunner implements Runner {
           continue;
         }
         const toolStarted = performance.now();
+        const argPreview = call.arguments.slice(0, 300);
         let content: string;
         try {
           if (!context.capabilities.some(capability => capability.name === call.name)) {
@@ -151,10 +153,10 @@ export class LlmRunner implements Runner {
           }
           const value = await context.invoke(call.name, argumentsObject(call));
           content = toolText(value);
-          emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id } });
+          emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview } });
         } catch (error) {
           content = toolText({ error: errorText(error), tool: call.name });
-          emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, error: errorText(error), aborted: context.signal.aborted } });
+          emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
         }
         const key = callKey(call);
         const repeated = seen.get(key) === content;
@@ -162,6 +164,7 @@ export class LlmRunner implements Runner {
         if (!repeated) progressed = true;
         history.push({ role: 'tool', content: repeated ? content + REPEAT_NOTE : content, toolCallId: call.id });
       }
+      context.checkpoint?.(history, text);
       if (context.signal.aborted) return result();
       stalled = progressed ? 0 : stalled + 1;
       if (stalled >= this.maxStalledSteps) {

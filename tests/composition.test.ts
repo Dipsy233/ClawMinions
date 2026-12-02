@@ -44,8 +44,8 @@ test('org restore validates management before touching workspace', async () => {
 });
 
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
-  assert.equal(createOrgCapabilities().length, 8);
-  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 11);
+  assert.equal(createOrgCapabilities().length, 9);
+  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 12);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
@@ -55,6 +55,13 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   const spawned = await call('org.spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'org.send', delegable: false }] }) as any;
   assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'model', 'name', 'parentId', 'status']);
   assert.deepEqual(spawned.capabilities, ['org.send']);
+  // Shorthand grants (omitted delegable or bare string) default delegable to false, and org.send reports recipientStatus.
+  const spawnedShort = await call('org.spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'org.send' }, 'org.list'] }) as any;
+  assert.deepEqual(spawnedShort.capabilities, ['org.send', 'org.list']);
+  assert.equal(spawnedShort.delegable, undefined);
+  const sent = await call('org.send', { toId: spawned.id, content: 'ping' }) as any;
+  assert.equal(sent.queued, true);
+  assert.equal(typeof sent.recipientStatus, 'string');
   const roster = JSON.stringify(await call('org.list', {}));
   assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["org\.list"/);
   const detail = await call('org.list', { id: spawned.id }) as any;

@@ -202,3 +202,103 @@ test('LlmRunner sees budget warning on the next step within the same wake', asyn
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'wrapped up');
 });
+
+test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummary when teammates exist', async () => {
+  let step = 0;
+  let persistedMidWake = 0;
+  let sawTeamSummary = false;
+  let latestState: any = null;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      step++;
+      if (step === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: 'spawning helper',
+            toolCalls: [{ id: 's1', name: 'org.spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send'], initialMessage: 'hi' }) }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (req.messages[0]?.content?.includes('Current actor: initial')) {
+        // Flush pending microtasks so Runtime's serialized persistState callback completes, matching async I/O.
+        await new Promise(resolve => setImmediate(resolve));
+        persistedMidWake = latestState?.minions?.[0]?.history?.length ?? 0;
+        sawTeamSummary = /Live teammates:.*helper/.test(req.messages[0]?.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'helper idle' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+    },
+  };
+  const runtime = new Runtime({
+    workspace: process.cwd(),
+    runner: new LlmRunner(adapter),
+    capabilities,
+    persistState: state => { latestState = state; },
+  });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.ok(persistedMidWake >= 3, `expected mid-wake checkpointed history >= 3 messages, got ${persistedMidWake}`);
+  assert.equal(sawTeamSummary, true, 'expected Live teammates summary in step 2 system prompt');
+});
+
+test('org.wait batches fan-in reports into one coordinator wake and org.send(yield:true) skips trailing model step', async () => {
+  const requestsByActor = new Map<string, number>();
+  let rootSecondWakeMessages: string[] = [];
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? 'unknown';
+      const n = (requestsByActor.get(actor) ?? 0) + 1;
+      requestsByActor.set(actor, n);
+      if (actor === 'initial' && n === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [
+              { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'do 1', capabilities: ['org.send'], initialMessage: 'go 1' }) },
+              { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'w2', model: 'm', instructions: 'do 2', capabilities: ['org.send'], initialMessage: 'go 2' }) },
+              { id: 'wt', name: 'org.wait', arguments: '{}' },
+            ],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (actor === 'w1' || actor === 'w2') {
+        if (actor === 'w2') await new Promise(resolve => setTimeout(resolve, 15));
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: `send-${actor}`, name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: `${actor} done`, yield: true }) }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      if (actor === 'initial' && n === 2) {
+        rootSecondWakeMessages = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'all batched' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      throw new Error(`Unexpected extra model request for ${actor} (#${n})`);
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'all batched');
+  // Coordinator needed only 2 requests total (spawn+wait, then complete); each worker needed only 1 (send+yield).
+  assert.equal(requestsByActor.get('initial'), 2);
+  assert.equal(requestsByActor.get('w1'), 1);
+  assert.equal(requestsByActor.get('w2'), 1);
+  assert.ok(rootSecondWakeMessages.some(m => m.includes('w1 done')) && rootSecondWakeMessages.some(m => m.includes('w2 done')));
+});

@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { createReadStream } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { accessSync, constants, createReadStream } from 'node:fs';
 import { mkdir, opendir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
@@ -44,13 +44,17 @@ function notFound(error: unknown, input: string): never {
 
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
 const RESERVED_DIRS = new Set(['.git', '.claw']);
+const IGNORED_TREE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
+const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
 
 async function localPath(workspace: string, input: string): Promise<string> {
   const root = await realpath(workspace);
   const target = path.resolve(root, input);
   const relative = path.relative(root, target);
-  if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) throw new Error('Path must be within workspace');
+  if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+    throw new Error(`Path "${input}" is outside workspace; use a relative path inside the workspace (e.g. "file.md", not "/file.md")`);
+  }
   if (relative.split(path.sep).some(isReservedPart)) throw new Error('Direct .git/.claw paths are not workspace artifacts');
   if (process.platform === 'win32' && relative.includes(':')) throw new Error('Alternate data stream paths are not supported');
   let current = target;
@@ -70,61 +74,193 @@ async function localPath(workspace: string, input: string): Promise<string> {
   return target;
 }
 
+/** Serialize concurrent writes/edits to the same resolved path while keeping different files parallel. */
+const mutationQueues = new Map<string, Promise<void>>();
+async function withFileMutationQueue<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+  const key = process.platform === 'win32' ? filePath.toLowerCase() : filePath;
+  const previous = mutationQueues.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>(resolve => { release = resolve; });
+  const chained = previous.then(() => next);
+  mutationQueues.set(key, chained);
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (mutationQueues.get(key) === chained) mutationQueues.delete(key);
+  }
+}
+
+interface ResolvedShell {
+  label: string;
+  executable: string;
+  args: string[];
+  kind: 'bash' | 'powershell' | 'default';
+}
+let cachedShell: ResolvedShell | undefined;
+
+function pathExists(filePath: string): boolean {
+  try { accessSync(filePath, constants.F_OK); return true; } catch { return false; }
+}
+
+function resolveShell(): ResolvedShell {
+  if (cachedShell) return cachedShell;
+  if (process.platform !== 'win32') {
+    cachedShell = { label: `${process.platform} / sh (POSIX)`, executable: '', args: [], kind: 'default' };
+    return cachedShell;
+  }
+  // Prefer Git Bash on Windows: UTF-8 output, POSIX syntax (ls, ;, &&, multiline quotes) LLMs write naturally.
+  const candidates = [
+    process.env.ProgramFiles ? path.win32.join(process.env.ProgramFiles, 'Git', 'bin', 'bash.exe') : '',
+    process.env['ProgramFiles(x86)'] ? path.win32.join(process.env['ProgramFiles(x86)'], 'Git', 'bin', 'bash.exe') : '',
+  ].filter(Boolean);
+  for (const candidate of candidates) {
+    if (pathExists(candidate)) {
+      cachedShell = { label: 'win32 / Git Bash (POSIX)', executable: candidate, args: ['-c'], kind: 'bash' };
+      return cachedShell;
+    }
+  }
+  try {
+    const gitShell = path.win32.normalize(execFileSync('git', ['var', 'GIT_SHELL_PATH'], { encoding: 'utf8', timeout: 3000, windowsHide: true }).trim());
+    const suffix = path.win32.join('usr', 'bin', 'sh.exe');
+    if (gitShell.toLowerCase().endsWith(`\\${suffix}`)) {
+      const bash = path.win32.join(gitShell.slice(0, -suffix.length), 'bin', 'bash.exe');
+      if (pathExists(bash)) {
+        cachedShell = { label: 'win32 / Git Bash (POSIX)', executable: bash, args: ['-c'], kind: 'bash' };
+        return cachedShell;
+      }
+    }
+  } catch { /* git not available or older */ }
+  for (const ps of ['pwsh.exe', 'powershell.exe']) {
+    try {
+      const found = execFileSync('where', [ps], { encoding: 'utf8', timeout: 3000, windowsHide: true }).trim().split(/\r?\n/)[0];
+      if (found && pathExists(found)) {
+        cachedShell = { label: `win32 / ${ps === 'pwsh.exe' ? 'PowerShell 7 (pwsh)' : 'Windows PowerShell'}`, executable: found, args: ['-NoProfile', '-NonInteractive', '-Command'], kind: 'powershell' };
+        return cachedShell;
+      }
+    } catch { /* try next */ }
+  }
+  cachedShell = { label: 'win32 / cmd.exe', executable: '', args: [], kind: 'default' };
+  return cachedShell;
+}
+
+export function shellEnvironmentSummary(): string {
+  return resolveShell().label;
+}
+
+function countLines(text: string): number {
+  if (!text) return 0;
+  let lines = 1;
+  const end = text.endsWith('\n') ? text.length - 1 : text.length;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  return lines;
+}
+
 export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number } = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
+  const shellLabel = resolveShell().label;
   const make = (name: string, description: string, properties: JsonObject, required: string[], execute: Capability['execute']): Capability => ({
     name: `workspace.${name}`, description, parameters: { type: 'object', properties, required, additionalProperties: false }, execute,
   });
   const string = { type: 'string' };
   const positive = { type: 'integer', minimum: 1 };
   return [
-    make('read', 'Read UTF-8 file lines (1-based inclusive). Large output retains head and tail; narrow ranges when truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
+    make('read', 'Read UTF-8 file lines with 1-based line numbers ("N| text"). Large output retains head and tail; narrow startLine/endLine when truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
       checkAbort(ctx.signal);
-      const file = await localPath(ctx.workspace, textArg(args, 'path'));
+      const rawPath = textArg(args, 'path');
+      const file = await localPath(ctx.workspace, rawPath);
       const start = integer(args.startLine, 1, 'startLine');
       const end = integer(args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
       if (end < start) throw new Error('endLine must be >= startLine');
       const output = new BoundedText(limit);
       let line = 1;
+      let atLineStart = true;
+      let lastEmitted = 0;
       const stream = createReadStream(file, { encoding: 'utf8', signal: ctx.signal });
       try {
         for await (const chunk of stream) {
           const parts = String(chunk).split('\n');
           for (let i = 0; i < parts.length; i++) {
-            if (line >= start && line <= end) output.add(parts[i]! + (i < parts.length - 1 ? '\n' : ''));
-            if (i < parts.length - 1) line++;
+            const hasNewline = i < parts.length - 1;
+            const segment = hasNewline ? parts[i]!.replace(/\r$/, '') : parts[i]!;
+            if (line >= start && line <= end) {
+              if (atLineStart && (segment.length > 0 || hasNewline)) {
+                output.add(`${line}| `);
+                atLineStart = false;
+                lastEmitted = line;
+              }
+              if (segment.length > 0) output.add(segment);
+              if (hasNewline) output.add('\n');
+            }
+            if (hasNewline) { line++; atLineStart = true; }
           }
           if (line > end) break;
         }
-      } catch (error) { notFound(error, textArg(args, 'path')); }
-      return { path: textArg(args, 'path'), startLine: start, endLine: Math.min(line, end), content: output.text('Use startLine/endLine for a narrower range.'), truncated: output.truncated };
+      } catch (error) { notFound(error, rawPath); }
+      const seenLines = atLineStart ? line - 1 : line;
+      return {
+        path: rawPath,
+        startLine: start,
+        endLine: lastEmitted || Math.min(seenLines, end),
+        content: output.text('Use startLine/endLine for a narrower range.'),
+        truncated: output.truncated,
+      };
     }),
-    make('write', 'Write UTF-8 file, creating parent directories. This replaces existing content.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
+    make('write', 'Write UTF-8 file, creating parent directories. Replaces existing content. Use a relative workspace path.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const file = await localPath(ctx.workspace, textArg(args, 'path'));
       const content = textArg(args, 'content');
-      await mkdir(path.dirname(file), { recursive: true });
-      await writeFile(file, content, { encoding: 'utf8', signal: ctx.signal });
-      return { written: true, bytes: Buffer.byteLength(content) };
+      return withFileMutationQueue(file, async () => {
+        await mkdir(path.dirname(file), { recursive: true });
+        await writeFile(file, content, { encoding: 'utf8', signal: ctx.signal });
+        return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
+      });
     }),
-    make('edit', 'Replace exact local text. Default requires exactly one occurrence; replaceAll explicitly replaces every occurrence. Refuses files larger than 16 MiB; use a targeted shell script for those.', { path: string, oldText: string, newText: string, replaceAll: { type: 'boolean' } }, ['path', 'oldText', 'newText'], async (args, ctx) => {
+    make('edit', 'Replace exact local text (tolerates CRLF/LF differences while preserving file line endings). Default requires one unique occurrence; replaceAll replaces every occurrence. Refuses files > 16 MiB.', { path: string, oldText: string, newText: string, replaceAll: { type: 'boolean' } }, ['path', 'oldText', 'newText'], async (args, ctx) => {
       checkAbort(ctx.signal);
-      const file = await localPath(ctx.workspace, textArg(args, 'path'));
-      if ((await stat(file).catch(error => notFound(error, textArg(args, 'path')))).size > 16 * 1024 * 1024) throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
-      const content = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
-      const old = textArg(args, 'oldText');
-      const replacement = textArg(args, 'newText');
-      if (!old) throw new Error('oldText must not be empty');
-      const first = content.indexOf(old);
-      if (first < 0) throw new Error('oldText not found; read the local range first');
-      if (args.replaceAll !== true && content.indexOf(old, first + old.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
-      const next = args.replaceAll === true ? content.split(old).join(replacement) : content.slice(0, first) + replacement + content.slice(first + old.length);
-      await writeFile(file, next, { encoding: 'utf8', signal: ctx.signal });
-      return { edited: true, replacements: args.replaceAll === true ? content.split(old).length - 1 : 1 };
+      const rawPath = textArg(args, 'path');
+      const file = await localPath(ctx.workspace, rawPath);
+      return withFileMutationQueue(file, async () => {
+        if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
+          throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
+        }
+        const content = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
+        const old = textArg(args, 'oldText');
+        const replacement = textArg(args, 'newText');
+        if (!old) throw new Error('oldText must not be empty');
+        const replaceAll = args.replaceAll === true;
+        let next: string;
+        let replacements: number;
+        const first = content.indexOf(old);
+        if (first >= 0) {
+          if (!replaceAll && content.indexOf(old, first + old.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+          const parts = content.split(old);
+          next = replaceAll ? parts.join(replacement) : content.slice(0, first) + replacement + content.slice(first + old.length);
+          replacements = replaceAll ? parts.length - 1 : 1;
+        } else if (content.includes('\r\n') || old.includes('\r\n')) {
+          const usesCrlf = content.includes('\r\n');
+          const normContent = content.replace(/\r\n/g, '\n');
+          const normOld = old.replace(/\r\n/g, '\n');
+          const normNew = replacement.replace(/\r\n/g, '\n');
+          const normFirst = normContent.indexOf(normOld);
+          if (normFirst < 0) throw new Error('oldText not found; read the local range first');
+          if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+          const parts = normContent.split(normOld);
+          const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
+          next = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
+          replacements = replaceAll ? parts.length - 1 : 1;
+        } else {
+          throw new Error('oldText not found; read the local range first');
+        }
+        await writeFile(file, next, { encoding: 'utf8', signal: ctx.signal });
+        return { edited: true, replacements, lines: countLines(next) };
+      });
     }),
     make('list', 'List directory entries (no symlink traversal). Recursive traversal excludes .git, .claw, node_modules, dist/build/coverage. Narrow path if truncated.', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
-      const root = await localPath(ctx.workspace, typeof args.path === 'string' ? args.path : '.');
+      const rawPath = typeof args.path === 'string' ? args.path : '.';
+      const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
       let count = 0;
       const walk = async (directory: string, prefix: string): Promise<void> => {
@@ -135,21 +271,109 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           const name = prefix + entry.name;
           output.add(`${name}${entry.isDirectory() ? '/' : entry.isSymbolicLink() ? ' [symlink]' : ''}\n`);
           count++;
-          if (args.recursive === true && entry.isDirectory() && !['node_modules', 'dist', 'build', 'coverage'].includes(comparableName)) await walk(path.join(directory, entry.name), `${name}/`);
+          if (args.recursive === true && entry.isDirectory() && !IGNORED_TREE_DIRS.has(comparableName)) {
+            await walk(path.join(directory, entry.name), `${name}/`);
+          }
         }
       };
-      await walk(root, '').catch(error => notFound(error, typeof args.path === 'string' ? args.path : '.'));
-      const content = output.text('List a narrower path or disable recursive traversal.');
-      return { entries: content, content, count, truncated: output.truncated };
+      await walk(root, '').catch(error => notFound(error, rawPath));
+      const entries = output.text('List a narrower path or disable recursive traversal.');
+      return { entries, count, truncated: output.truncated };
     }),
-    make('shell', 'Execute a shell command in workspace. NOT an OS sandbox: commands have host user access. Bounded stdout/stderr, timeout and abort. Prefer targeted commands.', { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
+    make('search', 'Search UTF-8 text files for a string or regex (default case-insensitive literal). Returns "path:line: text". Excludes .git, .claw, node_modules, dist/build/coverage.', {
+      pattern: string, path: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
+    }, ['pattern'], async (args, ctx) => {
+      checkAbort(ctx.signal);
+      const pattern = textArg(args, 'pattern');
+      if (!pattern) throw new Error('pattern must not be empty');
+      const rawPath = typeof args.path === 'string' ? args.path : '.';
+      const root = await localPath(ctx.workspace, rawPath);
+      const workspaceRoot = await realpath(ctx.workspace);
+      const maxMatches = integer(args.maxMatches, 100, 'maxMatches');
+      const caseSensitive = args.caseSensitive === true;
+      let matcher: (line: string) => boolean;
+      if (args.regex === true) {
+        let re: RegExp;
+        try { re = new RegExp(pattern, caseSensitive ? '' : 'i'); }
+        catch (error) { throw new Error(`Invalid regex pattern: ${(error as Error).message}`); }
+        matcher = (line: string) => re.test(line);
+      } else {
+        const needle = caseSensitive ? pattern : pattern.toLowerCase();
+        matcher = (line: string) => (caseSensitive ? line : line.toLowerCase()).includes(needle);
+      }
+      const output = new BoundedText(limit);
+      let count = 0;
+      let limitHit = false;
+      const scanFile = async (filePath: string): Promise<void> => {
+        if (limitHit) return;
+        checkAbort(ctx.signal);
+        const info = await stat(filePath).catch(() => null);
+        if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return;
+        const buf = await readFile(filePath, { signal: ctx.signal }).catch(() => null);
+        if (!buf) return;
+        // Skip likely binary files (NUL byte in leading 4 KiB).
+        if (buf.subarray(0, 4096).includes(0)) return;
+        const rel = path.relative(workspaceRoot, filePath).split(path.sep).join('/');
+        const lines = buf.toString('utf8').split('\n');
+        for (let i = 0; i < lines.length; i++) {
+          const text = lines[i]!.replace(/\r$/, '');
+          if (!matcher(text)) continue;
+          const clipped = text.length > 300 ? `${text.slice(0, 300)}…` : text;
+          output.add(`${rel}:${i + 1}: ${clipped}\n`);
+          count++;
+          if (count >= maxMatches) { limitHit = true; return; }
+        }
+      };
+      const walk = async (directory: string): Promise<void> => {
+        if (limitHit) return;
+        for await (const entry of await opendir(directory)) {
+          if (limitHit) return;
+          checkAbort(ctx.signal);
+          const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+          if (RESERVED_DIRS.has(comparableName) || entry.isSymbolicLink()) continue;
+          const full = path.join(directory, entry.name);
+          if (entry.isDirectory()) {
+            if (!IGNORED_TREE_DIRS.has(comparableName)) await walk(full);
+          } else if (entry.isFile()) {
+            await scanFile(full);
+          }
+        }
+      };
+      const targetInfo = await stat(root).catch(error => notFound(error, rawPath));
+      if (targetInfo.isFile()) await scanFile(root);
+      else if (targetInfo.isDirectory()) await walk(root);
+      return {
+        matches: output.text('Narrow path or pattern to see fewer matches.'),
+        count,
+        truncated: output.truncated || limitHit,
+      };
+    }),
+    make('shell', `Execute a shell command in workspace (${shellLabel}). NOT an OS sandbox: commands have host user access. Bounded stdout/stderr, timeout and abort. Prefer workspace.read/search/list over shell for file inspection.`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
   ];
 }
 
 async function runShell(command: string, ctx: CapabilityContext, timeoutMs: number, limit: number): Promise<unknown> {
   checkAbort(ctx.signal);
+  const resolved = resolveShell();
   return new Promise((resolve, reject) => {
-    const child = spawn(command, { cwd: ctx.workspace, shell: true, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    let child;
+    if (resolved.kind === 'bash') {
+      child = spawn(resolved.executable, [...resolved.args, command], {
+        cwd: ctx.workspace, windowsHide: true,
+        env: { ...process.env, MSYS_NO_PATHCONV: '1' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } else if (resolved.kind === 'powershell') {
+      const script = `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8;\n${command}`;
+      child = spawn(resolved.executable, [...resolved.args, script], {
+        cwd: ctx.workspace, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    } else {
+      child = spawn(command, {
+        cwd: ctx.workspace, shell: true, windowsHide: true,
+        detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
+      });
+    }
     const stdout = new BoundedText(limit);
     const stderr = new BoundedText(limit);
     let timedOut = false;

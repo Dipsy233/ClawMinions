@@ -15,6 +15,8 @@ export interface ChatMessage {
   content: string | null;
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  /** Optional model-emitted reasoning text preserved within a multi-step tool turn. */
+  reasoningContent?: string;
 }
 export interface Usage {
   inputTokens: number;
@@ -58,6 +60,10 @@ export interface RunnerContext {
   yieldRequested?(): string | undefined;
   /** Drain messages that arrived after this wake started (e.g. budget warnings or teammate replies). */
   drainMessages?(): Message[];
+  /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
+  checkpoint?(history: ChatMessage[], text?: string): void;
+  /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
+  teamSummary?(): string | undefined;
 }
 export interface RunnerResult {
   text?: string;
@@ -109,7 +115,8 @@ export interface RuntimePort {
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
   retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject): void;
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
+  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[] };
   askUser(actorId: string, question: string): void;
   complete(actorId: string, output: string): void;
   resetHistory(actorId: string, targetId: string, lesson: string): void;

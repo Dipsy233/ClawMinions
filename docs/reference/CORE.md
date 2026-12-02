@@ -8,7 +8,7 @@
 
 `MinionSpec` 必须有非空 `name`、字符串 `instructions`、非空 `model`、已注册能力的 `capabilities`；可选 `contacts`、`initialMessage`、`metadata`。运行时扩展为 `Minion`：增加 `id`、可选 `parentId`、字符串 `status`（idle/queued/running/failed/retired）、`history: ChatMessage[]`，以及 runtime 维护的可选 `note`（最近一次 wake 的最后回复，截到 240 字符）和 `lastError`（最近一次失败，下次成功 wake 清除）。不会从角色名称推导权限或流程。
 
-`RunnerContext` 暴露只读 `minion`、本轮 `messages`、历史 `history`、当前能力定义、`workspace`、合作式 `AbortSignal`，以及 `invoke(name,args)`、`emit(event)` 和可选的 `yieldRequested()`（返回原因时 Runner 不应再发起新的模型请求，当前用于 token 预算）。`RunnerResult` 可返回 `text`、完整 `history`、`usage`，以及 `error`（本次 wake 失败，但返回的 history/usage 有效）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
+`RunnerContext` 暴露只读 `minion`、本轮 `messages`、历史 `history`、当前能力定义、`workspace`、合作式 `AbortSignal`，以及 `invoke(name,args)`、`emit(event)` 和可选的 `yieldRequested()`（返回原因时 Runner 不应再发起新的模型请求，当前用于 token 预算）、`drainMessages()`（唤醒内拉取新到消息）、`checkpoint(history, text?)`（每步完成后实时持久化历史）与 `teamSummary()`（存在其他存活成员时返回单行同伴状态摘要）。`RunnerResult` 可返回 `text`、完整 `history`、`usage`，以及 `error`（本次 wake 失败，但返回的 history/usage 有效）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
 
 ## Runtime 构造与生命周期
 

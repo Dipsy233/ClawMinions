@@ -6,7 +6,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 五个工作区 capability、`BoundedText`、文件路径检查、shell 生命周期 |
+| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`BoundedText`、`shellEnvironmentSummary`、文件路径检查、同路径内存串行队列、shell 生命周期 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
 | [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件、shell 与快照回归测试 |

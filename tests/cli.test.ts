@@ -55,8 +55,8 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   assert.equal(summary.completed, true); assert.equal(summary.usage.totalTokens, 26); assert.equal(summary.toolCalls, 2);
   assert.equal(summary.byModel['arbitrary-alias'].totalTokens, 26);
   assert.equal(summary.modelRequests, 2); assert.equal(summary.requestsByMinion['minion-0'], 2); assert.ok(summary.requestBytes > 0);
-  // noop snapshot mode offers no snapshot tools: 5 workspace + 8 org capabilities per request.
-  assert.equal(requests[0].tools.length, 13);
+  // noop snapshot mode offers no snapshot tools: 6 workspace + 9 org capabilities per request.
+  assert.equal(requests[0].tools.length, 15);
   const events = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some((event: any) => event.type === 'runtime.complete'));
   assert.ok(events.every((event: any) => event.runId === latest.runId));
