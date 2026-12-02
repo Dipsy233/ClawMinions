@@ -67,6 +67,19 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   assert.equal(searchRe.count, 2);
 });
 
+test('ranged reads normalize split CRLF and count an unterminated last line', async t => {
+  const dir = await fixture(t);
+  const read = createWorkspaceCapabilities({ maxOutputChars: 100 }).find(c => c.name === 'workspace.read')!;
+  const file = 'lines.txt';
+  // Place CR at the end of the default 64 KiB file stream chunk.
+  await writeFile(join(dir, file), 'x'.repeat(65535) + '\r\nlast');
+  const first = await read.execute({ path: file, endLine: 1 }, ctx(dir)) as { content: string };
+  assert.doesNotMatch(first.content, /\r/);
+  const past = await read.execute({ path: file, startLine: 3 }, ctx(dir)) as { content: string; endLine: number };
+  assert.equal(past.content, '');
+  assert.equal(past.endLine, 2);
+});
+
 test('shell truncates stdout/stderr, enforces timeout and accepts abort', async t => {
   const dir = await fixture(t); const tools = createWorkspaceCapabilities({ maxOutputChars: 300, commandTimeoutMs: 500 });
   const shell = tools.find(c => c.name === 'workspace.shell')!;

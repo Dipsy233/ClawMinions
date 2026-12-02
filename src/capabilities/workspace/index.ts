@@ -149,6 +149,17 @@ export function shellEnvironmentSummary(): string {
   return resolveShell().label;
 }
 
+/** Keep CRLF together when the stream splits a Windows line ending. */
+async function* lineChunks(stream: AsyncIterable<string>): AsyncGenerator<string> {
+  let pending = '';
+  for await (const chunk of stream) {
+    const text = pending + chunk;
+    pending = text.endsWith('\r') ? '\r' : '';
+    yield pending ? text.slice(0, -1) : text;
+  }
+  if (pending) yield pending;
+}
+
 function countLines(text: string): number {
   if (!text) return 0;
   let lines = 1;
@@ -180,21 +191,20 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       let lastEmitted = 0;
       const stream = createReadStream(file, { encoding: 'utf8', signal: ctx.signal });
       try {
-        for await (const chunk of stream) {
-          const parts = String(chunk).split('\n');
+        for await (const chunk of lineChunks(stream)) {
+          const parts = chunk.split('\n');
           for (let i = 0; i < parts.length; i++) {
             const hasNewline = i < parts.length - 1;
             const segment = hasNewline ? parts[i]!.replace(/\r$/, '') : parts[i]!;
+            if (!segment.length && !hasNewline) continue;
             if (line >= start && line <= end) {
-              if (atLineStart && (segment.length > 0 || hasNewline)) {
-                output.add(`${line}| `);
-                atLineStart = false;
-                lastEmitted = line;
-              }
+              if (atLineStart) output.add(`${line}| `);
+              lastEmitted = line;
               if (segment.length > 0) output.add(segment);
               if (hasNewline) output.add('\n');
             }
-            if (hasNewline) { line++; atLineStart = true; }
+            atLineStart = hasNewline;
+            if (hasNewline) line++;
           }
           if (line > end) break;
         }
