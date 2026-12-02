@@ -202,3 +202,47 @@ test('LlmRunner sees budget warning on the next step within the same wake', asyn
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'wrapped up');
 });
+
+test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummary when teammates exist', async () => {
+  let step = 0;
+  let persistedMidWake = 0;
+  let sawTeamSummary = false;
+  let latestState: any = null;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      step++;
+      if (step === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: 'spawning helper',
+            toolCalls: [{ id: 's1', name: 'org.spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send'], initialMessage: 'hi' }) }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (req.messages[0]?.content?.includes('Current actor: initial')) {
+        // Flush pending microtasks so Runtime's serialized persistState callback completes, matching async I/O.
+        await new Promise(resolve => setImmediate(resolve));
+        persistedMidWake = latestState?.minions?.[0]?.history?.length ?? 0;
+        sawTeamSummary = /Live teammates:.*helper/.test(req.messages[0]?.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'helper idle' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+    },
+  };
+  const runtime = new Runtime({
+    workspace: process.cwd(),
+    runner: new LlmRunner(adapter),
+    capabilities,
+    persistState: state => { latestState = state; },
+  });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.ok(persistedMidWake >= 3, `expected mid-wake checkpointed history >= 3 messages, got ${persistedMidWake}`);
+  assert.equal(sawTeamSummary, true, 'expected Live teammates summary in step 2 system prompt');
+});

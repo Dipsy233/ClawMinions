@@ -1,7 +1,7 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import type {
-  JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
+  ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
   RuntimeOptions, RuntimePort, RuntimeResult, Usage,
 } from '../types/index.js';
 
@@ -308,6 +308,22 @@ export class Runtime implements RuntimePort {
             runtime.changed();
           }
           return incoming;
+        },
+        checkpoint: (history: ChatMessage[], text?: string): void => {
+          if (!current()) return;
+          actor.minion.history = structuredClone(history);
+          if (text !== undefined) actor.minion.note = clip(text, 240);
+          runtime.changed();
+        },
+        teamSummary: (): string | undefined => {
+          const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
+          if (!peers.length) return undefined;
+          const items = peers.slice(0, 12).map(({ minion }) => {
+            const pending = runtime.mail.pending(minion.id);
+            return `${minion.id} "${clip(minion.name, 30)}" (${minion.status}${pending ? `, ${pending} queued` : ''})`;
+          });
+          if (peers.length > 12) items.push(`+${peers.length - 12} more`);
+          return items.join(', ');
         },
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();

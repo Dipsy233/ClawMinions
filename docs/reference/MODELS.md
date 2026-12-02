@@ -6,7 +6,7 @@
 
 | 文件 | 职责与导出 |
 | --- | --- |
-| [src/adapters/llm/index.ts](../../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`；原生 `fetch`，非流式 OpenAI-compatible Chat Completions |
+| [src/adapters/llm/index.ts](../../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`；原生 `fetch`，默认 SSE 流式 OpenAI-compatible Chat Completions（支持 `stream: false`、JSON 回退与 `reasoning_content` 同轮回传） |
 | [src/runners/llm-loop/index.ts](../../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`；单次 wake 的有界工具循环 |
 | [src/core/types/index.ts](../../src/core/types/index.ts) | 模型、消息、用量、执行器边界类型；无 provider SDK 依赖 |
 | [src/core/runtime/index.ts](../../src/core/runtime/index.ts) | 提供动态上下文、实际能力调用、usage 预算、取消与历史 revision 提交 |

@@ -21,7 +21,7 @@
 | [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner` | 调 ModelAdapter，串行调用 context.invoke，返回历史并发出事件 |
 | [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter` | 别名配置→原生 fetch；消息/工具名称映射、响应与 usage 校验 |
 | [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?)`、`compactMember` | 将 RuntimePort 包装为 8 个普通能力；传入 SnapshotAdapter 时再加 3 个快照能力；结果使用紧凑成员视图 |
-| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`BoundedText` | 5 个文件/Shell 能力及有界文本收集器；使用 context.workspace/signal |
+| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`BoundedText`、`shellEnvironmentSummary` | 6 个文件/搜索/Shell 能力及有界文本收集器；使用 context.workspace/signal |
 | [src/adapters/snapshot/index.ts](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode)` | noop 与 git-shadow 的 capture/diff/restore；交给 org 工具 |
 | [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换、汇总计数与估算价格 |
 | [src/cli/config.ts](../src/cli/config.ts) | `ClawConfig`、`loadConfig(path)` | 读取 JSON，做有限的显式字段校验，不负责全部类型的运行时 schema 验证 |
@@ -63,7 +63,7 @@
 
 1. `main()` 解析参数，`loadConfig()` 从当前进程目录解析配置路径。
 2. 创建 `OpenAIAdapter(config.models, 重试/超时选项)` 并对**全部**别名调用 `preflight()`；有问题则抛错退出（码 1），此时尚未建任何运行文件。
-3. 生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`，写 `.claw/latest.json`；组合 5 个 workspace 能力和 8 个 org 能力，snapshot 模式（CLI → config → noop）不是 noop 时再加 3 个快照能力。然后 `LlmRunner(adapter, {maxSteps, maxStalledSteps})` → `Runtime({workspace, runner, capabilities, telemetry, limits, persistState})`。
+3. 生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`，写 `.claw/latest.json`；组合 6 个 workspace 能力和 8 个 org 能力，snapshot 模式（CLI → config → noop）不是 noop 时再加 3 个快照能力。然后 `LlmRunner(adapter, {maxSteps, maxStalledSteps})` → `Runtime({workspace, runner, capabilities, telemetry, limits, persistState})`。
 4. 读取 prime.txt（或自定义 promptFile），附加可选模型别名清单。以 `name:'initial'`、defaultModel、全部已注册能力且 `delegable:true` 调 `start()`；goal 是初始消息。
 5. Runtime 从邮箱取出一批消息，在全局并发与 turn 预算内唤醒 Runner。同一成员一次最多一个 turn；无消息时睡眠，不定时调用模型。
 6. LlmRunner 将信箱消息转为 user 历史，每一步从 live context 重新生成 system/工具列表并选当前别名。Adapter 将请求送到兼容端点。
@@ -118,7 +118,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `1` | 无目标，或顶层抛错（配置/JSON/启动等）；可执行入口向 stderr 打印 `ClawMinions: ...` |
 | `2` | Runtime stopped（预算、死锁、失败、中断等），或 waiting 时 stdin 非 TTY |
 
-SIGINT 调 `runtime.stop('Interrupted by user')`，是合作式停止而非强杀。非交互澄清会明确说明“等待而非完成”并退出 2；**没有重启后加载 waiting state 的命令**。进入 start/run 的 try/finally 后会 finish 账本；在读配置、构造适配器或读 prompt 时提前失败，不保证产生完整 summary。
+SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式停止而非强杀。非交互澄清会明确说明“等待而非完成”并退出 2；**没有重启后加载 waiting state 的命令**。进入 start/run 的 try/finally 后会 finish 账本；在读配置、构造适配器或读 prompt 时提前失败，不保证产生完整 summary。
 
 ## 5. 配置：类型、优先级与真实默认值
 
@@ -162,7 +162,7 @@ loadConfig 不是完整 JSON-schema 验证器：除 limits 外不拒绝未知配
 | `org.configure` | `targetId, patch`（上述 spec 字段子集） | 紧凑成员视图；自己/后代可管理；授权仍按**操作方**可转授子集校验，即使配置自己也不绕过；contacts 替换全部双向连接，initialMessage 改值不投递 |
 | `org.retire` | `targetId` | `{retired:true, inProgress?, undelivered?}`：返回目标正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；自己/后代；中断目标、清邮箱/联系人，不递归退役后代；退役根会停止任务 |
 | `org.connect` | `leftId, rightId` | `{connected:true}`；两端存活，操作方管理至少一个端点；添加双向关系 |
-| `org.send` | `toId, content` | `{queued:true}`；目标存活且已连通，允许自发消息；不是广播 |
+| `org.send` | `toId, content` | `{queued:true, recipientStatus}`（`waking`/`running`/`queued`）；目标存活且已连通，允许自发消息；不是广播 |
 | `org.ask_user` | `question` | `{waitingForUser:true}`；任何持有者都可发起，不限根；记录提问者、暂停并中断活动 turn |
 | `org.complete` | `output` | `{delivered:true}`；任何持有者可交付，不限根；结束整个任务并中断活动 turn |
 | `org.snapshot` | `label?` | `{id}`；捕获共享工作区；无目标成员参数 |
@@ -231,7 +231,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 6 个测试文件共 **40 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 6 个测试文件共 **44 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |

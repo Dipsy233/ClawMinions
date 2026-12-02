@@ -17,22 +17,42 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const dir = await fixture(t); const tools = createWorkspaceCapabilities({ maxOutputChars: 300 });
   const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
   await call('workspace.write', { path: 'note.txt', content: 'one\ntwo\nthree\n' });
-  assert.match(text(await call('workspace.read', { path: 'note.txt', startLine: 2, endLine: 2 })), /two/);
+  const ranged = await call('workspace.read', { path: 'note.txt', startLine: 2, endLine: 2 }) as { content: string; endLine: number };
+  assert.equal(ranged.content, '2| two\n');
+  assert.equal(ranged.endLine, 2);
   await call('workspace.edit', { path: 'note.txt', oldText: 'two', newText: 'changed' });
   assert.equal(await readFile(join(dir, 'note.txt'), 'utf8'), 'one\nchanged\nthree\n');
   await assert.rejects(call('workspace.edit', { path: 'note.txt', oldText: 'missing', newText: 'bad' }));
+  // CRLF-tolerant edit preserves Windows CRLF line endings
+  await writeFile(join(dir, 'crlf.txt'), 'alpha\r\nbeta\r\ngamma\r\n');
+  await call('workspace.edit', { path: 'crlf.txt', oldText: 'alpha\nbeta', newText: 'alpha\nBETA' });
+  assert.equal(await readFile(join(dir, 'crlf.txt'), 'utf8'), 'alpha\r\nBETA\r\ngamma\r\n');
   await writeFile(join(dir, 'large.txt'), 'HEAD-' + 'x'.repeat(10000) + '-TAIL');
   const output = text(await call('workspace.read', { path: 'large.txt' }));
   assert.ok(output.length < 1500); assert.match(output, /HEAD/); assert.match(output, /TAIL/); assert.match(output, /truncat/i);
-  assert.match(text(await call('workspace.list', {})), /note.txt/);
+  const listed = await call('workspace.list', {}) as Record<string, unknown>;
+  assert.match(String(listed.entries), /note.txt/);
+  assert.equal('content' in listed, false, 'workspace.list must not duplicate entries in content');
   await mkdir(join(dir, '.claw'), { recursive: true });
   await writeFile(join(dir, '.claw', 'events.jsonl'), '{}\n');
   assert.doesNotMatch(text(await call('workspace.list', { recursive: true })), /\.claw/);
   await assert.rejects(call('workspace.write', { path: '.claw/tmp.py', content: 'x' }), /\.git\/\.claw/);
+  await assert.rejects(call('workspace.write', { path: '/outside.txt', content: 'x' }), /relative path/i);
   await assert.rejects(call('workspace.read', { path: '.claw/events.jsonl' }), /\.git\/\.claw/);
   await assert.rejects(call('workspace.read', { path: 'later.md' }), /Not found: later\.md\..*reply without tool calls/);
   await assert.rejects(call('workspace.edit', { path: 'later.md', oldText: 'a', newText: 'b' }), /Not found: later\.md/);
   await assert.rejects(call('workspace.list', { path: 'missing-dir' }), /Not found: missing-dir/);
+  // workspace.search: literal, caseSensitive, regex, ignores .claw and binary files
+  await mkdir(join(dir, 'sub'), { recursive: true });
+  await writeFile(join(dir, 'sub', 'code.js'), 'const USD = 0.08;\nconst eur = 0.19;\n');
+  await writeFile(join(dir, 'sub', 'bin.dat'), Buffer.from([0, 1, 2, 117, 115, 100]));
+  const searchLit = await call('workspace.search', { pattern: 'usd' }) as { matches: string; count: number };
+  assert.equal(searchLit.count, 1);
+  assert.match(searchLit.matches, /sub\/code\.js:1: const USD = 0\.08;/);
+  const searchCase = await call('workspace.search', { pattern: 'usd', caseSensitive: true }) as { count: number };
+  assert.equal(searchCase.count, 0);
+  const searchRe = await call('workspace.search', { pattern: 'const (USD|eur)', regex: true }) as { count: number };
+  assert.equal(searchRe.count, 2);
 });
 
 test('shell truncates stdout/stderr, enforces timeout and accepts abort', async t => {
@@ -40,6 +60,9 @@ test('shell truncates stdout/stderr, enforces timeout and accepts abort', async 
   const shell = tools.find(c => c.name === 'workspace.shell')!;
   const output = text(await shell.execute({ command: 'node -e "process.stdout.write(\'HEAD\'+\'x\'.repeat(10000)+\'TAIL\');process.stderr.write(\'ERR\'+\'z\'.repeat(10000))"' }, ctx(dir)));
   assert.ok(output.length < 2500); assert.match(output, /HEAD/); assert.match(output, /TAIL/); assert.match(output, /truncat/i);
+  const multi = await shell.execute({ command: 'node -e "\nconsole.log(\'line1\');\nconsole.log(\'line2\');\n"' }, ctx(dir)) as { exitCode: number; stdout: string };
+  assert.equal(multi.exitCode, 0);
+  assert.match(multi.stdout, /line1[\r\n]+line2/);
   const started = Date.now();
   try { const timed = await shell.execute({ command: 'node -e "setInterval(()=>{},1000)"', timeoutMs: 100 }, ctx(dir)); assert.match(text(timed), /timed|timeout|abort|signal|kill/i); }
   catch (error) { assert.match(String(error), /timed|timeout|abort|signal|kill/i); }

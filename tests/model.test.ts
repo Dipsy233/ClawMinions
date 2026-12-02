@@ -197,3 +197,59 @@ test('adapter reassembles SSE streamed content, chunked tool calls, usage, and r
   assert.equal(plain.message.content, 'ok');
 });
 
+test('adapter preserves reasoning_content within the current turn and condenses HTML HTTP errors', async t => {
+  const bodies: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    bodies.push(body);
+    if (bodies.length === 1) {
+      res.setHeader('content-type', 'text/event-stream');
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { role: 'assistant', reasoning_content: 'step-by-step ' } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: 'plan', content: 'calling tool', tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'ping', arguments: '{}' } }] } }] })}\n\n`);
+      res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    if (bodies.length === 2) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'done' } }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } }));
+      return;
+    }
+    res.statusCode = 524;
+    res.setHeader('content-type', 'text/html');
+    res.end('<!DOCTYPE html><html><head><title>gateway | 524: A timeout occurred</title><style>body{color:red}</style></head><body><h1>A timeout occurred</h1></body></html>');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({ m: { model: 'deepseek', baseUrl: `http://127.0.0.1:${address.port}/v1` } }, { maxRetries: 0 });
+  const first = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'go' }], capabilities: [{ name: 'ping', description: 'ping', parameters: { type: 'object' } }] });
+  assert.equal(first.message.reasoningContent, 'step-by-step plan');
+
+  // Replay: older turn's reasoningContent is omitted; current turn's assistant reasoningContent is included.
+  await adapter.complete({
+    model: 'm',
+    messages: [
+      { role: 'user', content: 'old turn' },
+      { role: 'assistant', content: 'old reply', reasoningContent: 'stale thought' },
+      { role: 'user', content: 'current turn' },
+      first.message,
+      { role: 'tool', content: '{"ok":true}', toolCallId: 'c1' },
+    ],
+    capabilities: [{ name: 'ping', description: 'ping', parameters: { type: 'object' } }],
+  });
+  assert.equal(bodies[1].messages[1].reasoning_content, undefined, 'old turn reasoning must not be re-sent');
+  assert.equal(bodies[1].messages[3].reasoning_content, 'step-by-step plan', 'current turn reasoning must be preserved');
+
+  await assert.rejects(
+    adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'boom' }], capabilities: [] }),
+    (err: unknown) => {
+      const msg = String(err);
+      assert.match(msg, /524: A timeout occurred/);
+      assert.doesNotMatch(msg, /<!DOCTYPE|<style>/i);
+      return true;
+    },
+  );
+});
+

@@ -57,6 +57,6 @@ npm run demo
 node dist/cli/index.js --help
 ```
 
-现有 6 个测试文件共 40 个测试，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制；二者都不等同于真实服务商/模型任务验收。Stage 4 未实现。
+现有 6 个测试文件共 44 个测试，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制；二者都不等同于真实服务商/模型任务验收。Stage 4 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

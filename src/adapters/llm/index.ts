@@ -69,8 +69,11 @@ function parseUsage(value: unknown): Usage {
   };
 }
 
-function toWireMessage(message: ChatMessage): JsonObject {
+function toWireMessage(message: ChatMessage, includeReasoning: boolean): JsonObject {
   const result: JsonObject = { role: message.role, content: message.content };
+  if (includeReasoning && message.role === 'assistant' && message.reasoningContent) {
+    result.reasoning_content = message.reasoningContent;
+  }
   if (message.toolCalls?.length) {
     result.tool_calls = message.toolCalls.map(call => ({
       id: call.id, type: 'function', function: { name: wireName(call.name), arguments: call.arguments },
@@ -78,6 +81,22 @@ function toWireMessage(message: ChatMessage): JsonObject {
   }
   if (message.toolCallId !== undefined) result.tool_call_id = message.toolCallId;
   return result;
+}
+
+/** Condense HTML error pages (e.g. CDN/gateway 524 pages) so error strings stay readable and cheap. */
+function summarizeErrorBody(text: string): string {
+  if (!/<(?:!doctype|html|head|body)\b/i.test(text)) return text.slice(0, 2000);
+  const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = titleMatch ? titleMatch[1]!.replace(/\s+/g, ' ').trim() : '';
+  const stripped = text
+    .replace(/<(script|style|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const combined = title && stripped && !stripped.toLowerCase().startsWith(title.toLowerCase())
+    ? `${title} — ${stripped}`
+    : (title || stripped);
+  return combined.slice(0, 400);
 }
 
 /** Request-boundary failure with retry classification. Other adapter errors are never retried. */
@@ -204,9 +223,14 @@ export class OpenAIAdapter implements ModelAdapter {
     for (const message of request.messages) for (const call of message.toolCalls ?? []) register(call.name);
     const useStream = config.stream !== false;
     headers.set('accept', useStream ? 'text/event-stream, application/json' : 'application/json');
+    // Preserve reasoning_content only for assistant steps within the current turn (after the latest user message).
+    let lastUserIndex = -1;
+    for (let i = request.messages.length - 1; i >= 0; i--) {
+      if (request.messages[i]!.role === 'user') { lastUserIndex = i; break; }
+    }
     const body: JsonObject = {
       model: config.model,
-      messages: request.messages.map(toWireMessage),
+      messages: request.messages.map((message, index) => toWireMessage(message, index > lastUserIndex)),
       stream: useStream,
       ...(useStream ? { stream_options: { include_usage: true } } : {}),
     };
@@ -262,7 +286,7 @@ export class OpenAIAdapter implements ModelAdapter {
       }
       const hint = response.headers.get('x-should-retry');
       const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
-      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${text.slice(0, 2000)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${summarizeErrorBody(text)}`, response.status, retryable, 1, retryAfterMs(response.headers));
     }
     const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
     if (contentType.includes('text/event-stream')) {
@@ -302,6 +326,7 @@ interface SseAccumulator {
   role: string;
   content: string;
   hasContent: boolean;
+  reasoningContent: string;
   finishReason: string | null;
   usage: unknown;
   toolCalls: Map<number, { id: string; type: string; function: { name: string; arguments: string } }>;
@@ -309,7 +334,7 @@ interface SseAccumulator {
 }
 
 function createSseAccumulator(): SseAccumulator {
-  return { role: 'assistant', content: '', hasContent: false, finishReason: null, usage: undefined, toolCalls: new Map(), chunks: 0 };
+  return { role: 'assistant', content: '', hasContent: false, reasoningContent: '', finishReason: null, usage: undefined, toolCalls: new Map(), chunks: 0 };
 }
 
 function applySseData(acc: SseAccumulator, data: string): boolean {
@@ -328,6 +353,10 @@ function applySseData(acc: SseAccumulator, data: string): boolean {
   const delta = isObject(choice.delta) ? choice.delta : (isObject(choice.message) ? choice.message : null);
   if (!delta) return false;
   if (typeof delta.role === 'string' && delta.role) acc.role = delta.role;
+  const reasoningDelta = typeof delta.reasoning_content === 'string' && delta.reasoning_content
+    ? delta.reasoning_content
+    : (typeof delta.reasoning === 'string' && delta.reasoning ? delta.reasoning : '');
+  if (reasoningDelta) acc.reasoningContent += reasoningDelta;
   if (typeof delta.content === 'string' && delta.content) { acc.content += delta.content; acc.hasContent = true; }
   if (Array.isArray(delta.tool_calls)) {
     for (let i = 0; i < delta.tool_calls.length; i++) {
@@ -353,6 +382,7 @@ function finalizeSse(acc: SseAccumulator): JsonObject {
   const message: JsonObject = {
     role: acc.role,
     content: acc.hasContent ? acc.content : null,
+    ...(acc.reasoningContent ? { reasoning_content: acc.reasoningContent } : {}),
     ...(calls.length ? { tool_calls: calls } : {}),
   };
   return {
@@ -432,9 +462,17 @@ function parseResponse(payload: JsonObject, names: Map<string, string>): ModelRe
     }
   }
   const content = typeof message.content === 'string' ? message.content : null;
+  const reasoningContent = typeof message.reasoning_content === 'string' && message.reasoning_content
+    ? message.reasoning_content
+    : (typeof message.reasoning === 'string' && message.reasoning ? message.reasoning : undefined);
   if (content === null && !toolCalls.length) throw new Error('Model response has neither assistant content nor tool calls');
   return {
-    message: { role: 'assistant', content, ...(toolCalls.length ? { toolCalls } : {}) },
+    message: {
+      role: 'assistant',
+      content,
+      ...(toolCalls.length ? { toolCalls } : {}),
+      ...(reasoningContent ? { reasoningContent } : {}),
+    },
     usage: parseUsage(payload.usage),
   };
 }

@@ -15,6 +15,8 @@ export interface ChatMessage {
   content: string | null;
   toolCalls?: ToolCall[];
   toolCallId?: string;
+  /** Optional model-emitted reasoning text preserved within a multi-step tool turn. */
+  reasoningContent?: string;
 }
 export interface Usage {
   inputTokens: number;
@@ -58,6 +60,10 @@ export interface RunnerContext {
   yieldRequested?(): string | undefined;
   /** Drain messages that arrived after this wake started (e.g. budget warnings or teammate replies). */
   drainMessages?(): Message[];
+  /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
+  checkpoint?(history: ChatMessage[], text?: string): void;
+  /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
+  teamSummary?(): string | undefined;
 }
 export interface RunnerResult {
   text?: string;

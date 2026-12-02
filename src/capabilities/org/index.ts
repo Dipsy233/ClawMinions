@@ -1,4 +1,4 @@
-import type { Capability, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
+import type { Capability, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
 
 const string = (args: JsonObject, key: string): string => {
   const value = args[key];
@@ -7,9 +7,22 @@ const string = (args: JsonObject, key: string): string => {
 };
 const schema = (properties: JsonObject, required: string[] = []): JsonObject => ({ type: 'object', properties, required, additionalProperties: false });
 const text = { type: 'string' };
-const grants = { type: 'array', items: { type: 'object', properties: { name: text, delegable: { type: 'boolean' } }, required: ['name', 'delegable'], additionalProperties: false } };
+const grants = { type: 'array', items: { type: 'object', properties: { name: text, delegable: { type: 'boolean' } }, required: ['name'], additionalProperties: false } };
 const specProperties = { name: text, instructions: text, model: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
+
+/** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
+function normalizeGrants(raw: unknown): CapabilityGrant[] {
+  if (!Array.isArray(raw)) throw new Error('capabilities must be an array');
+  return raw.map(item => {
+    if (typeof item === 'string') return { name: item, delegable: false };
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const entry = item as Record<string, unknown>;
+      return { name: entry.name as string, delegable: entry.delegable === undefined ? false : entry.delegable as boolean };
+    }
+    return item as CapabilityGrant;
+  });
+}
 
 /**
  * Tool results are re-sent with every later request of the caller, so they stay compact:
@@ -43,14 +56,19 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       }
       return ctx.runtime.list().map(compactMember);
     }),
-    tool('org.spawn', 'Create a minion with arbitrary instructions/model and a delegable subset of your own capabilities. Set initialMessage to wake it with work.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
+    tool('org.spawn', 'Create a minion with arbitrary instructions/model and a delegable subset of your own capabilities (delegable defaults to false). Set initialMessage to wake it with work.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
-      if (!Array.isArray(args.capabilities)) throw new Error('capabilities must be an array');
-      return compactMember(await ctx.runtime.spawn(ctx.minionId, args as unknown as MinionSpec));
+      const spec: MinionSpec = { ...(args as unknown as MinionSpec), capabilities: normalizeGrants(args.capabilities) };
+      return compactMember(await ctx.runtime.spawn(ctx.minionId, spec));
     }),
     tool('org.configure', 'Adjust a managed minion. New grants remain limited to capabilities you may delegate.', schema({ targetId: text, patch: { type: 'object', properties: specProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
-      return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), args.patch as Partial<MinionSpec>));
+      const rawPatch = args.patch as Record<string, unknown>;
+      const patch: Partial<MinionSpec> = {
+        ...(rawPatch as Partial<MinionSpec>),
+        ...(rawPatch.capabilities !== undefined ? { capabilities: normalizeGrants(rawPatch.capabilities) } : {}),
+      };
+      return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch));
     }),
     tool('org.retire', 'Retire a managed minion. Returns messages it had not finished (queued, or in progress if it was mid-wake) so you can reassign them.', schema({ targetId: text }, ['targetId']), async (args, ctx) => {
       const { undelivered, inProgress } = await ctx.runtime.retire(ctx.minionId, string(args, 'targetId'));
@@ -61,7 +79,14 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       };
     }),
     tool('org.connect', 'Connect two minions for direct bidirectional mailbox messages.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send a brief message to a connected minion; reference shared files instead of copying large artifacts.', schema({ toId: text, content: text }, ['toId', 'content']), async (args, ctx) => { ctx.runtime.send(ctx.minionId, string(args, 'toId'), string(args, 'content')); return { queued: true }; }),
+    tool('org.send', 'Send a brief message to a connected minion; reference shared files instead of copying large artifacts.', schema({ toId: text, content: text }, ['toId', 'content']), async (args, ctx) => {
+      const toId = string(args, 'toId');
+      let before: string | undefined;
+      try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+      ctx.runtime.send(ctx.minionId, toId, string(args, 'content'));
+      const recipientStatus = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
+      return { queued: true, recipientStatus };
+    }),
     tool('org.ask_user', 'Ask the user a necessary clarification and yield. The same minion resumes after the answer.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
     tool('org.complete', 'Deliver the final result to the user and end the task. Use only when the requested outcome is ready.', schema({ output: text }, ['output']), async (args, ctx) => { ctx.runtime.complete(ctx.minionId, string(args, 'output')); return { delivered: true }; }),
   ];
