@@ -146,7 +146,7 @@ function integerOption(value: number | undefined, fallback: number, name: string
   if (!Number.isSafeInteger(value) || value < minimum) throw new Error(`${name} must be an integer >= ${minimum}`);
   return value;
 }
-/** Dependency-free non-streaming adapter for configured OpenAI-compatible endpoints. */
+/** Dependency-free adapter for configured OpenAI-compatible endpoints (SSE streaming by default). */
 export class OpenAIAdapter implements ModelAdapter {
   private readonly models: Record<string, ModelConfig>;
   private readonly maxRetries: number;
@@ -202,7 +202,14 @@ export class OpenAIAdapter implements ModelAdapter {
     };
     for (const capability of request.capabilities) register(capability.name);
     for (const message of request.messages) for (const call of message.toolCalls ?? []) register(call.name);
-    const body: JsonObject = { model: config.model, messages: request.messages.map(toWireMessage), stream: false };
+    const useStream = config.stream !== false;
+    headers.set('accept', useStream ? 'text/event-stream, application/json' : 'application/json');
+    const body: JsonObject = {
+      model: config.model,
+      messages: request.messages.map(toWireMessage),
+      stream: useStream,
+      ...(useStream ? { stream_options: { include_usage: true } } : {}),
+    };
     if (request.capabilities.length) {
       body.tools = request.capabilities.map(capability => ({
         type: 'function', function: {
@@ -247,29 +254,156 @@ export class OpenAIAdapter implements ModelAdapter {
     };
     let response: Response;
     try { response = await fetch(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
+    if (!response.ok) {
+      let text: string;
+      try { text = await responseText(response); } catch (error) {
+        if (error instanceof ResponseTooLarge) throw error;
+        return transport(error);
+      }
+      const hint = response.headers.get('x-should-retry');
+      const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
+      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${text.slice(0, 2000)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+    }
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    if (contentType.includes('text/event-stream')) {
+      try { return await readSseResponse(response); } catch (error) {
+        if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
+        if (error instanceof Error && error.message.startsWith('Model ')) throw error;
+        return transport(error);
+      }
+    }
     let text: string;
     try { text = await responseText(response); } catch (error) {
       if (error instanceof ResponseTooLarge) throw error;
       return transport(error);
     }
-    if (!response.ok) {
-      const hint = response.headers.get('x-should-retry');
-      const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
-      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${text.slice(0, 2000)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+    if (text.trimStart().startsWith('data:')) {
+      return assembleSseText(text);
     }
     let payload: unknown;
     try { payload = JSON.parse(text); } catch { throw new Error('Model returned invalid JSON'); }
     if (!isObject(payload)) throw new Error('Model response must be an object');
-    if (payload.error !== undefined) {
-      // Some gateways report upstream failures as HTTP 200 with an error object.
-      const detail = JSON.stringify(payload.error).slice(0, 2000);
-      const code = isObject(payload.error) ? Number(payload.error.code) : Number.NaN;
-      const status = Number.isInteger(code) ? code : undefined;
-      const retryable = !NON_RETRYABLE_BODY.test(detail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(detail));
-      throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable);
-    }
+    assertNoProviderError(payload);
     return payload;
   }
+}
+
+function assertNoProviderError(payload: JsonObject): void {
+  if (payload.error === undefined) return;
+  // Some gateways report upstream failures as HTTP 200 with an error object.
+  const detail = JSON.stringify(payload.error).slice(0, 2000);
+  const code = isObject(payload.error) ? Number(payload.error.code) : Number.NaN;
+  const status = Number.isInteger(code) ? code : undefined;
+  const retryable = !NON_RETRYABLE_BODY.test(detail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(detail));
+  throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable);
+}
+
+interface SseAccumulator {
+  role: string;
+  content: string;
+  hasContent: boolean;
+  finishReason: string | null;
+  usage: unknown;
+  toolCalls: Map<number, { id: string; type: string; function: { name: string; arguments: string } }>;
+  chunks: number;
+}
+
+function createSseAccumulator(): SseAccumulator {
+  return { role: 'assistant', content: '', hasContent: false, finishReason: null, usage: undefined, toolCalls: new Map(), chunks: 0 };
+}
+
+function applySseData(acc: SseAccumulator, data: string): boolean {
+  const trimmed = data.trim();
+  if (!trimmed) return false;
+  if (trimmed === '[DONE]') return true;
+  let chunk: unknown;
+  try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
+  if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
+  assertNoProviderError(chunk);
+  acc.chunks++;
+  if (chunk.usage !== undefined && chunk.usage !== null) acc.usage = chunk.usage;
+  if (!Array.isArray(chunk.choices) || !isObject(chunk.choices[0])) return false;
+  const choice = chunk.choices[0];
+  if (typeof choice.finish_reason === 'string') acc.finishReason = choice.finish_reason;
+  const delta = isObject(choice.delta) ? choice.delta : (isObject(choice.message) ? choice.message : null);
+  if (!delta) return false;
+  if (typeof delta.role === 'string' && delta.role) acc.role = delta.role;
+  if (typeof delta.content === 'string' && delta.content) { acc.content += delta.content; acc.hasContent = true; }
+  if (Array.isArray(delta.tool_calls)) {
+    for (let i = 0; i < delta.tool_calls.length; i++) {
+      const tc = delta.tool_calls[i];
+      if (!isObject(tc)) continue;
+      const idx = typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0 ? tc.index : i;
+      const slot = acc.toolCalls.get(idx) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
+      if (typeof tc.id === 'string' && tc.id) slot.id = tc.id;
+      if (typeof tc.type === 'string' && tc.type) slot.type = tc.type;
+      if (isObject(tc.function)) {
+        if (typeof tc.function.name === 'string') slot.function.name += tc.function.name;
+        if (typeof tc.function.arguments === 'string') slot.function.arguments += tc.function.arguments;
+      }
+      acc.toolCalls.set(idx, slot);
+    }
+  }
+  return false;
+}
+
+function finalizeSse(acc: SseAccumulator): JsonObject {
+  if (acc.chunks === 0) throw new Error('Model stream ended without data');
+  const calls = [...acc.toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, tc]) => tc);
+  const message: JsonObject = {
+    role: acc.role,
+    content: acc.hasContent ? acc.content : null,
+    ...(calls.length ? { tool_calls: calls } : {}),
+  };
+  return {
+    choices: [{ message, ...(acc.finishReason ? { finish_reason: acc.finishReason } : {}) }],
+    ...(acc.usage !== undefined ? { usage: acc.usage } : {}),
+  };
+}
+
+function assembleSseText(text: string): JsonObject {
+  const acc = createSseAccumulator();
+  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
+    if (!line.startsWith('data:')) continue;
+    if (applySseData(acc, line.slice(5))) break;
+  }
+  return finalizeSse(acc);
+}
+
+async function readSseResponse(response: Response): Promise<JsonObject> {
+  if (!response.body) throw new Error('Model stream ended without data');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  const acc = createSseAccumulator();
+  let size = 0;
+  let buffer = '';
+  let done = false;
+  try {
+    while (!done) {
+      const item = await reader.read();
+      if (item.done) break;
+      size += item.value.byteLength;
+      if (size > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new ResponseTooLarge();
+      }
+      buffer += decoder.decode(item.value, { stream: true });
+      let nl: number;
+      while ((nl = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, nl).replace(/\r$/, '');
+        buffer = buffer.slice(nl + 1);
+        if (!line.startsWith('data:')) continue;
+        if (applySseData(acc, line.slice(5))) { done = true; break; }
+      }
+    }
+    buffer += decoder.decode();
+    const tail = buffer.replace(/\r$/, '');
+    if (!done && tail.startsWith('data:')) applySseData(acc, tail.slice(5));
+    if (done) await reader.cancel().catch(() => {});
+  } finally {
+    reader.releaseLock();
+  }
+  return finalizeSse(acc);
 }
 
 function parseResponse(payload: JsonObject, names: Map<string, string>): ModelResponse {

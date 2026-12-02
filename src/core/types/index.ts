@@ -146,6 +146,8 @@ export interface ModelConfig {
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
+  /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */
+  stream?: boolean;
 }
 export interface ModelRetryInfo {
   /** 1-based retry number (the first request is not a retry). */

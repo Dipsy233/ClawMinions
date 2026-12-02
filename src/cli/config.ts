@@ -35,6 +35,7 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
     if (!model || typeof model !== 'object' || typeof model.model !== 'string' || !model.model) throw new Error(`models.${alias}.model must be a nonempty string`);
     if (model.baseUrl) { const url = new URL(model.baseUrl); if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`models.${alias}.baseUrl must use HTTP(S)`); }
     if (model.apiKeyEnv !== undefined && (typeof model.apiKeyEnv !== 'string' || !model.apiKeyEnv)) throw new Error(`models.${alias}.apiKeyEnv must be a nonempty string`);
+    if (model.stream !== undefined && typeof model.stream !== 'boolean') throw new Error(`models.${alias}.stream must be a boolean`);
     for (const field of ['inputCostPerMillion', 'outputCostPerMillion'] as const) if (model[field] !== undefined && (!Number.isFinite(model[field]) || model[field]! < 0)) throw new Error(`models.${alias}.${field} must be nonnegative`);
   }
   for (const [name, value] of Object.entries(config.limits ?? {})) {

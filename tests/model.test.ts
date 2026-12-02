@@ -152,3 +152,48 @@ test('runner starts no model request once the runtime asks it to yield', async (
   assert.equal(calls, 0); assert.equal(result.error, undefined); assert.equal(result.history?.length, 1);
 });
 
+test('adapter reassembles SSE streamed content, chunked tool calls, usage, and respects stream:false', async t => {
+  const bodies: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const parsed = JSON.parse(raw);
+    bodies.push(parsed);
+    if (!parsed.stream) {
+      res.setHeader('content-type', 'application/json');
+      res.end(okBody);
+      return;
+    }
+    const toolWire = parsed.tools[0].function.name;
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    res.write(': keepalive\n\n');
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { role: 'assistant', reasoning_content: 'thinking...', content: 'Checking ' } }] })}\r\n\r\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'file.', tool_calls: [{ index: 0, id: 'call_sse_1', type: 'function', function: { name: toolWire, arguments: '{"pa' } }] } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'th":"a.md"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 12, completion_tokens: 8, total_tokens: 20 } })}\n\n`);
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const baseUrl = `http://127.0.0.1:${address.port}/v1`;
+  const adapter = new OpenAIAdapter({
+    streamed: { model: 'fixture', baseUrl },
+    plain: { model: 'fixture', baseUrl, stream: false },
+  });
+  const streamed = await adapter.complete({
+    model: 'streamed',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [{ name: 'workspace.read', description: 'read', parameters: { type: 'object' } }],
+  });
+  assert.equal(bodies[0].stream, true);
+  assert.deepEqual(bodies[0].stream_options, { include_usage: true });
+  assert.equal(streamed.message.content, 'Checking file.');
+  assert.deepEqual(streamed.message.toolCalls, [{ id: 'call_sse_1', name: 'workspace.read', arguments: '{"path":"a.md"}' }]);
+  assert.deepEqual(streamed.usage, { inputTokens: 12, outputTokens: 8, totalTokens: 20 });
+
+  const plain = await adapter.complete({ model: 'plain', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.equal(bodies[1].stream, false);
+  assert.equal(bodies[1].stream_options, undefined);
+  assert.equal(plain.message.content, 'ok');
+});
+
