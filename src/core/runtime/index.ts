@@ -20,6 +20,7 @@ type Actor = {
   waitTargets?: string[];
   waitReported?: Set<string>;
   lastReply?: string;
+  lastSentSummary?: string;
   replyDelivered?: boolean;
   sentInWake?: boolean;
 };
@@ -107,19 +108,212 @@ export class Runtime implements RuntimePort {
     const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
     this.validateSpec(expanded);
     this.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
+    if (expanded.start !== undefined && expanded.start !== 'now' && expanded.start !== 'standby') {
+      throw new Error(`Invalid start mode "${String(expanded.start)}"; expected "now" or "standby"`);
+    }
+    const waitRefs = expanded.waitFor ?? [];
+    if (!Array.isArray(waitRefs) || waitRefs.some(ref => typeof ref !== 'string' || !ref.trim())) {
+      throw new Error('waitFor must be an array of nonempty strings');
+    }
+    if (expanded.start === 'standby' && !waitRefs.length && expanded.initialMessage !== undefined) {
+      throw new Error('initialMessage cannot be combined with start:"standby" without waitFor');
+    }
+    const managerId = expanded.manager !== undefined ? this.managed(actorId, expanded.manager).minion.id : actorId;
     if (this.actors.size >= this.limits.maxMinions) {
       this.emit({ type: 'budget.minions', minionId: actorId });
       throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
     }
     const contactIds = [...new Set((expanded.contacts ?? []).map(contact => this.liveActor(contact).minion.id))];
-    const child = this.create({ ...expanded, ...(expanded.contacts ? { contacts: contactIds } : {}) }, actorId);
-    this.mail.connect(actorId, child.minion.id);
+    const waitActors: Actor[] = [];
+    const seenWait = new Set<string>();
+    for (const ref of waitRefs) {
+      const target = this.actor(ref);
+      if (seenWait.has(target.minion.id)) continue;
+      seenWait.add(target.minion.id);
+      waitActors.push(target);
+    }
+    const { manager: _manager, start: _start, waitFor: _waitFor, ...storedSpec } = expanded;
+    const child = this.create({ ...storedSpec, ...(expanded.contacts ? { contacts: contactIds } : {}) }, managerId);
+    this.mail.connect(managerId, child.minion.id);
     for (const contactId of contactIds) this.mail.connect(child.minion.id, contactId);
-    this.enqueue(actorId, child.minion.id, expanded.initialMessage ?? 'Begin the task described in your instructions.');
-    this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: { parentId: actorId } });
+    const pendingWait: string[] = [];
+    const earlySettled: Actor[] = [];
+    for (const target of waitActors) {
+      if (ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
+      else earlySettled.push(target);
+    }
+    const spawnData: JsonObject = {
+      parentId: managerId,
+      ...(managerId !== actorId ? { spawnedBy: actorId } : {}),
+      ...(expanded.start === 'standby' ? { start: 'standby' } : {}),
+      ...(waitActors.length ? { waitFor: waitActors.map(t => t.minion.id) } : {}),
+    };
+    this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: spawnData });
+    if (waitActors.length) {
+      const prompt = expanded.initialMessage ?? 'Begin the task described in your instructions.';
+      if (pendingWait.length) {
+        child.waitingFor = new Set(pendingWait);
+        child.waitTargets = [...earlySettled.map(t => t.minion.id), ...pendingWait];
+        child.waitReported = new Set();
+        child.minion.status = 'waiting';
+        this.enqueue(actorId, child.minion.id, prompt);
+        this.emit({ type: 'minion.wait', minionId: child.minion.id, data: { pending: pendingWait } });
+      } else {
+        this.enqueue(actorId, child.minion.id, prompt);
+        const summaries = this.formatSettledReplies(earlySettled);
+        if (summaries.length) {
+          this.enqueue('system', child.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}`);
+        }
+      }
+    } else if (expanded.start !== 'standby') {
+      this.enqueue(actorId, child.minion.id, expanded.initialMessage ?? 'Begin the task described in your instructions.');
+    }
     this.changed();
     await this.persistence;
     return this.view(child);
+  }
+
+  async spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]> {
+    const caller = this.authorize(actorId, 'org.spawn_team');
+    if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
+    if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
+    if (this.actors.size + specs.length > this.limits.maxMinions) {
+      this.emit({ type: 'budget.minions', minionId: actorId });
+      throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
+    }
+    const expandedList = specs.map(spec => ({ ...spec, capabilities: this.registry.expandGrants(spec.capabilities) }));
+    const batchNames = new Set<string>();
+    for (const item of expandedList) {
+      this.validateSpec(item);
+      this.registry.assertDelegable(caller.minion.capabilities, item.capabilities);
+      if (item.start !== undefined && item.start !== 'now' && item.start !== 'standby') {
+        throw new Error(`Invalid start mode "${String(item.start)}"; expected "now" or "standby"`);
+      }
+      const waitRefs = item.waitFor ?? [];
+      if (!Array.isArray(waitRefs) || waitRefs.some(ref => typeof ref !== 'string' || !ref.trim())) {
+        throw new Error('waitFor must be an array of nonempty strings');
+      }
+      if (item.start === 'standby' && !waitRefs.length && item.initialMessage !== undefined) {
+        throw new Error('initialMessage cannot be combined with start:"standby" without waitFor');
+      }
+      if (batchNames.has(item.name)) throw new Error(`Duplicate minion name in team: "${item.name}"`);
+      batchNames.add(item.name);
+    }
+    // Validate external references & manager acyclicity before mutating runtime state.
+    const batchManagerByName = new Map<string, string | undefined>();
+    for (const item of expandedList) {
+      if (item.manager !== undefined) {
+        if (item.manager === item.name) throw new Error(`Minion "${item.name}" cannot manage itself`);
+        if (batchNames.has(item.manager)) {
+          batchManagerByName.set(item.name, item.manager);
+        } else {
+          this.managed(actorId, item.manager);
+        }
+      }
+      for (const contact of item.contacts ?? []) {
+        if (!batchNames.has(contact)) this.liveActor(contact);
+      }
+      for (const ref of item.waitFor ?? []) {
+        if (ref === item.name) throw new Error(`Minion "${item.name}" cannot waitFor itself`);
+        if (!batchNames.has(ref)) this.actor(ref);
+      }
+    }
+    for (const name of batchNames) {
+      const seen = new Set<string>([name]);
+      let cur = batchManagerByName.get(name);
+      while (cur) {
+        if (seen.has(cur)) throw new Error(`Cyclic manager relationship involving "${cur}"`);
+        seen.add(cur);
+        cur = batchManagerByName.get(cur);
+      }
+    }
+
+    // Phase 1: Create all actors and map batch names -> concrete IDs.
+    const created: Array<{ actor: Actor; spec: MinionSpec }> = [];
+    const byName = new Map<string, Actor>();
+    for (const item of expandedList) {
+      const { manager: _m, start: _s, waitFor: _w, contacts: _c, ...storedSpec } = item;
+      const actor = this.create(storedSpec, actorId);
+      created.push({ actor, spec: item });
+      byName.set(item.name, actor);
+    }
+    const resolveRef = (ref: string, requireLive: boolean): Actor => {
+      const inBatch = byName.get(ref);
+      if (inBatch) return inBatch;
+      return requireLive ? this.liveActor(ref) : this.actor(ref);
+    };
+
+    // Phase 2: Assign final managers (parentId), wire all bidirectional links, and pre-mark waitFor statuses
+    // so arbitrary forward or chained waitFor references resolve cleanly regardless of array order.
+    const resolvedManagers = new Map<string, string>();
+    const resolvedWaits = new Map<string, Actor[]>();
+    for (const { actor, spec } of created) {
+      const managerId = spec.manager !== undefined ? resolveRef(spec.manager, true).minion.id : actorId;
+      actor.minion.parentId = managerId;
+      resolvedManagers.set(actor.minion.id, managerId);
+      this.mail.connect(managerId, actor.minion.id);
+      for (const contact of spec.contacts ?? []) {
+        const peer = resolveRef(contact, true);
+        if (peer.minion.id !== actor.minion.id) this.mail.connect(actor.minion.id, peer.minion.id);
+      }
+      const waitActors: Actor[] = [];
+      const seenWait = new Set<string>();
+      for (const ref of spec.waitFor ?? []) {
+        const target = resolveRef(ref, false);
+        if (target.minion.id === actor.minion.id || seenWait.has(target.minion.id)) continue;
+        seenWait.add(target.minion.id);
+        waitActors.push(target);
+      }
+      resolvedWaits.set(actor.minion.id, waitActors);
+      if (waitActors.length) actor.minion.status = 'waiting';
+      else if (spec.start !== 'standby') actor.minion.status = 'queued';
+    }
+
+    // Phase 3: Emit spawn events and activate immediate & waitFor members.
+    for (const { actor, spec } of created) {
+      const managerId = resolvedManagers.get(actor.minion.id)!;
+      const waitActors = resolvedWaits.get(actor.minion.id)!;
+      const spawnData: JsonObject = {
+        parentId: managerId,
+        ...(managerId !== actorId ? { spawnedBy: actorId } : {}),
+        ...(spec.start === 'standby' ? { start: 'standby' } : {}),
+        ...(waitActors.length ? { waitFor: waitActors.map(t => t.minion.id) } : {}),
+      };
+      this.emit({ type: 'minion.spawn', minionId: actor.minion.id, model: spec.model, data: spawnData });
+    }
+    for (const { actor, spec } of created) {
+      const waitActors = resolvedWaits.get(actor.minion.id)!;
+      if (waitActors.length) {
+        const pendingWait: string[] = [];
+        const earlySettled: Actor[] = [];
+        for (const target of waitActors) {
+          if (ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
+          else earlySettled.push(target);
+        }
+        const prompt = spec.initialMessage ?? 'Begin the task described in your instructions.';
+        if (pendingWait.length) {
+          actor.waitingFor = new Set(pendingWait);
+          actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pendingWait];
+          actor.waitReported = new Set();
+          actor.minion.status = 'waiting';
+          this.enqueue(actorId, actor.minion.id, prompt);
+          this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending: pendingWait } });
+        } else {
+          actor.minion.status = 'idle';
+          this.enqueue(actorId, actor.minion.id, prompt);
+          const summaries = this.formatSettledReplies(earlySettled);
+          if (summaries.length) {
+            this.enqueue('system', actor.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}`);
+          }
+        }
+      } else if (spec.start !== 'standby') {
+        this.enqueue(actorId, actor.minion.id, spec.initialMessage ?? 'Begin the task described in your instructions.');
+      }
+    }
+    if (options?.stepBack === true) caller.wakeYield = 'stepped_back';
+    this.changed();
+    await this.persistence;
+    return created.map(({ actor }) => this.view(actor));
   }
 
   async configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion> {
@@ -196,7 +390,10 @@ export class Runtime implements RuntimePort {
       }
     }
     this.enqueue(fromId, resolvedTo, delivered, metadata);
-    if (options?.yield === true) sender.wakeYield = 'sent_and_yielded';
+    if (options?.yield === true) {
+      sender.lastSentSummary = clip(content, 2000);
+      sender.wakeYield = 'sent_and_yielded';
+    }
     this.changed();
   }
 
@@ -534,6 +731,7 @@ export class Runtime implements RuntimePort {
     actor.waitTargets = undefined;
     actor.waitReported = undefined;
     actor.sentInWake = false;
+    actor.lastSentSummary = undefined;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -583,10 +781,24 @@ export class Runtime implements RuntimePort {
           if (!peers.length) return undefined;
           const items = peers.slice(0, 12).map(({ minion }) => {
             const pending = runtime.mail.pending(minion.id);
-            return `${minion.id} "${clip(minion.name, 30)}" (${minion.status}${pending ? `, ${pending} queued` : ''})`;
+            const parts: string[] = [minion.status];
+            if (pending) parts.push(`${pending} queued`);
+            if (runtime.mail.connected(id, minion.id)) parts.push('contact');
+            return `${minion.id} "${clip(minion.name, 30)}" (${parts.join(', ')})`;
           });
           if (peers.length > 12) items.push(`+${peers.length - 12} more`);
           return items.join(', ');
+        },
+        budgetStatus: (): string | undefined => {
+          if (!runtime.tokenWarned) return undefined;
+          const used = runtime.usage.totalTokens;
+          const max = runtime.limits.maxTokens;
+          const remaining = Math.max(0, max - used);
+          const canComplete = actor.minion.capabilities.some(g => g.name === 'org.complete');
+          const action = canComplete
+            ? 'wrap up immediately and call org.complete (batch final write + org.complete in one reply)'
+            : 'wrap up immediately and return your final summary without extra checks';
+          return `Budget critical: ${used}/${max} tokens used (${remaining} left) — ${action}.`;
         },
         ...(this.validModels ? { availableModels: [...this.validModels] } : {}),
         ...(this.modelHints ? { modelHints: { ...this.modelHints } } : {}),
@@ -677,20 +889,13 @@ export class Runtime implements RuntimePort {
     if (!files?.length) return undefined;
     return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
   }
-  private settleWaiter(waiter: Actor, fallbackDetail?: string): void {
-    const targets = waiter.waitTargets ?? [];
-    const reported = waiter.waitReported ?? new Set<string>();
-    const unreported = targets.filter(id => !reported.has(id));
-    waiter.waitingFor = undefined;
-    waiter.waitTargets = undefined;
-    waiter.waitReported = undefined;
-    if (waiter.minion.status === 'retired' || waiter.suspended) return;
+  private formatSettledReplies(peers: Actor[]): string[] {
     const summaries: string[] = [];
-    for (const peerId of unreported) {
-      const peer = this.actors.get(peerId);
-      if (!peer) continue;
+    for (const peer of peers) {
       peer.replyDelivered = true;
-      const body = peer.lastReply ?? peer.minion.note;
+      const body = peer.lastReply && (!peer.lastSentSummary || peer.lastReply.length >= peer.lastSentSummary.length)
+        ? peer.lastReply
+        : (peer.lastSentSummary ?? peer.lastReply ?? peer.minion.note);
       const touched = this.formatTouched(peer.minion.id);
       const touchedTag = touched ? ` [files touched: ${touched}]` : '';
       summaries.push(
@@ -699,6 +904,20 @@ export class Runtime implements RuntimePort {
           : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}: no final reply`,
       );
     }
+    return summaries;
+  }
+  private settleWaiter(waiter: Actor, fallbackDetail?: string): void {
+    const targets = waiter.waitTargets ?? [];
+    const reported = waiter.waitReported ?? new Set<string>();
+    const unreported = targets
+      .filter(id => !reported.has(id))
+      .map(id => this.actors.get(id))
+      .filter((peer): peer is Actor => Boolean(peer));
+    waiter.waitingFor = undefined;
+    waiter.waitTargets = undefined;
+    waiter.waitReported = undefined;
+    if (waiter.minion.status === 'retired' || waiter.suspended) return;
+    const summaries = this.formatSettledReplies(unreported);
     if (summaries.length) {
       this.enqueue('system', waiter.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}`);
       return;
@@ -711,9 +930,14 @@ export class Runtime implements RuntimePort {
     }
   }
   private notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
+    const targetActor = this.actors.get(targetId);
+    const targetManagerId = targetActor ? this.manager(targetActor) : undefined;
     for (const waiter of this.actors.values()) {
       if (!waiter.waitingFor?.has(targetId)) continue;
       if (state === 'failed') {
+        // Only wake the failed member's manager immediately; downstream waitFor peers stay asleep
+        // while the manager retries, reconfigures, or retires the failed member.
+        if (targetManagerId && waiter.minion.id !== targetManagerId) continue;
         waiter.waitingFor = undefined;
         waiter.waitTargets = undefined;
         waiter.waitReported = undefined;
@@ -884,18 +1108,31 @@ export class Runtime implements RuntimePort {
         const remaining = maxTokens - used;
         const critical = this.lastRequestTokens > 0 && remaining <= Math.ceil(this.lastRequestTokens * 1.5);
         const rootActor = this.actors.get(this.root);
-        if (rootActor && rootActor.minion.status !== 'retired') {
-          const notice = critical
-            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — call org.complete IN THIS SAME REPLY (you may batch a final workspace.write right before org.complete; tools execute in order).`
-            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete (batch final write + org.complete in one reply when ready).`;
-          // If root is currently awaiting active workers via org.wait, queue the notice without waking it prematurely;
-          // active workers below are alerted immediately and root will see this notice the moment they settle.
-          const keepWait = Boolean(rootActor.waitingFor && rootActor.waitingFor.size > 0);
-          this.enqueue('system', this.root, notice, keepWait ? { keepWait: true } : undefined);
+        // If root stepped back (idle) after delegating org.complete to active/waiting delivery owner(s),
+        // warn those delivery owners directly instead of waking root out of standby.
+        const delegatedDeliverers = [...this.actors.values()].filter(actor =>
+          actor.minion.id !== this.root
+          && actor.minion.status !== 'retired'
+          && !actor.suspended
+          && ACTIVE_WAIT_STATUSES.has(actor.minion.status)
+          && actor.minion.capabilities.some(g => g.name === 'org.complete'),
+        );
+        const deliveryTargets = (delegatedDeliverers.length > 0 && rootActor?.minion.status === 'idle')
+          ? delegatedDeliverers
+          : (rootActor && rootActor.minion.status !== 'retired' ? [rootActor] : []);
+        const deliveryIds = new Set(deliveryTargets.map(actor => actor.minion.id));
+        const notice = critical
+          ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — call org.complete IN THIS SAME REPLY (you may batch a final workspace.write right before org.complete; tools execute in order).`
+          : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete (batch final write + org.complete in one reply when ready).`;
+        for (const deliverer of deliveryTargets) {
+          // If the deliverer is currently awaiting active peers, queue the notice without waking it prematurely;
+          // active workers below are alerted immediately and the deliverer will see this notice the moment they settle.
+          const keepWait = Boolean(deliverer.waitingFor && deliverer.waitingFor.size > 0);
+          this.enqueue('system', deliverer.minion.id, notice, keepWait ? { keepWait: true } : undefined);
         }
-        // Also alert active workers so they stop extra polish loops and report back before the shared budget runs out.
+        // Also alert active non-delivery workers so they stop extra polish loops and report back before the shared budget runs out.
         for (const actor of this.actors.values()) {
-          if (actor.minion.id !== this.root && actor.minion.status === 'running') {
+          if (!deliveryIds.has(actor.minion.id) && actor.minion.status === 'running') {
             const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
             const action = hasSend ? 'report your result via org.send with yield:true' : 'reply concisely without tool calls to finish this wake';
             this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Wrap up now and ${action} without extra checks.`);

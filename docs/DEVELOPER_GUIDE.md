@@ -153,14 +153,15 @@ loadConfig 不是完整 JSON-schema 验证器：除 limits 外不拒绝未知配
 
 ## 6. 组织与快照能力
 
-[createOrgCapabilities](../src/capabilities/org/index.ts) 返回 **8 个**组织能力；传入 SnapshotAdapter 时再加 `org.snapshot/diff/restore` 共 **11 个**（CLI 在 noop 模式下不传，避免为无效工具支付 schema 开销）。它们均是普通注册工具；schema 的 `additionalProperties:false` 是模型描述，**执行链没有通用 JSON-schema validator**。下面列出 schema 参数（`?` 为可选）；执行函数只做部分显式检查，实际组织约束由 Runtime 继续验证。
+[createOrgCapabilities](../src/capabilities/org/index.ts) 返回 **10 个**组织能力；传入 SnapshotAdapter 时再加 `org.snapshot/diff/restore` 共 **13 个**（CLI 在 noop 模式下不传，避免为无效工具支付 schema 开销）。它们均是普通注册工具；schema 的 `additionalProperties:false` 是模型描述，**执行链没有通用 JSON-schema validator**。下面列出 schema 参数（`?` 为可选）；执行函数只做部分显式检查，实际组织约束由 Runtime 继续验证。
 
-`MinionSpec` 的必需字段为 `name/instructions/model/capabilities`；grant 结构为 `{name:string, delegable:boolean}`。schema 中可选 `contacts:string[]`、`initialMessage:string`。TypeScript spec 另外支持 `metadata`，但 org.spawn/configure 暴露的 JSON schema 没列出它；不要宣称模型 schema 已支持任意 metadata。
+`MinionSpec` 的必需字段为 `name/instructions/model/capabilities`；grant 结构为 `{name:string, delegable?:boolean, deferred?:boolean}`（或简写能力名字符串，默认 `delegable:false`）。schema 中可选 `manager:string`、`contacts:string[]`、`start:'now'|'standby'`、`waitFor:string[]`、`initialMessage:string`（`org.spawn`/`org.spawn_team` 另支持 `seedFiles`）。TypeScript spec 另外支持 `metadata`，但 org.spawn/configure 暴露的 JSON schema 没列出它；不要宣称模型 schema 已支持任意 metadata。
 
 | 工具 | 参数 | 结果 / 约束 |
 | --- | --- | --- |
 | `org.list` | `id?` | 无 id：紧凑名单（id/name/model/status/parentId、能力名、可转授能力名、contacts、截断的 note 与 lastError），不含 instructions/history；有 id：该成员完整 spec（去掉 history）。不做局部联系人可见性过滤 |
-| `org.spawn` | `name, instructions, model, capabilities, contacts?, initialMessage?` | 紧凑成员视图（不回显 instructions）；预算耗尽后拒绝；操作方须持有 org.spawn，每项子授权须可转授，联系人须存活、受 lifetime 额度限制；自动连父子并排启动消息 |
+| `org.spawn` | `name, instructions, model, capabilities, manager?, contacts?, start?, waitFor?, initialMessage?, seedFiles?` | 紧凑成员视图（不回显 instructions）；预算耗尽后拒绝；操作方须持有 org.spawn，每项子授权须可转授，联系人须存活、受 lifetime 额度限制；默认连向 `manager`（缺省为操作方），支持 `start:"standby"` 0-Token 待命与 `waitFor` 0-Token 等待上游落定后自动唤醒 |
+| `org.spawn_team` | `members[], stepBack?` | `{members, steppingBack?}`；单次原子批量建队，批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
 | `org.configure` | `targetId, patch`（上述 spec 字段子集） | 紧凑成员视图；自己/后代可管理；授权仍按**操作方**可转授子集校验，即使配置自己也不绕过；contacts 替换全部双向连接，initialMessage 改值不投递 |
 | `org.retire` | `targetId` | `{retired:true, inProgress?, undelivered?}`：返回目标正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；自己/后代；中断目标、清邮箱/联系人，不递归退役后代；退役根会停止任务 |
 | `org.connect` | `leftId, rightId` | `{connected:true}`；两端存活，操作方管理至少一个端点；添加双向关系 |

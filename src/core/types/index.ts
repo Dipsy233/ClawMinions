@@ -46,7 +46,13 @@ export interface MinionSpec {
   instructions: string;
   model: string;
   capabilities: CapabilityGrant[];
+  /** Optional ID or unique name of a live managed minion to assign as this minion's manager (parentId) and default contact. */
+  manager?: string;
   contacts?: string[];
+  /** Controls initial activation: 'now' (default) wakes immediately; 'standby' stays idle (0 tokens) until messaged. */
+  start?: 'now' | 'standby';
+  /** Optional peer IDs or unique names to await at birth (0 tokens) before first wake, receiving their settled reports. */
+  waitFor?: string[];
   initialMessage?: string;
   metadata?: JsonObject;
 }
@@ -77,6 +83,8 @@ export interface RunnerContext {
   checkpoint?(history: ChatMessage[], text?: string): void;
   /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
   teamSummary?(): string | undefined;
+  /** Live remaining token budget notice once warnTokens has been crossed (undefined before warning). */
+  budgetStatus?(): string | undefined;
   /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */
   availableModels?: string[];
   /** Optional per-alias hints (description / relative cost) shown to delegating minions. */
@@ -131,6 +139,7 @@ export interface RuntimePort {
   list(): Minion[];
   get(id: string): Minion;
   spawn(actorId: string, spec: MinionSpec): Promise<Minion>;
+  spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
   retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;

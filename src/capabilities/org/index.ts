@@ -25,7 +25,18 @@ const seedFileItem = {
   additionalProperties: false,
 };
 const specProperties = { name: text, instructions: text, model: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
-const spawnProperties = { ...specProperties, seedFiles: { type: 'array', items: seedFileItem } };
+const spawnProperties = {
+  ...specProperties,
+  manager: text,
+  start: { type: 'string', enum: ['now', 'standby'] },
+  waitFor: { type: 'array', items: text },
+  seedFiles: { type: 'array', items: seedFileItem },
+};
+const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']);
+const spawnTeamSchema = schema({
+  members: { type: 'array', minItems: 1, items: spawnSchema },
+  stepBack: { type: 'boolean' },
+}, ['members']);
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
 const MAX_SEED_TOTAL_CHARS = 12_000;
 const MAX_SEED_FILE_CHARS = 4_000;
@@ -142,7 +153,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return ctx.runtime.list().map(compactMember);
     }, true),
-    tool('org.spawn', 'Spawn a minion with a delegable capability subset (delegable defaults false; omit org.send for simple one-shot leaves—org.wait returns their reply). Supports seedFiles preload and contacts by ID or unique name; batch org.wait after parallel spawns.', schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
+    tool('org.spawn', 'Spawn one minion (delegable defaults false). Supports manager, contacts, start:"standby", waitFor, and seedFiles. For 2+ interacting/staged members, prefer org.spawn_team.', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       const { seedFiles, ...rawSpec } = args;
       let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
@@ -165,6 +176,44 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         for (const resolvedPath of seededPaths) tracker.recordRead(resolvedPath, spawned.id);
       }
       return compactMember(spawned);
+    }),
+    tool('org.spawn_team', 'Atomically form a multi-minion team in one call: members may cross-reference each other by name in contacts, manager, and waitFor (0-token wait until upstream peers settle). Set stepBack:true when the team includes an org.complete owner so you sleep immediately and free a concurrency slot.', spawnTeamSchema, async (args, ctx) => {
+      if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
+      const specs: MinionSpec[] = [];
+      const seededByIndex: string[][] = [];
+      for (const raw of args.members) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each team member must be an object');
+        const entry = raw as JsonObject;
+        string(entry, 'name'); string(entry, 'instructions'); string(entry, 'model');
+        const { seedFiles, ...rawSpec } = entry;
+        let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
+        let seededPaths: string[] = [];
+        if (seedFiles !== undefined) {
+          const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
+          seededPaths = seeded.resolvedPaths;
+          if (seeded.text) {
+            const base = initialMessage ?? 'Begin the task described in your instructions.';
+            initialMessage = `${base}\n\n${seeded.text}`;
+          }
+        }
+        specs.push({
+          ...(rawSpec as unknown as MinionSpec),
+          ...(initialMessage === undefined ? {} : { initialMessage }),
+          capabilities: normalizeGrants(entry.capabilities),
+        });
+        seededByIndex.push(seededPaths);
+      }
+      const stepBack = args.stepBack === true;
+      const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, stepBack ? { stepBack: true } : undefined);
+      if (tracker) {
+        for (let i = 0; i < spawned.length; i++) {
+          for (const resolvedPath of seededByIndex[i] ?? []) tracker.recordRead(resolvedPath, spawned[i]!.id);
+        }
+      }
+      return {
+        members: spawned.map(compactMember),
+        ...(stepBack ? { steppingBack: true } : {}),
+      };
     }),
     tool('org.configure', 'Patch a managed minion by ID or unique name (grants stay within your delegable subset).', schema({ targetId: text, patch: { type: 'object', properties: specProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');

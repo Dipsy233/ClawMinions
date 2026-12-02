@@ -20,14 +20,17 @@ export function buildSystemPrompt(
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
-  const canDelegate = has('org.spawn') || has('org.configure');
+  const canDelegate = has('org.spawn') || has('org.spawn_team') || has('org.configure');
   const hasSend = has('org.send');
   const hasComplete = has('org.complete');
   const hasWorkspace = [...capNames].some(name => name.startsWith('workspace.'));
 
+  const actorLine = context.minion.parentId
+    ? `Current actor: ${context.minion.name} (${context.minion.id}) | Manager: ${context.minion.parentId}`
+    : `Current actor: ${context.minion.name} (${context.minion.id})`;
   const sections: string[] = [
     context.minion.instructions,
-    `Current actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}`,
+    `${actorLine}\nWorkspace: ${context.workspace}`,
   ];
 
   const protocol: string[] = [
@@ -35,13 +38,18 @@ export function buildSystemPrompt(
   ];
 
   if (canDelegate) {
-    const waitHint = has('org.wait')
-      ? ' Batch org.wait in the very same reply as org.spawn to sleep until workers finish and wake once with all reports.'
+    const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
+    const hasTeam = has('org.spawn_team');
+    const handoffHint = canHandoffDelivery
+      ? ` Prefer assembling a self-contained autonomous team in ONE ${hasTeam ? 'org.spawn_team(..., stepBack:true)' : 'batch of org.spawn'} call over acting as a central hub: run independent unit/sub-domain owners in parallel (only chain waitFor between work units when a downstream unit literally needs an upstream unit's finished output—keep peer units parallel against shared contracts), plus a downstream integrator/deliverer using waitFor:[...upstreams], contacts:[...upstreams], org.send/org.wait (only for real cross-unit rework), and org.complete—then step back at 0 tokens (never call org.wait when your team already owns org.complete; the runtime wakes you only on unhandled failure or deadlock).`
       : '';
-    const connectHint = has('org.connect') ? ' Establish contacts via org.connect (or spawn contacts by ID/unique name) before peer-to-peer messages.' : '';
+    const waitHint = has('org.wait')
+      ? ' Use org.wait only when you personally need sub-workers\' results to continue your own scope (never after delegating org.complete).'
+      : '';
+    const connectHint = has('org.connect') ? ' Wire peer links via spawn/spawn_team contacts (or org.connect); use manager to transfer supervision (parentId), and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: survey only top-level structure/scope in 1–2 quick steps—do NOT read every sub-unit's details or run per-unit diagnostics yourself before delegating. When work naturally divides into multiple independent units, spawn specialized parallel minions immediately (even if units look concise, parallel minions generate and verify concurrently instead of stacking serial latency; assign one writer per file at a time); delegate org.spawn (delegable: true) to a sub-manager when a sub-scope itself splits further. Grant only needed capabilities (delegable defaults to false; omit org.send for simple one-shot leaf workers—their final reply is returned when org.wait settles), use seedFiles to preload known workspace slices, and pick model aliases proportionally to sub-task difficulty.${waitHint}${connectHint}${listHint}`,
+      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file). Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), and pick model aliases proportionally to difficulty.${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
@@ -56,13 +64,13 @@ export function buildSystemPrompt(
   }
 
   if (hasSend && !hasComplete) {
-    protocol.push('Reporting: once your assigned work meets its goal and passes one focused check, report concisely via org.send with yield:true to sleep immediately.');
+    protocol.push('Reporting: once your assigned work meets its goal and passes one focused local check, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.');
   } else if (hasSend && hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply (or report via org.send with yield:true when reporting to an upstream minion).');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply (or report via org.send with yield:true when reporting to an upstream minion; avoid courtesy/ack-only messages to idle peers).');
   } else if (hasComplete) {
     protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply.');
   } else {
-    protocol.push('Completion: once your work meets its goal and passes one focused check, reply concisely without tool calls to end this wake immediately.');
+    protocol.push('Completion: once your work meets its goal and passes one focused local check, reply concisely without tool calls so your summary flows upstream/downstream automatically.');
   }
 
   if (has('org.ask_user')) {
@@ -101,7 +109,7 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary'>,
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'budgetStatus'>,
   options: { step: number; maxSteps: number },
 ): string | undefined {
   const capNames = new Set(context.capabilities.map(c => c.name));
@@ -110,6 +118,8 @@ export function buildStepContext(
   const dynamic: string[] = [];
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
+  const budget = context.budgetStatus?.();
+  if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
     dynamic.push(
       `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete, ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,

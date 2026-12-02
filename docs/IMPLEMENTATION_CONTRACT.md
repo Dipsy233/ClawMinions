@@ -20,7 +20,7 @@
 | [adapters/llm](../src/adapters/llm/index.ts) | `OpenAIAdapter(models, options?)`、`ModelRequestError`、`OpenAIAdapterOptions`；原生 fetch 的 Chat Completions 兼容协议、有限重试/单次超时、`preflight()` 静态凭据检查 |
 | [capabilities/workspace](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`BoundedText` |
 | [adapters/snapshot](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode)`；noop / git-shadow |
-| [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?)`、`compactMember`；8 个组织工具，传入快照适配器时再加 3 个快照工具 |
+| [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?)`、`compactMember`；10 个组织工具（含 `org.spawn_team`），传入快照适配器时再加 3 个快照工具 |
 | [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?})`、`LedgerSummary`；事件、状态和汇总 |
 | [cli/config](../src/cli/config.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`loadConfig(path)`、`main(args?)`；装配及终端交互 |
 
@@ -28,7 +28,7 @@
 
 1. 所有成员都是同一种 `Minion` 数据实体，没有内置主管/开发/测试类。初始成员的全部授权由调用者传入；CLI 选择把已注册能力全部设为可转授。
 2. 能调用工具，不等于能转授工具。spawn/configure 中每一项新授权都要求操作方已持有且 `delegable:true`；没有管理员绕过。管理目标必须是自己或后代；connect 只需管理至少一个端点。
-3. spawn 自动连接父子，并**总是排队一次启动消息**（未指定时用默认文本）。联系人配置是双向关系；configure 的 `contacts` 替换全部关系，不是追加。修改 `initialMessage` 不会自动投递。
+3. spawn 默认连接 `manager`（缺省为操作方）与子成员，按 `start`/`waitFor` 决定立即排启动消息、`standby` 休眠待命，或 `waiting` 等待上游落定后自动唤醒；`spawnTeam` 支持单次原子批量建队、前向互连与 `stepBack` 立即休眠。联系人配置是双向关系；configure 的 `contacts` 替换全部关系，不是追加。修改 `initialMessage` 不会自动投递。
 4. send 要求持有能力且已连接（允许自发消息）；正在运行时收到的消息留到下一次唤醒。同一成员不重入，不同成员可并发；空闲不轮询模型。`failed` 成员不被调度，直到有人给它发新消息。
 5. `org.complete` 才交付；普通 assistant 文本只是结束本次唤醒。`org.ask_user` 返回 waiting，`resume` 在同一内存实例中继续；没有从状态文件加载/重启恢复接口。
 6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、250000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。Token 是收到 usage 后的软止损：达到上限后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行），然后停止。超出量以当时在途请求为限；不能保证账单硬上限。

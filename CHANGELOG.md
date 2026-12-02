@@ -2,6 +2,18 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.9 (2026-12-02)
+
+- **自治乙方团队编排原语（`org.spawn_team`、`waitFor`、`start:"standby"`、`manager` 移交）**：
+  - `MinionSpec` 与 `org.spawn` 新增 3 个通用可选字段：`waitFor`（出生即 0-Token `waiting`，待上游落定后自动带汇总回复与客观 `touchedFiles` 唤醒）、`start: "standby"`（0-Token 休眠待命直至收到消息）与 `manager`（将 `parentId`、默认连通与失败通知路由移交给指定存活后代，且非 manager 的下游 `waitFor` 成员不会被可恢复上游失败提前误唤醒）；
+  - 新增原子批量建队能力 `org.spawn_team({ members, stepBack })`（`Runtime.spawnTeam`）：单次调用声明全队拓扑，支持任意顺序的前向 `contacts`/`manager`/链式 `waitFor` 引用；`stepBack: true` 允许总包建队后跳过尾随模型步立刻休眠并释放并发槽位。
+- **退居二线感知、实时预算剩额与联系人可见性**：
+  - 当总包已下放 `org.complete` 并休眠退居二线时，`budget.warning` 直达活跃/等待中的交付负责人而不无故吵醒总包；
+  - `RunnerContext` 新增 `budgetStatus()`，跨过 `warnTokens` 后在 wire tail 动态展示当前实时剩余 Token（未超预警线前 0 字节开销，不破坏 KV Cache），修复 `waitFor` 下游醒来看到过时剩额的问题；
+  - `teamSummary()` 为已连通队友附加 `contact` 标记，`buildSystemPrompt` 显示 `Manager` 归属，`org.send(yield:true)` 汇报正文为 `settleWaiter` 提供兜底。
+- **去中心化总包与协作提示词升级**：
+  - 更新 `src/prompts/prime.txt` 与 `buildSystemPrompt`：小任务保持单兵直出；多单元/多阶段任务优先以 `org.spawn_team(..., stepBack: true)` 一次性拉起含 `org.complete` 的自闭环乙方团队并退居二线，减少总包中心路由瓶颈与上下文膨胀（同日黑盒 A/B 实测：`003`/`004` 总包 Token 占比由 30%–71% 降至 9%–21%，全队 Token 节省 16%–29%，`001` 仍保持 14s/14.7k 单兵直出）。
+
 ## 0.0.8 (2026-12-02)
 
 - **完整历史 KV Prefix Cache 保持与缓存/推理账本观测**：

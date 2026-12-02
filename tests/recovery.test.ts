@@ -615,3 +615,283 @@ test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token
   assert.equal(followup.status, 'completed');
   assert.equal(followup.output, 'v2 delivered');
 });
+
+test('autonomous team via org.spawn waitFor lets root step back while downstream deliverer auto-wakes and calls org.complete', async () => {
+  const requestsByActor = new Map<string, number>();
+  let delivererPrompt = '';
+  let delivererTail = '';
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? 'unknown';
+      const n = (requestsByActor.get(actor) ?? 0) + 1;
+      requestsByActor.set(actor, n);
+      if (actor === 'initial' && n === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [
+              { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker-a', model: 'm', instructions: 'Handle A', capabilities: [], initialMessage: 'do A' }) },
+              { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker-b', model: 'm', instructions: 'Handle B', capabilities: [], initialMessage: 'do B' }) },
+              { id: 'sp3', name: 'org.spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'Integrate and deliver', capabilities: ['org.send', 'org.complete'], contacts: ['worker-a', 'worker-b'], waitFor: ['worker-a', 'worker-b'], initialMessage: 'Verify A & B and deliver.' }) },
+            ],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (actor === 'initial' && n === 2) {
+        // Step back to sleep without calling org.wait.
+        return { message: { role: 'assistant', content: 'Team assembled; stepping back.' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+      }
+      if (actor === 'worker-a') {
+        return { message: { role: 'assistant', content: 'A finished cleanly' }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
+      }
+      if (actor === 'worker-b') {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        return { message: { role: 'assistant', content: 'B finished cleanly' }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
+      }
+      if (actor === 'deliverer' && n === 1) {
+        delivererPrompt = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '').join('\n---\n');
+        delivererTail = req.messages.at(-1)?.content ?? '';
+        assert.match(sys, /Manager: minion-0/);
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'delivered by team' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      throw new Error(`Unexpected request for ${actor} (#${n})`);
+    },
+  };
+  const runtime = new Runtime({
+    workspace: process.cwd(),
+    runner: new LlmRunner(adapter),
+    capabilities,
+    touchedFiles: id => (id === 'minion-1' ? ['a.txt'] : id === 'minion-2' ? ['b.txt'] : []),
+  });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'delivered by team');
+  // Root never woke again after assembling the team.
+  assert.equal(requestsByActor.get('initial'), 2);
+  assert.equal(requestsByActor.get('deliverer'), 1);
+  assert.match(delivererPrompt, /Verify A & B and deliver/);
+  assert.match(delivererPrompt, /A finished cleanly/);
+  assert.match(delivererPrompt, /B finished cleanly/);
+  assert.match(delivererPrompt, /files touched: a\.txt/);
+  assert.match(delivererPrompt, /files touched: b\.txt/);
+  assert.match(delivererTail, /worker-a.*contact/);
+});
+
+test('org.spawn start:"standby" stays idle at 0 tokens until messaged, and rejects initialMessage without waitFor', async () => {
+  const woken: string[] = [];
+  let runtime!: Runtime;
+  runtime = make(async ctx => {
+    woken.push(ctx.minion.name);
+    if (ctx.minion.name === 'root') {
+      await assert.rejects(
+        runtime.spawn(ctx.minion.id, { name: 'bad', model: 'm', instructions: 'x', capabilities: [], start: 'standby', initialMessage: 'hi' }),
+        /initialMessage cannot be combined with start:"standby"/,
+      );
+      const helper = await runtime.spawn(ctx.minion.id, { name: 'on-call', model: 'm', instructions: 'sleep until needed', capabilities: [{ name: 'org.complete', delegable: false }], start: 'standby' });
+      assert.equal(helper.status, 'idle');
+      await runtime.spawn(ctx.minion.id, { name: 'trigger', model: 'm', instructions: 'call on-call', capabilities: [{ name: 'org.send', delegable: false }], contacts: ['on-call'] });
+      return { text: 'root done' };
+    }
+    if (ctx.minion.name === 'trigger') {
+      assert.equal(woken.includes('on-call'), false, 'standby minion must stay at 0 wakes before receiving a message');
+      runtime.send(ctx.minion.id, 'on-call', 'please finish');
+      return { text: 'triggered' };
+    }
+    if (ctx.minion.name === 'on-call') {
+      assert.match(ctx.messages[0]?.content ?? '', /please finish/);
+      runtime.complete(ctx.minion.id, 'on-call delivered');
+      return { text: 'done' };
+    }
+    return {};
+  });
+  await runtime.start(spec('root'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'on-call delivered');
+  assert.deepEqual(woken, ['root', 'trigger', 'on-call']);
+});
+
+test('org.spawn manager transfers parentId, default contact, and failure routing without waking unrelated waitFor peers early', async () => {
+  let workerAttempts = 0;
+  let leadSawFailure = false;
+  let rootWakes = 0;
+  let downstreamSawCleanFinish = false;
+  let runtime!: Runtime;
+  runtime = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      rootWakes++;
+      const lead = await runtime.spawn(ctx.minion.id, {
+        name: 'sub-lead', model: 'm', instructions: 'manage worker',
+        capabilities: [{ name: 'org.send', delegable: false }, { name: 'org.configure', delegable: false }],
+        start: 'standby',
+      });
+      const worker = await runtime.spawn(ctx.minion.id, {
+        name: 'worker', model: 'm', instructions: 'do work', capabilities: [],
+        manager: 'sub-lead',
+      });
+      assert.equal(worker.parentId, lead.id);
+      assert.deepEqual(worker.contacts, [lead.id], 'worker defaults to connecting to its assigned manager, not root');
+      await runtime.spawn(ctx.minion.id, {
+        name: 'downstream', model: 'm', instructions: 'deliver after worker succeeds',
+        capabilities: [{ name: 'org.complete', delegable: false }], waitFor: ['worker'], initialMessage: 'deliver',
+      });
+      return { text: 'assembled' };
+    }
+    if (ctx.minion.name === 'worker') {
+      workerAttempts++;
+      if (workerAttempts === 1) return { error: 'transient failure' };
+      return { text: 'recovered output' };
+    }
+    if (ctx.minion.name === 'sub-lead') {
+      leadSawFailure = ctx.messages.some(m => m.from === 'system' && m.content.includes('transient failure'));
+      assert.equal(leadSawFailure, true);
+      // sub-lead manages worker (parentId === lead.id), so configure + send retry both succeed.
+      await runtime.configure(ctx.minion.id, 'worker', { instructions: 'retry carefully' });
+      runtime.send(ctx.minion.id, 'worker', 'retry now');
+      return { text: 'retried worker' };
+    }
+    if (ctx.minion.name === 'downstream') {
+      downstreamSawCleanFinish = ctx.messages.some(m => m.content.includes('recovered output'));
+      runtime.complete(ctx.minion.id, 'all good after manager recovery');
+      return { text: 'delivered' };
+    }
+    return {};
+  });
+  await runtime.start(spec('root'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'all good after manager recovery');
+  assert.equal(rootWakes, 1, 'root must stay asleep while sub-lead handles its child failure');
+  assert.equal(leadSawFailure, true);
+  assert.equal(downstreamSawCleanFinish, true, 'downstream waitFor peer should wake only after worker actually recovers');
+});
+
+test('budget.warning routes to delegated waiting/active org.complete owner without waking idle root', async () => {
+  let rootWakes = 0;
+  let delivererSawWarning = false;
+  let delivererSawLiveBudget = false;
+  let workerSteps = 0;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? 'unknown';
+      if (actor === 'initial') {
+        rootWakes++;
+        if (rootWakes === 1 && !req.messages.some(m => m.role === 'tool')) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list'], initialMessage: 'go' }) },
+                { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['org.complete'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        return { message: { role: 'assistant', content: 'stepping back' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+      }
+      if (actor === 'worker') {
+        workerSteps++;
+        if (workerSteps === 1) {
+          await new Promise(resolve => setTimeout(resolve, 15));
+          // Cross 80% warnTokens (80 of 150) mid-wake while deliverer is waiting and root is idle.
+          return {
+            message: { role: 'assistant', content: null, toolCalls: [{ id: 'ls', name: 'org.list', arguments: '{}' }] },
+            usage: { inputTokens: 45, outputTokens: 15, totalTokens: 60 },
+          };
+        }
+        return { message: { role: 'assistant', content: 'worker done' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+      }
+      if (actor === 'deliverer') {
+        delivererSawWarning = req.messages.some(m => (m.content ?? '').includes('Token budget notice'));
+        delivererSawLiveBudget = /Budget critical: 105\/150 tokens used \(45 left\)/.test(req.messages.at(-1)?.content ?? '');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c', name: 'org.complete', arguments: JSON.stringify({ output: 'wrapped by deliverer' }) }] },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      throw new Error(`Unexpected actor ${actor}`);
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 150, warnTokens: 80 } });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'wrapped by deliverer');
+  assert.equal(rootWakes, 2, 'idle root should not be woken by budget.warning when deliverer owns org.complete');
+  assert.equal(delivererSawWarning, true);
+  assert.equal(delivererSawLiveBudget, true, 'deliverer should see live remaining tokens at wire tail even after worker spent more');
+});
+
+test('org.spawn_team atomically wires forward contacts/manager/waitFor in any order and stepBack:true skips trailing root step', async () => {
+  const requestsByActor = new Map<string, number>();
+  let peerSawContact = false;
+  let delivererPrompt = '';
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? 'unknown';
+      const n = (requestsByActor.get(actor) ?? 0) + 1;
+      requestsByActor.set(actor, n);
+      if (actor === 'initial' && n === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'team',
+              name: 'org.spawn_team',
+              arguments: JSON.stringify({
+                stepBack: true,
+                members: [
+                  // Intentionally list downstream deliverer FIRST to verify order-independent forward waitFor/contacts.
+                  { name: 'deliverer', model: 'm', instructions: 'Integrate & deliver', capabilities: ['org.complete'], contacts: ['alpha', 'beta'], waitFor: ['alpha', 'beta'], initialMessage: 'Deliver once alpha & beta settle.' },
+                  { name: 'alpha', model: 'm', instructions: 'Work A', capabilities: ['org.send'], contacts: ['beta'], initialMessage: 'do alpha' },
+                  { name: 'beta', model: 'm', instructions: 'Work B', capabilities: [], contacts: ['alpha'], manager: 'deliverer', initialMessage: 'do beta' },
+                ],
+              }),
+            }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (actor === 'alpha') {
+        peerSawContact = /beta.*contact/.test(req.messages.at(-1)?.content ?? '');
+        return { message: { role: 'assistant', content: 'alpha finished' }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
+      }
+      if (actor === 'beta') {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        assert.match(sys, /Manager: minion-1/);
+        return { message: { role: 'assistant', content: 'beta finished' }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
+      }
+      if (actor === 'deliverer') {
+        delivererPrompt = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '').join('\n---\n');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'team delivered cleanly' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      throw new Error(`Unexpected extra request for ${actor} (#${n})`);
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'team delivered cleanly');
+  // Root needed ONLY 1 model request total thanks to stepBack:true!
+  assert.equal(requestsByActor.get('initial'), 1);
+  assert.equal(requestsByActor.get('deliverer'), 1);
+  assert.equal(peerSawContact, true);
+  assert.match(delivererPrompt, /alpha finished/);
+  assert.match(delivererPrompt, /beta finished/);
+});
