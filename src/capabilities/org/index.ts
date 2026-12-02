@@ -1,4 +1,5 @@
 import type { Capability, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
+import { readWorkspaceSlice, type WorkspaceSliceRef, type WorkspaceTracker } from '../workspace/index.js';
 
 const string = (args: JsonObject, key: string): string => {
   const value = args[key];
@@ -7,9 +8,63 @@ const string = (args: JsonObject, key: string): string => {
 };
 const schema = (properties: JsonObject, required: string[] = []): JsonObject => ({ type: 'object', properties, required, additionalProperties: false });
 const text = { type: 'string' };
-const grants = { type: 'array', items: { type: 'object', properties: { name: text, delegable: { type: 'boolean' } }, required: ['name'], additionalProperties: false } };
+const positive = { type: 'integer', minimum: 1 };
+const grants = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: { name: text, delegable: { type: 'boolean' }, deferred: { type: 'boolean' } },
+    required: ['name'],
+    additionalProperties: false,
+  },
+};
+const seedFileItem = {
+  type: 'object',
+  properties: { path: text, startLine: positive, endLine: positive },
+  required: ['path'],
+  additionalProperties: false,
+};
 const specProperties = { name: text, instructions: text, model: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
+const spawnProperties = { ...specProperties, seedFiles: { type: 'array', items: seedFileItem } };
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
+const MAX_SEED_TOTAL_CHARS = 12_000;
+const MAX_SEED_FILE_CHARS = 4_000;
+
+function normalizeSeedRefs(raw: unknown): WorkspaceSliceRef[] {
+  if (!Array.isArray(raw)) throw new Error('seedFiles must be an array');
+  return raw.map(item => {
+    if (typeof item === 'string' && item.trim()) return { path: item };
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const entry = item as JsonObject;
+      return {
+        path: string(entry, 'path'),
+        ...(entry.startLine === undefined ? {} : { startLine: entry.startLine as number }),
+        ...(entry.endLine === undefined ? {} : { endLine: entry.endLine as number }),
+      };
+    }
+    throw new Error('Each seedFiles entry must be a file path string or { path, startLine?, endLine? }');
+  });
+}
+
+async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSignal): Promise<{ text: string; resolvedPaths: string[] }> {
+  const refs = normalizeSeedRefs(raw);
+  if (!refs.length) return { text: '', resolvedPaths: [] };
+  let remaining = MAX_SEED_TOTAL_CHARS;
+  const blocks: string[] = [];
+  const resolvedPaths: string[] = [];
+  for (const ref of refs) {
+    if (remaining <= 0) {
+      blocks.push(`[Remaining seedFiles omitted: ${MAX_SEED_TOTAL_CHARS}-char preload limit reached]`);
+      break;
+    }
+    const perFileLimit = Math.min(MAX_SEED_FILE_CHARS, remaining);
+    const slice = await readWorkspaceSlice(workspace, ref, { limit: perFileLimit, signal });
+    remaining -= slice.content.length;
+    resolvedPaths.push(slice.resolvedPath);
+    blocks.push(`--- ${slice.path} (lines ${slice.startLine}-${slice.endLine}) ---\n${slice.content}`);
+  }
+  return { text: `[Seeded workspace files]\n${blocks.join('\n\n')}`, resolvedPaths };
+}
 
 /** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
 function normalizeGrants(raw: unknown): CapabilityGrant[] {
@@ -18,10 +73,38 @@ function normalizeGrants(raw: unknown): CapabilityGrant[] {
     if (typeof item === 'string') return { name: item, delegable: false };
     if (item && typeof item === 'object' && !Array.isArray(item)) {
       const entry = item as Record<string, unknown>;
-      return { name: entry.name as string, delegable: entry.delegable === undefined ? false : entry.delegable as boolean };
+      return {
+        name: entry.name as string,
+        delegable: entry.delegable === undefined ? false : entry.delegable as boolean,
+        ...(entry.deferred === undefined ? {} : { deferred: entry.deferred as boolean }),
+      };
     }
     return item as CapabilityGrant;
   });
+}
+
+/** Optional capability enabling minions to lazily load deferred capability bundles into their active tool schemas. */
+export function createDiscoveryCapability(): Capability {
+  return {
+    name: 'cap.activate',
+    description: 'Activate deferred capability bundle(s) or tool names you already hold so their schemas load on the next step.',
+    parameters: schema({
+      bundle: text,
+      names: { type: 'array', items: text },
+    }),
+    async execute(args, ctx) {
+      const bundle = typeof args.bundle === 'string' && args.bundle.trim() ? args.bundle.trim() : undefined;
+      let names: string[] | undefined;
+      if (args.names !== undefined) {
+        if (!Array.isArray(args.names) || args.names.some(n => typeof n !== 'string' || !n.trim())) {
+          throw new Error('names must be an array of nonempty strings');
+        }
+        names = args.names as string[];
+      }
+      if (!bundle && !names?.length) throw new Error('Provide bundle or names to activate');
+      return ctx.runtime.activateCapabilities(ctx.minionId, { bundle, names });
+    },
+  };
 }
 
 /**
@@ -46,22 +129,44 @@ const undeliveredView = (message: Message): JsonObject => ({ id: message.id, fro
  * All organizational actions are ordinary registered capabilities. Snapshot tools are included
  * only when a snapshot adapter is supplied, so a no-rollback setup does not pay for their schemas.
  */
-export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] {
-  const tool = (name: string, description: string, parameters: JsonObject, execute: Capability['execute']): Capability => ({ name, description, parameters, execute });
+export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tracker?: WorkspaceTracker } = {}): Capability[] {
+  const tracker = options.tracker;
+  const tool = (name: string, description: string, parameters: JsonObject, execute: Capability['execute'], readOnly?: boolean): Capability => ({
+    name, description, parameters, ...(readOnly ? { readOnly: true } : {}), execute,
+  });
   const org = [
-    tool('org.list', 'Compact roster (ids, status, models, grants, contacts). Pass id for full spec.', schema({ id: text }), async (args, ctx) => {
+    tool('org.list', 'Compact roster (ids, status, models, grants, contacts). Pass id or unique name for full spec.', schema({ id: text }), async (args, ctx) => {
       if (typeof args.id === 'string' && args.id.trim()) {
         const { history: _history, ...member } = ctx.runtime.get(args.id);
         return member;
       }
       return ctx.runtime.list().map(compactMember);
-    }),
-    tool('org.spawn', 'Spawn a minion with a delegable capability subset (delegable defaults false; include org.send if it should message back). Parent-child auto-connect; batch org.wait after parallel spawns.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
+    }, true),
+    tool('org.spawn', 'Spawn a minion with a delegable capability subset (delegable defaults false; omit org.send for simple one-shot leaves—org.wait returns their reply). Supports seedFiles preload and contacts by ID or unique name; batch org.wait after parallel spawns.', schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
-      const spec: MinionSpec = { ...(args as unknown as MinionSpec), capabilities: normalizeGrants(args.capabilities) };
-      return compactMember(await ctx.runtime.spawn(ctx.minionId, spec));
+      const { seedFiles, ...rawSpec } = args;
+      let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
+      let seededPaths: string[] = [];
+      if (seedFiles !== undefined) {
+        const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
+        seededPaths = seeded.resolvedPaths;
+        if (seeded.text) {
+          const base = initialMessage ?? 'Begin the task described in your instructions.';
+          initialMessage = `${base}\n\n${seeded.text}`;
+        }
+      }
+      const spec: MinionSpec = {
+        ...(rawSpec as unknown as MinionSpec),
+        ...(initialMessage === undefined ? {} : { initialMessage }),
+        capabilities: normalizeGrants(args.capabilities),
+      };
+      const spawned = await ctx.runtime.spawn(ctx.minionId, spec);
+      if (tracker && seededPaths.length) {
+        for (const resolvedPath of seededPaths) tracker.recordRead(resolvedPath, spawned.id);
+      }
+      return compactMember(spawned);
     }),
-    tool('org.configure', 'Patch a managed minion (grants stay within your delegable subset).', schema({ targetId: text, patch: { type: 'object', properties: specProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Patch a managed minion by ID or unique name (grants stay within your delegable subset).', schema({ targetId: text, patch: { type: 'object', properties: specProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const rawPatch = args.patch as Record<string, unknown>;
       const patch: Partial<MinionSpec> = {
@@ -70,7 +175,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       };
       return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch));
     }),
-    tool('org.retire', 'Retire a managed minion and return its unfinished/queued messages for reassignment.', schema({ targetId: text }, ['targetId']), async (args, ctx) => {
+    tool('org.retire', 'Retire a managed minion (ID or unique name) and return its unfinished/queued messages for reassignment.', schema({ targetId: text }, ['targetId']), async (args, ctx) => {
       const { undelivered, inProgress } = await ctx.runtime.retire(ctx.minionId, string(args, 'targetId'));
       return {
         retired: true,
@@ -78,8 +183,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
         ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
       };
     }),
-    tool('org.connect', 'Connect two minions for bidirectional mailbox messages.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send brief message to a connected minion (reference file paths). Set yield:true to sleep immediately after sending.', schema({ toId: text, content: text, yield: { type: 'boolean' } }, ['toId', 'content']), async (args, ctx) => {
+    tool('org.connect', 'Connect two minions (ID or unique name) for bidirectional mailbox messages.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
+    tool('org.send', 'Send brief message to a connected minion (ID or unique name; reference file paths). Set yield:true to sleep immediately.', schema({ toId: text, content: text, yield: { type: 'boolean' } }, ['toId', 'content']), async (args, ctx) => {
       const toId = string(args, 'toId');
       let before: string | undefined;
       try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
@@ -88,7 +193,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       const recipientStatus = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
       return { queued: true, recipientStatus, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('org.wait', 'Sleep until all minionIds (default: active/queued direct children) reply or finish, then wake once with all messages.', schema({ minionIds: { type: 'array', items: text } }), async (args, ctx) => {
+    tool('org.wait', 'Sleep until all minionIds (IDs/unique names; default: active/queued direct children) reply or finish, then wake once with all reports.', schema({ minionIds: { type: 'array', items: text } }), async (args, ctx) => {
       let ids: string[] | undefined;
       if (args.minionIds !== undefined) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
@@ -105,7 +210,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
   return [
     ...org,
     tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args) => ({ id: await snapshot.capture(typeof args.label === 'string' ? args.label : undefined) })),
-    tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args) => ({ diff: await snapshot.diff(string(args, 'snapshotId')) })),
+    tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args) => ({ diff: await snapshot.diff(string(args, 'snapshotId')) }), true),
     tool('org.restore', 'Restore a workspace snapshot and discard failed conversation history, retaining only a short lesson. External shell/network side effects cannot be undone.', schema({ snapshotId: text, lesson: text, targetId: text }, ['snapshotId', 'lesson']), async (args, ctx) => {
       const snapshotId = string(args, 'snapshotId');
       const lesson = string(args, 'lesson');
@@ -117,8 +222,9 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId); }
       if (ancestor.id !== ctx.minionId) throw new Error('Cannot reset unrelated minion history');
       await snapshot.restore(snapshotId);
-      ctx.runtime.resetHistory(ctx.minionId, target, lesson);
-      ctx.emit({ type: 'snapshot.restored', minionId: ctx.minionId, data: { snapshotId, targetId: target } });
+      tracker?.resetConflicts();
+      ctx.runtime.resetHistory(ctx.minionId, member.id, lesson);
+      ctx.emit({ type: 'snapshot.restored', minionId: ctx.minionId, data: { snapshotId, targetId: member.id } });
       return { restored: true, historyReset: true };
     }),
   ];

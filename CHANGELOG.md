@@ -2,6 +2,24 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.8 (2026-12-02)
+
+- **完整历史 KV Prefix Cache 保持与缓存/推理账本观测**：
+  - 将易变的 `Live teammates` 与 `Final step` 从 `buildSystemPrompt`（`messages[0]`）移至 wire 末尾临时注入（`buildStepContext` / `attachStepContext`），保证系统提示在多成员并发周期内字节级稳定、不再击穿整段对话历史缓存；
+  - `OpenAIAdapter`、`Runtime` 与 `FileTelemetry` 解析并汇总 `cachedInputTokens`（`prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens` / `cache_read_input_tokens`）与 `reasoningTokens`，`--verbose` 实时显示 `cached=N`（实测 `001`/`003`/`004` 缓存命中率达 71.7%–82.4%）；同时增强非 JSON 200 响应的错误诊断（含状态码、Content-Type 与摘要）。
+- **只读工具同轮并发与写操作屏障**：
+  - `CapabilityDefinition` 新增可选 `readOnly` 标记（`workspace.read`/`list`/`search`、`org.list`/`diff`）；`LlmRunner` 将同一回复中连续的只读调用并发执行，遇到写或组织变更调用自然作为顺序屏障并保持原始 `toolCallId` 顺序。
+- **模型路由提示与委派减税（`seedFiles`、免 `org.send` 叶子交付、唯一名解析）**：
+  - `ModelConfig` 新增可选 `description`，CLI 自动结合单价倍率生成路由提示透传给各级委派者；
+  - `org.wait` 在落定时自动透传未发 `org.send` 的一次性叶子成员完整末轮回复（上限 1500 字，含竞态早结束场景）；`org.spawn` 支持 `seedFiles` 预加载有界带行号工作区切片；组织工具与 `contacts` 均支持按 ID 或唯一存活 `name` 解析，支持同轮建队即连线。
+- **乐观并发冲突检测（CAS）、客观改动透传与语义空转预警**：
+  - 新增 per-run `WorkspaceTracker`：检测跨成员过期写入/编辑冲突（防止并行静默覆盖，`seedFiles` 自动预登记已读版本，`org.restore` 自动重置冲突状态），并通过 `RuntimeOptions.touchedFiles` 在 `org.wait` 汇总与 `org.send` 汇报中自动附带实际修改文件清单；
+  - `LlmRunner` 新增语义级连续报错检测（仅计 `tool.error`，同一工具连错 2 次附纠偏提示，连续全报错步数达上限自动 `error_loop` 暂停）。
+- **能力分组按需展开、断点续跑（`resume`）与轨迹诊断（`trace`）**：
+  - `CapabilityRegistry` 支持 `bundle` 分组、`CapabilityGrant.deferred` 延迟加载、`"bundle:<name>"` 整体委派与 `cap.activate` 按需激活；
+  - 新增 `Runtime.hydrate` / `continueRun` 与 `clawminions resume <runDir|state.json|latest>`，支持 `waiting` 澄清、`stopped` 提预算续跑与 `completed` 多轮甲方续写；
+  - 新增零依赖 `clawminions trace [runDir|latest] [--html report.html]`，输出终端并发泳道、Top 5 瓶颈步、KV Cache 骤降告警及离线单文件 HTML 甘特报告。
+
 ## 0.0.7 (2026-12-02)
 
 - **能力驱动的通用分层系统提示词（`buildSystemPrompt`）**：

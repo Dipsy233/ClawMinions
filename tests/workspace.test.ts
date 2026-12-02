@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, mkdir, access } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createWorkspaceCapabilities } from '../src/capabilities/workspace/index.js';
+import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
 import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
 import type { CapabilityContext } from '../src/core/types/index.js';
 
@@ -132,4 +132,34 @@ test('snapshots support unborn Git, non-Git fallback and explicit noop', async t
   await writeFile(join(plain, 'plain.txt'), 'changed'); await fallback.restore(fid); assert.equal(await readFile(join(plain, 'plain.txt'), 'utf8'), 'original');
   const noop = createSnapshotAdapter(plain, 'noop'); const nid = await noop.capture(); await writeFile(join(plain, 'plain.txt'), 'kept'); await noop.restore(nid);
   assert.equal(await readFile(join(plain, 'plain.txt'), 'utf8'), 'kept'); assert.equal(typeof await noop.diff(nid), 'string');
+});
+
+test('WorkspaceTracker enforces optimistic conflict detection (CAS) across minions and tracks touched files', async t => {
+  const dir = await fixture(t);
+  await writeFile(join(dir, 'shared.txt'), 'v0\n', 'utf8');
+  const tracker = new WorkspaceTracker();
+  const tools = createWorkspaceCapabilities({ tracker });
+  const as = (minionId: string) => (name: string, args: Record<string, unknown>) =>
+    tools.find(c => c.name === name)!.execute(args, { workspace: dir, signal: new AbortController().signal, minionId, runtime: {} as any, emit: () => {} });
+
+  // Both read v0; minion-a edits to v1.
+  await as('minion-a')('workspace.read', { path: 'shared.txt' });
+  await as('minion-b')('workspace.read', { path: 'shared.txt' });
+  await as('minion-a')('workspace.edit', { path: 'shared.txt', oldText: 'v0', newText: 'v1' });
+  // Same writer can write again without friction.
+  await as('minion-a')('workspace.edit', { path: 'shared.txt', oldText: 'v1', newText: 'v2' });
+  // Stale peer (minion-b) is blocked on both edit and write until it re-reads.
+  await assert.rejects(as('minion-b')('workspace.edit', { path: 'shared.txt', oldText: 'v2', newText: 'v3' }), /Conflict:.*modified by minion-a/i);
+  await assert.rejects(as('minion-b')('workspace.write', { path: 'shared.txt', content: 'clobber\n' }), /Conflict:.*modified by minion-a/i);
+  // After re-reading, minion-b's edit succeeds cleanly.
+  await as('minion-b')('workspace.read', { path: 'shared.txt' });
+  await as('minion-b')('workspace.edit', { path: 'shared.txt', oldText: 'v2', newText: 'v3' });
+  assert.equal(await readFile(join(dir, 'shared.txt'), 'utf8'), 'v3\n');
+  assert.deepEqual(tracker.touchedFiles('minion-a'), ['shared.txt']);
+  assert.deepEqual(tracker.touchedFiles('minion-b'), ['shared.txt']);
+  assert.deepEqual(tracker.touchedFiles('minion-c'), []);
+  // Snapshot restore resets conflict tracking so post-rollback edits are not blocked.
+  tracker.resetConflicts();
+  await as('minion-c')('workspace.write', { path: 'shared.txt', content: 'fresh\n' });
+  assert.equal(await readFile(join(dir, 'shared.txt'), 'utf8'), 'fresh\n');
 });

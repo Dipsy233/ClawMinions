@@ -17,6 +17,11 @@ type Actor = {
   claimed?: Message[];
   wakeYield?: string;
   waitingFor?: Set<string>;
+  waitTargets?: string[];
+  waitReported?: Set<string>;
+  lastReply?: string;
+  replyDelivered?: boolean;
+  sentInWake?: boolean;
 };
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
@@ -36,10 +41,13 @@ export class Runtime implements RuntimePort {
   private readonly active = new Map<string, Promise<void>>();
   private readonly limits: Required<RuntimeLimits>;
   private readonly validModels?: Set<string>;
+  private readonly modelHints?: Record<string, string>;
   private readonly usage = zeroUsage();
   private readonly actorUsage = new Map<string, Usage>();
   private readonly deliveryAttempts = new Map<string, number>();
   private readonly deadLetters: Array<{ message: Message; reason: string }> = [];
+  /** Last touched-file digest attached to a sender->recipient org.send, avoiding duplicate tags. */
+  private readonly lastTouchedDigest = new Map<string, string>();
   /** Minions whose wake was cut by a user-question pause; nudged on resume. */
   private readonly interrupted = new Set<string>();
   private root = '';
@@ -62,6 +70,7 @@ export class Runtime implements RuntimePort {
   constructor(private readonly options: RuntimeOptions) {
     this.registry = new CapabilityRegistry(options.capabilities);
     if (options.validModels?.length) this.validModels = new Set(options.validModels);
+    if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
     const supplied = Object.fromEntries(Object.entries(options.limits ?? {}).filter(([, value]) => value !== undefined));
     const merged = { ...defaults, ...supplied } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
     this.limits = { ...merged, warnTokens: merged.warnTokens ?? Math.floor(merged.maxTokens * 0.8) };
@@ -80,11 +89,12 @@ export class Runtime implements RuntimePort {
   async start(spec: MinionSpec): Promise<Minion> {
     if (this.root) throw new Error('Runtime has already started');
     this.assertRunning();
-    this.validateSpec(spec);
-    if (spec.contacts?.length) throw new Error('Initial minion cannot have unknown contacts');
-    const actor = this.create(spec);
+    const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
+    this.validateSpec(expanded);
+    if (expanded.contacts?.length) throw new Error('Initial minion cannot have unknown contacts');
+    const actor = this.create(expanded);
     this.root = actor.minion.id;
-    this.enqueue('user', this.root, spec.initialMessage ?? 'Begin the task described in your instructions.');
+    this.enqueue('user', this.root, expanded.initialMessage ?? 'Begin the task described in your instructions.');
     this.emit({ type: 'runtime.start', minionId: this.root });
     this.changed();
     await this.persistence;
@@ -94,18 +104,19 @@ export class Runtime implements RuntimePort {
   async spawn(actorId: string, spec: MinionSpec): Promise<Minion> {
     const parent = this.authorize(actorId, 'org.spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
-    this.validateSpec(spec);
-    this.registry.assertDelegable(parent.minion.capabilities, spec.capabilities);
+    const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
+    this.validateSpec(expanded);
+    this.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
     if (this.actors.size >= this.limits.maxMinions) {
       this.emit({ type: 'budget.minions', minionId: actorId });
       throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
     }
-    for (const contact of spec.contacts ?? []) this.liveActor(contact);
-    const child = this.create(spec, actorId);
+    const contactIds = [...new Set((expanded.contacts ?? []).map(contact => this.liveActor(contact).minion.id))];
+    const child = this.create({ ...expanded, ...(expanded.contacts ? { contacts: contactIds } : {}) }, actorId);
     this.mail.connect(actorId, child.minion.id);
-    for (const contact of spec.contacts ?? []) this.mail.connect(child.minion.id, contact);
-    this.enqueue(actorId, child.minion.id, spec.initialMessage ?? 'Begin the task described in your instructions.');
-    this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: spec.model, data: { parentId: actorId } });
+    for (const contactId of contactIds) this.mail.connect(child.minion.id, contactId);
+    this.enqueue(actorId, child.minion.id, expanded.initialMessage ?? 'Begin the task described in your instructions.');
+    this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: { parentId: actorId } });
     this.changed();
     await this.persistence;
     return this.view(child);
@@ -114,16 +125,20 @@ export class Runtime implements RuntimePort {
   async configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion> {
     const actor = this.authorize(actorId, 'org.configure');
     const target = this.managed(actorId, targetId);
-    if (patch.capabilities) this.registry.assertDelegable(actor.minion.capabilities, patch.capabilities);
-    const spec = { ...target.minion, ...patch };
+    const resolvedId = target.minion.id;
+    const expandedPatch: Partial<MinionSpec> = patch.capabilities
+      ? { ...patch, capabilities: this.registry.expandGrants(patch.capabilities) }
+      : patch;
+    if (expandedPatch.capabilities) this.registry.assertDelegable(actor.minion.capabilities, expandedPatch.capabilities);
+    const spec = { ...target.minion, ...expandedPatch };
     this.validateSpec(spec);
-    for (const contact of patch.contacts ?? []) this.liveActor(contact);
+    const contactIds = expandedPatch.contacts ? [...new Set(expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id))] : undefined;
     // Only declared specification fields may change; never spread untrusted ID/status/history.
     for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
-      if (patch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(patch[key]) });
+      if (expandedPatch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(expandedPatch[key]) });
     }
-    if (patch.contacts) this.mail.replaceContacts(targetId, patch.contacts);
-    this.emit({ type: 'minion.configure', minionId: targetId, data: { actorId, fields: Object.keys(patch) } });
+    if (contactIds) this.mail.replaceContacts(resolvedId, contactIds);
+    this.emit({ type: 'minion.configure', minionId: resolvedId, data: { actorId, fields: Object.keys(patch) } });
     this.changed();
     await this.persistence;
     return this.view(target);
@@ -132,20 +147,23 @@ export class Runtime implements RuntimePort {
   async retire(actorId: string, targetId: string): Promise<RetireResult> {
     this.authorize(actorId, 'org.retire');
     const target = this.managed(actorId, targetId);
+    const resolvedId = target.minion.id;
     // Queued and in-progress work is returned to the retiring manager (and recorded) instead of vanishing.
-    const undelivered = this.mail.drain(targetId);
+    const undelivered = this.mail.drain(resolvedId);
     const inProgress = structuredClone(target.claimed ?? []);
-    for (const message of inProgress) this.deadLetter(message, `recipient ${targetId} retired mid-wake`);
-    for (const message of undelivered) this.deadLetter(message, `recipient ${targetId} retired`);
+    for (const message of inProgress) this.deadLetter(message, `recipient ${resolvedId} retired mid-wake`);
+    for (const message of undelivered) this.deadLetter(message, `recipient ${resolvedId} retired`);
     target.minion.status = 'retired';
     target.suspended = false;
     target.waitingFor = undefined;
+    target.waitTargets = undefined;
+    target.waitReported = undefined;
     target.revision++;
     target.controller?.abort('retired');
-    this.mail.remove(targetId);
-    this.notifyWaiters(targetId, 'retired');
-    this.emit({ type: 'minion.retire', minionId: targetId, data: { actorId, undelivered: undelivered.length, inProgress: inProgress.length } });
-    if (targetId === this.root) this.stop('root retired');
+    this.mail.remove(resolvedId);
+    this.notifyWaiters(resolvedId, 'retired');
+    this.emit({ type: 'minion.retire', minionId: resolvedId, data: { actorId, undelivered: undelivered.length, inProgress: inProgress.length } });
+    if (resolvedId === this.root) this.stop('root retired');
     this.changed();
     await this.persistence;
     return { undelivered, inProgress };
@@ -153,44 +171,77 @@ export class Runtime implements RuntimePort {
 
   connect(actorId: string, leftId: string, rightId: string): void {
     this.authorize(actorId, 'org.connect');
-    this.liveActor(leftId); this.liveActor(rightId);
-    if (!this.isManaged(actorId, leftId) && !this.isManaged(actorId, rightId)) {
+    const left = this.liveActor(leftId).minion.id;
+    const right = this.liveActor(rightId).minion.id;
+    if (!this.isManaged(actorId, left) && !this.isManaged(actorId, right)) {
       throw new Error('Actor must manage at least one connection endpoint');
     }
-    this.mail.connect(leftId, rightId);
-    this.emit({ type: 'mailbox.connect', minionId: actorId, data: { leftId, rightId } });
+    this.mail.connect(left, right);
+    this.emit({ type: 'mailbox.connect', minionId: actorId, data: { leftId: left, rightId: right } });
     this.changed();
   }
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
     const sender = this.authorize(fromId, 'org.send');
-    this.liveActor(toId);
-    if (!this.mail.connected(fromId, toId)) throw new Error(`Minions are not connected: ${fromId}, ${toId}`);
-    this.enqueue(fromId, toId, content, metadata);
+    const resolvedTo = this.liveActor(toId).minion.id;
+    if (!this.mail.connected(fromId, resolvedTo)) throw new Error(`Minions are not connected: ${fromId}, ${resolvedTo}`);
+    sender.sentInWake = true;
+    const touched = this.formatTouched(fromId);
+    let delivered = content;
+    if (touched) {
+      const pairKey = `${fromId}->${resolvedTo}`;
+      if (this.lastTouchedDigest.get(pairKey) !== touched) {
+        this.lastTouchedDigest.set(pairKey, touched);
+        delivered = `${content}\n[Files touched by ${fromId}: ${touched}]`;
+      }
+    }
+    this.enqueue(fromId, resolvedTo, delivered, metadata);
     if (options?.yield === true) sender.wakeYield = 'sent_and_yielded';
     this.changed();
   }
 
-  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[] } {
+  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
     const actor = this.authorize(actorId, 'org.wait');
     const targets = minionIds !== undefined
       ? minionIds
       : [...this.actors.values()]
-          .filter(other => other.minion.parentId === actorId && ACTIVE_WAIT_STATUSES.has(other.minion.status))
+          .filter(other => other.minion.parentId === actorId && (ACTIVE_WAIT_STATUSES.has(other.minion.status) || (!other.replyDelivered && Boolean(other.lastReply))))
           .map(other => other.minion.id);
     const pending: string[] = [];
-    for (const targetId of targets) {
-      if (targetId === actorId) continue;
-      const target = this.actor(targetId);
+    const earlySettled: Actor[] = [];
+    const seen = new Set<string>();
+    for (const ref of targets) {
+      const target = this.actor(ref);
+      const targetId = target.minion.id;
+      if (targetId === actorId || seen.has(targetId)) continue;
+      seen.add(targetId);
       if (ACTIVE_WAIT_STATUSES.has(target.minion.status)) {
         pending.push(targetId);
+      } else if (!target.replyDelivered && target.lastReply) {
+        earlySettled.push(target);
       }
     }
     if (!pending.length) {
       actor.waitingFor = undefined;
+      actor.waitTargets = undefined;
+      actor.waitReported = undefined;
+      if (earlySettled.length) {
+        const settled = earlySettled.map(target => {
+          target.replyDelivered = true;
+          const touched = this.options.touchedFiles?.(target.minion.id) ?? [];
+          return {
+            id: target.minion.id, name: target.minion.name, status: target.minion.status,
+            reply: clip(target.lastReply!, 1500),
+            ...(touched.length ? { touchedFiles: touched.slice(0, 16) } : {}),
+          };
+        });
+        return { waiting: false, pending: [], settled };
+      }
       return { waiting: false, pending: [] };
     }
     actor.waitingFor = new Set(pending);
+    actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pending];
+    actor.waitReported = new Set();
     actor.wakeYield = 'waiting_for_peers';
     this.emit({ type: 'minion.wait', minionId: actorId, data: { pending } });
     this.changed();
@@ -220,14 +271,179 @@ export class Runtime implements RuntimePort {
   resetHistory(actorId: string, targetId: string, lesson: string): void {
     this.authorize(actorId, 'org.restore');
     const target = this.managed(actorId, targetId);
+    const resolvedId = target.minion.id;
     target.revision++;
     target.waitingFor = undefined;
+    target.waitTargets = undefined;
+    target.waitReported = undefined;
+    target.lastReply = undefined;
     target.minion.history = [];
-    for (const message of this.mail.drain(targetId)) this.deadLetter(message, 'discarded by history reset');
+    for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
-    this.enqueue('system', targetId, `History reset after restore. Lesson: ${lesson}`);
-    this.emit({ type: 'history.reset', minionId: targetId, data: { actorId, lesson } });
+    this.enqueue('system', resolvedId, `History reset after restore. Lesson: ${lesson}`);
+    this.emit({ type: 'history.reset', minionId: resolvedId, data: { actorId, lesson } });
     this.changed();
+  }
+
+  activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> } {
+    const actor = this.authorize(actorId, 'cap.activate');
+    const nameSet = selector.names ? new Set(selector.names) : undefined;
+    const activated: Array<{ name: string; description: string }> = [];
+    for (const grant of actor.minion.capabilities) {
+      const matchBundle = selector.bundle !== undefined && this.registry.bundleOf(grant.name) === selector.bundle;
+      const matchName = nameSet?.has(grant.name) ?? false;
+      if (!matchBundle && !matchName) continue;
+      if (grant.deferred) {
+        delete grant.deferred;
+        const cap = this.registry.require(actor.minion.capabilities, grant.name);
+        activated.push({ name: cap.name, description: cap.description });
+      }
+    }
+    if (!activated.length) {
+      const targetDesc = selector.bundle ? `bundle "${selector.bundle}"` : `names [${(selector.names ?? []).join(', ')}]`;
+      throw new Error(`No deferred capabilities matched ${targetDesc} (either not held or already active)`);
+    }
+    this.emit({ type: 'capability.activated', minionId: actorId, data: { activated: activated.map(a => a.name) } });
+    this.changed();
+    return { activated };
+  }
+
+  /** Hydrate a persisted state.json snapshot into a live Runtime instance for checkpoint resume or multi-turn follow-up. */
+  static hydrate(snapshot: JsonObject, options: RuntimeOptions): Runtime {
+    if (typeof snapshot.rootId !== 'string' || !snapshot.rootId) throw new Error('Invalid state snapshot: missing rootId');
+    if (!Array.isArray(snapshot.minions) || snapshot.minions.length === 0) throw new Error('Invalid state snapshot: missing minions');
+    const savedLimits = (snapshot.limits && typeof snapshot.limits === 'object' && !Array.isArray(snapshot.limits))
+      ? snapshot.limits as RuntimeLimits
+      : {};
+    const runtime = new Runtime({ ...options, limits: { ...savedLimits, ...options.limits } });
+    runtime.root = snapshot.rootId;
+    const minions = snapshot.minions as Minion[];
+    let maxMinionNum = -1;
+    for (const raw of minions) {
+      const idMatch = raw.id.match(/^minion-(\d+)$/);
+      if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
+      const expandedCaps = runtime.registry.expandGrants(raw.capabilities);
+      runtime.registry.validate(expandedCaps);
+      const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
+      const minion: Minion = {
+        ...structuredClone(raw),
+        capabilities: expandedCaps,
+        status,
+        history: structuredClone(raw.history ?? []),
+      };
+      const actor: Actor = {
+        minion,
+        revision: 0,
+        suspended: status === 'failed',
+        lastReply: minion.note,
+        replyDelivered: true,
+      };
+      runtime.actors.set(minion.id, actor);
+      if (status !== 'retired') runtime.mail.add(minion.id);
+      runtime.actorUsage.set(minion.id, zeroUsage());
+    }
+    // Restore bidirectional mailbox links among live minions.
+    for (const raw of minions) {
+      const actor = runtime.actors.get(raw.id);
+      if (!actor || actor.minion.status === 'retired') continue;
+      for (const peerId of raw.contacts ?? []) {
+        const peer = runtime.actors.get(peerId);
+        if (peer && peer.minion.status !== 'retired') runtime.mail.connect(raw.id, peerId);
+      }
+    }
+    // Restore queued messages if present (full mailboxQueues preferred; fallback ignores clipped preview).
+    let maxMsgNum = -1;
+    if (snapshot.mailboxes && typeof snapshot.mailboxes === 'object' && !Array.isArray(snapshot.mailboxes)) {
+      for (const [id, list] of Object.entries(snapshot.mailboxes as Record<string, unknown>)) {
+        const actor = runtime.actors.get(id);
+        if (!actor || actor.minion.status === 'retired' || !Array.isArray(list)) continue;
+        for (const msg of list as Message[]) {
+          const mMatch = msg.id?.match(/^message-(\d+)$/);
+          if (mMatch) maxMsgNum = Math.max(maxMsgNum, Number(mMatch[1]));
+          runtime.mail.enqueue(structuredClone(msg));
+          if (actor.minion.status === 'idle') actor.minion.status = 'queued';
+        }
+      }
+    }
+    runtime.nextId = typeof snapshot.nextId === 'number' ? Math.max(snapshot.nextId, maxMinionNum + 1) : maxMinionNum + 1;
+    runtime.nextMessage = typeof snapshot.nextMessage === 'number' ? Math.max(snapshot.nextMessage, maxMsgNum + 1) : maxMsgNum + 1;
+    if (typeof snapshot.turns === 'number' && Number.isSafeInteger(snapshot.turns) && snapshot.turns >= 0) runtime.turns = snapshot.turns;
+    if (typeof snapshot.deadlockWakeups === 'number' && Number.isSafeInteger(snapshot.deadlockWakeups)) runtime.deadlockWakeups = snapshot.deadlockWakeups;
+    if (snapshot.usage && typeof snapshot.usage === 'object') {
+      const u = snapshot.usage as Partial<Usage>;
+      runtime.usage.inputTokens = u.inputTokens ?? 0;
+      runtime.usage.outputTokens = u.outputTokens ?? 0;
+      runtime.usage.totalTokens = u.totalTokens ?? 0;
+      if (typeof u.cachedInputTokens === 'number') runtime.usage.cachedInputTokens = u.cachedInputTokens;
+      if (typeof u.reasoningTokens === 'number') runtime.usage.reasoningTokens = u.reasoningTokens;
+    }
+    if (snapshot.usageByMinion && typeof snapshot.usageByMinion === 'object') {
+      for (const [id, u] of Object.entries(snapshot.usageByMinion as Record<string, Usage>)) {
+        if (runtime.actorUsage.has(id) && u) runtime.actorUsage.set(id, structuredClone(u));
+      }
+    }
+    const status = snapshot.status;
+    runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
+    if (typeof snapshot.askingActor === 'string') runtime.askingActor = snapshot.askingActor;
+    if (typeof snapshot.question === 'string') runtime.question = snapshot.question;
+    if (typeof snapshot.output === 'string') runtime.output = snapshot.output;
+    if (typeof snapshot.reason === 'string') runtime.reason = snapshot.reason;
+    if (Array.isArray(snapshot.interrupted)) {
+      for (const id of snapshot.interrupted) if (typeof id === 'string') runtime.interrupted.add(id);
+    }
+    runtime.tokensExhausted = runtime.usage.totalTokens >= runtime.limits.maxTokens;
+    runtime.tokenWarned = runtime.limits.warnTokens > 0 && runtime.usage.totalTokens >= runtime.limits.warnTokens;
+    return runtime;
+  }
+
+  /**
+   * Continue a hydrated (or completed/stopped/waiting) runtime:
+   * - waiting: answers askingActor and wakes interrupted peers (requires input);
+   * - completed: starts a multi-turn user follow-up on root with full team context intact (requires input);
+   * - stopped: lifts budgets if overrides raise them and continues queued work or nudges root.
+   */
+  async continueRun(input?: string, overrides: { maxTokens?: number; maxTurns?: number; resumedFrom?: string } = {}): Promise<RuntimeResult> {
+    if (!this.root) throw new Error('Runtime has not started');
+    if (this.driving) await this.driving;
+    if (overrides.maxTokens !== undefined) {
+      if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 1) throw new Error('maxTokens must be a positive integer');
+      this.limits.maxTokens = overrides.maxTokens;
+      this.limits.warnTokens = Math.floor(overrides.maxTokens * 0.8);
+    }
+    if (overrides.maxTurns !== undefined) {
+      if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 1) throw new Error('maxTurns must be a positive integer');
+      this.limits.maxTurns = overrides.maxTurns;
+    }
+    this.tokensExhausted = this.usage.totalTokens >= this.limits.maxTokens;
+    this.tokenWarned = this.limits.warnTokens > 0 && this.usage.totalTokens >= this.limits.warnTokens;
+    if (this.tokensExhausted) {
+      throw new Error(`Token budget already exhausted (${this.usage.totalTokens}/${this.limits.maxTokens}); pass a higher --max-tokens to resume`);
+    }
+    if (this.turns >= this.limits.maxTurns) {
+      throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns to resume`);
+    }
+    const previousPhase = this.phase;
+    if (previousPhase === 'waiting') {
+      if (!input?.trim()) throw new Error('Resuming a waiting run requires a user answer');
+      this.emit({ type: 'runtime.resume', minionId: this.askingActor ?? this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
+      return this.resume(input);
+    }
+    if (previousPhase === 'completed') {
+      if (!input?.trim()) throw new Error('Continuing a completed run requires a follow-up user instruction');
+    }
+    this.phase = 'running';
+    this.output = undefined;
+    this.reason = undefined;
+    this.deadlockWakeups = 0;
+    const hasPending = [...this.actors.values()].some(a => a.minion.status !== 'retired' && !a.suspended && this.mail.pending(a.minion.id) > 0);
+    if (input?.trim()) {
+      this.enqueue('user', this.root, input.trim());
+    } else if (!hasPending) {
+      this.enqueue('system', this.root, 'Resumed from previous checkpoint. Continue from where the run stopped and deliver via org.complete when ready.');
+    }
+    this.emit({ type: 'runtime.resume', minionId: this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
+    this.changed();
+    return this.run();
   }
 
   run(): Promise<RuntimeResult> {
@@ -315,6 +531,9 @@ export class Runtime implements RuntimePort {
     actor.claimed = messages;
     actor.wakeYield = undefined;
     actor.waitingFor = undefined;
+    actor.waitTargets = undefined;
+    actor.waitReported = undefined;
+    actor.sentInWake = false;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -370,6 +589,11 @@ export class Runtime implements RuntimePort {
           return items.join(', ');
         },
         ...(this.validModels ? { availableModels: [...this.validModels] } : {}),
+        ...(this.modelHints ? { modelHints: { ...this.modelHints } } : {}),
+        get deferredBundles() {
+          const bundles = runtime.registry.deferredBundles(actor.minion.capabilities);
+          return bundles.length ? bundles : undefined;
+        },
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
           this.assertRunning();
@@ -389,7 +613,14 @@ export class Runtime implements RuntimePort {
           ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}` })),
           ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
         ];
-        if (result.text !== undefined) actor.minion.note = clip(result.text, 240);
+        if (result.text !== undefined) {
+          actor.minion.note = clip(result.text, 240);
+          actor.lastReply = result.text.trim() ? clip(result.text.trim(), 2000) : undefined;
+          actor.replyDelivered = Boolean(actor.sentInWake) || !actor.lastReply;
+        } else {
+          actor.lastReply = undefined;
+          actor.replyDelivered = true;
+        }
         if (result.error !== undefined && !controller.signal.aborted) failure = { error: result.error, handBack: [] };
         else if (result.error === undefined) delete actor.minion.lastError;
       }
@@ -441,21 +672,64 @@ export class Runtime implements RuntimePort {
   private schedulable(actor: Actor): boolean {
     return actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && this.mail.pending(actor.minion.id) > 0;
   }
+  private formatTouched(minionId: string): string | undefined {
+    const files = this.options.touchedFiles?.(minionId);
+    if (!files?.length) return undefined;
+    return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
+  }
+  private settleWaiter(waiter: Actor, fallbackDetail?: string): void {
+    const targets = waiter.waitTargets ?? [];
+    const reported = waiter.waitReported ?? new Set<string>();
+    const unreported = targets.filter(id => !reported.has(id));
+    waiter.waitingFor = undefined;
+    waiter.waitTargets = undefined;
+    waiter.waitReported = undefined;
+    if (waiter.minion.status === 'retired' || waiter.suspended) return;
+    const summaries: string[] = [];
+    for (const peerId of unreported) {
+      const peer = this.actors.get(peerId);
+      if (!peer) continue;
+      peer.replyDelivered = true;
+      const body = peer.lastReply ?? peer.minion.note;
+      const touched = this.formatTouched(peer.minion.id);
+      const touchedTag = touched ? ` [files touched: ${touched}]` : '';
+      summaries.push(
+        body
+          ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}: ${clip(body, 1500)}`
+          : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}: no final reply`,
+      );
+    }
+    if (summaries.length) {
+      this.enqueue('system', waiter.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}`);
+      return;
+    }
+    if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
+      this.enqueue('system', waiter.minion.id, `All waited minions settled${fallbackDetail ? ` (${fallbackDetail})` : ''}.${this.roster()}\nContinue with the next step.`);
+    } else {
+      if (waiter.minion.status === 'waiting') waiter.minion.status = 'queued';
+      this.wakeup?.();
+    }
+  }
   private notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
     for (const waiter of this.actors.values()) {
       if (!waiter.waitingFor?.has(targetId)) continue;
-      if (state === 'failed') waiter.waitingFor = undefined;
-      else {
-        waiter.waitingFor.delete(targetId);
-        if (waiter.waitingFor.size === 0) waiter.waitingFor = undefined;
-      }
-      if (!waiter.waitingFor && waiter.minion.status !== 'retired' && !waiter.suspended) {
-        if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
-          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
-        } else {
-          if (waiter.minion.status === 'waiting') waiter.minion.status = 'queued';
-          this.wakeup?.();
+      if (state === 'failed') {
+        waiter.waitingFor = undefined;
+        waiter.waitTargets = undefined;
+        waiter.waitReported = undefined;
+        if (waiter.minion.status !== 'retired' && !waiter.suspended) {
+          if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
+            this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
+          } else {
+            if (waiter.minion.status === 'waiting') waiter.minion.status = 'queued';
+            this.wakeup?.();
+          }
         }
+        continue;
+      }
+      waiter.waitingFor.delete(targetId);
+      if (waiter.waitingFor.size === 0) {
+        this.settleWaiter(waiter, `${targetId} is ${state}`);
       }
     }
   }
@@ -494,10 +768,17 @@ export class Runtime implements RuntimePort {
     this.actors.set(id, actor); this.mail.add(id); this.actorUsage.set(id, zeroUsage());
     return actor;
   }
-  private actor(id: string): Actor {
-    const actor = this.actors.get(id);
-    if (!actor) throw new Error(`Unknown minion: ${id}`);
-    return actor;
+  private resolveActorId(ref: string): string {
+    if (this.actors.has(ref)) return ref;
+    const matches = [...this.actors.values()]
+      .filter(actor => actor.minion.status !== 'retired' && actor.minion.name === ref)
+      .map(actor => actor.minion.id);
+    if (matches.length === 1) return matches[0]!;
+    if (matches.length > 1) throw new Error(`Ambiguous minion name "${ref}" (${matches.join(', ')}); use an explicit id`);
+    throw new Error(`Unknown minion: ${ref}`);
+  }
+  private actor(ref: string): Actor {
+    return this.actors.get(this.resolveActorId(ref))!;
   }
   private liveActor(id: string): Actor {
     const actor = this.actor(id);
@@ -550,8 +831,18 @@ export class Runtime implements RuntimePort {
     if (actor.waitingFor) {
       // Keep org.wait intact for non-urgent system notices (like budget.warning while workers are still wrapping up)
       // so the coordinator doesn't wake prematurely before its awaited workers finish.
-      if (from === 'user' || (from === 'system' && metadata?.keepWait !== true)) actor.waitingFor = undefined;
-      else if (actor.waitingFor.delete(from) && actor.waitingFor.size === 0) actor.waitingFor = undefined;
+      if (from === 'user' || (from === 'system' && metadata?.keepWait !== true)) {
+        actor.waitingFor = undefined;
+        actor.waitTargets = undefined;
+        actor.waitReported = undefined;
+      } else if (actor.waitingFor.delete(from)) {
+        actor.waitReported?.add(from);
+        if (actor.waitingFor.size === 0) {
+          this.emit({ type: 'mailbox.send', minionId: from, data: { to, messageId: message.id, content, metadata } });
+          this.settleWaiter(actor);
+          return;
+        }
+      }
     }
     if (actor.minion.status !== 'running') {
       actor.minion.status = (actor.waitingFor && actor.waitingFor.size > 0) ? 'waiting' : 'queued';
@@ -568,6 +859,13 @@ export class Runtime implements RuntimePort {
     for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
       const amount = usage[key];
       if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
+    }
+    for (const key of ['cachedInputTokens', 'reasoningTokens'] as const) {
+      const amount = usage[key];
+      if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
+        this.usage[key] = (this.usage[key] ?? 0) + amount;
+        actor[key] = (actor[key] ?? 0) + amount;
+      }
     }
     this.checkBudget();
   }
@@ -614,14 +912,23 @@ export class Runtime implements RuntimePort {
     if (!this.options.persistState) return;
     const preview = (message: Message) => ({ id: message.id, from: message.from, to: message.to, content: clip(message.content, 300) });
     const queued = [...this.actors.keys()].flatMap(id => this.mail.peek(id)).slice(0, 100).map(preview);
+    const mailboxes = Object.fromEntries(
+      [...this.actors.keys()]
+        .map(id => [id, this.mail.peek(id)] as const)
+        .filter(([, msgs]) => msgs.length > 0),
+    );
     const state: JsonObject = {
       rootId: this.root, status: this.phase, minions: this.list(), turns: this.turns,
+      nextId: this.nextId, nextMessage: this.nextMessage,
       usage: { ...this.usage }, usageByMinion: Object.fromEntries([...this.actorUsage].map(([id, usage]) => [id, { ...usage }])),
       pendingMessages: Object.fromEntries([...this.actors.keys()].map(id => [id, this.mail.pending(id)])),
       queuedMessages: queued,
+      ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
       deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
       limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted },
       deadlockWakeups: this.deadlockWakeups,
+      ...(this.askingActor ? { askingActor: this.askingActor } : {}),
+      ...(this.interrupted.size ? { interrupted: [...this.interrupted] } : {}),
       output: this.output, question: this.question, reason: this.reason,
     };
     this.persistence = this.persistence.then(() => this.options.persistState!(state)).catch(error => {

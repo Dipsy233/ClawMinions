@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { OpenAIAdapter } from '../src/adapters/llm/index.js';
-import { LlmRunner, buildSystemPrompt, compactWireHistory } from '../src/runners/llm-loop/index.js';
+import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory } from '../src/runners/llm-loop/index.js';
 import type { RunnerContext } from '../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
@@ -314,20 +314,18 @@ test('adapter maps dotted tool names to readable wire names and falls back to ha
   assert.equal(collided.message.toolCalls?.[0]?.name, 'workspace.read');
 });
 
-test('buildSystemPrompt gates protocol blocks by granted capabilities and keeps dynamic status at the tail', () => {
+test('buildSystemPrompt stays static across steps while buildStepContext attaches volatile status at the wire tail', () => {
   const cap = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
   const leaf = buildSystemPrompt({
     minion: { id: 'm2', name: 'leaf', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
     workspace: '/repo',
     capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
     availableModels: ['primary', 'fast'],
-    teamSummary: () => 'root (minion-0): waiting',
-  }, { step: 0, maxSteps: 20 });
+  });
   assert.match(leaf, /^Fix module A/);
   assert.match(leaf, /Workspace:/);
   assert.match(leaf, /Reporting:.*org\.send with yield:true/);
-  assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:/);
-  assert.ok(leaf.indexOf('Reporting:') < leaf.indexOf('Live teammates:'), 'static protocol must precede dynamic teammates line');
+  assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:|Live teammates:/);
 
   const lead = buildSystemPrompt({
     minion: {
@@ -338,14 +336,125 @@ test('buildSystemPrompt gates protocol blocks by granted capabilities and keeps 
     workspace: '/repo',
     capabilities: [cap('org.spawn'), cap('org.wait'), cap('org.send'), cap('org.snapshot')],
     availableModels: ['primary', 'fast'],
-    teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
-  }, { step: 19, maxSteps: 20 });
+    modelHints: { primary: 'deep reasoning; ~5x cost', fast: 'quick edits; ~1x cost' },
+  });
   assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/);
   assert.match(lead, /Snapshots:/);
   assert.match(lead, /Delegable capabilities: org\.spawn/);
-  assert.match(lead, /Available model aliases: primary, fast/);
-  assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:/);
-  assert.ok(lead.indexOf('Available model aliases:') < lead.indexOf('Live teammates:'));
-  assert.ok(lead.indexOf('Live teammates:') < lead.indexOf('Final step (20/20)'));
+  assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
+  assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
+
+  const stepCtx = buildStepContext(
+    { capabilities: [cap('org.spawn'), cap('org.send')], teamSummary: () => 'root (minion-0): waiting; leaf (m2): running' },
+    { step: 19, maxSteps: 20 },
+  );
+  assert.match(stepCtx ?? '', /Live teammates:.*leaf/);
+  assert.match(stepCtx ?? '', /Final step \(20\/20\)/);
+  const base = [{ role: 'system' as const, content: lead }, { role: 'user' as const, content: 'go' }];
+  const wired = attachStepContext(base, stepCtx);
+  assert.equal(wired[0]!.content, lead, 'system message must remain untouched for KV prefix caching');
+  assert.match(wired[1]!.content ?? '', /\[Runtime status\]\nLive teammates:/);
+  assert.equal(base[1]!.content, 'go', 'persisted message must not be mutated');
+});
+
+test('adapter parses cached_tokens, prompt_cache_hit_tokens, and reasoning_tokens when reported', async t => {
+  const payloads = [
+    { choices: [{ message: { role: 'assistant', content: 'a' } }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_tokens_details: { cached_tokens: 80 }, completion_tokens_details: { reasoning_tokens: 25 } } },
+    { choices: [{ message: { role: 'assistant', content: 'b' } }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60, prompt_cache_hit_tokens: 32 } },
+  ];
+  let idx = 0;
+  const fixture = await scripted(t, (_hit, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(payloads[idx++])); });
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: fixture.baseUrl, stream: false } });
+  const r1 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.deepEqual(r1.usage, { inputTokens: 100, outputTokens: 40, totalTokens: 140, cachedInputTokens: 80, reasoningTokens: 25 });
+  const r2 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.deepEqual(r2.usage, { inputTokens: 50, outputTokens: 10, totalTokens: 60, cachedInputTokens: 32 });
+});
+
+test('LlmRunner executes contiguous read-only tool batches concurrently with write barriers and preserves order', async () => {
+  let step = 0;
+  let activeReads = 0;
+  let maxConcurrentReads = 0;
+  let writeSawActiveReads = false;
+  const events: string[] = [];
+  const adapter = {
+    complete: async () => {
+      if (++step === 1) {
+        return {
+          message: {
+            role: 'assistant' as const,
+            content: null,
+            toolCalls: [
+              { id: 'r1', name: 'workspace.read', arguments: '{"path":"a.ts"}' },
+              { id: 'r2', name: 'workspace.read', arguments: '{"path":"b.ts"}' },
+              { id: 'w1', name: 'workspace.write', arguments: '{"path":"c.ts"}' },
+              { id: 'r3', name: 'workspace.read', arguments: '{"path":"c.ts"}' },
+            ],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      return { message: { role: 'assistant' as const, content: 'done' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+    },
+  };
+  const ctx: RunnerContext = {
+    ...context(async (name, args) => {
+      const target = String(args.path);
+      if (name === 'workspace.read') {
+        activeReads++;
+        maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+        events.push(`start:${target}`);
+        await new Promise(resolve => setTimeout(resolve, target === 'a.ts' ? 35 : 10));
+        events.push(`end:${target}`);
+        activeReads--;
+        return { path: target };
+      }
+      if (activeReads > 0) writeSawActiveReads = true;
+      events.push(`write:${target}`);
+      return { written: target };
+    }),
+    capabilities: [
+      { name: 'workspace.read', description: 'read', parameters: { type: 'object' }, readOnly: true },
+      { name: 'workspace.write', description: 'write', parameters: { type: 'object' } },
+    ],
+  };
+  const result = await new LlmRunner(adapter).run(ctx);
+  assert.equal(result.text, 'done');
+  assert.equal(maxConcurrentReads, 2, 'r1 and r2 should run concurrently');
+  assert.equal(writeSawActiveReads, false, 'mutating call must wait for preceding read batch to finish');
+  assert.ok(events.indexOf('write:c.ts') > events.indexOf('end:a.ts'), 'write must occur after r1 completes');
+  assert.ok(events.indexOf('start:c.ts') > events.indexOf('write:c.ts'), 'trailing read must occur after write completes');
+  const toolIds = result.history?.filter(m => m.role === 'tool').map(m => m.toolCallId);
+  assert.deepEqual(toolIds, ['r1', 'r2', 'w1', 'r3'], 'tool results must stay in original call order');
+});
+
+test('LlmRunner nudges on repeated tool errors and pauses semantic error loops even when arguments vary', async () => {
+  let step = 0;
+  const yields: string[] = [];
+  const adapter = {
+    complete: async () => {
+      step++;
+      return {
+        message: {
+          role: 'assistant' as const,
+          content: null,
+          toolCalls: [{ id: `e${step}`, name: 'workspace.edit', arguments: JSON.stringify({ path: 'a.ts', oldText: `miss-${step}`, newText: 'ok' }) }],
+        },
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      };
+    },
+  };
+  const ctx: RunnerContext = {
+    ...context(async () => { throw new Error('oldText not found; read the local range first'); }),
+    capabilities: [{ name: 'workspace.edit', description: 'edit', parameters: { type: 'object' } }],
+    emit: event => { if (event.type === 'runner.yield') yields.push(String(event.data?.reason)); },
+  };
+  const result = await new LlmRunner(adapter, { maxStalledSteps: 3, maxConsecutiveErrorSteps: 3 }).run(ctx);
+  assert.equal(step, 3, '3 consecutive all-error steps with distinct args must pause via error_loop');
+  assert.deepEqual(yields, ['error_loop']);
+  const toolReplies = result.history?.filter(m => m.role === 'tool').map(m => m.content ?? '') ?? [];
+  assert.doesNotMatch(toolReplies[0]!, /failed 2 times in a row/);
+  assert.match(toolReplies[1]!, /workspace\.edit failed 2 times in a row/);
+  assert.match(result.history?.at(-1)?.content ?? '', /3 consecutive steps failed every tool call/);
 });
 

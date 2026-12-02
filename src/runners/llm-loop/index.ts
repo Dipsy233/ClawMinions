@@ -12,11 +12,11 @@ const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wa
 
 /**
  * Assemble a capability-gated, domain-agnostic system prompt for any minion at any depth.
- * Static protocols come before dynamic status lines so prompt prefix caching stays warm across steps.
+ * Keeps messages[0] completely stable across steps (no per-step status churn) so provider KV prefix caches stay warm
+ * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'teamSummary'>,
-  options: { step: number; maxSteps: number },
+  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
@@ -38,10 +38,10 @@ export function buildSystemPrompt(
     const waitHint = has('org.wait')
       ? ' Batch org.wait in the very same reply as org.spawn to sleep until workers finish and wake once with all reports.'
       : '';
-    const connectHint = has('org.connect') ? ' Establish contacts via org.connect before direct peer-to-peer messages.' : '';
+    const connectHint = has('org.connect') ? ' Establish contacts via org.connect (or spawn contacts by ID/unique name) before peer-to-peer messages.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: survey only top-level structure/scope in 1–2 quick steps—do NOT read every sub-unit's details or run per-unit diagnostics yourself before delegating. When work naturally divides into multiple independent units, spawn specialized parallel minions immediately (even if units look concise, parallel minions generate and verify concurrently instead of stacking serial latency; assign one writer per file at a time); delegate org.spawn (delegable: true) to a sub-manager when a sub-scope itself splits further. Grant each minion only the capabilities it needs (delegable defaults to false), pick model aliases proportionally to sub-task difficulty, and tell workers to report concise paths/findings via org.send with yield:true.${waitHint}${connectHint}${listHint}`,
+      `Delegation: survey only top-level structure/scope in 1–2 quick steps—do NOT read every sub-unit's details or run per-unit diagnostics yourself before delegating. When work naturally divides into multiple independent units, spawn specialized parallel minions immediately (even if units look concise, parallel minions generate and verify concurrently instead of stacking serial latency; assign one writer per file at a time); delegate org.spawn (delegable: true) to a sub-manager when a sub-scope itself splits further. Grant only needed capabilities (delegable defaults to false; omit org.send for simple one-shot leaf workers—their final reply is returned when org.wait settles), use seedFiles to preload known workspace slices, and pick model aliases proportionally to sub-task difficulty.${waitHint}${connectHint}${listHint}`,
     );
   }
 
@@ -76,12 +76,37 @@ export function buildSystemPrompt(
 
   if (canDelegate) {
     const meta: string[] = [];
-    const delegable = context.minion.capabilities.filter(g => g.delegable).map(g => g.name);
+    const delegable = context.minion.capabilities.filter(g => g.delegable && g.deferred !== true).map(g => g.name);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);
-    if (context.availableModels?.length) meta.push(`Available model aliases: ${context.availableModels.join(', ')}`);
+    if (context.availableModels?.length) {
+      const aliases = context.availableModels.map(alias => {
+        const hint = context.modelHints?.[alias]?.trim();
+        return hint ? `${alias} (${hint})` : alias;
+      });
+      meta.push(`Available model aliases: ${aliases.join(', ')}`);
+    }
     if (meta.length) sections.push(meta.join('\n'));
   }
 
+  if (context.deferredBundles?.length) {
+    const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
+    const action = has('cap.activate')
+      ? canDelegate ? 'call cap.activate to load for yourself, or delegate with "bundle:<name>"' : 'call cap.activate to load when needed'
+      : 'delegate with "bundle:<name>"';
+    sections.push(`Deferred capability bundles (${action}): ${list}`);
+  }
+
+  return sections.join('\n\n');
+}
+
+/** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
+export function buildStepContext(
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary'>,
+  options: { step: number; maxSteps: number },
+): string | undefined {
+  const capNames = new Set(context.capabilities.map(c => c.name));
+  const hasSend = capNames.has('org.send');
+  const hasComplete = capNames.has('org.complete');
   const dynamic: string[] = [];
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
@@ -90,9 +115,17 @@ export function buildSystemPrompt(
       `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete, ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,
     );
   }
-  if (dynamic.length) sections.push(dynamic.join('\n'));
+  return dynamic.length ? dynamic.join('\n') : undefined;
+}
 
-  return sections.join('\n\n');
+/** Attach ephemeral step status to the tail message on the wire so all preceding messages keep an identical KV prefix. */
+export function attachStepContext(messages: ChatMessage[], stepContext?: string): ChatMessage[] {
+  if (!stepContext || messages.length === 0) return messages;
+  const last = messages[messages.length - 1]!;
+  if (last.role !== 'user' && last.role !== 'tool') return messages;
+  const prefix = last.content ?? '';
+  const suffix = `${prefix ? '\n\n' : ''}[Runtime status]\n${stepContext}`;
+  return [...messages.slice(0, -1), { ...last, content: prefix + suffix }];
 }
 
 function toolText(value: unknown): string {
@@ -144,18 +177,24 @@ export interface LlmRunnerOptions {
   maxSteps?: number;
   /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3. */
   maxStalledSteps?: number;
+  /** Consecutive steps where every executed tool call errored before the wake pauses. Default max(maxStalledSteps + 1, 4). */
+  maxConsecutiveErrorSteps?: number;
 }
 
 /** One wake = a bounded tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
   private readonly maxSteps: number;
   private readonly maxStalledSteps: number;
+  private readonly maxConsecutiveErrorSteps: number;
 
-  constructor(private readonly adapter: ModelAdapter, { maxSteps = 20, maxStalledSteps = 3 }: LlmRunnerOptions = {}) {
+  constructor(private readonly adapter: ModelAdapter, { maxSteps = 20, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error('maxSteps must be a positive integer');
     if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 1) throw new Error('maxStalledSteps must be a positive integer');
+    const errorLimit = maxConsecutiveErrorSteps ?? Math.max(maxStalledSteps + 1, 4);
+    if (!Number.isSafeInteger(errorLimit) || errorLimit < 1) throw new Error('maxConsecutiveErrorSteps must be a positive integer');
     this.maxSteps = maxSteps;
     this.maxStalledSteps = maxStalledSteps;
+    this.maxConsecutiveErrorSteps = errorLimit;
   }
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
@@ -181,7 +220,9 @@ export class LlmRunner implements Runner {
     appendMessages(context.messages);
 
     const seen = new Map<string, string>();
+    const toolErrorStreak = new Map<string, number>();
     let stalled = 0;
+    let consecutiveErrorSteps = 0;
     for (let step = 0; step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
       const pause = context.yieldRequested?.();
@@ -191,14 +232,16 @@ export class LlmRunner implements Runner {
       }
       if (step > 0) {
         const extra = context.drainMessages?.() ?? [];
-        if (extra.length) { appendMessages(extra); stalled = 0; }
+        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; toolErrorStreak.clear(); }
       }
-      // Rebuild instructions on each request so self-reconfiguration and team changes take effect immediately.
+      // Rebuild instructions on each request so self-reconfiguration takes effect immediately,
+      // while attaching volatile step status only at the wire tail to preserve full-history KV prefix cache.
       const system: ChatMessage = {
         role: 'system',
-        content: buildSystemPrompt(context, { step, maxSteps: this.maxSteps }),
+        content: buildSystemPrompt(context),
       };
-      const messages = [system, ...compactWireHistory(history)];
+      const stepContext = buildStepContext(context, { step, maxSteps: this.maxSteps });
+      const messages = attachStepContext([system, ...compactWireHistory(history)], stepContext);
       const model = context.minion.model;
       const capabilities = context.capabilities;
       const modelStarted = performance.now();
@@ -216,6 +259,12 @@ export class LlmRunner implements Runner {
       usage.inputTokens += response.usage.inputTokens;
       usage.outputTokens += response.usage.outputTokens;
       usage.totalTokens += response.usage.totalTokens;
+      if (response.usage.cachedInputTokens !== undefined) {
+        usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + response.usage.cachedInputTokens;
+      }
+      if (response.usage.reasoningTokens !== undefined) {
+        usage.reasoningTokens = (usage.reasoningTokens ?? 0) + response.usage.reasoningTokens;
+      }
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
         data: {
@@ -236,35 +285,74 @@ export class LlmRunner implements Runner {
         emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step + 1 } });
         return result();
       }
-      // Execute serially: org mutation and dependent workspace tools have meaningful ordering.
-      // Even on abort, every already-issued call receives a result, keeping history API-valid.
+      // Run contiguous read-only batches concurrently while keeping mutating calls as ordered barriers.
+      // Even on abort, every already-issued call receives a result in original order, keeping history API-valid.
+      const readOnlyCaps = new Set(capabilities.filter(capability => capability.readOnly).map(capability => capability.name));
       let progressed = false;
-      for (const call of calls) {
+      let stepExecuted = 0;
+      let stepSucceeded = false;
+      const executeCall = async (call: ToolCall): Promise<{ call: ToolCall; content: string; skipped: boolean; failed: boolean }> => {
         if (context.signal.aborted) {
-          // Keep the intent observable: skipped sends never reach a mailbox.
           emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
-          history.push({ role: 'tool', content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }), toolCallId: call.id });
-          continue;
+          return {
+            call,
+            content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }),
+            skipped: true,
+            failed: false,
+          };
         }
         const toolStarted = performance.now();
         const argPreview = call.arguments.slice(0, 300);
-        let content: string;
         try {
           if (!context.capabilities.some(capability => capability.name === call.name)) {
             throw new Error(`Tool ${call.name} is not currently granted. Use only the listed capabilities.`);
           }
           const value = await context.invoke(call.name, argumentsObject(call));
-          content = toolText(value);
+          const content = toolText(value);
           emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview } });
+          return { call, content, skipped: false, failed: false };
         } catch (error) {
-          content = toolText({ error: errorText(error), tool: call.name });
+          const content = toolText({ error: errorText(error), tool: call.name });
           emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
+          return { call, content, skipped: false, failed: true };
         }
-        const key = callKey(call);
-        const repeated = seen.get(key) === content;
-        seen.set(key, content);
+      };
+      const recordOutcome = (outcome: { call: ToolCall; content: string; skipped: boolean; failed: boolean }): void => {
+        if (outcome.skipped) {
+          history.push({ role: 'tool', content: outcome.content, toolCallId: outcome.call.id });
+          return;
+        }
+        stepExecuted++;
+        const key = callKey(outcome.call);
+        const repeated = seen.get(key) === outcome.content;
+        seen.set(key, outcome.content);
         if (!repeated) progressed = true;
-        history.push({ role: 'tool', content: repeated ? content + REPEAT_NOTE : content, toolCallId: call.id });
+        let note = repeated ? REPEAT_NOTE : '';
+        if (outcome.failed) {
+          const streak = (toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
+          toolErrorStreak.set(outcome.call.name, streak);
+          if (!repeated && streak >= 2) {
+            note = `\n[Runtime: ${outcome.call.name} failed ${streak} times in a row. Re-read the target range/context or change approach instead of repeating similar failing calls.]`;
+          }
+        } else {
+          stepSucceeded = true;
+          toolErrorStreak.delete(outcome.call.name);
+        }
+        history.push({ role: 'tool', content: outcome.content + note, toolCallId: outcome.call.id });
+      };
+      for (let i = 0; i < calls.length; ) {
+        if (!context.signal.aborted && readOnlyCaps.has(calls[i]!.name)) {
+          let j = i + 1;
+          while (j < calls.length && readOnlyCaps.has(calls[j]!.name)) j++;
+          if (j - i > 1) {
+            const outcomes = await Promise.all(calls.slice(i, j).map(executeCall));
+            for (const outcome of outcomes) recordOutcome(outcome);
+            i = j;
+            continue;
+          }
+        }
+        recordOutcome(await executeCall(calls[i]!));
+        i++;
       }
       context.checkpoint?.(history, text);
       if (context.signal.aborted) return result();
@@ -272,6 +360,12 @@ export class LlmRunner implements Runner {
       if (stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });
         history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
+        return result();
+      }
+      consecutiveErrorSteps = stepExecuted > 0 && !stepSucceeded ? consecutiveErrorSteps + 1 : 0;
+      if (consecutiveErrorSteps >= this.maxConsecutiveErrorSteps) {
+        emit({ type: 'runner.yield', data: { reason: 'error_loop', steps: step + 1 } });
+        history.push({ role: 'user', content: `[Runtime: ${consecutiveErrorSteps} consecutive steps failed every tool call, so this wake paused. A new message will wake you; change approach or report what blocks you.]` });
         return result();
       }
     }

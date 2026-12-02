@@ -60,6 +60,29 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   const events = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some((event: any) => event.type === 'runtime.complete'));
   assert.ok(events.every((event: any) => event.runId === latest.runId));
+
+  // CLI resume continues a completed run with a follow-up instruction and preserves prior history.
+  const runSub = async (cliArgs: string[]): Promise<{ code: number; stdout: string; stderr: string }> => {
+    const child = spawn(process.execPath, [resolve('dist/cli/index.js'), ...cliArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '', err = ''; child.stdout.on('data', d => out += d); child.stderr.on('data', d => err += d);
+    t.after(() => { if (child.exitCode === null) child.kill(); });
+    const [exitCode] = await once(child, 'exit');
+    return { code: exitCode, stdout: out, stderr: err };
+  };
+  const resumed = await runSub(['resume', 'latest', '--config', config, '--workspace', dir, 'Refine the artifact']);
+  assert.equal(resumed.code, 0, `stdout=${resumed.stdout}\nstderr=${resumed.stderr}`);
+  assert.match(resumed.stdout, /Offline CLI delivered/);
+  const resumedReq = requests.at(-2);
+  assert.ok(resumedReq.messages.some((m: any) => /Create an artifact and deliver/.test(m.content ?? '')), 'resumed run must keep prior history');
+  assert.ok(resumedReq.messages.some((m: any) => /Refine the artifact/.test(m.content ?? '')), 'resumed run must deliver follow-up instruction');
+
+  // CLI trace outputs terminal swimlane report and generates self-contained HTML.
+  const htmlOut = join(dir, 'trace.html');
+  const traced = await runSub(['trace', 'latest', '--workspace', dir, '--html', htmlOut]);
+  assert.equal(traced.code, 0, `stdout=${traced.stdout}\nstderr=${traced.stderr}`);
+  assert.match(traced.stdout, /ClawMinions Trace:/);
+  assert.match(traced.stdout, /Swimlanes/);
+  assert.match(await readFile(htmlOut, 'utf8'), /<!doctype html>/i);
 });
 
 test('CLI checks every alias credential before creating run files', { timeout: 20000 }, async t => {

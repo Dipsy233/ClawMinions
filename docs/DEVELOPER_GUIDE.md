@@ -10,23 +10,24 @@
 
 ## 2. 完整文件地图
 
-### 2.1 生产源码：12 个 TypeScript 文件和 1 个提示词
+### 2.1 生产源码：13 个 TypeScript 文件和 1 个提示词
 
 | 文件 | 导出 / 入口 | 职责与直接关系 |
 | --- | --- | --- |
 | [src/core/types/index.ts](../src/core/types/index.ts) | 类型与接口，见下表 | 全部模块共享的纯类型边界；不做 IO |
-| [src/core/capability/index.ts](../src/core/capability/index.ts) | `CapabilityRegistry` | Runtime 使用；唯一注册、授权校验、可转授子集、工具定义投影 |
+| [src/core/capability/index.ts](../src/core/capability/index.ts) | `CapabilityRegistry` | Runtime 使用；唯一注册、授权校验、bundle 展开与延迟投影 |
 | [src/core/mailbox/index.ts](../src/core/mailbox/index.ts) | `Mailboxes` | Runtime 使用；双向连通、消息队列、联系人替换与清理 |
-| [src/core/runtime/index.ts](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/预算，转发遥测/持久化 |
-| [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner` | 调 ModelAdapter，串行调用 context.invoke，返回历史并发出事件 |
-| [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter` | 别名配置→原生 fetch；消息/工具名称映射、响应与 usage 校验 |
-| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?)`、`compactMember` | 将 RuntimePort 包装为 9 个普通能力；传入 SnapshotAdapter 时再加 3 个快照能力；结果使用紧凑成员视图 |
-| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`BoundedText`、`shellEnvironmentSummary` | 6 个文件/搜索/Shell 能力及有界文本收集器；使用 context.workspace/signal |
+| [src/core/runtime/index.ts](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/预算，支持 `hydrate`/`continueRun`，转发遥测/持久化 |
+| [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner` | 调 ModelAdapter，只读批量并发+写屏障调用 context.invoke，wire 尾态注入与语义报错停滞保护 |
+| [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter` | 别名配置→原生 fetch；消息/工具名称映射、响应与 usage（含缓存/推理 Token）校验 |
+| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, opts?)`、`createDiscoveryCapability`、`compactMember` | 将 RuntimePort 包装为 9 个普通能力（可选 +3 快照能力、+`cap.activate`）；支持 `seedFiles` 与紧凑成员视图 |
+| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`shellEnvironmentSummary` | 6 个文件/搜索/Shell 能力、乐观 CAS 冲突检测、改动文件追踪与有界文本收集器 |
 | [src/adapters/snapshot/index.ts](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode)` | noop 与 git-shadow 的 capture/diff/restore；交给 org 工具 |
-| [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换、汇总计数与估算价格 |
+| [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换、汇总计数（含缓存/推理 Token）与估算价格 |
 | [src/cli/config.ts](../src/cli/config.ts) | `ClawConfig`、`loadConfig(path)` | 读取 JSON，做有限的显式字段校验，不负责全部类型的运行时 schema 验证 |
-| [src/cli/index.ts](../src/cli/index.ts) | `main(args?): Promise<number>` | 唯一 CLI 装配入口，选配置/工作区/快照，交互澄清、退出码、SIGINT |
-| [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 自主组队、最小授权、单文件单写者、短引用、恢复与交付约定；不是核心强制流程 |
+| [src/cli/trace.ts](../src/cli/trace.ts) | `analyzeRun`、`renderTraceText`、`renderTraceHtml`、`resolveRunDirectory` | 零依赖 `events.jsonl` 并发泳道、瓶颈步、KV 缓存骤降分析与离线 HTML 甘特报告 |
+| [src/cli/index.ts](../src/cli/index.ts) | `main(args?): Promise<number>`、`buildModelHints` | 唯一 CLI 装配入口（支持主运行、`resume` 断点续跑与 `trace` 诊断） |
+| [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始总包身份定位；按能力动态拼装协议位于 `LlmRunner.buildSystemPrompt` |
 
 共享类型按用途分组，所有名称都导出：
 
@@ -233,7 +234,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 6 个测试文件共 **49 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 6 个测试文件共 **62 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |

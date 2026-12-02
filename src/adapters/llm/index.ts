@@ -79,15 +79,27 @@ function tokenCount(value: unknown, name: string): number {
   return value;
 }
 
+function optionalTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 function parseUsage(value: unknown): Usage {
   if (value === undefined || value === null) return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   if (!isObject(value)) throw new Error('Invalid model usage object');
   const inputTokens = tokenCount(value.prompt_tokens, 'prompt_tokens');
   const outputTokens = tokenCount(value.completion_tokens, 'completion_tokens');
+  const promptDetails = isObject(value.prompt_tokens_details) ? value.prompt_tokens_details : undefined;
+  const completionDetails = isObject(value.completion_tokens_details) ? value.completion_tokens_details : undefined;
+  const cachedInputTokens = optionalTokenCount(promptDetails?.cached_tokens)
+    ?? optionalTokenCount(value.prompt_cache_hit_tokens)
+    ?? optionalTokenCount(value.cache_read_input_tokens);
+  const reasoningTokens = optionalTokenCount(completionDetails?.reasoning_tokens);
   return {
     inputTokens,
     outputTokens,
     totalTokens: value.total_tokens === undefined ? inputTokens + outputTokens : tokenCount(value.total_tokens, 'total_tokens'),
+    ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
   };
 }
 
@@ -323,7 +335,10 @@ export class OpenAIAdapter implements ModelAdapter {
       return assembleSseText(text);
     }
     let payload: unknown;
-    try { payload = JSON.parse(text); } catch { throw new Error('Model returned invalid JSON'); }
+    try { payload = JSON.parse(text); } catch {
+      const detail = summarizeErrorBody(text).slice(0, 300) || '(empty body)';
+      throw new Error(`Model returned invalid JSON (HTTP ${response.status}, content-type: ${contentType || 'none'}): ${detail}`);
+    }
     if (!isObject(payload)) throw new Error('Model response must be an object');
     assertNoProviderError(payload);
     return payload;

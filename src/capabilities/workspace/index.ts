@@ -168,63 +168,153 @@ function countLines(text: string): number {
   return lines;
 }
 
-export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number } = {}): Capability[] {
+export interface WorkspaceSliceRef {
+  path: string;
+  startLine?: number;
+  endLine?: number;
+}
+
+interface TrackedFile {
+  version: number;
+  lastWriter: string;
+  relPath: string;
+  seenBy: Map<string, number>;
+}
+
+/**
+ * Lightweight per-run workspace tracker providing:
+ * 1. Optimistic conflict detection (CAS): blocks silent clobbering when another minion modified a file after you last read it.
+ * 2. Objective touched-file records per minion for coordinator settlement & handoff summaries.
+ */
+export class WorkspaceTracker {
+  private readonly files = new Map<string, TrackedFile>();
+  private readonly touched = new Map<string, Set<string>>();
+
+  private key(resolvedPath: string): string {
+    return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
+  }
+
+  recordRead(resolvedPath: string, minionId: string): void {
+    const entry = this.files.get(this.key(resolvedPath));
+    if (entry) entry.seenBy.set(minionId, entry.version);
+  }
+
+  assertFreshForWrite(resolvedPath: string, rawPath: string, minionId: string): void {
+    const entry = this.files.get(this.key(resolvedPath));
+    if (!entry || entry.lastWriter === minionId) return;
+    const seen = entry.seenBy.get(minionId) ?? 0;
+    if (seen < entry.version) {
+      throw new Error(
+        `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
+      );
+    }
+  }
+
+  recordWrite(resolvedPath: string, relPath: string, minionId: string): void {
+    const k = this.key(resolvedPath);
+    const prev = this.files.get(k);
+    const nextVersion = (prev?.version ?? 0) + 1;
+    const seenBy = prev?.seenBy ?? new Map<string, number>();
+    seenBy.set(minionId, nextVersion);
+    this.files.set(k, { version: nextVersion, lastWriter: minionId, relPath, seenBy });
+    let set = this.touched.get(minionId);
+    if (!set) { set = new Set<string>(); this.touched.set(minionId, set); }
+    set.add(relPath);
+  }
+
+  /** Return sorted relative POSIX paths written/edited by a minion. */
+  touchedFiles(minionId: string): string[] {
+    const set = this.touched.get(minionId);
+    return set ? [...set].sort() : [];
+  }
+
+  /** Clear version/writer state after a workspace snapshot restore so post-rollback edits do not hit stale conflicts. */
+  resetConflicts(): void {
+    this.files.clear();
+  }
+}
+
+/** Read a bounded, 1-based line-numbered slice of a workspace file (used by workspace.read and org.spawn seedFiles). */
+export async function readWorkspaceSlice(
+  workspace: string,
+  ref: WorkspaceSliceRef,
+  options: { limit?: number; signal: AbortSignal },
+): Promise<{ path: string; resolvedPath: string; startLine: number; endLine: number; content: string; truncated: boolean }> {
+  checkAbort(options.signal);
+  const file = await localPath(workspace, ref.path);
+  const start = integer(ref.startLine, 1, 'startLine');
+  const end = integer(ref.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+  if (end < start) throw new Error('endLine must be >= startLine');
+  const limit = integer(options.limit, 16000, 'limit');
+  const output = new BoundedText(limit);
+  let line = 1;
+  let atLineStart = true;
+  let lastEmitted = 0;
+  const stream = createReadStream(file, { encoding: 'utf8', signal: options.signal });
+  try {
+    for await (const chunk of lineChunks(stream)) {
+      const parts = chunk.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        const hasNewline = i < parts.length - 1;
+        const segment = hasNewline ? parts[i]!.replace(/\r$/, '') : parts[i]!;
+        if (!segment.length && !hasNewline) continue;
+        if (line >= start && line <= end) {
+          if (atLineStart) output.add(`${line}| `);
+          lastEmitted = line;
+          if (segment.length > 0) output.add(segment);
+          if (hasNewline) output.add('\n');
+        }
+        atLineStart = hasNewline;
+        if (hasNewline) line++;
+      }
+      if (line > end) break;
+    }
+  } catch (error) { notFound(error, ref.path); }
+  const seenLines = atLineStart ? line - 1 : line;
+  return {
+    path: ref.path,
+    resolvedPath: file,
+    startLine: start,
+    endLine: lastEmitted || Math.min(seenLines, end),
+    content: output.text('Use startLine/endLine for a narrower range.'),
+    truncated: output.truncated,
+  };
+}
+
+export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number; tracker?: WorkspaceTracker } = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
+  const tracker = options.tracker ?? new WorkspaceTracker();
   const shellLabel = resolveShell().label;
-  const make = (name: string, description: string, properties: JsonObject, required: string[], execute: Capability['execute']): Capability => ({
-    name: `workspace.${name}`, description, parameters: { type: 'object', properties, required, additionalProperties: false }, execute,
+  const make = (name: string, description: string, properties: JsonObject, required: string[], execute: Capability['execute'], readOnly?: boolean): Capability => ({
+    name: `workspace.${name}`, description, parameters: { type: 'object', properties, required, additionalProperties: false }, ...(readOnly ? { readOnly: true } : {}), execute,
   });
   const string = { type: 'string' };
   const positive = { type: 'integer', minimum: 1 };
+  const relPosix = async (workspace: string, file: string): Promise<string> =>
+    path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
     make('read', 'Read UTF-8 lines with 1-based numbers ("N| text"). Narrow startLine/endLine if truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
+      const slice = await readWorkspaceSlice(ctx.workspace, {
+        path: textArg(args, 'path'),
+        startLine: args.startLine as number | undefined,
+        endLine: args.endLine as number | undefined,
+      }, { limit, signal: ctx.signal });
+      tracker.recordRead(slice.resolvedPath, ctx.minionId);
+      const { resolvedPath: _resolved, ...result } = slice;
+      return result;
+    }, true),
+    make('write', 'Write UTF-8 file (creates parent dirs, replaces content). Relative path only.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
-      const start = integer(args.startLine, 1, 'startLine');
-      const end = integer(args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
-      if (end < start) throw new Error('endLine must be >= startLine');
-      const output = new BoundedText(limit);
-      let line = 1;
-      let atLineStart = true;
-      let lastEmitted = 0;
-      const stream = createReadStream(file, { encoding: 'utf8', signal: ctx.signal });
-      try {
-        for await (const chunk of lineChunks(stream)) {
-          const parts = chunk.split('\n');
-          for (let i = 0; i < parts.length; i++) {
-            const hasNewline = i < parts.length - 1;
-            const segment = hasNewline ? parts[i]!.replace(/\r$/, '') : parts[i]!;
-            if (!segment.length && !hasNewline) continue;
-            if (line >= start && line <= end) {
-              if (atLineStart) output.add(`${line}| `);
-              lastEmitted = line;
-              if (segment.length > 0) output.add(segment);
-              if (hasNewline) output.add('\n');
-            }
-            atLineStart = hasNewline;
-            if (hasNewline) line++;
-          }
-          if (line > end) break;
-        }
-      } catch (error) { notFound(error, rawPath); }
-      const seenLines = atLineStart ? line - 1 : line;
-      return {
-        path: rawPath,
-        startLine: start,
-        endLine: lastEmitted || Math.min(seenLines, end),
-        content: output.text('Use startLine/endLine for a narrower range.'),
-        truncated: output.truncated,
-      };
-    }),
-    make('write', 'Write UTF-8 file (creates parent dirs, replaces content). Relative path only.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
-      checkAbort(ctx.signal);
-      const file = await localPath(ctx.workspace, textArg(args, 'path'));
       const content = textArg(args, 'content');
+      const rel = await relPosix(ctx.workspace, file);
       return withFileMutationQueue(file, async () => {
+        tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, content, { encoding: 'utf8', signal: ctx.signal });
+        tracker.recordWrite(file, rel, ctx.minionId);
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
@@ -257,7 +347,9 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       } else {
         ops.push({ oldText: textArg(args, 'oldText'), newText: textArg(args, 'newText'), replaceAll: args.replaceAll === true });
       }
+      const rel = await relPosix(ctx.workspace, file);
       return withFileMutationQueue(file, async () => {
+        tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
@@ -288,6 +380,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           }
         }
         await writeFile(file, current, { encoding: 'utf8', signal: ctx.signal });
+        tracker.recordWrite(file, rel, ctx.minionId);
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
@@ -312,7 +405,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       await walk(root, '').catch(error => notFound(error, rawPath));
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
-    }),
+    }, true),
     make('search', 'Search UTF-8 text files (literal or regex, case-insensitive default). Returns "path:line: text".', {
       pattern: string, path: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
     }, ['pattern'], async (args, ctx) => {
@@ -380,7 +473,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         count,
         truncated: output.truncated || limitHit,
       };
-    }),
+    }, true),
     make('shell', `Run shell command in workspace (${shellLabel}; host access, not sandboxed). Prefer workspace.read/search/list for file inspection.`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
   ];
 }
