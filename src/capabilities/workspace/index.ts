@@ -43,19 +43,22 @@ function notFound(error: unknown, input: string): never {
 }
 
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
+const RESERVED_DIRS = new Set(['.git', '.claw']);
+const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
+
 async function localPath(workspace: string, input: string): Promise<string> {
   const root = await realpath(workspace);
   const target = path.resolve(root, input);
   const relative = path.relative(root, target);
   if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) throw new Error('Path must be within workspace');
-  if (relative.split(path.sep).some(part => (process.platform === 'win32' ? part.toLowerCase() : part) === '.git')) throw new Error('Direct .git paths are not workspace artifacts');
+  if (relative.split(path.sep).some(isReservedPart)) throw new Error('Direct .git/.claw paths are not workspace artifacts');
   if (process.platform === 'win32' && relative.includes(':')) throw new Error('Alternate data stream paths are not supported');
   let current = target;
   for (;;) {
     try {
       const actual = await realpath(current);
       const rel = path.relative(root, actual);
-      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel.split(path.sep).some(part => (process.platform === 'win32' ? part.toLowerCase() : part) === '.git')) throw new Error('Symlink resolves outside workspace or into .git');
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel.split(path.sep).some(isReservedPart)) throw new Error('Symlink resolves outside workspace or into .git/.claw');
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -128,11 +131,11 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         for await (const entry of await opendir(directory)) {
           checkAbort(ctx.signal);
           const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-          if (comparableName === '.git') continue;
+          if (RESERVED_DIRS.has(comparableName)) continue;
           const name = prefix + entry.name;
           output.add(`${name}${entry.isDirectory() ? '/' : entry.isSymbolicLink() ? ' [symlink]' : ''}\n`);
           count++;
-          if (args.recursive === true && entry.isDirectory() && !['.claw', 'node_modules', 'dist', 'build', 'coverage'].includes(comparableName)) await walk(path.join(directory, entry.name), `${name}/`);
+          if (args.recursive === true && entry.isDirectory() && !['node_modules', 'dist', 'build', 'coverage'].includes(comparableName)) await walk(path.join(directory, entry.name), `${name}/`);
         }
       };
       await walk(root, '').catch(error => notFound(error, typeof args.path === 'string' ? args.path : '.'));

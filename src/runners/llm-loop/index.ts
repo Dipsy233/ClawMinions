@@ -67,12 +67,15 @@ export class LlmRunner implements Runner {
       history, usage, ...(text === undefined ? {} : { text }), ...(error === undefined ? {} : { error }),
     });
     if (context.signal.aborted) return result();
-    for (const message of context.messages) {
-      history.push({
-        role: 'user',
-        content: `[Message ${message.id} from ${message.from} at ${message.timestamp}]\n${message.content}`,
-      });
-    }
+    const appendMessages = (incoming: typeof context.messages): void => {
+      for (const message of incoming) {
+        history.push({
+          role: 'user',
+          content: `[Message ${message.id} from ${message.from} at ${message.timestamp}]\n${message.content}`,
+        });
+      }
+    };
+    appendMessages(context.messages);
 
     const seen = new Map<string, string>();
     let stalled = 0;
@@ -82,6 +85,10 @@ export class LlmRunner implements Runner {
       if (pause) {
         emit({ type: 'runner.yield', data: { reason: pause, steps: step } });
         return result();
+      }
+      if (step > 0) {
+        const extra = context.drainMessages?.() ?? [];
+        if (extra.length) { appendMessages(extra); stalled = 0; }
       }
       // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
       const system: ChatMessage = {

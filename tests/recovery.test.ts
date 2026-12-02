@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../src/core/runtime/index.js';
+import { LlmRunner } from '../src/runners/llm-loop/index.js';
 import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import type { JsonObject, Message, MinionSpec, Runner, RunnerContext } from '../src/core/types/index.js';
+import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext } from '../src/core/types/index.js';
 
 // Failure, budget and pause semantics. Names/models are arbitrary fixtures, not roles.
 const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
@@ -173,4 +174,31 @@ test('deadlock notice lists members with their last reply or error', async () =>
   await runtime.start(spec('root'));
   assert.equal((await runtime.run()).status, 'completed');
   assert.match(notice, /Members:\n- minion-1 "waiter" idle; last reply: Waiting for data\.json/);
+});
+
+test('LlmRunner sees budget warning on the next step within the same wake', async () => {
+  let step = 0;
+  let sawWarning = false;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      step++;
+      if (step === 1) {
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c1', name: 'org.list', arguments: '{}' }] },
+          usage: { inputTokens: 60, outputTokens: 25, totalTokens: 85 },
+        };
+      }
+      sawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice: 85 of 100/.test(m.content ?? ''));
+      return {
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 'c2', name: 'org.complete', arguments: JSON.stringify({ output: 'wrapped up' }) }] },
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      };
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
+  await runtime.start(spec('root'));
+  const result = await runtime.run();
+  assert.equal(sawWarning, true, 'model must receive budget.warning before step 2 in the same wake');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'wrapped up');
 });

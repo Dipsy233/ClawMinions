@@ -300,6 +300,15 @@ export class Runtime implements RuntimePort {
         signal: controller.signal,
         emit: emitFromRunner,
         yieldRequested: () => runtime.tokensExhausted ? 'maxTokens' : undefined,
+        drainMessages: (): Message[] => {
+          if (!current() || !runtime.mail.pending(id)) return [];
+          const incoming = runtime.mail.drain(id);
+          if (incoming.length) {
+            actor.claimed = [...(actor.claimed ?? []), ...incoming];
+            runtime.changed();
+          }
+          return incoming;
+        },
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
           this.assertRunning();

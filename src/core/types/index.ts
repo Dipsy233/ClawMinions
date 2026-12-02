@@ -56,6 +56,8 @@ export interface RunnerContext {
   emit(event: RuntimeEvent): void;
   /** Reason to stop starting new model requests in this wake (e.g. token budget), else undefined. */
   yieldRequested?(): string | undefined;
+  /** Drain messages that arrived after this wake started (e.g. budget warnings or teammate replies). */
+  drainMessages?(): Message[];
 }
 export interface RunnerResult {
   text?: string;
