@@ -149,6 +149,14 @@ export function shellEnvironmentSummary(): string {
   return resolveShell().label;
 }
 
+function countLines(text: string): number {
+  if (!text) return 0;
+  let lines = 1;
+  const end = text.endsWith('\n') ? text.length - 1 : text.length;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
+  return lines;
+}
+
 export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number } = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
@@ -191,10 +199,11 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           if (line > end) break;
         }
       } catch (error) { notFound(error, rawPath); }
+      const seenLines = atLineStart ? line - 1 : line;
       return {
         path: rawPath,
         startLine: start,
-        endLine: lastEmitted || Math.min(line, end),
+        endLine: lastEmitted || Math.min(seenLines, end),
         content: output.text('Use startLine/endLine for a narrower range.'),
         truncated: output.truncated,
       };
@@ -206,7 +215,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       return withFileMutationQueue(file, async () => {
         await mkdir(path.dirname(file), { recursive: true });
         await writeFile(file, content, { encoding: 'utf8', signal: ctx.signal });
-        return { written: true, bytes: Buffer.byteLength(content) };
+        return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
     make('edit', 'Replace exact local text (tolerates CRLF/LF differences while preserving file line endings). Default requires one unique occurrence; replaceAll replaces every occurrence. Refuses files > 16 MiB.', { path: string, oldText: string, newText: string, replaceAll: { type: 'boolean' } }, ['path', 'oldText', 'newText'], async (args, ctx) => {
@@ -246,7 +255,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           throw new Error('oldText not found; read the local range first');
         }
         await writeFile(file, next, { encoding: 'utf8', signal: ctx.signal });
-        return { edited: true, replacements };
+        return { edited: true, replacements, lines: countLines(next) };
       });
     }),
     make('list', 'List directory entries (no symlink traversal). Recursive traversal excludes .git, .claw, node_modules, dist/build/coverage. Narrow path if truncated.', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {

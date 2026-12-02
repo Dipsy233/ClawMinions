@@ -115,7 +115,8 @@ export interface RuntimePort {
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
   retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject): void;
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
+  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[] };
   askUser(actorId: string, question: string): void;
   complete(actorId: string, output: string): void;
   resetHistory(actorId: string, targetId: string, lesson: string): void;

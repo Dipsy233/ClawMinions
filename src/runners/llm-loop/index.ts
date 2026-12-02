@@ -5,7 +5,7 @@ import type {
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 /** Mechanism facts every minion needs, whatever instructions its creator wrote. */
-const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. To report results to a teammate or manager, call org.send before ending your wake. Batch independent tool calls in one reply.';
+const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites of the same file; once your artifact meets the goal, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.';
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 function toolText(value: unknown): string {

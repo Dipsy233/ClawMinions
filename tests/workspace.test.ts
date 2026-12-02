@@ -16,11 +16,16 @@ const text = (value: unknown): string => typeof value === 'string' ? value : JSO
 test('file capabilities support exact edit, ranged reads and bounded head-tail output', async t => {
   const dir = await fixture(t); const tools = createWorkspaceCapabilities({ maxOutputChars: 300 });
   const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
-  await call('workspace.write', { path: 'note.txt', content: 'one\ntwo\nthree\n' });
+  const written = await call('workspace.write', { path: 'note.txt', content: 'one\ntwo\nthree\n' }) as { lines: number };
+  assert.equal(written.lines, 3);
   const ranged = await call('workspace.read', { path: 'note.txt', startLine: 2, endLine: 2 }) as { content: string; endLine: number };
   assert.equal(ranged.content, '2| two\n');
   assert.equal(ranged.endLine, 2);
-  await call('workspace.edit', { path: 'note.txt', oldText: 'two', newText: 'changed' });
+  const pastEof = await call('workspace.read', { path: 'note.txt', startLine: 10, endLine: 20 }) as { content: string; endLine: number };
+  assert.equal(pastEof.content, '');
+  assert.equal(pastEof.endLine, 3);
+  const edited = await call('workspace.edit', { path: 'note.txt', oldText: 'two', newText: 'changed' }) as { lines: number };
+  assert.equal(edited.lines, 3);
   assert.equal(await readFile(join(dir, 'note.txt'), 'utf8'), 'one\nchanged\nthree\n');
   await assert.rejects(call('workspace.edit', { path: 'note.txt', oldText: 'missing', newText: 'bad' }));
   // CRLF-tolerant edit preserves Windows CRLF line endings

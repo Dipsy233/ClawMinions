@@ -9,7 +9,15 @@ import type {
  * suspended: the last wake failed; the minion sleeps until it receives a new message.
  * claimed: messages taken by the running wake (returned as in-progress work if it is retired).
  */
-type Actor = { minion: Minion; revision: number; controller?: AbortController; suspended?: boolean; claimed?: Message[] };
+type Actor = {
+  minion: Minion;
+  revision: number;
+  controller?: AbortController;
+  suspended?: boolean;
+  claimed?: Message[];
+  wakeYield?: string;
+  waitingFor?: Set<string>;
+};
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
   maxMinions: 32, maxConcurrent: 4, maxTurns: 100, maxTokens: 100_000, maxDeadlockWakeups: 1,
@@ -127,9 +135,11 @@ export class Runtime implements RuntimePort {
     for (const message of undelivered) this.deadLetter(message, `recipient ${targetId} retired`);
     target.minion.status = 'retired';
     target.suspended = false;
+    target.waitingFor = undefined;
     target.revision++;
     target.controller?.abort('retired');
     this.mail.remove(targetId);
+    this.notifyWaiters(targetId, 'retired');
     this.emit({ type: 'minion.retire', minionId: targetId, data: { actorId, undelivered: undelivered.length, inProgress: inProgress.length } });
     if (targetId === this.root) this.stop('root retired');
     this.changed();
@@ -148,12 +158,39 @@ export class Runtime implements RuntimePort {
     this.changed();
   }
 
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject): void {
-    this.authorize(fromId, 'org.send');
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+    const sender = this.authorize(fromId, 'org.send');
     this.liveActor(toId);
     if (!this.mail.connected(fromId, toId)) throw new Error(`Minions are not connected: ${fromId}, ${toId}`);
     this.enqueue(fromId, toId, content, metadata);
+    if (options?.yield === true) sender.wakeYield = 'sent_and_yielded';
     this.changed();
+  }
+
+  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[] } {
+    const actor = this.authorize(actorId, 'org.wait');
+    const targets = minionIds !== undefined
+      ? minionIds
+      : [...this.actors.values()]
+          .filter(other => other.minion.parentId === actorId && (other.minion.status === 'running' || other.minion.status === 'queued'))
+          .map(other => other.minion.id);
+    const pending: string[] = [];
+    for (const targetId of targets) {
+      if (targetId === actorId) continue;
+      const target = this.actor(targetId);
+      if (target.minion.status === 'running' || target.minion.status === 'queued') {
+        pending.push(targetId);
+      }
+    }
+    if (!pending.length) {
+      actor.waitingFor = undefined;
+      return { waiting: false, pending: [] };
+    }
+    actor.waitingFor = new Set(pending);
+    actor.wakeYield = 'waiting_for_peers';
+    this.emit({ type: 'minion.wait', minionId: actorId, data: { pending } });
+    this.changed();
+    return { waiting: true, pending };
   }
 
   askUser(actorId: string, question: string): void {
@@ -180,6 +217,7 @@ export class Runtime implements RuntimePort {
     this.authorize(actorId, 'org.restore');
     const target = this.managed(actorId, targetId);
     target.revision++;
+    target.waitingFor = undefined;
     target.minion.history = [];
     for (const message of this.mail.drain(targetId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
@@ -271,6 +309,8 @@ export class Runtime implements RuntimePort {
     const controller = new AbortController();
     actor.controller = controller;
     actor.claimed = messages;
+    actor.wakeYield = undefined;
+    actor.waitingFor = undefined;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -299,7 +339,7 @@ export class Runtime implements RuntimePort {
         workspace: this.options.workspace,
         signal: controller.signal,
         emit: emitFromRunner,
-        yieldRequested: () => runtime.tokensExhausted ? 'maxTokens' : undefined,
+        yieldRequested: () => runtime.tokensExhausted ? 'maxTokens' : actor.wakeYield,
         drainMessages: (): Message[] => {
           if (!current() || !runtime.mail.pending(id)) return [];
           const incoming = runtime.mail.drain(id);
@@ -354,10 +394,12 @@ export class Runtime implements RuntimePort {
       if (!controller.signal.aborted) failure = { error: errorText(error), handBack: current() ? messages : [] };
       else if (this.isWaiting() && id !== this.askingActor && current()) this.mail.requeue(id, messages);
     } finally {
-      if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; }
+      if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.wakeYield = undefined; }
       if (failure) this.fail(actor, failure.error, failure.handBack);
       if (actor.minion.status !== 'retired') {
         actor.minion.status = actor.suspended ? 'failed' : this.mail.pending(id) ? 'queued' : 'idle';
+        if (actor.minion.status === 'failed') this.notifyWaiters(id, 'failed');
+        else if (actor.minion.status === 'idle') this.notifyWaiters(id, 'idle');
       }
       this.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started });
       this.changed();
@@ -385,7 +427,24 @@ export class Runtime implements RuntimePort {
   }
 
   private schedulable(actor: Actor): boolean {
-    return actor.minion.status !== 'retired' && !actor.suspended && this.mail.pending(actor.minion.id) > 0;
+    return actor.minion.status !== 'retired' && !actor.suspended && !(actor.waitingFor && actor.waitingFor.size > 0) && this.mail.pending(actor.minion.id) > 0;
+  }
+  private notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
+    for (const waiter of this.actors.values()) {
+      if (!waiter.waitingFor?.has(targetId)) continue;
+      if (state === 'failed') waiter.waitingFor = undefined;
+      else {
+        waiter.waitingFor.delete(targetId);
+        if (waiter.waitingFor.size === 0) waiter.waitingFor = undefined;
+      }
+      if (!waiter.waitingFor && waiter.minion.status !== 'retired' && !waiter.suspended) {
+        if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
+          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}). Continue with the next step.`);
+        } else {
+          this.wakeup?.();
+        }
+      }
+    }
   }
   /** Nearest live ancestor: failures go to whoever manages the minion, not always to the initial one. */
   private manager(actor: Actor): string {
@@ -471,6 +530,10 @@ export class Runtime implements RuntimePort {
     this.mail.enqueue(message);
     // A new message is the explicit signal that ends a failure suspension.
     actor.suspended = false;
+    if (actor.waitingFor) {
+      if (from === 'user' || from === 'system') actor.waitingFor = undefined;
+      else if (actor.waitingFor.delete(from) && actor.waitingFor.size === 0) actor.waitingFor = undefined;
+    }
     if (actor.minion.status !== 'running') actor.minion.status = 'queued';
     this.emit({ type: 'mailbox.send', minionId: from, data: { to, messageId: message.id, content, metadata } });
     this.wakeup?.();
@@ -497,8 +560,16 @@ export class Runtime implements RuntimePort {
     } else if (!this.tokenWarned && warnTokens > 0 && used >= warnTokens && used < maxTokens) {
       this.tokenWarned = true;
       this.emit({ type: 'budget.warning', data: { used, warnTokens, maxTokens } });
-      if (this.phase === 'running' && this.actors.get(this.root)?.minion.status !== 'retired') {
-        this.enqueue('system', this.root, `Token budget notice: ${used} of ${maxTokens} tokens used. At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete.`);
+      if (this.phase === 'running') {
+        if (this.actors.get(this.root)?.minion.status !== 'retired') {
+          this.enqueue('system', this.root, `Token budget notice: ${used} of ${maxTokens} tokens used. At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete.`);
+        }
+        // Also alert active workers so they stop extra polish loops and report back before the shared budget runs out.
+        for (const actor of this.actors.values()) {
+          if (actor.minion.id !== this.root && actor.minion.status === 'running') {
+            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used. Wrap up now and report your result via org.send without extra polish loops.`);
+          }
+        }
       }
     }
   }

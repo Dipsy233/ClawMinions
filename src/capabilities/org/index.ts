@@ -56,7 +56,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       }
       return ctx.runtime.list().map(compactMember);
     }),
-    tool('org.spawn', 'Create a minion with arbitrary instructions/model and a delegable subset of your own capabilities (delegable defaults to false). Set initialMessage to wake it with work.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
+    tool('org.spawn', 'Create a minion with arbitrary instructions/model and a delegable subset of your own capabilities (delegable defaults to false). Parent and child are auto-connected; contacts is only for extra peer IDs. Set initialMessage to wake it with work.', schema(specProperties, ['name', 'instructions', 'model', 'capabilities']), async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       const spec: MinionSpec = { ...(args as unknown as MinionSpec), capabilities: normalizeGrants(args.capabilities) };
       return compactMember(await ctx.runtime.spawn(ctx.minionId, spec));
@@ -79,13 +79,24 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter): Capability[] 
       };
     }),
     tool('org.connect', 'Connect two minions for direct bidirectional mailbox messages.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send a brief message to a connected minion; reference shared files instead of copying large artifacts.', schema({ toId: text, content: text }, ['toId', 'content']), async (args, ctx) => {
+    tool('org.send', 'Send a brief message to a connected minion; reference shared files instead of copying large artifacts. Set yield:true if this is your final report for this wake so you sleep immediately without another model step.', schema({ toId: text, content: text, yield: { type: 'boolean' } }, ['toId', 'content']), async (args, ctx) => {
       const toId = string(args, 'toId');
       let before: string | undefined;
       try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
-      ctx.runtime.send(ctx.minionId, toId, string(args, 'content'));
+      const shouldYield = args.yield === true;
+      ctx.runtime.send(ctx.minionId, toId, string(args, 'content'), undefined, shouldYield ? { yield: true } : undefined);
       const recipientStatus = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
-      return { queued: true, recipientStatus };
+      return { queued: true, recipientStatus, ...(shouldYield ? { yielding: true } : {}) };
+    }),
+    tool('org.wait', 'Sleep until all specified minions (or, if omitted, all your active/queued direct children) reply or finish, then wake ONCE with all their messages batched. Saves wasted intermediate wakeups.', schema({ minionIds: { type: 'array', items: text } }), async (args, ctx) => {
+      let ids: string[] | undefined;
+      if (args.minionIds !== undefined) {
+        if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
+          throw new Error('minionIds must be an array of nonempty strings');
+        }
+        ids = args.minionIds as string[];
+      }
+      return ctx.runtime.wait(ctx.minionId, ids);
     }),
     tool('org.ask_user', 'Ask the user a necessary clarification and yield. The same minion resumes after the answer.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
     tool('org.complete', 'Deliver the final result to the user and end the task. Use only when the requested outcome is ready.', schema({ output: text }, ['output']), async (args, ctx) => { ctx.runtime.complete(ctx.minionId, string(args, 'output')); return { delivered: true }; }),

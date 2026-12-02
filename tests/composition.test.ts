@@ -44,8 +44,8 @@ test('org restore validates management before touching workspace', async () => {
 });
 
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
-  assert.equal(createOrgCapabilities().length, 8);
-  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 11);
+  assert.equal(createOrgCapabilities().length, 9);
+  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 12);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
