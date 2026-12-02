@@ -2,6 +2,11 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.6 (2026-12-02)
+
+- **多级递归 `org.wait` 与 `waiting` 状态**：为调用 `org.wait` 的成员引入显式 `waiting` 状态（`org.list`、`Live teammates` 与死锁花名册均可见其等待对象），修复二级域负责人递归派发三级子成员并调用 `org.wait` 时误变 `idle` 导致上级总包被提前唤醒的缺陷。
+- **递归分权模型别名校验与自动透传**：`RuntimeOptions` 新增可选 `validModels`（CLI 自动传入全部配置别名），在 `start`/`spawn`/`configure` 阶段即时拦截拼错或未配置的模型别名而不浪费 `maxMinions` 额度与失败唤醒；`LlmRunner` 为所有具备 `org.spawn`/`org.configure` 能力的成员（含递归创建的二级主管）自动注入 `Available model aliases` 列表。
+
 ## 0.0.5 (2026-12-02)
 
 - **批量局部编辑**：`workspace.edit` 支持 `edits[]` 数组在单次调用中按顺序完成同一文件的多处局部替换（内存原子应用，任一项失败不写入残缺文件），兼容原有单次 `oldText`/`newText` 参数与 CRLF/LF 换行保持，减少整文件 `workspace.write` 重写带来的双倍 Token 开销。

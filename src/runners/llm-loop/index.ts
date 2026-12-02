@@ -119,13 +119,16 @@ export class LlmRunner implements Runner {
         ? context.minion.capabilities.filter(g => g.delegable).map(g => g.name)
         : [];
       const delegableLine = delegable.length ? `\nDelegable capabilities: ${delegable.join(', ')}` : '';
+      const modelsLine = canDelegate && context.availableModels?.length
+        ? `\nAvailable model aliases: ${context.availableModels.join(', ')}`
+        : '';
       const hasSend = context.capabilities.some(c => c.name === 'org.send');
       const finalStepNote = this.maxSteps > 1 && step === this.maxSteps - 1
         ? `\nFinal step (${step + 1}/${this.maxSteps}) of this wake: ${hasSend ? 'deliver via org.complete, report via org.send(yield:true), or yield cleanly' : 'deliver via org.complete or reply without tool calls to finish cleanly'}.`
         : '';
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${protocolFor(hasSend)}`,
+        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${modelsLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${protocolFor(hasSend)}`,
       };
       const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;

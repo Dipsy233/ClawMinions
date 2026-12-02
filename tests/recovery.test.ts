@@ -355,3 +355,95 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
   assert.equal(workerSawWarning, true);
   assert.equal(rootSawWarning, true);
 });
+
+test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on leaf workers, and propagates availableModels', async () => {
+  let rootWakes = 0;
+  let leadWakes = 0;
+  let leadSawModels = false;
+  let leadStatusDuringWait = '';
+  let runtime!: Runtime;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: initial')) {
+        rootWakes++;
+        if (rootWakes === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                {
+                  id: 'sp-lead',
+                  name: 'org.spawn',
+                  arguments: JSON.stringify({
+                    name: 'lead',
+                    model: 'primary',
+                    instructions: 'manage workers',
+                    capabilities: [
+                      { name: 'org.spawn', delegable: false },
+                      { name: 'org.wait', delegable: false },
+                      { name: 'org.send', delegable: true },
+                    ],
+                    initialMessage: 'run team',
+                  }),
+                },
+                { id: 'wt-root', name: 'org.wait', arguments: '{}' },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        assert.ok(req.messages.some(m => m.role === 'user' && /lead summary: w1\+w2 done/.test(m.content ?? '')), 'root must wake only after lead reports final summary');
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: '3-level ok' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: lead')) {
+        leadWakes++;
+        if (leadWakes === 1) {
+          leadSawModels = /Available model aliases: primary, fast/.test(sys);
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'sp-w1', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'fast', instructions: 'leaf 1', capabilities: ['org.send'], initialMessage: 'do 1' }) },
+                { id: 'sp-w2', name: 'org.spawn', arguments: JSON.stringify({ name: 'w2', model: 'fast', instructions: 'leaf 2', capabilities: ['org.send'], initialMessage: 'do 2' }) },
+                { id: 'wt-lead', name: 'org.wait', arguments: '{}' },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'lead-report', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: 'lead summary: w1+w2 done', yield: true }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: w1') || sys.includes('Current actor: w2')) {
+        await new Promise(resolve => setTimeout(resolve, 15));
+        const lead = runtime.list().find(m => m.name === 'lead')!;
+        if (!leadStatusDuringWait) leadStatusDuringWait = lead.status;
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'w-rep', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-1', content: 'leaf ok', yield: true }) }] },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
+    },
+  };
+  runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, validModels: ['primary', 'fast'] });
+  await runtime.start(spec('initial', { model: 'primary' }));
+  // Unknown model alias fails fast without consuming a minion slot.
+  await assert.rejects(runtime.spawn(runtime.rootId, spec('bad', { model: 'nonexistent' })), /Unknown model alias "nonexistent"/);
+  assert.equal(runtime.list().length, 1);
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, '3-level ok');
+  assert.equal(rootWakes, 2, 'root must not wake prematurely when sub-lead enters org.wait');
+  assert.equal(leadWakes, 2);
+  assert.equal(leadSawModels, true, 'recursively delegated sub-lead must see Available model aliases');
+  assert.equal(leadStatusDuringWait, 'waiting', 'sub-lead must report status=waiting while awaiting its workers');
+});
