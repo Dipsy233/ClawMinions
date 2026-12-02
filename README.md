@@ -123,7 +123,8 @@ ClawMinions 不会一次性按纸面文档“闭门造车”，而是采取**极
 - [开发指南](docs/DEVELOPER_GUIDE.md)：完整文件地图、调用链、CLI/config、组织能力、账本、测试与扩展方式。
 - [核心运行时](docs/reference/CORE.md) · [模型与工具循环](docs/reference/MODELS.md) · [工作区与快照](docs/reference/WORKSPACE_SNAPSHOTS.md)：按源码核对的模块参考。
 - [当前实现契约](docs/IMPLEMENTATION_CONTRACT.md)：跨模块约定与验收命令。
-- [实验床](experiments/README.md)：已实现的离线机制实验及待执行的真实模型任务卡。
+- [变更日志](CHANGELOG.md)：按真实黑盒测试反馈迭代的版本变更记录（自 `0.0.3` 起按版本打 Tag）。
+- [离线机制演示](experiments/README.md)：确定性离线机制实验（`npm run demo`，无 API Key；真实模型黑盒测试见下文独立测试仓库）。
 - [MVP 从 0 搭建设计稿](docs/MVP_DESIGN.md)：保留的原始设计动机、目录建议与分阶段路线，包含未实现方向，不是现有功能清单。
 
 ---
@@ -160,6 +161,26 @@ node dist/cli/index.js --config claw.config.local.json "你的目标"
 ```
 
 配置中的 `apiKeyEnv` 指定读取哪个环境变量；本地无认证兼容服务可省略。CLI 启动时会先检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"` 或传 `--snapshot git-shadow`。`--help` 不访问模型；`--verbose` 输出轻量事件。
+
+### 真实黑盒测试环境（独立仓库 `clawminionstest`）
+
+白盒单测与 `npm run demo` 只验证代码与机制，**不代表真实模型在真实任务中的表现**。日常真实模型验证在独立于本仓库的配套黑盒测试项目（例如同级目录 `../clawminionstest`）中进行，不耦合本仓库内部源码：
+
+- **声明式 YAML 驱动**：每个测试用例通过类 Docker 风格的 YAML（如 `configs/cases/001-doc-repair.yaml`）声明 `case` 编号、`run` 轮次（支持 `auto` 递增）、`sandbox` 模拟环境与 `prompt` 提示词引用，并可继承 `configs/default.yaml`。
+- **外部黑盒拉起与自动复原**：脚本直接以子进程调用编译后的 `ClawMinions` CLI，在独立 Git 基线的 `sandbox/` 中运行真实模型；结束后自动收集 `.claw` 原生账本、生成 `diff.patch`、将**模型修改后的完整环境**存档至 `cases/<case>/results/<run-id>/workspace/`，并将原 `sandbox/` 字节级复原至基线。
+- **版本化复盘与横向对比**：每次运行自动读取被测 `ClawMinions` 的 `package.json` 版本号与 Git 分支/Commit/Tag，写入 `process.md`、`stats.json` 与 `run.yaml`，支持按版本对比耗时、成员数、模型请求数与 Token 消耗。
+
+```powershell
+# 在独立黑盒测试仓库中运行单个用例
+cd ..\clawminionstest
+pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml
+
+# 临时指向某 worktree/分支做 A/B 回归对比（无需改 YAML）
+pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml -Project E:/0down/ClawMinions/tmp/<branch>
+
+# 按版本汇总对比所有历史测试轮次
+node ./scripts/project/list-runs.mjs
+```
 
 ### 行为与边界
 
