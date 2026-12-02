@@ -167,7 +167,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const string = { type: 'string' };
   const positive = { type: 'integer', minimum: 1 };
   return [
-    make('read', 'Read UTF-8 file lines with 1-based line numbers ("N| text"). Large output retains head and tail; narrow startLine/endLine when truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
+    make('read', 'Read UTF-8 lines with 1-based numbers ("N| text"). Narrow startLine/endLine if truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
@@ -208,7 +208,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         truncated: output.truncated,
       };
     }),
-    make('write', 'Write UTF-8 file, creating parent directories. Replaces existing content. Use a relative workspace path.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
+    make('write', 'Write UTF-8 file (creates parent dirs, replaces content). Relative path only.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const file = await localPath(ctx.workspace, textArg(args, 'path'));
       const content = textArg(args, 'content');
@@ -218,47 +218,70 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
-    make('edit', 'Replace exact local text (tolerates CRLF/LF differences while preserving file line endings). Default requires one unique occurrence; replaceAll replaces every occurrence. Refuses files > 16 MiB.', { path: string, oldText: string, newText: string, replaceAll: { type: 'boolean' } }, ['path', 'oldText', 'newText'], async (args, ctx) => {
+    make('edit', 'Exact local edit (CRLF-safe). Pass {oldText,newText,replaceAll?} or batch {edits:[...]}. Max 16 MiB.', {
+      path: string,
+      oldText: string,
+      newText: string,
+      replaceAll: { type: 'boolean' },
+      edits: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: { oldText: string, newText: string, replaceAll: { type: 'boolean' } },
+          required: ['oldText', 'newText'],
+          additionalProperties: false,
+        },
+      },
+    }, ['path'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
+      const ops: Array<{ oldText: string; newText: string; replaceAll: boolean }> = [];
+      if (args.edits !== undefined) {
+        if (!Array.isArray(args.edits) || args.edits.length === 0) throw new Error('edits must be a nonempty array');
+        for (const item of args.edits) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Each edit must be an object');
+          const entry = item as JsonObject;
+          ops.push({ oldText: textArg(entry, 'oldText'), newText: textArg(entry, 'newText'), replaceAll: entry.replaceAll === true });
+        }
+      } else {
+        ops.push({ oldText: textArg(args, 'oldText'), newText: textArg(args, 'newText'), replaceAll: args.replaceAll === true });
+      }
       return withFileMutationQueue(file, async () => {
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
-        const content = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
-        const old = textArg(args, 'oldText');
-        const replacement = textArg(args, 'newText');
-        if (!old) throw new Error('oldText must not be empty');
-        const replaceAll = args.replaceAll === true;
-        let next: string;
-        let replacements: number;
-        const first = content.indexOf(old);
-        if (first >= 0) {
-          if (!replaceAll && content.indexOf(old, first + old.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
-          const parts = content.split(old);
-          next = replaceAll ? parts.join(replacement) : content.slice(0, first) + replacement + content.slice(first + old.length);
-          replacements = replaceAll ? parts.length - 1 : 1;
-        } else if (content.includes('\r\n') || old.includes('\r\n')) {
-          const usesCrlf = content.includes('\r\n');
-          const normContent = content.replace(/\r\n/g, '\n');
-          const normOld = old.replace(/\r\n/g, '\n');
-          const normNew = replacement.replace(/\r\n/g, '\n');
-          const normFirst = normContent.indexOf(normOld);
-          if (normFirst < 0) throw new Error('oldText not found; read the local range first');
-          if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
-          const parts = normContent.split(normOld);
-          const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
-          next = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
-          replacements = replaceAll ? parts.length - 1 : 1;
-        } else {
-          throw new Error('oldText not found; read the local range first');
+        let current = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
+        let totalReplacements = 0;
+        for (const { oldText: old, newText: replacement, replaceAll } of ops) {
+          if (!old) throw new Error('oldText must not be empty');
+          const first = current.indexOf(old);
+          if (first >= 0) {
+            if (!replaceAll && current.indexOf(old, first + old.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+            const parts = current.split(old);
+            current = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
+            totalReplacements += replaceAll ? parts.length - 1 : 1;
+          } else if (current.includes('\r\n') || old.includes('\r\n')) {
+            const usesCrlf = current.includes('\r\n');
+            const normContent = current.replace(/\r\n/g, '\n');
+            const normOld = old.replace(/\r\n/g, '\n');
+            const normNew = replacement.replace(/\r\n/g, '\n');
+            const normFirst = normContent.indexOf(normOld);
+            if (normFirst < 0) throw new Error('oldText not found; read the local range first');
+            if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+            const parts = normContent.split(normOld);
+            const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
+            current = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
+            totalReplacements += replaceAll ? parts.length - 1 : 1;
+          } else {
+            throw new Error('oldText not found; read the local range first');
+          }
         }
-        await writeFile(file, next, { encoding: 'utf8', signal: ctx.signal });
-        return { edited: true, replacements, lines: countLines(next) };
+        await writeFile(file, current, { encoding: 'utf8', signal: ctx.signal });
+        return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
-    make('list', 'List directory entries (no symlink traversal). Recursive traversal excludes .git, .claw, node_modules, dist/build/coverage. Narrow path if truncated.', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
+    make('list', 'List directory entries (skips .git/.claw; recursive skips node_modules/dist/build/coverage).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
       const rawPath = typeof args.path === 'string' ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
@@ -280,7 +303,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
     }),
-    make('search', 'Search UTF-8 text files for a string or regex (default case-insensitive literal). Returns "path:line: text". Excludes .git, .claw, node_modules, dist/build/coverage.', {
+    make('search', 'Search UTF-8 text files (literal or regex, case-insensitive default). Returns "path:line: text".', {
       pattern: string, path: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
     }, ['pattern'], async (args, ctx) => {
       checkAbort(ctx.signal);
@@ -348,7 +371,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         truncated: output.truncated || limitHit,
       };
     }),
-    make('shell', `Execute a shell command in workspace (${shellLabel}). NOT an OS sandbox: commands have host user access. Bounded stdout/stderr, timeout and abort. Prefer workspace.read/search/list over shell for file inspection.`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
+    make('shell', `Run shell command in workspace (${shellLabel}; host access, not sandboxed). Prefer workspace.read/search/list for file inspection.`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
   ];
 }
 

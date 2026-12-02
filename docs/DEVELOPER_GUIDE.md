@@ -107,7 +107,8 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--config path` | `claw.config.local.json`；相对**进程 cwd**，不是 workspace |
 | `--workspace path` | 进程 cwd；相对路径用 resolve 变绝对路径，作为共享文件目录 |
 | `--snapshot noop\|git-shadow` | 覆盖 config.snapshot；否则配置，再否则 noop |
-| `--verbose` | 向 stderr 输出轻量 `[event.type] minionId`，不是全部事件 payload |
+| `--max-tokens N` | 覆盖 `limits.maxTokens`（并按 80% 重算 `warnTokens`） |
+| `--verbose` | 向 stderr 输出轻量事件（含步数、Token、耗时与工具名/错误） |
 | 其他非选项参数 | 用空格连接为 goal，首尾 trim；建议将目标整体引用 |
 
 选项缺值或下一项以 `--` 开头会报错；未知 `--*` 报错；没有 `--` 结束选项模式，也不支持 `--config=...`。除了 `-h`，单短横线文本并非统一短选项。无目标时打印帮助、返回 1。
@@ -145,7 +146,7 @@ SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式�
 | `snapshot` | 未提供 noop；truthy 值只能 noop / git-shadow；CLI 参数优先 |
 | `promptFile` | 可选自定义初始指令文件；相对**进程 cwd**，不是配置所在目录或 workspace；默认按模块位置读 src/dist/prompts/prime.txt |
 
-Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:100000`、`warnTokens:floor(maxTokens*0.8)`、`maxDeadlockWakeups:1`；limits 中的未知键会被 loadConfig 拒绝。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完。warnTokens（0 关闭）首次达到时给初始成员发一次收尾提醒。maxTokens 在 usage 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止；它不是调用前的费用硬限额，在途请求可能超出。
+Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:250000`、`warnTokens:floor(maxTokens*0.8)`、`maxDeadlockWakeups:1`；limits 中的未知键会被 loadConfig 拒绝。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完。warnTokens（0 关闭）首次达到时给初始成员发一次收尾提醒。maxTokens 在 usage 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止；它不是调用前的费用硬限额，在途请求可能超出。
 
 loadConfig 不是完整 JSON-schema 验证器：除 limits 外不拒绝未知配置键，也不逐项验证 headers、key、promptFile 的类型。部分错误会延后到 adapter、文件读取或 Runtime。空字符串检测主要按源码 truthy/字符串长度，不应将它描述为全面 trim/严格 schema。直接调用库绕过 loadConfig 时，还需遵循各构造器的校验。Adapter 的 URL、环境变量、响应上限和 wire 工具名细节见[模型参考](reference/MODELS.md)。
 
@@ -232,7 +233,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 6 个测试文件共 **45 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 6 个测试文件共 **48 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |

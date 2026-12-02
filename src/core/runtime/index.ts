@@ -20,7 +20,7 @@ type Actor = {
 };
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
-  maxMinions: 32, maxConcurrent: 4, maxTurns: 100, maxTokens: 100_000, maxDeadlockWakeups: 1,
+  maxMinions: 32, maxConcurrent: 4, maxTurns: 100, maxTokens: 250_000, maxDeadlockWakeups: 1,
 };
 /** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
 const MAX_DELIVERY_ATTEMPTS = 3;
@@ -45,6 +45,7 @@ export class Runtime implements RuntimePort {
   private nextMessage = 0;
   private turns = 0;
   private deadlockWakeups = 0;
+  private lastRequestTokens = 0;
   private tokensExhausted = false;
   private tokenWarned = false;
   private phase: 'running' | 'waiting' | 'completed' | 'stopped' = 'running';
@@ -439,7 +440,7 @@ export class Runtime implements RuntimePort {
       }
       if (!waiter.waitingFor && waiter.minion.status !== 'retired' && !waiter.suspended) {
         if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
-          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}). Continue with the next step.`);
+          this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
         } else {
           this.wakeup?.();
         }
@@ -531,7 +532,9 @@ export class Runtime implements RuntimePort {
     // A new message is the explicit signal that ends a failure suspension.
     actor.suspended = false;
     if (actor.waitingFor) {
-      if (from === 'user' || from === 'system') actor.waitingFor = undefined;
+      // Keep org.wait intact for non-urgent system notices (like budget.warning while workers are still wrapping up)
+      // so the coordinator doesn't wake prematurely before its awaited workers finish.
+      if (from === 'user' || (from === 'system' && metadata?.keepWait !== true)) actor.waitingFor = undefined;
       else if (actor.waitingFor.delete(from) && actor.waitingFor.size === 0) actor.waitingFor = undefined;
     }
     if (actor.minion.status !== 'running') actor.minion.status = 'queued';
@@ -543,6 +546,7 @@ export class Runtime implements RuntimePort {
   }
   private addUsage(id: string, usage: Usage): void {
     const actor = this.actorUsage.get(id)!;
+    if (Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) this.lastRequestTokens = usage.totalTokens;
     for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
       const amount = usage[key];
       if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
@@ -561,13 +565,24 @@ export class Runtime implements RuntimePort {
       this.tokenWarned = true;
       this.emit({ type: 'budget.warning', data: { used, warnTokens, maxTokens } });
       if (this.phase === 'running') {
-        if (this.actors.get(this.root)?.minion.status !== 'retired') {
-          this.enqueue('system', this.root, `Token budget notice: ${used} of ${maxTokens} tokens used. At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete.`);
+        const remaining = maxTokens - used;
+        const critical = this.lastRequestTokens > 0 && remaining <= Math.ceil(this.lastRequestTokens * 1.5);
+        const rootActor = this.actors.get(this.root);
+        if (rootActor && rootActor.minion.status !== 'retired') {
+          const notice = critical
+            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — call org.complete IN THIS SAME REPLY (you may batch a final workspace.write right before org.complete; tools execute in order).`
+            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete (batch final write + org.complete in one reply when ready).`;
+          // If root is currently awaiting active workers via org.wait, queue the notice without waking it prematurely;
+          // active workers below are alerted immediately and root will see this notice the moment they settle.
+          const keepWait = Boolean(rootActor.waitingFor && rootActor.waitingFor.size > 0);
+          this.enqueue('system', this.root, notice, keepWait ? { keepWait: true } : undefined);
         }
         // Also alert active workers so they stop extra polish loops and report back before the shared budget runs out.
         for (const actor of this.actors.values()) {
           if (actor.minion.id !== this.root && actor.minion.status === 'running') {
-            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used. Wrap up now and report your result via org.send without extra polish loops.`);
+            const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
+            const action = hasSend ? 'report your result via org.send with yield:true' : 'reply concisely without tool calls to finish this wake';
+            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Wrap up now and ${action} without extra checks.`);
           }
         }
       }

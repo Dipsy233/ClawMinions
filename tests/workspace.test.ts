@@ -27,6 +27,13 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const edited = await call('workspace.edit', { path: 'note.txt', oldText: 'two', newText: 'changed' }) as { lines: number };
   assert.equal(edited.lines, 3);
   assert.equal(await readFile(join(dir, 'note.txt'), 'utf8'), 'one\nchanged\nthree\n');
+  // Batch edits[] apply atomically in memory; a failing second edit leaves the file untouched.
+  await assert.rejects(call('workspace.edit', { path: 'note.txt', edits: [{ oldText: 'one', newText: 'ONE' }, { oldText: 'missing', newText: 'x' }] }));
+  assert.equal(await readFile(join(dir, 'note.txt'), 'utf8'), 'one\nchanged\nthree\n');
+  const batchEdited = await call('workspace.edit', { path: 'note.txt', edits: [{ oldText: 'one', newText: 'ONE' }, { oldText: 'three', newText: 'THREE' }] }) as { replacements: number; lines: number };
+  assert.equal(batchEdited.replacements, 2);
+  assert.equal(batchEdited.lines, 3);
+  assert.equal(await readFile(join(dir, 'note.txt'), 'utf8'), 'ONE\nchanged\nTHREE\n');
   await assert.rejects(call('workspace.edit', { path: 'note.txt', oldText: 'missing', newText: 'bad' }));
   // CRLF-tolerant edit preserves Windows CRLF line endings
   await writeFile(join(dir, 'crlf.txt'), 'alpha\r\nbeta\r\ngamma\r\n');

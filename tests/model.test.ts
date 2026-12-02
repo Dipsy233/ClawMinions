@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { OpenAIAdapter } from '../src/adapters/llm/index.js';
-import { LlmRunner } from '../src/runners/llm-loop/index.js';
+import { LlmRunner, compactWireHistory } from '../src/runners/llm-loop/index.js';
 import type { RunnerContext } from '../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
@@ -251,5 +251,66 @@ test('adapter preserves reasoning_content within the current turn and condenses 
       return true;
     },
   );
+});
+
+test('compactWireHistory folds bulky old tool outputs only above threshold while preserving recent messages and IDs', () => {
+  const big = 'A'.repeat(2000) + 'MIDDLE' + 'Z'.repeat(2000);
+  const recentBig = 'R'.repeat(2000);
+  const history = [
+    { role: 'user' as const, content: 'start' },
+    { role: 'assistant' as const, content: null, toolCalls: [{ id: 'old-1', name: 'workspace.read', arguments: '{}' }] },
+    { role: 'tool' as const, content: big, toolCallId: 'old-1' },
+    { role: 'assistant' as const, content: 'mid1' },
+    { role: 'assistant' as const, content: 'mid2' },
+    { role: 'assistant' as const, content: 'mid3' },
+    { role: 'assistant' as const, content: 'mid4' },
+    { role: 'assistant' as const, content: null, toolCalls: [{ id: 'new-1', name: 'workspace.read', arguments: '{}' }] },
+    { role: 'tool' as const, content: recentBig, toolCallId: 'new-1' },
+  ];
+  assert.equal(compactWireHistory(history, 100_000), history, 'below threshold returns untouched history');
+  const folded = compactWireHistory(history, 3_000);
+  assert.equal(folded[2]!.toolCallId, 'old-1');
+  assert.match(folded[2]!.content!, /earlier tool output folded/);
+  assert.ok(folded[2]!.content!.length < 1000);
+  assert.equal(folded[8]!.content, recentBig, 'recent tool outputs stay intact');
+  assert.equal(history[2]!.content, big, 'original persisted history is not mutated');
+});
+
+test('adapter maps dotted tool names to readable wire names and falls back to hash on collision', async t => {
+  const sentTools: string[][] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const names = body.tools.map((tool: any) => tool.function.name);
+    sentTools.push(names);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 't1', type: 'function', function: { name: names[0], arguments: '{}' } }] } }],
+      usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false } });
+  const normal = await adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [{ name: 'workspace.read', description: 'read', parameters: { type: 'object' } }],
+  });
+  assert.deepEqual(sentTools[0], ['workspace__read']);
+  assert.equal(normal.message.toolCalls?.[0]?.name, 'workspace.read');
+
+  const collided = await adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [
+      { name: 'workspace.read', description: 'dotted', parameters: { type: 'object' } },
+      { name: 'workspace__read', description: 'underscored', parameters: { type: 'object' } },
+    ],
+  });
+  assert.match(sentTools[1]![0]!, /^claw_[a-f0-9]{56}$/);
+  assert.equal(sentTools[1]![1], 'workspace__read');
+  assert.equal(collided.message.toolCalls?.[0]?.name, 'workspace.read');
 });
 

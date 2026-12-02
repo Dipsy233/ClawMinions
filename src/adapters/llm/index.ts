@@ -8,10 +8,32 @@ const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Chat Completions function names cannot contain dots (our capability names can). */
-function wireName(name: string): string {
-  return /^[a-zA-Z0-9_-]{1,64}$/.test(name)
-    ? name
-    : `claw_${createHash('sha256').update(name).digest('hex').slice(0, 56)}`;
+const SAFE_WIRE_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+function hashWireName(name: string): string {
+  return `claw_${createHash('sha256').update(name).digest('hex').slice(0, 56)}`;
+}
+function preferredWireName(name: string): string {
+  if (SAFE_WIRE_NAME.test(name)) return name;
+  const readable = name.replace(/\./g, '__').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return SAFE_WIRE_NAME.test(readable) ? readable : hashWireName(name);
+}
+function buildWireMaps(allNames: Iterable<string>): { toWire: Map<string, string>; fromWire: Map<string, string> } {
+  const unique = [...new Set(allNames)];
+  const counts = new Map<string, number>();
+  for (const name of unique) {
+    const pref = preferredWireName(name);
+    counts.set(pref, (counts.get(pref) ?? 0) + 1);
+  }
+  const toWire = new Map<string, string>();
+  const fromWire = new Map<string, string>();
+  for (const name of unique) {
+    const pref = preferredWireName(name);
+    const wire = counts.get(pref) === 1 ? pref : (SAFE_WIRE_NAME.test(name) ? name : hashWireName(name));
+    if (fromWire.has(wire) && fromWire.get(wire) !== name) throw new Error(`Capability wire-name collision for ${name}`);
+    toWire.set(name, wire);
+    fromWire.set(wire, name);
+  }
+  return { toWire, fromWire };
 }
 
 function endpoint(baseUrl = 'https://api.openai.com/v1'): URL {
@@ -69,14 +91,14 @@ function parseUsage(value: unknown): Usage {
   };
 }
 
-function toWireMessage(message: ChatMessage, includeReasoning: boolean): JsonObject {
+function toWireMessage(message: ChatMessage, includeReasoning: boolean, toWire: Map<string, string>): JsonObject {
   const result: JsonObject = { role: message.role, content: message.content };
   if (includeReasoning && message.role === 'assistant' && message.reasoningContent) {
     result.reasoning_content = message.reasoningContent;
   }
   if (message.toolCalls?.length) {
     result.tool_calls = message.toolCalls.map(call => ({
-      id: call.id, type: 'function', function: { name: wireName(call.name), arguments: call.arguments },
+      id: call.id, type: 'function', function: { name: toWire.get(call.name) ?? preferredWireName(call.name), arguments: call.arguments },
     }));
   }
   if (message.toolCallId !== undefined) result.tool_call_id = message.toolCallId;
@@ -213,14 +235,10 @@ export class OpenAIAdapter implements ModelAdapter {
     if (key) headers.set('authorization', `Bearer ${key}`);
 
     // Keep historical names decodable, even if a capability was revoked since that turn.
-    const names = new Map<string, string>();
-    const register = (name: string): void => {
-      const wire = wireName(name);
-      if (names.has(wire) && names.get(wire) !== name) throw new Error(`Capability wire-name collision for ${name}`);
-      names.set(wire, name);
-    };
-    for (const capability of request.capabilities) register(capability.name);
-    for (const message of request.messages) for (const call of message.toolCalls ?? []) register(call.name);
+    const domainNames: string[] = [];
+    for (const capability of request.capabilities) domainNames.push(capability.name);
+    for (const message of request.messages) for (const call of message.toolCalls ?? []) domainNames.push(call.name);
+    const { toWire, fromWire: names } = buildWireMaps(domainNames);
     const useStream = config.stream !== false;
     headers.set('accept', useStream ? 'text/event-stream, application/json' : 'application/json');
     // Preserve reasoning_content only for assistant steps within the current turn (after the latest user message).
@@ -230,14 +248,14 @@ export class OpenAIAdapter implements ModelAdapter {
     }
     const body: JsonObject = {
       model: config.model,
-      messages: request.messages.map((message, index) => toWireMessage(message, index > lastUserIndex)),
+      messages: request.messages.map((message, index) => toWireMessage(message, index > lastUserIndex, toWire)),
       stream: useStream,
       ...(useStream ? { stream_options: { include_usage: true } } : {}),
     };
     if (request.capabilities.length) {
       body.tools = request.capabilities.map(capability => ({
         type: 'function', function: {
-          name: wireName(capability.name), description: capability.description, parameters: capability.parameters,
+          name: toWire.get(capability.name)!, description: capability.description, parameters: capability.parameters,
         },
       }));
       body.tool_choice = 'auto';

@@ -52,7 +52,7 @@ new Runtime({
 | `maxMinions` | 32 | lifetime 创建总数（root 计入）；退休后再创建仍消耗额度 |
 | `maxConcurrent` | 4 | 同时 active wake 上限；额外就绪消息留在队列，不拒绝 minion |
 | `maxTurns` | 100 | 启动新 wake 前；额度耗尽时停止 runtime，不抛预算异常 |
-| `maxTokens` | 100000 | 全局累计 usage 达到后进入收尾：不启动新 wake、新模型请求或 spawn，进行中的步骤做完后停止 |
+| `maxTokens` | 250000 | 全局累计 usage 达到后进入收尾：不启动新 wake、新模型请求或 spawn，进行中的步骤做完后停止 |
 | `warnTokens` | floor(maxTokens×0.8) | 首次达到时向初始成员发一次收尾提醒；0 关闭 |
 | `maxDeadlockWakeups` | 1 | 全员 idle、无待投递消息且未完成时，最多额外唤醒 root 次数 |
 

@@ -13,8 +13,8 @@
     "maxMinions": 32,
     "maxConcurrent": 4,
     "maxTurns": 100,
-    "maxTokens": 100000,
-    "warnTokens": 80000,
+    "maxTokens": 250000,
+    "warnTokens": 200000,
     "maxDeadlockWakeups": 1
   },
   "maxSteps": 20,

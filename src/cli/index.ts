@@ -16,13 +16,14 @@ import { loadConfig } from './config.js';
 
 const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
-Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--verbose] "goal"
+Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--verbose] "goal"
        npm start -- --config claw.config.local.json "goal"
 
 Options:
   --config path      JSON config (default: claw.config.local.json)
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: config or noop)
+  --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
   --verbose          Print minion/tool/model event names to stderr
   --help             Print this help without accessing models
 
@@ -37,17 +38,23 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   let configPath = 'claw.config.local.json';
   let workspace = process.cwd();
   let snapshotMode: 'noop' | 'git-shadow' | undefined;
+  let maxTokensOverride: number | undefined;
   let verbose = false;
   const goalParts: string[] = [];
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === '--verbose') { verbose = true; continue; }
-    if (['--config', '--workspace', '--snapshot'].includes(arg)) {
+    if (['--config', '--workspace', '--snapshot', '--max-tokens'].includes(arg)) {
       const value = args[++index];
       if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--config') configPath = value;
       if (arg === '--workspace') workspace = resolve(value);
       if (arg === '--snapshot') { if (value !== 'noop' && value !== 'git-shadow') throw new Error('--snapshot must be noop or git-shadow'); snapshotMode = value; }
+      if (arg === '--max-tokens') {
+        const parsed = Number(value);
+        if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error('--max-tokens must be a positive integer');
+        maxTokensOverride = parsed;
+      }
       continue;
     }
     if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
@@ -89,7 +96,10 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     // noop snapshots cannot roll anything back, so their three tools are not offered at all.
     ...createOrgCapabilities(snapshot === 'noop' ? undefined : createSnapshotAdapter(workspace, snapshot)),
   ];
-  const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits: config.limits, persistState: (state) => telemetry.persistState(state) });
+  const limits = maxTokensOverride !== undefined
+    ? { ...config.limits, maxTokens: maxTokensOverride, warnTokens: Math.floor(maxTokensOverride * 0.8) }
+    : config.limits;
+  const runtime = new Runtime({ workspace, runner: new LlmRunner(adapter, { maxSteps: config.maxSteps, maxStalledSteps: config.maxStalledSteps }), capabilities, telemetry, limits, persistState: (state) => telemetry.persistState(state) });
   const stop = () => runtime.stop('Interrupted by user');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
