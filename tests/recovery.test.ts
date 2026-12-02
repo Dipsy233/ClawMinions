@@ -226,6 +226,7 @@ test('LlmRunner checkpoints completed steps mid-wake and injects live teamSummar
         await new Promise(resolve => setImmediate(resolve));
         persistedMidWake = latestState?.minions?.[0]?.history?.length ?? 0;
         sawTeamSummary = /Live teammates:.*helper/.test(req.messages[0]?.content ?? '');
+        assert.match(req.messages[0]?.content ?? '', /Delegable capabilities:.*org\.spawn/);
         return {
           message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -301,4 +302,56 @@ test('org.wait batches fan-in reports into one coordinator wake and org.send(yie
   assert.equal(requestsByActor.get('w1'), 1);
   assert.equal(requestsByActor.get('w2'), 1);
   assert.ok(rootSecondWakeMessages.some(m => m.includes('w1 done')) && rootSecondWakeMessages.some(m => m.includes('w2 done')));
+});
+
+test('budget.warning alerts active worker without prematurely breaking coordinator org.wait', async () => {
+  let rootWakes = 0;
+  let workerSawWarning = false;
+  let rootSawWarning = false;
+  let workerSteps = 0;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: initial')) {
+        rootWakes++;
+        if (rootWakes === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'sp', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.list', 'org.send'], initialMessage: 'go' }) },
+                { id: 'wt', name: 'org.wait', arguments: '{}' },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        rootSawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice/.test(m.content ?? ''));
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      workerSteps++;
+      if (workerSteps === 1) {
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'l1', name: 'org.list', arguments: '{}' }] },
+          usage: { inputTokens: 60, outputTokens: 10, totalTokens: 70 },
+        };
+      }
+      workerSawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice/.test(m.content ?? ''));
+      return {
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: 'done', yield: true }) }] },
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      };
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
+  await runtime.start(spec('initial'));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(rootWakes, 2, 'coordinator must only wake once after worker finishes, not prematurely on budget.warning');
+  assert.equal(workerSawWarning, true);
+  assert.equal(rootSawWarning, true);
 });

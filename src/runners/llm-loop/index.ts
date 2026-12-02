@@ -3,6 +3,10 @@ import type {
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
+/** Only fold old tool outputs on the wire once history exceeds this threshold, preserving prompt prefix cache on normal runs. */
+const WIRE_FOLD_THRESHOLD_CHARS = 80_000;
+const WIRE_FOLD_KEEP_RECENT = 6;
+const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 /** Mechanism facts every minion needs, whatever instructions its creator wrote. */
 const PROTOCOL = 'Runtime: replying without tool calls ends this wake; you sleep until a new message arrives, so do not poll for other minions\' work. Avoid repeated cosmetic rewrites of the same file; once your artifact meets the goal, report via org.send with yield:true to sleep immediately. Batch independent tool calls in one reply.';
@@ -34,6 +38,22 @@ function callKey(call: ToolCall): string {
 
 function copyMessage(message: ChatMessage): ChatMessage {
   return { ...message, ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}) };
+}
+
+/** Deterministic wire-only folding of old bulky tool outputs when context grows very large; keeps all tool_call_ids intact. */
+export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD_THRESHOLD_CHARS): ChatMessage[] {
+  let totalChars = 0;
+  for (const m of history) totalChars += (m.content?.length ?? 0);
+  if (totalChars <= threshold || history.length <= WIRE_FOLD_KEEP_RECENT) return history;
+  const cutoff = history.length - WIRE_FOLD_KEEP_RECENT;
+  return history.map((m, index) => {
+    if (index >= cutoff || m.role !== 'tool' || !m.content || m.content.length <= WIRE_FOLD_MIN_TOOL_CHARS) return m;
+    const omitted = m.content.length - 700;
+    return {
+      ...m,
+      content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
+    };
+  });
 }
 
 export interface LlmRunnerOptions {
@@ -92,11 +112,19 @@ export class LlmRunner implements Runner {
       }
       // Rebuild instructions on each request so self-reconfiguration and team changes take effect immediately.
       const team = context.teamSummary?.();
+      const canDelegate = context.capabilities.some(c => c.name === 'org.spawn' || c.name === 'org.configure');
+      const delegable = canDelegate
+        ? context.minion.capabilities.filter(g => g.delegable).map(g => g.name)
+        : [];
+      const delegableLine = delegable.length ? `\nDelegable capabilities: ${delegable.join(', ')}` : '';
+      const finalStepNote = this.maxSteps > 1 && step === this.maxSteps - 1
+        ? `\nFinal step (${step + 1}/${this.maxSteps}) of this wake: deliver via org.complete, report via org.send(yield:true), or yield cleanly.`
+        : '';
       const system: ChatMessage = {
         role: 'system',
-        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${team ? `\nLive teammates: ${team}` : ''}\n${PROTOCOL}`,
+        content: `${context.minion.instructions}\n\nCurrent actor: ${context.minion.name} (${context.minion.id})\nWorkspace: ${context.workspace}${delegableLine}${team ? `\nLive teammates: ${team}` : ''}${finalStepNote}\n${PROTOCOL}`,
       };
-      const messages = [system, ...history];
+      const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;
       const capabilities = context.capabilities;
       const modelStarted = performance.now();

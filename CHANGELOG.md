@@ -2,6 +2,13 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.5 (2026-12-02)
+
+- **批量局部编辑**：`workspace.edit` 支持 `edits[]` 数组在单次调用中按顺序完成同一文件的多处局部替换（内存原子应用，任一项失败不写入残缺文件），兼容原有单次 `oldText`/`newText` 参数与 CRLF/LF 换行保持，减少整文件 `workspace.write` 重写带来的双倍 Token 开销。
+- **精细化预算预警与末步提示**：`Runtime` 跟踪最近单次模型请求 Token 消耗，在 `budget.warning` 中明确剩余额度与末步风险（当剩余额度接近单步消耗时提示在本回复内合并收尾写入与 `org.complete`）；当总包正在 `org.wait` 等待活跃子成员时，预算预警先直达运行中子成员并排队待总包落定后一并送达，避免提前唤醒空耗；默认 `maxTokens` 调整为 `250000`（适配多成员并行场景），CLI 新增 `--max-tokens N` 单次覆盖选项；`LlmRunner` 在单次 wake 到达最后一步（`maxSteps`）时附加末步提醒。
+- **长上下文线级折叠**：`LlmRunner` 新增确定性 `compactWireHistory`（仅在历史超过 80k 字符时触发，不影响常规运行的提示词前缀缓存），将较早的大段 `tool` 返回折叠为头尾摘要，完整保留 `tool_call_id` 配对与持久化历史。
+- **工具描述瘦身与上下文减噪**：精简工作区与组织工具描述以降低每步固定 schema 字符开销；`LlmRunner` 为持有 `org.spawn` / `org.configure` 的成员直接提供 `Delegable capabilities` 单行清单，消除建队前多余的 `org.list` 探测轮次；更新 `src/prompts/prime.txt`，引导并行拆分时按目录结构尽早分派子成员，避免总包先通读全仓再由子成员重读造成双倍上下文开销。
+
 ## 0.0.4 (2026-12-02)
 
 - **工作区工具与 Windows Shell 体验**：

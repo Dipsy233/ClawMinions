@@ -31,7 +31,7 @@
 3. spawn 自动连接父子，并**总是排队一次启动消息**（未指定时用默认文本）。联系人配置是双向关系；configure 的 `contacts` 替换全部关系，不是追加。修改 `initialMessage` 不会自动投递。
 4. send 要求持有能力且已连接（允许自发消息）；正在运行时收到的消息留到下一次唤醒。同一成员不重入，不同成员可并发；空闲不轮询模型。`failed` 成员不被调度，直到有人给它发新消息。
 5. `org.complete` 才交付；普通 assistant 文本只是结束本次唤醒。`org.ask_user` 返回 waiting，`resume` 在同一内存实例中继续；没有从状态文件加载/重启恢复接口。
-6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、100000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。Token 是收到 usage 后的软止损：达到上限后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行），然后停止。超出量以当时在途请求为限；不能保证账单硬上限。
+6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、250000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。Token 是收到 usage 后的软止损：达到上限后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行），然后停止。超出量以当时在途请求为限；不能保证账单硬上限。
 7. 暂停、交付、停止、历史重置通过 AbortSignal 合作式取消。Runner/工具不响应中断可能阻塞返回。历史 revision 防止已重置分支的旧结果覆盖新历史。
 8. resetHistory 清空目标历史和邮箱（被清掉的消息记为 dead letter），投递一条短 lesson；`org.restore` 先校验参数/管理关系，再恢复**共享工作区**，再重置一个目标历史。targetId 不是文件隔离范围。
 9. 唤醒失败：Runner 返回 `error` 时提交其返回的部分历史（消息视为已消费）；Runner 抛错时把本次取出的消息放回队首，同一消息最多交还 3 次，之后转为 dead letter。两种情况都会把成员置为 `failed`，并向最近的存活上级发系统通知；初始成员失败则停止运行。retire 返回队列中和处理中的消息，并记为 dead letter。
@@ -57,6 +57,6 @@ npm run demo
 node dist/cli/index.js --help
 ```
 
-现有 6 个测试文件共 45 个测试，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制；二者都不等同于真实服务商/模型任务验收。Stage 4 未实现。
+现有 6 个测试文件共 47 个测试，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制；二者都不等同于真实服务商/模型任务验收。Stage 4 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。
