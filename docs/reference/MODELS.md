@@ -33,6 +33,10 @@ interface ModelConfig {
   inputCostPerMillion?: number;
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
+  stream?: boolean;
+  thinkingLevel?: string;
+  thinkingField?: string;
+  requestOptions?: Record<string, unknown>;
 }
 interface ModelRequest {
   model: string;                 // 配置别名，不是 provider 的模型 ID
@@ -94,7 +98,7 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage }
 
 ### 2.3 请求体与 wire 工具名
 
-发送 `POST`，body 始终含 `{model, messages, stream:false}`；有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。
+发送 `POST`，body 始终含 `{model, messages, stream:false}`；有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。如果模型配置了 `thinkingLevel`，adapter 按 `thinkingField`（默认 `reasoning_effort`）加入对应字段；`requestOptions` 中的 provider 专有字段会原样合并。思考等级和值、字段名均不做枚举或 provider 能力判断；未配置时不增加任何思考字段。
 
 领域能力名可以含 `.`，provider 函数名则采用下列稳定转换：
 

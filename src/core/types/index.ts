@@ -192,7 +192,14 @@ export interface ModelConfig {
   headers?: Record<string, string>;
   /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */
   stream?: boolean;
+  /** Provider-defined thinking/reasoning level. The value is intentionally open-ended. */
+  thinkingLevel?: string;
+  /** Request field receiving thinkingLevel. Defaults to reasoning_effort. */
+  thinkingField?: string;
+  /** Provider-specific request fields passed through to chat completions. */
+  requestOptions?: JsonObject;
 }
+
 export interface ModelRetryInfo {
   /** 1-based retry number (the first request is not a retry). */
   attempt: number;
