@@ -895,3 +895,54 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
   assert.match(delivererPrompt, /alpha finished/);
   assert.match(delivererPrompt, /beta finished/);
 });
+
+test('Runtime.hydrate preserves org.wait and waitFor across delegated client-liaison org.ask_user rounds', async () => {
+  let savedTurn1: JsonObject = {};
+  const r1 = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      await r1.spawnTeam(ctx.minion.id, [
+        spec('liaison', { capabilities: only('org.ask_user', 'org.send'), initialMessage: 'Interview client' }),
+        spec('planner', { capabilities: only('org.complete'), waitFor: ['liaison'], initialMessage: 'Plan once liaison finishes' }),
+      ], { stepBack: true });
+      return {};
+    }
+    if (ctx.minion.name === 'liaison') {
+      await new Promise(resolve => setImmediate(resolve));
+      r1.askUser(ctx.minion.id, 'Headcount and budget?');
+      return { history: [{ role: 'assistant', content: 'Asked round 1.' }] };
+    }
+    throw new Error(`Unexpected wake in turn 1: ${ctx.minion.name}`);
+  }, { persistState: s => { savedTurn1 = s; } });
+  await r1.start(spec('root'));
+  assert.equal((await r1.run()).status, 'waiting');
+  assert.equal(savedTurn1.askingActor, 'minion-1');
+
+  // Hydrate into turn 2: planner (waitFor:['liaison']) must stay asleep until liaison finishes summarizing requirements!
+  const wakeOrder: string[] = [];
+  let plannerInbox = '';
+  let r2!: Runtime;
+  r2 = Runtime.hydrate(savedTurn1, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        wakeOrder.push(ctx.minion.name);
+        if (ctx.minion.name === 'liaison') {
+          assert.ok(ctx.messages.some(m => m.content === '18 people, <=36k RMB'));
+          return { text: 'Confirmed brief: 18 people, budget <= 36000 RMB' };
+        }
+        if (ctx.minion.name === 'planner') {
+          plannerInbox = ctx.messages.map(m => m.content).join('\n');
+          r2.complete(ctx.minion.id, 'planned from liaison brief');
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  assert.equal(r2.get('minion-1').status, 'waiting');
+  assert.equal(r2.get('minion-2').status, 'waiting');
+  const done = await r2.continueRun('18 people, <=36k RMB');
+  assert.equal(done.status, 'completed');
+  assert.deepEqual(wakeOrder, ['liaison', 'planner']);
+  assert.match(plannerInbox, /Confirmed brief: 18 people, budget <= 36000 RMB/);
+});

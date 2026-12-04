@@ -79,7 +79,10 @@ async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSig
 
 /** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
 function normalizeGrants(raw: unknown): CapabilityGrant[] {
-  if (!Array.isArray(raw)) throw new Error('capabilities must be an array');
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.split(/[\s,]+/).filter(Boolean).map(name => ({ name, delegable: false }));
+  }
+  if (!Array.isArray(raw)) throw new Error('capabilities must be an array of tool names (e.g. ["workspace.read", "workspace.write"])');
   return raw.map(item => {
     if (typeof item === 'string') return { name: item, delegable: false };
     if (item && typeof item === 'object' && !Array.isArray(item)) {
@@ -177,7 +180,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return compactMember(spawned);
     }),
-    tool('org.spawn_team', 'Atomically form a multi-minion team in one call: members may cross-reference each other by name in contacts, manager, and waitFor (0-token wait until upstream peers settle). Set stepBack:true when the team includes an org.complete owner so you sleep immediately and free a concurrency slot.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (each member requires name, model, capabilities:[...], instructions): members may cross-reference each other by name in contacts, manager, and waitFor (0-token wait until upstream peers settle). Set stepBack:true when the team includes an org.complete owner so you sleep immediately and free a concurrency slot.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       const specs: MinionSpec[] = [];
       const seededByIndex: string[][] = [];

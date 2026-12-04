@@ -154,13 +154,13 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
   assert.match(received.join('\n'), /--- notes\.txt \(lines 2-3\) ---\n2\| line2\n3\| line3/);
 
   const hints = buildModelHints({
-    fast: { model: 'm-fast', description: 'cheap edits', inputCostPerMillion: 0.5, outputCostPerMillion: 1.5 },
-    strong: { model: 'm-strong', description: 'deep reasoning', inputCostPerMillion: 3, outputCostPerMillion: 15 },
+    fast: { model: 'm-fast', description: 'cheap edits', thinkingLevel: 'light', inputCostPerMillion: 0.5, outputCostPerMillion: 1.5 },
+    strong: { model: 'm-strong', description: 'deep reasoning', thinkingLevel: 'high', inputCostPerMillion: 3, outputCostPerMillion: 15 },
     plain: { model: 'm-plain' },
   });
   assert.deepEqual(hints, {
-    fast: 'cheap edits; ~1x cost',
-    strong: 'deep reasoning; ~9x cost',
+    fast: 'cheap edits; thinking=light; ~1x cost',
+    strong: 'deep reasoning; thinking=high; ~9x cost',
   });
 });
 

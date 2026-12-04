@@ -451,7 +451,7 @@ export class Runtime implements RuntimePort {
     this.phase = 'waiting'; this.question = question; this.askingActor = actorId;
     this.emit({ type: 'user.question', minionId: actorId, data: { question } });
     for (const actor of this.actors.values()) {
-      if (actor.controller && actor.minion.id !== actorId) this.interrupted.add(actor.minion.id);
+      if (actor.controller && actor.minion.id !== actorId && !this.isWaitingOnPeers(actor)) this.interrupted.add(actor.minion.id);
     }
     this.abortActive('waiting for user');
     this.changed();
@@ -562,6 +562,25 @@ export class Runtime implements RuntimePort {
         }
       }
     }
+    // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
+    if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
+      for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
+        const actor = runtime.actors.get(id);
+        if (!actor || actor.minion.status === 'retired' || !rawWait || typeof rawWait !== 'object') continue;
+        const wf = Array.isArray(rawWait.waitingFor)
+          ? rawWait.waitingFor.filter((x): x is string => typeof x === 'string' && runtime.actors.has(x) && runtime.actors.get(x)!.minion.status !== 'retired')
+          : [];
+        if (!wf.length) continue;
+        actor.waitingFor = new Set(wf);
+        actor.waitTargets = Array.isArray(rawWait.waitTargets)
+          ? rawWait.waitTargets.filter((x): x is string => typeof x === 'string')
+          : [...wf];
+        actor.waitReported = new Set(
+          Array.isArray(rawWait.waitReported) ? rawWait.waitReported.filter((x): x is string => typeof x === 'string') : [],
+        );
+        actor.minion.status = 'waiting';
+      }
+    }
     runtime.nextId = typeof snapshot.nextId === 'number' ? Math.max(snapshot.nextId, maxMinionNum + 1) : maxMinionNum + 1;
     runtime.nextMessage = typeof snapshot.nextMessage === 'number' ? Math.max(snapshot.nextMessage, maxMsgNum + 1) : maxMsgNum + 1;
     if (typeof snapshot.turns === 'number' && Number.isSafeInteger(snapshot.turns) && snapshot.turns >= 0) runtime.turns = snapshot.turns;
@@ -581,7 +600,13 @@ export class Runtime implements RuntimePort {
     }
     const status = snapshot.status;
     runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
-    if (typeof snapshot.askingActor === 'string') runtime.askingActor = snapshot.askingActor;
+    if (typeof snapshot.askingActor === 'string') {
+      runtime.askingActor = snapshot.askingActor;
+      const asking = runtime.actors.get(snapshot.askingActor);
+      if (runtime.phase === 'waiting' && asking && asking.minion.status !== 'retired') {
+        asking.minion.status = 'waiting';
+      }
+    }
     if (typeof snapshot.question === 'string') runtime.question = snapshot.question;
     if (typeof snapshot.output === 'string') runtime.output = snapshot.output;
     if (typeof snapshot.reason === 'string') runtime.reason = snapshot.reason;
@@ -662,7 +687,7 @@ export class Runtime implements RuntimePort {
     // Minions cut off by the pause keep their history but would otherwise sleep forever.
     for (const id of this.interrupted) {
       const actor = this.actors.get(id);
-      if (id !== recipient && actor && actor.minion.status !== 'retired' && !actor.suspended && !this.mail.pending(id)) {
+      if (id !== recipient && actor && actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && !this.mail.pending(id)) {
         this.enqueue('system', id, 'Your previous wake was interrupted while the user was asked a question. Continue your task from where it stopped.');
       }
     }
@@ -710,7 +735,7 @@ export class Runtime implements RuntimePort {
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
       this.deadlockWakeups++;
       this.emit({ type: 'runtime.deadlock', minionId: this.root, data: { wakeup: this.deadlockWakeups } });
-      this.enqueue('system', this.root, `All minions are idle and the task has not been delivered.${this.roster()}\nResolve it (message, reconfigure or retire members), ask the user if needed, or deliver the result.`);
+      this.enqueue('system', this.root, `All minions are idle and neither org.ask_user nor org.complete was called (plain assistant text is never shown to the user).${this.roster()}\nCall org.ask_user if waiting on user answers, coordinate/reconfigure members, or deliver via org.complete.`);
       this.changed();
     }
     await Promise.all(this.active.values());
@@ -845,9 +870,10 @@ export class Runtime implements RuntimePort {
       if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.wakeYield = undefined; }
       if (failure) this.fail(actor, failure.error, failure.handBack);
       if (actor.minion.status !== 'retired') {
+        const waitingOnUser = this.isWaiting() && this.askingActor === id;
         actor.minion.status = actor.suspended
           ? 'failed'
-          : this.isWaitingOnPeers(actor)
+          : (waitingOnUser || this.isWaitingOnPeers(actor))
             ? 'waiting'
             : this.mail.pending(id) ? 'queued' : 'idle';
         if (actor.minion.status === 'failed') this.notifyWaiters(id, 'failed');
@@ -1154,6 +1180,15 @@ export class Runtime implements RuntimePort {
         .map(id => [id, this.mail.peek(id)] as const)
         .filter(([, msgs]) => msgs.length > 0),
     );
+    const waitStates = Object.fromEntries(
+      [...this.actors.entries()]
+        .filter(([, a]) => a.waitingFor && a.waitingFor.size > 0)
+        .map(([id, a]) => [id, {
+          waitingFor: [...a.waitingFor!],
+          ...(a.waitTargets ? { waitTargets: [...a.waitTargets] } : {}),
+          ...(a.waitReported?.size ? { waitReported: [...a.waitReported] } : {}),
+        }]),
+    );
     const state: JsonObject = {
       rootId: this.root, status: this.phase, minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage,
@@ -1161,6 +1196,7 @@ export class Runtime implements RuntimePort {
       pendingMessages: Object.fromEntries([...this.actors.keys()].map(id => [id, this.mail.pending(id)])),
       queuedMessages: queued,
       ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
+      ...(Object.keys(waitStates).length ? { waitStates } : {}),
       deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
       limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted },
       deadlockWakeups: this.deadlockWakeups,

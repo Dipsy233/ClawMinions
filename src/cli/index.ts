@@ -27,6 +27,7 @@ export function buildModelHints(models: Record<string, ModelConfig>): Record<str
   for (const [alias, cfg] of Object.entries(models)) {
     const parts: string[] = [];
     if (cfg.description?.trim()) parts.push(cfg.description.trim());
+    if (cfg.thinkingLevel?.trim()) parts.push(`thinking=${cfg.thinkingLevel.trim()}`);
     const inCost = cfg.inputCostPerMillion ?? 0;
     const outCost = cfg.outputCostPerMillion ?? 0;
     const total = inCost + outCost;
