@@ -2,6 +2,14 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.12 (2026-12-04)
+
+- **按角色动态调档的「算力与思考齿轮」（`MinionSpec.thinkingLevel` & `"none"` 极速直通）**：
+  - `MinionSpec`（`org.spawn`、`org.spawn_team`、`org.configure`）与 `ModelRequest` 支持按成员覆盖 `thinkingLevel`（`ModelConfig` 可选配置 `thinkingLevels` 作为候选提示）；传 `"none"` 可在单模型配置下显式为常规锁规格执行成员省略推理字段，将深思考算力聚焦在总包研判、复杂设计与终审验收上。
+- **跨轮次「活体组织记忆」、多播调度与批量整合减税**：
+  - `Runtime.continueRun` 在对已 `completed` 组织发起新一轮用户目标时开启独立的本轮 `maxTokens`/`maxTurns` 预算窗口，同时在 `state.json` 与 `WorkspaceTracker` 间持久化恢复 `touchedByMinion`，并在 `teamSummary` 展示各存活成员已负责的文件归属，使多轮迭代可直接唤醒热上下文原负责人（86%–95% KV 缓存命中）做增量修改；
+  - `org.send` 新增 `toIds` 多播群发支持；升级批量读取/批量修订整合指引与“基于已有工作区规格编写初稿不误阻断”策略（黑盒实测：用例 `008` 总 Token 由 27.2 万降至 13.4 万、节省 51%；三轮渐进式用例 `005` 首次全流程三轮通关）。
+
 ## 0.0.11 (2026-12-04)
 
 - **开放式思考等级与模型请求透传（`thinkingLevel` / `thinkingField` / `requestOptions`）**：

@@ -45,6 +45,8 @@ export interface MinionSpec {
   name: string;
   instructions: string;
   model: string;
+  /** Optional per-minion thinking/reasoning level override (pass "none" to omit thinking on this minion). */
+  thinkingLevel?: string;
   capabilities: CapabilityGrant[];
   /** Optional ID or unique name of a live managed minion to assign as this minion's manager (parentId) and default contact. */
   manager?: string;
@@ -192,8 +194,10 @@ export interface ModelConfig {
   headers?: Record<string, string>;
   /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */
   stream?: boolean;
-  /** Provider-defined thinking/reasoning level. The value is intentionally open-ended. */
+  /** Provider-defined thinking/reasoning level. The value is intentionally open-ended ("none" omits the field). */
   thinkingLevel?: string;
+  /** Optional provider-supported thinking levels advertised as routing hints to delegating minions. */
+  thinkingLevels?: string[];
   /** Request field receiving thinkingLevel. Defaults to reasoning_effort. */
   thinkingField?: string;
   /** Provider-specific request fields passed through to chat completions. */
@@ -210,6 +214,8 @@ export interface ModelRetryInfo {
 }
 export interface ModelRequest {
   model: string;
+  /** Optional per-minion thinking level override ("none" omits thinking field for this request). */
+  thinkingLevel?: string;
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
   signal?: AbortSignal;

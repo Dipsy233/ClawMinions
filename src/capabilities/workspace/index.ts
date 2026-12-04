@@ -228,6 +228,17 @@ export class WorkspaceTracker {
     return set ? [...set].sort() : [];
   }
 
+  /** Seed historical per-minion file ownership from a persisted state.json snapshot on multi-turn resume. */
+  hydrateTouched(snapshot?: unknown): void {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+    for (const [minionId, paths] of Object.entries(snapshot as Record<string, unknown>)) {
+      if (!Array.isArray(paths)) continue;
+      let set = this.touched.get(minionId);
+      if (!set) { set = new Set<string>(); this.touched.set(minionId, set); }
+      for (const p of paths) if (typeof p === 'string' && p.trim()) set.add(p);
+    }
+  }
+
   /** Clear version/writer state after a workspace snapshot restore so post-rollback edits do not hit stale conflicts. */
   resetConflicts(): void {
     this.files.clear();

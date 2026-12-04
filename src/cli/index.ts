@@ -28,6 +28,7 @@ export function buildModelHints(models: Record<string, ModelConfig>): Record<str
     const parts: string[] = [];
     if (cfg.description?.trim()) parts.push(cfg.description.trim());
     if (cfg.thinkingLevel?.trim()) parts.push(`thinking=${cfg.thinkingLevel.trim()}`);
+    if (cfg.thinkingLevels?.length) parts.push(`levels=[${cfg.thinkingLevels.join('|')}]`);
     const inCost = cfg.inputCostPerMillion ?? 0;
     const outCost = cfg.outputCostPerMillion ?? 0;
     const total = inCost + outCost;
@@ -178,6 +179,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   const telemetry = new FileTelemetry(stateDirectory, modelConfigs, logObserver, { runId });
   await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId, directory: stateDirectory }, null, 2)}\n`, 'utf8');
   const workspaceTracker = new WorkspaceTracker();
+  if (hydratedState?.touchedByMinion) workspaceTracker.hydrateTouched(hydratedState.touchedByMinion);
   const baseCapabilities = [
     ...createWorkspaceCapabilities({ maxOutputChars: config.maxOutputChars, commandTimeoutMs: config.commandTimeoutMs, tracker: workspaceTracker }),
     // noop snapshots cannot roll anything back, so their three tools are not offered at all.

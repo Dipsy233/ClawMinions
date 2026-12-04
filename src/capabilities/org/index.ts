@@ -24,7 +24,7 @@ const seedFileItem = {
   required: ['path'],
   additionalProperties: false,
 };
-const specProperties = { name: text, instructions: text, model: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
+const specProperties = { name: text, instructions: text, model: text, thinkingLevel: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
 const spawnProperties = {
   ...specProperties,
   manager: text,
@@ -128,7 +128,9 @@ export function createDiscoveryCapability(): Capability {
 export function compactMember(member: Minion): JsonObject {
   const delegable = member.capabilities.filter(grant => grant.delegable).map(grant => grant.name);
   return {
-    id: member.id, name: member.name, model: member.model, status: member.status,
+    id: member.id, name: member.name, model: member.model,
+    ...(member.thinkingLevel ? { thinkingLevel: member.thinkingLevel } : {}),
+    status: member.status,
     ...(member.parentId ? { parentId: member.parentId } : {}),
     capabilities: member.capabilities.map(grant => grant.name),
     ...(delegable.length ? { delegable } : {}),
@@ -236,14 +238,31 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       };
     }),
     tool('org.connect', 'Connect two minions (ID or unique name) for bidirectional mailbox messages.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send brief message to a connected minion (ID or unique name; reference file paths). Set yield:true to sleep immediately.', schema({ toId: text, content: text, yield: { type: 'boolean' } }, ['toId', 'content']), async (args, ctx) => {
-      const toId = string(args, 'toId');
-      let before: string | undefined;
-      try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+    tool('org.send', 'Send brief message to connected minion(s) via toId or toIds:[...] (IDs or unique names; reference file paths). Set yield:true to sleep immediately.', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean' } }, ['content']), async (args, ctx) => {
+      const content = string(args, 'content');
+      const targets: string[] = [];
+      if (typeof args.toId === 'string' && args.toId.trim()) targets.push(args.toId);
+      if (args.toIds !== undefined) {
+        if (!Array.isArray(args.toIds) || args.toIds.some(id => typeof id !== 'string' || !id.trim())) {
+          throw new Error('toIds must be an array of nonempty strings');
+        }
+        for (const id of args.toIds as string[]) if (!targets.includes(id)) targets.push(id);
+      }
+      if (!targets.length) throw new Error('Provide toId or toIds');
       const shouldYield = args.yield === true;
-      ctx.runtime.send(ctx.minionId, toId, string(args, 'content'), undefined, shouldYield ? { yield: true } : undefined);
-      const recipientStatus = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
-      return { queued: true, recipientStatus, ...(shouldYield ? { yielding: true } : {}) };
+      const statuses: Record<string, string> = {};
+      for (let i = 0; i < targets.length; i++) {
+        const toId = targets[i]!;
+        let before: string | undefined;
+        try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+        const yieldNow = shouldYield && i === targets.length - 1;
+        ctx.runtime.send(ctx.minionId, toId, content, undefined, yieldNow ? { yield: true } : undefined);
+        statuses[toId] = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
+      }
+      if (targets.length === 1) {
+        return { queued: true, recipientStatus: statuses[targets[0]!], ...(shouldYield ? { yielding: true } : {}) };
+      }
+      return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
     tool('org.wait', 'Sleep until all minionIds (IDs/unique names; default: active/queued direct children) reply or finish, then wake once with all reports.', schema({ minionIds: { type: 'array', items: text } }), async (args, ctx) => {
       let ids: string[] | undefined;
