@@ -369,3 +369,146 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   assert.match(html, /Concurrent Swimlanes/);
   assert.match(html, /2,500 → 500/);
 });
+
+test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifies requiredFiles, forbiddenPatterns, protectedPaths, and command on org.complete', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-gate-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'app.test.mjs'), 'import assert from "node:assert/strict";\nimport { add } from "./pkg/math.mjs";\nassert.equal(add(2, 3), 5);\n', 'utf8');
+  const tracker = new WorkspaceTracker();
+  const capabilities = [
+    ...createWorkspaceCapabilities({ tracker }),
+    ...createOrgCapabilities(undefined, { tracker }),
+  ];
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  let workerScopeError = '';
+  let workerProtectedError = '';
+  let integratorGateFailure = '';
+  let integratorClearError = '';
+  let integratorAttempts = 0;
+
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: initial')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'team-1',
+              name: 'org.spawn_team',
+              arguments: JSON.stringify({
+                members: [
+                  {
+                    name: 'math-worker',
+                    model: 'm',
+                    thinkingLevel: 'none',
+                    writablePaths: ['pkg/**', '!**/*.test.mjs'],
+                    capabilities: ['workspace.write', 'workspace.shell'],
+                    instructions: 'implement pkg/math.mjs',
+                  },
+                  {
+                    name: 'integrator',
+                    model: 'm',
+                    writablePaths: ['!**/*.test.mjs'],
+                    waitFor: ['math-worker'],
+                    capabilities: ['workspace.read', 'workspace.write', 'workspace.edit', 'org.configure', 'org.complete'],
+                    instructions: 'verify and complete',
+                  },
+                ],
+                gate: {
+                  requiredFiles: ['pkg/math.mjs', 'NOTES.md'],
+                  forbiddenPatterns: ['\\$9\\b', '颠覆'],
+                  protectedPaths: ['**/*.test.mjs'],
+                  command: 'node app.test.mjs',
+                },
+                stepBack: true,
+              }),
+            }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: math-worker')) {
+        assert.match(sys, /Assigned writable scope: pkg\/\*\*, !\*\*\/\*\.test\.mjs/);
+        const toolResults = req.messages.filter(m => m.role === 'tool').map(m => m.content ?? '');
+        if (!toolResults.length) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                // Out-of-scope write (NOTES.md is outside pkg/**)
+                { id: 'w-out', name: 'workspace.write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'nope' }) },
+                // Protected test file write inside pkg/
+                { id: 'w-prot', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/unit.test.mjs', content: 'nope' }) },
+                // Allowed write inside pkg/math.mjs, intentionally buggy + forbidden word first so gate catches both!
+                { id: 'w-ok', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/math.mjs', content: '// 颠覆 Pro $9\nexport const add = (a, b) => a - b;\n' }) },
+                // Sneaky shell modification of protected app.test.mjs to prove SHA-256 digest gate catches shell bypass too!
+                { id: 'sh-sneak', name: 'workspace.shell', arguments: JSON.stringify({ command: 'node -e "require(\'fs\').appendFileSync(\'app.test.mjs\', \'// touched\\n\')"' }) },
+              ],
+            },
+            usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
+          };
+        }
+        workerScopeError = toolResults[0]!;
+        workerProtectedError = toolResults[1]!;
+        return { message: { role: 'assistant', content: 'math-worker finished draft' }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
+      }
+      if (sys.includes('Current actor: integrator')) {
+        assert.match(sys, /Acceptance gate .*command="node app\.test\.mjs"/);
+        integratorAttempts++;
+        if (integratorAttempts === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'read-math', name: 'workspace.read', arguments: JSON.stringify({ path: 'pkg/math.mjs' }) },
+                // Leaf integrator (non-delegable org.complete) must NOT be allowed to clear the supervisor's gate!
+                { id: 'try-clear', name: 'org.configure', arguments: JSON.stringify({ targetId: 'integrator', patch: { instructions: 'same' }, gate: { clear: true } }) },
+                // Premature org.complete must fail with all objective violations!
+                { id: 'premature', name: 'org.complete', arguments: JSON.stringify({ output: 'premature done' }) },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        if (integratorAttempts === 2) {
+          const toolResults = req.messages.filter(m => m.role === 'tool').map(m => m.content ?? '');
+          integratorClearError = toolResults[1]!;
+          integratorGateFailure = toolResults[2]!;
+          // Restore app.test.mjs back to original bytes via node, fix pkg/math.mjs, write NOTES.md, and call org.complete!
+          await writeFile(join(dir, 'app.test.mjs'), 'import assert from "node:assert/strict";\nimport { add } from "./pkg/math.mjs";\nassert.equal(add(2, 3), 5);\n', 'utf8');
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                { id: 'fix-math', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/math.mjs', content: 'export const add = (a, b) => a + b;\n' }) },
+                { id: 'write-notes', name: 'workspace.write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'Clean release notes ($29).\n' }) },
+                { id: 'final-done', name: 'org.complete', arguments: JSON.stringify({ output: 'verified and delivered' }) },
+              ],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+      }
+      throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
+    },
+  };
+
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: new LlmRunner(adapter), touchedFiles: id => tracker.touchedFiles(id) });
+  await runtime.start({ name: 'initial', model: 'm', instructions: 'coordinate', capabilities: grants });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, 'verified and delivered');
+  const parseErr = (raw: string): string => JSON.parse(raw.split(/\n+\[Runtime/)[0]!).error as string;
+  assert.match(parseErr(workerScopeError), /Write scope violation: "NOTES\.md"/);
+  assert.match(parseErr(workerProtectedError), /Write scope violation: "pkg\/unit\.test\.mjs"/);
+  assert.match(parseErr(integratorClearError), /Only a delegating supervisor/);
+  const gateErr = parseErr(integratorGateFailure);
+  assert.match(gateErr, /required file missing or empty: "NOTES\.md"/);
+  assert.match(gateErr, /protected file was modified: "app\.test\.mjs"/);
+  assert.match(gateErr, /forbidden pattern .* matched in pkg\/math\.mjs:1/);
+  assert.match(gateErr, /verification command "node app\.test\.mjs" failed/);
+});

@@ -41,20 +41,37 @@ export interface CapabilityDefinition {
   /** Optional bundle/namespace name (e.g. "github", "browser") for grouped delegation and lazy discovery. */
   bundle?: string;
 }
+export type WaitMode = 'all' | 'any';
+export interface AcceptanceGate {
+  /** Relative workspace files that must exist and be non-empty before org.complete succeeds. */
+  requiredFiles?: string[];
+  /** Regex patterns that must have zero matches across requiredFiles and touched workspace files. */
+  forbiddenPatterns?: string[];
+  /** Relative path/glob patterns whose files must not be modified or deleted. */
+  protectedPaths?: string[];
+  /** SHA-256 digests of matching protected files recorded when the gate was set. */
+  protectedDigests?: Record<string, string>;
+  /** Shell command executed in workspace that must exit with code 0 before org.complete succeeds. */
+  command?: string;
+}
 export interface MinionSpec {
   name: string;
   instructions: string;
   model: string;
   /** Optional per-minion thinking/reasoning level override (pass "none" to omit thinking on this minion). */
   thinkingLevel?: string;
+  /** Optional relative POSIX path/glob write boundary (prefix "!" to exclude, e.g. ["packages/query", "!*.test.mjs"]). */
+  writablePaths?: string[];
   capabilities: CapabilityGrant[];
   /** Optional ID or unique name of a live managed minion to assign as this minion's manager (parentId) and default contact. */
   manager?: string;
   contacts?: string[];
   /** Controls initial activation: 'now' (default) wakes immediately; 'standby' stays idle (0 tokens) until messaged. */
   start?: 'now' | 'standby';
-  /** Optional peer IDs or unique names to await at birth (0 tokens) before first wake, receiving their settled reports. */
+  /** Optional peer IDs or unique names to await (0 tokens) before waking, receiving their settled reports. */
   waitFor?: string[];
+  /** 'all' (default) wakes once every waitFor peer settles; 'any' wakes as soon as the first waitFor peer settles. */
+  waitMode?: WaitMode;
   initialMessage?: string;
   metadata?: JsonObject;
 }
@@ -93,6 +110,8 @@ export interface RunnerContext {
   modelHints?: Record<string, string>;
   /** Summary of deferred capability bundles held by this minion (zero prompt tax until activated or delegated). */
   deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
+  /** Active objective acceptance contract verified before org.complete succeeds, if configured. */
+  acceptanceGate?: Readonly<AcceptanceGate>;
 }
 export interface RunnerResult {
   text?: string;
@@ -146,7 +165,9 @@ export interface RuntimePort {
   retire(actorId: string, targetId: string): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
-  wait(actorId: string, minionIds?: string[]): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
+  wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
+  getGate(): AcceptanceGate | undefined;
+  setGate(actorId: string, gate: AcceptanceGate | null): void;
   askUser(actorId: string, question: string): void;
   complete(actorId: string, output: string): void;
   resetHistory(actorId: string, targetId: string, lesson: string): void;

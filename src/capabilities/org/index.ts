@@ -1,5 +1,9 @@
-import type { Capability, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
-import { readWorkspaceSlice, type WorkspaceSliceRef, type WorkspaceTracker } from '../workspace/index.js';
+import { readFile, stat } from 'node:fs/promises';
+import type { AcceptanceGate, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
+import {
+  localPath, readWorkspaceSlice, runShell, snapshotProtectedDigests,
+  type WorkspaceSliceRef, type WorkspaceTracker,
+} from '../workspace/index.js';
 
 const string = (args: JsonObject, key: string): string => {
   const value = args[key];
@@ -24,17 +28,50 @@ const seedFileItem = {
   required: ['path'],
   additionalProperties: false,
 };
-const specProperties = { name: text, instructions: text, model: text, thinkingLevel: text, capabilities: grants, contacts: { type: 'array', items: text }, initialMessage: text };
+const waitModeEnum = { type: 'string', enum: ['all', 'any'] };
+const gateSchema = {
+  type: 'object',
+  properties: {
+    requiredFiles: { type: 'array', items: text },
+    forbiddenPatterns: { type: 'array', items: text },
+    protectedPaths: { type: 'array', items: text },
+    command: text,
+    clear: { type: 'boolean' },
+  },
+  additionalProperties: false,
+};
+const specProperties = {
+  name: text,
+  instructions: text,
+  model: text,
+  thinkingLevel: text,
+  writablePaths: { type: 'array', items: text },
+  capabilities: grants,
+  contacts: { type: 'array', items: text },
+  initialMessage: text,
+};
+const configurePatchProperties = {
+  ...specProperties,
+  waitFor: { type: 'array', items: text },
+  waitMode: waitModeEnum,
+};
 const spawnProperties = {
   ...specProperties,
   manager: text,
   start: { type: 'string', enum: ['now', 'standby'] },
   waitFor: { type: 'array', items: text },
+  waitMode: waitModeEnum,
   seedFiles: { type: 'array', items: seedFileItem },
+  gate: gateSchema,
 };
 const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']);
+const memberProperties = (() => {
+  const { gate: _gate, ...rest } = spawnProperties;
+  return rest;
+})();
 const spawnTeamSchema = schema({
-  members: { type: 'array', minItems: 1, items: spawnSchema },
+  members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model', 'capabilities']) },
+  gate: gateSchema,
   stepBack: { type: 'boolean' },
 }, ['members']);
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
@@ -121,6 +158,109 @@ export function createDiscoveryCapability(): Capability {
   };
 }
 
+function stringList(raw: unknown, label: string): string[] {
+  if (!Array.isArray(raw) || raw.some(v => typeof v !== 'string' || !v.trim())) {
+    throw new Error(`${label} must be an array of nonempty strings`);
+  }
+  return raw.map(v => (v as string).trim());
+}
+
+async function buildAcceptanceGate(workspace: string, raw: unknown, signal: AbortSignal): Promise<AcceptanceGate | null> {
+  if (raw === null) return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('gate must be an object');
+  const entry = raw as JsonObject;
+  if (entry.clear === true) return null;
+  const gate: AcceptanceGate = {};
+  if (entry.requiredFiles !== undefined) {
+    const files = stringList(entry.requiredFiles, 'gate.requiredFiles');
+    for (const rel of files) await localPath(workspace, rel);
+    if (files.length) gate.requiredFiles = files;
+  }
+  if (entry.forbiddenPatterns !== undefined) {
+    const patterns = stringList(entry.forbiddenPatterns, 'gate.forbiddenPatterns');
+    for (const pat of patterns) {
+      try { new RegExp(pat); } catch (error) { throw new Error(`Invalid regex in gate.forbiddenPatterns "${pat}": ${(error as Error).message}`); }
+    }
+    if (patterns.length) gate.forbiddenPatterns = patterns;
+  }
+  if (entry.protectedPaths !== undefined) {
+    const paths = stringList(entry.protectedPaths, 'gate.protectedPaths');
+    if (paths.length) {
+      gate.protectedPaths = paths;
+      gate.protectedDigests = await snapshotProtectedDigests(workspace, paths, signal);
+    }
+  }
+  if (entry.command !== undefined) {
+    gate.command = string(entry, 'command');
+  }
+  if (!gate.requiredFiles?.length && !gate.forbiddenPatterns?.length && !gate.protectedPaths?.length && !gate.command) {
+    throw new Error('gate must specify at least one of requiredFiles, forbiddenPatterns, protectedPaths, command, or clear:true');
+  }
+  return gate;
+}
+
+async function verifyAcceptanceGate(gate: AcceptanceGate, ctx: CapabilityContext, tracker?: WorkspaceTracker): Promise<void> {
+  const failures: string[] = [];
+  for (const rel of gate.requiredFiles ?? []) {
+    const resolved = await localPath(ctx.workspace, rel);
+    const info = await stat(resolved).catch(() => null);
+    if (!info || !info.isFile() || info.size === 0) {
+      failures.push(`required file missing or empty: "${rel}"`);
+    }
+  }
+  if (gate.protectedPaths?.length) {
+    const expected = gate.protectedDigests ?? {};
+    const current = await snapshotProtectedDigests(ctx.workspace, gate.protectedPaths, ctx.signal);
+    for (const [rel, hash] of Object.entries(expected)) {
+      if (!(rel in current)) failures.push(`protected file was deleted: "${rel}"`);
+      else if (current[rel] !== hash) failures.push(`protected file was modified: "${rel}"`);
+    }
+    for (const rel of Object.keys(current)) {
+      if (!(rel in expected)) failures.push(`unexpected new file in protectedPaths: "${rel}"`);
+    }
+  }
+  if (gate.forbiddenPatterns?.length) {
+    const compiled = gate.forbiddenPatterns.map(pat => ({ pat, re: new RegExp(pat) }));
+    const targets = [...new Set([...(gate.requiredFiles ?? []), ...(tracker?.allTouchedFiles() ?? [])])];
+    let hits = 0;
+    for (const rel of targets) {
+      if (hits >= 10) break;
+      const resolved = await localPath(ctx.workspace, rel).catch(() => null);
+      if (!resolved) continue;
+      const info = await stat(resolved).catch(() => null);
+      if (!info || !info.isFile() || info.size > 2 * 1024 * 1024) continue;
+      const buf = await readFile(resolved, { signal: ctx.signal }).catch(() => null);
+      if (!buf || buf.subarray(0, 4096).includes(0)) continue;
+      const lines = buf.toString('utf8').split('\n');
+      for (let i = 0; i < lines.length && hits < 10; i++) {
+        const line = lines[i]!.replace(/\r$/, '');
+        for (const { pat, re } of compiled) {
+          if (re.test(line)) {
+            failures.push(`forbidden pattern /${pat}/ matched in ${rel}:${i + 1}: ${clip(line.trim(), 160)}`);
+            hits++;
+            if (hits >= 10) break;
+          }
+        }
+      }
+    }
+  }
+  if (gate.command) {
+    const run = await runShell(gate.command, ctx, 60_000, 8_000);
+    if (run.aborted) ctx.signal.throwIfAborted();
+    if (run.timedOut) {
+      failures.push(`verification command "${gate.command}" timed out after 60s`);
+    } else if (run.exitCode !== 0) {
+      const detail = [run.stdout.trim(), run.stderr.trim()].filter(Boolean).join('\n');
+      failures.push(`verification command "${gate.command}" failed (exit ${String(run.exitCode)})${detail ? `:\n${clip(detail, 2500)}` : ''}`);
+    }
+  }
+  if (failures.length) {
+    ctx.emit({ type: 'gate.rejected', minionId: ctx.minionId, data: { count: failures.length, failures: failures.map(f => clip(f, 300)) } });
+    throw new Error(`Acceptance gate failed (${failures.length} check${failures.length === 1 ? '' : 's'}):\n- ${failures.join('\n- ')}\nFix the issue(s) above before calling org.complete.`);
+  }
+  ctx.emit({ type: 'gate.passed', minionId: ctx.minionId });
+}
+
 /**
  * Tool results are re-sent with every later request of the caller, so they stay compact:
  * no history and no instructions unless one member is requested explicitly.
@@ -130,6 +270,7 @@ export function compactMember(member: Minion): JsonObject {
   return {
     id: member.id, name: member.name, model: member.model,
     ...(member.thinkingLevel ? { thinkingLevel: member.thinkingLevel } : {}),
+    ...(member.writablePaths?.length ? { writablePaths: member.writablePaths } : {}),
     status: member.status,
     ...(member.parentId ? { parentId: member.parentId } : {}),
     capabilities: member.capabilities.map(grant => grant.name),
@@ -158,9 +299,10 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return ctx.runtime.list().map(compactMember);
     }, true),
-    tool('org.spawn', 'Spawn one minion (delegable defaults false). Supports manager, contacts, start:"standby", waitFor, and seedFiles. For 2+ interacting/staged members, prefer org.spawn_team.', spawnSchema, async (args, ctx) => {
+    tool('org.spawn', 'Spawn one minion (delegable defaults false). Supports writablePaths, manager, contacts, start:"standby", waitFor, waitMode ("all"|"any"), seedFiles, and optional gate. For 2+ interacting/staged members, prefer org.spawn_team.', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
-      const { seedFiles, ...rawSpec } = args;
+      const { seedFiles, gate: rawGate, ...rawSpec } = args;
+      const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
       let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
       let seededPaths: string[] = [];
       if (seedFiles !== undefined) {
@@ -176,14 +318,16 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(initialMessage === undefined ? {} : { initialMessage }),
         capabilities: normalizeGrants(args.capabilities),
       };
+      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       const spawned = await ctx.runtime.spawn(ctx.minionId, spec);
       if (tracker && seededPaths.length) {
         for (const resolvedPath of seededPaths) tracker.recordRead(resolvedPath, spawned.id);
       }
       return compactMember(spawned);
     }),
-    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (each member requires name, model, capabilities:[...], instructions): members may cross-reference each other by name in contacts, manager, and waitFor (0-token wait until upstream peers settle). Set stepBack:true when the team includes an org.complete owner so you sleep immediately and free a concurrency slot.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (each member requires name, model, capabilities:[...], instructions; optional writablePaths, contacts, manager, waitFor, waitMode:"all"|"any", seedFiles). Optional top-level gate sets objective checks verified automatically before org.complete succeeds. Set stepBack:true when the team includes an org.complete owner so you sleep immediately.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
+      const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
       const seededByIndex: string[][] = [];
       for (const raw of args.members) {
@@ -208,6 +352,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         });
         seededByIndex.push(seededPaths);
       }
+      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       const stepBack = args.stepBack === true;
       const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, stepBack ? { stepBack: true } : undefined);
       if (tracker) {
@@ -217,16 +362,19 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return {
         members: spawned.map(compactMember),
+        ...(parsedGate !== undefined ? { gateActive: parsedGate !== null } : {}),
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Patch a managed minion by ID or unique name (grants stay within your delegable subset).', schema({ targetId: text, patch: { type: 'object', properties: specProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Patch a managed minion by ID or unique name (supports instructions, model, thinkingLevel, writablePaths, capabilities, contacts, waitFor, waitMode, initialMessage; optional gate updates/clears the objective org.complete contract).', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
+      const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;
       const patch: Partial<MinionSpec> = {
         ...(rawPatch as Partial<MinionSpec>),
         ...(rawPatch.capabilities !== undefined ? { capabilities: normalizeGrants(rawPatch.capabilities) } : {}),
       };
+      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch));
     }),
     tool('org.retire', 'Retire a managed minion (ID or unique name) and return its unfinished/queued messages for reassignment.', schema({ targetId: text }, ['targetId']), async (args, ctx) => {
@@ -264,7 +412,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('org.wait', 'Sleep until all minionIds (IDs/unique names; default: active/queued direct children) reply or finish, then wake once with all reports.', schema({ minionIds: { type: 'array', items: text } }), async (args, ctx) => {
+    tool('org.wait', 'Sleep until minionIds (IDs/unique names; default: active/queued direct children) reply or finish. Set mode:"any" to wake as soon as the first peer settles (streaming or race); default "all" wakes once all settle.', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       if (args.minionIds !== undefined) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
@@ -272,10 +420,17 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         }
         ids = args.minionIds as string[];
       }
-      return ctx.runtime.wait(ctx.minionId, ids);
+      const mode: WaitMode = args.mode === 'any' ? 'any' : (args.mode === undefined || args.mode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());
+      return ctx.runtime.wait(ctx.minionId, ids, mode);
     }),
     tool('org.ask_user', 'Ask the user a necessary clarification and yield until answered.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
-    tool('org.complete', 'Deliver the final result to the user and end the task.', schema({ output: text }, ['output']), async (args, ctx) => { ctx.runtime.complete(ctx.minionId, string(args, 'output')); return { delivered: true }; }),
+    tool('org.complete', 'Deliver the final result to the user and end the task (automatically verifies any active acceptance gate first).', schema({ output: text }, ['output']), async (args, ctx) => {
+      const output = string(args, 'output');
+      const gate = ctx.runtime.getGate();
+      if (gate) await verifyAcceptanceGate(gate, ctx, tracker);
+      ctx.runtime.complete(ctx.minionId, output);
+      return { delivered: true };
+    }),
   ];
   if (!snapshot) return org;
   return [

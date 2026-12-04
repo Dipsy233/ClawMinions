@@ -16,7 +16,7 @@ const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wa
  * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles'>,
+  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'acceptanceGate'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
@@ -28,9 +28,12 @@ export function buildSystemPrompt(
   const actorLine = context.minion.parentId
     ? `Current actor: ${context.minion.name} (${context.minion.id}) | Manager: ${context.minion.parentId}`
     : `Current actor: ${context.minion.name} (${context.minion.id})`;
+  const scopeLine = context.minion.writablePaths?.length
+    ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
+    : '';
   const sections: string[] = [
     context.minion.instructions,
-    `${actorLine}\nWorkspace: ${context.workspace}`,
+    `${actorLine}\nWorkspace: ${context.workspace}${scopeLine}`,
   ];
 
   const protocol: string[] = [
@@ -44,12 +47,12 @@ export function buildSystemPrompt(
       ? ` Prefer assembling a self-contained autonomous team in ONE ${hasTeam ? 'org.spawn_team(..., stepBack:true)' : 'batch of org.spawn'} call over acting as a central hub: run independent unit/sub-domain owners in parallel (only chain waitFor between work units when a downstream unit literally needs an upstream unit's finished output—keep peer units parallel against shared contracts), plus a downstream integrator/deliverer using waitFor:[...upstreams], contacts:[...upstreams], org.send/org.wait (only for real cross-unit rework), and org.complete—then step back at 0 tokens (never call org.wait when your team already owns org.complete; the runtime wakes you only on unhandled failure or deadlock).`
       : '';
     const waitHint = has('org.wait')
-      ? ' Use org.wait only when you personally need sub-workers\' results to continue your own scope (never after delegating org.complete).'
+      ? ' Use org.wait only when you personally need sub-workers\' results to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer for progressive streaming or competitive racing (retire unneeded racers via org.retire).'
       : '';
     const connectHint = has('org.connect') ? ' Wire peer links via spawn/spawn_team contacts (or org.connect); use manager to transfer supervision (parentId), and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file). Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), pick model aliases proportionally to difficulty, and pass thinkingLevel:"none" on routine/locked-spec workers to execute fast without burning extra reasoning tokens (reserve deep thinking for triage, complex design, or critical verification).${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file and set writablePaths to prevent cross-unit clobbering or edits to read-only test/spec files). When objective acceptance criteria exist (required files, forbidden regex patterns, immutable test/spec paths, or a fast test command), attach a gate on org.spawn_team/org.configure so org.complete verifies them deterministically. Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), pick model aliases proportionally to difficulty, and pass thinkingLevel:"none" on routine/locked-spec workers to execute fast without burning extra reasoning tokens (reserve deep thinking for triage, complex design, or critical verification).${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
@@ -66,7 +69,7 @@ export function buildSystemPrompt(
   if (hasSend && !hasComplete) {
     protocol.push('Reporting: once your assigned work meets its goal and passes one focused local check, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.');
   } else if (hasSend && hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete in one reply (or report via org.send with yield:true when reporting upstream; avoid courtesy/ack-only messages).');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete directly in one reply (use org.send only when requesting targeted fixes from upstream peers—do not send a completion report back to an idle manager when you hold org.complete).');
   } else if (hasComplete) {
     protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete in one reply.');
   } else {
@@ -78,6 +81,17 @@ export function buildSystemPrompt(
   }
   if (has('org.snapshot')) {
     protocol.push('Snapshots: capture a snapshot before risky workspace edits; restore cannot undo external/network side effects, and on rollback keep a short lesson rather than the failed conversation.');
+  }
+  if (hasComplete && context.acceptanceGate) {
+    const g = context.acceptanceGate;
+    const parts: string[] = [];
+    if (g.requiredFiles?.length) parts.push(`requiredFiles=[${g.requiredFiles.join(', ')}]`);
+    if (g.protectedPaths?.length) parts.push(`protectedPaths=[${g.protectedPaths.join(', ')}]`);
+    if (g.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${g.forbiddenPatterns.join(', ')}]`);
+    if (g.command) parts.push(`command="${g.command}"`);
+    if (parts.length) {
+      protocol.push(`Acceptance gate (verified automatically when org.complete is called — no need to re-run the gate command yourself right before org.complete): ${parts.join('; ')}.`);
+    }
   }
 
   sections.push(protocol.join('\n'));
@@ -145,10 +159,97 @@ function toolText(value: unknown): string {
   return `${text.slice(0, half)}\n\n[Tool result truncated: ${text.length} characters. Request a narrower range or write large results to a workspace file.]\n\n${text.slice(-half)}`;
 }
 
-function argumentsObject(call: ToolCall): JsonObject {
+function nextNonWs(text: string, start: number): { ch: string; idx: number } {
+  let idx = start;
+  while (idx < text.length) {
+    const c = text.charCodeAt(idx);
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) return { ch: text[idx]!, idx };
+    idx++;
+  }
+  return { ch: '', idx };
+}
+
+/**
+ * Deterministic fallback repair for common LLM tool-argument JSON slips (unescaped quotes or raw
+ * newlines/tabs inside long prose strings, or trailing commas before } / ]). Never called when JSON.parse succeeds.
+ */
+export function repairJsonArguments(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  const stack: Array<'{' | '['> = [];
+  let expectKey = false;
+  let inString = false;
+  let isKey = false;
+  let escaped = false;
+  let out = '';
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+    if (!inString) {
+      if (ch === '{') { stack.push('{'); expectKey = true; out += ch; }
+      else if (ch === '[') { stack.push('['); expectKey = false; out += ch; }
+      else if (ch === '}' || ch === ']') { stack.pop(); expectKey = false; out += ch; }
+      else if (ch === ',') {
+        const next = nextNonWs(trimmed, i + 1);
+        if (next.ch === '}' || next.ch === ']') continue;
+        expectKey = stack[stack.length - 1] === '{';
+        out += ch;
+      } else if (ch === ':') { expectKey = false; out += ch; }
+      else if (ch === '"') { inString = true; isKey = expectKey; expectKey = false; out += ch; }
+      else out += ch;
+      continue;
+    }
+    if (escaped) { escaped = false; out += ch; continue; }
+    if (ch === '\\') { escaped = true; out += ch; continue; }
+    if (ch === '\n') { out += '\\n'; continue; }
+    if (ch === '\r') { out += '\\r'; continue; }
+    if (ch === '\t') { out += '\\t'; continue; }
+    const code = ch.charCodeAt(0);
+    if (code < 0x20) { out += `\\u${code.toString(16).padStart(4, '0')}`; continue; }
+    if (ch === '"') {
+      const next = nextNonWs(trimmed, i + 1);
+      let closes = false;
+      if (isKey) {
+        closes = next.ch === ':';
+      } else {
+        const top = stack[stack.length - 1];
+        if (next.ch === '') {
+          closes = true;
+        } else if ((next.ch === '}' && top === '{') || (next.ch === ']' && top === '[')) {
+          const after = nextNonWs(trimmed, next.idx + 1).ch;
+          closes = after === '' || after === ',' || after === '}' || after === ']';
+        } else if (next.ch === ',') {
+          const after = nextNonWs(trimmed, next.idx + 1).ch;
+          closes = top === '{'
+            ? (after === '"' || after === '}')
+            : (after === '"' || after === '{' || after === '[' || after === ']' || after === '-' || (after >= '0' && after <= '9') || after === 't' || after === 'f' || after === 'n');
+        }
+      }
+      if (closes) { inString = false; out += '"'; }
+      else out += '\\"';
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function argumentsObject(call: ToolCall, onRepaired?: () => void): JsonObject {
   let args: unknown;
-  try { args = JSON.parse(call.arguments); }
-  catch (error) { throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}. Retry with a JSON object matching the tool schema.`); }
+  try {
+    args = JSON.parse(call.arguments);
+  } catch (error) {
+    const repaired = repairJsonArguments(call.arguments);
+    if (repaired !== undefined) {
+      try {
+        args = JSON.parse(repaired);
+        onRepaired?.();
+      } catch {
+        throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}. Retry with a JSON object matching the tool schema.`);
+      }
+    } else {
+      throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}. Retry with a JSON object matching the tool schema.`);
+    }
+  }
   if (typeof args !== 'object' || args === null || Array.isArray(args)) {
     throw new Error(`Arguments for ${call.name} must be a JSON object, not null, an array, or a primitive.`);
   }
@@ -319,9 +420,10 @@ export class LlmRunner implements Runner {
           if (!context.capabilities.some(capability => capability.name === call.name)) {
             throw new Error(`Tool ${call.name} is not currently granted. Use only the listed capabilities.`);
           }
-          const value = await context.invoke(call.name, argumentsObject(call));
+          let jsonRepaired = false;
+          const value = await context.invoke(call.name, argumentsObject(call, () => { jsonRepaired = true; }));
           const content = toolText(value);
-          emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview } });
+          emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, ...(jsonRepaired ? { jsonRepaired: true } : {}) } });
           return { call, content, skipped: false, failed: false };
         } catch (error) {
           const content = toolText({ error: errorText(error), tool: call.name });
