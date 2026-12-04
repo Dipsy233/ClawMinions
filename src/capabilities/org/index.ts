@@ -325,7 +325,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return compactMember(spawned);
     }),
-    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (each member requires name, model, capabilities:[...], instructions; optional writablePaths, contacts, manager, waitFor, waitMode:"all"|"any", seedFiles). Optional top-level gate sets objective checks verified automatically before org.complete succeeds. Set stepBack:true when the team includes an org.complete owner so you sleep immediately.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (EVERY member object MUST include name, model, capabilities:[...], and instructions; optional writablePaths, thinkingLevel, contacts, manager, waitFor, waitMode:"all"|"any", seedFiles). Optional top-level gate sets objective checks verified automatically before org.complete succeeds. Set stepBack:true when the team includes an org.complete owner so you sleep immediately.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];

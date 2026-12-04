@@ -2,6 +2,14 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.14 (2026-12-04)
+
+- **由四阶高拟真梯度实测（`011`–`014`）驱动的五项内核与协议加固**：
+  - **SSE 流式分片空闲超时自愈（`OpenAIAdapter.streamIdleTimeoutMs`）**：新增可重置分片/首包空闲计时器（默认 `90s`），当网关或上游连接在 HTTP 200 SSE 流中途静默假死时自动中止当前尝试并触发内置指数退避重试，消除整轮傻等 300s 超时失败（由 `014` 压测捕获）。
+  - **KV Prefix Cache 经济学加权预算（`Runtime.budgetTokens`）**：账本 `usage.totalTokens` 保持 100% 原始精确统计，而预算阈值（`warnTokens` / `maxTokens`）将服务商已命中的 `cachedInputTokens` 按 `0.2x` 权重折算（未缓存输入与输出仍按 `1.0x` 计），并在单步剩余额度临近硬停线时升级为显式 `FINAL CALL BEFORE HARD STOP` 强收尾指令，解决多轮活体组织保留热上下文时被廉价缓存重放误杀的问题（由 `011`/`012`/`014` 捕获）。
+  - **跨轮次 `org.configure(waitFor)` 完工目标自动结算（`reconcileIdleWaiters`）**：修复多轮演进中子成员在总包编排期间已提前完工回到 `idle`，随后总包再对 `integrator` 配置 `waitFor` 时陷入永久等待死锁的时序缺陷（由 `014` 第 2 轮捕获）。
+  - **无 `shell` 叶子防空转、大表抽样读取与跨轮缓存保活指引**：`buildSystemPrompt` 严格按成员是否持有 `workspace.shell` 区分完工准则（消除无 `shell` 代码写手反复读隔壁文件“肉眼自检”空转 9 轮及越界写临时自检脚本的 13 万 Token 损耗，由 `013` 捕获）；补充大 CSV/JSONL/日志行区间抽样、内联临时计算清理、跨轮次用 `initialMessage`/`org.send` 替代改写 `instructions` 保活前缀缓存，以及锁契约一线编码成员默认 `thinkingLevel:"none"` 防单步长考阻塞（`011`–`014` 全四阶梯度及外部盲测 `verify.mjs` 100% 通关）。
+
 ## 0.0.13 (2026-12-04)
 
 - **零拷贝虚拟写边界（`MinionSpec.writablePaths`）**：
