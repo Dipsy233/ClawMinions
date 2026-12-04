@@ -49,7 +49,7 @@ export function buildSystemPrompt(
     const connectHint = has('org.connect') ? ' Wire peer links via spawn/spawn_team contacts (or org.connect); use manager to transfer supervision (parentId), and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file). Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), and pick model aliases proportionally to difficulty.${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file). Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), pick model aliases proportionally to difficulty, and pass thinkingLevel:"none" on routine/locked-spec workers to execute fast without burning extra reasoning tokens (reserve deep thinking for triage, complex design, or critical verification).${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
@@ -66,9 +66,9 @@ export function buildSystemPrompt(
   if (hasSend && !hasComplete) {
     protocol.push('Reporting: once your assigned work meets its goal and passes one focused local check, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.');
   } else if (hasSend && hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply (or report via org.send with yield:true when reporting to an upstream minion; avoid courtesy/ack-only messages to idle peers).');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete in one reply (or report via org.send with yield:true when reporting upstream; avoid courtesy/ack-only messages).');
   } else if (hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply.');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete in one reply.');
   } else {
     protocol.push('Completion: once your assigned work meets its goal (run one focused check for code/calculations—do NOT re-read or search prose/docs you just wrote in this turn), reply concisely without tool calls so your summary flows upstream/downstream automatically.');
   }
@@ -258,7 +258,9 @@ export class LlmRunner implements Runner {
       let response;
       try {
         response = await this.adapter.complete({
-          model, messages, capabilities, signal: context.signal,
+          model,
+          ...(context.minion.thinkingLevel === undefined ? {} : { thinkingLevel: context.minion.thinkingLevel }),
+          messages, capabilities, signal: context.signal,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
         });
       } catch (error) {

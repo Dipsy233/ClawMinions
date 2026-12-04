@@ -49,6 +49,8 @@ export class Runtime implements RuntimePort {
   private readonly deadLetters: Array<{ message: Message; reason: string }> = [];
   /** Last touched-file digest attached to a sender->recipient org.send, avoiding duplicate tags. */
   private readonly lastTouchedDigest = new Map<string, string>();
+  /** Historical file ownership restored from earlier multi-turn snapshots. */
+  private readonly priorTouched = new Map<string, Set<string>>();
   /** Minions whose wake was cut by a user-question pause; nudged on resume. */
   private readonly interrupted = new Set<string>();
   private root = '';
@@ -328,7 +330,7 @@ export class Runtime implements RuntimePort {
     this.validateSpec(spec);
     const contactIds = expandedPatch.contacts ? [...new Set(expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id))] : undefined;
     // Only declared specification fields may change; never spread untrusted ID/status/history.
-    for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
+    for (const key of ['name', 'instructions', 'model', 'thinkingLevel', 'capabilities', 'initialMessage', 'metadata'] as const) {
       if (expandedPatch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(expandedPatch[key]) });
     }
     if (contactIds) this.mail.replaceContacts(resolvedId, contactIds);
@@ -425,7 +427,7 @@ export class Runtime implements RuntimePort {
       if (earlySettled.length) {
         const settled = earlySettled.map(target => {
           target.replyDelivered = true;
-          const touched = this.options.touchedFiles?.(target.minion.id) ?? [];
+          const touched = this.filesOf(target.minion.id);
           return {
             id: target.minion.id, name: target.minion.name, status: target.minion.status,
             reply: clip(target.lastReply!, 1500),
@@ -598,6 +600,13 @@ export class Runtime implements RuntimePort {
         if (runtime.actorUsage.has(id) && u) runtime.actorUsage.set(id, structuredClone(u));
       }
     }
+    if (snapshot.touchedByMinion && typeof snapshot.touchedByMinion === 'object' && !Array.isArray(snapshot.touchedByMinion)) {
+      for (const [id, list] of Object.entries(snapshot.touchedByMinion as Record<string, unknown>)) {
+        if (!runtime.actors.has(id) || !Array.isArray(list)) continue;
+        const files = list.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()));
+        if (files.length) runtime.priorTouched.set(id, new Set(files));
+      }
+    }
     const status = snapshot.status;
     runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
     if (typeof snapshot.askingActor === 'string') {
@@ -636,6 +645,22 @@ export class Runtime implements RuntimePort {
       if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 1) throw new Error('maxTurns must be a positive integer');
       this.limits.maxTurns = overrides.maxTurns;
     }
+    const previousPhase = this.phase;
+    if (previousPhase === 'completed') {
+      if (!input?.trim()) throw new Error('Continuing a completed run requires a follow-up user instruction');
+      // A new follow-up goal on a completed organization starts a fresh per-goal budget window while keeping warm specialist histories.
+      this.usage.inputTokens = 0;
+      this.usage.outputTokens = 0;
+      this.usage.totalTokens = 0;
+      delete this.usage.cachedInputTokens;
+      delete this.usage.reasoningTokens;
+      for (const u of this.actorUsage.values()) {
+        u.inputTokens = 0; u.outputTokens = 0; u.totalTokens = 0;
+        delete u.cachedInputTokens; delete u.reasoningTokens;
+      }
+      this.turns = 0;
+      this.lastRequestTokens = 0;
+    }
     this.tokensExhausted = this.usage.totalTokens >= this.limits.maxTokens;
     this.tokenWarned = this.limits.warnTokens > 0 && this.usage.totalTokens >= this.limits.warnTokens;
     if (this.tokensExhausted) {
@@ -644,14 +669,10 @@ export class Runtime implements RuntimePort {
     if (this.turns >= this.limits.maxTurns) {
       throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns to resume`);
     }
-    const previousPhase = this.phase;
     if (previousPhase === 'waiting') {
       if (!input?.trim()) throw new Error('Resuming a waiting run requires a user answer');
       this.emit({ type: 'runtime.resume', minionId: this.askingActor ?? this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
       return this.resume(input);
-    }
-    if (previousPhase === 'completed') {
-      if (!input?.trim()) throw new Error('Continuing a completed run requires a follow-up user instruction');
     }
     this.phase = 'running';
     this.output = undefined;
@@ -809,6 +830,8 @@ export class Runtime implements RuntimePort {
             const parts: string[] = [minion.status];
             if (pending) parts.push(`${pending} queued`);
             if (runtime.mail.connected(id, minion.id)) parts.push('contact');
+            const files = runtime.filesOf(minion.id);
+            if (files.length) parts.push(`files: ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`);
             return `${minion.id} "${clip(minion.name, 30)}" (${parts.join(', ')})`;
           });
           if (peers.length > 12) items.push(`+${peers.length - 12} more`);
@@ -910,8 +933,14 @@ export class Runtime implements RuntimePort {
   private schedulable(actor: Actor): boolean {
     return actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && this.mail.pending(actor.minion.id) > 0;
   }
+  private filesOf(minionId: string): string[] {
+    const live = this.options.touchedFiles?.(minionId) ?? [];
+    const prior = this.priorTouched.get(minionId);
+    if (!prior?.size) return live;
+    return [...new Set([...prior, ...live])].sort();
+  }
   private formatTouched(minionId: string): string | undefined {
-    const files = this.options.touchedFiles?.(minionId);
+    const files = this.filesOf(minionId);
     if (!files?.length) return undefined;
     return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
   }
@@ -1062,6 +1091,9 @@ export class Runtime implements RuntimePort {
     if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {
       throw new Error('Minion requires a name, model and instructions');
     }
+    if (spec.thinkingLevel !== undefined && (typeof spec.thinkingLevel !== 'string' || !spec.thinkingLevel.trim())) {
+      throw new Error('Minion thinkingLevel must be a nonempty string');
+    }
     if (this.validModels && !this.validModels.has(spec.model)) {
       throw new Error(`Unknown model alias "${spec.model}". Configured aliases: ${[...this.validModels].join(', ')}`);
     }
@@ -1189,6 +1221,11 @@ export class Runtime implements RuntimePort {
           ...(a.waitReported?.size ? { waitReported: [...a.waitReported] } : {}),
         }]),
     );
+    const touchedByMinion = Object.fromEntries(
+      [...this.actors.keys()]
+        .map(id => [id, this.filesOf(id)] as const)
+        .filter(([, files]) => files.length > 0),
+    );
     const state: JsonObject = {
       rootId: this.root, status: this.phase, minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage,
@@ -1197,6 +1234,7 @@ export class Runtime implements RuntimePort {
       queuedMessages: queued,
       ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
       ...(Object.keys(waitStates).length ? { waitStates } : {}),
+      ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
       deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
       limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted },
       deadlockWakeups: this.deadlockWakeups,

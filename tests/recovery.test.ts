@@ -946,3 +946,68 @@ test('Runtime.hydrate preserves org.wait and waitFor across delegated client-lia
   assert.deepEqual(wakeOrder, ['liaison', 'planner']);
   assert.match(plannerInbox, /Confirmed brief: 18 people, budget <= 36000 RMB/);
 });
+
+test('living-org multi-turn continueRun resets per-goal budget, retains touchedByMinion in teamSummary, and supports org.send multicast + per-minion thinkingLevel', async () => {
+  let savedTurn1: JsonObject = {};
+  const touched = new Map<string, string[]>([['minion-1', ['LAUNCH_POST.md']], ['minion-2', ['FAQ.md']]]);
+  const seenThinking = new Map<string, string | undefined>();
+  const r1 = make(async ctx => {
+    seenThinking.set(ctx.minion.name, ctx.minion.thinkingLevel);
+    ctx.emit({ type: 'model.complete', usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } });
+    if (ctx.minion.name === 'root') {
+      await r1.spawnTeam(ctx.minion.id, [
+        spec('post-writer', { thinkingLevel: 'none', capabilities: [], initialMessage: 'write post' }),
+        spec('faq-writer', { thinkingLevel: 'none', capabilities: [], initialMessage: 'write faq' }),
+        spec('verifier', { thinkingLevel: 'high', capabilities: only('org.complete'), waitFor: ['post-writer', 'faq-writer'], initialMessage: 'verify' }),
+      ], { stepBack: true });
+      return {};
+    }
+    if (ctx.minion.name === 'verifier') {
+      r1.complete(ctx.minion.id, 'turn 1 done');
+      return {};
+    }
+    return { text: `${ctx.minion.name} done` };
+  }, { limits: { maxTokens: 350, warnTokens: 320 }, touchedFiles: id => touched.get(id) ?? [], persistState: s => { savedTurn1 = s; } });
+  await r1.start(spec('root', { thinkingLevel: 'high' }));
+  const res1 = await r1.run();
+  assert.equal(res1.status, 'completed');
+  assert.equal(res1.usage.totalTokens, 400); // Exceeded 350 on final step in Turn 1!
+  assert.equal(seenThinking.get('root'), 'high');
+  assert.equal(seenThinking.get('post-writer'), 'none');
+  assert.equal(seenThinking.get('verifier'), 'high');
+
+  // Turn 2: Hydrate completed state where Turn 1 used 400/350 tokens — continueRun MUST start a fresh per-goal budget window,
+  // expose owned files in teamSummary, and allow org.send({ toIds, yield: true }) multicast + org.configure thinkingLevel!
+  let rootSummaryOnTurn2 = '';
+  const turn2Wakes: string[] = [];
+  let r2!: Runtime;
+  r2 = Runtime.hydrate(savedTurn1, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        turn2Wakes.push(ctx.minion.name);
+        if (ctx.minion.name === 'root') {
+          rootSummaryOnTurn2 = ctx.teamSummary?.() ?? '';
+          await r2.configure(ctx.minion.id, 'post-writer', { thinkingLevel: 'light' });
+          await ctx.invoke('org.send', { toIds: ['post-writer', 'faq-writer'], content: 'Update pricing to $12/mo', yield: true });
+          return {};
+        }
+        if (ctx.minion.name === 'post-writer') {
+          assert.equal(ctx.minion.thinkingLevel, 'light');
+          return { text: 'post updated' };
+        }
+        if (ctx.minion.name === 'faq-writer') {
+          r2.complete('minion-0', 'turn 2 delivered');
+          return { text: 'faq updated' };
+        }
+        return {};
+      },
+    },
+  });
+  const res2 = await r2.continueRun('Pricing changed to $12/mo');
+  assert.equal(res2.status, 'completed');
+  assert.equal(res2.output, 'turn 2 delivered');
+  assert.match(rootSummaryOnTurn2, /minion-1 "post-writer".*files: LAUNCH_POST\.md/);
+  assert.match(rootSummaryOnTurn2, /minion-2 "faq-writer".*files: FAQ\.md/);
+  assert.ok(turn2Wakes.includes('post-writer') && turn2Wakes.includes('faq-writer'));
+});

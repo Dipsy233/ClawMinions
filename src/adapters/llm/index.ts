@@ -258,14 +258,18 @@ export class OpenAIAdapter implements ModelAdapter {
     for (let i = request.messages.length - 1; i >= 0; i--) {
       if (request.messages[i]!.role === 'user') { lastUserIndex = i; break; }
     }
+    const rawThinking = request.thinkingLevel !== undefined ? request.thinkingLevel : config.thinkingLevel;
+    const effectiveThinking = rawThinking !== undefined && rawThinking.trim().toLowerCase() !== 'none'
+      ? rawThinking
+      : undefined;
     const body: JsonObject = {
       ...(isObject(config.requestOptions) ? config.requestOptions : {}),
       model: config.model,
       messages: request.messages.map((message, index) => toWireMessage(message, index > lastUserIndex, toWire)),
       stream: useStream,
       ...(useStream ? { stream_options: { include_usage: true } } : {}),
-      ...(config.thinkingLevel !== undefined
-        ? { [config.thinkingField?.trim() || 'reasoning_effort']: config.thinkingLevel }
+      ...(effectiveThinking !== undefined
+        ? { [config.thinkingField?.trim() || 'reasoning_effort']: effectiveThinking }
         : {}),
     };
     if (request.capabilities.length) {
