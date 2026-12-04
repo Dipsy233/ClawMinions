@@ -1,8 +1,27 @@
 {
-  "defaultModel": "primary",
+  "defaultModel": "planner",
   "models": {
-    "primary": {
-      "model": "your-model-name",
+    "planner": {
+      "model": "your-strong-model",
+      "description": "High-reasoning tier for requirement triage, architecture planning, and complex diagnosis",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "thinkingLevel": "high",
+      "inputCostPerMillion": 0,
+      "outputCostPerMillion": 0
+    },
+    "manager": {
+      "model": "your-balanced-model",
+      "description": "Balanced tier for sub-team coordination, cross-module integration, and acceptance verification",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "thinkingLevel": "light",
+      "inputCostPerMillion": 0,
+      "outputCostPerMillion": 0
+    },
+    "worker": {
+      "model": "your-fast-model",
+      "description": "Fast execution tier for scoped implementation, unit fixes, and documentation",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
       "inputCostPerMillion": 0,

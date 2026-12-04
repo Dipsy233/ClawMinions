@@ -2,6 +2,13 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.15 (2026-12-04)
+
+- **用户自定义模型分级别名与底层推理参数解耦**：
+  - 移除 Agent 侧全部 `thinkingLevel` 接口（`MinionSpec.thinkingLevel`、`ModelRequest.thinkingLevel`、`ModelConfig.thinkingLevels`、`org.spawn`/`org.spawn_team`/`org.configure` 中的 `thinkingLevel` 字段及 CLI 全局 `--thinking-level`/`--thinking-field` 覆盖），不再让模型直接选择或感知底层思考等级；
+  - 模型型号、思考等级（`thinkingLevel` / `thinkingField`）、专有请求参数（`requestOptions`）、网关地址与成本描述统一收敛至用户在 `claw.config.json` 中自定义的模型别名（如 `planner` / `manager` / `worker` 或 `high` / `medium` / `low`）；
+  - `buildModelHints` 仅向拥有委派权的成员展示用户配置的别名说明（`description`）与相对成本提示，总包与子主管仅通过选择 `model: "<alias>"` 按角色职责完成分级调度，且运行账本 `byModel` 天然按用户定义档位独立统计开销（`003` 四包并发修复实测 `121.6s` 一次全绿通过，总包 `planner` 自动将模块实现分配给 `worker`、验收整合分配给 `manager`）。
+
 ## 0.0.14 (2026-12-04)
 
 - **由四阶高拟真梯度实测（`011`–`014`）驱动的五项内核与协议加固**：

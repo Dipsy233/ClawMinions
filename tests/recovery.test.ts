@@ -947,18 +947,18 @@ test('Runtime.hydrate preserves org.wait and waitFor across delegated client-lia
   assert.match(plannerInbox, /Confirmed brief: 18 people, budget <= 36000 RMB/);
 });
 
-test('living-org multi-turn continueRun resets per-goal budget, retains touchedByMinion in teamSummary, and supports org.send multicast + per-minion thinkingLevel', async () => {
+test('living-org multi-turn continueRun resets per-goal budget, retains touchedByMinion in teamSummary, and supports org.send multicast + user-defined tiered model aliases', async () => {
   let savedTurn1: JsonObject = {};
   const touched = new Map<string, string[]>([['minion-1', ['LAUNCH_POST.md']], ['minion-2', ['FAQ.md']]]);
-  const seenThinking = new Map<string, string | undefined>();
+  const seenModels = new Map<string, string>();
   const r1 = make(async ctx => {
-    seenThinking.set(ctx.minion.name, ctx.minion.thinkingLevel);
+    seenModels.set(ctx.minion.name, ctx.minion.model);
     ctx.emit({ type: 'model.complete', usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 } });
     if (ctx.minion.name === 'root') {
       await r1.spawnTeam(ctx.minion.id, [
-        spec('post-writer', { thinkingLevel: 'none', capabilities: [], initialMessage: 'write post' }),
-        spec('faq-writer', { thinkingLevel: 'none', capabilities: [], initialMessage: 'write faq' }),
-        spec('verifier', { thinkingLevel: 'high', capabilities: only('org.complete'), waitFor: ['post-writer', 'faq-writer'], initialMessage: 'verify' }),
+        spec('post-writer', { model: 'worker', capabilities: [], initialMessage: 'write post' }),
+        spec('faq-writer', { model: 'worker', capabilities: [], initialMessage: 'write faq' }),
+        spec('verifier', { model: 'manager', capabilities: only('org.complete'), waitFor: ['post-writer', 'faq-writer'], initialMessage: 'verify' }),
       ], { stepBack: true });
       return {};
     }
@@ -967,33 +967,34 @@ test('living-org multi-turn continueRun resets per-goal budget, retains touchedB
       return {};
     }
     return { text: `${ctx.minion.name} done` };
-  }, { limits: { maxTokens: 350, warnTokens: 320 }, touchedFiles: id => touched.get(id) ?? [], persistState: s => { savedTurn1 = s; } });
-  await r1.start(spec('root', { thinkingLevel: 'high' }));
+  }, { validModels: ['planner', 'manager', 'worker'], limits: { maxTokens: 350, warnTokens: 320 }, touchedFiles: id => touched.get(id) ?? [], persistState: s => { savedTurn1 = s; } });
+  await r1.start(spec('root', { model: 'planner' }));
   const res1 = await r1.run();
   assert.equal(res1.status, 'completed');
   assert.equal(res1.usage.totalTokens, 400); // Exceeded 350 on final step in Turn 1!
-  assert.equal(seenThinking.get('root'), 'high');
-  assert.equal(seenThinking.get('post-writer'), 'none');
-  assert.equal(seenThinking.get('verifier'), 'high');
+  assert.equal(seenModels.get('root'), 'planner');
+  assert.equal(seenModels.get('post-writer'), 'worker');
+  assert.equal(seenModels.get('verifier'), 'manager');
 
   // Turn 2: Hydrate completed state where Turn 1 used 400/350 tokens — continueRun MUST start a fresh per-goal budget window,
-  // expose owned files in teamSummary, and allow org.send({ toIds, yield: true }) multicast + org.configure thinkingLevel!
+  // expose owned files in teamSummary, and allow org.send({ toIds, yield: true }) multicast + org.configure model alias tier!
   let rootSummaryOnTurn2 = '';
   const turn2Wakes: string[] = [];
   let r2!: Runtime;
   r2 = Runtime.hydrate(savedTurn1, {
     workspace: process.cwd(), capabilities,
+    validModels: ['planner', 'manager', 'worker'],
     runner: {
       run: async ctx => {
         turn2Wakes.push(ctx.minion.name);
         if (ctx.minion.name === 'root') {
           rootSummaryOnTurn2 = ctx.teamSummary?.() ?? '';
-          await r2.configure(ctx.minion.id, 'post-writer', { thinkingLevel: 'light' });
+          await r2.configure(ctx.minion.id, 'post-writer', { model: 'manager' });
           await ctx.invoke('org.send', { toIds: ['post-writer', 'faq-writer'], content: 'Update pricing to $12/mo', yield: true });
           return {};
         }
         if (ctx.minion.name === 'post-writer') {
-          assert.equal(ctx.minion.thinkingLevel, 'light');
+          assert.equal(ctx.minion.model, 'manager');
           return { text: 'post updated' };
         }
         if (ctx.minion.name === 'faq-writer') {
