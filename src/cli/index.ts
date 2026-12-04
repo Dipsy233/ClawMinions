@@ -22,6 +22,8 @@ import {
 import type { JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
 import { loadConfig } from './config.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
+import { launchCliTui, loadUserSkinConfig, watchRunTui, type CharsetMode } from '../tui/index.js';
+import type { PanelId } from '../tui/ui/top-bar.js';
 
 export interface MainOptions {
   /** Optional interactive TUI presentation host used when interactive TTY and !--plain && !--verbose. */
@@ -73,12 +75,16 @@ export function buildModelHints(models: Record<string, ModelConfig>): Record<str
   return Object.keys(hints).length ? hints : undefined;
 }
 
-const VALUE_OPTIONS = new Set(['--config', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin']);
+const VALUE_OPTIONS = new Set([
+  '--config', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin',
+  '--skin', '--avatar', '--speed', '--dump',
+]);
 
 const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
-Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--plugin path] [--log path] [--plain] [--verbose] [--] "goal"
-       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--plugin path] [--log path] [--plain] [--verbose] [--] ["answer or follow-up"]
+Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--skin pink|yellow|green|path] [--avatar kaomoji|claw|minimal|none] [--plugin path] [--log path] [--plain] [--verbose] [--] "goal"
+       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--skin pink|yellow|green|path] [--plain] [--verbose] [--] ["answer or follow-up"]
+       clawminions watch [runDir|latest|mock] [--workspace path] [--skin pink|yellow|green|path] [--avatar preset] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        npm start -- --config claw.config.local.json "goal"
 
@@ -87,6 +93,10 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: config or noop)
   --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
+  --skin theme|path  TUI theme ('pink' | 'yellow' | 'green') or custom JSON skin file (default: pink)
+  --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
+  --ascii / --unicode Force TUI character set (auto-detected by default)
+  --no-bell          Disable terminal bell on org.ask_user pause
   --plugin path      Load an extension plugin module (repeatable; also configurable via config.plugins)
   --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path
@@ -105,7 +115,13 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
   const preDashEnd = args.indexOf('--');
   const preDash = preDashEnd >= 0 ? args.slice(0, preDashEnd) : args;
   if (preDash.includes('--help') || preDash.includes('-h')) { stdout.write(help); return 0; }
-  const mode = args[0] === 'trace' ? 'trace' : args[0] === 'resume' ? 'resume' : 'run';
+  const mode = args[0] === 'trace'
+    ? 'trace'
+    : args[0] === 'watch'
+      ? 'watch'
+      : args[0] === 'resume'
+        ? 'resume'
+        : 'run';
   const rawArgs = mode === 'run' ? args : args.slice(1);
   let configPath = 'claw.config.local.json';
   let workspace = process.cwd();
@@ -113,6 +129,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
   let maxTokensOverride: number | undefined;
   let logPathOverride: string | undefined;
   let htmlPath: string | undefined;
+  let skinArg: string | undefined;
+  let avatarOverride: string | undefined;
+  let charsetOverride: CharsetMode | undefined;
+  let noBell = false;
+  let watchSpeed: number | undefined;
+  let dumpPanel: PanelId | 'receipt' | undefined;
   let verbose = false;
   let plain = false;
   let optionsEnded = false;
@@ -124,6 +146,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     if (arg === '--') { optionsEnded = true; continue; }
     if (arg === '--verbose') { verbose = true; continue; }
     if (arg === '--plain') { plain = true; continue; }
+    if (arg === '--ascii') { charsetOverride = 'ascii'; continue; }
+    if (arg === '--unicode') { charsetOverride = 'unicode'; continue; }
+    if (arg === '--no-bell') { noBell = true; continue; }
     if (arg.startsWith('--verbose=')) {
       const flag = arg.slice('--verbose='.length);
       if (flag === 'true' || flag === '1') { verbose = true; continue; }
@@ -153,6 +178,15 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (optName === '--log') logPathOverride = resolve(value);
       if (optName === '--html') htmlPath = resolve(value);
       if (optName === '--plugin') cliPluginPaths.push(value);
+      if (optName === '--skin') skinArg = value.trim();
+      if (optName === '--avatar') avatarOverride = value.trim();
+      if (optName === '--speed') watchSpeed = Math.max(0.1, Number(value) || 1);
+      if (optName === '--dump') {
+        if (!['chat', 'tree', 'stats', 'diff', 'receipt'].includes(value)) {
+          throw new Error('--dump must be chat, tree, stats, diff, or receipt');
+        }
+        dumpPanel = value as PanelId | 'receipt';
+      }
       if (optName === '--max-tokens') {
         const parsed = Number(value);
         if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error('--max-tokens must be a positive integer');
@@ -162,6 +196,19 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     }
     if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
     positional.push(arg);
+  }
+  if (mode === 'watch') {
+    await watchRunTui({
+      target: positional[0],
+      workspace,
+      skinArg,
+      avatarOverride,
+      charsetOverride,
+      noBell,
+      speed: watchSpeed,
+      dumpPanel,
+    });
+    return 0;
   }
   if (mode === 'trace') {
     const runDir = await resolveRunDirectory(positional[0], workspace);
@@ -243,13 +290,20 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       return `[${event.type}]${actor}\n`;
     };
 
+    const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell)
+      ? await loadUserSkinConfig({ workspace, skinArg, avatarOverride, charsetOverride, noBell })
+      : undefined;
+    const activeTuiHost: CliTuiHost = mainOptions.tui
+      ?? pluginRegistry.tuiHost
+      ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
+
     const isInteractive = mainOptions.isTTY ?? Boolean(stdin.isTTY && stdout.isTTY);
-    const useTui = Boolean(pluginRegistry.tuiHost && isInteractive && !plain && !verbose);
+    const useTui = Boolean(isInteractive && !plain && !verbose);
     const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
     const tuiStateListeners = new Set<(state: Record<string, unknown>) => void>();
     const earlyTuiEvents: Array<RuntimeEvent & { runId?: string }> = [];
     let tuiEventSubscribed = false;
-    let latestPersistedState: Record<string, unknown> | undefined;
+    let latestPersistedState: Record<string, unknown> | undefined = hydratedState;
 
     const logObserver = (event: RuntimeEvent & { runId?: string }): void => {
       for (const listener of pluginRegistry.eventListeners) {
@@ -332,9 +386,13 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       runtime = hydratedState ? Runtime.hydrate(hydratedState, runtimeOptions) : new Runtime(runtimeOptions);
       const activeRuntime = runtime;
 
-      if (useTui && pluginRegistry.tuiHost) {
+      if (useTui) {
+        if (hydratedState && typeof hydratedState.status === 'string') {
+          finalStatus = hydratedState.status;
+        }
         let activeTurn: Promise<RuntimeResult> | undefined;
         let latestResult: RuntimeResult | undefined;
+        let pendingHydratedWaiting = Boolean(hydratedState && !goal && hydratedState.status === 'waiting');
         const trackTurn = (promise: Promise<RuntimeResult>): Promise<RuntimeResult> => {
           const tracked = promise.then(res => {
             latestResult = res;
@@ -376,10 +434,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             return () => { tuiStateListeners.delete(listener); };
           },
           replyQuestion: async answer => {
+            if (pendingHydratedWaiting) {
+              pendingHydratedWaiting = false;
+              await trackTurn(activeRuntime.continueRun(answer, {
+                ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+                resumedFrom: resumedFromRunId,
+              }));
+              return;
+            }
             await trackTurn(activeRuntime.resume(answer));
           },
           continueRun: async (followUp, overrides) => {
-            await trackTurn(activeRuntime.continueRun(followUp, overrides));
+            await trackTurn(activeRuntime.continueRun(followUp, {
+              ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+              ...(resumedFromRunId ? { resumedFrom: resumedFromRunId } : {}),
+              ...overrides,
+            }));
           },
           sendFromUser: (content, targetId) => {
             activeRuntime.sendFromUser(content, targetId);
@@ -389,12 +459,15 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           },
         };
         // Start TUI before runtime.start() so subscribers catch frame-0 runtime.start & root minion.spawn events.
-        const tuiPromise = pluginRegistry.tuiHost(bridge);
+        const tuiPromise = activeTuiHost(bridge);
         if (hydratedState) {
-          void trackTurn(activeRuntime.continueRun(goal || undefined, {
-            ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
-            resumedFrom: resumedFromRunId,
-          })).catch(() => {});
+          const needsUserTextFirst = !goal && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
+          if (!needsUserTextFirst) {
+            void trackTurn(activeRuntime.continueRun(goal || undefined, {
+              ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+              resumedFrom: resumedFromRunId,
+            })).catch(() => {});
+          }
         } else {
           const promptPath = config.promptFile ? resolve(config.promptFile) : fileURLToPath(new URL('../prompts/prime.txt', import.meta.url));
           const instructions = await readFile(promptPath, 'utf8');

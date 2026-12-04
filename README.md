@@ -163,11 +163,15 @@ node dist/cli/index.js --config claw.config.local.json "你的目标"
 # 跨进程断点续跑（支持 waiting 澄清答复、stopped 提预算续跑、completed 活体组织多轮续写）：
 node dist/cli/index.js resume latest --config claw.config.local.json "补充说明或新一轮目标"
 
+# 旁路观察运行账本或免 API Key 体验内置 TUI 演示（支持 pink / yellow / green 三款主题与颜文字徽章）：
+node dist/cli/index.js watch latest --skin pink
+node dist/cli/index.js watch mock --skin yellow
+
 # 离线分析运行轨迹（输出终端并发泳道、Top 5 瓶颈步、KV 缓存骤降告警及可选单文件 HTML 甘特报告）：
 node dist/cli/index.js trace latest --html report.html
 ```
 
-配置中的 `apiKeyEnv` 指定读取哪个环境变量（自动加载当前目录 `.env`，不覆盖已有环境变量；本地无认证兼容服务可省略）。CLI 支持 `--opt=value`、`--` 结束选项模式、`--plugin <path>` 显式加载扩展模块与 `--plain` 强制纯文本静默模式，启动时会先静态校验配置字段并检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"`（或插件注册的自定义模式）或传 `--snapshot git-shadow`。若在配置中声明 `mcpServers`（支持 `stdio` 与 Streamable HTTP），工具默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销。未挂载 TUI 宿主或传入 `--plain` / 非 TTY 时，终端默认静默克制（仅输出澄清提问、最终交付正文和 3 行摘要），带时间戳的可读事件流始终落盘至 `.claw/runs/<runId>/run.log`（可用 `--log <path>` 额外同步、`--verbose` 实时镜像到 `stderr`）；`--help` 不访问模型。
+配置中的 `apiKeyEnv` 指定读取哪个环境变量（自动加载当前目录 `.env`，不覆盖已有环境变量；本地无认证兼容服务可省略）。CLI 支持 `--opt=value`、`--` 结束选项模式、`--plugin <path>` 显式加载扩展模块、`--skin <pink|yellow|green|path>` / `config.ui` 个性化皮肤与 `--plain` 强制纯文本静默模式，启动时会先静态校验配置字段并检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"`（或插件注册的自定义模式）或传 `--snapshot git-shadow`。若在配置中声明 `mcpServers`（支持 `stdio` 与 Streamable HTTP），工具默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销。交互式 TTY 默认启用零依赖差分全屏 TUI（支持同进程澄清答复、运行中无损插话、交付后原班热缓存追单及 `a`/`T` 实时切换头像与配色）；传入 `--plain`、`--verbose` 或在非 TTY 子进程环境下自动退化为静默纯文本输出（仅输出澄清提问、最终交付正文和 3 行摘要），带时间戳的可读事件流始终落盘至 `.claw/runs/<runId>/run.log`（可用 `--log <path>` 额外同步）；`--help` 不访问模型。
 
 ### 真实黑盒测试环境（独立仓库 `clawminionstest`）
 

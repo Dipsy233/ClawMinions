@@ -1,0 +1,171 @@
+import type { ClawPlugin, CliRuntimeBridge, CliTuiHost } from '../host/index.js';
+import { Store } from './state/store.js';
+import { BridgeSource } from './source/bridge-source.js';
+import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';
+import { MockSource } from './source/mock-source.js';
+import type { RunSource } from './source/types.js';
+import { loadUserSkinConfig, mergeSkinLayers, resolveSkin } from './skin/loader.js';
+import type { CharsetMode, UserSkinConfig } from './skin/types.js';
+import { createStyler } from './term/ansi.js';
+import { runTuiApp } from './ui/controller.js';
+import { renderTopBar, type PanelId } from './ui/top-bar.js';
+import { renderSquadStrip } from './ui/format.js';
+import { renderChatPanel } from './ui/chat-panel.js';
+import { renderTreePanel } from './ui/tree-panel.js';
+import { renderStatsPanel } from './ui/stats-panel.js';
+import { DiffCache, renderDiffPanel } from './ui/diff-panel.js';
+import { renderExitReceipt } from './ui/receipt.js';
+import { buildForest, flattenForest } from './model/tree.js';
+
+export type {
+  AuthoritySeals,
+  AvatarBadge,
+  AvatarContext,
+  AvatarProvider,
+  BuiltinThemeName,
+  CharsetMode,
+  GlyphSet,
+  ThemePalette,
+  UiBehaviorConfig,
+  UiSkin,
+  UserSkinConfig,
+} from './skin/types.js';
+export {
+  ASCII_GLYPHS,
+  BUILTIN_THEMES,
+  DEFAULT_ASCII_FACES,
+  DEFAULT_BEHAVIOR,
+  DEFAULT_KAOMOJI_FACES,
+  NONE_AVATAR_PROVIDER,
+  UNICODE_GLYPHS,
+  createClawAvatarProvider,
+  createKaomojiAvatarProvider,
+  createMinimalAvatarProvider,
+  listThemeNames,
+  lookupTheme,
+  registerTheme,
+  type KaomojiOptions,
+} from './skin/presets.js';
+export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin } from './skin/loader.js';
+export { Store } from './state/store.js';
+export { reduce, summarizeToolArgs } from './adapter/reduce.js';
+export { hydrateFromState } from './adapter/state.js';
+export { createStyler, detectColorDepth, Styler } from './term/ansi.js';
+export { joinColumns, padLeft, padRight, stripAnsi, truncateAnsi, visWidth, wrapAnsi } from './term/width.js';
+
+/**
+ * Built-in zero-dependency TUI host attached automatically on interactive TTY runs.
+ */
+export async function launchCliTui(
+  bridge: CliRuntimeBridge,
+  skinOverrides?: UserSkinConfig,
+): Promise<void> {
+  const loaded = await loadUserSkinConfig({
+    workspace: bridge.workspace,
+    inlineConfig: bridge.uiConfig,
+  });
+  const merged = mergeSkinLayers([loaded, skinOverrides]);
+  const skin = resolveSkin(merged);
+  const source = new BridgeSource(bridge);
+  const store = new Store(source.prices, 50);
+  await runTuiApp({ store, source, initialSkin: skin });
+}
+
+/**
+ * Create a ClawPlugin that mounts a customized TUI skin (e.g. custom AvatarProvider or ThemePalette).
+ */
+export function createTuiPlugin(skinOverrides?: UserSkinConfig): ClawPlugin {
+  const host: CliTuiHost = bridge => launchCliTui(bridge, skinOverrides);
+  return {
+    name: 'clawminions-tui',
+    setup(api) {
+      api.setTuiHost(host);
+    },
+  };
+}
+
+export interface WatchTuiOptions {
+  target?: string;
+  workspace: string;
+  skinArg?: string;
+  avatarOverride?: string;
+  charsetOverride?: CharsetMode;
+  noBell?: boolean;
+  speed?: number;
+  dumpPanel?: PanelId | 'receipt';
+}
+
+/**
+ * Watch a live/historical `.claw/runs/<runId>` directory or run the built-in `"mock"` showcase.
+ */
+export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
+  const skinCfg = await loadUserSkinConfig({
+    workspace: options.workspace,
+    skinArg: options.skinArg,
+    avatarOverride: options.avatarOverride,
+    charsetOverride: options.charsetOverride,
+    noBell: options.noBell,
+  });
+
+  const isMock = options.target === 'mock';
+  const source: RunSource = isMock
+    ? new MockSource({
+        speed: options.dumpPanel ? 200 : (options.speed ?? 1),
+        autoReply: Boolean(options.dumpPanel) || !process.stdin.isTTY,
+        workspace: options.workspace,
+      })
+    : new TelemetrySource(
+        await resolveWatchRunDir(options.target, options.workspace),
+        options.workspace,
+        await loadOptionalPrices(options.workspace),
+      );
+
+  if (options.dumpPanel) {
+    const skin = resolveSkin(skinCfg);
+    const styler = createStyler(skin);
+    const store = new Store(source.prices ?? {}, 10);
+    if (source instanceof MockSource) {
+      await new Promise<void>(done => {
+        void source.start(e => {
+          store.apply(e);
+          if (e.type === 'runtime.complete' || e.type === 'runtime.stop') {
+            source.stop();
+            done();
+          }
+        });
+      });
+    } else {
+      await source.start(store.apply, store.hydrate);
+      source.stop();
+    }
+    store.flush();
+    const v = store.getSnapshot().view;
+    if (options.dumpPanel === 'receipt') {
+      process.stdout.write(renderExitReceipt(v, skin, styler, { sourceLabel: source.label, hosted: false }));
+      return;
+    }
+    const cols = Math.max(96, process.stdout.columns ?? 112);
+    const bodyH = 22;
+    const lines: string[] = [
+      renderTopBar(v, options.dumpPanel, skin, styler, 0, cols),
+      renderSquadStrip(v, skin, styler, 0, cols),
+      styler.fg('border', '─'.repeat(cols)),
+    ];
+    if (options.dumpPanel === 'chat') {
+      lines.push(...renderChatPanel(v, 'root', 0, skin.behavior.defaultSort, true, skin, styler, 0, cols, bodyH).lines);
+    } else if (options.dumpPanel === 'tree') {
+      const rows = flattenForest(buildForest(v), new Set(), skin.glyphs, 'all');
+      lines.push(...renderTreePanel(v, rows, Math.min(2, rows.length - 1), new Set(), false, 'all', skin, styler, 0, cols, bodyH));
+    } else if (options.dumpPanel === 'stats') {
+      lines.push(...renderStatsPanel(v, skin, styler, cols, bodyH));
+    } else {
+      lines.push(...renderDiffPanel(v, source.workspace, new DiffCache(), 0, 0, () => {}, skin, styler, cols, bodyH).lines);
+    }
+    process.stdout.write(lines.join('\n') + '\n');
+    return;
+  }
+
+  const skin = resolveSkin(skinCfg);
+  const store = new Store(source.prices ?? {});
+  await runTuiApp({ store, source, initialSkin: skin });
+}

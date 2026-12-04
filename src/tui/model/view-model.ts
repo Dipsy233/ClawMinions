@@ -1,0 +1,202 @@
+export type MemberStatus =
+  | 'running'
+  | 'queued'
+  | 'waiting'
+  | 'idle'
+  | 'done'
+  | 'retry'
+  | 'failed'
+  | 'retired';
+
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cached: number;
+  reasoning: number;
+  total: number;
+}
+
+export interface CapabilityGrantView {
+  name: string;
+  delegable: boolean;
+  deferred: boolean;
+}
+
+export interface WaitStateView {
+  waitingFor: string[];
+  waitTargets: string[];
+  waitReported: string[];
+  mode: 'all' | 'any';
+}
+
+export interface SpanView {
+  kind: 'wake' | 'model' | 'tool';
+  startMs: number;
+  endMs: number;
+  label: string;
+  failed?: boolean;
+}
+
+export interface Member {
+  id: string;
+  name: string;
+  parentId: string | null;
+  spawnedBy?: string;
+  model: string;
+  status: MemberStatus;
+  stepBack: boolean;
+  capabilities: CapabilityGrantView[];
+  writablePaths: string[];
+  contacts: string[];
+  touchedFiles: string[];
+  pendingMail: number;
+  waitState?: WaitStateView;
+  instructions?: string;
+  note?: string;
+  usage: TokenUsage;
+  cost: number;
+  savedCacheCost: number;
+  requests: number;
+  failedRequests: number;
+  retries: number;
+  tools: number;
+  toolErrors: number;
+  denials: number;
+  conflicts: number;
+  modelMs: number;
+  toolMs: number;
+  prevCached: number;
+  createdAt: number;
+  lastAt: number;
+  activity?: string;
+  lastError?: string;
+  spans: SpanView[];
+}
+
+export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'sys' | 'act' | 'warn' | 'err';
+
+export interface ConvItem {
+  seq: number;
+  at: number;
+  kind: ItemKind;
+  text: string;
+  from?: string;
+  to?: string;
+  subjectId?: string;
+  detail?: string;
+}
+
+export interface ActiveQuestion {
+  actorId?: string;
+  text: string;
+  at: number;
+  interrupted: string[];
+}
+
+export interface GateView {
+  requiredFiles: string[];
+  forbiddenPatterns: string[];
+  protectedPaths: string[];
+  command?: string;
+  status: 'armed' | 'passed' | 'rejected';
+  failures: string[];
+  reworkCount: number;
+}
+
+export interface BottleneckStepView {
+  minionId: string;
+  step: number;
+  durationMs: number;
+  tokens: number;
+  cached: number;
+}
+
+export interface CacheDropView {
+  minionId: string;
+  step: number;
+  prevCached: number;
+  currCached: number;
+}
+
+export interface RuntimeLimitsView {
+  maxMinions?: number;
+  maxConcurrent?: number;
+  maxTurns?: number;
+  maxTokens?: number;
+  warnTokens?: number;
+  maxDeadlockWakeups?: number;
+}
+
+export type RunStatus = 'idle' | 'running' | 'waiting' | 'completed' | 'stopped';
+
+export interface RunView {
+  runId?: string;
+  resumedFrom?: string;
+  round: number;
+  status: RunStatus;
+  goal: string;
+  startedAt: number;
+  lastAt: number;
+  members: Record<string, Member>;
+  order: string[];
+  items: ConvItem[];
+  seq: number;
+  question?: ActiveQuestion;
+  gate?: GateView;
+  limits: RuntimeLimitsView;
+  budget: {
+    used: number;
+    max?: number;
+    warn?: number;
+    warned: boolean;
+    exhausted: boolean;
+  };
+  cost: number;
+  savedCacheCost: number;
+  modelMs: number;
+  toolMs: number;
+  peakConcurrent: number;
+  activeWakes: Record<string, number>;
+  bottlenecks: BottleneckStepView[];
+  cacheDrops: CacheDropView[];
+  snapshots: string[];
+  deadlockWakeups: number;
+  deliveryActorId?: string;
+  deliveryOutput?: string;
+  stopReason?: string;
+}
+
+export const emptyUsage = (): TokenUsage => ({
+  input: 0,
+  output: 0,
+  cached: 0,
+  reasoning: 0,
+  total: 0,
+});
+
+export const initialView = (): RunView => {
+  const now = Date.now();
+  return {
+    round: 1,
+    status: 'idle',
+    goal: '',
+    startedAt: now,
+    lastAt: 0,
+    members: {},
+    order: [],
+    items: [],
+    seq: 0,
+    limits: {},
+    budget: { used: 0, warned: false, exhausted: false },
+    cost: 0,
+    savedCacheCost: 0,
+    modelMs: 0,
+    toolMs: 0,
+    peakConcurrent: 0,
+    activeWakes: {},
+    bottlenecks: [],
+    cacheDrops: [],
+    snapshots: [],
+    deadlockWakeups: 0,
+  };
+};

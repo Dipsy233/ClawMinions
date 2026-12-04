@@ -63,3 +63,30 @@ export {
 export { loadConfig, type ClawConfig } from './cli/config.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
 export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';
+export {
+  BUILTIN_THEMES,
+  createClawAvatarProvider,
+  createKaomojiAvatarProvider,
+  createMinimalAvatarProvider,
+  createTuiPlugin,
+  launchCliTui,
+  listThemeNames,
+  loadUserSkinConfig,
+  lookupTheme,
+  registerTheme,
+  resolveSkin,
+  watchRunTui,
+  type AuthoritySeals,
+  type AvatarBadge,
+  type AvatarContext,
+  type AvatarProvider,
+  type BuiltinThemeName,
+  type CharsetMode,
+  type GlyphSet,
+  type KaomojiOptions,
+  type ThemePalette,
+  type UiBehaviorConfig,
+  type UiSkin,
+  type UserSkinConfig,
+  type WatchTuiOptions,
+} from './tui/index.js';
