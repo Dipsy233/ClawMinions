@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { accessSync, constants, createReadStream } from 'node:fs';
 import { mkdir, opendir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -48,7 +49,7 @@ const IGNORED_TREE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage'])
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
 
-async function localPath(workspace: string, input: string): Promise<string> {
+export async function localPath(workspace: string, input: string): Promise<string> {
   const root = await realpath(workspace);
   const target = path.resolve(root, input);
   const relative = path.relative(root, target);
@@ -228,6 +229,13 @@ export class WorkspaceTracker {
     return set ? [...set].sort() : [];
   }
 
+  /** Return sorted union of relative POSIX paths written/edited across all minions. */
+  allTouchedFiles(): string[] {
+    const all = new Set<string>();
+    for (const set of this.touched.values()) for (const p of set) all.add(p);
+    return [...all].sort();
+  }
+
   /** Seed historical per-minion file ownership from a persisted state.json snapshot on multi-turn resume. */
   hydrateTouched(snapshot?: unknown): void {
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
@@ -242,6 +250,94 @@ export class WorkspaceTracker {
   /** Clear version/writer state after a workspace snapshot restore so post-rollback edits do not hit stale conflicts. */
   resetConflicts(): void {
     this.files.clear();
+  }
+}
+
+export function matchesPathPattern(relPosixPath: string, rawPattern: string): boolean {
+  const rel = relPosixPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  const pat = rawPattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').replace(/\/+$/, '');
+  if (!pat || pat === '.' || pat === '**') return true;
+  const flags = process.platform === 'win32' ? 'i' : '';
+  if (!pat.includes('*') && !pat.includes('?')) {
+    if (flags) {
+      const lowerRel = rel.toLowerCase();
+      const lowerPat = pat.toLowerCase();
+      return lowerRel === lowerPat || lowerRel.startsWith(`${lowerPat}/`);
+    }
+    return rel === pat || rel.startsWith(`${pat}/`);
+  }
+  const regexBody = pat
+    .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\/\*\*\//g, '__GLOBSTAR_MID__')
+    .replace(/^\*\*\//, '__GLOBSTAR_LEAD__')
+    .replace(/\/\*\*$/, '__GLOBSTAR_TAIL__')
+    .replace(/\*\*/g, '__GLOBSTAR_ANY__')
+    .replace(/\*/g, '[^/]*')
+    .replace(/\?/g, '[^/]')
+    .replace(/__GLOBSTAR_MID__/g, '(?:/.+)?/')
+    .replace(/__GLOBSTAR_LEAD__/g, '(?:.+/)?')
+    .replace(/__GLOBSTAR_TAIL__/g, '(?:/.*)?')
+    .replace(/__GLOBSTAR_ANY__/g, '.*');
+  return new RegExp(`^${regexBody}$`, flags).test(rel);
+}
+
+export function isPathAllowedByScope(relPosixPath: string, writablePaths: string[]): boolean {
+  const includes: string[] = [];
+  const excludes: string[] = [];
+  for (const raw of writablePaths) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (trimmed.startsWith('!')) {
+      const neg = trimmed.slice(1).trim();
+      if (neg) excludes.push(neg);
+    } else {
+      includes.push(trimmed);
+    }
+  }
+  if (excludes.some(pat => matchesPathPattern(relPosixPath, pat))) return false;
+  if (!includes.length) return true;
+  return includes.some(pat => matchesPathPattern(relPosixPath, pat));
+}
+
+export async function snapshotProtectedDigests(
+  workspace: string,
+  patterns: string[],
+  signal: AbortSignal,
+): Promise<Record<string, string>> {
+  const digests: Record<string, string> = {};
+  if (!patterns.length) return digests;
+  const root = await realpath(workspace);
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for await (const entry of await opendir(dir)) {
+      checkAbort(signal);
+      const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+      if (RESERVED_DIRS.has(comparableName) || entry.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!IGNORED_TREE_DIRS.has(comparableName)) await walk(full, rel);
+      } else if (entry.isFile() && patterns.some(pat => matchesPathPattern(rel, pat))) {
+        const buf = await readFile(full, { signal });
+        digests[rel] = createHash('sha256').update(buf).digest('hex');
+      }
+    }
+  };
+  await walk(root, '');
+  return digests;
+}
+
+function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void {
+  const scope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
+  if (scope?.length && !isPathAllowedByScope(relPosixPath, scope)) {
+    throw new Error(
+      `Write scope violation: "${relPosixPath}" is outside your assigned writablePaths [${scope.join(', ')}]. Stay within your assigned scope or report to your manager.`,
+    );
+  }
+  const gate = ctx.runtime?.getGate?.();
+  if (gate?.protectedPaths?.length && gate.protectedPaths.some(pat => matchesPathPattern(relPosixPath, pat))) {
+    throw new Error(
+      `Protected path violation: "${relPosixPath}" is locked by acceptance gate protectedPaths [${gate.protectedPaths.join(', ')}] and must not be modified.`,
+    );
   }
 }
 
@@ -321,6 +417,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const file = await localPath(ctx.workspace, rawPath);
       const content = textArg(args, 'content');
       const rel = await relPosix(ctx.workspace, file);
+      assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
         await mkdir(path.dirname(file), { recursive: true });
@@ -359,6 +456,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         ops.push({ oldText: textArg(args, 'oldText'), newText: textArg(args, 'newText'), replaceAll: args.replaceAll === true });
       }
       const rel = await relPosix(ctx.workspace, file);
+      assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
@@ -489,7 +587,16 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   ];
 }
 
-async function runShell(command: string, ctx: CapabilityContext, timeoutMs: number, limit: number): Promise<unknown> {
+export interface ShellRunResult {
+  exitCode: number | null;
+  timedOut: boolean;
+  aborted: boolean;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+}
+
+export async function runShell(command: string, ctx: CapabilityContext, timeoutMs = 60_000, limit = 16_000): Promise<ShellRunResult> {
   checkAbort(ctx.signal);
   const resolved = resolveShell();
   return new Promise((resolve, reject) => {

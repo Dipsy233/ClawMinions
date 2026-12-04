@@ -2,6 +2,17 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.13 (2026-12-04)
+
+- **零拷贝虚拟写边界（`MinionSpec.writablePaths`）**：
+  - `org.spawn`、`org.spawn_team`、`org.configure` 支持按成员声明相对 POSIX 路径/通配符写范围（支持前缀目录简写与 `!` 排除项，如 `["packages/query/**", "!**/*.test.mjs"]`），在 `workspace.write`/`edit` 本地毫秒级拦截越界写入，无需重型 `git worktree` 克隆即可防止多成员并发踩踏与误改只读测试/规格文件。
+- **契约化客观验收门禁（`AcceptanceGate` on `org.complete`）**：
+  - 总包（持有可转授 `org.complete`）可在 `org.spawn_team`、`org.spawn` 或 `org.configure` 时绑定轻量验收门禁 `gate`（`requiredFiles` 必达产物、`forbiddenPatterns` 禁用词/残留正则零命中、`protectedPaths` 基于 SHA-256 摘要锁定的防篡改文件及 `command` 验收命令）；下游调用 `org.complete` 时自动完成全量硬指标校验，未通过则精确列出全部违规项打回修补（非可转授叶节点无法清除门禁），跨 `waiting`/`stopped` 断点持久化并在新一轮 `completed` 续写目标开始时自动重置。
+- **渐进/竞速流式唤醒（`waitMode: "any"`）、热重配信箱保活与工具参数确定性自愈**：
+  - `MinionSpec.waitMode` 与 `org.wait({ mode: "any" })` 支持首个关注目标落定即唤醒（自动附带 `[Still active: ...]` 列表，配合 `org.retire` 实时 `AbortSignal` 中断慢分支实现双路竞速或渐进式整合）；
+  - `org.configure` 新增 `waitFor` / `waitMode` 热重配支持（与同批 `org.send` 顺序无关），并修复重配 `contacts` 时误断开与上级 `parentId` 信箱连接的问题；
+  - `LlmRunner` 新增零依赖 `repairJsonArguments` 兜底（仅在原生 `JSON.parse` 失败时修复长字符串内裸双引号、未转义换行/制表符与尾随逗号），消除大参数工具调用的 20k+ Token 重试税（黑盒实测：`003` 四包并发修复耗时由 186.6s 降至 127.3s、提速 32%，`integrator` Token 下降 78%；`004` 双域八模块迁移耗时由 151.6s 降至 115.6s、提速 24%，均 0 错误一次通过）。
+
 ## 0.0.12 (2026-12-04)
 
 - **按角色动态调档的「算力与思考齿轮」（`MinionSpec.thinkingLevel` & `"none"` 极速直通）**：

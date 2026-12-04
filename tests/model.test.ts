@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { OpenAIAdapter } from '../src/adapters/llm/index.js';
-import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory } from '../src/runners/llm-loop/index.js';
+import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../src/runners/llm-loop/index.js';
 import type { RunnerContext } from '../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
@@ -486,5 +486,41 @@ test('LlmRunner nudges on repeated tool errors and pauses semantic error loops e
   assert.doesNotMatch(toolReplies[0]!, /failed 2 times in a row/);
   assert.match(toolReplies[1]!, /workspace\.edit failed 2 times in a row/);
   assert.match(result.history?.at(-1)?.content ?? '', /3 consecutive steps failed every tool call/);
+});
+
+test('repairJsonArguments deterministically heals unescaped prose quotes, raw newlines, and trailing commas in tool calls', async () => {
+  // Real-world failure pattern from black-box run 008: unescaped ASCII double quotes inside Chinese instructions + trailing comma.
+  const broken = '{"members": [{"name": "plan-a", "instructions": "不要编造"已确认""已预订"。\n他说"你好", 然后写完自查。",}], "stepBack": true,}';
+  const repaired = repairJsonArguments(broken);
+  assert.ok(repaired);
+  const parsed = JSON.parse(repaired);
+  assert.equal(parsed.stepBack, true);
+  assert.equal(parsed.members[0].name, 'plan-a');
+  assert.match(parsed.members[0].instructions, /不要编造"已确认""已预订"/);
+
+  // Verify LlmRunner executes repaired tool call in 1 step without wasting an extra model retry turn, while stamping jsonRepaired:true.
+  const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  let steps = 0;
+  const adapter = {
+    complete: async () => {
+      steps++;
+      if (steps === 1) {
+        return {
+          message: { role: 'assistant' as const, content: null, toolCalls: [{ id: 'tc1', name: 'workspace.read', arguments: '{"path": "a"b.md",}' }] },
+          usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 },
+        };
+      }
+      return { message: { role: 'assistant' as const, content: 'ok' }, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
+    },
+  };
+  let seenPath = '';
+  const ctx: RunnerContext = {
+    ...context(async (_name, args) => { seenPath = String(args.path); return { ok: true }; }),
+    emit: ev => events.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined }),
+  };
+  const res = await new LlmRunner(adapter).run(ctx);
+  assert.equal(res.text, 'ok');
+  assert.equal(seenPath, 'a"b.md');
+  assert.equal(events.find(e => e.type === 'tool.complete')?.data?.jsonRepaired, true);
 });
 

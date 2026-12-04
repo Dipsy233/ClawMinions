@@ -1011,3 +1011,86 @@ test('living-org multi-turn continueRun resets per-goal budget, retains touchedB
   assert.match(rootSummaryOnTurn2, /minion-2 "faq-writer".*files: FAQ\.md/);
   assert.ok(turn2Wakes.includes('post-writer') && turn2Wakes.includes('faq-writer'));
 });
+
+test('waitMode:"any" wakes on first settled racer while cancelling slow straggler via org.retire, and org.configure preserves manager link + re-arms waitFor', async () => {
+  let slowAborted = false;
+  let judgeWakeNotice = '';
+  let savedTurn1: JsonObject = {};
+  let r1!: Runtime;
+  r1 = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      await r1.spawnTeam(ctx.minion.id, [
+        spec('fast-racer', { capabilities: [], initialMessage: 'solve angle A' }),
+        spec('slow-racer', { capabilities: [], initialMessage: 'solve angle B' }),
+        spec('judge', {
+          capabilities: only('org.retire', 'org.complete'),
+          manager: 'root',
+          waitFor: ['fast-racer', 'slow-racer'],
+          waitMode: 'any',
+          initialMessage: 'pick winner',
+        }),
+      ], { stepBack: true });
+      return {};
+    }
+    if (ctx.minion.name === 'fast-racer') {
+      return { text: 'Angle A solved cleanly' };
+    }
+    if (ctx.minion.name === 'slow-racer') {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 5000);
+        ctx.signal.addEventListener('abort', () => { slowAborted = true; clearTimeout(timer); resolve(); }, { once: true });
+      });
+      return { text: 'Angle B late' };
+    }
+    if (ctx.minion.name === 'judge') {
+      judgeWakeNotice = ctx.messages.map(m => m.content).join('\n');
+      // Judge managed by root? Wait: root manages slow-racer; let root or judge test wait(mode:"any")!
+      r1.complete(ctx.minion.id, 'race won by fast-racer');
+      return {};
+    }
+    return {};
+  }, { persistState: s => { savedTurn1 = s; } });
+
+  await r1.start(spec('root'));
+  const res1 = await r1.run();
+  assert.equal(res1.status, 'completed');
+  assert.equal(res1.output, 'race won by fast-racer');
+  assert.equal(slowAborted, true, 'completing after first racer must abort in-flight slow-racer immediately');
+  assert.match(judgeWakeNotice, /Angle A solved cleanly/);
+  assert.match(judgeWakeNotice, /\[Still active: minion-2 "slow-racer"/);
+
+  // Turn 2 on hydrated org: org.configure patching contacts on judge MUST keep root<->judge connected and support re-arming waitFor!
+  const order: string[] = [];
+  let r2!: Runtime;
+  r2 = Runtime.hydrate(savedTurn1, {
+    workspace: process.cwd(), capabilities,
+    runner: {
+      run: async ctx => {
+        order.push(ctx.minion.name);
+        if (ctx.minion.name === 'root') {
+          await r2.configure(ctx.minion.id, 'judge', {
+            contacts: ['fast-racer'],
+            waitFor: ['fast-racer'],
+            instructions: 'verify turn 2',
+          });
+          // Must still be connected to judge even though 'root' was omitted from patch.contacts!
+          r2.send(ctx.minion.id, 'judge', 'extra note from root while waiting');
+          r2.send(ctx.minion.id, 'fast-racer', 'update angle A', undefined, { yield: true });
+          return {};
+        }
+        if (ctx.minion.name === 'fast-racer') {
+          return { text: 'Angle A updated for turn 2' };
+        }
+        if (ctx.minion.name === 'judge') {
+          r2.complete(ctx.minion.id, 'turn 2 verified');
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  const res2 = await r2.continueRun('Follow-up update');
+  assert.equal(res2.status, 'completed');
+  assert.equal(res2.output, 'turn 2 verified');
+  assert.deepEqual(order, ['root', 'fast-racer', 'judge'], 'reconfigured judge must wait until fast-racer finishes before waking');
+});
