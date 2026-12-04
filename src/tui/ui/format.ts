@@ -24,14 +24,14 @@ export const fmtCost = (usd: number, digits = 2): string =>
   `≈ $${usd.toFixed(digits)}`;
 
 export const STATUS_TEXT: Record<MemberStatus, string> = {
-  running: '运行中',
-  queued: '等并发槽',
+  running: '干活中',
+  queued: '排队中',
   waiting: '等待中',
   idle: '待命',
-  done: '已完工',
-  retry: '自愈重试',
-  failed: '异常挂起',
-  retired: '已退役',
+  done: '完工',
+  retry: '重试中',
+  failed: '出错了',
+  retired: '已下班',
 };
 
 export function statusMark(m: Member, skin: UiSkin, frame: number): string {
@@ -93,48 +93,46 @@ export function allTouchedFiles(v: RunView): Array<{ path: string; owners: strin
   return [...map.entries()].map(([path, owners]) => ({ path, owners }));
 }
 
+/** One-line crew overview, shown when the chat sidebar is not on screen. */
 export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: number, width: number): string {
   const rId = rootId(v);
+  const rootLabel = skin.behavior.labels.rootName;
   if (!rId || v.order.length === 0) {
-    return st.dim(' 班子脉搏  等待总包初始化…');
+    return st.dim(` ${rootLabel} 准备中…`);
   }
   const root = v.members[rId]!;
   const children = v.order.filter(id => id !== rId).map(id => v.members[id]!).filter(Boolean);
   const g = skin.glyphs;
-  const rootLabel = skin.behavior.labels.rootName;
+  const sep = st.dim(` ${g.arrowRight} `);
 
   const rootState = root.status === 'running'
-    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel}(规划中)`)
+    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel}`)
     : root.stepBack || (children.length > 0 && root.status === 'idle')
-      ? st.muted(`${g.status.idle} ${rootLabel}(${g.seals.stepBack}·0tok)`)
+      ? st.muted(`${g.status.idle} ${rootLabel} ${g.seals.stepBack}`)
       : st.status(root.status, `${statusMark(root, skin, frame)} ${rootLabel}`);
 
   if (children.length === 0) {
-    return truncateAnsi(` ${st.dim('脉搏')}  ${rootState} ${st.dim('· 单兵直出模式')}`, width);
+    return truncateAnsi(` ${rootState} ${st.dim('· 单干中')}`, width);
   }
 
   const deliverers = children.filter(m => m.status !== 'retired' && memberAuthorityFlags(m).canDeliver);
   const workers = children.filter(m => m.status !== 'retired' && !deliverers.includes(m));
   const retiredCount = children.filter(m => m.status === 'retired').length;
 
-  const workerChips = workers.slice(0, 5).map(m => {
-    const mark = st.status(m.status, statusMark(m, skin, frame));
-    const flags = memberAuthorityFlags(m);
-    const seal = flags.canDelegate ? st.fg('brand', g.seals.delegate) : '';
-    return `[${mark} ${m.name}${seal ? ' ' + seal : ''}]`;
-  });
-  if (workers.length > 5) workerChips.push(st.dim(`+${workers.length - 5}`));
-  if (retiredCount > 0) workerChips.push(st.dim(`退役${retiredCount}`));
+  const chips = workers.slice(0, 6).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}`);
+  if (workers.length > 6) chips.push(st.dim(`+${workers.length - 6}`));
+  if (retiredCount > 0) chips.push(st.dim(`下班 ${retiredCount}`));
 
   let gateSegment = '';
   if (deliverers.length > 0) {
     const d = deliverers[0]!;
     const mark = st.status(d.status, statusMark(d, skin, frame));
-    const waitInfo = d.waitState?.waitingFor.length ? `·等${d.waitState.waitingFor.length}人` : '';
-    const cmdInfo = v.gate?.command ? `·${v.gate.command}` : '';
-    gateSegment = ` ${st.dim(g.arrowRight)} ${mark} ${st.bold(d.name)} ${st.fg('done', g.seals.deliver)}${st.dim(`(${cmdInfo ? cmdInfo.slice(1) : '终审'}${waitInfo})`)}`;
+    const notes = [v.gate?.command, d.waitState?.waitingFor.length ? `等 ${d.waitState.waitingFor.length} 人` : '']
+      .filter(Boolean)
+      .join(' · ');
+    gateSegment = `${sep}${mark} ${d.name} ${st.fg('done', g.seals.deliver)}${notes ? st.dim(` ${notes}`) : ''}`;
   }
 
-  const line = ` ${st.dim('脉搏')}  ${rootState} ${st.dim(g.arrowRight)} ${workerChips.join(' ')}${gateSegment}`;
+  const line = ` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`;
   return truncateAnsi(line, width);
 }

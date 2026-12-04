@@ -13,7 +13,7 @@ import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
 import { rootId } from '../adapter/reduce.js';
 import { actorName, renderSquadStrip } from './format.js';
 import { renderTopBar, type PanelId } from './top-bar.js';
-import { buildConvListIds, renderChatPanel, type MemberSortMode } from './chat-panel.js';
+import { buildConvListIds, renderChatPanel, SIDEBAR_MIN_WIDTH, type MemberSortMode } from './chat-panel.js';
 import { renderTreePanel } from './tree-panel.js';
 import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
@@ -22,12 +22,8 @@ import { renderExitReceipt } from './receipt.js';
 const PANELS: readonly PanelId[] = ['chat', 'tree', 'stats', 'diff'];
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
 const AVATAR_CYCLE = ['kaomoji', 'claw', 'minimal', 'none'] as const;
-
-const THEME_NOTES: Record<string, string> = {
-  pink: 'GTA 罪恶都市 · 霓虹晚霞粉',
-  yellow: 'GTA 洛圣都 · 落日流金黄',
-  green: 'GTA 格罗夫街 · 翡翠绿',
-};
+/** Single-key shortcuts; any other printable key starts typing a message when input is possible. */
+const SHORTCUT_KEYS = new Set(['i', 'q', 'a', 'T', 'o', 'f', 'g', 'G', 't']);
 
 export async function runTuiApp(options: {
   store: Store;
@@ -107,11 +103,11 @@ export async function runTuiApp(options: {
     }
     if (skin.behavior.windowTitle) {
       const prefix = v.status === 'waiting'
-        ? '[? 等你拍板] '
+        ? '[? 等你回复] '
         : v.status === 'completed'
           ? '[✓ 已交付] '
           : v.status === 'running'
-            ? '[进行中] '
+            ? '[干活中] '
             : '';
       screen.setWindowTitle(`${prefix}ClawMinions${v.goal ? ' · ' + v.goal.slice(0, 32) : ''}`);
     }
@@ -139,14 +135,15 @@ export async function runTuiApp(options: {
     const v = store.getSnapshot().view;
     const cols = screen.columns;
     const rows = screen.rows;
-    const showSquad = skin.behavior.showSquadStrip && rows >= 18;
+    const sidebarOnScreen = panel === 'chat' && cols >= SIDEBAR_MIN_WIDTH;
+    const showSquad = skin.behavior.showSquadStrip && rows >= 18 && !sidebarOnScreen;
     const showHints = rows >= 16;
     const headerRows = 1 + (showSquad ? 1 : 0) + 1;
     const footerRows = 2 + (showHints ? 1 : 0);
     const bodyH = Math.max(4, rows - headerRows - footerRows);
 
     const outLines: string[] = [];
-    outLines.push(renderTopBar(v, panel, skin, styler, frame, cols));
+    outLines.push(renderTopBar(v, panel, skin, styler, frame, cols, source.workspace));
     if (showSquad) {
       outLines.push(renderSquadStrip(v, skin, styler, frame, cols));
     }
@@ -176,45 +173,46 @@ export async function runTuiApp(options: {
     let inputLine: string;
     if (canAnswerQuestion()) {
       const who = actorName(v, v.question?.actorId, skin);
-      const prompt = styler.bold(` 💬 回复 ${who} ${skin.glyphs.prompt} `, 'waiting');
+      const prompt = styler.bold(` 回复 ${who} ${skin.glyphs.prompt} `, 'waiting');
       inputLine = `${prompt}${editor.renderWithCursor(c => styler.inverse(c))}`;
     } else if (v.status === 'waiting' && !source.reply) {
-      inputLine = styler.fg('waiting', ` ◌ 只读观察模式 · 请执行: clawminions resume "${source.runDir ?? 'latest'}" "你的答复"`);
+      inputLine = styler.fg('waiting', ` ◌ 这里只能看 · 回复请运行: clawminions resume "${source.runDir ?? 'latest'}" "你的回复"`);
     } else if (canSendFollowUp()) {
       if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted('验收满意按 q 结单退出；按 i / Enter 或直接输入中文可唤醒原班热缓存团队追单…')}`;
+        inputLine = ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted('满意就按 q 收工；还有活按 i 输入，原班人马接着干')}`;
       } else {
-        inputLine = ` ${styler.bold(`追单 (R${v.round + 1}) ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Esc 取消)')}`;
+        inputLine = ` ${styler.bold(`新活 (R${v.round + 1}) ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Esc 取消)')}`;
       }
     } else if (liveNoteTarget) {
       const targetLabel = actorName(v, liveNoteTarget, skin);
       if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.dim('◌ 自治运转中 · 按 i / Enter 可随时向')} ${styler.muted(targetLabel)} ${styler.dim('递补充锦囊（不打断当前步骤）')}`;
+        inputLine = ` ${styler.dim('◌ 干活中 · 按 i 给')} ${styler.muted(targetLabel)} ${styler.dim('捎句话（不会打断）')}`;
       } else {
-        inputLine = ` ${styler.bold(`递锦囊 → ${targetLabel} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(回车入箱·不打断, Esc 取消)')}`;
+        inputLine = ` ${styler.bold(`捎话 → ${targetLabel} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Enter 发送 · Esc 取消)')}`;
       }
     } else if (v.status === 'completed' || v.status === 'stopped') {
-      inputLine = styler.muted(' ✓ 运行已结束 · 按 q 退出并打印完整交付单，或切 [3效能] / [4验货] 复盘');
+      inputLine = styler.muted(' ✓ 已结束 · q 退出并打印交付内容');
     } else if (panel === 'chat' && conv === 'group') {
-      inputLine = styler.dim(' ◌ 协作群聊只读 · 按 Esc 回到总包窗口');
+      inputLine = styler.dim(' ◌ 群聊只读 · Esc 返回');
     } else {
-      inputLine = styler.dim(' ◌ 只读观察模式 · 仅当需要拍板时自动提醒');
+      inputLine = styler.dim(' ◌ 这里只能看 · 需要你时会提醒');
     }
     outLines.push(truncateAnsi(inputLine, cols));
 
     if (showHints) {
       const done = v.status === 'completed' || v.status === 'stopped';
+      const tail = done ? ' · q 退出' : '';
       const hintLine = ctrlCArmed
-        ? styler.bold(' ! 再按一次 Ctrl+C 立即停止运行 ', 'error')
+        ? styler.bold(' ! 再按一次 Ctrl+C 停止 ', 'error')
         : toast
           ? styler.fg('brand', ` ✦ ${toast}`)
           : panel === 'chat'
-            ? ` Tab/1-4 切视图 · ↑↓ 切会话 · PgUp/PgDn/g/G 滚阅 · i 插话/追单 · o 排序 · f 折叠 · d 验货 · T 主题(${skin.theme.name})${done ? ' · q 退出' : ''}`
+            ? ` Tab 切页 · ↑↓ 选对话 · PgUp/PgDn 翻看 · o 排序 · f 折叠 · T 换色${tail}`
             : panel === 'tree'
-              ? ` Tab/1-4 切视图 · ↑↓ 选成员 · ←→ 折叠 · Enter 打开对话 · t 自身/子树 · f 筛选 · a 头像 · T 主题(${skin.theme.name})${done ? ' · q 退出' : ''}`
+              ? ` Tab 切页 · ↑↓ 选人 · ←→ 收起/展开 · Enter 看对话 · t 自身/含下级 · f 筛选${tail}`
               : panel === 'diff'
-                ? ` Tab/1-4 切视图 · ↑↓ 选改动文件 · PgUp/PgDn 滚阅 Diff · a 头像 · T 主题(${skin.theme.name})${done ? ' · q 退出' : ''}`
-                : ` Tab/1-4 切视图 · 实时并发泳道与缓存监控 · a 头像(${skin.avatar.id}) · T 主题(${skin.theme.name})${done ? ' · q 退出' : ''}`;
+                ? ` Tab 切页 · ↑↓ 选文件 · PgUp/PgDn 翻看${tail}`
+                : ` Tab 切页 · a 换头像 · T 换色${tail}`;
       outLines.push(styler.dim(truncateAnsi(hintLine, cols)));
     }
 
@@ -232,7 +230,7 @@ export async function runTuiApp(options: {
           ? createMinimalAvatarProvider(false)
           : NONE_AVATAR_PROVIDER;
     skin = { ...skin, avatar };
-    showToast(`已切换头像预设: ${next}`);
+    showToast(`头像: ${next}`);
   };
 
   const cycleThemePreset = () => {
@@ -241,8 +239,7 @@ export async function runTuiApp(options: {
     const nextName = names[(idx + 1) % names.length]!;
     skin = { ...skin, theme: lookupTheme(nextName) };
     styler = createStyler(skin);
-    const desc = THEME_NOTES[nextName] ? ` (${THEME_NOTES[nextName]})` : '';
-    showToast(`已切换主题: ${nextName}${desc}`);
+    showToast(`配色: ${nextName}`);
   };
 
   await new Promise<void>(resolveExit => {
@@ -334,9 +331,9 @@ export async function runTuiApp(options: {
             } else if (noteTarget) {
               try {
                 source.sendNote?.(content, noteTarget === rootId(v) ? undefined : noteTarget);
-                showToast(`已投递锦囊至 ${actorName(v, noteTarget, skin)}`);
+                showToast(`已捎话给 ${actorName(v, noteTarget, skin)}`);
               } catch (err) {
-                showToast(`投递失败: ${err instanceof Error ? err.message : String(err)}`);
+                showToast(`没送到: ${err instanceof Error ? err.message : String(err)}`);
               }
             }
           }
@@ -351,21 +348,17 @@ export async function runTuiApp(options: {
         return false;
       }
 
-      if (ev.kind === 'text' && !ev.pasted && ev.text.length === 1 && ev.text.charCodeAt(0) < 0x80) {
+      if (ev.kind === 'text' && !ev.pasted && ev.text.length === 1 && SHORTCUT_KEYS.has(ev.text)) {
         const ch = ev.text;
         if (ch === 'i' && canCompose) { composerFocused = true; return false; }
         if (ch === 'q' && done) return finishExit();
-        if (ch === '1') { panel = 'chat'; return false; }
-        if (ch === '2') { panel = 'tree'; return false; }
-        if (ch === '3') { panel = 'stats'; return false; }
-        if (ch === '4' || ch === 'd') { panel = 'diff'; return false; }
         if (ch === 'a') { cycleAvatarPreset(); return false; }
         if (ch === 'T') { cycleThemePreset(); return false; }
 
         if (panel === 'chat') {
           if (ch === 'o') {
             sortMode = sortMode === 'tree' ? 'activity' : 'tree';
-            showToast(`成员列表排序: ${sortMode === 'tree' ? '组织树固定序' : '最近活动序'}`);
+            showToast(`排序: ${sortMode === 'tree' ? '按上下级' : '按最近活动'}`);
             return false;
           }
           if (ch === 'f') {
@@ -385,7 +378,7 @@ export async function runTuiApp(options: {
         }
       }
 
-      if (canCompose && ev.kind === 'text' && (ev.pasted || ev.text.charCodeAt(0) >= 0x80 || ev.text.length > 1)) {
+      if (canCompose && ev.kind === 'text' && !(ev.text.length === 1 && SHORTCUT_KEYS.has(ev.text))) {
         composerFocused = true;
         editor.handle(ev);
         return false;

@@ -132,10 +132,10 @@ export const NONE_AVATAR_PROVIDER: AvatarProvider = {
 };
 
 /**
- * Three curated GTA-inspired split-tone palettes:
- * 1. `pink`   — Vice City / Leonida Neon Sunset (hot flamingo pink + Ocean Drive aqua + twilight plum shadows)
- * 2. `yellow` — Los Santos Golden Hour (Vinewood sunburst gold + Pacific azure + warm asphalt sandstone)
- * 3. `green`  — Grove Street Night-Run (lush street-turf emerald + San Fierro bay cyan + cash lime + cedar shadows)
+ * Three curated split-tone palettes:
+ * 1. `pink`   — neon sunset pink + aqua accents + plum shadows
+ * 2. `yellow` — golden-hour amber + azure accents + warm sandstone shadows
+ * 3. `green`  — emerald + bay cyan + lime accents + cedar shadows
  */
 export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
   pink: {
@@ -157,13 +157,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#ff5da2',
     rootBadgeFg: '#190711',
     avatarBadges: [
-      { bg: '#3d152b', fg: '#ff6bb0' }, // Vice Flamingo
-      { bg: '#103136', fg: '#4ce8e0' }, // Ocean Drive Aqua
-      { bg: '#3d2018', fg: '#ff9666' }, // Sunset Coral
-      { bg: '#123326', fg: '#5af0a6' }, // Palm Boulevard Mint
-      { bg: '#2a1a40', fg: '#c49cff' }, // Starfish Island Violet
-      { bg: '#3b2e12', fg: '#ffd15c' }, // Neon Sunburst
-      { bg: '#3b1635', fg: '#ff7ee2' }, // Malibu Orchid
+      { bg: '#3d152b', fg: '#ff6bb0' },
+      { bg: '#103136', fg: '#4ce8e0' },
+      { bg: '#3d2018', fg: '#ff9666' },
+      { bg: '#123326', fg: '#5af0a6' },
+      { bg: '#2a1a40', fg: '#c49cff' },
+      { bg: '#3b2e12', fg: '#ffd15c' },
+      { bg: '#3b1635', fg: '#ff7ee2' },
     ],
   },
   yellow: {
@@ -185,13 +185,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#ffc83b',
     rootBadgeFg: '#1a1305',
     avatarBadges: [
-      { bg: '#3b2f10', fg: '#ffd24c' }, // Vinewood Gold
-      { bg: '#112a3d', fg: '#66c7ff' }, // Vespucci Azure
-      { bg: '#3d2112', fg: '#ff944d' }, // Blaine Sunset
-      { bg: '#153320', fg: '#6ee68d' }, // Hills Sage-Mint
-      { bg: '#291d3d', fg: '#c3a3ff' }, // Del Perro Dusk
-      { bg: '#113030', fg: '#5ce0d2' }, // Alamo Sea Teal
-      { bg: '#3b1a24', fg: '#ff859d' }, // Rockford Rose
+      { bg: '#3b2f10', fg: '#ffd24c' },
+      { bg: '#112a3d', fg: '#66c7ff' },
+      { bg: '#3d2112', fg: '#ff944d' },
+      { bg: '#153320', fg: '#6ee68d' },
+      { bg: '#291d3d', fg: '#c3a3ff' },
+      { bg: '#113030', fg: '#5ce0d2' },
+      { bg: '#3b1a24', fg: '#ff859d' },
     ],
   },
   green: {
@@ -213,13 +213,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#3be88a',
     rootBadgeFg: '#061a0f',
     avatarBadges: [
-      { bg: '#113622', fg: '#4cf097' }, // Grove Street Emerald
-      { bg: '#0f2d3b', fg: '#5cdbff' }, // San Fierro Cyan
-      { bg: '#233612', fg: '#b0f566' }, // Cash Stack Lime
-      { bg: '#382b10', fg: '#ffca4d' }, // Streetlamp Amber
-      { bg: '#241c3d', fg: '#b59eff' }, // Las Venturas Iris
-      { bg: '#103330', fg: '#4de6cf' }, // Pier 69 Jade
-      { bg: '#3b1c22', fg: '#ff857a' }, // Verona Sunset
+      { bg: '#113622', fg: '#4cf097' },
+      { bg: '#0f2d3b', fg: '#5cdbff' },
+      { bg: '#233612', fg: '#b0f566' },
+      { bg: '#382b10', fg: '#ffca4d' },
+      { bg: '#241c3d', fg: '#b59eff' },
+      { bg: '#103330', fg: '#4de6cf' },
+      { bg: '#3b1c22', fg: '#ff857a' },
     ],
   },
 };
@@ -254,9 +254,15 @@ export function lookupTheme(name?: string): ThemePalette {
   return BUILTIN_THEMES[builtin];
 }
 
+const CLAW_OPEN = '(\\/)';
+const CLAW_SHUT = '(||)';
+/** Pincer animation while running: mostly open, then a quick double snap. */
+const CLAW_FRAMES = [CLAW_OPEN, CLAW_OPEN, CLAW_OPEN, CLAW_OPEN, CLAW_SHUT, CLAW_OPEN, CLAW_SHUT, CLAW_OPEN];
+
 export const UNICODE_GLYPHS: GlyphSet = {
   mode: 'unicode',
-  brandIcon: '(\\/)',
+  brandIcon: CLAW_OPEN,
+  brandFrames: CLAW_FRAMES,
   spin: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
   tee: '├ ',
   elbow: '└ ',
@@ -281,8 +287,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
     retired: '·',
   },
   runStatus: {
-    running: '进行中',
-    waiting: '◆ 等你拍板',
+    running: '干活中',
+    waiting: '◆ 等你回复',
     completed: '✓ 已交付',
     stopped: '✗ 已停止',
   },
@@ -294,12 +300,12 @@ export const UNICODE_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '◈人事',
+    delegate: '◈招人',
     delegableMark: '⇢',
     deliver: '⚑交付',
-    askUser: '◈提问',
-    deferred: '⊞延迟包',
-    stepBack: '退居二线',
+    askUser: '◇问你',
+    deferred: '⊞备用',
+    stepBack: '坐镇',
     writable: '✎',
     protected: '⊘',
   },
@@ -307,7 +313,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
 
 export const ASCII_GLYPHS: GlyphSet = {
   mode: 'ascii',
-  brandIcon: '(\\/)',
+  brandIcon: CLAW_OPEN,
+  brandFrames: CLAW_FRAMES,
   spin: ['-', '\\', '|', '/'],
   tee: '|- ',
   elbow: '`- ',
@@ -345,12 +352,12 @@ export const ASCII_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '[HR]',
+    delegate: '[+]',
     delegableMark: '->',
     deliver: '[OK]',
     askUser: '[?]',
-    deferred: '[+]',
-    stepBack: 'standby',
+    deferred: '[..]',
+    stepBack: '坐镇',
     writable: 'W:',
     protected: 'RO:',
   },
@@ -364,8 +371,9 @@ export const DEFAULT_BEHAVIOR: UiBehaviorConfig = {
   defaultSort: 'tree',
   receiptOnExit: true,
   labels: {
-    rootName: '总包',
+    rootName: '领头虾',
     youName: '你',
-    groupName: '协作实况',
+    groupName: '群聊',
+    crewName: '虾兵蟹将',
   },
 };

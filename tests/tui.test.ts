@@ -32,7 +32,7 @@ import { renderExitReceipt } from '../src/tui/ui/receipt.js';
 
 const execFileAsync = promisify(execFile);
 
-test('TUI ships exactly three curated GTA themes (pink, yellow, green), defaults to kaomoji, and opens full user customization', async t => {
+test('TUI ships exactly three curated themes (pink, yellow, green), defaults to kaomoji, and opens full user customization', async t => {
   assert.deepEqual(Object.keys(BUILTIN_THEMES), ['pink', 'yellow', 'green']);
 
   const defaultSkin = resolveSkin({}, { WT_SESSION: '1' });
@@ -195,7 +195,10 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     const squad = renderSquadStrip(view, skin, styler, 0, cols);
     assert.ok(visWidth(top) <= cols);
     assert.ok(visWidth(squad) <= cols);
-    assert.match(stripAnsi(squad), /退居二线·0tok/);
+    assert.match(stripAnsi(squad), /领头虾 坐镇/);
+    const topPlain = stripAnsi(renderTopBar(view, 'chat', skin, styler, 0, cols, 'E:\\work\\demo-app'));
+    assert.match(topPlain, /demo-app/);
+    assert.doesNotMatch(topPlain, /\d(对话|阵容|账本|改动)/, 'panel tabs must not advertise number-key shortcuts');
 
     const chatLines = renderChatPanel(view, 'root', 0, 'tree', true, skin, styler, 0, cols, 20).lines;
     assert.equal(chatLines.length, 20);
@@ -232,7 +235,8 @@ test('CLI `watch mock --dump` works out of the box with pink, yellow, and green 
     );
     const plain = stripAnsi(stdout);
     assert.match(plain, /ClawMinions/);
-    assert.match(plain, /实时并发泳道/);
-    assert.match(plain, /KV 缓存命中/);
+    assert.match(plain, /时间线/);
+    assert.match(plain, /缓存命中/);
+    assert.doesNotMatch(plain, /GTA|甲方|总包/);
   }
 });

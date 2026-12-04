@@ -12,9 +12,9 @@ import {
 
 const FILTER_LABELS: Record<TreeFilter, string> = {
   all: '全部',
-  active: '活跃中',
+  active: '忙碌中',
   attention: '需关注',
-  retired: '已退役',
+  retired: '已下班',
 };
 
 function renderMemberDetail(
@@ -40,19 +40,19 @@ function renderMemberDetail(
   lines.push(st.fg('border', '─'.repeat(width)));
 
   const kids = v.order.filter(id => v.members[id]?.parentId === m.id);
-  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : '（顶层甲方入口）';
-  const spawnedNote = m.spawnedBy && m.spawnedBy !== m.parentId ? ` · 由 ${actorName(v, m.spawnedBy, skin)} 招募移交` : '';
-  pushKv('汇报线', `${parentStr}${spawnedNote} · 直属下级 ${kids.length}`);
-  pushKv('模型档', `${st.bold(m.model || '—')} · 创建于 +${fmtDur(m.createdAt - v.startedAt)}`);
+  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : '你';
+  const spawnedNote = m.spawnedBy && m.spawnedBy !== m.parentId ? ` · 由 ${actorName(v, m.spawnedBy, skin)} 拉来` : '';
+  pushKv('上级', `${parentStr}${spawnedNote} · 下级 ${kids.length}`);
+  pushKv('模型', `${st.bold(m.model || '—')} · 加入于 +${fmtDur(m.createdAt - v.startedAt)}`);
 
   const stText = st.status(m.status, STATUS_TEXT[m.status]);
   const actText = m.activity ? ` · ${st.muted(m.activity)}` : '';
-  const mailBadge = m.pendingMail > 0 ? ` · ${st.fg('waiting', `${g.mail} 待读 ${m.pendingMail}`)}` : '';
+  const mailBadge = m.pendingMail > 0 ? ` · ${st.fg('waiting', `${g.mail} 未读 ${m.pendingMail}`)}` : '';
   pushKv('状态', `${stText}${actText}${mailBadge}`);
 
   if (m.status === 'queued') {
-    const maxC = v.limits.maxConcurrent ? ` (${v.limits.maxConcurrent} 槽满载)` : '';
-    pushKv('阻塞因', st.fg('queued', `${g.status.queued} 等待并发执行槽位${maxC}`));
+    const maxC = v.limits.maxConcurrent ? ` (${v.limits.maxConcurrent} 个已满)` : '';
+    pushKv('卡在', st.fg('queued', `${g.status.queued} 排队等空位${maxC}`));
   } else if (m.waitState?.waitingFor.length) {
     const wc = traceWaitChain(v, m.id);
     const chainStr = wc.chain
@@ -62,11 +62,11 @@ function renderMemberDetail(
       })
       .join(` ${g.arrowLeft} `);
     const modeTag = st.dim(`[${m.waitState.mode}]`);
-    const cycleAlert = wc.hasCycle ? ` ${st.bold('! 检测到循环等待死锁', 'error')}` : '';
-    pushKv('等待链', `${chainStr} ${modeTag}${cycleAlert}`);
+    const cycleAlert = wc.hasCycle ? ` ${st.bold('! 互相等待，卡死了', 'error')}` : '';
+    pushKv('在等', `${chainStr} ${modeTag}${cycleAlert}`);
   }
 
-  lines.push(` ${st.dim('── 领地与契约边界 ──')}`);
+  lines.push(` ${st.dim('── 可写范围 ──')}`);
   const hasWriteCap = m.capabilities.some(
     c => !c.deferred && (c.name === 'workspace.write' || c.name === 'workspace.edit' || c.name === 'workspace.shell'),
   );
@@ -78,18 +78,18 @@ function renderMemberDetail(
     ).join('  ');
     lines.push(truncateAnsi(` ${scopes}`, width));
   } else if (hasWriteCap) {
-    lines.push(` ${st.muted(`${g.seals.writable} 全工作区可写（未设路径围栏）`)}`);
+    lines.push(` ${st.muted(`${g.seals.writable} 整个工作区`)}`);
   } else {
-    lines.push(` ${st.dim('只读 / 纯调度角色（未授予写工具）')}`);
+    lines.push(` ${st.dim('只读')}`);
   }
   if (m.denials > 0 || m.conflicts > 0) {
-    lines.push(` ${m.denials ? st.fg('error', `越界拦截 ${m.denials} 次  `) : ''}${m.conflicts ? st.fg('retry', `CAS 冲突 ${m.conflicts} 次`) : ''}`);
+    lines.push(` ${m.denials ? st.fg('error', `越界被拦 ${m.denials} 次  `) : ''}${m.conflicts ? st.fg('retry', `写冲突 ${m.conflicts} 次`) : ''}`);
   }
   if (m.touchedFiles.length) {
     lines.push(truncateAnsi(` ${st.dim('已改:')} ${m.touchedFiles.join(', ')}`, width));
   }
 
-  lines.push(` ${st.dim(`── 授权能力 (${g.seals.delegableMark} 可继续下放) ──`)}`);
+  lines.push(` ${st.dim(`── 能力 (${g.seals.delegableMark} 可转给下级) ──`)}`);
   const activeCaps = m.capabilities.filter(c => !c.deferred);
   const deferredCaps = m.capabilities.filter(c => c.deferred);
   if (activeCaps.length) {
@@ -101,27 +101,27 @@ function renderMemberDetail(
     }
   }
   if (deferredCaps.length) {
-    lines.push(truncateAnsi(` ${st.fg('waiting', `${g.seals.deferred} ${deferredCaps.length} 个未激活 (0 Schema Token)`)}`, width));
+    lines.push(truncateAnsi(` ${st.fg('waiting', `${g.seals.deferred} ${deferredCaps.length} 个，用到时再加载`)}`, width));
   }
   if (m.contacts.length) {
     const peers = m.contacts.map(cid => actorName(v, cid, skin)).join(' · ');
-    lines.push(truncateAnsi(` ${st.dim(`${g.mail} 连通圈:`)} ${peers}`, width));
+    lines.push(truncateAnsi(` ${st.dim(`${g.mail} 能联系:`)} ${peers}`, width));
   }
 
   const u = m.usage;
   const hitPct = u.input > 0 ? Math.round((u.cached / u.input) * 100) : 0;
   const subTok = subtreeTokens(row.node);
   const subUsd = subtreeCost(row.node);
-  lines.push(` ${st.dim('── 算力与缓存账本 ──')}`);
+  lines.push(` ${st.dim('── 用量 ──')}`);
   lines.push(truncateAnsi(` 输入 ${fmtTok(u.input)} · 缓存 ${fmtTok(u.cached)} (${hitPct}%) · 输出 ${fmtTok(u.output)}`, width));
-  lines.push(truncateAnsi(` 自身 ${st.bold(fmtTok(u.total))} (${fmtCost(m.cost, 3)}) │ 子树 ${st.bold(fmtTok(subTok))} (${fmtCost(subUsd, 3)})`, width));
+  lines.push(truncateAnsi(` 自身 ${st.bold(fmtTok(u.total))} (${fmtCost(m.cost, 3)}) │ 含下级 ${st.bold(fmtTok(subTok))} (${fmtCost(subUsd, 3)})`, width));
   lines.push(truncateAnsi(` 请求 ${m.requests} · 工具 ${m.tools} · 重试 ${m.retries}${m.savedCacheCost > 0 ? ` · ${st.fg('done', '缓存省 ' + fmtCost(m.savedCacheCost, 3))}` : ''}`, width));
 
   if (m.lastError) {
-    lines.push(truncateAnsi(` ${st.fg('error', `最近异常: ${m.lastError}`)}`, width));
+    lines.push(truncateAnsi(` ${st.fg('error', `最近出错: ${m.lastError}`)}`, width));
   }
 
-  lines.push(` ${st.dim('── 岗位指令 (instructions 原文) ──')}`);
+  lines.push(` ${st.dim('── 任务 (原文) ──')}`);
   const remain = Math.max(1, height - lines.length);
   if (m.instructions) {
     for (const l of wrapAnsi(m.instructions, innerW).slice(0, remain)) {
@@ -148,7 +148,7 @@ export function renderTreePanel(
   height: number,
 ): string[] {
   if (!rows.length) {
-    return [` ${st.dim(`当前筛选 [${FILTER_LABELS[filter]}] 下无成员 · 按 f 切换筛选`)}`];
+    return [` ${st.dim(`「${FILTER_LABELS[filter]}」下没有人 · f 换筛选`)}`];
   }
 
   const s = Math.max(0, Math.min(selIndex, rows.length - 1));
@@ -163,7 +163,7 @@ export function renderTreePanel(
   const g = skin.glyphs;
 
   const header = truncateAnsi(
-    ` ${st.bold('分权与契约沙盘')} ${st.dim('· 口径(t):')} ${st.fg('brand', subtreeMode ? '子树累计' : '成员自身')} ${st.dim('· 筛选(f):')} ${st.muted(FILTER_LABELS[filter])}`,
+    ` ${st.bold('阵容')} ${st.dim('· t:')} ${st.fg('brand', subtreeMode ? '含下级' : '仅自身')} ${st.dim('· f:')} ${st.muted(FILTER_LABELS[filter])}`,
     treeW,
   );
 
@@ -202,7 +202,7 @@ export function renderTreePanel(
   }
 
   const legend = truncateAnsi(
-    ` ${st.fg('working', g.status.running)}运行 ${st.fg('queued', g.status.queued)}排队 ${st.fg('waiting', g.status.waiting)}等待 ${st.fg('done', g.status.done)}完工 ${st.fg('retry', g.status.retry)}重试 ${st.fg('waiting', g.mail)}与选中者互通`,
+    ` ${st.fg('working', g.status.running)}干活 ${st.fg('queued', g.status.queued)}排队 ${st.fg('waiting', g.status.waiting)}等待 ${st.fg('done', g.status.done)}完工 ${st.fg('retry', g.status.retry)}重试 ${st.fg('waiting', g.mail)}能联系选中者`,
     treeW,
   );
   treeLines.push(legend);

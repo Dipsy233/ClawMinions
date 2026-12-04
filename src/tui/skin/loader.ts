@@ -44,7 +44,7 @@ function buildAvatarProvider(spec: UserSkinConfig['avatar']): AvatarProvider {
   });
 }
 
-/** Merge optional user config + CLI flags + env into an immutable UiSkin (defaults: GTA `pink` + `kaomoji`). */
+/** Merge optional user config + CLI flags + env into an immutable UiSkin (defaults: `pink` + `kaomoji`). */
 export function resolveSkin(
   config: UserSkinConfig = {},
   env: NodeJS.ProcessEnv = process.env,

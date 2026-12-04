@@ -28,7 +28,7 @@ export class DiffCache {
           this.inflight.delete(key);
         });
     }
-    return cached?.lines ?? ['(正在读取工作区变更预览…)'];
+    return cached?.lines ?? ['(读取中…)'];
   }
 
   private loadDiff(workspace: string, relPath: string): Promise<string[]> {
@@ -45,13 +45,9 @@ export class DiffCache {
           try {
             const raw = await readFile(resolve(workspace, relPath), 'utf8');
             const preview = raw.replace(/\r\n/g, '\n').split('\n').slice(0, 120);
-            done([`--- 文件内容预览: ${relPath} ---`, ...preview.map((l, i) => `+${String(i + 1).padStart(4)}  ${l}`)]);
+            done([`--- 文件内容: ${relPath} ---`, ...preview.map((l, i) => `+${String(i + 1).padStart(4)}  ${l}`)]);
           } catch {
-            done([
-              `文件: ${relPath}`,
-              '',
-              '（当前工作区未找到该物理文件——在真实运行或 watch 模式下，此处直接展示实时 git diff 与新增文件正文。）',
-            ]);
+            done([`文件: ${relPath}`, '', '（工作区里找不到这个文件）']);
           }
         },
       );
@@ -83,10 +79,10 @@ export function renderDiffPanel(
   if (touched.length === 0) {
     return {
       lines: [
-        ` ${st.bold('改动文件与 Diff 验货台')} ${st.dim('· 事前零审批打扰，事中/事后一秒验货')}`,
+        ` ${st.bold('改动')}`,
         st.fg('border', '─'.repeat(width)),
         '',
-        ` ${st.dim('当前尚无成员写入或修改文件。一旦 workspace.write / workspace.edit 执行，改动文件将实时归档至此。')}`,
+        ` ${st.dim('还没有文件改动。有人写入文件后会出现在这里。')}`,
       ],
       maxDiffScroll: 0,
     };
@@ -113,7 +109,7 @@ export function renderDiffPanel(
     leftLines.push(on ? st.selected(row) : row);
   }
   if (v.snapshots.length) {
-    leftLines.push(truncateAnsi(` ${st.fg('done', `快照兜底: ${v.snapshots.length} 个还原点`)}`, leftW));
+    leftLines.push(truncateAnsi(` ${st.fg('done', `快照 ${v.snapshots.length} 个，可回退`)}`, leftW));
   }
 
   const rawDiff = cache.getLines(workspace, current.path, onAsyncLoad);
@@ -123,7 +119,7 @@ export function renderDiffPanel(
   const ownersFull = current.owners.map(id => actorName(v, id, skin)).join('、');
 
   const rightLines: string[] = [
-    truncateAnsi(` ${st.bold(current.path, 'brand')} ${st.dim(`· 责任人: ${ownersFull} · PgUp/PgDn 滚阅 Diff`)}`, rightW),
+    truncateAnsi(` ${st.bold(current.path, 'brand')} ${st.dim(`· ${ownersFull}`)}`, rightW),
     st.fg('border', '─'.repeat(rightW)),
     ...rawDiff.slice(clamped, clamped + bodyCap).map(l => truncateAnsi(' ' + colorDiffLine(l, st), rightW)),
   ];

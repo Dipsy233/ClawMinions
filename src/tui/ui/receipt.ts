@@ -31,11 +31,11 @@ export function renderExitReceipt(
   lines.push(`${st.bold(`${g.brandIcon} ClawMinions`, 'brand')} · ${statusTag}${v.goal ? ` · ${st.muted(v.goal)}` : ''}`);
 
   if (v.deliveryOutput) {
-    const by = v.deliveryActorId ? ` (由 ${actorName(v, v.deliveryActorId, skin)} 终审交付)` : '';
-    lines.push(st.dim(`── 交付正文${by} ──────────────────────────────────────`));
+    const by = v.deliveryActorId ? ` · ${actorName(v, v.deliveryActorId, skin)}` : '';
+    lines.push(st.dim(`── 交付${by} ──────────────────────────────────────`));
     lines.push(v.deliveryOutput.trim());
   } else if (v.status === 'waiting' && v.question) {
-    lines.push(st.fg('waiting', `── 等待甲方拍板 (${actorName(v, v.question.actorId, skin)}) ──`));
+    lines.push(st.fg('waiting', `── 等你回复 · ${actorName(v, v.question.actorId, skin)} ──`));
     lines.push(v.question.text.trim());
   } else if (v.stopReason) {
     lines.push(st.fg('error', `停止原因: ${v.stopReason}`));
@@ -43,30 +43,30 @@ export function renderExitReceipt(
 
   const touched = allTouchedFiles(v);
   if (touched.length > 0) {
-    lines.push(st.dim(`── 改动文件 (${touched.length}) ──────────────────────────────────────`));
+    lines.push(st.dim(`── 改动 (${touched.length}) ──────────────────────────────────────`));
     for (const f of touched.slice(0, 12)) {
       lines.push(`  ${st.fg('done', g.seals.writable)} ${f.path} ${st.dim(`← ${f.owners.map(id => actorName(v, id, skin)).join(', ')}`)}`);
     }
-    if (touched.length > 12) lines.push(st.dim(`  … 其余 ${touched.length - 12} 个文件见运行账本`));
+    if (touched.length > 12) lines.push(st.dim(`  … 还有 ${touched.length - 12} 个文件，见运行记录`));
   }
 
   // When hosted inside src/cli/index.ts, the CLI `finally` block prints Summary/Log/State immediately below.
   if (!options.hosted) {
-    lines.push(st.dim('── 快 · 准 · 省 账单 ──────────────────────────────────'));
+    lines.push(st.dim('── 账单 ──────────────────────────────────────────'));
     lines.push(
-      `  耗时 ${st.bold(fmtDur(wallMs))} (模型 ${fmtSec(v.modelMs)}, 加速 ${st.fg('working', speedup)})` +
-      ` │ ${members.length} 成员 · ${reqs} 请求 · ${tools} 工具` +
+      `  用时 ${st.bold(fmtDur(wallMs))} (模型 ${fmtSec(v.modelMs)}, 并行 ${st.fg('working', speedup)})` +
+      ` │ ${members.length} 人 · ${reqs} 请求 · ${tools} 工具` +
       ` │ ${totalTok.toLocaleString('en-US')} tok (缓存 ${st.fg('done', hitPct)})` +
       ` │ ${st.bold(fmtCost(v.cost))}${v.savedCacheCost > 0 ? st.fg('done', ` (省 ${fmtCost(v.savedCacheCost)})`) : ''}`,
     );
     if (options.sourceLabel !== 'mock') {
       const target = v.runId ?? 'latest';
       if (v.status === 'waiting') {
-        lines.push(st.fg('waiting', `  续答恢复: clawminions resume "${options.sourceLabel}" "你的答复"`));
+        lines.push(st.fg('waiting', `  回复后继续: clawminions resume "${options.sourceLabel}" "你的回复"`));
       } else if (v.status === 'completed') {
-        lines.push(st.dim(`  热队追单: clawminions resume ${target} "下一轮修改需求"`));
+        lines.push(st.dim(`  接着干: clawminions resume ${target} "下一步要做的事"`));
       }
-      lines.push(st.dim(`  甘特报告: clawminions trace ${target} --html report.html`));
+      lines.push(st.dim(`  时间线报告: clawminions trace ${target} --html report.html`));
     }
     lines.push('');
   }

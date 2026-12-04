@@ -10,6 +10,9 @@ import {
 
 export type MemberSortMode = 'tree' | 'activity';
 
+/** Below this width the chat sidebar is hidden and the squad strip takes over. */
+export const SIDEBAR_MIN_WIDTH = 82;
+
 export function buildConvListIds(v: RunView, sortMode: MemberSortMode, glyphs: UiSkin['glyphs']): string[] {
   const rId = rootId(v);
   let others: string[];
@@ -33,18 +36,18 @@ export function buildConvListIds(v: RunView, sortMode: MemberSortMode, glyphs: U
 
 function formatSysText(it: ConvItem, v: RunView, skin: UiSkin): string {
   if (it.text === 'spawn_root') {
-    return `${skin.behavior.labels.rootName} 启动接单`;
+    return `${skin.behavior.labels.rootName} 上岗`;
   }
   if (it.text === 'spawn_child') {
     const parent = actorName(v, it.from, skin);
     const child = actorName(v, it.subjectId, skin);
     const m = it.subjectId ? v.members[it.subjectId] : undefined;
     const mod = m?.model ? ` (${m.model})` : '';
-    return `${parent} 招募了 ${child}${mod}`;
+    return `${parent} 拉来了 ${child}${mod}`;
   }
   if (it.text === 'retired') {
     const actor = it.from ? `${actorName(v, it.from, skin)} 让 ` : '';
-    return `${actor}${actorName(v, it.subjectId, skin)} 功成身退`;
+    return `${actor}${actorName(v, it.subjectId, skin)} 下班了`;
   }
   return it.text;
 }
@@ -63,7 +66,7 @@ export function filterConvItems(v: RunView, conv: string): ConvItem[] {
         i.text.includes('验收') ||
         i.text.includes('快照')
       )) ||
-      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.text.includes('验收') || i.text.includes('死锁') || i.text.includes('停止') || i.text.includes('额度') || i.text.includes('鉴权'))) ||
+      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.text.includes('验收') || i.text.includes('死锁') || i.text.includes('停止') || i.text.includes('额度') || i.text.includes('密钥'))) ||
       (i.from === rId && (i.kind === 'act' || i.kind === 'msg')),
     );
   }
@@ -129,21 +132,21 @@ function renderEntryLines(
       ];
     }
     case 'notify': {
-      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · 阶段进展 (org.notify_user) · 原文`)}`;
+      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · 进展 · 原文`)}`;
       const bar = st.fg('brand', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'ask': {
       const pausedCount = v.question?.interrupted.length ?? 0;
-      const pauseNote = pausedCount > 0 ? ` · 已安全挂起其余 ${pausedCount} 人 (0 tok/s)` : '';
-      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · 向你提问 · 原文`)}${st.muted(pauseNote)}`;
+      const pauseNote = pausedCount > 0 ? ` · 其余 ${pausedCount} 人已暂停` : '';
+      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · 问你 · 原文`)}${st.muted(pauseNote)}`;
       const bar = st.fg('waiting', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('waiting', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'deliver': {
-      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · 正式交付 (org.complete) · 原文`)}`;
+      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · 交付 · 原文`)}`;
       const bar = st.fg('done', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('done', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
@@ -165,7 +168,7 @@ function renderEntryLines(
       }
       return [
         truncateAnsi(
-          st.dim(`  ${g.foldClosed} ${who} 连续执行了 ${entry.count} 项动作 · 最近: ${entry.text}  [按 f 展开]`),
+          st.dim(`  ${g.foldClosed} ${who} ${entry.count} 个动作 · 最近 ${entry.text}  (f 展开)`),
           width,
         ),
       ];
@@ -216,7 +219,7 @@ function renderSidebar(
       });
       rows.push({
         id: '__hdr__',
-        lines: [padRight(st.dim(` ── 成员 (${Math.max(0, v.order.length - 1)}) · ${sortMode === 'tree' ? '组织序' : '活跃序'} ──`), width)],
+        lines: [padRight(st.dim(` ── ${skin.behavior.labels.crewName} (${Math.max(0, v.order.length - 1)}) ──`), width)],
       });
       continue;
     }
@@ -273,7 +276,7 @@ export function renderChatPanel(
   width: number,
   height: number,
 ): ChatRenderResult {
-  const showSidebar = width >= 82;
+  const showSidebar = width >= SIDEBAR_MIN_WIDTH;
   const sideW = showSidebar ? Math.min(32, Math.max(26, Math.floor(width * 0.27))) : 0;
   const divider = showSidebar ? st.fg('border', '│') : '';
   const mainW = Math.max(20, showSidebar ? width - sideW - 1 : width);
@@ -281,10 +284,10 @@ export function renderChatPanel(
   const m = conv !== 'root' && conv !== 'group' ? v.members[conv] : undefined;
   const header = (() => {
     if (conv === 'root') {
-      return ` ${st.bold(skin.behavior.labels.rootName, 'brand')} ${st.dim('· 甲方唯一对接窗口 · 动作折叠:')} ${st.muted(foldActions ? '开(f)' : '关(f)')}`;
+      return ` ${st.bold(skin.behavior.labels.rootName, 'brand')} ${st.dim(`· 动作${foldActions ? '已折叠' : '已展开'} (f)`)}`;
     }
     if (conv === 'group') {
-      return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 乙方内部点对点消息与门禁实况（只读观察）')}`;
+      return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 成员之间的消息（只读）')}`;
     }
     if (m) {
       const seals = renderAuthoritySeals(m, false, skin, st);
@@ -297,7 +300,7 @@ export function renderChatPanel(
   const entries = collapseItems(filterConvItems(v, conv), foldActions && conv === 'root', v, skin);
   const contentLines: string[] = [];
   if (m?.instructions) {
-    contentLines.push(st.dim('── 上级委派任务书 (instructions 原文) ──'));
+    contentLines.push(st.dim('── 任务 (原文) ──'));
     for (const l of wrapAnsi(m.instructions, Math.max(12, mainW - 4))) {
       contentLines.push(`  ${st.muted(l)}`);
     }
@@ -323,7 +326,7 @@ export function renderChatPanel(
   ];
 
   if (clampedScroll > 0 && rightLines.length >= 3) {
-    const notice = ` ↓ 下方还有 ${clampedScroll} 行新内容 · 按 G 回到底部 `;
+    const notice = ` ↓ 还有 ${clampedScroll} 行 · G 回到底部 `;
     const pad = Math.max(0, mainW - visWidth(notice));
     rightLines[rightLines.length - 1] = ' '.repeat(Math.floor(pad / 2)) + st.bold(notice, 'brand');
   }

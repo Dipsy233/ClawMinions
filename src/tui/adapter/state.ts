@@ -117,7 +117,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
         m.status = mapped;
       }
       if (mapped === 'queued') {
-        m.activity = '等待并发槽位…';
+        m.activity = '排队中…';
       }
     }
 

@@ -10,7 +10,7 @@ import { createStyler } from './term/ansi.js';
 import { runTuiApp } from './ui/controller.js';
 import { renderTopBar, type PanelId } from './ui/top-bar.js';
 import { renderSquadStrip } from './ui/format.js';
-import { renderChatPanel } from './ui/chat-panel.js';
+import { renderChatPanel, SIDEBAR_MIN_WIDTH } from './ui/chat-panel.js';
 import { renderTreePanel } from './ui/tree-panel.js';
 import { renderStatsPanel } from './ui/stats-panel.js';
 import { DiffCache, renderDiffPanel } from './ui/diff-panel.js';
@@ -146,11 +146,11 @@ export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
     }
     const cols = Math.max(96, process.stdout.columns ?? 112);
     const bodyH = 22;
-    const lines: string[] = [
-      renderTopBar(v, options.dumpPanel, skin, styler, 0, cols),
-      renderSquadStrip(v, skin, styler, 0, cols),
-      styler.fg('border', '─'.repeat(cols)),
-    ];
+    const lines: string[] = [renderTopBar(v, options.dumpPanel, skin, styler, 0, cols, source.workspace)];
+    if (options.dumpPanel !== 'chat' || cols < SIDEBAR_MIN_WIDTH) {
+      lines.push(renderSquadStrip(v, skin, styler, 0, cols));
+    }
+    lines.push(styler.fg('border', '─'.repeat(cols)));
     if (options.dumpPanel === 'chat') {
       lines.push(...renderChatPanel(v, 'root', 0, skin.behavior.defaultSort, true, skin, styler, 0, cols, bodyH).lines);
     } else if (options.dumpPanel === 'tree') {

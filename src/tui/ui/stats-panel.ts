@@ -80,42 +80,42 @@ export function renderStatsPanel(
   const budgetPct = v.budget.max ? `${Math.round((v.budget.used / v.budget.max) * 100)}%` : '—';
 
   const gateStr = !v.gate
-    ? st.dim('未设门禁')
+    ? st.dim('未设')
     : v.gate.status === 'passed'
       ? st.fg('done', `✓ 通过${v.gate.reworkCount ? `(返工${v.gate.reworkCount})` : ''}`)
       : v.gate.status === 'rejected'
-        ? st.fg('error', `✗ 拦截(${v.gate.reworkCount})`)
-        : st.fg('waiting', `守门中(${v.gate.command ?? 'files'})`);
+        ? st.fg('error', `✗ 未通过(${v.gate.reworkCount})`)
+        : st.fg('waiting', `待验(${v.gate.command ?? '文件'})`);
 
   const lines: string[] = [
-    renderMetricGroup('快', [
-      ['墙钟', st.bold(fmtDur(wallMs))],
-      ['模型累计', fmtSec(v.modelMs)],
-      ['并行加速', st.bold(speedup, 'working')],
-      ['峰值并发', maxConc],
-      ['成员', `${members.length} (运行 ${activeCount})`],
+    renderMetricGroup('用时', [
+      ['总计', st.bold(fmtDur(wallMs))],
+      ['模型', fmtSec(v.modelMs)],
+      ['并行', st.bold(speedup, 'working')],
+      ['峰值', maxConc],
+      ['人数', `${members.length} (干活 ${activeCount})`],
     ], st, width),
-    renderMetricGroup('准', [
-      ['验收契约', gateStr],
-      ['模型请求', String(sum(m => m.requests))],
-      ['工具调用', String(sum(m => m.tools))],
-      ['改动文件', String(touchedCount)],
-      ['自愈重试', String(sum(m => m.retries))],
+    renderMetricGroup('产出', [
+      ['验收', gateStr],
+      ['请求', String(sum(m => m.requests))],
+      ['工具', String(sum(m => m.tools))],
+      ['改动', String(touchedCount)],
+      ['重试', String(sum(m => m.retries))],
       ['越界/冲突', `${sum(m => m.denials)}/${sum(m => m.conflicts)}`],
     ], st, width),
-    renderMetricGroup('省', [
-      ['总 Token', st.bold(totalTok.toLocaleString('en-US'))],
-      ['KV 缓存命中', st.bold(hitRate, 'done')],
-      ['实付估算', st.bold(fmtCost(v.cost))],
+    renderMetricGroup('花费', [
+      ['Token', st.bold(totalTok.toLocaleString('en-US'))],
+      ['缓存命中', st.bold(hitRate, 'done')],
+      ['费用', st.bold(fmtCost(v.cost))],
       ['缓存省下', v.savedCacheCost > 0 ? st.fg('done', fmtCost(v.savedCacheCost)) : st.dim('—')],
-      ['0.2x折算预算', budgetPct],
+      ['预算', budgetPct],
     ], st, width),
     st.fg('border', '─'.repeat(width)),
   ];
 
   const g = skin.glyphs.lane;
   lines.push(truncateAnsi(
-    ` ${st.bold('实时并发泳道')} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim('思考')} ${st.fg('done', g.tool)}${st.dim('工具')} ${st.dim(g.wait + '待命')} ${st.fg('error', g.error)}${st.dim('异常')}`,
+    ` ${st.bold('时间线')} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim('思考')} ${st.fg('done', g.tool)}${st.dim('工具')} ${st.dim(g.wait + '待命')} ${st.fg('error', g.error)}${st.dim('出错')}`,
     width,
   ));
 
@@ -137,7 +137,7 @@ export function renderStatsPanel(
     lines.push(m.status === 'retired' ? st.dim(truncateAnsi(row, width)) : truncateAnsi(row, width));
   }
   if (members.length > maxMemberRows) {
-    lines.push(st.dim(`   … 其余 ${members.length - maxMemberRows} 名成员请切至 [2沙盘] 查看`));
+    lines.push(st.dim(`   … 还有 ${members.length - maxMemberRows} 人，见「阵容」`));
   }
 
   lines.push(st.fg('border', '─'.repeat(width)));
@@ -154,18 +154,18 @@ export function renderStatsPanel(
   const modelChips = [...byModel.entries()]
     .map(([alias, r]) => `${st.bold(alias)} ${st.dim(`${r.reqs}req/${fmtTok(r.tok)}/${fmtCost(r.cost, 3)}`)}`)
     .join('   ');
-  lines.push(truncateAnsi(` ${st.dim('按模型档位:')} ${modelChips || '—'}`, width));
+  lines.push(truncateAnsi(` ${st.dim('按模型:')} ${modelChips || '—'}`, width));
 
   const topB = v.bottlenecks[0];
   const bottleText = topB
-    ? `最慢单步: ${actorName(v, topB.minionId, skin)} step ${topB.step} (${fmtSec(topB.durationMs)}, ${fmtTok(topB.tokens)} tok)`
-    : '最慢单步: —';
+    ? `最慢一步: ${actorName(v, topB.minionId, skin)} step ${topB.step} (${fmtSec(topB.durationMs)}, ${fmtTok(topB.tokens)} tok)`
+    : '最慢一步: —';
   const cacheHealth = v.cacheDrops.length > 0
-    ? st.fg('retry', `! 检测到 ${v.cacheDrops.length} 次 KV 缓存骤降 (${actorName(v, v.cacheDrops[0]!.minionId, skin)} step ${v.cacheDrops[0]!.step})`)
-    : st.fg('done', '✓ KV 前缀缓存稳态，零击穿告警');
+    ? st.fg('retry', `! 缓存骤降 ${v.cacheDrops.length} 次 (${actorName(v, v.cacheDrops[0]!.minionId, skin)} step ${v.cacheDrops[0]!.step})`)
+    : st.fg('done', '✓ 缓存稳定');
 
   lines.push(truncateAnsi(` ${cacheHealth}   ${st.dim('│')}   ${st.muted(bottleText)}`, width));
-  lines.push(truncateAnsi(st.dim(` 离线甘特报告: clawminions trace ${v.runId ?? 'latest'} --html report.html`), width));
+  lines.push(truncateAnsi(st.dim(` 完整报告: clawminions trace ${v.runId ?? 'latest'} --html report.html`), width));
 
   return lines.slice(0, height);
 }

@@ -5,7 +5,7 @@ export type BuiltinThemeName = 'pink' | 'yellow' | 'green';
 
 /**
  * Semantic color palette.
- * Built-in presets ('pink' | 'yellow' | 'green') use GTA-inspired split-tone grading;
+ * Built-in presets ('pink' | 'yellow' | 'green') use split-tone grading;
  * users can override individual hex slots via `ui.colors` or register a full custom ThemePalette.
  */
 export interface ThemePalette {
@@ -71,6 +71,8 @@ export interface AuthoritySeals {
 export interface GlyphSet {
   mode: CharsetMode;
   brandIcon: string;
+  /** Brand icon animation sequence shown while the crew is working (one entry per spinner tick). */
+  brandFrames: readonly string[];
   spin: readonly string[];
   tee: string;
   elbow: string;
@@ -113,6 +115,8 @@ export interface UiBehaviorConfig {
     rootName: string;
     youName: string;
     groupName: string;
+    /** Heading of the member list in the sidebar. */
+    crewName: string;
   };
 }
 
