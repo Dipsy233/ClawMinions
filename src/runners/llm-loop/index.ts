@@ -6,6 +6,7 @@ const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 /** Only fold old tool outputs on the wire once history exceeds this threshold, preserving prompt prefix cache on normal runs. */
 const WIRE_FOLD_THRESHOLD_CHARS = 80_000;
 const WIRE_FOLD_KEEP_RECENT = 6;
+const WIRE_FOLD_STRIDE = 10;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
@@ -37,51 +38,46 @@ export function buildSystemPrompt(
   ];
 
   const protocol: string[] = [
-    `Runtime: replying without tool calls ends this wake and puts you to sleep until a new message arrives—never poll for others' work. Be proportional and fast: batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant verification commands (one focused check is enough once verified).`,
+    `Runtime: replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for others' work. Batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant checks.`,
   ];
 
   if (canDelegate) {
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
-      ? ` Prefer assembling a self-contained autonomous team in ONE ${hasTeam ? 'org.spawn_team(..., stepBack:true)' : 'batch of org.spawn'} call over acting as a central hub: run independent unit/sub-domain owners in parallel (only chain waitFor between work units when a downstream unit literally needs an upstream unit's finished output—keep peer units parallel against shared contracts), plus a downstream integrator/deliverer using waitFor:[...upstreams], contacts:[...upstreams], org.send/org.wait (only for real cross-unit rework), and org.complete—then step back at 0 tokens (never call org.wait when your team already owns org.complete; the runtime wakes you only on unhandled failure or deadlock).`
+      ? ` Prefer assembling a self-running team in ONE ${hasTeam ? 'org.spawn_team(..., stepBack:true)' : 'batch of org.spawn'} call over acting as a central hub: run independent unit owners in parallel, wire a downstream verifier/integrator via waitFor:[...upstreams] + org.complete, and step back at 0 tokens (never call org.wait when your team already owns org.complete).`
       : '';
     const waitHint = has('org.wait')
-      ? ' Use org.wait only when you personally need sub-workers\' results to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer for progressive streaming or competitive racing (retire unneeded racers via org.retire).'
+      ? ' Use org.wait only when you need sub-workers\' results to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer (retire unneeded racers via org.retire).'
       : '';
-    const connectHint = has('org.connect') ? ' Wire peer links via spawn/spawn_team contacts (or org.connect); use manager to transfer supervision (parentId), and start:"standby" for on-demand specialists.' : '';
+    const connectHint = has('org.connect') ? ' Wire peer links via contacts (or org.connect), manager to transfer supervision, and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file and set writablePaths to prevent cross-unit clobbering or edits to read-only test/spec files). When objective acceptance criteria exist (required files, forbidden regex patterns, immutable test/spec paths, or a fast test command), attach a gate on org.spawn_team/org.configure so org.complete verifies them deterministically. Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), and route each member's model alias from Available model aliases according to its role and difficulty (reserve stronger planning/reasoning aliases for architecture, ambiguity, or tricky integration, and assign lighter execution aliases to routine scoped implementation or doc workers).${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: orient briefly before delegating rather than reading and pre-solving every sub-unit yourself. Give each member a focused scope (one writer per file, optional writablePaths to prevent clobbering or editing read-only specs/tests), grant minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn + org.wait to sub-managers when hierarchical decomposition fits), route model aliases from Available model aliases by role difficulty, and attach an objective gate when clear acceptance criteria exist.${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
   if (hasWorkspace) {
     const toolsHint = has('workspace.read') && has('workspace.edit')
-      ? ' Prefer workspace.read (returns line numbers; for large CSV/JSONL/log files read only a small range like startLine:1, endLine:25 to inspect structure rather than loading entire tables into context), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over rewriting whole files or using shell for file inspection.'
+      ? ' Prefer workspace.read (use startLine/endLine on large files/tables rather than loading them in full), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over full-file rewrites or shell inspection.'
       : '';
     const shellHint = has('workspace.shell')
-      ? ' Treat shell commands as direct actions; for temporary calculations/checks, run inline (e.g. node -e / python -c) or delete temp files in the same shell command rather than leaving scratch files or writing "../" outside workspace.'
+      ? ' Use workspace.shell for execution and verification; run temporary checks/calculations inline or clean them up in the same command rather than writing scratch files outside writablePaths.'
       : '';
     protocol.push(
-      `Workspace: keep artifacts inside the shared workspace using relative paths (never "../"), and exchange short intent plus file paths/line ranges instead of copying long contents.${toolsHint}${shellHint}`,
+      `Workspace: keep artifacts inside the shared workspace using relative paths (never "../"), and exchange concise paths/line ranges instead of pasting whole files.${toolsHint}${shellHint}`,
     );
   }
 
   const hasShell = has('workspace.shell');
   if (hasSend && !hasComplete) {
-    const checkClause = hasShell
-      ? 'passes at most one focused workspace.shell check (never write temp check files outside writablePaths)'
-      : 'your assigned file edits are complete (do NOT re-read your output or inspect peers\' files)';
-    protocol.push(`Reporting: once ${checkClause}, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.`);
-  } else if (hasSend && hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. If tests pass and upstream summaries already provide the needed facts, do NOT re-read every passing source file just to write a summary report; if fixes are needed, batch workspace.read calls together and batch workspace.edit fixes together. Mutating tools execute strictly in order—always emit any final report workspace.write AND org.complete TOGETHER in the SAME reply (use org.send only when requesting targeted fixes from upstream peers—never send a completion report back to an idle manager when you hold org.complete).');
+    protocol.push('Reporting: if a teammate is awaiting you (waitFor / org.wait), finish by replying concisely without tool calls so your summary flows to them automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
   } else if (hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. If tests pass and upstream summaries already provide the needed facts, do NOT re-read every passing source file just to write a summary report; if fixes are needed, batch workspace.read calls together and batch workspace.edit fixes together. Mutating tools execute strictly in order—always emit any final report workspace.write AND org.complete TOGETHER in the SAME reply.');
+    protocol.push(`Delivery: plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch fixes when needed, and emit any final file write + org.complete together in the same reply${hasSend ? ' (use org.send only for targeted upstream rework, never to echo completion back to an idle manager)' : ''}.`);
   } else if (hasShell) {
-    protocol.push('Completion: once your assigned work meets its goal, run at most ONE focused check via workspace.shell (use assigned test files or inline node -e—never write temporary check files outside writablePaths, and do NOT re-read prose/docs you just wrote), then reply concisely without tool calls so your summary flows downstream automatically.');
+    protocol.push('Completion: verify only your assigned scope via workspace.shell (within writablePaths), then reply concisely without tool calls so your summary flows downstream.');
   } else {
-    protocol.push('Completion: once you have written/edited your assigned file(s), STOP immediately and reply concisely without tool calls—do NOT re-read your own output or read/search peers\' files (downstream verification handles execution checks).');
+    protocol.push('Completion: once your assigned file changes are written, STOP immediately and reply concisely without tool calls (downstream verification handles execution checks).');
   }
 
   if (has('org.ask_user')) {
@@ -131,7 +127,7 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'budgetStatus'>,
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'budgetStatus'>,
   options: { step: number; maxSteps: number },
 ): string | undefined {
   const capNames = new Set(context.capabilities.map(c => c.name));
@@ -140,6 +136,10 @@ export function buildStepContext(
   const dynamic: string[] = [];
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
+  const waiters = context.awaitedBy?.();
+  if (waiters?.length) {
+    dynamic.push(`Awaited by: ${waiters.join(', ')} (reply without tool calls when done—your summary and touchedFiles settle their wait automatically; do not call org.send just to report completion).`);
+  }
   const budget = context.budgetStatus?.();
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
@@ -275,12 +275,15 @@ function copyMessage(message: ChatMessage): ChatMessage {
   return { ...message, ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}) };
 }
 
-/** Deterministic wire-only folding of old bulky tool outputs when context grows very large; keeps all tool_call_ids intact. */
+/** Deterministic wire-only folding of old bulky tool outputs in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
 export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD_THRESHOLD_CHARS): ChatMessage[] {
   let totalChars = 0;
   for (const m of history) totalChars += (m.content?.length ?? 0);
   if (totalChars <= threshold || history.length <= WIRE_FOLD_KEEP_RECENT) return history;
-  const cutoff = history.length - WIRE_FOLD_KEEP_RECENT;
+  const rawCutoff = history.length - WIRE_FOLD_KEEP_RECENT;
+  const cutoff = rawCutoff >= WIRE_FOLD_STRIDE
+    ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
+    : Math.min(rawCutoff, 3);
   return history.map((m, index) => {
     if (index >= cutoff || m.role !== 'tool' || !m.content || m.content.length <= WIRE_FOLD_MIN_TOOL_CHARS) return m;
     const omitted = m.content.length - 700;

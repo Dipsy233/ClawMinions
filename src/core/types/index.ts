@@ -100,6 +100,8 @@ export interface RunnerContext {
   checkpoint?(history: ChatMessage[], text?: string): void;
   /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
   teamSummary?(): string | undefined;
+  /** Live peers currently awaiting this minion's settlement via waitFor or org.wait, if any. */
+  awaitedBy?(): string[] | undefined;
   /** Live remaining token budget notice once warnTokens has been crossed (undefined before warning). */
   budgetStatus?(): string | undefined;
   /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */

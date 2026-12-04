@@ -889,6 +889,12 @@ export class Runtime implements RuntimePort {
           if (peers.length > 12) items.push(`+${peers.length - 12} more`);
           return items.join(', ');
         },
+        awaitedBy: (): string[] | undefined => {
+          const waiters = [...runtime.actors.values()]
+            .filter(other => other.minion.id !== id && other.minion.status !== 'retired' && other.waitingFor?.has(id))
+            .map(({ minion }) => `${minion.id} "${clip(minion.name, 30)}"`);
+          return waiters.length ? waiters : undefined;
+        },
         budgetStatus: (): string | undefined => {
           if (!runtime.tokenWarned) return undefined;
           const used = runtime.budgetTokens();
