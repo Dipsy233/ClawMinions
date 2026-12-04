@@ -431,8 +431,8 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
 
-  assert.equal(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 4, maxSteps: 20 }), undefined);
-  assert.match(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 10, maxSteps: 20 }) ?? '', /Wake step 11\/20:/);
+  assert.equal(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 17, maxSteps: 20 }), undefined, 'steps 1..18 must not nag or bias model judgment');
+  assert.match(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 18, maxSteps: 20 }) ?? '', /Step limit low \(19\/20, 2 steps remaining.*summarize now/);
   const stepCtx = buildStepContext(
     {
       capabilities: [cap('org.spawn'), cap('org.send')],

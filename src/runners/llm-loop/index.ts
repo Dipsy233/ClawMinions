@@ -144,11 +144,11 @@ export function buildStepContext(
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
     dynamic.push(
-      `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete (batch any final write + org.complete in THIS reply), ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,
+      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasComplete ? 'deliver via org.complete in THIS reply, ' : ''}${hasSend ? 'report via org.send(yield:true), or reply without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
     );
-  } else if (options.maxSteps >= 6 && options.step >= Math.floor(options.maxSteps / 2)) {
+  } else if (options.maxSteps > 2 && options.step === options.maxSteps - 2) {
     dynamic.push(
-      `Wake step ${options.step + 1}/${options.maxSteps}: wrap up once requirements pass—avoid redundant re-checks or cosmetic edits${hasComplete ? ', and batch any final edit + org.complete together' : ''}.`,
+      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasComplete ? ' (finish any final write and deliver via org.complete)' : hasSend ? ' (report via org.send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
     );
   }
   return dynamic.length ? dynamic.join('\n') : undefined;
