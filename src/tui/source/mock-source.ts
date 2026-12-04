@@ -63,7 +63,7 @@ const ROUND_1: Step[] = [
           limits: { maxMinions: 16, maxConcurrent: 4, maxTurns: 80, maxTokens: 250_000, warnTokens: 200_000, maxDeadlockWakeups: 1 },
         },
       },
-      spawn('m1', null, 'initial', 'planner', ROOT_CAPS, [], '你是初始总包：理解甲方需求，锁定共享契约后通过 org.spawn_team(..., stepBack:true) 组建自治乙方团队并退居二线。', { initialMessage: GOAL }),
+      spawn('m1', null, 'initial', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 org.spawn_team(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
       wake('m1'),
     ],
   },
@@ -86,8 +86,8 @@ const ROUND_1: Step[] = [
         data: { requiredFiles: ['src/styles/dark.css', 'src/components/ThemeToggle.tsx'], protectedPaths: ['tests/**'], command: 'npm test' },
       },
       spawn('m2', 'm1', 'theme-dev', 'worker', WORKER_CAPS, ['src/styles/**', 'src/components/ThemeToggle.tsx'], '实现暗色主题：在 src/styles/tokens.css 定义亮/暗两套 CSS 变量，新增 dark.css 与 ThemeToggle.tsx。', { contacts: ['m3', 'm5'] }),
-      spawn('m3', 'm1', 'mobile-fix', 'worker', [...WORKER_CAPS, g('org.ask_user')], ['src/components/**'], '修复移动端导航：<768px 改为响应式抽屉菜单；不确定交互细节可直接调用 org.ask_user 问甲方；缺图标资源找 hr。', { contacts: ['m2', 'm4', 'm5'] }),
-      spawn('m4', 'm1', 'hr', 'manager', HR_CAPS, [], '专职人事调度：按一线成员需求使用 org.spawn 招募临时专项角色（优先 worker 模型），任务完成后 org.retire 裁撤。', { start: 'standby', contacts: ['m3'] }),
+      spawn('m3', 'm1', 'mobile-fix', 'worker', [...WORKER_CAPS, g('org.ask_user')], ['src/components/**'], '修复移动端导航：<768px 改为响应式抽屉菜单；不确定交互细节可直接调用 org.ask_user 问用户；缺图标资源找 hr。', { contacts: ['m2', 'm4', 'm5'] }),
+      spawn('m4', 'm1', 'hr', 'manager', HR_CAPS, [], '负责招人：按一线成员需求使用 org.spawn 招募临时专项角色（优先 worker 模型），任务完成后 org.retire 裁撤。', { start: 'standby', contacts: ['m3'] }),
       spawn('m5', 'm1', 'qa', 'manager', QA_CAPS, ['src/**', '!**/*.test.*'], '等 theme-dev 与 mobile-fix 全部落定后运行 npm test 验收；不通过则打回对应负责人返工，全绿后调用 org.complete 交付。', { waitFor: ['m2', 'm3'], contacts: ['m2', 'm3'] }),
       toolDone('m1', 'org.spawn_team', 120, { members: ['theme-dev', 'mobile-fix', 'hr', 'qa'], stepBack: true }),
       { type: 'runner.yield', minionId: 'm1', data: { reason: 'stepped_back', steps: 2 } },
@@ -126,7 +126,7 @@ const ROUND_1: Step[] = [
       ans => ({ type: 'user.resume', minionId: 'm3', data: { answer: ans, resumedPeers: ['m2'] } }),
       wake('m3'),
       wake('m2'),
-      ans => send('m3', 'm2', `甲方拍板：${ans}。请在 ThemeToggle 同步支持系统偏好监听。`),
+      ans => send('m3', 'm2', `用户回复：${ans}。请在 ThemeToggle 同步支持系统偏好监听。`),
     ],
   },
   {
@@ -251,7 +251,7 @@ function buildFollowUpSteps(followUpGoal: string): Step[] {
       dt: 800,
       ev: [
         model('m1', 'planner', 3, 1500, 7200, 310, 6800),
-        send('m1', 'm2', `甲方追单：${followUpGoal}（直接基于已维护的 ThemeToggle.tsx 热缓存增量修改）`),
+        send('m1', 'm2', `新需求：${followUpGoal}（在你已有的 ThemeToggle.tsx 上改）`),
         { type: 'minion.configure', minionId: 'm5', data: { actorId: 'm1', fields: ['waitFor'] } },
         { type: 'minion.wait', minionId: 'm5', data: { pending: ['m2'] } },
         { type: 'runner.yield', minionId: 'm1', data: { reason: 'stepped_back', steps: 1 } },
@@ -281,7 +281,7 @@ function buildFollowUpSteps(followUpGoal: string): Step[] {
           type: 'runtime.complete',
           minionId: 'm5',
           data: {
-            output: `已完成追单：「${followUpGoal}」\n- 直接唤醒原负责人 theme-dev（KV 缓存命中 93%），增量更新 \`src/components/ThemeToggle.tsx\`。\n- \`qa\` 复测 \`npm test\` 全绿交付。`,
+            output: `已完成：「${followUpGoal}」\n- 直接唤醒原负责人 theme-dev（KV 缓存命中 93%），增量更新 \`src/components/ThemeToggle.tsx\`。\n- \`qa\` 复测 \`npm test\` 全绿交付。`,
           },
         },
         sleep('m5'),
@@ -295,9 +295,9 @@ export class MockSource implements RunSource {
   readonly workspace: string;
   readonly hosted = false;
   readonly prices = {
-    planner: { description: '总包架构规划', inputCostPerMillion: 3.0, cachedInputCostPerMillion: 0.3, outputCostPerMillion: 15.0 },
-    manager: { description: '协调与验收把关', inputCostPerMillion: 2.0, cachedInputCostPerMillion: 0.2, outputCostPerMillion: 10.0 },
-    worker: { description: '高速一线执行', inputCostPerMillion: 0.3, cachedInputCostPerMillion: 0.03, outputCostPerMillion: 2.5 },
+    planner: { description: '规划', inputCostPerMillion: 3.0, cachedInputCostPerMillion: 0.3, outputCostPerMillion: 15.0 },
+    manager: { description: '协调与验收', inputCostPerMillion: 2.0, cachedInputCostPerMillion: 0.2, outputCostPerMillion: 10.0 },
+    worker: { description: '一线执行', inputCostPerMillion: 0.3, cachedInputCostPerMillion: 0.03, outputCostPerMillion: 2.5 },
   };
   private steps: Step[] = [...ROUND_1];
   private timer?: NodeJS.Timeout;

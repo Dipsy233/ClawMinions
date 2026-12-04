@@ -1,4 +1,4 @@
-import type { MemberStatus, RunView } from '../model/view-model.js';
+import { phrase, type MemberStatus, type RunView } from '../model/view-model.js';
 import { ensureMember, parseCapabilityGrants, strList } from './reduce.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -117,7 +117,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
         m.status = mapped;
       }
       if (mapped === 'queued') {
-        m.activity = '等待并发槽位…';
+        m.activity = phrase('act.queued');
       }
     }
 

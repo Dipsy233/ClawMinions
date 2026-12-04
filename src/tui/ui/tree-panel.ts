@@ -7,15 +7,11 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, fmtCost, fmtDur, fmtTok, renderAuthoritySeals, renderAvatar, STATUS_TEXT, statusMark,
+  actorName, fmtCost, fmtDur, fmtTok, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
 } from './format.js';
+import type { WordKey } from '../i18n/words.js';
 
-const FILTER_LABELS: Record<TreeFilter, string> = {
-  all: '全部',
-  active: '活跃中',
-  attention: '需关注',
-  retired: '已退役',
-};
+const filterLabel = (skin: UiSkin, f: TreeFilter): string => t(skin, `filter.${f}` as WordKey);
 
 function renderMemberDetail(
   v: RunView,
@@ -31,28 +27,31 @@ function renderMemberDetail(
   const isRoot = m.id === rId;
   const lines: string[] = [];
   const innerW = Math.max(16, width - 2);
+  const keyW = Math.max(6, ...(['kv.parent', 'kv.model', 'kv.status', 'kv.blocked', 'kv.waiting'] as const).map(k => visWidth(t(skin, k))));
 
   const pushKv = (k: string, val: string) => {
-    lines.push(truncateAnsi(` ${st.dim(padRight(k, 6))} ${val}`, width));
+    lines.push(truncateAnsi(` ${st.dim(padRight(k, keyW))} ${val}`, width));
   };
 
-  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(isRoot ? `${skin.behavior.labels.rootName} (${m.name})` : m.name)}${renderAuthoritySeals(m, isRoot, skin, st)} ${st.dim(`#${m.id}`)}`, width));
+  const title = isRoot ? `${t(skin, 'role.root')} (${m.name})` : m.name;
+  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(title)}${renderFactMarks(m, v, skin, st)} ${st.dim(`#${m.id}`)}`, width));
   lines.push(st.fg('border', '─'.repeat(width)));
 
   const kids = v.order.filter(id => v.members[id]?.parentId === m.id);
-  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : '（顶层甲方入口）';
-  const spawnedNote = m.spawnedBy && m.spawnedBy !== m.parentId ? ` · 由 ${actorName(v, m.spawnedBy, skin)} 招募移交` : '';
-  pushKv('汇报线', `${parentStr}${spawnedNote} · 直属下级 ${kids.length}`);
-  pushKv('模型档', `${st.bold(m.model || '—')} · 创建于 +${fmtDur(m.createdAt - v.startedAt)}`);
+  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : t(skin, 'role.you');
+  const spawned = m.spawnedBy && m.spawnedBy !== m.parentId ? t(skin, 'tree.spawnedBy', { by: actorName(v, m.spawnedBy, skin) }) : '';
+  pushKv(t(skin, 'kv.parent'), t(skin, 'tree.parentLine', { parent: parentStr, spawned, n: kids.length }));
+  pushKv(t(skin, 'kv.model'), `${st.bold(m.model || '—')} · ${t(skin, 'tree.joinedAt', { t: fmtDur(m.createdAt - v.startedAt) })}`);
 
-  const stText = st.status(m.status, STATUS_TEXT[m.status]);
-  const actText = m.activity ? ` · ${st.muted(m.activity)}` : '';
-  const mailBadge = m.pendingMail > 0 ? ` · ${st.fg('waiting', `${g.mail} 待读 ${m.pendingMail}`)}` : '';
-  pushKv('状态', `${stText}${actText}${mailBadge}`);
+  const stText = st.status(m.status, statusText(skin, m.status));
+  const act = renderPhrase(v, skin, m.activity);
+  const actText = act ? ` · ${st.muted(act)}` : '';
+  const mailBadge = m.pendingMail > 0 ? ` · ${st.fg('waiting', `${g.mail} ${t(skin, 'tree.unread', { n: m.pendingMail })}`)}` : '';
+  pushKv(t(skin, 'kv.status'), `${stText}${actText}${mailBadge}`);
 
   if (m.status === 'queued') {
-    const maxC = v.limits.maxConcurrent ? ` (${v.limits.maxConcurrent} 槽满载)` : '';
-    pushKv('阻塞因', st.fg('queued', `${g.status.queued} 等待并发执行槽位${maxC}`));
+    const max = v.limits.maxConcurrent ? t(skin, 'tree.queuedMax', { n: v.limits.maxConcurrent }) : '';
+    pushKv(t(skin, 'kv.blocked'), st.fg('queued', `${g.status.queued} ${t(skin, 'tree.queued', { max })}`));
   } else if (m.waitState?.waitingFor.length) {
     const wc = traceWaitChain(v, m.id);
     const chainStr = wc.chain
@@ -62,11 +61,11 @@ function renderMemberDetail(
       })
       .join(` ${g.arrowLeft} `);
     const modeTag = st.dim(`[${m.waitState.mode}]`);
-    const cycleAlert = wc.hasCycle ? ` ${st.bold('! 检测到循环等待死锁', 'error')}` : '';
-    pushKv('等待链', `${chainStr} ${modeTag}${cycleAlert}`);
+    const cycleAlert = wc.hasCycle ? ` ${st.bold(t(skin, 'tree.cycle'), 'error')}` : '';
+    pushKv(t(skin, 'kv.waiting'), `${chainStr} ${modeTag}${cycleAlert}`);
   }
 
-  lines.push(` ${st.dim('── 领地与契约边界 ──')}`);
+  lines.push(` ${st.dim(t(skin, 'sec.scope'))}`);
   const hasWriteCap = m.capabilities.some(
     c => !c.deferred && (c.name === 'workspace.write' || c.name === 'workspace.edit' || c.name === 'workspace.shell'),
   );
@@ -78,18 +77,20 @@ function renderMemberDetail(
     ).join('  ');
     lines.push(truncateAnsi(` ${scopes}`, width));
   } else if (hasWriteCap) {
-    lines.push(` ${st.muted(`${g.seals.writable} 全工作区可写（未设路径围栏）`)}`);
+    lines.push(` ${st.muted(`${g.seals.writable} ${t(skin, 'tree.allWritable')}`)}`);
   } else {
-    lines.push(` ${st.dim('只读 / 纯调度角色（未授予写工具）')}`);
+    lines.push(` ${st.dim(t(skin, 'tree.readOnly'))}`);
   }
   if (m.denials > 0 || m.conflicts > 0) {
-    lines.push(` ${m.denials ? st.fg('error', `越界拦截 ${m.denials} 次  `) : ''}${m.conflicts ? st.fg('retry', `CAS 冲突 ${m.conflicts} 次`) : ''}`);
+    const denials = m.denials ? st.fg('error', t(skin, 'tree.denials', { n: m.denials }) + '  ') : '';
+    const conflicts = m.conflicts ? st.fg('retry', t(skin, 'tree.conflicts', { n: m.conflicts })) : '';
+    lines.push(` ${denials}${conflicts}`);
   }
   if (m.touchedFiles.length) {
-    lines.push(truncateAnsi(` ${st.dim('已改:')} ${m.touchedFiles.join(', ')}`, width));
+    lines.push(truncateAnsi(` ${st.dim(t(skin, 'tree.touched'))} ${m.touchedFiles.join(', ')}`, width));
   }
 
-  lines.push(` ${st.dim(`── 授权能力 (${g.seals.delegableMark} 可继续下放) ──`)}`);
+  lines.push(` ${st.dim(t(skin, 'sec.caps', { mark: g.seals.delegableMark }))}`);
   const activeCaps = m.capabilities.filter(c => !c.deferred);
   const deferredCaps = m.capabilities.filter(c => c.deferred);
   if (activeCaps.length) {
@@ -101,27 +102,28 @@ function renderMemberDetail(
     }
   }
   if (deferredCaps.length) {
-    lines.push(truncateAnsi(` ${st.fg('waiting', `${g.seals.deferred} ${deferredCaps.length} 个未激活 (0 Schema Token)`)}`, width));
+    lines.push(truncateAnsi(` ${st.fg('waiting', `${g.seals.deferred} ${t(skin, 'tree.deferred', { n: deferredCaps.length })}`)}`, width));
   }
   if (m.contacts.length) {
     const peers = m.contacts.map(cid => actorName(v, cid, skin)).join(' · ');
-    lines.push(truncateAnsi(` ${st.dim(`${g.mail} 连通圈:`)} ${peers}`, width));
+    lines.push(truncateAnsi(` ${st.dim(`${g.mail} ${t(skin, 'tree.contacts')}`)} ${peers}`, width));
   }
 
   const u = m.usage;
   const hitPct = u.input > 0 ? Math.round((u.cached / u.input) * 100) : 0;
-  const subTok = subtreeTokens(row.node);
-  const subUsd = subtreeCost(row.node);
-  lines.push(` ${st.dim('── 算力与缓存账本 ──')}`);
-  lines.push(truncateAnsi(` 输入 ${fmtTok(u.input)} · 缓存 ${fmtTok(u.cached)} (${hitPct}%) · 输出 ${fmtTok(u.output)}`, width));
-  lines.push(truncateAnsi(` 自身 ${st.bold(fmtTok(u.total))} (${fmtCost(m.cost, 3)}) │ 子树 ${st.bold(fmtTok(subTok))} (${fmtCost(subUsd, 3)})`, width));
-  lines.push(truncateAnsi(` 请求 ${m.requests} · 工具 ${m.tools} · 重试 ${m.retries}${m.savedCacheCost > 0 ? ` · ${st.fg('done', '缓存省 ' + fmtCost(m.savedCacheCost, 3))}` : ''}`, width));
+  lines.push(` ${st.dim(t(skin, 'sec.usage'))}`);
+  lines.push(truncateAnsi(` ${t(skin, 'tree.usageIO', { in: fmtTok(u.input), c: fmtTok(u.cached), p: hitPct, out: fmtTok(u.output) })}`, width));
+  lines.push(truncateAnsi(` ${t(skin, 'tree.usageSelf', {
+    a: st.bold(fmtTok(u.total)), ac: fmtCost(m.cost, 3), b: st.bold(fmtTok(subtreeTokens(row.node))), bc: fmtCost(subtreeCost(row.node), 3),
+  })}`, width));
+  const saved = m.savedCacheCost > 0 ? ` · ${st.fg('done', t(skin, 'tree.saved', { c: fmtCost(m.savedCacheCost, 3) }))}` : '';
+  lines.push(truncateAnsi(` ${t(skin, 'tree.usageReq', { r: m.requests, t: m.tools, x: m.retries })}${saved}`, width));
 
   if (m.lastError) {
-    lines.push(truncateAnsi(` ${st.fg('error', `最近异常: ${m.lastError}`)}`, width));
+    lines.push(truncateAnsi(` ${st.fg('error', t(skin, 'tree.lastErr', { e: m.lastError }))}`, width));
   }
 
-  lines.push(` ${st.dim('── 岗位指令 (instructions 原文) ──')}`);
+  lines.push(` ${st.dim(t(skin, 'sec.task'))}`);
   const remain = Math.max(1, height - lines.length);
   if (m.instructions) {
     for (const l of wrapAnsi(m.instructions, innerW).slice(0, remain)) {
@@ -148,7 +150,7 @@ export function renderTreePanel(
   height: number,
 ): string[] {
   if (!rows.length) {
-    return [` ${st.dim(`当前筛选 [${FILTER_LABELS[filter]}] 下无成员 · 按 f 切换筛选`)}`];
+    return [` ${st.dim(t(skin, 'tree.empty', { f: filterLabel(skin, filter) }))}`];
   }
 
   const s = Math.max(0, Math.min(selIndex, rows.length - 1));
@@ -163,7 +165,7 @@ export function renderTreePanel(
   const g = skin.glyphs;
 
   const header = truncateAnsi(
-    ` ${st.bold('分权与契约沙盘')} ${st.dim('· 口径(t):')} ${st.fg('brand', subtreeMode ? '子树累计' : '成员自身')} ${st.dim('· 筛选(f):')} ${st.muted(FILTER_LABELS[filter])}`,
+    ` ${st.bold(t(skin, 'tab.tree'))} ${st.dim('· t:')} ${st.fg('brand', t(skin, subtreeMode ? 'tree.tokenSub' : 'tree.tokenSelf'))} ${st.dim('· f:')} ${st.muted(filterLabel(skin, filter))}`,
     treeW,
   );
 
@@ -187,22 +189,22 @@ export function renderTreePanel(
       : ' ';
     const av = renderAvatar(m, v, skin, st);
     const mark = st.status(m.status, statusMark(m, skin, frame));
-    const seals = renderAuthoritySeals(m, isRoot, skin, st);
+    const facts = renderFactMarks(m, v, skin, st);
     const peerMark = !on && connectedSet.has(m.id) ? ` ${st.fg('waiting', g.mail)}` : '';
     const foldCnt = collapsed.has(m.id) && r.node.children.length ? st.dim(` (+${r.node.children.length})`) : '';
-    const nameDisplay = isRoot ? `${skin.behavior.labels.rootName} (${m.name})` : m.name;
+    const nameDisplay = isRoot ? `${t(skin, 'role.root')} (${m.name})` : m.name;
     const styledName = m.status === 'retired' ? st.dim(nameDisplay) : nameDisplay;
 
     const tokVal = subtreeMode ? subtreeTokens(r.node) : m.usage.total;
     const rightCol = `${st.dim((m.model || '—').slice(0, 8).padEnd(8))} ${st.muted(padLeft(fmtTok(tokVal), 6))} `;
     const leftAvail = Math.max(10, treeW - visWidth(rightCol));
-    const leftPart = padRight(` ${st.dim(r.prefix)}${st.muted(foldGlyph)} ${av}${mark} ${styledName}${seals}${peerMark}${foldCnt}`, leftAvail);
+    const leftPart = padRight(` ${st.dim(r.prefix)}${st.muted(foldGlyph)} ${av}${mark} ${styledName}${facts}${peerMark}${foldCnt}`, leftAvail);
     const fullRow = `${leftPart}${rightCol}`;
     treeLines.push(on ? st.selected(fullRow) : fullRow);
   }
 
   const legend = truncateAnsi(
-    ` ${st.fg('working', g.status.running)}运行 ${st.fg('queued', g.status.queued)}排队 ${st.fg('waiting', g.status.waiting)}等待 ${st.fg('done', g.status.done)}完工 ${st.fg('retry', g.status.retry)}重试 ${st.fg('waiting', g.mail)}与选中者互通`,
+    ` ${st.fg('working', g.status.running)}${t(skin, 'lg.running')} ${st.fg('queued', g.status.queued)}${t(skin, 'lg.queued')} ${st.fg('waiting', g.status.waiting)}${t(skin, 'lg.waiting')} ${st.fg('done', g.status.done)}${t(skin, 'lg.done')} ${st.fg('retry', g.status.retry)}${t(skin, 'lg.retry')} ${st.fg('waiting', g.mail)}${t(skin, 'lg.contact')}`,
     treeW,
   );
   treeLines.push(legend);

@@ -8,9 +8,11 @@ import { loadUserSkinConfig, mergeSkinLayers, resolveSkin } from './skin/loader.
 import type { CharsetMode, UserSkinConfig } from './skin/types.js';
 import { createStyler } from './term/ansi.js';
 import { runTuiApp } from './ui/controller.js';
+import { renderInlineTranscript, runInlineApp } from './ui/inline.js';
+import type { UiSkin, UiLayout } from './skin/types.js';
 import { renderTopBar, type PanelId } from './ui/top-bar.js';
 import { renderSquadStrip } from './ui/format.js';
-import { renderChatPanel } from './ui/chat-panel.js';
+import { renderChatPanel, SIDEBAR_MIN_WIDTH } from './ui/chat-panel.js';
 import { renderTreePanel } from './ui/tree-panel.js';
 import { renderStatsPanel } from './ui/stats-panel.js';
 import { DiffCache, renderDiffPanel } from './ui/diff-panel.js';
@@ -27,9 +29,15 @@ export type {
   GlyphSet,
   ThemePalette,
   UiBehaviorConfig,
+  UiLayout,
   UiSkin,
   UserSkinConfig,
 } from './skin/types.js';
+export {
+  buildWords, parseLanguage, parseStyle, tr, WORD_PACKS, ALL_WORD_KEYS,
+  type Language, type WordKey, type WordStyle, type Words,
+} from './i18n/words.js';
+export { renderInlineItem, renderInlineTranscript, renderLiveRegion, SLASH_COMMANDS, suggestCommands } from './ui/inline.js';
 export {
   ASCII_GLYPHS,
   BUILTIN_THEMES,
@@ -46,7 +54,7 @@ export {
   registerTheme,
   type KaomojiOptions,
 } from './skin/presets.js';
-export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin } from './skin/loader.js';
+export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords } from './skin/loader.js';
 export { Store } from './state/store.js';
 export { reduce, summarizeToolArgs } from './adapter/reduce.js';
 export { hydrateFromState } from './adapter/state.js';
@@ -68,7 +76,12 @@ export async function launchCliTui(
   const skin = resolveSkin(merged);
   const source = new BridgeSource(bridge);
   const store = new Store(source.prices, 50);
-  await runTuiApp({ store, source, initialSkin: skin });
+  await runLayout(store, source, skin);
+}
+
+async function runLayout(store: Store, source: RunSource, skin: UiSkin): Promise<void> {
+  if (skin.behavior.layout === 'dashboard') await runTuiApp({ store, source, initialSkin: skin });
+  else await runInlineApp({ store, source, initialSkin: skin });
 }
 
 /**
@@ -92,7 +105,8 @@ export interface WatchTuiOptions {
   charsetOverride?: CharsetMode;
   noBell?: boolean;
   speed?: number;
-  dumpPanel?: PanelId | 'receipt';
+  dumpPanel?: PanelId | 'receipt' | 'inline';
+  layout?: UiLayout;
 }
 
 /**
@@ -105,6 +119,7 @@ export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
     avatarOverride: options.avatarOverride,
     charsetOverride: options.charsetOverride,
     noBell: options.noBell,
+    layout: options.layout,
   });
 
   const isMock = options.target === 'mock';
@@ -140,17 +155,22 @@ export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
     }
     store.flush();
     const v = store.getSnapshot().view;
+    if (options.dumpPanel === 'inline') {
+      const width = Math.max(80, process.stdout.columns ?? 112);
+      process.stdout.write(renderInlineTranscript(v, skin, styler, width, source.workspace).join('\n') + '\n');
+      return;
+    }
     if (options.dumpPanel === 'receipt') {
       process.stdout.write(renderExitReceipt(v, skin, styler, { sourceLabel: source.label, hosted: false }));
       return;
     }
     const cols = Math.max(96, process.stdout.columns ?? 112);
     const bodyH = 22;
-    const lines: string[] = [
-      renderTopBar(v, options.dumpPanel, skin, styler, 0, cols),
-      renderSquadStrip(v, skin, styler, 0, cols),
-      styler.fg('border', '─'.repeat(cols)),
-    ];
+    const lines: string[] = [renderTopBar(v, options.dumpPanel, skin, styler, 0, cols, source.workspace)];
+    if (options.dumpPanel !== 'chat' || cols < SIDEBAR_MIN_WIDTH) {
+      lines.push(renderSquadStrip(v, skin, styler, 0, cols));
+    }
+    lines.push(styler.fg('border', '─'.repeat(cols)));
     if (options.dumpPanel === 'chat') {
       lines.push(...renderChatPanel(v, 'root', 0, skin.behavior.defaultSort, true, skin, styler, 0, cols, bodyH).lines);
     } else if (options.dumpPanel === 'tree') {
@@ -167,5 +187,5 @@ export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
 
   const skin = resolveSkin(skinCfg);
   const store = new Store(source.prices ?? {});
-  await runTuiApp({ store, source, initialSkin: skin });
+  await runLayout(store, source, skin);
 }

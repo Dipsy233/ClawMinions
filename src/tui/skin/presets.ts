@@ -132,12 +132,42 @@ export const NONE_AVATAR_PROVIDER: AvatarProvider = {
 };
 
 /**
- * Three curated GTA-inspired split-tone palettes:
- * 1. `pink`   — Vice City / Leonida Neon Sunset (hot flamingo pink + Ocean Drive aqua + twilight plum shadows)
- * 2. `yellow` — Los Santos Golden Hour (Vinewood sunburst gold + Pacific azure + warm asphalt sandstone)
- * 3. `green`  — Grove Street Night-Run (lush street-turf emerald + San Fierro bay cyan + cash lime + cedar shadows)
+ * Built-in palettes:
+ * - `reef` (default, signature) — crab-shell coral on deep-sea slate, lagoon-teal waiting, sunlit-sand working,
+ *   sea-glass done; badges are reef creatures (coral, lagoon, sand, kelp, jelly, shrimp, deep water)
+ * - `pink`   — neon sunset pink + aqua accents + plum shadows
+ * - `yellow` — golden-hour amber + azure accents + warm sandstone shadows
+ * - `green`  — emerald + bay cyan + lime accents + cedar shadows
  */
 export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
+  reef: {
+    name: 'reef',
+    brand: '#ff7b5c',
+    text: '#e4eef2',
+    muted: '#8ea5b1',
+    dim: '#566d79',
+    border: '#1f3440',
+    selectionBg: '#12303b',
+    selectionFg: '#f2fbff',
+    userText: '#ffb59e',
+    working: '#ffc861',
+    waiting: '#46d3cf',
+    queued: '#8fa2ff',
+    done: '#72e0a1',
+    retry: '#ffa24c',
+    error: '#ff5d73',
+    rootBadgeBg: '#ff7b5c',
+    rootBadgeFg: '#1a0b07',
+    avatarBadges: [
+      { bg: '#3a1d17', fg: '#ff8a6b' },
+      { bg: '#0f3133', fg: '#4fd8d2' },
+      { bg: '#3a3015', fg: '#ffcf6e' },
+      { bg: '#173320', fg: '#7fe3a3' },
+      { bg: '#2a1f3f', fg: '#b9a1ff' },
+      { bg: '#3b1a2b', fg: '#ff8fc0' },
+      { bg: '#122640', fg: '#73b4ff' },
+    ],
+  },
   pink: {
     name: 'pink',
     brand: '#ff5da2',
@@ -157,13 +187,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#ff5da2',
     rootBadgeFg: '#190711',
     avatarBadges: [
-      { bg: '#3d152b', fg: '#ff6bb0' }, // Vice Flamingo
-      { bg: '#103136', fg: '#4ce8e0' }, // Ocean Drive Aqua
-      { bg: '#3d2018', fg: '#ff9666' }, // Sunset Coral
-      { bg: '#123326', fg: '#5af0a6' }, // Palm Boulevard Mint
-      { bg: '#2a1a40', fg: '#c49cff' }, // Starfish Island Violet
-      { bg: '#3b2e12', fg: '#ffd15c' }, // Neon Sunburst
-      { bg: '#3b1635', fg: '#ff7ee2' }, // Malibu Orchid
+      { bg: '#3d152b', fg: '#ff6bb0' },
+      { bg: '#103136', fg: '#4ce8e0' },
+      { bg: '#3d2018', fg: '#ff9666' },
+      { bg: '#123326', fg: '#5af0a6' },
+      { bg: '#2a1a40', fg: '#c49cff' },
+      { bg: '#3b2e12', fg: '#ffd15c' },
+      { bg: '#3b1635', fg: '#ff7ee2' },
     ],
   },
   yellow: {
@@ -185,13 +215,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#ffc83b',
     rootBadgeFg: '#1a1305',
     avatarBadges: [
-      { bg: '#3b2f10', fg: '#ffd24c' }, // Vinewood Gold
-      { bg: '#112a3d', fg: '#66c7ff' }, // Vespucci Azure
-      { bg: '#3d2112', fg: '#ff944d' }, // Blaine Sunset
-      { bg: '#153320', fg: '#6ee68d' }, // Hills Sage-Mint
-      { bg: '#291d3d', fg: '#c3a3ff' }, // Del Perro Dusk
-      { bg: '#113030', fg: '#5ce0d2' }, // Alamo Sea Teal
-      { bg: '#3b1a24', fg: '#ff859d' }, // Rockford Rose
+      { bg: '#3b2f10', fg: '#ffd24c' },
+      { bg: '#112a3d', fg: '#66c7ff' },
+      { bg: '#3d2112', fg: '#ff944d' },
+      { bg: '#153320', fg: '#6ee68d' },
+      { bg: '#291d3d', fg: '#c3a3ff' },
+      { bg: '#113030', fg: '#5ce0d2' },
+      { bg: '#3b1a24', fg: '#ff859d' },
     ],
   },
   green: {
@@ -213,13 +243,13 @@ export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
     rootBadgeBg: '#3be88a',
     rootBadgeFg: '#061a0f',
     avatarBadges: [
-      { bg: '#113622', fg: '#4cf097' }, // Grove Street Emerald
-      { bg: '#0f2d3b', fg: '#5cdbff' }, // San Fierro Cyan
-      { bg: '#233612', fg: '#b0f566' }, // Cash Stack Lime
-      { bg: '#382b10', fg: '#ffca4d' }, // Streetlamp Amber
-      { bg: '#241c3d', fg: '#b59eff' }, // Las Venturas Iris
-      { bg: '#103330', fg: '#4de6cf' }, // Pier 69 Jade
-      { bg: '#3b1c22', fg: '#ff857a' }, // Verona Sunset
+      { bg: '#113622', fg: '#4cf097' },
+      { bg: '#0f2d3b', fg: '#5cdbff' },
+      { bg: '#233612', fg: '#b0f566' },
+      { bg: '#382b10', fg: '#ffca4d' },
+      { bg: '#241c3d', fg: '#b59eff' },
+      { bg: '#103330', fg: '#4de6cf' },
+      { bg: '#3b1c22', fg: '#ff857a' },
     ],
   },
 };
@@ -237,6 +267,9 @@ export function listThemeNames(): string[] {
 }
 
 const THEME_ALIASES: Record<string, BuiltinThemeName> = {
+  reef: 'reef',
+  coral: 'reef',
+  sea: 'reef',
   pink: 'pink',
   vice: 'pink',
   yellow: 'yellow',
@@ -248,15 +281,40 @@ const THEME_ALIASES: Record<string, BuiltinThemeName> = {
 };
 
 export function lookupTheme(name?: string): ThemePalette {
-  const key = (name ?? 'pink').trim().toLowerCase();
+  const key = (name ?? 'reef').trim().toLowerCase();
   if (CUSTOM_THEMES.has(key)) return CUSTOM_THEMES.get(key)!;
-  const builtin = THEME_ALIASES[key] ?? 'pink';
+  const builtin = THEME_ALIASES[key] ?? 'reef';
   return BUILTIN_THEMES[builtin];
 }
 
+/**
+ * A little boat drifting on the waves while the crew works; calm water when idle.
+ * Every frame has the same width so the top bar never jitters.
+ */
+function boatFrames(hull: string, waveA: string, waveB: string): { still: string; frames: string[] } {
+  const field = 9;
+  const offsets = [1, 2, 3, 2];
+  const frames: string[] = [];
+  for (let k = 0; k < offsets.length * 2; k++) {
+    const off = offsets[Math.floor(k / 2)]!;
+    let s = '';
+    for (let i = 0; i < field; i++) {
+      if (i >= off && i < off + hull.length) s += hull[i - off];
+      else s += (i + k) % 2 === 0 ? waveA : waveB;
+    }
+    frames.push(s);
+  }
+  const still = waveA.repeat(2) + hull + waveA.repeat(field - 2 - hull.length);
+  return { still, frames };
+}
+
+const UNI_BOAT = boatFrames('\\_▲_/', '~', '≈');
+const ASC_BOAT = boatFrames('\\_^_/', '~', '-');
+
 export const UNICODE_GLYPHS: GlyphSet = {
   mode: 'unicode',
-  brandIcon: '(\\/)',
+  brandIcon: UNI_BOAT.still,
+  brandFrames: UNI_BOAT.frames,
   spin: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
   tee: '├ ',
   elbow: '└ ',
@@ -280,12 +338,6 @@ export const UNICODE_GLYPHS: GlyphSet = {
     failed: '✗',
     retired: '·',
   },
-  runStatus: {
-    running: '进行中',
-    waiting: '◆ 等你拍板',
-    completed: '✓ 已交付',
-    stopped: '✗ 已停止',
-  },
   lane: {
     model: '█',
     tool: '▓',
@@ -294,12 +346,9 @@ export const UNICODE_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '◈人事',
     delegableMark: '⇢',
-    deliver: '⚑交付',
-    askUser: '◈提问',
-    deferred: '⊞延迟包',
-    stepBack: '退居二线',
+    deliver: '⚑',
+    deferred: '⊞',
     writable: '✎',
     protected: '⊘',
   },
@@ -307,7 +356,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
 
 export const ASCII_GLYPHS: GlyphSet = {
   mode: 'ascii',
-  brandIcon: '(\\/)',
+  brandIcon: ASC_BOAT.still,
+  brandFrames: ASC_BOAT.frames,
   spin: ['-', '\\', '|', '/'],
   tee: '|- ',
   elbow: '`- ',
@@ -331,12 +381,6 @@ export const ASCII_GLYPHS: GlyphSet = {
     failed: 'x',
     retired: '.',
   },
-  runStatus: {
-    running: 'RUNNING',
-    waiting: '? INPUT',
-    completed: '+ DONE',
-    stopped: 'x STOPPED',
-  },
   lane: {
     model: '#',
     tool: '=',
@@ -345,12 +389,9 @@ export const ASCII_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '[HR]',
     delegableMark: '->',
     deliver: '[OK]',
-    askUser: '[?]',
-    deferred: '[+]',
-    stepBack: 'standby',
+    deferred: '[..]',
     writable: 'W:',
     protected: 'RO:',
   },
@@ -363,9 +404,6 @@ export const DEFAULT_BEHAVIOR: UiBehaviorConfig = {
   showSquadStrip: true,
   defaultSort: 'tree',
   receiptOnExit: true,
-  labels: {
-    rootName: '总包',
-    youName: '你',
-    groupName: '协作实况',
-  },
+  layout: 'inline',
+  labels: {},
 };

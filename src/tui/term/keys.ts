@@ -120,6 +120,19 @@ export class LineEditor {
     return this.clusters.length === 0;
   }
 
+  get beforeCursor(): string {
+    return this.clusters.slice(0, this.cursor).join('');
+  }
+
+  get afterCursor(): string {
+    return this.clusters.slice(this.cursor).join('');
+  }
+
+  set(text: string): void {
+    this.clusters = splitGraphemes(text);
+    this.cursor = this.clusters.length;
+  }
+
   clear(): void {
     this.clusters = [];
     this.cursor = 0;

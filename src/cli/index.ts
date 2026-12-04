@@ -82,9 +82,9 @@ const VALUE_OPTIONS = new Set([
 
 const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
-Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--skin pink|yellow|green|path] [--avatar kaomoji|claw|minimal|none] [--plugin path] [--log path] [--plain] [--verbose] [--] "goal"
-       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--skin pink|yellow|green|path] [--plain] [--verbose] [--] ["answer or follow-up"]
-       clawminions watch [runDir|latest|mock] [--workspace path] [--skin pink|yellow|green|path] [--avatar preset] [--ascii|--unicode] [--speed N]
+Usage: clawminions [--config path] [--workspace path] [--snapshot noop|git-shadow] [--max-tokens N] [--skin reef|pink|yellow|green|path] [--avatar kaomoji|claw|minimal|none] [--dashboard] [--plugin path] [--log path] [--plain] [--verbose] [--] "goal"
+       clawminions resume <runDir|state.json|latest> [--config path] [--workspace path] [--max-tokens N] [--skin reef|pink|yellow|green|path] [--dashboard] [--plain] [--verbose] [--] ["answer or follow-up"]
+       clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
        npm start -- --config claw.config.local.json "goal"
 
@@ -93,8 +93,10 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: config or noop)
   --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
-  --skin theme|path  TUI theme ('pink' | 'yellow' | 'green') or custom JSON skin file (default: pink)
+  --skin theme|path  TUI theme ('reef' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: reef)
   --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
+  --dashboard        Use the full-screen panel layout instead of the default inline conversation
+                     (inside the inline layout, type /help for commands such as /crew, /style, /language)
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on org.ask_user pause
   --plugin path      Load an extension plugin module (repeatable; also configurable via config.plugins)
@@ -134,7 +136,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
   let charsetOverride: CharsetMode | undefined;
   let noBell = false;
   let watchSpeed: number | undefined;
-  let dumpPanel: PanelId | 'receipt' | undefined;
+  let dumpPanel: PanelId | 'receipt' | 'inline' | undefined;
+  let dashboard = false;
   let verbose = false;
   let plain = false;
   let optionsEnded = false;
@@ -149,6 +152,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     if (arg === '--ascii') { charsetOverride = 'ascii'; continue; }
     if (arg === '--unicode') { charsetOverride = 'unicode'; continue; }
     if (arg === '--no-bell') { noBell = true; continue; }
+    if (arg === '--dashboard') { dashboard = true; continue; }
     if (arg.startsWith('--verbose=')) {
       const flag = arg.slice('--verbose='.length);
       if (flag === 'true' || flag === '1') { verbose = true; continue; }
@@ -182,10 +186,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (optName === '--avatar') avatarOverride = value.trim();
       if (optName === '--speed') watchSpeed = Math.max(0.1, Number(value) || 1);
       if (optName === '--dump') {
-        if (!['chat', 'tree', 'stats', 'diff', 'receipt'].includes(value)) {
-          throw new Error('--dump must be chat, tree, stats, diff, or receipt');
+        if (!['chat', 'tree', 'stats', 'diff', 'receipt', 'inline'].includes(value)) {
+          throw new Error('--dump must be inline, chat, tree, stats, diff, or receipt');
         }
-        dumpPanel = value as PanelId | 'receipt';
+        dumpPanel = value as PanelId | 'receipt' | 'inline';
       }
       if (optName === '--max-tokens') {
         const parsed = Number(value);
@@ -207,6 +211,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       noBell,
       speed: watchSpeed,
       dumpPanel,
+      ...(dashboard ? { layout: 'dashboard' as const } : {}),
     });
     return 0;
   }
@@ -290,8 +295,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       return `[${event.type}]${actor}\n`;
     };
 
-    const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell)
-      ? await loadUserSkinConfig({ workspace, skinArg, avatarOverride, charsetOverride, noBell })
+    const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell || dashboard)
+      ? await loadUserSkinConfig({ workspace, skinArg, avatarOverride, charsetOverride, noBell, ...(dashboard ? { layout: 'dashboard' as const } : {}) })
       : undefined;
     const activeTuiHost: CliTuiHost = mainOptions.tui
       ?? pluginRegistry.tuiHost

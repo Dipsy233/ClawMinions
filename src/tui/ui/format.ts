@@ -1,9 +1,9 @@
-import type { Member, MemberStatus, RunView } from '../model/view-model.js';
-import { memberAuthorityFlags } from '../model/tree.js';
+import type { ConvItem, Member, MemberStatus, Phrase, RunView } from '../model/view-model.js';
 import { displayName, rootId } from '../adapter/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi } from '../term/width.js';
+import { tr, type PhraseArgs, type WordKey } from '../i18n/words.js';
 
 export const fmtTok = (n: number): string => {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
@@ -23,16 +23,23 @@ export const fmtSec = (ms: number): string =>
 export const fmtCost = (usd: number, digits = 2): string =>
   `≈ $${usd.toFixed(digits)}`;
 
-export const STATUS_TEXT: Record<MemberStatus, string> = {
-  running: '运行中',
-  queued: '等并发槽',
-  waiting: '等待中',
-  idle: '待命',
-  done: '已完工',
-  retry: '自愈重试',
-  failed: '异常挂起',
-  retired: '已退役',
-};
+/** Translate a static UI string with the active wording pack. */
+export const t = (skin: UiSkin, key: WordKey, args?: PhraseArgs): string => tr(skin.words, key, args);
+
+export function actorName(v: RunView, id: string | undefined, skin: UiSkin): string {
+  return displayName(v, id, { root: t(skin, 'role.root'), you: t(skin, 'role.you'), system: t(skin, 'role.system') });
+}
+
+/** Render a reducer `Phrase`, resolving `@actor` args to display names. */
+export function renderPhrase(v: RunView, skin: UiSkin, p: Phrase | undefined): string {
+  if (!p) return '';
+  return tr(skin.words, p.k, p.a, id => actorName(v, id, skin));
+}
+
+export const itemText = (v: RunView, skin: UiSkin, it: Pick<ConvItem, 'text' | 'phrase'>): string =>
+  it.phrase ? renderPhrase(v, skin, it.phrase) : it.text;
+
+export const statusText = (skin: UiSkin, status: MemberStatus): string => t(skin, `st.${status}` as WordKey);
 
 export function statusMark(m: Member, skin: UiSkin, frame: number): string {
   if (m.status === 'running') {
@@ -59,24 +66,9 @@ export function renderAvatar(m: Member | undefined, v: RunView, skin: UiSkin, st
   return st.avatar(badge, isRoot) + ' ';
 }
 
-export function renderAuthoritySeals(m: Member, isRoot: boolean, skin: UiSkin, st: Styler): string {
-  if (isRoot) return '';
-  const flags = memberAuthorityFlags(m);
-  const parts: string[] = [];
-  if (flags.canDelegate) {
-    parts.push(st.fg('brand', skin.glyphs.seals.delegate + (flags.delegableSpawn ? skin.glyphs.seals.delegableMark : '')));
-  }
-  if (flags.canDeliver) {
-    parts.push(st.fg('done', skin.glyphs.seals.deliver));
-  }
-  if (flags.canAskUser) {
-    parts.push(st.fg('waiting', skin.glyphs.seals.askUser));
-  }
-  return parts.length ? ' ' + parts.join(' ') : '';
-}
-
-export function actorName(v: RunView, id: string | undefined, skin: UiSkin): string {
-  return displayName(v, id, skin.behavior.labels.rootName, skin.behavior.labels.youName);
+/** Only facts from events, never guesses from granted capabilities: ⚑ marks whoever actually called `org.complete`. */
+export function renderFactMarks(m: Member, v: RunView, skin: UiSkin, st: Styler): string {
+  return v.deliveryActorId === m.id ? ' ' + st.fg('done', skin.glyphs.seals.deliver) : '';
 }
 
 export function allTouchedFiles(v: RunView): Array<{ path: string; owners: string[] }> {
@@ -93,48 +85,40 @@ export function allTouchedFiles(v: RunView): Array<{ path: string; owners: strin
   return [...map.entries()].map(([path, owners]) => ({ path, owners }));
 }
 
+/** Root label plus what it is doing right now ("大副 钓鱼中", "大副 掌舵"). */
+export function rootStateText(v: RunView, skin: UiSkin, st: Styler, frame: number): string {
+  const rId = rootId(v);
+  const label = t(skin, 'role.root');
+  const root = rId ? v.members[rId] : undefined;
+  if (!root) return st.dim(t(skin, 'strip.preparing', { root: label }));
+  const hasCrew = v.order.length > 1;
+  if (root.status === 'running') {
+    const act = renderPhrase(v, skin, root.activity);
+    return st.fg('working', `${statusMark(root, skin, frame)} ${label}${act ? ' ' + act : ''}`);
+  }
+  if (root.stepBack || (hasCrew && (root.status === 'idle' || root.status === 'waiting'))) {
+    return st.muted(`${skin.glyphs.status.idle} ${label} ${t(skin, 'act.helm')}`);
+  }
+  return st.status(root.status, `${statusMark(root, skin, frame)} ${label}`);
+}
+
+/** One-line crew overview: root state → member chips. */
 export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: number, width: number): string {
   const rId = rootId(v);
-  if (!rId || v.order.length === 0) {
-    return st.dim(' 班子脉搏  等待总包初始化…');
-  }
-  const root = v.members[rId]!;
+  const rootState = rootStateText(v, skin, st, frame);
+  if (!rId || v.order.length === 0) return truncateAnsi(` ${rootState}`, width);
   const children = v.order.filter(id => id !== rId).map(id => v.members[id]!).filter(Boolean);
-  const g = skin.glyphs;
-  const rootLabel = skin.behavior.labels.rootName;
-
-  const rootState = root.status === 'running'
-    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel}(规划中)`)
-    : root.stepBack || (children.length > 0 && root.status === 'idle')
-      ? st.muted(`${g.status.idle} ${rootLabel}(${g.seals.stepBack}·0tok)`)
-      : st.status(root.status, `${statusMark(root, skin, frame)} ${rootLabel}`);
-
   if (children.length === 0) {
-    return truncateAnsi(` ${st.dim('脉搏')}  ${rootState} ${st.dim('· 单兵直出模式')}`, width);
+    return truncateAnsi(` ${rootState} ${st.dim(t(skin, 'strip.solo'))}`, width);
   }
+  const sep = st.dim(` ${skin.glyphs.arrowRight} `);
+  const active = children.filter(m => m.status !== 'retired');
+  const retiredCount = children.length - active.length;
 
-  const deliverers = children.filter(m => m.status !== 'retired' && memberAuthorityFlags(m).canDeliver);
-  const workers = children.filter(m => m.status !== 'retired' && !deliverers.includes(m));
-  const retiredCount = children.filter(m => m.status === 'retired').length;
+  const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}${renderFactMarks(m, v, skin, st)}`);
+  if (active.length > 7) chips.push(st.dim(`+${active.length - 7}`));
+  if (retiredCount > 0) chips.push(st.dim(t(skin, 'strip.retired', { n: retiredCount })));
 
-  const workerChips = workers.slice(0, 5).map(m => {
-    const mark = st.status(m.status, statusMark(m, skin, frame));
-    const flags = memberAuthorityFlags(m);
-    const seal = flags.canDelegate ? st.fg('brand', g.seals.delegate) : '';
-    return `[${mark} ${m.name}${seal ? ' ' + seal : ''}]`;
-  });
-  if (workers.length > 5) workerChips.push(st.dim(`+${workers.length - 5}`));
-  if (retiredCount > 0) workerChips.push(st.dim(`退役${retiredCount}`));
-
-  let gateSegment = '';
-  if (deliverers.length > 0) {
-    const d = deliverers[0]!;
-    const mark = st.status(d.status, statusMark(d, skin, frame));
-    const waitInfo = d.waitState?.waitingFor.length ? `·等${d.waitState.waitingFor.length}人` : '';
-    const cmdInfo = v.gate?.command ? `·${v.gate.command}` : '';
-    gateSegment = ` ${st.dim(g.arrowRight)} ${mark} ${st.bold(d.name)} ${st.fg('done', g.seals.deliver)}${st.dim(`(${cmdInfo ? cmdInfo.slice(1) : '终审'}${waitInfo})`)}`;
-  }
-
-  const line = ` ${st.dim('脉搏')}  ${rootState} ${st.dim(g.arrowRight)} ${workerChips.join(' ')}${gateSegment}`;
-  return truncateAnsi(line, width);
+  const gateSegment = v.gate?.command ? st.dim(`  ${t(skin, 'strip.gate', { cmd: v.gate.command })}`) : '';
+  return truncateAnsi(` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`, width);
 }

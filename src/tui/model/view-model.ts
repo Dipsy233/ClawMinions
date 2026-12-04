@@ -37,6 +37,14 @@ export interface SpanView {
   failed?: boolean;
 }
 
+/** Language-neutral display text; rendered with the active wording pack (`src/tui/i18n`). Args named `@x` hold actor ids. */
+export interface Phrase {
+  k: string;
+  a?: Record<string, string | number | Phrase>;
+}
+
+export const phrase = (k: string, a?: Phrase['a']): Phrase => (a ? { k, a } : { k });
+
 export interface Member {
   id: string;
   name: string;
@@ -68,7 +76,7 @@ export interface Member {
   prevCached: number;
   createdAt: number;
   lastAt: number;
-  activity?: string;
+  activity?: Phrase;
   lastError?: string;
   spans: SpanView[];
 }
@@ -79,7 +87,9 @@ export interface ConvItem {
   seq: number;
   at: number;
   kind: ItemKind;
+  /** Raw text (model/user content, error message); empty when `phrase` carries the display text. */
   text: string;
+  phrase?: Phrase;
   from?: string;
   to?: string;
   subjectId?: string;

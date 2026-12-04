@@ -3,7 +3,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';
 import {
-  actorName, allTouchedFiles, fmtCost, fmtDur, fmtSec, fmtTok, renderAvatar,
+  actorName, allTouchedFiles, fmtCost, fmtDur, fmtSec, fmtTok, renderAvatar, t,
 } from './format.js';
 
 function renderSwimlane(
@@ -80,42 +80,42 @@ export function renderStatsPanel(
   const budgetPct = v.budget.max ? `${Math.round((v.budget.used / v.budget.max) * 100)}%` : '—';
 
   const gateStr = !v.gate
-    ? st.dim('未设门禁')
+    ? st.dim(t(skin, 'gate.none'))
     : v.gate.status === 'passed'
-      ? st.fg('done', `✓ 通过${v.gate.reworkCount ? `(返工${v.gate.reworkCount})` : ''}`)
+      ? st.fg('done', t(skin, 'gate.pass', { rework: v.gate.reworkCount ? t(skin, 'gate.rework', { n: v.gate.reworkCount }) : '' }))
       : v.gate.status === 'rejected'
-        ? st.fg('error', `✗ 拦截(${v.gate.reworkCount})`)
-        : st.fg('waiting', `守门中(${v.gate.command ?? 'files'})`);
+        ? st.fg('error', t(skin, 'gate.fail', { n: v.gate.reworkCount }))
+        : st.fg('waiting', t(skin, 'gate.armed', { c: v.gate.command ?? t(skin, 'gate.filesWord') }));
 
   const lines: string[] = [
-    renderMetricGroup('快', [
-      ['墙钟', st.bold(fmtDur(wallMs))],
-      ['模型累计', fmtSec(v.modelMs)],
-      ['并行加速', st.bold(speedup, 'working')],
-      ['峰值并发', maxConc],
-      ['成员', `${members.length} (运行 ${activeCount})`],
+    renderMetricGroup(t(skin, 'grp.time'), [
+      [t(skin, 'm.total'), st.bold(fmtDur(wallMs))],
+      [t(skin, 'm.model'), fmtSec(v.modelMs)],
+      [t(skin, 'm.parallel'), st.bold(speedup, 'working')],
+      [t(skin, 'm.peak'), maxConc],
+      [t(skin, 'm.crew'), t(skin, 'm.crewVal', { n: members.length, a: activeCount })],
     ], st, width),
-    renderMetricGroup('准', [
-      ['验收契约', gateStr],
-      ['模型请求', String(sum(m => m.requests))],
-      ['工具调用', String(sum(m => m.tools))],
-      ['改动文件', String(touchedCount)],
-      ['自愈重试', String(sum(m => m.retries))],
-      ['越界/冲突', `${sum(m => m.denials)}/${sum(m => m.conflicts)}`],
+    renderMetricGroup(t(skin, 'grp.output'), [
+      [t(skin, 'm.gate'), gateStr],
+      [t(skin, 'm.req'), String(sum(m => m.requests))],
+      [t(skin, 'm.tools'), String(sum(m => m.tools))],
+      [t(skin, 'm.files'), String(touchedCount)],
+      [t(skin, 'm.retries'), String(sum(m => m.retries))],
+      [t(skin, 'm.denyConf'), `${sum(m => m.denials)}/${sum(m => m.conflicts)}`],
     ], st, width),
-    renderMetricGroup('省', [
-      ['总 Token', st.bold(totalTok.toLocaleString('en-US'))],
-      ['KV 缓存命中', st.bold(hitRate, 'done')],
-      ['实付估算', st.bold(fmtCost(v.cost))],
-      ['缓存省下', v.savedCacheCost > 0 ? st.fg('done', fmtCost(v.savedCacheCost)) : st.dim('—')],
-      ['0.2x折算预算', budgetPct],
+    renderMetricGroup(t(skin, 'grp.cost'), [
+      [t(skin, 'm.tokens'), st.bold(totalTok.toLocaleString('en-US'))],
+      [t(skin, 'm.hit'), st.bold(hitRate, 'done')],
+      [t(skin, 'm.cost'), st.bold(fmtCost(v.cost))],
+      [t(skin, 'm.saved'), v.savedCacheCost > 0 ? st.fg('done', fmtCost(v.savedCacheCost)) : st.dim('—')],
+      [t(skin, 'm.budget'), budgetPct],
     ], st, width),
     st.fg('border', '─'.repeat(width)),
   ];
 
   const g = skin.glyphs.lane;
   lines.push(truncateAnsi(
-    ` ${st.bold('实时并发泳道')} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim('思考')} ${st.fg('done', g.tool)}${st.dim('工具')} ${st.dim(g.wait + '待命')} ${st.fg('error', g.error)}${st.dim('异常')}`,
+    ` ${st.bold(t(skin, 'lane.title'))} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim(t(skin, 'lane.think'))} ${st.fg('done', g.tool)}${st.dim(t(skin, 'lane.tool'))} ${st.dim(g.wait + t(skin, 'lane.idle'))} ${st.fg('error', g.error)}${st.dim(t(skin, 'lane.err'))}`,
     width,
   ));
 
@@ -137,7 +137,7 @@ export function renderStatsPanel(
     lines.push(m.status === 'retired' ? st.dim(truncateAnsi(row, width)) : truncateAnsi(row, width));
   }
   if (members.length > maxMemberRows) {
-    lines.push(st.dim(`   … 其余 ${members.length - maxMemberRows} 名成员请切至 [2沙盘] 查看`));
+    lines.push(st.dim(`   ${t(skin, 'stats.more', { n: members.length - maxMemberRows, tab: t(skin, 'tab.tree') })}`));
   }
 
   lines.push(st.fg('border', '─'.repeat(width)));
@@ -154,18 +154,18 @@ export function renderStatsPanel(
   const modelChips = [...byModel.entries()]
     .map(([alias, r]) => `${st.bold(alias)} ${st.dim(`${r.reqs}req/${fmtTok(r.tok)}/${fmtCost(r.cost, 3)}`)}`)
     .join('   ');
-  lines.push(truncateAnsi(` ${st.dim('按模型档位:')} ${modelChips || '—'}`, width));
+  lines.push(truncateAnsi(` ${st.dim(t(skin, 'stats.byModel'))} ${modelChips || '—'}`, width));
 
   const topB = v.bottlenecks[0];
   const bottleText = topB
-    ? `最慢单步: ${actorName(v, topB.minionId, skin)} step ${topB.step} (${fmtSec(topB.durationMs)}, ${fmtTok(topB.tokens)} tok)`
-    : '最慢单步: —';
+    ? t(skin, 'stats.slowest', { who: actorName(v, topB.minionId, skin), s: topB.step, d: fmtSec(topB.durationMs), t: fmtTok(topB.tokens) })
+    : t(skin, 'stats.slowestNone');
   const cacheHealth = v.cacheDrops.length > 0
-    ? st.fg('retry', `! 检测到 ${v.cacheDrops.length} 次 KV 缓存骤降 (${actorName(v, v.cacheDrops[0]!.minionId, skin)} step ${v.cacheDrops[0]!.step})`)
-    : st.fg('done', '✓ KV 前缀缓存稳态，零击穿告警');
+    ? st.fg('retry', t(skin, 'stats.cacheDrop', { n: v.cacheDrops.length, who: actorName(v, v.cacheDrops[0]!.minionId, skin), s: v.cacheDrops[0]!.step }))
+    : st.fg('done', t(skin, 'stats.cacheOk'));
 
   lines.push(truncateAnsi(` ${cacheHealth}   ${st.dim('│')}   ${st.muted(bottleText)}`, width));
-  lines.push(truncateAnsi(st.dim(` 离线甘特报告: clawminions trace ${v.runId ?? 'latest'} --html report.html`), width));
+  lines.push(truncateAnsi(st.dim(` ${t(skin, 'stats.report', { cmd: `clawminions trace ${v.runId ?? 'latest'} --html report.html` })}`), width));
 
   return lines.slice(0, height);
 }
