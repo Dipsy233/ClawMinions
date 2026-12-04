@@ -2,6 +2,14 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.11 (2026-12-04)
+
+- **开放式思考等级与模型请求透传（`thinkingLevel` / `thinkingField` / `requestOptions`）**：
+  - `ModelConfig` 支持 provider 自定义思考等级 `thinkingLevel`、目标字段 `thinkingField`（默认 `reasoning_effort`）及专有 `requestOptions` 原样透传，不做枚举限制；CLI 新增 `--thinking-level` / `--thinking-field` 单次运行覆盖，并在 `buildModelHints` 与运行摘要中展示思考等级提示。
+- **总包与专职对接角色的需求获取及跨轮次等待恢复**：
+  - 升级 `src/prompts/prime.txt` 与 `buildSystemPrompt`：明确普通文本对用户不可见，阻塞可执行交付的关键未知必须经 `org.ask_user` 确认；支持总包直接发问或按需委派精简客户对接角色（`workspace.read`、`org.ask_user`、`org.send`）专职挖掘需求，同时消除写手对刚生成纯文档的冗余多轮复读；
+  - `Runtime` 持久化与 `Runtime.hydrate` 完整保存/恢复 `waitStates`（`org.wait` 与 `waitFor`），并保持等待用户答复的 `askingActor` 为 `waiting` 状态，确保专职对接角色跨 `resume` 轮次向用户提问时不会提前误唤醒总包或下游执行成员（用例 `006` 实测 10.8s 问齐全部 7 类核心约束并零报错并发交付；用例 `009` 免问草案 54.6s 零追问直出）。
+
 ## 0.0.10 (2026-12-02)
 
 - **CLI 静默终端输出与结构化日志落盘（`run.log` / `--log`）**：

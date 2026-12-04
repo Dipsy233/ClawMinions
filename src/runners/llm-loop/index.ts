@@ -70,11 +70,11 @@ export function buildSystemPrompt(
   } else if (hasComplete) {
     protocol.push('Delivery: plain assistant text does not deliver to the user. Once verified, batch any final artifact write and org.complete in one reply.');
   } else {
-    protocol.push('Completion: once your work meets its goal and passes one focused local check, reply concisely without tool calls so your summary flows upstream/downstream automatically.');
+    protocol.push('Completion: once your assigned work meets its goal (run one focused check for code/calculations—do NOT re-read or search prose/docs you just wrote in this turn), reply concisely without tool calls so your summary flows upstream/downstream automatically.');
   }
 
   if (has('org.ask_user')) {
-    protocol.push('Clarification: call org.ask_user only when genuinely blocked on user intent or ambiguity, then yield.');
+    protocol.push('Clarification: the user never sees plain assistant text—to ask or confirm requirements with the user, you MUST call org.ask_user(question) (which pauses the run until answered).');
   }
   if (has('org.snapshot')) {
     protocol.push('Snapshots: capture a snapshot before risky workspace edits; restore cannot undo external/network side effects, and on rollback keep a short lesson rather than the failed conversation.');

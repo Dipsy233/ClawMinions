@@ -40,6 +40,32 @@ test('real local HTTP OpenAI-compatible tool round trip preserves IDs and alias 
   assert.equal(result.usage?.totalTokens, 14);
 });
 
+test('adapter passes open-ended thinking configuration without imposing provider levels', async t => {
+  const bodies: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    bodies.push(JSON.parse(raw));
+    res.setHeader('content-type', 'application/json'); res.end(okBody);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({
+    open: {
+      model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false,
+      thinkingLevel: 'provider-custom-level', thinkingField: 'vendor_reasoning_level',
+      requestOptions: { thinking: { type: 'custom', budget: 4096 }, vendor_flag: true },
+    },
+    plain: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false },
+  });
+  await adapter.complete({ model: 'open', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  await adapter.complete({ model: 'plain', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.equal(bodies[0].vendor_reasoning_level, 'provider-custom-level');
+  assert.deepEqual(bodies[0].thinking, { type: 'custom', budget: 4096 });
+  assert.equal(bodies[0].vendor_flag, true);
+  assert.equal(bodies[1].reasoning_effort, undefined);
+  assert.equal(bodies[1].thinking, undefined);
+});
 test('runner converts malformed tool arguments and unknown tools into feedback, not crashes', async () => {
   let calls = 0, invoked = 0;
   const adapter = { complete: async () => ({ message: ++calls === 1 ? { role: 'assistant' as const, content: null, toolCalls: [{ id: 'bad-json', name: 'workspace.read', arguments: '{' }, { id: 'bad-tool', name: 'not-granted', arguments: '{}' }] } : { role: 'assistant' as const, content: 'Recovered.' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }) };
