@@ -2,6 +2,13 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.18 (2026-12-04)
+
+- **零依赖差分全屏 TUI 前端接入与三款 GTA 分裂互补调色皮肤（`src/tui/`）**：
+  - **零生产依赖差分渲染底座（`src/tui/term/`）**：基于 CSI 2026 同步帧输出、逐行 Diff 刷屏、CJK/ANSI 精确列宽折行、Grapheme 码点级行编辑器与 OSC 7501 终端状态协议实现全屏 TUI，交互式 TTY 默认自动挂载，非 TTY、`--plain` 与 `--verbose` 自动退化为静默纯文本模式；
+  - **三款定制主题与解耦皮肤接口（`src/tui/skin/`）**：精调 `pink`（霓虹晚霞粉 + 海湾青互补）、`yellow`（落日流金黄 + 海岸蓝互补）、`green`（格罗夫翡翠绿 + 现金青柠互补）三款内置色板及默认等宽颜文字徽章（`kaomoji`），开放 `config.ui`、`.claw/ui.json`、`--skin`、`registerTheme` 与 `AvatarProvider` 自定义扩展接口，支持运行中 `T`/`a` 热键切换；
+  - **四大招牌面板、同进程全闭环交互与 `watch` 命令**：内置甲方台（含班子脉搏条、连续动作折叠、澄清答复、运行中无损插话 `sendFromUser` 与交付后原班热缓存追单 `continueRun`）、分权契约沙盘（权力印章、领地围栏、具名阻塞链）、实时并发泳道与缓存省钱效能屏、改动文件 `git diff` 验货台及退出留痕回执；CLI 新增 `clawminions watch [runDir|latest|mock]` 旁路观察与离线演示子命令。
+
 ## 0.0.17 (2026-12-04)
 
 - **统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）及实时可观测事件契约**：

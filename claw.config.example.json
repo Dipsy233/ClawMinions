@@ -44,5 +44,9 @@
   "maxRetries": 2,
   "retryBaseDelayMs": 1000,
   "maxRetryDelayMs": 30000,
-  "snapshot": "noop"
+  "snapshot": "noop",
+  "ui": {
+    "theme": "pink",
+    "avatar": "kaomoji"
+  }
 }

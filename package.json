@@ -1,6 +1,6 @@
 {
   "name": "clawminions",
-  "version": "0.0.17",
+  "version": "0.0.18",
   "private": true,
   "type": "module",
   "description": "Thin, dynamically delegated multi-agent runtime",
@@ -15,6 +15,10 @@
     "./cli": {
       "types": "./dist/cli/index.d.ts",
       "default": "./dist/cli/index.js"
+    },
+    "./tui": {
+      "types": "./dist/tui/index.d.ts",
+      "default": "./dist/tui/index.js"
     }
   },
   "bin": { "clawminions": "dist/cli/index.js" },
