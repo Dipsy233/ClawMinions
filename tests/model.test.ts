@@ -329,6 +329,38 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
     { role: 'tool' as const, content: big, toolCallId: 'c-16' },
   ], 3_000);
   assert.deepEqual(stepB.slice(0, 16), stepA, 'prefix across consecutive steps must remain identical to preserve KV cache');
+
+  // Verify bulky assistant toolCalls (workspace.write / workspace.edit / org.spawn_team) count toward threshold and fold into valid JSON.
+  const writeBody = '# Plan\n' + '明细行,'.repeat(4_000);
+  const editArgs = JSON.stringify({ path: 'plan.md', oldText: 'X'.repeat(800), newText: 'Y'.repeat(800) });
+  const writeHistory: ChatMessage[] = [
+    { role: 'user', content: 'draft files' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'w-1', name: 'workspace.write', arguments: JSON.stringify({ path: 'plan.md', content: writeBody }) }] },
+    { role: 'tool', content: '{"written":true,"bytes":28007,"lines":2}', toolCallId: 'w-1' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'e-1', name: 'workspace.edit', arguments: editArgs }] },
+    { role: 'tool', content: '{"edited":true}', toolCallId: 'e-1' },
+    { role: 'assistant', content: 'step5' },
+    { role: 'assistant', content: 'step6' },
+    { role: 'assistant', content: 'step7' },
+    { role: 'assistant', content: 'step8' },
+    { role: 'assistant', content: 'step9' },
+    { role: 'assistant', content: 'step10' },
+    { role: 'assistant', content: 'step11' },
+    { role: 'assistant', content: 'step12' },
+    { role: 'assistant', content: 'step13' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'w-recent', name: 'workspace.write', arguments: JSON.stringify({ path: 'recent.md', content: writeBody }) }] },
+    { role: 'tool', content: '{"written":true}', toolCallId: 'w-recent' },
+  ];
+  const foldedWrites = compactWireHistory(writeHistory);
+  const foldedWriteParsed = JSON.parse(foldedWrites[1]!.toolCalls![0]!.arguments);
+  assert.equal(foldedWriteParsed.path, 'plan.md');
+  assert.match(foldedWriteParsed.content, /earlier tool argument folded.*plan\.md/);
+  assert.ok(foldedWrites[1]!.toolCalls![0]!.arguments.length < 220);
+  const foldedEditParsed = JSON.parse(foldedWrites[3]!.toolCalls![0]!.arguments);
+  assert.equal(foldedEditParsed.path, 'plan.md');
+  assert.match(foldedEditParsed.newText, /earlier edit argument folded/);
+  assert.equal(JSON.parse(foldedWrites[14]!.toolCalls![0]!.arguments).content, writeBody, 'recent write argument stays intact');
+  assert.equal(JSON.parse(writeHistory[1]!.toolCalls![0]!.arguments).content, writeBody, 'persisted write history stays untouched');
 });
 
 test('adapter maps dotted tool names to readable wire names and falls back to hash on collision', async t => {
@@ -399,6 +431,8 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
 
+  assert.equal(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 4, maxSteps: 20 }), undefined);
+  assert.match(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 10, maxSteps: 20 }) ?? '', /Wake step 11\/20:/);
   const stepCtx = buildStepContext(
     {
       capabilities: [cap('org.spawn'), cap('org.send')],

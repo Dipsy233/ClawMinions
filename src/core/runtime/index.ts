@@ -122,7 +122,7 @@ export class Runtime implements RuntimePort {
     return this.view(actor);
   }
 
-  async spawn(actorId: string, spec: MinionSpec): Promise<Minion> {
+  async spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean }): Promise<Minion> {
     const parent = this.authorize(actorId, 'org.spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
@@ -164,6 +164,7 @@ export class Runtime implements RuntimePort {
     } else if (expanded.start !== 'standby') {
       this.enqueue(actorId, child.minion.id, expanded.initialMessage ?? 'Begin the task described in your instructions.');
     }
+    if (options?.stepBack === true) parent.wakeYield = 'stepped_back';
     this.changed();
     await this.persistence;
     return this.view(child);

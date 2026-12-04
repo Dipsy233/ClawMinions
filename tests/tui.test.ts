@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import {
   BUILTIN_THEMES,
   createKaomojiAvatarProvider,
@@ -243,7 +243,7 @@ test('CLI `watch mock --dump` works out of the box with every built-in theme wit
       { env: { ...process.env, FORCE_COLOR: '3' } },
     );
     const plain = stripAnsi(stdout);
-    assert.match(plain, /ClawMinions/);
+    assert.ok(plain.includes(basename(process.cwd())), 'header should include workspace directory name');
     assert.match(plain, /时间线/);
     assert.match(plain, /缓存命中/);
     assert.doesNotMatch(plain, /GTA|甲方|总包/);

@@ -787,3 +787,72 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   const importedPlugin = await import(new URL(`file:///${pluginPath.replace(/\\/g, '/')}`).href);
   assert.equal(importedPlugin.disposed, true);
 });
+
+test('org.spawn supports stepBack:true and gate for zero-overhead single-worker delivery handoff', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-spawn-stepback-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const tracker = new WorkspaceTracker();
+  const capabilities = [
+    ...createWorkspaceCapabilities({ tracker }),
+    ...createOrgCapabilities(undefined, { tracker }),
+  ];
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  const callsByActor: Record<string, number> = {};
+  const yields: Array<{ minionId?: string; reason?: unknown }> = [];
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.includes('Current actor: root') ? 'root' : 'solo-worker';
+      callsByActor[actor] = (callsByActor[actor] ?? 0) + 1;
+      if (actor === 'root') {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'sp-1',
+              name: 'org.spawn',
+              arguments: JSON.stringify({
+                name: 'solo-worker',
+                model: 'worker',
+                instructions: 'Write plan.md and complete.',
+                capabilities: ['workspace.write', 'org.complete'],
+                gate: { requiredFiles: ['plan.md'] },
+                stepBack: true,
+              }),
+            }],
+          },
+          usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+        };
+      }
+      return {
+        message: {
+          role: 'assistant',
+          content: null,
+          toolCalls: [
+            { id: 'w-1', name: 'workspace.write', arguments: JSON.stringify({ path: 'plan.md', content: '# Ready\n' }) },
+            { id: 'c-1', name: 'org.complete', arguments: JSON.stringify({ output: 'Delivered by single worker' }) },
+          ],
+        },
+        usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
+      };
+    },
+  };
+  const runtime = new Runtime({
+    workspace: dir,
+    capabilities,
+    runner: new LlmRunner(adapter),
+    validModels: ['planner', 'worker'],
+    telemetry: {
+      emit: ev => {
+        if (ev.type === 'runner.yield') yields.push({ minionId: ev.minionId, reason: ev.data?.reason });
+      },
+    },
+  });
+  await runtime.start({ name: 'root', model: 'planner', instructions: 'Delegate cleanly', capabilities: grants });
+  const res = await runtime.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'Delivered by single worker');
+  assert.deepEqual(callsByActor, { root: 1, 'solo-worker': 1 }, 'root must step back immediately after 1 request');
+  assert.ok(yields.some(y => y.reason === 'stepped_back'));
+});

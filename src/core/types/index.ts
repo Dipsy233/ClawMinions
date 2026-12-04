@@ -166,7 +166,7 @@ export interface RuntimePort {
   readonly rootId: string;
   list(): Minion[];
   get(id: string): Minion;
-  spawn(actorId: string, spec: MinionSpec): Promise<Minion>;
+  spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean }): Promise<Minion>;
   spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;

@@ -3,8 +3,8 @@ import type {
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
-/** Only fold old tool outputs on the wire once history exceeds this threshold, preserving prompt prefix cache on normal runs. */
-const WIRE_FOLD_THRESHOLD_CHARS = 80_000;
+/** Only fold old tool outputs and bulky tool-call arguments on the wire once history exceeds this threshold, preserving prompt prefix cache on short runs. */
+const WIRE_FOLD_THRESHOLD_CHARS = 32_000;
 const WIRE_FOLD_KEEP_RECENT = 6;
 const WIRE_FOLD_STRIDE = 10;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
@@ -45,7 +45,7 @@ export function buildSystemPrompt(
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
-      ? ` Prefer assembling a self-running team in ONE ${hasTeam ? 'org.spawn_team(..., stepBack:true)' : 'batch of org.spawn'} call over acting as a central hub: run independent unit owners in parallel, wire a downstream verifier/integrator via waitFor:[...upstreams] + org.complete, and step back at 0 tokens (never call org.wait when your team already owns org.complete).`
+      ? ` Prefer handing off execution + org.complete with stepBack:true (${hasTeam ? 'org.spawn(..., stepBack:true) for one cohesive fast worker, or org.spawn_team(..., stepBack:true) for parallel unit owners + a waitFor verifier/integrator' : 'org.spawn(..., stepBack:true)'}) so you sleep at 0 tokens instead of acting as a central hub or calling org.wait when your delegate(s) already own org.complete.`
       : '';
     const waitHint = has('org.wait')
       ? ' Use org.wait only when you need sub-workers\' results to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer (retire unneeded racers via org.retire).'
@@ -144,7 +144,11 @@ export function buildStepContext(
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
     dynamic.push(
-      `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete, ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,
+      `Final step (${options.step + 1}/${options.maxSteps}) of this wake: ${hasComplete ? 'deliver via org.complete (batch any final write + org.complete in THIS reply), ' : ''}${hasSend ? 'report via org.send(yield:true), or yield cleanly' : 'reply without tool calls to finish cleanly'}.`,
+    );
+  } else if (options.maxSteps >= 6 && options.step >= Math.floor(options.maxSteps / 2)) {
+    dynamic.push(
+      `Wake step ${options.step + 1}/${options.maxSteps}: wrap up once requirements pass—avoid redundant re-checks or cosmetic edits${hasComplete ? ', and batch any final edit + org.complete together' : ''}.`,
     );
   }
   return dynamic.length ? dynamic.join('\n') : undefined;
@@ -282,22 +286,100 @@ function copyMessage(message: ChatMessage): ChatMessage {
   };
 }
 
-/** Deterministic wire-only folding of old bulky tool outputs in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
+function messageWireChars(message: ChatMessage): number {
+  let chars = 0;
+  if (message.contentParts?.length) {
+    for (const part of message.contentParts) if (part.type === 'text') chars += part.text.length;
+  } else {
+    chars += message.content?.length ?? 0;
+  }
+  if (message.toolCalls?.length) {
+    for (const call of message.toolCalls) chars += call.arguments.length;
+  }
+  return chars;
+}
+
+function foldToolCallArguments(call: ToolCall): ToolCall {
+  if (call.arguments.length <= WIRE_FOLD_MIN_TOOL_CHARS) return call;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(call.arguments);
+  } catch {
+    return call;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return call;
+  const obj = parsed as Record<string, unknown>;
+  let folded: Record<string, unknown> | undefined;
+  if (call.name === 'workspace.write' && typeof obj.path === 'string' && typeof obj.content === 'string') {
+    folded = {
+      path: obj.path,
+      content: `[earlier tool argument folded (${obj.content.length} chars written to ${obj.path}); use workspace.read if needed]`,
+    };
+  } else if (call.name === 'workspace.edit' && typeof obj.path === 'string') {
+    folded = {
+      path: obj.path,
+      oldText: '[folded]',
+      newText: `[earlier edit argument folded (${call.arguments.length} chars applied to ${obj.path}); use workspace.read if needed]`,
+    };
+  } else if (call.name === 'org.spawn' && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
+    folded = {
+      ...obj,
+      instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars; use org.list({id}) if needed]`,
+      ...(typeof obj.initialMessage === 'string' && obj.initialMessage.length > 350
+        ? { initialMessage: `${obj.initialMessage.slice(0, 200)}… [folded ${obj.initialMessage.length} chars]` }
+        : {}),
+    };
+  } else if (call.name === 'org.spawn_team' && Array.isArray(obj.members)) {
+    folded = {
+      ...obj,
+      members: obj.members.map(raw => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+        const m = raw as Record<string, unknown>;
+        return {
+          ...m,
+          ...(typeof m.instructions === 'string' && m.instructions.length > 400
+            ? { instructions: `${m.instructions.slice(0, 200)}… [folded ${m.instructions.length} chars]` }
+            : {}),
+          ...(typeof m.initialMessage === 'string' && m.initialMessage.length > 300
+            ? { initialMessage: `${m.initialMessage.slice(0, 160)}… [folded ${m.initialMessage.length} chars]` }
+            : {}),
+        };
+      }),
+    };
+  }
+  if (!folded) return call;
+  const serialized = JSON.stringify(folded);
+  return serialized.length + 120 < call.arguments.length ? { ...call, arguments: serialized } : call;
+}
+
+/** Deterministic wire-only folding of old bulky tool outputs and write/spawn arguments in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
 export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD_THRESHOLD_CHARS): ChatMessage[] {
   let totalChars = 0;
-  for (const m of history) totalChars += (m.content?.length ?? 0);
+  for (const m of history) totalChars += messageWireChars(m);
   if (totalChars <= threshold || history.length <= WIRE_FOLD_KEEP_RECENT) return history;
   const rawCutoff = history.length - WIRE_FOLD_KEEP_RECENT;
   const cutoff = rawCutoff >= WIRE_FOLD_STRIDE
     ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
-    : Math.min(rawCutoff, 3);
+    : rawCutoff >= 5 ? 5 : Math.min(rawCutoff, 3);
   return history.map((m, index) => {
-    if (index >= cutoff || m.role !== 'tool' || !m.content || m.content.length <= WIRE_FOLD_MIN_TOOL_CHARS) return m;
-    const omitted = m.content.length - 700;
-    return {
-      ...m,
-      content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
-    };
+    if (index >= cutoff) return m;
+    if (m.role === 'tool' && m.content && m.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
+      const omitted = m.content.length - 700;
+      return {
+        ...m,
+        content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
+      };
+    }
+    if (m.role === 'assistant' && m.toolCalls?.some(c => c.arguments.length > WIRE_FOLD_MIN_TOOL_CHARS)) {
+      let changed = false;
+      const nextCalls = m.toolCalls.map(c => {
+        const next = foldToolCallArguments(c);
+        if (next !== c) changed = true;
+        return next;
+      });
+      return changed ? { ...m, toolCalls: nextCalls } : m;
+    }
+    return m;
   });
 }
 
@@ -448,12 +530,7 @@ export class LlmRunner implements Runner {
         data: {
           step: step + 1,
           toolCount: capabilities.length,
-          promptCharacters: messages.reduce((sum, message) => {
-            if (message.contentParts?.length) {
-              return sum + message.contentParts.reduce((acc, part) => acc + (part.type === 'text' ? part.text.length : 0), 0);
-            }
-            return sum + (message.content?.length ?? 0);
-          }, 0),
+          promptCharacters: messages.reduce((sum, message) => sum + messageWireChars(message), 0),
           toolDescriptionCharacters: JSON.stringify(capabilities).length,
           ...(response.requestBytes === undefined ? {} : { requestBytes: response.requestBytes }),
           ...(response.attempts === undefined ? {} : { attempts: response.attempts }),
