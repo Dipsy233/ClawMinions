@@ -1094,3 +1094,55 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
   assert.equal(res2.output, 'turn 2 verified');
   assert.deepEqual(order, ['root', 'fast-racer', 'judge'], 'reconfigured judge must wait until fast-racer finishes before waking');
 });
+
+test('KV-cached input tokens are weighted at 0.2x toward maxTokens budget while usage.totalTokens remains exact', async () => {
+  let state: JsonObject = {};
+  let wakes = 0;
+  let r!: Runtime;
+  r = make(async ctx => {
+    wakes++;
+    // Raw totalTokens = 120 (exceeds maxTokens: 100), but 100 of inputTokens are KV-cached -> budgetTokens = 20 + 0.2*100 = 40!
+    ctx.emit({ type: 'model.complete', usage: { inputTokens: 110, outputTokens: 10, totalTokens: 120, cachedInputTokens: 100 } });
+    assert.equal(ctx.yieldRequested?.(), undefined, '90%+ KV-cached step must not prematurely trip maxTokens');
+    ctx.emit({ type: 'model.complete', usage: { inputTokens: 110, outputTokens: 10, totalTokens: 120, cachedInputTokens: 100 } });
+    // Now raw totalTokens = 240, budgetTokens = 80 (still < 100)!
+    assert.equal(ctx.yieldRequested?.(), undefined);
+    r.complete(ctx.minion.id, 'cache-friendly done');
+    return {};
+  }, { limits: { maxTokens: 100, warnTokens: 85 }, persistState: s => { state = s; } });
+  await r.start(spec('root'));
+  const res = await r.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.usage.totalTokens, 240, 'raw totalTokens ledger remains 100% exact');
+  assert.equal(res.usage.cachedInputTokens, 200);
+  assert.equal((state.budget as JsonObject).budgetTokens, 80);
+});
+
+test('org.configure waitFor settles cleanly without deadlock even when awaited workers already finished before configure ran', async () => {
+  let r!: Runtime;
+  let workerFinished = false;
+  r = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      await r.spawn(ctx.minion.id, spec('fast-worker', { capabilities: [], initialMessage: 'do work' }));
+      await r.spawn(ctx.minion.id, spec('integrator', { capabilities: only('org.complete'), start: 'standby', initialMessage: undefined }));
+      // Wait inside root's wake until fast-worker has already finished and turned idle!
+      while (!workerFinished) await new Promise(resolve => setTimeout(resolve, 5));
+      await r.configure(ctx.minion.id, 'integrator', { waitFor: ['fast-worker'], instructions: 'integrate now' });
+      return {};
+    }
+    if (ctx.minion.name === 'fast-worker') {
+      setTimeout(() => { workerFinished = true; }, 5);
+      return { text: 'worker already done' };
+    }
+    if (ctx.minion.name === 'integrator') {
+      assert.ok(ctx.messages.some(m => /worker already done/.test(m.content)));
+      r.complete(ctx.minion.id, 'late-configured integrator delivered');
+      return {};
+    }
+    return {};
+  });
+  await r.start(spec('root'));
+  const res = await r.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'late-configured integrator delivered');
+});

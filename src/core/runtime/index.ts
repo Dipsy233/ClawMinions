@@ -666,8 +666,9 @@ export class Runtime implements RuntimePort {
     if (Array.isArray(snapshot.interrupted)) {
       for (const id of snapshot.interrupted) if (typeof id === 'string') runtime.interrupted.add(id);
     }
-    runtime.tokensExhausted = runtime.usage.totalTokens >= runtime.limits.maxTokens;
-    runtime.tokenWarned = runtime.limits.warnTokens > 0 && runtime.usage.totalTokens >= runtime.limits.warnTokens;
+    const usedBudget = runtime.budgetTokens();
+    runtime.tokensExhausted = usedBudget >= runtime.limits.maxTokens;
+    runtime.tokenWarned = runtime.limits.warnTokens > 0 && usedBudget >= runtime.limits.warnTokens;
     return runtime;
   }
 
@@ -706,10 +707,11 @@ export class Runtime implements RuntimePort {
       this.lastRequestTokens = 0;
       this.acceptanceGate = undefined;
     }
-    this.tokensExhausted = this.usage.totalTokens >= this.limits.maxTokens;
-    this.tokenWarned = this.limits.warnTokens > 0 && this.usage.totalTokens >= this.limits.warnTokens;
+    const usedBudget = this.budgetTokens();
+    this.tokensExhausted = usedBudget >= this.limits.maxTokens;
+    this.tokenWarned = this.limits.warnTokens > 0 && usedBudget >= this.limits.warnTokens;
     if (this.tokensExhausted) {
-      throw new Error(`Token budget already exhausted (${this.usage.totalTokens}/${this.limits.maxTokens}); pass a higher --max-tokens to resume`);
+      throw new Error(`Token budget already exhausted (${usedBudget}/${this.limits.maxTokens}); pass a higher --max-tokens to resume`);
     }
     if (this.turns >= this.limits.maxTurns) {
       throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns to resume`);
@@ -798,6 +800,7 @@ export class Runtime implements RuntimePort {
       if (this.tokensExhausted) { this.stop('maxTokens'); break; }
       if (this.turns >= this.limits.maxTurns) { this.stop('maxTurns'); break; }
       if ([...this.actors.values()].some(actor => this.schedulable(actor))) continue;
+      if (this.reconcileIdleWaiters()) continue;
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
       this.deadlockWakeups++;
       this.emit({ type: 'runtime.deadlock', minionId: this.root, data: { wakeup: this.deadlockWakeups } });
@@ -830,9 +833,12 @@ export class Runtime implements RuntimePort {
     this.changed();
     let modelUsageReported = false;
     let responsesAfterLimit = 0;
+    let actorStepTokens = 0;
     const emitFromRunner = (event: RuntimeEvent): void => {
       if (event.type === 'model.complete' && event.usage) {
         modelUsageReported = true;
+        const stepBudget = this.budgetTokensOf(event.usage);
+        if (stepBudget > 0) actorStepTokens = stepBudget;
         this.addUsage(id, event.usage);
         // Backstop for runners that ignore yieldRequested: after the limit, one in-flight response
         // per wake is expected; a second one means a request was started past the limit.
@@ -885,10 +891,18 @@ export class Runtime implements RuntimePort {
         },
         budgetStatus: (): string | undefined => {
           if (!runtime.tokenWarned) return undefined;
-          const used = runtime.usage.totalTokens;
+          const used = runtime.budgetTokens();
           const max = runtime.limits.maxTokens;
           const remaining = Math.max(0, max - used);
+          const stepEst = Math.max(actorStepTokens, runtime.lastRequestTokens);
+          const isFinalCall = stepEst > 0 && remaining <= Math.ceil(stepEst * 1.5);
           const canComplete = actor.minion.capabilities.some(g => g.name === 'org.complete');
+          if (isFinalCall) {
+            const urgent = canComplete
+              ? 'you MUST call org.complete IN THIS SAME REPLY right now (batch any final write/cleanup immediately before org.complete)'
+              : 'return your final summary immediately without tool calls';
+            return `Budget critical (FINAL CALL BEFORE HARD STOP — ${used}/${max} tokens used, ${remaining} left; NO MORE MODEL CALLS WILL START AFTER THIS REPLY): ${urgent}.`;
+          }
           const action = canComplete
             ? 'wrap up immediately and call org.complete (batch final write + org.complete in one reply)'
             : 'wrap up immediately and return your final summary without extra checks';
@@ -978,6 +992,23 @@ export class Runtime implements RuntimePort {
 
   private isWaitingOnPeers(actor: Actor): boolean {
     return Boolean(actor.waitingFor && actor.waitingFor.size > 0);
+  }
+  /** Settle waitFor targets that had already finished (idle, 0 queued messages) before org.configure armed the waiter. */
+  private reconcileIdleWaiters(): boolean {
+    const idleTargets = new Set<string>();
+    for (const waiter of this.actors.values()) {
+      if (!waiter.waitingFor?.size) continue;
+      for (const targetId of waiter.waitingFor) {
+        const target = this.actors.get(targetId);
+        if (target && target.minion.status === 'idle' && !target.suspended && this.mail.pending(targetId) === 0) {
+          idleTargets.add(targetId);
+        }
+      }
+    }
+    if (!idleTargets.size) return false;
+    for (const targetId of idleTargets) this.notifyWaiters(targetId, 'idle');
+    this.changed();
+    return [...this.actors.values()].some(actor => this.schedulable(actor));
   }
   private schedulable(actor: Actor): boolean {
     return actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && this.mail.pending(actor.minion.id) > 0;
@@ -1244,9 +1275,24 @@ export class Runtime implements RuntimePort {
   private abortActive(reason: string): void {
     for (const actor of this.actors.values()) actor.controller?.abort(reason);
   }
+  /** Provider KV-cached input tokens cost ~0.1x and near-zero prefill compute; weight at 0.2x so warm multi-turn / prefix-cached teams are not penalized as uncached tokens while still bounding loops. */
+  private static readonly CACHED_TOKEN_WEIGHT = 0.2;
+  private budgetTokensOf(usage: Usage): number {
+    const total = Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 ? usage.totalTokens : 0;
+    const rawCached = typeof usage.cachedInputTokens === 'number' && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens > 0
+      ? usage.cachedInputTokens
+      : 0;
+    const cached = Math.min(rawCached, usage.inputTokens > 0 ? usage.inputTokens : total);
+    if (cached <= 0) return total;
+    return Math.max(0, total - cached) + Math.ceil(cached * Runtime.CACHED_TOKEN_WEIGHT);
+  }
+  private budgetTokens(): number {
+    return this.budgetTokensOf(this.usage);
+  }
   private addUsage(id: string, usage: Usage): void {
     const actor = this.actorUsage.get(id)!;
-    if (Number.isFinite(usage.totalTokens) && usage.totalTokens > 0) this.lastRequestTokens = usage.totalTokens;
+    const stepBudget = this.budgetTokensOf(usage);
+    if (Number.isFinite(stepBudget) && stepBudget > 0) this.lastRequestTokens = stepBudget;
     for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
       const amount = usage[key];
       if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
@@ -1262,7 +1308,7 @@ export class Runtime implements RuntimePort {
   }
   /** Soft token limit: warn the initial minion once, then drain at the limit instead of aborting in-flight steps. */
   private checkBudget(): void {
-    const used = this.usage.totalTokens;
+    const used = this.budgetTokens();
     const { maxTokens, warnTokens } = this.limits;
     if (!this.tokensExhausted && used >= maxTokens) {
       this.tokensExhausted = true;
@@ -1347,7 +1393,7 @@ export class Runtime implements RuntimePort {
       ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
       ...(this.acceptanceGate ? { acceptanceGate: structuredClone(this.acceptanceGate) } : {}),
       deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
-      limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted },
+      limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted, budgetTokens: this.budgetTokens() },
       deadlockWakeups: this.deadlockWakeups,
       ...(this.askingActor ? { askingActor: this.askingActor } : {}),
       ...(this.interrupted.size ? { interrupted: [...this.interrupted] } : {}),

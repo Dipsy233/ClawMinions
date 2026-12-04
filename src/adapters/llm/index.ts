@@ -46,7 +46,7 @@ function endpoint(baseUrl = 'https://api.openai.com/v1'): URL {
   return url;
 }
 
-async function responseText(response: Response): Promise<string> {
+async function responseText(response: Response, onChunk?: () => void): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -55,6 +55,7 @@ async function responseText(response: Response): Promise<string> {
     for (;;) {
       const item = await reader.read();
       if (item.done) break;
+      onChunk?.();
       size += item.value.byteLength;
       if (size > MAX_RESPONSE_BYTES) {
         await reader.cancel();
@@ -156,6 +157,8 @@ export interface OpenAIAdapterOptions {
   maxRetryDelayMs?: number;
   /** Per-attempt timeout covering headers and body. Default 300000 ms. */
   requestTimeoutMs?: number;
+  /** Max silence without receiving headers or body/SSE chunks before aborting and retrying. Default 90000 ms. */
+  streamIdleTimeoutMs?: number;
 }
 
 // Account/quota exhaustion is not transient even when sent as HTTP 429.
@@ -206,6 +209,7 @@ export class OpenAIAdapter implements ModelAdapter {
   private readonly retryBaseDelayMs: number;
   private readonly maxRetryDelayMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly streamIdleTimeoutMs: number;
 
   constructor(models: Record<string, ModelConfig>, options: OpenAIAdapterOptions = {}) {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
@@ -215,6 +219,7 @@ export class OpenAIAdapter implements ModelAdapter {
     this.retryBaseDelayMs = integerOption(options.retryBaseDelayMs, 1000, 'retryBaseDelayMs', 1);
     this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
     this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
+    this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
   }
 
   /**
@@ -308,48 +313,63 @@ export class OpenAIAdapter implements ModelAdapter {
   /** One HTTP attempt. Transport, timeout and transient-status failures become retryable ModelRequestErrors. */
   private async send(url: URL, headers: Headers, body: string, parent?: AbortSignal): Promise<JsonObject> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
-    const signal = parent ? AbortSignal.any([parent, timeout]) : timeout;
+    const idleMs = Math.min(this.streamIdleTimeoutMs, this.requestTimeoutMs);
+    const idle = new AbortController();
+    let idleTimer = setTimeout(() => idle.abort(), idleMs);
+    const touch = (): void => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => idle.abort(), idleMs);
+    };
+    const signal = parent ? AbortSignal.any([parent, timeout, idle.signal]) : AbortSignal.any([timeout, idle.signal]);
     const transport = (error: unknown): never => {
       if (parent?.aborted) throw error;
+      if (idle.signal.aborted && !timeout.aborted) {
+        throw new ModelRequestError(`Model stream stalled (${idleMs} ms without data)`, undefined, true);
+      }
       if (timeout.aborted) throw new ModelRequestError(`Model request timed out after ${this.requestTimeoutMs} ms`, undefined, true);
       throw new ModelRequestError(`Model transport error: ${causeText(error)}`, undefined, true);
     };
-    let response: Response;
-    try { response = await fetch(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
-    if (!response.ok) {
+    try {
+      let response: Response;
+      try { response = await fetch(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
+      touch();
+      if (!response.ok) {
+        let text: string;
+        try { text = await responseText(response, touch); } catch (error) {
+          if (error instanceof ResponseTooLarge) throw error;
+          return transport(error);
+        }
+        const hint = response.headers.get('x-should-retry');
+        const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
+        throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${summarizeErrorBody(text)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+      }
+      const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+      if (contentType.includes('text/event-stream')) {
+        try { return await readSseResponse(response, touch); } catch (error) {
+          if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
+          if (error instanceof Error && error.message.startsWith('Model ')) throw error;
+          return transport(error);
+        }
+      }
       let text: string;
-      try { text = await responseText(response); } catch (error) {
+      try { text = await responseText(response, touch); } catch (error) {
         if (error instanceof ResponseTooLarge) throw error;
         return transport(error);
       }
-      const hint = response.headers.get('x-should-retry');
-      const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
-      throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${summarizeErrorBody(text)}`, response.status, retryable, 1, retryAfterMs(response.headers));
-    }
-    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
-    if (contentType.includes('text/event-stream')) {
-      try { return await readSseResponse(response); } catch (error) {
-        if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
-        if (error instanceof Error && error.message.startsWith('Model ')) throw error;
-        return transport(error);
+      if (text.trimStart().startsWith('data:')) {
+        return assembleSseText(text);
       }
+      let payload: unknown;
+      try { payload = JSON.parse(text); } catch {
+        const detail = summarizeErrorBody(text).slice(0, 300) || '(empty body)';
+        throw new Error(`Model returned invalid JSON (HTTP ${response.status}, content-type: ${contentType || 'none'}): ${detail}`);
+      }
+      if (!isObject(payload)) throw new Error('Model response must be an object');
+      assertNoProviderError(payload);
+      return payload;
+    } finally {
+      clearTimeout(idleTimer);
     }
-    let text: string;
-    try { text = await responseText(response); } catch (error) {
-      if (error instanceof ResponseTooLarge) throw error;
-      return transport(error);
-    }
-    if (text.trimStart().startsWith('data:')) {
-      return assembleSseText(text);
-    }
-    let payload: unknown;
-    try { payload = JSON.parse(text); } catch {
-      const detail = summarizeErrorBody(text).slice(0, 300) || '(empty body)';
-      throw new Error(`Model returned invalid JSON (HTTP ${response.status}, content-type: ${contentType || 'none'}): ${detail}`);
-    }
-    if (!isObject(payload)) throw new Error('Model response must be an object');
-    assertNoProviderError(payload);
-    return payload;
   }
 }
 
@@ -441,7 +461,7 @@ function assembleSseText(text: string): JsonObject {
   return finalizeSse(acc);
 }
 
-async function readSseResponse(response: Response): Promise<JsonObject> {
+async function readSseResponse(response: Response, onChunk?: () => void): Promise<JsonObject> {
   if (!response.body) throw new Error('Model stream ended without data');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -453,6 +473,7 @@ async function readSseResponse(response: Response): Promise<JsonObject> {
     while (!done) {
       const item = await reader.read();
       if (item.done) break;
+      onChunk?.();
       size += item.value.byteLength;
       if (size > MAX_RESPONSE_BYTES) {
         await reader.cancel();

@@ -524,3 +524,44 @@ test('repairJsonArguments deterministically heals unescaped prose quotes, raw ne
   assert.equal(events.find(e => e.type === 'tool.complete')?.data?.jsonRepaired, true);
 });
 
+test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retries cleanly, while buildSystemPrompt gates shell checks on workspace.shell', async t => {
+  let attempt = 0;
+  const server = createServer((_req, res) => {
+    attempt++;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: {"choices":[{"delta":{"role":"assistant","content":"hel"}}]}\n\n');
+    if (attempt === 1) {
+      // Simulate silent upstream SSE hang without closing socket!
+      return;
+    }
+    res.write('data: {"choices":[{"delta":{"content":"lo"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n');
+    res.end('data: [DONE]\n\n');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const retries: string[] = [];
+  const adapter = new OpenAIAdapter(
+    { m: { model: 'deepseek', baseUrl: `http://127.0.0.1:${address.port}/v1` } },
+    { streamIdleTimeoutMs: 60, requestTimeoutMs: 5000, retryBaseDelayMs: 10, maxRetries: 1 },
+  );
+  const response = await adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [],
+    onRetry: info => retries.push(info.error),
+  });
+  assert.equal(response.message.content, 'hello');
+  assert.equal(response.attempts, 2);
+  assert.equal(retries.length, 1);
+  assert.match(retries[0]!, /stream stalled/i);
+
+  const noShellPrompt = buildSystemPrompt({
+    minion: { id: 'm1', name: 'writer', instructions: 'write code', model: 'm', capabilities: [], status: 'running', history: [] },
+    workspace: '/ws',
+    capabilities: [{ name: 'workspace.write', description: 'w', parameters: {} }],
+  });
+  assert.match(noShellPrompt, /STOP immediately and reply concisely without tool calls/);
+  assert.doesNotMatch(noShellPrompt, /run at most ONE focused check via workspace\.shell/);
+});
+

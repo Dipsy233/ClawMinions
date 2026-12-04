@@ -52,28 +52,36 @@ export function buildSystemPrompt(
     const connectHint = has('org.connect') ? ' Wire peer links via spawn/spawn_team contacts (or org.connect); use manager to transfer supervision (parentId), and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
-      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file and set writablePaths to prevent cross-unit clobbering or edits to read-only test/spec files). When objective acceptance criteria exist (required files, forbidden regex patterns, immutable test/spec paths, or a fast test command), attach a gate on org.spawn_team/org.configure so org.complete verifies them deterministically. Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), pick model aliases proportionally to difficulty, and pass thinkingLevel:"none" on routine/locked-spec workers to execute fast without burning extra reasoning tokens (reserve deep thinking for triage, complex design, or critical verification).${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: take at most 1 quick top-level look (e.g. directory layout/index) before forming a team—do NOT read every sub-unit's details, diagnose per-unit issues yourself, or read extra files just to fill seedFiles. Keep each worker's scope lean so context stays small (when a sub-domain has several independent units, either split directly into focused unit workers or give a sub-manager delegable org.spawn_team/org.spawn + org.wait to fan out internally; assign one writer per file and set writablePaths to prevent cross-unit clobbering or edits to read-only test/spec files). When objective acceptance criteria exist (required files, forbidden regex patterns, immutable test/spec paths, or a fast test command), attach a gate on org.spawn_team/org.configure so org.complete verifies them deterministically. Have parallel workers verify only their own local scope (leave cross-unit/full-suite checks to the waitFor downstream owner). Grant only needed capabilities (delegable defaults false; omit org.send for routine waitFor upstream workers so their final reply + touchedFiles flow straight downstream without waking peers unnecessarily), pick model aliases proportionally to difficulty, and pass thinkingLevel:"none" on implementation and doc workers once contracts are locked so steps finish in seconds without spinning on long internal reasoning (reserve higher thinking levels for your own initial triage).${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
   if (hasWorkspace) {
     const toolsHint = has('workspace.read') && has('workspace.edit')
-      ? ' Prefer workspace.read (returns line numbers), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over rewriting whole files or using shell for file inspection.'
+      ? ' Prefer workspace.read (returns line numbers; for large CSV/JSONL/log files read only a small range like startLine:1, endLine:25 to inspect structure rather than loading entire tables into context), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over rewriting whole files or using shell for file inspection.'
       : '';
-    const shellHint = has('workspace.shell') ? ' Treat shell commands as direct actions, not a sandbox.' : '';
+    const shellHint = has('workspace.shell')
+      ? ' Treat shell commands as direct actions; for temporary calculations/checks, run inline (e.g. node -e / python -c) or delete temp files in the same shell command rather than leaving scratch files or writing "../" outside workspace.'
+      : '';
     protocol.push(
-      `Workspace: keep artifacts in the shared workspace using relative paths, and exchange short intent plus file paths/line ranges instead of copying long contents.${toolsHint}${shellHint}`,
+      `Workspace: keep artifacts inside the shared workspace using relative paths (never "../"), and exchange short intent plus file paths/line ranges instead of copying long contents.${toolsHint}${shellHint}`,
     );
   }
 
+  const hasShell = has('workspace.shell');
   if (hasSend && !hasComplete) {
-    protocol.push('Reporting: once your assigned work meets its goal and passes one focused local check, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.');
+    const checkClause = hasShell
+      ? 'passes at most one focused workspace.shell check (never write temp check files outside writablePaths)'
+      : 'your assigned file edits are complete (do NOT re-read your output or inspect peers\' files)';
+    protocol.push(`Reporting: once ${checkClause}, report concisely via org.send with yield:true to sleep immediately. Avoid courtesy/ack-only org.send replies that wake idle peers unnecessarily.`);
   } else if (hasSend && hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete directly in one reply (use org.send only when requesting targeted fixes from upstream peers—do not send a completion report back to an idle manager when you hold org.complete).');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. If tests pass and upstream summaries already provide the needed facts, do NOT re-read every passing source file just to write a summary report; if fixes are needed, batch workspace.read calls together and batch workspace.edit fixes together. Mutating tools execute strictly in order—always emit any final report workspace.write AND org.complete TOGETHER in the SAME reply (use org.send only when requesting targeted fixes from upstream peers—never send a completion report back to an idle manager when you hold org.complete).');
   } else if (hasComplete) {
-    protocol.push('Delivery: plain assistant text does not deliver to the user. When integrating/verifying multiple files, batch ALL workspace.read calls in your first reply and batch any workspace.edit fixes together in one reply; once verified, batch any final write and org.complete in one reply.');
+    protocol.push('Delivery: plain assistant text does not deliver to the user. If tests pass and upstream summaries already provide the needed facts, do NOT re-read every passing source file just to write a summary report; if fixes are needed, batch workspace.read calls together and batch workspace.edit fixes together. Mutating tools execute strictly in order—always emit any final report workspace.write AND org.complete TOGETHER in the SAME reply.');
+  } else if (hasShell) {
+    protocol.push('Completion: once your assigned work meets its goal, run at most ONE focused check via workspace.shell (use assigned test files or inline node -e—never write temporary check files outside writablePaths, and do NOT re-read prose/docs you just wrote), then reply concisely without tool calls so your summary flows downstream automatically.');
   } else {
-    protocol.push('Completion: once your assigned work meets its goal (run one focused check for code/calculations—do NOT re-read or search prose/docs you just wrote in this turn), reply concisely without tool calls so your summary flows upstream/downstream automatically.');
+    protocol.push('Completion: once you have written/edited your assigned file(s), STOP immediately and reply concisely without tool calls—do NOT re-read your own output or read/search peers\' files (downstream verification handles execution checks).');
   }
 
   if (has('org.ask_user')) {
