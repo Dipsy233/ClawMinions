@@ -42,11 +42,67 @@ export function findCommand(name: string): SlashCommand | undefined {
   return SLASH_COMMANDS.find(c => c.name === n || c.aliases?.includes(n));
 }
 
+/** Commands matching what was typed after `/`: prefix matches first, then names that merely contain it. */
 export function suggestCommands(input: string): SlashCommand[] {
   if (!input.startsWith('/') || input.includes(' ')) return [];
-  const prefix = input.slice(1).toLowerCase();
-  return SLASH_COMMANDS.filter(c => c.name.startsWith(prefix) || c.aliases?.some(a => a.startsWith(prefix)));
+  const q = input.slice(1).toLowerCase();
+  const names = (c: SlashCommand) => [c.name, ...(c.aliases ?? [])];
+  const prefix = SLASH_COMMANDS.filter(c => names(c).some(n => n.startsWith(q)));
+  const contains = SLASH_COMMANDS.filter(c => !prefix.includes(c) && names(c).some(n => n.includes(q)));
+  return [...prefix, ...contains];
 }
+
+interface CommandOption { value: string; label: string }
+
+/** Commands that take one of a fixed set of values open a picker instead of expecting typed arguments. */
+const COMMAND_OPTIONS: Record<string, { list: (skin: UiSkin) => CommandOption[]; current: (skin: UiSkin) => string }> = {
+  style: {
+    list: skin => [{ value: 'ship', label: t(skin, 'style.ship') }, { value: 'plain', label: t(skin, 'style.plain') }],
+    current: skin => skin.words.style,
+  },
+  language: {
+    list: skin => [{ value: 'zh', label: t(skin, 'lang.zh') }, { value: 'en', label: t(skin, 'lang.en') }],
+    current: skin => skin.words.lang,
+  },
+  theme: {
+    list: () => listThemeNames().map(n => ({ value: n, label: n })),
+    current: skin => skin.theme.name,
+  },
+};
+
+export interface Suggestion {
+  /** Command line to run (or, with `menu`, to put in the input to open the option picker). */
+  run: string;
+  label: string;
+  desc: string;
+  current?: boolean;
+  menu?: boolean;
+}
+
+/** The selectable list under the input: matching commands, or the options of `/style ` / `/language ` / `/theme `. */
+export function buildSuggestions(input: string, skin: UiSkin): Suggestion[] {
+  if (!input.startsWith('/')) return [];
+  const space = input.indexOf(' ');
+  if (space < 0) {
+    return suggestCommands(input).map(c => ({
+      run: COMMAND_OPTIONS[c.name] ? `/${c.name} ` : `/${c.name}`,
+      label: `/${c.name}`,
+      desc: t(skin, c.desc),
+      menu: Boolean(COMMAND_OPTIONS[c.name]),
+    }));
+  }
+  const cmd = findCommand(input.slice(1, space));
+  const opts = cmd ? COMMAND_OPTIONS[cmd.name] : undefined;
+  if (!cmd || !opts) return [];
+  const q = input.slice(space + 1).trim().toLowerCase();
+  const current = opts.current(skin);
+  return opts.list(skin)
+    .filter(o => !q || o.value.startsWith(q) || o.label.toLowerCase().startsWith(q))
+    .map(o => ({ run: `/${cmd.name} ${o.value}`, label: o.value, desc: o.label === o.value ? '' : o.label, current: o.value === current }));
+}
+
+/** Initial highlight: the current value in an option picker, otherwise the best match. */
+export const defaultSelection = (list: readonly Suggestion[]): number => Math.max(0, list.findIndex(s => s.current));
 
 /** Acts are noisy in a scrollback; the live status line shows what everyone is doing instead. */
 export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act';
@@ -101,6 +157,8 @@ export interface LiveContext {
   frame: number;
   toast: string;
   ctrlCArmed: boolean;
+  /** Highlighted row in the suggestion list. */
+  selected?: number;
   canReply: boolean;
   canNote: boolean;
   canFollowUp: boolean;
@@ -118,9 +176,18 @@ export function renderLiveRegion(
   const g = skin.glyphs;
   const value = ctx.editor.value;
 
-  for (const c of suggestCommands(value).slice(0, 6)) {
-    const usage = c.arg ? ` ${c.arg}` : '';
-    lines.push(`  ${st.fg('brand', `/${c.name}`)}${st.dim(usage)}  ${st.muted(t(skin, c.desc))}`);
+  const list = buildSuggestions(value, skin);
+  if (list.length) {
+    const sel = Math.min(Math.max(0, ctx.selected ?? defaultSelection(list)), list.length - 1);
+    const rows = 6;
+    const start = Math.max(0, Math.min(sel - rows + 1, list.length - rows));
+    const labelW = Math.max(...list.map(s => visWidth(s.label))) + 2;
+    list.slice(start, start + rows).forEach((s, i) => {
+      const on = start + i === sel;
+      const mark = s.current ? st.fg('done', ' ✓') : '';
+      const row = `${on ? st.fg('brand', g.prompt) : ' '} ${st.fg('brand', s.label)}${' '.repeat(labelW - visWidth(s.label))}${st.muted(s.desc)}${mark}`;
+      lines.push(on ? st.selected(` ${row} `) : ` ${row}`);
+    });
   }
   lines.push(st.fg('border', '─'.repeat(Math.max(1, width - 1))));
 
@@ -248,6 +315,8 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   let toast = '';
   let ctrlCArmed = false;
   let exitArmed = false;
+  let selected = 0;
+  let selectedFor = '';
   let prevStatus = store.getSnapshot().view.status;
   let spinTimer: NodeJS.Timeout | undefined;
   let toastTimer: NodeJS.Timeout | undefined;
@@ -307,13 +376,23 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     else if (!spin && spinTimer) { clearInterval(spinTimer); spinTimer = undefined; }
   };
 
+  /** Keep the highlight while the input stays the same; reset it whenever the typed text changes. */
+  function currentSelection(): number {
+    const value = editor.value;
+    if (value !== selectedFor) {
+      selectedFor = value;
+      selected = defaultSelection(buildSuggestions(value, skin));
+    }
+    return selected;
+  }
+
   function paint(): void {
     if (overlay) return;
     const v = store.getSnapshot().view;
     syncSignals(v);
     const history = collectHistory(v);
     const live = renderLiveRegion(v, skin, st, screen.columns, {
-      editor, frame, toast, ctrlCArmed, canReply: canReply(), canNote: canNote(), canFollowUp: canFollowUp(),
+      editor, frame, toast, ctrlCArmed, canReply: canReply(), canNote: canNote(), canFollowUp: canFollowUp(), selected: currentSelection(),
     });
     screen.update(history, live.lines, live.cursor);
   }
@@ -414,13 +493,24 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
       ctrlCTimer = setTimeout(() => { ctrlCArmed = false; paint(); }, 2000);
       return false;
     }
+    const list = buildSuggestions(editor.value, skin);
+    if (list.length) {
+      const sel = Math.min(currentSelection(), list.length - 1);
+      const pick = list[sel]!;
+      if (ev.kind === 'up' || ev.kind === 'down') {
+        selected = (sel + (ev.kind === 'up' ? -1 : 1) + list.length) % list.length;
+        return false;
+      }
+      if (ev.kind === 'tab') { editor.set(pick.run); return false; }
+      if (ev.kind === 'enter') {
+        // A command with fixed options opens its picker; anything else runs the highlighted entry.
+        if (pick.menu) editor.set(pick.run);
+        else { editor.clear(); runCommand(pick.run); }
+        return false;
+      }
+    }
     if (ev.kind === 'enter') { submit(); return false; }
     if (ev.kind === 'escape') { editor.clear(); return false; }
-    if (ev.kind === 'tab') {
-      const first = suggestCommands(editor.value)[0];
-      if (first) editor.set(`/${first.name}${first.arg ? ' ' : ''}`);
-      return false;
-    }
     editor.handle(ev);
     return false;
   };

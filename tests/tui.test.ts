@@ -339,6 +339,13 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   await until(() => stdout.data.includes('\x1b[?1049h'));
   await type('\x1b');
   await until(() => stdout.data.includes('\x1b[?1049l'));
+  // Fuzzy match + arrow selection: "/gua" only matches /language; Enter opens its picker (current = en),
+  // ↓ moves to zh (wraps), Enter applies it.
+  await type('/gua');
+  await type('\r');
+  assert.match(stripAnsi(stdout.data).slice(-600), /en\s+English ✓/, 'picker marks the current option');
+  await type('\x1b[B');
+  await type('\r');
   await type('/exit\r');
   await app;
 
@@ -350,6 +357,7 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   assert.match(plain, /Language: English/);
   assert.match(plain, /Style: plain/);
   assert.match(plain, /Members/, 'overlay rendered in the new language/style');
-  assert.match(plain, /── Bill ──/, 'compact receipt after exit');
+  assert.match(plain, /语言: 中文/, 'picker selection applied');
+  assert.match(plain, /── 账单 ──/, 'compact receipt after exit, in the language picked last');
   assert.ok((await stat(join(dir, '.claw', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });
