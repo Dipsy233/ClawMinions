@@ -254,15 +254,34 @@ export function lookupTheme(name?: string): ThemePalette {
   return BUILTIN_THEMES[builtin];
 }
 
-const CLAW_OPEN = '(\\/)';
-const CLAW_SHUT = '(||)';
-/** Pincer animation while running: mostly open, then a quick double snap. */
-const CLAW_FRAMES = [CLAW_OPEN, CLAW_OPEN, CLAW_OPEN, CLAW_OPEN, CLAW_SHUT, CLAW_OPEN, CLAW_SHUT, CLAW_OPEN];
+/**
+ * A little boat drifting on the waves while the crew works; calm water when idle.
+ * Every frame has the same width so the top bar never jitters.
+ */
+function boatFrames(hull: string, waveA: string, waveB: string): { still: string; frames: string[] } {
+  const field = 9;
+  const offsets = [1, 2, 3, 2];
+  const frames: string[] = [];
+  for (let k = 0; k < offsets.length * 2; k++) {
+    const off = offsets[Math.floor(k / 2)]!;
+    let s = '';
+    for (let i = 0; i < field; i++) {
+      if (i >= off && i < off + hull.length) s += hull[i - off];
+      else s += (i + k) % 2 === 0 ? waveA : waveB;
+    }
+    frames.push(s);
+  }
+  const still = waveA.repeat(2) + hull + waveA.repeat(field - 2 - hull.length);
+  return { still, frames };
+}
+
+const UNI_BOAT = boatFrames('\\_▲_/', '~', '≈');
+const ASC_BOAT = boatFrames('\\_^_/', '~', '-');
 
 export const UNICODE_GLYPHS: GlyphSet = {
   mode: 'unicode',
-  brandIcon: CLAW_OPEN,
-  brandFrames: CLAW_FRAMES,
+  brandIcon: UNI_BOAT.still,
+  brandFrames: UNI_BOAT.frames,
   spin: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
   tee: '├ ',
   elbow: '└ ',
@@ -287,10 +306,10 @@ export const UNICODE_GLYPHS: GlyphSet = {
     retired: '·',
   },
   runStatus: {
-    running: '干活中',
-    waiting: '◆ 等你回复',
-    completed: '✓ 已交付',
-    stopped: '✗ 已停止',
+    running: '航行中',
+    waiting: '◆ 等船长发话',
+    completed: '⚓ 已靠岸',
+    stopped: '✗ 搁浅了',
   },
   lane: {
     model: '█',
@@ -305,7 +324,7 @@ export const UNICODE_GLYPHS: GlyphSet = {
     deliver: '⚑交付',
     askUser: '◇问你',
     deferred: '⊞备用',
-    stepBack: '坐镇',
+    stepBack: '掌舵',
     writable: '✎',
     protected: '⊘',
   },
@@ -313,8 +332,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
 
 export const ASCII_GLYPHS: GlyphSet = {
   mode: 'ascii',
-  brandIcon: CLAW_OPEN,
-  brandFrames: CLAW_FRAMES,
+  brandIcon: ASC_BOAT.still,
+  brandFrames: ASC_BOAT.frames,
   spin: ['-', '\\', '|', '/'],
   tee: '|- ',
   elbow: '`- ',
@@ -339,10 +358,10 @@ export const ASCII_GLYPHS: GlyphSet = {
     retired: '.',
   },
   runStatus: {
-    running: 'RUNNING',
-    waiting: '? INPUT',
-    completed: '+ DONE',
-    stopped: 'x STOPPED',
+    running: '航行中',
+    waiting: '? 等船长发话',
+    completed: '+ 已靠岸',
+    stopped: 'x 搁浅了',
   },
   lane: {
     model: '#',
@@ -357,7 +376,7 @@ export const ASCII_GLYPHS: GlyphSet = {
     deliver: '[OK]',
     askUser: '[?]',
     deferred: '[..]',
-    stepBack: '坐镇',
+    stepBack: '掌舵',
     writable: 'W:',
     protected: 'RO:',
   },
@@ -371,8 +390,8 @@ export const DEFAULT_BEHAVIOR: UiBehaviorConfig = {
   defaultSort: 'tree',
   receiptOnExit: true,
   labels: {
-    rootName: '领头虾',
-    youName: '你',
+    rootName: '大副',
+    youName: '船长',
     groupName: '群聊',
     crewName: '虾兵蟹将',
   },

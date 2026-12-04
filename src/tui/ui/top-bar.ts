@@ -8,10 +8,10 @@ import { allTouchedFiles, fmtCost, fmtDur } from './format.js';
 export type PanelId = 'chat' | 'tree' | 'stats' | 'diff';
 
 export const PANEL_LABELS: Record<PanelId, string> = {
-  chat: '对话',
-  tree: '阵容',
-  stats: '账本',
-  diff: '改动',
+  chat: '甲板',
+  tree: '名单',
+  stats: '统计',
+  diff: '船舱',
 };
 
 /** `C:\Users\me\code\app` → `~\code\app`; long paths keep their tail: `…\code\app`. */
@@ -35,7 +35,8 @@ export function shortenPath(path: string, maxWidth: number): string {
 export function brandGlyph(v: RunView, skin: UiSkin, frame: number): string {
   const g = skin.glyphs;
   if (v.status !== 'running' || !g.brandFrames.length) return g.brandIcon;
-  return g.brandFrames[frame % g.brandFrames.length]!;
+  // One boat step every two spinner ticks (~360ms) keeps the drift gentle.
+  return g.brandFrames[Math.floor(frame / 2) % g.brandFrames.length]!;
 }
 
 export function renderTopBar(

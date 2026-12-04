@@ -26,11 +26,11 @@ export const STATUS_TEXT: Record<MemberStatus, string> = {
   running: '干活中',
   queued: '排队中',
   waiting: '等待中',
-  idle: '待命',
+  idle: '休息中',
   done: '完工',
-  retry: '重试中',
-  failed: '出错了',
-  retired: '已下班',
+  retry: '补漏中',
+  failed: '搁浅了',
+  retired: '被丢进海里',
 };
 
 export function statusMark(m: Member, skin: UiSkin, frame: number): string {
@@ -94,13 +94,13 @@ export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: nu
   const sep = st.dim(` ${g.arrowRight} `);
 
   const rootState = root.status === 'running'
-    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel}`)
+    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel} ${root.activity ?? ''}`.trimEnd())
     : root.stepBack || (children.length > 0 && root.status === 'idle')
       ? st.muted(`${g.status.idle} ${rootLabel} ${g.seals.stepBack}`)
       : st.status(root.status, `${statusMark(root, skin, frame)} ${rootLabel}`);
 
   if (children.length === 0) {
-    return truncateAnsi(` ${rootState} ${st.dim('· 单干中')}`, width);
+    return truncateAnsi(` ${rootState} ${st.dim('· 独自出海')}`, width);
   }
 
   const active = children.filter(m => m.status !== 'retired');
@@ -108,9 +108,9 @@ export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: nu
 
   const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}${renderFactMarks(m, v, skin, st)}`);
   if (active.length > 7) chips.push(st.dim(`+${active.length - 7}`));
-  if (retiredCount > 0) chips.push(st.dim(`下班 ${retiredCount}`));
+  if (retiredCount > 0) chips.push(st.dim(`落海 ${retiredCount}`));
 
-  const gateSegment = v.gate?.command ? st.dim(`  · 验收 ${v.gate.command}`) : '';
+  const gateSegment = v.gate?.command ? st.dim(`  · 验货 ${v.gate.command}`) : '';
   const line = ` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`;
   return truncateAnsi(line, width);
 }

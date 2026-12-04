@@ -103,11 +103,11 @@ export async function runTuiApp(options: {
     }
     if (skin.behavior.windowTitle) {
       const prefix = v.status === 'waiting'
-        ? '[? 等你回复] '
+        ? '[? 等船长发话] '
         : v.status === 'completed'
-          ? '[✓ 已交付] '
+          ? '[⚓ 已靠岸] '
           : v.status === 'running'
-            ? '[干活中] '
+            ? '[航行中] '
             : '';
       screen.setWindowTitle(`${prefix}ClawMinions${v.goal ? ' · ' + v.goal.slice(0, 32) : ''}`);
     }
@@ -176,26 +176,26 @@ export async function runTuiApp(options: {
       const prompt = styler.bold(` 回复 ${who} ${skin.glyphs.prompt} `, 'waiting');
       inputLine = `${prompt}${editor.renderWithCursor(c => styler.inverse(c))}`;
     } else if (v.status === 'waiting' && !source.reply) {
-      inputLine = styler.fg('waiting', ` ◌ 这里只能看 · 回复请运行: clawminions resume "${source.runDir ?? 'latest'}" "你的回复"`);
+      inputLine = styler.fg('waiting', ` ◌ 这里只能看 · 发话请运行: clawminions resume "${source.runDir ?? 'latest'}" "船长的话"`);
     } else if (canSendFollowUp()) {
       if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted('满意就按 q 收工；还有活按 i 输入，原班人马接着干')}`;
+        inputLine = ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted('满意就按 q 下船；想再出海按 i 输入新目标，原班船员接着干')}`;
       } else {
-        inputLine = ` ${styler.bold(`新活 (R${v.round + 1}) ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Esc 取消)')}`;
+        inputLine = ` ${styler.bold(`新航线 (R${v.round + 1}) ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Esc 取消)')}`;
       }
     } else if (liveNoteTarget) {
       const targetLabel = actorName(v, liveNoteTarget, skin);
       if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.dim('◌ 干活中 · 按 i 给')} ${styler.muted(targetLabel)} ${styler.dim('捎句话（不会打断）')}`;
+        inputLine = ` ${styler.dim('◌ 航行中 · 按 i 给')} ${styler.muted(targetLabel)} ${styler.dim('捎句话（不会打断）')}`;
       } else {
         inputLine = ` ${styler.bold(`捎话 → ${targetLabel} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Enter 发送 · Esc 取消)')}`;
       }
     } else if (v.status === 'completed' || v.status === 'stopped') {
-      inputLine = styler.muted(' ✓ 已结束 · q 退出并打印交付内容');
+      inputLine = styler.muted(' ⚓ 已靠岸 · q 下船并打印交付内容');
     } else if (panel === 'chat' && conv === 'group') {
       inputLine = styler.dim(' ◌ 群聊只读 · Esc 返回');
     } else {
-      inputLine = styler.dim(' ◌ 这里只能看 · 需要你时会提醒');
+      inputLine = styler.dim(' ◌ 这里只能看 · 需要船长时会提醒');
     }
     outLines.push(truncateAnsi(inputLine, cols));
 
@@ -209,7 +209,7 @@ export async function runTuiApp(options: {
           : panel === 'chat'
             ? ` Tab 切页 · ↑↓ 选对话 · PgUp/PgDn 翻看 · o 排序 · f 折叠 · T 换色${tail}`
             : panel === 'tree'
-              ? ` Tab 切页 · ↑↓ 选人 · ←→ 收起/展开 · Enter 看对话 · t 自身/含下级 · f 筛选${tail}`
+              ? ` Tab 切页 · ↑↓ 选船员 · ←→ 收起/展开 · Enter 看对话 · t 自身/含下级 · f 筛选${tail}`
               : panel === 'diff'
                 ? ` Tab 切页 · ↑↓ 选文件 · PgUp/PgDn 翻看${tail}`
                 : ` Tab 切页 · a 换头像 · T 换色${tail}`;

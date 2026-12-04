@@ -36,18 +36,18 @@ export function buildConvListIds(v: RunView, sortMode: MemberSortMode, glyphs: U
 
 function formatSysText(it: ConvItem, v: RunView, skin: UiSkin): string {
   if (it.text === 'spawn_root') {
-    return `${skin.behavior.labels.rootName} 上岗`;
+    return `${skin.behavior.labels.rootName} 起航`;
   }
   if (it.text === 'spawn_child') {
     const parent = actorName(v, it.from, skin);
     const child = actorName(v, it.subjectId, skin);
     const m = it.subjectId ? v.members[it.subjectId] : undefined;
     const mod = m?.model ? ` (${m.model})` : '';
-    return `${child}${mod} 加入了群聊 · 邀请者 @${parent}`;
+    return `${child}${mod} 被捞上船了 · @${parent} 撒的网`;
   }
   if (it.text === 'retired') {
-    const actor = it.from ? `${actorName(v, it.from, skin)} 让 ` : '';
-    return `${actor}${actorName(v, it.subjectId, skin)} 下班了`;
+    const actor = it.from ? `${actorName(v, it.from, skin)} 把 ` : '';
+    return `${actor}${actorName(v, it.subjectId, skin)} 丢到海里了`;
   }
   return it.text;
 }
@@ -63,10 +63,10 @@ export function filterConvItems(v: RunView, conv: string): ConvItem[] {
       (i.kind === 'sys' && (
         i.text === 'spawn_root' ||
         i.from === rId ||
-        i.text.includes('验收') ||
-        i.text.includes('快照')
+        i.text.includes('验货') ||
+        i.text.includes('抛锚')
       )) ||
-      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.text.includes('验收') || i.text.includes('死锁') || i.text.includes('停止') || i.text.includes('额度') || i.text.includes('密钥'))) ||
+      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.text.includes('验货') || i.text.includes('搁浅') || i.text.includes('钱袋') || i.text.includes('船票'))) ||
       (i.from === rId && (i.kind === 'act' || i.kind === 'msg')),
     );
   }
@@ -140,13 +140,13 @@ function renderEntryLines(
     case 'ask': {
       const pausedCount = v.question?.interrupted.length ?? 0;
       const pauseNote = pausedCount > 0 ? ` · 其余 ${pausedCount} 人已暂停` : '';
-      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · 问你 · 原文`)}${st.muted(pauseNote)}`;
+      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · 请示船长 · 原文`)}${st.muted(pauseNote)}`;
       const bar = st.fg('waiting', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('waiting', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'deliver': {
-      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · 交付 · 原文`)}`;
+      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · 靠岸交付 · 原文`)}`;
       const bar = st.fg('done', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('done', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
@@ -287,7 +287,7 @@ export function renderChatPanel(
       return ` ${st.bold(skin.behavior.labels.rootName, 'brand')} ${st.dim(`· 动作${foldActions ? '已折叠' : '已展开'} (f)`)}`;
     }
     if (conv === 'group') {
-      return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 成员之间的消息（只读）')}`;
+      return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 船员之间的消息（只读）')}`;
     }
     if (m) {
       const seals = renderFactMarks(m, v, skin, st);

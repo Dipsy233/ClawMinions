@@ -14,7 +14,7 @@ const FILTER_LABELS: Record<TreeFilter, string> = {
   all: '全部',
   active: '忙碌中',
   attention: '需关注',
-  retired: '已下班',
+  retired: '落海的',
 };
 
 function renderMemberDetail(
@@ -40,10 +40,10 @@ function renderMemberDetail(
   lines.push(st.fg('border', '─'.repeat(width)));
 
   const kids = v.order.filter(id => v.members[id]?.parentId === m.id);
-  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : '你';
-  const spawnedNote = m.spawnedBy && m.spawnedBy !== m.parentId ? ` · 由 ${actorName(v, m.spawnedBy, skin)} 拉来` : '';
+  const parentStr = m.parentId ? actorName(v, m.parentId, skin) : skin.behavior.labels.youName;
+  const spawnedNote = m.spawnedBy && m.spawnedBy !== m.parentId ? ` · 由 ${actorName(v, m.spawnedBy, skin)} 捞上船` : '';
   pushKv('上级', `${parentStr}${spawnedNote} · 下级 ${kids.length}`);
-  pushKv('模型', `${st.bold(m.model || '—')} · 加入于 +${fmtDur(m.createdAt - v.startedAt)}`);
+  pushKv('模型', `${st.bold(m.model || '—')} · 上船于 +${fmtDur(m.createdAt - v.startedAt)}`);
 
   const stText = st.status(m.status, STATUS_TEXT[m.status]);
   const actText = m.activity ? ` · ${st.muted(m.activity)}` : '';
@@ -62,7 +62,7 @@ function renderMemberDetail(
       })
       .join(` ${g.arrowLeft} `);
     const modeTag = st.dim(`[${m.waitState.mode}]`);
-    const cycleAlert = wc.hasCycle ? ` ${st.bold('! 互相等待，卡死了', 'error')}` : '';
+    const cycleAlert = wc.hasCycle ? ` ${st.bold('! 互相等待，船停了', 'error')}` : '';
     pushKv('在等', `${chainStr} ${modeTag}${cycleAlert}`);
   }
 
@@ -118,7 +118,7 @@ function renderMemberDetail(
   lines.push(truncateAnsi(` 请求 ${m.requests} · 工具 ${m.tools} · 重试 ${m.retries}${m.savedCacheCost > 0 ? ` · ${st.fg('done', '缓存省 ' + fmtCost(m.savedCacheCost, 3))}` : ''}`, width));
 
   if (m.lastError) {
-    lines.push(truncateAnsi(` ${st.fg('error', `最近出错: ${m.lastError}`)}`, width));
+    lines.push(truncateAnsi(` ${st.fg('error', `最近搁浅: ${m.lastError}`)}`, width));
   }
 
   lines.push(` ${st.dim('── 任务 (原文) ──')}`);
@@ -163,7 +163,7 @@ export function renderTreePanel(
   const g = skin.glyphs;
 
   const header = truncateAnsi(
-    ` ${st.bold('阵容')} ${st.dim('· t:')} ${st.fg('brand', subtreeMode ? '含下级' : '仅自身')} ${st.dim('· f:')} ${st.muted(FILTER_LABELS[filter])}`,
+    ` ${st.bold('名单')} ${st.dim('· t:')} ${st.fg('brand', subtreeMode ? '含下级' : '仅自身')} ${st.dim('· f:')} ${st.muted(FILTER_LABELS[filter])}`,
     treeW,
   );
 
@@ -202,7 +202,7 @@ export function renderTreePanel(
   }
 
   const legend = truncateAnsi(
-    ` ${st.fg('working', g.status.running)}干活 ${st.fg('queued', g.status.queued)}排队 ${st.fg('waiting', g.status.waiting)}等待 ${st.fg('done', g.status.done)}完工 ${st.fg('retry', g.status.retry)}重试 ${st.fg('waiting', g.mail)}能联系选中者`,
+    ` ${st.fg('working', g.status.running)}划船 ${st.fg('queued', g.status.queued)}排队 ${st.fg('waiting', g.status.waiting)}等待 ${st.fg('done', g.status.done)}完工 ${st.fg('retry', g.status.retry)}补漏 ${st.fg('waiting', g.mail)}能联系选中者`,
     treeW,
   );
   treeLines.push(legend);

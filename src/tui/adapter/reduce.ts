@@ -74,23 +74,28 @@ export function friendlyActivity(toolName: string, summary: string): string {
     return `⚙ ${summary || 'shell'}`;
   }
   if (toolName === 'org.spawn_team' || toolName === 'org.spawn') {
-    return `拉人 ${summary}`;
+    return `撒网 ${summary}`;
   }
   return summary ? `${toolName} ${summary}` : toolName;
 }
 
 function classifyErrorLabel(d: Record<string, unknown>): string {
   const kind = typeof d.kind === 'string' ? d.kind : '';
-  if (kind === 'rate_limit' || d.status === 429) return '限流 429';
-  if (kind === 'stream_idle') return '流中断，重连';
-  if (kind === 'timeout' || d.status === 408 || d.status === 524) return '请求超时';
-  if (kind === 'connection') return '连接波动';
-  if (kind === 'length') return '输出太长，分段重试';
-  if (kind === 'quota') return '额度用完(不重试)';
-  if (kind === 'auth') return '密钥无效(不重试)';
-  if (d.status) return `HTTP ${String(d.status)}`;
-  return '上游波动';
+  const status = typeof d.status === 'number' ? d.status : Number(d.status) || 0;
+  if (kind === 'rate_limit' || status === 429) return '风浪太大 (429 限流)';
+  if (kind === 'stream_idle') return '信号断了 (流中断)';
+  if (kind === 'timeout' || status === 408 || status === 524) return '等太久了 (超时)';
+  if (kind === 'connection') return '失联了 (连接错误)';
+  if (kind === 'length') return '话太长了 (分段重试)';
+  if (kind === 'quota') return '钱袋空了 (额度不足，不重试)';
+  if (kind === 'auth') return '船票不对 (密钥无效，不重试)';
+  if (status >= 500) return `模型逃跑了 (HTTP ${status})`;
+  if (status >= 400) return `漏水了 (HTTP ${status})`;
+  return '浪有点大 (上游错误)';
 }
+
+/** Frontend-only flavour text for the first mate while it thinks; never sent to any model. */
+const MATE_BUSY = ['钓鱼中', '捞蟹中', '给鱼缸换水', '撒网中', '补渔网', '看海图', '擦甲板', '数海星'];
 
 export function ensureMember(v: RunView, id: string, at: number): Member {
   let m = v.members[id];
@@ -133,7 +138,7 @@ export function ensureMember(v: RunView, id: string, at: number): Member {
 export const rootId = (v: RunView): string | undefined =>
   v.order.find(id => v.members[id]?.parentId === null) ?? v.order[0];
 
-export function displayName(v: RunView, id: string | undefined, rootLabel = '领头虾', youLabel = '你'): string {
+export function displayName(v: RunView, id: string | undefined, rootLabel = '大副', youLabel = '船长'): string {
   if (!id) return '?';
   if (id === 'user' || id === 'you') return youLabel;
   if (id === 'system') return '系统';
@@ -259,7 +264,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         m.activity = `等 ${waitFor.length} 人`;
       } else if (d.start === 'standby') {
         m.status = 'idle';
-        m.activity = '待命 · 0 tok';
+        m.activity = '休息中';
       }
 
       if (!parentId && typeof d.initialMessage === 'string' && d.initialMessage.trim()) {
@@ -295,7 +300,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         waitReported: [],
         mode: d.mode === 'any' ? 'any' : 'all',
       };
-      m.activity = `等 ${pending.length} 人`;
+      m.activity = m.id === rootId(v) ? `掌舵 · 等 ${pending.length} 人` : `等 ${pending.length} 人`;
       break;
     }
 
@@ -324,7 +329,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         m.status = 'running';
         m.stepBack = false;
         m.waitState = undefined;
-        m.activity = '思考中…';
+        m.activity = m.id === rootId(v) ? MATE_BUSY[v.seq % MATE_BUSY.length] : '思考中…';
         v.activeWakes[m.id] = relEnd;
         v.peakConcurrent = Math.max(v.peakConcurrent, Object.keys(v.activeWakes).length);
       }
@@ -343,7 +348,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: 'wake' });
         if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
           m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
-          m.activity = m.stepBack ? '坐镇 · 0 tok' : undefined;
+          m.activity = m.stepBack ? '掌舵 · 0 tok' : undefined;
         }
       }
       break;
@@ -352,7 +357,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       if (m) {
         m.status = 'failed';
         m.lastError = str(d.error);
-        m.activity = '出错了';
+        m.activity = '搁浅了';
         delete v.activeWakes[m.id];
       }
       push('err', str(d.error), { from: id });
@@ -527,7 +532,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     case 'gate.set':
       if (d.cleared === true) {
         v.gate = undefined;
-        push('sys', '验收条件已清除', { from: id });
+        push('sys', '验货标准已撤销', { from: id });
       } else {
         v.gate = {
           requiredFiles: strList(d.requiredFiles),
@@ -542,7 +547,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         if (v.gate.command) parts.push(`cmd: ${v.gate.command}`);
         if (v.gate.requiredFiles.length) parts.push(`必须有 ${v.gate.requiredFiles.length} 个文件`);
         if (v.gate.protectedPaths.length) parts.push(`不许动: ${v.gate.protectedPaths.join(', ')}`);
-        push('sys', `验收条件 · ${parts.join(' · ')}`, { from: id });
+        push('sys', `验货标准 · ${parts.join(' · ')}`, { from: id });
       }
       break;
 
@@ -551,7 +556,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         v.gate.status = 'passed';
         v.gate.failures = [];
       }
-      push('sys', '✓ 验收通过', { from: id });
+      push('sys', '✓ 验货通过', { from: id });
       break;
 
     case 'gate.rejected': {
@@ -561,7 +566,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         v.gate.failures = failures;
         v.gate.reworkCount++;
       }
-      push('err', `验收未通过 (${str(d.count || failures.length)} 项)${failures[0] ? '：' + failures[0] : ''}`, {
+      push('err', `验货没过，返工 (${str(d.count || failures.length)} 项)${failures[0] ? '：' + failures[0] : ''}`, {
         from: id,
         detail: failures.join('\n'),
       });
@@ -573,7 +578,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       const interrupted = strList(d.interrupted);
       if (m) {
         m.status = 'waiting';
-        m.activity = '等你回复';
+        m.activity = '请示船长';
       }
       const qText = str(d.question);
       v.question = { actorId: id, text: qText, at, interrupted };
@@ -617,12 +622,12 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     case 'runtime.stop':
       v.status = 'stopped';
       v.stopReason = str(d.reason);
-      push('err', `已停止：${v.stopReason}`);
+      push('err', `搁浅了：${v.stopReason}`);
       break;
 
     case 'runtime.deadlock':
       v.deadlockWakeups = Number(d.wakeup ?? v.deadlockWakeups + 1);
-      push('warn', `大家都停下了，自动叫醒带头的接手 #${String(v.deadlockWakeups)}`);
+      push('warn', `没风了，大家都停下，叫醒大副划桨 #${String(v.deadlockWakeups)}`);
       break;
 
     case 'budget.warning':
@@ -630,7 +635,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       v.budget.warn = Number(d.warnTokens) || v.budget.warn;
       v.budget.max = Number(d.maxTokens) || v.budget.max;
       if (Number(d.used)) v.budget.used = Number(d.used);
-      push('warn', `用量过了预警线 (${str(d.used)}/${str(d.maxTokens)})，已提醒收尾`);
+      push('warn', `预算快用完了 (${str(d.used)}/${str(d.maxTokens)})，已提醒收尾`);
       break;
 
     case 'budget.tokens':
@@ -646,11 +651,11 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       if (typeof d.snapshotId === 'string' && !v.snapshots.includes(d.snapshotId)) {
         v.snapshots.push(d.snapshotId);
       }
-      push('sys', `已存快照 ${str(d.snapshotId)}`, { from: id });
+      push('sys', `抛锚点 ${str(d.snapshotId)}`, { from: id });
       break;
 
     case 'snapshot.restored':
-      push('warn', `已回退到快照 ${str(d.snapshotId)}`, { from: id });
+      push('warn', `退回抛锚点 ${str(d.snapshotId)}`, { from: id });
       break;
   }
 }

@@ -63,7 +63,7 @@ const ROUND_1: Step[] = [
           limits: { maxMinions: 16, maxConcurrent: 4, maxTurns: 80, maxTokens: 250_000, warnTokens: 200_000, maxDeadlockWakeups: 1 },
         },
       },
-      spawn('m1', null, 'initial', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 org.spawn_team(..., stepBack:true) 拉起团队，自己坐镇。', { initialMessage: GOAL }),
+      spawn('m1', null, 'initial', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 org.spawn_team(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
       wake('m1'),
     ],
   },

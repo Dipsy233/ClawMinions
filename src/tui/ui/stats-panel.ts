@@ -93,10 +93,10 @@ export function renderStatsPanel(
       ['模型', fmtSec(v.modelMs)],
       ['并行', st.bold(speedup, 'working')],
       ['峰值', maxConc],
-      ['人数', `${members.length} (干活 ${activeCount})`],
+      ['船员', `${members.length} (在划 ${activeCount})`],
     ], st, width),
     renderMetricGroup('产出', [
-      ['验收', gateStr],
+      ['验货', gateStr],
       ['请求', String(sum(m => m.requests))],
       ['工具', String(sum(m => m.tools))],
       ['改动', String(touchedCount)],
@@ -115,7 +115,7 @@ export function renderStatsPanel(
 
   const g = skin.glyphs.lane;
   lines.push(truncateAnsi(
-    ` ${st.bold('时间线')} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim('思考')} ${st.fg('done', g.tool)}${st.dim('工具')} ${st.dim(g.wait + '待命')} ${st.fg('error', g.error)}${st.dim('出错')}`,
+    ` ${st.bold('时间线')} ${st.dim(`(00:00 → ${fmtDur(wallMs)})`)}   ${st.fg('working', g.model)}${st.dim('思考')} ${st.fg('done', g.tool)}${st.dim('工具')} ${st.dim(g.wait + '待命')} ${st.fg('error', g.error)}${st.dim('搁浅')}`,
     width,
   ));
 
@@ -137,7 +137,7 @@ export function renderStatsPanel(
     lines.push(m.status === 'retired' ? st.dim(truncateAnsi(row, width)) : truncateAnsi(row, width));
   }
   if (members.length > maxMemberRows) {
-    lines.push(st.dim(`   … 还有 ${members.length - maxMemberRows} 人，见「阵容」`));
+    lines.push(st.dim(`   … 还有 ${members.length - maxMemberRows} 人，见「名单」`));
   }
 
   lines.push(st.fg('border', '─'.repeat(width)));
@@ -162,7 +162,7 @@ export function renderStatsPanel(
     : '最慢一步: —';
   const cacheHealth = v.cacheDrops.length > 0
     ? st.fg('retry', `! 缓存骤降 ${v.cacheDrops.length} 次 (${actorName(v, v.cacheDrops[0]!.minionId, skin)} step ${v.cacheDrops[0]!.step})`)
-    : st.fg('done', '✓ 缓存稳定');
+    : st.fg('done', '✓ 缓存平稳');
 
   lines.push(truncateAnsi(` ${cacheHealth}   ${st.dim('│')}   ${st.muted(bottleText)}`, width));
   lines.push(truncateAnsi(st.dim(` 完整报告: clawminions trace ${v.runId ?? 'latest'} --html report.html`), width));

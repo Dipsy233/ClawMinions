@@ -32,13 +32,13 @@ export function renderExitReceipt(
 
   if (v.deliveryOutput) {
     const by = v.deliveryActorId ? ` · ${actorName(v, v.deliveryActorId, skin)}` : '';
-    lines.push(st.dim(`── 交付${by} ──────────────────────────────────────`));
+    lines.push(st.dim(`── 靠岸交付${by} ──────────────────────────────────────`));
     lines.push(v.deliveryOutput.trim());
   } else if (v.status === 'waiting' && v.question) {
-    lines.push(st.fg('waiting', `── 等你回复 · ${actorName(v, v.question.actorId, skin)} ──`));
+    lines.push(st.fg('waiting', `── 等船长发话 · ${actorName(v, v.question.actorId, skin)} ──`));
     lines.push(v.question.text.trim());
   } else if (v.stopReason) {
-    lines.push(st.fg('error', `停止原因: ${v.stopReason}`));
+    lines.push(st.fg('error', `搁浅原因: ${v.stopReason}`));
   }
 
   const touched = allTouchedFiles(v);
@@ -55,7 +55,7 @@ export function renderExitReceipt(
     lines.push(st.dim('── 账单 ──────────────────────────────────────────'));
     lines.push(
       `  用时 ${st.bold(fmtDur(wallMs))} (模型 ${fmtSec(v.modelMs)}, 并行 ${st.fg('working', speedup)})` +
-      ` │ ${members.length} 人 · ${reqs} 请求 · ${tools} 工具` +
+      ` │ ${members.length} 名船员 · ${reqs} 请求 · ${tools} 工具` +
       ` │ ${totalTok.toLocaleString('en-US')} tok (缓存 ${st.fg('done', hitPct)})` +
       ` │ ${st.bold(fmtCost(v.cost))}${v.savedCacheCost > 0 ? st.fg('done', ` (省 ${fmtCost(v.savedCacheCost)})`) : ''}`,
     );
@@ -64,7 +64,7 @@ export function renderExitReceipt(
       if (v.status === 'waiting') {
         lines.push(st.fg('waiting', `  回复后继续: clawminions resume "${options.sourceLabel}" "你的回复"`));
       } else if (v.status === 'completed') {
-        lines.push(st.dim(`  接着干: clawminions resume ${target} "下一步要做的事"`));
+        lines.push(st.dim(`  再出海: clawminions resume ${target} "下一个目标"`));
       }
       lines.push(st.dim(`  时间线报告: clawminions trace ${target} --html report.html`));
     }

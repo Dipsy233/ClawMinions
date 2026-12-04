@@ -79,10 +79,10 @@ export function renderDiffPanel(
   if (touched.length === 0) {
     return {
       lines: [
-        ` ${st.bold('改动')}`,
+        ` ${st.bold('船舱')}`,
         st.fg('border', '─'.repeat(width)),
         '',
-        ` ${st.dim('还没有文件改动。有人写入文件后会出现在这里。')}`,
+        ` ${st.dim('船舱还是空的。船员写入或修改文件后会放到这里。')}`,
       ],
       maxDiffScroll: 0,
     };
@@ -109,7 +109,7 @@ export function renderDiffPanel(
     leftLines.push(on ? st.selected(row) : row);
   }
   if (v.snapshots.length) {
-    leftLines.push(truncateAnsi(` ${st.fg('done', `快照 ${v.snapshots.length} 个，可回退`)}`, leftW));
+    leftLines.push(truncateAnsi(` ${st.fg('done', `抛锚点 ${v.snapshots.length} 个，可回退`)}`, leftW));
   }
 
   const rawDiff = cache.getLines(workspace, current.path, onAsyncLoad);

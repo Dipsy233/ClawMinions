@@ -195,10 +195,10 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     const squad = renderSquadStrip(view, skin, styler, 0, cols);
     assert.ok(visWidth(top) <= cols);
     assert.ok(visWidth(squad) <= cols);
-    assert.match(stripAnsi(squad), /领头虾 坐镇/);
+    assert.match(stripAnsi(squad), /大副 掌舵/);
     const topPlain = stripAnsi(renderTopBar(view, 'chat', skin, styler, 0, cols, 'E:\\work\\demo-app'));
     assert.match(topPlain, /demo-app/);
-    assert.doesNotMatch(topPlain, /\d(对话|阵容|账本|改动)/, 'panel tabs must not advertise number-key shortcuts');
+    assert.doesNotMatch(topPlain, /\d(甲板|名单|统计|船舱)/, 'panel tabs must not advertise number-key shortcuts');
 
     const chatLines = renderChatPanel(view, 'root', 0, 'tree', true, skin, styler, 0, cols, 20).lines;
     assert.equal(chatLines.length, 20);
