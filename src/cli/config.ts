@@ -38,7 +38,6 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
     if (model.description !== undefined && typeof model.description !== 'string') throw new Error(`models.${alias}.description must be a string`);
     if (model.stream !== undefined && typeof model.stream !== 'boolean') throw new Error(`models.${alias}.stream must be a boolean`);
     if (model.thinkingLevel !== undefined && (typeof model.thinkingLevel !== 'string' || !model.thinkingLevel.trim())) throw new Error(`models.${alias}.thinkingLevel must be a nonempty string`);
-    if (model.thinkingLevels !== undefined && (!Array.isArray(model.thinkingLevels) || model.thinkingLevels.some(lvl => typeof lvl !== 'string' || !lvl.trim()))) throw new Error(`models.${alias}.thinkingLevels must be an array of nonempty strings`);
     if (model.thinkingField !== undefined && (typeof model.thinkingField !== 'string' || !model.thinkingField.trim())) throw new Error(`models.${alias}.thinkingField must be a nonempty string`);
     if (model.requestOptions !== undefined && (!model.requestOptions || typeof model.requestOptions !== 'object' || Array.isArray(model.requestOptions))) throw new Error(`models.${alias}.requestOptions must be a JSON object`);
     for (const field of ['inputCostPerMillion', 'outputCostPerMillion'] as const) if (model[field] !== undefined && (!Number.isFinite(model[field]) || model[field]! < 0)) throw new Error(`models.${alias}.${field} must be nonnegative`);

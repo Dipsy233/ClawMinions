@@ -27,8 +27,6 @@ export function buildModelHints(models: Record<string, ModelConfig>): Record<str
   for (const [alias, cfg] of Object.entries(models)) {
     const parts: string[] = [];
     if (cfg.description?.trim()) parts.push(cfg.description.trim());
-    if (cfg.thinkingLevel?.trim()) parts.push(`thinking=${cfg.thinkingLevel.trim()}`);
-    if (cfg.thinkingLevels?.length) parts.push(`levels=[${cfg.thinkingLevels.join('|')}]`);
     const inCost = cfg.inputCostPerMillion ?? 0;
     const outCost = cfg.outputCostPerMillion ?? 0;
     const total = inCost + outCost;
@@ -55,8 +53,6 @@ Options:
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: config or noop)
   --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
-  --thinking-level S  Override the provider-defined thinking level for this run
-  --thinking-field S  Override the request field receiving --thinking-level (default: reasoning_effort)
   --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path
   --verbose          Mirror event log to stderr in real time (default: quiet terminal, log to file only)
@@ -77,8 +73,6 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   let workspace = process.cwd();
   let snapshotMode: 'noop' | 'git-shadow' | undefined;
   let maxTokensOverride: number | undefined;
-  let thinkingLevelOverride: string | undefined;
-  let thinkingFieldOverride: string | undefined;
   let logPathOverride: string | undefined;
   let htmlPath: string | undefined;
   let verbose = false;
@@ -86,7 +80,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   for (let index = 0; index < rawArgs.length; index++) {
     const arg = rawArgs[index]!;
     if (arg === '--verbose') { verbose = true; continue; }
-    if (['--config', '--workspace', '--snapshot', '--max-tokens', '--thinking-level', '--thinking-field', '--log', '--html'].includes(arg)) {
+    if (['--config', '--workspace', '--snapshot', '--max-tokens', '--log', '--html'].includes(arg)) {
       const value = rawArgs[++index];
       if (!value || value.startsWith('--')) throw new Error(`${arg} needs a value`);
       if (arg === '--config') configPath = value;
@@ -98,14 +92,6 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         const parsed = Number(value);
         if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error('--max-tokens must be a positive integer');
         maxTokensOverride = parsed;
-      }
-      if (arg === '--thinking-level') {
-        if (!value.trim()) throw new Error('--thinking-level must be a nonempty string');
-        thinkingLevelOverride = value;
-      }
-      if (arg === '--thinking-field') {
-        if (!value.trim()) throw new Error('--thinking-field must be a nonempty string');
-        thinkingFieldOverride = value;
       }
       continue;
     }
@@ -127,11 +113,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
   if (mode === 'run' && !goal) { stdout.write(help); return 1; }
   if (mode === 'resume' && !resumeTarget) throw new Error('resume requires a run directory, state.json path, or "latest"');
   const config = await loadConfig(configPath);
-  const modelConfigs = Object.fromEntries(Object.entries(config.models).map(([alias, model]) => [alias, {
-    ...model,
-    ...(thinkingLevelOverride === undefined ? {} : { thinkingLevel: thinkingLevelOverride }),
-    ...(thinkingFieldOverride === undefined ? {} : { thinkingField: thinkingFieldOverride }),
-  }]));
+  const modelConfigs = config.models;
   const adapter = new OpenAIAdapter(modelConfigs, {
     maxRetries: config.maxRetries, retryBaseDelayMs: config.retryBaseDelayMs,
     maxRetryDelayMs: config.maxRetryDelayMs, requestTimeoutMs: config.requestTimeoutMs,
@@ -250,11 +232,8 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     const cached = summary.usage.cachedInputTokens ? ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')})` : '';
     const minionsCount = runtime.list().length;
     const sec = (summary.elapsedMs / 1000).toFixed(1);
-  const thinkingSummary = Object.values(modelConfigs).some(model => model.thinkingLevel !== undefined)
-      ? ` | thinking=${Object.values(modelConfigs).find(model => model.thinkingLevel !== undefined)?.thinkingLevel}`
-      : '';
     stdout.write(
-      `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached}${thinkingSummary} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
+      `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
       + `Log: ${logPathOverride ?? runLogPath}\n`
       + `State: ${stateDirectory}\n`,
     );

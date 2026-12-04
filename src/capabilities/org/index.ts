@@ -44,7 +44,6 @@ const specProperties = {
   name: text,
   instructions: text,
   model: text,
-  thinkingLevel: text,
   writablePaths: { type: 'array', items: text },
   capabilities: grants,
   contacts: { type: 'array', items: text },
@@ -269,7 +268,6 @@ export function compactMember(member: Minion): JsonObject {
   const delegable = member.capabilities.filter(grant => grant.delegable).map(grant => grant.name);
   return {
     id: member.id, name: member.name, model: member.model,
-    ...(member.thinkingLevel ? { thinkingLevel: member.thinkingLevel } : {}),
     ...(member.writablePaths?.length ? { writablePaths: member.writablePaths } : {}),
     status: member.status,
     ...(member.parentId ? { parentId: member.parentId } : {}),
@@ -325,7 +323,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return compactMember(spawned);
     }),
-    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (EVERY member object MUST include name, model, capabilities:[...], and instructions; optional writablePaths, thinkingLevel, contacts, manager, waitFor, waitMode:"all"|"any", seedFiles). Optional top-level gate sets objective checks verified automatically before org.complete succeeds. Set stepBack:true when the team includes an org.complete owner so you sleep immediately.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically form a multi-minion team in one call (EVERY member object MUST include name, model, capabilities:[...], and instructions; optional writablePaths, contacts, manager, waitFor, waitMode:"all"|"any", seedFiles). Optional top-level gate sets objective checks verified automatically before org.complete succeeds. Set stepBack:true when the team includes an org.complete owner so you sleep immediately.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
@@ -366,7 +364,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Patch a managed minion by ID or unique name (supports instructions, model, thinkingLevel, writablePaths, capabilities, contacts, waitFor, waitMode, initialMessage; optional gate updates/clears the objective org.complete contract).', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Patch a managed minion by ID or unique name (supports instructions, model, writablePaths, capabilities, contacts, waitFor, waitMode, initialMessage; optional gate updates/clears the objective org.complete contract).', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;

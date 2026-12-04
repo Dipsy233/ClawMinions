@@ -40,7 +40,7 @@ test('real local HTTP OpenAI-compatible tool round trip preserves IDs and alias 
   assert.equal(result.usage?.totalTokens, 14);
 });
 
-test('adapter passes open-ended thinking configuration without imposing provider levels', async t => {
+test('adapter encapsulates provider thinking and request options behind user-defined model aliases', async t => {
   const bodies: any[] = [];
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
@@ -51,22 +51,33 @@ test('adapter passes open-ended thinking configuration without imposing provider
   t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const adapter = new OpenAIAdapter({
-    open: {
-      model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false,
+    planner: {
+      model: 'fixture-pro', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false,
       thinkingLevel: 'provider-custom-level', thinkingField: 'vendor_reasoning_level',
       requestOptions: { thinking: { type: 'custom', budget: 4096 }, vendor_flag: true },
     },
-    plain: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false },
+    manager: {
+      model: 'fixture-flash', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false,
+      thinkingLevel: 'light',
+    },
+    worker: {
+      model: 'fixture-flash', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false,
+      thinkingLevel: 'none',
+    },
+    plain: { model: 'fixture-plain', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false },
   });
-  await adapter.complete({ model: 'open', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
-  await adapter.complete({ model: 'open', thinkingLevel: 'none', messages: [{ role: 'user', content: 'fast' }], capabilities: [] });
-  await adapter.complete({ model: 'open', thinkingLevel: 'light', messages: [{ role: 'user', content: 'mid' }], capabilities: [] });
+  await adapter.complete({ model: 'planner', messages: [{ role: 'user', content: 'plan' }], capabilities: [] });
+  await adapter.complete({ model: 'manager', messages: [{ role: 'user', content: 'coordinate' }], capabilities: [] });
+  await adapter.complete({ model: 'worker', messages: [{ role: 'user', content: 'implement' }], capabilities: [] });
   await adapter.complete({ model: 'plain', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.equal(bodies[0].model, 'fixture-pro');
   assert.equal(bodies[0].vendor_reasoning_level, 'provider-custom-level');
   assert.deepEqual(bodies[0].thinking, { type: 'custom', budget: 4096 });
   assert.equal(bodies[0].vendor_flag, true);
-  assert.equal(bodies[1].vendor_reasoning_level, undefined, 'thinkingLevel:"none" omits the thinking field per minion');
-  assert.equal(bodies[2].vendor_reasoning_level, 'light', 'per-minion thinkingLevel overrides model config default');
+  assert.equal(bodies[1].model, 'fixture-flash');
+  assert.equal(bodies[1].reasoning_effort, 'light');
+  assert.equal(bodies[2].model, 'fixture-flash');
+  assert.equal(bodies[2].reasoning_effort, undefined, 'thinkingLevel:"none" on user alias omits the thinking field');
   assert.equal(bodies[3].reasoning_effort, undefined);
   assert.equal(bodies[3].thinking, undefined);
 });

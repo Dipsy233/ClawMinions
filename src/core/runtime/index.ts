@@ -321,7 +321,7 @@ export class Runtime implements RuntimePort {
       ? [...new Set([...liveParent, ...expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id)].filter(id => id !== resolvedId))]
       : undefined;
     // Only declared specification fields may change; never spread untrusted ID/status/history.
-    for (const key of ['name', 'instructions', 'model', 'thinkingLevel', 'capabilities', 'initialMessage', 'metadata'] as const) {
+    for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
       if (expandedPatch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(expandedPatch[key]) });
     }
     if (expandedPatch.writablePaths !== undefined) {
@@ -1221,9 +1221,6 @@ export class Runtime implements RuntimePort {
   private validateSpec(spec: MinionSpec): void {
     if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {
       throw new Error('Minion requires a name, model and instructions');
-    }
-    if (spec.thinkingLevel !== undefined && (typeof spec.thinkingLevel !== 'string' || !spec.thinkingLevel.trim())) {
-      throw new Error('Minion thinkingLevel must be a nonempty string');
     }
     if (spec.writablePaths !== undefined) {
       if (!Array.isArray(spec.writablePaths) || spec.writablePaths.some(p => typeof p !== 'string' || !p.trim())) {
