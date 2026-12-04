@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile, rm, mkdir, access } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, access, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -162,4 +162,44 @@ test('WorkspaceTracker enforces optimistic conflict detection (CAS) across minio
   tracker.resetConflicts();
   await as('minion-c')('workspace.write', { path: 'shared.txt', content: 'fresh\n' });
   assert.equal(await readFile(join(dir, 'shared.txt'), 'utf8'), 'fresh\n');
+});
+
+test('atomic workspace writes clean up temp files and zero-copy git-shadow preserves CRLF, honours exclude/maxSnapshots GC, and respects AbortSignal', async t => {
+  const dir = await fixture(t);
+  git(dir, 'init', '-b', 'shadow-opt');
+  // Enable autocrlf=true in test repo to prove --no-filters preserves exact CRLF bytes on Windows & POSIX!
+  git(dir, 'config', 'core.autocrlf', 'true');
+  const tools = createWorkspaceCapabilities();
+  const write = tools.find(c => c.name === 'workspace.write')!;
+  await write.execute({ path: 'win.txt', content: 'line1\r\nline2\r\n' }, ctx(dir));
+  await mkdir(join(dir, 'custom-cache'), { recursive: true });
+  await writeFile(join(dir, 'custom-cache', 'skip.bin'), 'ignored-cache');
+  const entriesAfterWrite = await readdir(dir);
+  assert.equal(entriesAfterWrite.some(name => name.startsWith('.claw-tmp-')), false, 'no temp files left behind');
+
+  const adapter = createSnapshotAdapter(dir, 'git-shadow', { maxSnapshots: 2, exclude: ['custom-cache'] });
+  const s1 = await adapter.capture('first');
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const s2 = await adapter.capture('second');
+  await new Promise(resolve => setTimeout(resolve, 15));
+  const s3 = await adapter.capture('third');
+
+  // Verify zero duplicate file-* backups inside .claw/snapshots/<s3> when workspace is a Git root!
+  const snapFiles = await readdir(join(dir, '.claw', 'snapshots', s3));
+  assert.deepEqual(snapFiles, ['manifest.json'], 'git-shadow in Git root must store only manifest.json without duplicate file-* copies');
+  // Verify maxSnapshots:2 pruned oldest snapshot s1 while keeping s2 and s3!
+  const retained = (await readdir(join(dir, '.claw', 'snapshots'))).sort();
+  assert.deepEqual(retained, [s2, s3].sort());
+
+  // Mutate tracked CRLF file and excluded custom-cache, then restore s3
+  await writeFile(join(dir, 'win.txt'), 'corrupted\n');
+  await writeFile(join(dir, 'custom-cache', 'skip.bin'), 'kept-cache');
+  await adapter.restore(s3);
+  assert.equal(await readFile(join(dir, 'win.txt'), 'utf8'), 'line1\r\nline2\r\n', 'exact CRLF bytes restored from Git blob');
+  assert.equal(await readFile(join(dir, 'custom-cache', 'skip.bin'), 'utf8'), 'kept-cache', 'custom excluded directory untouched');
+
+  // Aborted signal rejects immediately
+  const aborted = new AbortController();
+  aborted.abort(new Error('cancelled snapshot'));
+  await assert.rejects(adapter.capture('aborted', aborted.signal), /cancelled snapshot|abort/i);
 });

@@ -2,6 +2,17 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x`）。
 
+## 0.0.17 (2026-12-04)
+
+- **统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）及实时可观测事件契约**：
+  - **显式插件宿主（`src/host/index.ts`）**：新增零依赖 `PluginRegistry`、`loadPluginModule`、`ClawPluginAPI`（`addCapability`、`setModelAdapter`、`setRunner`、`addSnapshotMode`、`onEvent`、`onState`、`setTuiHost`）与根 SDK barrel `src/index.ts`，支持 `config.plugins`、`--plugin <path>` 与编程式挂载；
+  - **同进程交互式 TUI 桥接（`CliRuntimeBridge`）**：`ClawConfig` 透传可选 `ui` 个性化配置块，`FileTelemetry` 新增 `onPersistState` 零反序列化内存快照回调，CLI 支持首帧事件缓冲回放、`replyQuestion`、`continueRun` 热团队多轮追单、`sendFromUser` 与 `--plain` 纯文本静默降级；
+  - **全链路结构化事件与实时插话**：补齐 `runtime.start`（`goal`/`limits`/`continuedFromPhase`）、根成员首帧 `minion.spawn`（含 `name`/`capabilities`/`instructionsPreview`）、`LlmRunner` 工具执行前 `tool.start`、`user.question.interrupted`（同时修复被中断在途同伴误结算下游 `waitFor` 的问题）、`user.resume.answer`、`wait.settled`、`budget.tokens`、`workspace.denied`、`workspace.conflict`、`ModelErrorKind` 错误分类、非打断式运行中用户插话 `Runtime.sendFromUser` 与按需可选 `org.notify_user`。
+- **工程边界加固、零拷贝快照与按需 MCP 桥接**：
+  - **零依赖 MCP 能力桥接（`src/capabilities/mcp/index.ts`）**：支持 `stdio` 与 Streamable HTTP MCP 服务端，默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销；
+  - **递归退役、多模态与截断自愈**：`org.retire` 支持 `recursive: true` 整棵子树裁撤；`OpenAIAdapter` 支持多模态 `contentParts`、错误凭据自动掩码、`finish_reason=length` 用量记账与 `LlmRunner` 单步分块自愈；`FileTelemetry` 支持 `cachedInputCostPerMillion` 缓存折扣估价；
+  - **工作区原子写、零重复拷贝 `git-shadow` 与 CLI 体验**：`workspace.write`/`edit` 采用同目录临时文件原子替换；Git 根目录下 `git-shadow` 直接利用 Git 对象库与私有索引实现零双倍拷贝抓拍/恢复并支持 `maxSnapshots` 自动淘汰与 `AbortSignal`；`loadConfig` 严格拦截未知配置键，CLI 支持 `--opt=value`、`--` 结束选项与自动 `.env` 加载。
+
 ## 0.0.16 (2026-12-04)
 
 - **协作唤醒去噪、KV 前缀缓存步长稳态与系统提示词去过拟合**：

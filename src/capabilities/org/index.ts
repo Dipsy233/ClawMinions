@@ -157,6 +157,21 @@ export function createDiscoveryCapability(): Capability {
   };
 }
 
+/** Optional capability enabling minions to emit non-blocking stage progress updates to the user UI without pausing the run. */
+export function createNotifyUserCapability(): Capability {
+  return {
+    name: 'org.notify_user',
+    description: 'Send a brief non-blocking progress note to the user without pausing the team.',
+    parameters: schema({ message: text }, ['message']),
+    readOnly: true,
+    async execute(args, ctx) {
+      const message = string(args, 'message');
+      ctx.emit({ type: 'user.notify', minionId: ctx.minionId, data: { message } });
+      return { notified: true };
+    },
+  };
+}
+
 function stringList(raw: unknown, label: string): string[] {
   if (!Array.isArray(raw) || raw.some(v => typeof v !== 'string' || !v.trim())) {
     throw new Error(`${label} must be an array of nonempty strings`);
@@ -375,10 +390,16 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch));
     }),
-    tool('org.retire', 'Retire a managed minion (ID or unique name) and return its unfinished/queued messages for reassignment.', schema({ targetId: text }, ['targetId']), async (args, ctx) => {
-      const { undelivered, inProgress } = await ctx.runtime.retire(ctx.minionId, string(args, 'targetId'));
+    tool('org.retire', 'Retire a managed minion (ID or unique name) and return its unfinished/queued messages for reassignment. Set recursive:true to also retire all live descendants.', schema({ targetId: text, recursive: { type: 'boolean' } }, ['targetId']), async (args, ctx) => {
+      const recursive = args.recursive === true;
+      const { undelivered, inProgress, retiredIds } = await ctx.runtime.retire(
+        ctx.minionId,
+        string(args, 'targetId'),
+        recursive ? { recursive: true } : undefined,
+      );
       return {
         retired: true,
+        ...(recursive && retiredIds ? { retiredIds } : {}),
         ...(inProgress.length ? { inProgress: inProgress.map(undeliveredView) } : {}),
         ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
       };
@@ -433,8 +454,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
   if (!snapshot) return org;
   return [
     ...org,
-    tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args) => ({ id: await snapshot.capture(typeof args.label === 'string' ? args.label : undefined) })),
-    tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args) => ({ diff: await snapshot.diff(string(args, 'snapshotId')) }), true),
+    tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' ? args.label : undefined, ctx.signal) })),
+    tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
     tool('org.restore', 'Restore a workspace snapshot and discard failed conversation history, retaining only a short lesson. External shell/network side effects cannot be undone.', schema({ snapshotId: text, lesson: text, targetId: text }, ['snapshotId', 'lesson']), async (args, ctx) => {
       const snapshotId = string(args, 'snapshotId');
       const lesson = string(args, 'lesson');
@@ -445,7 +466,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       const visited = new Set<string>();
       while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId); }
       if (ancestor.id !== ctx.minionId) throw new Error('Cannot reset unrelated minion history');
-      await snapshot.restore(snapshotId);
+      await snapshot.restore(snapshotId, ctx.signal);
       tracker?.resetConflicts();
       ctx.runtime.resetHistory(ctx.minionId, member.id, lesson);
       ctx.emit({ type: 'snapshot.restored', minionId: ctx.minionId, data: { snapshotId, targetId: member.id } });

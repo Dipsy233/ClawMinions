@@ -15,9 +15,14 @@ export interface Message {
   metadata?: JsonObject;
 }
 export interface ToolCall { id: string; name: string; arguments: string }
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
+  /** Optional structured multimodal parts (text + image_url) sent when present; content remains plain-text fallback/summary. */
+  contentParts?: ChatContentPart[];
   toolCalls?: ToolCall[];
   toolCallId?: string;
   /** Optional model-emitted reasoning text preserved within a multi-step tool turn. */
@@ -149,10 +154,12 @@ export interface RuntimeResult {
   usage: Usage;
 }
 export interface RetireResult {
-  /** Messages still queued for the retired minion; returned so the manager can reassign them. */
+  /** Messages still queued for the retired minion(s); returned so the manager can reassign them. */
   undelivered: Message[];
-  /** Messages its interrupted wake was working on (it may have acted on them partially). */
+  /** Messages interrupted wakes were working on (they may have acted on them partially). */
   inProgress: Message[];
+  /** IDs of all minions retired by this call (target first, followed by live descendants when recursive:true). */
+  retiredIds?: string[];
 }
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
@@ -162,7 +169,7 @@ export interface RuntimePort {
   spawn(actorId: string, spec: MinionSpec): Promise<Minion>;
   spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
-  retire(actorId: string, targetId: string): Promise<RetireResult>;
+  retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
   wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
@@ -172,6 +179,8 @@ export interface RuntimePort {
   complete(actorId: string, output: string): void;
   resetHistory(actorId: string, targetId: string, lesson: string): void;
   activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> };
+  /** Queue a non-preemptive user message to a live minion (defaults to rootId) without aborting in-flight steps. */
+  sendFromUser?(content: string, targetId?: string): Message;
 }
 export interface CapabilityContext {
   minionId: string;
@@ -199,9 +208,9 @@ export interface RuntimeOptions {
   persistState?: (state: JsonObject) => void | Promise<void>;
 }
 export interface SnapshotAdapter {
-  capture(label?: string): Promise<string>;
-  restore(id: string): Promise<void>;
-  diff(id: string): Promise<string>;
+  capture(label?: string, signal?: AbortSignal): Promise<string>;
+  restore(id: string, signal?: AbortSignal): Promise<void>;
+  diff(id: string, signal?: AbortSignal): Promise<string>;
 }
 export interface ModelConfig {
   model: string;
@@ -211,6 +220,8 @@ export interface ModelConfig {
   apiKey?: string;
   apiKeyEnv?: string;
   inputCostPerMillion?: number;
+  /** Optional discounted rate per 1M KV-cached input tokens; defaults to inputCostPerMillion when omitted. */
+  cachedInputCostPerMillion?: number;
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
   /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */
@@ -223,6 +234,16 @@ export interface ModelConfig {
   requestOptions?: JsonObject;
 }
 
+export type ModelErrorKind =
+  | 'rate_limit'
+  | 'timeout'
+  | 'stream_idle'
+  | 'connection'
+  | 'length'
+  | 'auth'
+  | 'quota'
+  | 'upstream';
+
 export interface ModelRetryInfo {
   /** 1-based retry number (the first request is not a retry). */
   attempt: number;
@@ -230,6 +251,7 @@ export interface ModelRetryInfo {
   delayMs: number;
   error: string;
   status?: number;
+  kind?: ModelErrorKind;
 }
 export interface ModelRequest {
   model: string;

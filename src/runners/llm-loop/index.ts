@@ -1,5 +1,5 @@
 import type {
-  ChatMessage, JsonObject, ModelAdapter, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
@@ -157,7 +157,10 @@ export function attachStepContext(messages: ChatMessage[], stepContext?: string)
   if (last.role !== 'user' && last.role !== 'tool') return messages;
   const prefix = last.content ?? '';
   const suffix = `${prefix ? '\n\n' : ''}[Runtime status]\n${stepContext}`;
-  return [...messages.slice(0, -1), { ...last, content: prefix + suffix }];
+  const contentParts = last.contentParts?.length
+    ? [...last.contentParts, { type: 'text' as const, text: `\n\n[Runtime status]\n${stepContext}` }]
+    : undefined;
+  return [...messages.slice(0, -1), { ...last, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
 }
 
 function toolText(value: unknown): string {
@@ -272,7 +275,11 @@ function callKey(call: ToolCall): string {
 }
 
 function copyMessage(message: ChatMessage): ChatMessage {
-  return { ...message, ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}) };
+  return {
+    ...message,
+    ...(message.contentParts ? { contentParts: structuredClone(message.contentParts) } : {}),
+    ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}),
+  };
 }
 
 /** Deterministic wire-only folding of old bulky tool outputs in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
@@ -341,10 +348,22 @@ export class LlmRunner implements Runner {
     };
     appendMessages(context.messages);
 
+    const accumulateUsage = (delta: Usage): void => {
+      usage.inputTokens += delta.inputTokens;
+      usage.outputTokens += delta.outputTokens;
+      usage.totalTokens += delta.totalTokens;
+      if (delta.cachedInputTokens !== undefined) {
+        usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + delta.cachedInputTokens;
+      }
+      if (delta.reasoningTokens !== undefined) {
+        usage.reasoningTokens = (usage.reasoningTokens ?? 0) + delta.reasoningTokens;
+      }
+    };
     const seen = new Map<string, string>();
     const toolErrorStreak = new Map<string, number>();
     let stalled = 0;
     let consecutiveErrorSteps = 0;
+    let consecutiveTruncations = 0;
     for (let step = 0; step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
       const pause = context.yieldRequested?.();
@@ -354,7 +373,7 @@ export class LlmRunner implements Runner {
       }
       if (step > 0) {
         const extra = context.drainMessages?.() ?? [];
-        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; toolErrorStreak.clear(); }
+        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; toolErrorStreak.clear(); }
       }
       // Rebuild instructions on each request so self-reconfiguration takes effect immediately,
       // while attaching volatile step status only at the wire tail to preserve full-history KV prefix cache.
@@ -375,25 +394,66 @@ export class LlmRunner implements Runner {
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
         });
       } catch (error) {
-        emit({ type: 'model.error', model, durationMs: performance.now() - modelStarted, data: { error: errorText(error), aborted: context.signal.aborted } });
+        const msg = errorText(error);
+        const meta = (error && typeof error === 'object')
+          ? error as { usage?: Usage; requestBytes?: number; attempts?: number; code?: string; kind?: ModelErrorKind; status?: number }
+          : {};
+        const inferredKind: ModelErrorKind = meta.kind
+          ?? (meta.code === 'length' || /finish_reason=length/i.test(msg)
+            ? 'length'
+            : /credential|api.?key|unauthorized/i.test(msg)
+              ? 'auth'
+              : /insufficient_quota|quota|billing/i.test(msg)
+                ? 'quota'
+                : /stream stalled/i.test(msg)
+                  ? 'stream_idle'
+                  : /timed? ?out/i.test(msg)
+                    ? 'timeout'
+                    : /429|rate.?limit/i.test(msg)
+                      ? 'rate_limit'
+                      : 'upstream');
+        if (meta.usage) accumulateUsage(meta.usage);
+        emit({
+          type: 'model.error',
+          model,
+          durationMs: performance.now() - modelStarted,
+          ...(meta.usage ? { usage: meta.usage } : {}),
+          data: {
+            error: msg,
+            kind: inferredKind,
+            aborted: context.signal.aborted,
+            ...(meta.status === undefined ? {} : { status: meta.status }),
+            ...(meta.requestBytes === undefined ? {} : { requestBytes: meta.requestBytes }),
+            ...(meta.attempts === undefined ? {} : { attempts: meta.attempts }),
+          },
+        });
         if (context.signal.aborted) return result();
-        return result(errorText(error));
+        const isLengthTruncated = inferredKind === 'length';
+        if (isLengthTruncated && consecutiveTruncations === 0 && step + 1 < this.maxSteps) {
+          consecutiveTruncations++;
+          consecutiveErrorSteps++;
+          history.push({
+            role: 'user',
+            content: '[Runtime: your previous response hit the model output token limit (finish_reason=length) and was discarded because truncated tool calls cannot execute safely. Retry in smaller chunks: use targeted workspace.edit or ranged writes, avoid echoing large text, and emit fewer tool calls per reply.]',
+          });
+          context.checkpoint?.(history, text);
+          continue;
+        }
+        return result(msg);
       }
-      usage.inputTokens += response.usage.inputTokens;
-      usage.outputTokens += response.usage.outputTokens;
-      usage.totalTokens += response.usage.totalTokens;
-      if (response.usage.cachedInputTokens !== undefined) {
-        usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + response.usage.cachedInputTokens;
-      }
-      if (response.usage.reasoningTokens !== undefined) {
-        usage.reasoningTokens = (usage.reasoningTokens ?? 0) + response.usage.reasoningTokens;
-      }
+      consecutiveTruncations = 0;
+      accumulateUsage(response.usage);
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
         data: {
           step: step + 1,
           toolCount: capabilities.length,
-          promptCharacters: messages.reduce((sum, message) => sum + (message.content?.length ?? 0), 0),
+          promptCharacters: messages.reduce((sum, message) => {
+            if (message.contentParts?.length) {
+              return sum + message.contentParts.reduce((acc, part) => acc + (part.type === 'text' ? part.text.length : 0), 0);
+            }
+            return sum + (message.content?.length ?? 0);
+          }, 0),
           toolDescriptionCharacters: JSON.stringify(capabilities).length,
           ...(response.requestBytes === undefined ? {} : { requestBytes: response.requestBytes }),
           ...(response.attempts === undefined ? {} : { attempts: response.attempts }),
@@ -431,9 +491,40 @@ export class LlmRunner implements Runner {
             throw new Error(`Tool ${call.name} is not currently granted. Use only the listed capabilities.`);
           }
           let jsonRepaired = false;
-          const value = await context.invoke(call.name, argumentsObject(call, () => { jsonRepaired = true; }));
+          const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
+          let target: string | undefined;
+          for (const key of ['path', 'command', 'targetId', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
+            const val = parsedArgs[key];
+            if (typeof val === 'string' && val.trim()) {
+              const range = key === 'path' && typeof parsedArgs.startLine === 'number'
+                ? `:${parsedArgs.startLine}${typeof parsedArgs.endLine === 'number' ? `-${parsedArgs.endLine}` : ''}`
+                : '';
+              target = `${val.trim()}${range}`.slice(0, 120);
+              break;
+            }
+          }
+          emit({
+            type: 'tool.start',
+            data: {
+              name: call.name,
+              toolCallId: call.id,
+              arguments: argPreview,
+              ...(target ? { target } : {}),
+            },
+          });
+          const value = await context.invoke(call.name, parsedArgs);
           const content = toolText(value);
-          emit({ type: 'tool.complete', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, ...(jsonRepaired ? { jsonRepaired: true } : {}) } });
+          emit({
+            type: 'tool.complete',
+            durationMs: performance.now() - toolStarted,
+            data: {
+              name: call.name,
+              toolCallId: call.id,
+              arguments: argPreview,
+              ...(target ? { target } : {}),
+              ...(jsonRepaired ? { jsonRepaired: true } : {}),
+            },
+          });
           return { call, content, skipped: false, failed: false };
         } catch (error) {
           const content = toolText({ error: errorText(error), tool: call.name });

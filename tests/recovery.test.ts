@@ -1148,3 +1148,206 @@ test('org.configure waitFor settles cleanly without deadlock even when awaited w
   assert.equal(res.status, 'completed');
   assert.equal(res.output, 'late-configured integrator delivered');
 });
+
+test('org.retire with recursive:true retires entire managed subtree (even across already-retired mid-nodes) and returns aggregated work', async () => {
+  let grandChildAborted = false;
+  let retireOutcome: any;
+  let r!: Runtime;
+  r = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      await r.spawnTeam(ctx.minion.id, [
+        spec('branch-lead', { capabilities: [], start: 'standby', initialMessage: undefined }),
+        spec('sub-lead', { capabilities: [], manager: 'branch-lead', start: 'standby', initialMessage: undefined }),
+        spec('leaf-running', { capabilities: [], manager: 'sub-lead', initialMessage: 'long work' }),
+        spec('leaf-standby', { capabilities: [], manager: 'sub-lead', start: 'standby', initialMessage: undefined }),
+        spec('unrelated-peer', { capabilities: only('org.complete'), start: 'standby', initialMessage: undefined }),
+      ]);
+      // Retire mid-node non-recursively first, let leaf-running start, queue mail to leaf-standby, then retire branch-lead recursively!
+      await r.retire(ctx.minion.id, 'sub-lead');
+      await new Promise(resolve => setTimeout(resolve, 15));
+      r.connect(ctx.minion.id, ctx.minion.id, 'leaf-standby');
+      r.send(ctx.minion.id, 'leaf-standby', 'queued leaf task');
+      retireOutcome = await ctx.invoke('org.retire', { targetId: 'branch-lead', recursive: true });
+      r.send(ctx.minion.id, 'unrelated-peer', 'finish now');
+      return {};
+    }
+    if (ctx.minion.name === 'leaf-running') {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, 5000);
+        ctx.signal.addEventListener('abort', () => { grandChildAborted = true; clearTimeout(timer); resolve(); }, { once: true });
+      });
+      return {};
+    }
+    if (ctx.minion.name === 'unrelated-peer') {
+      r.complete(ctx.minion.id, 'sibling unaffected');
+      return {};
+    }
+    return {};
+  });
+  await r.start(spec('root'));
+  const res = await r.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'sibling unaffected');
+  assert.equal(grandChildAborted, true);
+  assert.equal(retireOutcome.retired, true);
+  assert.deepEqual(retireOutcome.retiredIds.length, 3, 'branch-lead + leaf-running + leaf-standby retired (sub-lead was already retired)');
+  assert.equal(retireOutcome.inProgress.length, 1);
+  assert.match(retireOutcome.inProgress[0].content, /long work/);
+  assert.equal(retireOutcome.undelivered.length, 1);
+  assert.match(retireOutcome.undelivered[0].content, /queued leaf task/);
+  const byName = new Map(r.list().map(m => [m.name, m]));
+  assert.equal(byName.get('leaf-running')?.status, 'retired');
+  assert.equal(byName.get('leaf-standby')?.status, 'retired');
+  assert.equal(byName.get('unrelated-peer')?.status, 'idle');
+});
+
+test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question interrupted, user.resume answer, wait.settled, budget.tokens, and live sendFromUser', async () => {
+  const events: RuntimeEvent[] = [];
+  let savedState: JsonObject = {};
+  let workerAResolve!: () => void;
+  const workerAGate = new Promise<void>(resolve => { workerAResolve = resolve; });
+  let workerBRounds = 0;
+  let rootSawLiveNote = false;
+  let r!: Runtime;
+  r = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    telemetry: { emit: ev => events.push(ev) },
+    persistState: s => { savedState = s; },
+    limits: { maxTokens: 500, warnTokens: 400 },
+    runner: {
+      run: async ctx => {
+        if (ctx.minion.name === 'root') {
+          if (ctx.messages.some(m => m.content.includes('Add executive summary'))) {
+            rootSawLiveNote = true;
+            r.complete(ctx.minion.id, 'completed with live user note');
+            return {};
+          }
+          if (r.list().length > 1) return {};
+          await r.spawnTeam(ctx.minion.id, [
+            spec('liaison', { capabilities: only('org.ask_user'), initialMessage: 'clarify scope' }),
+            spec('worker-a', { capabilities: [], writablePaths: ['src/a'], contacts: ['worker-b'], initialMessage: 'race a' }),
+            spec('worker-b', { capabilities: [], writablePaths: ['src/b'], initialMessage: 'race b' }),
+            spec('integrator', {
+              capabilities: only('org.send'),
+              waitFor: ['worker-a', 'worker-b'],
+              waitMode: 'any',
+              initialMessage: 'integrate winner',
+            }),
+          ], { stepBack: true });
+          return {};
+        }
+        if (ctx.minion.name === 'liaison') {
+          if (!ctx.messages.some(m => m.content === 'Scope=MVP')) {
+            await workerAGate;
+            r.askUser(ctx.minion.id, 'MVP or full suite?');
+            return { history: [{ role: 'assistant', content: 'Asked scope.' }] };
+          }
+          return { text: 'Scope confirmed: MVP' };
+        }
+        if (ctx.minion.name === 'worker-a') {
+          if (!ctx.messages.some(m => m.from === 'system' && m.content.includes('Scope=MVP')) && events.filter(e => e.type === 'user.resume').length === 0) {
+            workerAResolve();
+            await new Promise<void>(resolve => {
+              const timer = setTimeout(resolve, 5000);
+              ctx.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+            });
+            return {};
+          }
+          ctx.emit({
+            type: 'model.complete',
+            usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cachedInputTokens: 50 },
+          });
+          return { text: 'worker-a won race' };
+        }
+        if (ctx.minion.name === 'worker-b') {
+          workerBRounds++;
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, 60);
+            ctx.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+          });
+          return { text: `worker-b round ${workerBRounds}` };
+        }
+        if (ctx.minion.name === 'integrator') {
+          // Inject live non-preemptive user note to idle root!
+          r.sendFromUser('Add executive summary');
+          return { text: 'integrator handed off' };
+        }
+        return {};
+      },
+    },
+  });
+
+  await r.start({
+    ...spec('root', { initialMessage: 'Ship launch kit' }),
+    capabilities: [{ name: 'org.spawn_team', delegable: true }, { name: 'org.complete', delegable: true }, { name: 'org.ask_user', delegable: true }, { name: 'org.send', delegable: true, deferred: true }],
+  });
+
+  // Pause at org.ask_user while worker-a & worker-b are actively running
+  const waitingRes = await r.run();
+  assert.equal(waitingRes.status, 'waiting');
+
+  const startEv = events.find(e => e.type === 'runtime.start');
+  assert.equal(startEv?.data?.goal, 'Ship launch kit');
+  assert.equal((startEv?.data?.limits as any)?.maxTokens, 500);
+
+  const rootSpawn = events.find(e => e.type === 'minion.spawn' && e.minionId === 'minion-0');
+  assert.ok(rootSpawn, 'root minion must emit frame-0 minion.spawn');
+  assert.equal(rootSpawn.data?.name, 'root');
+  assert.equal(rootSpawn.data?.parentId, null);
+  assert.equal(rootSpawn.data?.initialMessage, 'Ship launch kit');
+  assert.ok(Array.isArray(rootSpawn.data?.capabilities));
+  assert.equal((rootSpawn.data?.capabilities as any[]).some(c => c.name === 'org.send' && c.deferred === true), true);
+
+  const workerASpawn = events.find(e => e.type === 'minion.spawn' && e.data?.name === 'worker-a');
+  assert.deepEqual(workerASpawn?.data?.writablePaths, ['src/a']);
+  assert.ok(Array.isArray(workerASpawn?.data?.contacts));
+
+  const qEv = events.find(e => e.type === 'user.question');
+  assert.ok(qEv);
+  const interrupted = qEv.data?.interrupted as string[];
+  assert.ok(Array.isArray(interrupted) && interrupted.includes(workerASpawn!.minionId!), 'user.question must list interrupted in-flight peers');
+
+  // Resume with answer -> worker-a finishes first -> wait.settled (mode: any) -> sendFromUser wakes root -> completed!
+  const doneRes = await r.resume('Scope=MVP');
+  assert.equal(doneRes.status, 'completed');
+  assert.equal(doneRes.output, 'completed with live user note');
+  assert.equal(rootSawLiveNote, true);
+
+  const resumeEv = events.find(e => e.type === 'user.resume');
+  assert.equal(resumeEv?.data?.answer, 'Scope=MVP');
+  assert.ok((resumeEv?.data?.resumedPeers as string[]).includes(workerASpawn!.minionId!));
+
+  const waitSettled = events.find(e => e.type === 'wait.settled');
+  assert.ok(waitSettled, 'wait.settled event must fire when waitMode:any resolves');
+  assert.equal(waitSettled.data?.mode, 'any');
+  assert.deepEqual(waitSettled.data?.settledBy, [workerASpawn!.minionId!]);
+
+  const budgetTick = events.find(e => e.type === 'budget.tokens');
+  assert.ok(budgetTick, 'budget.tokens must emit after model usage accounting');
+  // 120 raw totalTokens with 50 cachedInputTokens => (120 - 50) + ceil(50 * 0.2) = 70 + 10 = 80 budget tokens
+  assert.equal(budgetTick.data?.used, 80);
+  assert.equal(budgetTick.data?.rawTotalTokens, 120);
+  assert.equal(budgetTick.data?.maxTokens, 500);
+  assert.equal(savedState.goal, 'Ship launch kit');
+
+  // Verify continueRun emits runtime.start with continuedFromPhase: 'completed' and new goal
+  const r2Events: RuntimeEvent[] = [];
+  const r2 = Runtime.hydrate(savedState, {
+    workspace: process.cwd(),
+    capabilities,
+    telemetry: { emit: ev => r2Events.push(ev) },
+    runner: {
+      run: async ctx => {
+        if (ctx.minion.name === 'root') r2.complete(ctx.minion.id, 'round 2 done');
+        return {};
+      },
+    },
+  });
+  const round2 = await r2.continueRun('Polish appendix', { resumedFrom: 'run-prev' });
+  assert.equal(round2.status, 'completed');
+  const round2Start = r2Events.find(e => e.type === 'runtime.start');
+  assert.equal(round2Start?.data?.goal, 'Polish appendix');
+  assert.equal(round2Start?.data?.continuedFromPhase, 'completed');
+  assert.equal(round2Start?.data?.resumedFrom, 'run-prev');
+});

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type {
-  ChatMessage, JsonObject, ModelAdapter, ModelConfig, ModelRequest, ModelResponse, ToolCall, Usage,
+  ChatContentPart, ChatMessage, JsonObject, ModelAdapter, ModelConfig, ModelErrorKind, ModelRequest, ModelResponse, ToolCall, Usage,
 } from '../../core/types/index.js';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -104,8 +104,18 @@ function parseUsage(value: unknown): Usage {
   };
 }
 
+function serializeContentParts(parts: ChatContentPart[]): JsonObject[] {
+  return parts.map(part => part.type === 'text'
+    ? { type: 'text', text: part.text }
+    : {
+        type: 'image_url',
+        image_url: { url: part.image_url.url, ...(part.image_url.detail ? { detail: part.image_url.detail } : {}) },
+      });
+}
+
 function toWireMessage(message: ChatMessage, includeReasoning: boolean, toWire: Map<string, string>): JsonObject {
-  const result: JsonObject = { role: message.role, content: message.content };
+  const wireContent = message.contentParts?.length ? serializeContentParts(message.contentParts) : message.content;
+  const result: JsonObject = { role: message.role, content: wireContent };
   if (includeReasoning && message.role === 'assistant' && message.reasoningContent) {
     result.reasoning_content = message.reasoningContent;
   }
@@ -118,12 +128,26 @@ function toWireMessage(message: ChatMessage, includeReasoning: boolean, toWire: 
   return result;
 }
 
+/** Mask echoed credentials/tokens in upstream HTTP or provider error diagnostics before logging or notifying managers. */
+export function redactSecrets(text: string, literalSecret?: string): string {
+  let out = text;
+  if (literalSecret && literalSecret.length >= 4) {
+    out = out.split(literalSecret).join('[REDACTED]');
+  }
+  return out
+    .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[REDACTED]')
+    .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,})\b/g, '[REDACTED]')
+    .replace(/([?&](?:api[_-]?key|key|access_token|token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/("(?:authorization|api[_-]?key|x-api-key)"\s*:\s*")[^"]+"/gi, '$1[REDACTED]"');
+}
+
 /** Condense HTML error pages (e.g. CDN/gateway 524 pages) so error strings stay readable and cheap. */
-function summarizeErrorBody(text: string): string {
-  if (!/<(?:!doctype|html|head|body)\b/i.test(text)) return text.slice(0, 2000);
-  const titleMatch = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+function summarizeErrorBody(text: string, secret?: string): string {
+  const safe = redactSecrets(text, secret);
+  if (!/<(?:!doctype|html|head|body)\b/i.test(safe)) return safe.slice(0, 2000);
+  const titleMatch = safe.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = titleMatch ? titleMatch[1]!.replace(/\s+/g, ' ').trim() : '';
-  const stripped = text
+  const stripped = safe
     .replace(/<(script|style|head)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
@@ -134,7 +158,7 @@ function summarizeErrorBody(text: string): string {
   return combined.slice(0, 400);
 }
 
-/** Request-boundary failure with retry classification. Other adapter errors are never retried. */
+/** Request-boundary failure with retry classification and optional partial/truncated usage accounting. */
 export class ModelRequestError extends Error {
   constructor(
     message: string,
@@ -142,6 +166,10 @@ export class ModelRequestError extends Error {
     readonly retryable: boolean,
     readonly attempts = 1,
     readonly retryAfterMs?: number,
+    readonly usage?: Usage,
+    readonly requestBytes?: number,
+    readonly code?: string,
+    readonly kind?: ModelErrorKind,
   ) {
     super(message);
     this.name = 'ModelRequestError';
@@ -167,6 +195,14 @@ const TRANSIENT_BODY = /overloaded|server.?busy|at capacity|rate.?limit|too many
 
 function retryableStatus(status: number): boolean {
   return status === 408 || status === 409 || status === 425 || status === 429 || (status >= 500 && status <= 599);
+}
+
+function classifyHttpErrorKind(status: number | undefined, rawText: string): ModelErrorKind {
+  if (NON_RETRYABLE_BODY.test(rawText)) return 'quota';
+  if (status === 401 || status === 403 || /invalid.*api.?key|unauthorized|authentication/i.test(rawText)) return 'auth';
+  if (status === 429 || /rate.?limit|too many requests/i.test(rawText)) return 'rate_limit';
+  if (status === 408 || status === 504 || status === 524 || /timed? ?out/i.test(rawText)) return 'timeout';
+  return 'upstream';
 }
 
 /** Server-requested delay from retry-after-ms / retry-after (seconds or HTTP date). */
@@ -289,13 +325,23 @@ export class OpenAIAdapter implements ModelAdapter {
     const requestBytes = Buffer.byteLength(wire);
     for (let attempt = 1; ; attempt++) {
       try {
-        const payload = await this.send(url, headers, wire, request.signal);
-        return { ...parseResponse(payload, names), attempts: attempt, requestBytes };
+        const payload = await this.send(url, headers, wire, request.signal, key);
+        return { ...parseResponse(payload, names, attempt, requestBytes), attempts: attempt, requestBytes };
       } catch (error) {
         // Caller cancellation and non-transient failures (credentials, 4xx, invalid payloads) end immediately.
         if (request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
         const final = (message: string): ModelRequestError =>
-          new ModelRequestError(`${message} [${attempt} attempt${attempt === 1 ? '' : 's'}]`, error.status, error.retryable, attempt);
+          new ModelRequestError(
+            `${redactSecrets(message, key)} [${attempt} attempt${attempt === 1 ? '' : 's'}]`,
+            error.status,
+            error.retryable,
+            attempt,
+            error.retryAfterMs,
+            error.usage,
+            error.requestBytes ?? requestBytes,
+            error.code,
+            error.kind,
+          );
         if (!error.retryable || attempt > this.maxRetries) throw final(error.message);
         const backoff = this.retryBaseDelayMs * 2 ** (attempt - 1) * (1 - Math.random() * 0.25);
         const delayMs = Math.round(error.retryAfterMs ?? backoff);
@@ -303,14 +349,21 @@ export class OpenAIAdapter implements ModelAdapter {
         if (delayMs > this.maxRetryDelayMs) {
           throw final(`${error.message}; server asked to wait ${Math.ceil(delayMs / 1000)}s, above maxRetryDelayMs`);
         }
-        request.onRetry?.({ attempt, maxRetries: this.maxRetries, delayMs, error: error.message.slice(0, 500), ...(error.status === undefined ? {} : { status: error.status }) });
+        request.onRetry?.({
+          attempt,
+          maxRetries: this.maxRetries,
+          delayMs,
+          error: redactSecrets(error.message, key).slice(0, 500),
+          ...(error.status === undefined ? {} : { status: error.status }),
+          ...(error.kind === undefined ? {} : { kind: error.kind }),
+        });
         await sleep(delayMs, request.signal);
       }
     }
   }
 
   /** One HTTP attempt. Transport, timeout and transient-status failures become retryable ModelRequestErrors. */
-  private async send(url: URL, headers: Headers, body: string, parent?: AbortSignal): Promise<JsonObject> {
+  private async send(url: URL, headers: Headers, body: string, parent?: AbortSignal, secret?: string): Promise<JsonObject> {
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
     const idleMs = Math.min(this.streamIdleTimeoutMs, this.requestTimeoutMs);
     const idle = new AbortController();
@@ -323,10 +376,12 @@ export class OpenAIAdapter implements ModelAdapter {
     const transport = (error: unknown): never => {
       if (parent?.aborted) throw error;
       if (idle.signal.aborted && !timeout.aborted) {
-        throw new ModelRequestError(`Model stream stalled (${idleMs} ms without data)`, undefined, true);
+        throw new ModelRequestError(`Model stream stalled (${idleMs} ms without data)`, undefined, true, 1, undefined, undefined, undefined, undefined, 'stream_idle');
       }
-      if (timeout.aborted) throw new ModelRequestError(`Model request timed out after ${this.requestTimeoutMs} ms`, undefined, true);
-      throw new ModelRequestError(`Model transport error: ${causeText(error)}`, undefined, true);
+      if (timeout.aborted) {
+        throw new ModelRequestError(`Model request timed out after ${this.requestTimeoutMs} ms`, undefined, true, 1, undefined, undefined, undefined, undefined, 'timeout');
+      }
+      throw new ModelRequestError(`Model transport error: ${redactSecrets(causeText(error), secret)}`, undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
     };
     try {
       let response: Response;
@@ -340,11 +395,22 @@ export class OpenAIAdapter implements ModelAdapter {
         }
         const hint = response.headers.get('x-should-retry');
         const retryable = hint === 'true' || (hint !== 'false' && retryableStatus(response.status) && !NON_RETRYABLE_BODY.test(text));
-        throw new ModelRequestError(`Model HTTP ${response.status} ${response.statusText}: ${summarizeErrorBody(text)}`, response.status, retryable, 1, retryAfterMs(response.headers));
+        const kind = classifyHttpErrorKind(response.status, text);
+        throw new ModelRequestError(
+          `Model HTTP ${response.status} ${response.statusText}: ${summarizeErrorBody(text, secret)}`,
+          response.status,
+          retryable,
+          1,
+          retryAfterMs(response.headers),
+          undefined,
+          undefined,
+          undefined,
+          kind,
+        );
       }
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
       if (contentType.includes('text/event-stream')) {
-        try { return await readSseResponse(response, touch); } catch (error) {
+        try { return await readSseResponse(response, touch, secret); } catch (error) {
           if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
           if (error instanceof Error && error.message.startsWith('Model ')) throw error;
           return transport(error);
@@ -356,15 +422,15 @@ export class OpenAIAdapter implements ModelAdapter {
         return transport(error);
       }
       if (text.trimStart().startsWith('data:')) {
-        return assembleSseText(text);
+        return assembleSseText(text, secret);
       }
       let payload: unknown;
       try { payload = JSON.parse(text); } catch {
-        const detail = summarizeErrorBody(text).slice(0, 300) || '(empty body)';
+        const detail = summarizeErrorBody(text, secret).slice(0, 300) || '(empty body)';
         throw new Error(`Model returned invalid JSON (HTTP ${response.status}, content-type: ${contentType || 'none'}): ${detail}`);
       }
       if (!isObject(payload)) throw new Error('Model response must be an object');
-      assertNoProviderError(payload);
+      assertNoProviderError(payload, secret);
       return payload;
     } finally {
       clearTimeout(idleTimer);
@@ -372,14 +438,16 @@ export class OpenAIAdapter implements ModelAdapter {
   }
 }
 
-function assertNoProviderError(payload: JsonObject): void {
+function assertNoProviderError(payload: JsonObject, secret?: string): void {
   if (payload.error === undefined) return;
   // Some gateways report upstream failures as HTTP 200 with an error object.
-  const detail = JSON.stringify(payload.error).slice(0, 2000);
+  const rawDetail = JSON.stringify(payload.error).slice(0, 2000);
+  const detail = redactSecrets(rawDetail, secret);
   const code = isObject(payload.error) ? Number(payload.error.code) : Number.NaN;
   const status = Number.isInteger(code) ? code : undefined;
-  const retryable = !NON_RETRYABLE_BODY.test(detail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(detail));
-  throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable);
+  const retryable = !NON_RETRYABLE_BODY.test(rawDetail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(rawDetail));
+  const kind = classifyHttpErrorKind(status, rawDetail);
+  throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable, 1, undefined, undefined, undefined, undefined, kind);
 }
 
 interface SseAccumulator {
@@ -397,14 +465,29 @@ function createSseAccumulator(): SseAccumulator {
   return { role: 'assistant', content: '', hasContent: false, reasoningContent: '', finishReason: null, usage: undefined, toolCalls: new Map(), chunks: 0 };
 }
 
-function applySseData(acc: SseAccumulator, data: string): boolean {
+function extractAssistantText(raw: unknown): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string') return raw;
+  if (Array.isArray(raw)) {
+    const chunks: string[] = [];
+    for (const part of raw) {
+      if (!isObject(part)) throw new Error('Model assistant content parts must be objects');
+      if (part.type === 'text' && typeof part.text === 'string') chunks.push(part.text);
+      else if (typeof part.text === 'string' && part.type === undefined) chunks.push(part.text);
+    }
+    return chunks.join('');
+  }
+  throw new Error('Model assistant content must be a string, content-part array, or null');
+}
+
+function applySseData(acc: SseAccumulator, data: string, secret?: string): boolean {
   const trimmed = data.trim();
   if (!trimmed) return false;
   if (trimmed === '[DONE]') return true;
   let chunk: unknown;
   try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
   if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
-  assertNoProviderError(chunk);
+  assertNoProviderError(chunk, secret);
   acc.chunks++;
   if (chunk.usage !== undefined && chunk.usage !== null) acc.usage = chunk.usage;
   if (!Array.isArray(chunk.choices) || !isObject(chunk.choices[0])) return false;
@@ -418,6 +501,10 @@ function applySseData(acc: SseAccumulator, data: string): boolean {
     : (typeof delta.reasoning === 'string' && delta.reasoning ? delta.reasoning : '');
   if (reasoningDelta) acc.reasoningContent += reasoningDelta;
   if (typeof delta.content === 'string' && delta.content) { acc.content += delta.content; acc.hasContent = true; }
+  else if (Array.isArray(delta.content)) {
+    const piece = extractAssistantText(delta.content);
+    if (piece) { acc.content += piece; acc.hasContent = true; }
+  }
   if (Array.isArray(delta.tool_calls)) {
     for (let i = 0; i < delta.tool_calls.length; i++) {
       const tc = delta.tool_calls[i];
@@ -451,16 +538,16 @@ function finalizeSse(acc: SseAccumulator): JsonObject {
   };
 }
 
-function assembleSseText(text: string): JsonObject {
+function assembleSseText(text: string, secret?: string): JsonObject {
   const acc = createSseAccumulator();
   for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
     if (!line.startsWith('data:')) continue;
-    if (applySseData(acc, line.slice(5))) break;
+    if (applySseData(acc, line.slice(5), secret)) break;
   }
   return finalizeSse(acc);
 }
 
-async function readSseResponse(response: Response, onChunk?: () => void): Promise<JsonObject> {
+async function readSseResponse(response: Response, onChunk?: () => void, secret?: string): Promise<JsonObject> {
   if (!response.body) throw new Error('Model stream ended without data');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -484,12 +571,12 @@ async function readSseResponse(response: Response, onChunk?: () => void): Promis
         const line = buffer.slice(0, nl).replace(/\r$/, '');
         buffer = buffer.slice(nl + 1);
         if (!line.startsWith('data:')) continue;
-        if (applySseData(acc, line.slice(5))) { done = true; break; }
+        if (applySseData(acc, line.slice(5), secret)) { done = true; break; }
       }
     }
     buffer += decoder.decode();
     const tail = buffer.replace(/\r$/, '');
-    if (!done && tail.startsWith('data:')) applySseData(acc, tail.slice(5));
+    if (!done && tail.startsWith('data:')) applySseData(acc, tail.slice(5), secret);
     if (done) await reader.cancel().catch(() => {});
   } finally {
     reader.releaseLock();
@@ -497,16 +584,28 @@ async function readSseResponse(response: Response, onChunk?: () => void): Promis
   return finalizeSse(acc);
 }
 
-function parseResponse(payload: JsonObject, names: Map<string, string>): ModelResponse {
+function parseResponse(payload: JsonObject, names: Map<string, string>, attempts = 1, requestBytes?: number): ModelResponse {
   if (!Array.isArray(payload.choices) || !isObject(payload.choices[0])) throw new Error('Model response has no choices[0]');
   const choice = payload.choices[0];
-  if (choice.finish_reason === 'length') throw new Error('Model output truncated (finish_reason=length); increase provider output limit or reduce context');
+  if (choice.finish_reason === 'length') {
+    let truncatedUsage: Usage | undefined;
+    try { truncatedUsage = parseUsage(payload.usage); } catch { /* ignore malformed usage on error */ }
+    throw new ModelRequestError(
+      'Model output truncated (finish_reason=length); increase provider output limit or reduce context',
+      undefined,
+      false,
+      attempts,
+      undefined,
+      truncatedUsage,
+      requestBytes,
+      'length',
+      'length',
+    );
+  }
   if (choice.finish_reason === 'content_filter') throw new Error('Model output blocked by provider content filter');
   const message = choice.message;
   if (!isObject(message) || message.role !== 'assistant') throw new Error('Model choice must contain an assistant message');
-  if (message.content !== null && message.content !== undefined && typeof message.content !== 'string') {
-    throw new Error('Model assistant content must be a string or null');
-  }
+  const content = extractAssistantText(message.content);
   const toolCalls: ToolCall[] = [];
   if (message.tool_calls !== undefined) {
     if (!Array.isArray(message.tool_calls)) throw new Error('Model tool_calls must be an array');
@@ -522,7 +621,6 @@ function parseResponse(payload: JsonObject, names: Map<string, string>): ModelRe
       toolCalls.push({ id: value.id, name: names.get(fn.name) ?? fn.name, arguments: fn.arguments });
     }
   }
-  const content = typeof message.content === 'string' ? message.content : null;
   const reasoningContent = typeof message.reasoning_content === 'string' && message.reasoning_content
     ? message.reasoning_content
     : (typeof message.reasoning === 'string' && message.reasoning ? message.reasoning : undefined);

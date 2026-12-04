@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { OpenAIAdapter } from '../src/adapters/llm/index.js';
+import { OpenAIAdapter, ModelRequestError, redactSecrets } from '../src/adapters/llm/index.js';
 import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../src/runners/llm-loop/index.js';
 import type { RunnerContext } from '../src/core/types/index.js';
 
@@ -593,5 +593,177 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
   });
   assert.match(noShellPrompt, /STOP immediately and reply concisely without tool calls/);
   assert.doesNotMatch(noShellPrompt, /run at most ONE focused check via workspace\.shell/);
+});
+
+test('OpenAIAdapter redacts leaked credentials in HTTP/provider errors, supports contentParts multimodal arrays, and preserves finish_reason=length usage for LlmRunner self-healing', async t => {
+  const secretKey = 'my-custom-top-secret-key-9988';
+  assert.equal(
+    redactSecrets(`Auth failed: Bearer ${secretKey}, key=sk-1234567890abcdef, url=https://x.test?api_key=abc123xyz`, secretKey),
+    'Auth failed: Bearer [REDACTED], key=[REDACTED], url=https://x.test?api_key=[REDACTED]',
+  );
+
+  const wireBodies: any[] = [];
+  let hit = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    wireBodies.push(JSON.parse(raw));
+    hit++;
+    if (hit === 1) {
+      res.statusCode = 401;
+      res.end(`{"error":{"message":"Invalid key ${secretKey} with Bearer sk-proj-secret123456789"}}`);
+      return;
+    }
+    if (hit === 2) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'half output' }, finish_reason: 'length' }],
+        usage: { prompt_tokens: 120, completion_tokens: 80, total_tokens: 200 },
+      }));
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: [{ type: 'text', text: 'Chunked ' }, { type: 'text', text: 'recovery ok.' }] }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter(
+    { m: { model: 'vision-v1', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: secretKey, stream: false } },
+    { maxRetries: 0 },
+  );
+
+  // 1. Secret redaction in live HTTP error
+  await assert.rejects(
+    adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] }),
+    (err: unknown) => {
+      assert.ok(err instanceof ModelRequestError);
+      assert.doesNotMatch(err.message, new RegExp(secretKey));
+      assert.doesNotMatch(err.message, /sk-proj-secret/);
+      assert.match(err.message, /\[REDACTED\]/);
+      return true;
+    },
+  );
+
+  // 2. Truncated output (finish_reason=length) records usage on model.error AND self-heals on next step in LlmRunner,
+  // while multimodal contentParts serialize cleanly on the wire and structured assistant content arrays decode cleanly!
+  const emitted: Array<{ type: string; usage?: { totalTokens: number } }> = [];
+  const baseCtx = context(async () => ({}));
+  const runnerCtx: RunnerContext = {
+    ...baseCtx,
+    minion: { ...baseCtx.minion, model: 'm' },
+    messages: [],
+    history: [{
+      role: 'user',
+      content: 'Inspect screenshot',
+      contentParts: [
+        { type: 'text', text: 'Inspect screenshot' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA', detail: 'low' } },
+      ],
+    }],
+    teamSummary: () => 'minion-1 "helper" (idle)',
+    emit: ev => emitted.push({ type: ev.type, usage: ev.usage }),
+  };
+  const result = await new LlmRunner(adapter, { maxSteps: 4 }).run(runnerCtx);
+  assert.equal(result.error, undefined, 'single finish_reason=length step should self-heal on next step');
+  assert.equal(result.text, 'Chunked recovery ok.');
+  assert.equal(result.usage?.totalTokens, 260, '200 truncated tokens + 60 recovery tokens must both be accounted');
+  assert.equal(emitted.find(e => e.type === 'model.error')?.usage?.totalTokens, 200);
+  assert.equal(Array.isArray(wireBodies[1].messages[1].content), true, 'contentParts sent as structured array on wire');
+  assert.equal(wireBodies[1].messages[1].content[1].image_url.detail, 'low');
+  assert.match(wireBodies[1].messages[1].content[2].text, /\[Runtime status\]/);
+});
+
+test('LlmRunner emits tool.start before tool execution and OpenAIAdapter classifies ModelErrorKind on model.retry and model.error', async t => {
+  // Part 1: Verify tool.start fires strictly BEFORE invoke() resolves and carries name, toolCallId, arguments, target
+  const sequence: string[] = [];
+  const toolEvents: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  const toolAdapter: ModelAdapter = {
+    async complete(req) {
+      if (!req.messages.some(m => m.role === 'tool')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'tc-read-1', name: 'workspace.read', arguments: JSON.stringify({ path: 'src/core/index.ts', startLine: 10, endLine: 25 }) }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'inspected' }, usage: { inputTokens: 8, outputTokens: 3, totalTokens: 11 } };
+    },
+  };
+  const readCap: Capability = {
+    name: 'workspace.read',
+    description: 'Read file',
+    readOnly: true,
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'lines',
+  };
+  const baseCtx = context(async () => {
+    sequence.push('invoke');
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return 'lines 10-25';
+  }, [readCap]);
+  const res1 = await new LlmRunner(toolAdapter).run({
+    ...baseCtx,
+    emit: ev => {
+      if (ev.type.startsWith('tool.')) {
+        sequence.push(ev.type);
+        toolEvents.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined });
+      }
+    },
+  });
+  assert.equal(res1.text, 'inspected');
+  assert.deepEqual(sequence, ['tool.start', 'invoke', 'tool.complete']);
+  assert.equal(toolEvents[0]?.data?.name, 'workspace.read');
+  assert.equal(toolEvents[0]?.data?.toolCallId, 'tc-read-1');
+  assert.equal(toolEvents[0]?.data?.target, 'src/core/index.ts:10-25');
+  assert.equal(toolEvents[1]?.data?.target, 'src/core/index.ts:10-25');
+
+  // Part 2: Verify ModelErrorKind classification across 429 rate_limit, 502 upstream, 401 auth, and 402 quota
+  const statuses = [429, 502, 402, 401];
+  let idx = 0;
+  const server = createServer((_req, res) => {
+    const code = statuses[idx++] ?? 500;
+    res.statusCode = code;
+    res.setHeader('content-type', 'application/json');
+    const body = code === 402 ? { error: { code: 'insufficient_quota', message: 'Billing quota exceeded' } } : { error: { message: `status ${code}` } };
+    res.end(JSON.stringify(body));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+  const httpAdapter = new OpenAIAdapter(
+    { m: { model: 'fixture', baseUrl: `http://127.0.0.1:${addr.port}/v1`, stream: false } },
+    { maxRetries: 2, retryBaseDelayMs: 5, maxRetryDelayMs: 10 },
+  );
+  const retryKinds: Array<{ kind?: string; status?: number }> = [];
+  const errorEvents: Array<{ kind?: string; status?: number }> = [];
+  const runOnce = async () => new LlmRunner(httpAdapter, { maxSteps: 1 }).run({
+    ...context(async () => ({})),
+    minion: { ...baseCtx.minion, model: 'm' },
+    emit: ev => {
+      if (ev.type === 'model.retry') retryKinds.push({ kind: ev.data?.kind as string | undefined, status: ev.data?.status as number | undefined });
+      if (ev.type === 'model.error') errorEvents.push({ kind: ev.data?.kind as string | undefined, status: ev.data?.status as number | undefined });
+    },
+  });
+
+  // First run hits 429 (retry #1: rate_limit) -> 502 (retry #2: upstream) -> 402 (fails fast: quota)
+  const rQuota = await runOnce();
+  assert.ok(rQuota.error);
+  assert.deepEqual(retryKinds, [
+    { kind: 'rate_limit', status: 429 },
+    { kind: 'upstream', status: 502 },
+  ]);
+  assert.deepEqual(errorEvents[0], { kind: 'quota', status: 402 });
+
+  // Second run hits 401 (fails fast without retry: auth)
+  const rAuth = await runOnce();
+  assert.ok(rAuth.error);
+  assert.equal(retryKinds.length, 2, '401 auth error must not retry');
+  assert.deepEqual(errorEvents[1], { kind: 'auth', status: 401 });
 });
 

@@ -2,7 +2,7 @@
 
 > **你只管给目标，剩下的交给总包去招兵买马、分权放权——拉起一群“小喽喽”把活干完。**
 
-**ClawMinions（虾兵蟹将）** 是一个已有 **TypeScript / Node.js 22+ 可运行 MVP** 的动态多智能体（Multi-Agent）编排框架。当前实现覆盖薄内核、动态递归分权、邮箱调度、OpenAI 兼容工具循环、CLI、工作区、快照与文件账本；不包含 Stage 4 的外部 Agent CLI、MCP 或 Web UI。
+**ClawMinions（虾兵蟹将）** 是一个已有 **TypeScript / Node.js 22+ 可运行 MVP** 的动态多智能体（Multi-Agent）编排框架。当前实现覆盖薄内核、动态递归分权、邮箱调度、OpenAI 兼容工具循环、按需延迟加载的零依赖 MCP 桥接、统一插件宿主（`ClawPlugin` / `CliRuntimeBridge`）、CLI、工作区、零拷贝 Git 快照与文件账本；不包含内置 Web UI。
 
 下文的理念与例子说明项目方向，不意味着所有远期设想均已落地。先运行可从 [MVP 快速开始](#mvp-quickstart) 入手；查源码从[开发指南](docs/DEVELOPER_GUIDE.md)和[文档导航](docs/README.md)入手。
 
@@ -87,7 +87,7 @@ ClawMinions 在价值取向上旗帜鲜明地偏向**释放模型潜力**与**�
 | 能力域 | 核心职责 | 刻意保持开放的部分 |
 | :--- | :--- | :--- |
 | **编排与演化层** | 承载初始总包，以及 Agent 动态创建、调整、裁撤其他 Agent 和**权限下放**的基础能力 | 团队结构形态、放权粒度、是否单兵或分层，均由模型动态决定 |
-| **能力与工具层** | 以插件化方式提供外部能力（文件、终端、MCP、自定义工具、乃至接入其他 Agent CLI） | 具体工具集、能力封装方式与裁剪策略，按需插拔 |
+| **能力与工具层** | 以插件化方式提供外部能力（文件、终端、MCP、自定义工具等） | 具体工具集、能力封装方式与裁剪策略，按需插拔 |
 | **协作与通信层** | 支撑多角色之间的信息传递、关系表达与上下文隔离，避免全员群聊造成噪音爆炸 | 通信原语、唤醒机制、消息格式与共享工作区约定，留待实测收敛 |
 | **模型与算力层** | 屏蔽不同模型服务商的差异，让不同角色能灵活选用不同能力与成本的模型 | 厂商接入、模型分组或调度策略，不写死固定档位 |
 | **兜底与观测层** | 提供轻量级回退（如快照/恢复）、异常止损，以及用于评估“快、准、省”的运行观测 | 具体的回滚介质、止损条件与指标面板，随实践按需扩展 |
@@ -138,7 +138,7 @@ ClawMinions 不会一次性按纸面文档“闭门造车”，而是采取**极
 
 ## 🚀 MVP 快速开始（TypeScript / Node.js 22+）
 
-仓库现提供薄内核、OpenAI 兼容工具循环、可下放的组织/工作区能力、CLI、透明账本和可选工作区快照。**不包含 Stage 4 的外部 Agent CLI、MCP 或 Web UI。** 核心机制不预设任何业务角色或团队流程。
+仓库现提供薄内核、OpenAI 兼容工具循环、可下放的组织/工作区/MCP 能力、CLI、根 SDK 导出、透明账本和可选工作区快照。**不包含内置 Web UI。** 核心机制不预设任何业务角色或团队流程。
 
 ```powershell
 npm install
@@ -149,18 +149,25 @@ npm run demo
 
 `npm run demo` 在 `.claw/experiments/` 写入三组**离线脚本化**实验（单兵、动态建队、递归分权）的产物与账本；无需 API Key。这些只验证运行机制，**不代表真实模型已通过任务质量/性价比验收**。
 
-### 配置真实模型
+### 配置真实模型与常用命令
 
 ```powershell
 Copy-Item claw.config.example.json claw.config.local.json
-# 修改模型名、baseUrl 与任意别名；允许不同 Minion 使用不同别名。
+# 修改模型名、baseUrl 与任意别名（如 planner / manager / worker）；
+# 思考等级（thinkingLevel / thinkingField）与专有参数（requestOptions）统一封装在别名配置中。
 $env:OPENAI_API_KEY = "your-secret"
 npm start -- --config claw.config.local.json --workspace . "你的目标"
 # 编译后也可以：
 node dist/cli/index.js --config claw.config.local.json "你的目标"
+
+# 跨进程断点续跑（支持 waiting 澄清答复、stopped 提预算续跑、completed 活体组织多轮续写）：
+node dist/cli/index.js resume latest --config claw.config.local.json "补充说明或新一轮目标"
+
+# 离线分析运行轨迹（输出终端并发泳道、Top 5 瓶颈步、KV 缓存骤降告警及可选单文件 HTML 甘特报告）：
+node dist/cli/index.js trace latest --html report.html
 ```
 
-配置中的 `apiKeyEnv` 指定读取哪个环境变量；本地无认证兼容服务可省略。CLI 启动时会先检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"` 或传 `--snapshot git-shadow`。`--help` 不访问模型；`--verbose` 输出轻量事件。
+配置中的 `apiKeyEnv` 指定读取哪个环境变量（自动加载当前目录 `.env`，不覆盖已有环境变量；本地无认证兼容服务可省略）。CLI 支持 `--opt=value`、`--` 结束选项模式、`--plugin <path>` 显式加载扩展模块与 `--plain` 强制纯文本静默模式，启动时会先静态校验配置字段并检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"`（或插件注册的自定义模式）或传 `--snapshot git-shadow`。若在配置中声明 `mcpServers`（支持 `stdio` 与 Streamable HTTP），工具默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销。未挂载 TUI 宿主或传入 `--plain` / 非 TTY 时，终端默认静默克制（仅输出澄清提问、最终交付正文和 3 行摘要），带时间戳的可读事件流始终落盘至 `.claw/runs/<runId>/run.log`（可用 `--log <path>` 额外同步、`--verbose` 实时镜像到 `stderr`）；`--help` 不访问模型。
 
 ### 真实黑盒测试环境（独立仓库 `clawminionstest`）
 
@@ -184,14 +191,14 @@ node ./scripts/project/list-runs.mjs
 
 ### 行为与边界
 
-- 所有 Minion 使用同一种数据类型与运行机制，但可独立选择模型别名。初始 Minion 持有已装配能力；子成员只能获得其创建者可转授的子集。创建者可将招人权连同必要能力继续下放。
-- 通信需先连通。有消息才唤醒，同一成员不会重入；空闲不调用模型。每个成员的系统提示末尾都附一句运行机制说明：不带工具调用的回复会结束本次唤醒，不要轮询别人的产出。未交付且全员休眠时，有限次唤醒初始成员接管，通知里附带各成员的状态和最后一句回复，然后明确止损。
-- 模型请求遇到 408/409/425/429/5xx（含 524）、连接错误或单次超时会有限重试（默认 2 次，指数退避，`Retry-After` 超过 `maxRetryDelayMs` 时直接失败）；凭据错误、普通 4xx、额度/账单类错误和无效响应不重试。重试本身也可能产生费用。
-- 成员唤醒失败（重试耗尽）时，已完成的步骤和收到的消息保留在它的历史里，成员进入 `failed` 并休眠，直到收到新消息；失败通知发给它的直接上级（上级已退役时向上找，最终是初始成员）。上级可发消息让它重试、用 `org.configure` 换模型，或用 `org.retire` 裁撤，裁撤会返回它未处理和处理中的消息以便转派。
-- `org.ask_user` 暂停并在终端接收答复，被暂停打断的成员在答复后会收到继续工作的提醒；非交互输入遇到澄清会以等待状态退出，不会伪报成功。`org.complete` 才是最终交付。
-- `maxMinions` / `maxConcurrent` / `maxTurns` / `maxTokens` / `warnTokens` / `maxDeadlockWakeups` 可配置；其中 `maxMinions` 限制整个运行期间的创建次数，退役不会补充额度。Token 达到 `warnTokens`（默认 `maxTokens` 的 80%）时提醒初始成员收尾；达到 `maxTokens` 后不再发起新的模型请求或唤醒，已在进行的这一步会做完（其中的 `org.send` 照常入队），然后停止。超出量以当时在途的请求为限，不是账单硬限额。
-- 文件与 Shell 输出有头尾截断，文件读取支持行区间，局部编辑上限为 16 MiB（大文件需分块或外部工具处理）。读取不存在的文件会提示“若在等别人产出，就结束本轮等消息”；同一次唤醒里连续 3 步只重复相同调用且结果不变时，本次唤醒自动暂停。Shell 支持超时/中止；**能力可见性不是 OS 沙箱**，请在适合任务的宿主环境执行。Shell/网络外部副作用无法靠文件快照撤销。
-- 每次 CLI 运行写入独立目录 `.claw/runs/<runId>/`（`events.jsonl`、`state.json`、`summary.json`，每条记录带 runId），`.claw/latest.json` 指向最近一次。`state.json` 可读组织/状态、仍在排队的消息和 dead letter；`summary.json` 汇总耗时、并发、模型请求数（按成员/模型）、重试次数、请求字节数、Token 与配置价格估算。Prompt/工具描述字符数为估算指标，不是精确 Token 分词。
-- `git-shadow` 不生成普通提交、不改分支或用户索引；仅工作区恰为 Git 根且检测可用时额外生成私有 tree，否则走目录备份。diff 是 A/M/D 摘要，不是完整 patch。恢复会撤销快照范围内新增文件，排除项与外部副作用不回退；`targetId` 只选择要清理的成员历史，不隔离共享文件。先在可丢弃工作区验证再用于重要文件。
+- 所有 Minion 使用同一种数据类型与运行机制，可独立选择用户在配置中自定义的模型别名（底层模型名、思考等级与专有请求参数均收敛在别名配置内，Agent 仅按别名职责调度）。初始 Minion 持有已装配能力；子成员只能获得其创建者可转授的子集，支持按需激活的延迟能力包（`bundle` / `cap.activate`）。
+- 通信需先连通（支持 ID 或唯一存活名称解析，以及 `org.send` 的 `toIds` 多播和 `yield: true` 汇报后即刻休眠）。支持 `org.spawn_team` 单次原子批量建队、前向互连、`start: "standby"` 0-Token 待命、`waitFor` / `org.wait`（支持 `all`/`any` 等待模式）、`manager` 移交与 `stepBack: true` 退居二线。有消息才唤醒，同一成员不会重入；空闲不调用模型。未交付且全员休眠时，有限次唤醒初始成员接管，通知里附带各成员状态和最后一句回复，然后明确止损。
+- `OpenAIAdapter` 默认启用 SSE 流式请求（支持 `stream: false` 与 JSON 回退），并内置可重置的分片空闲超时自愈（`streamIdleTimeoutMs`，默认 `90s`）。遇到 408/409/425/429/5xx（含 524）、连接错误、流静默假死或单次超时会有限重试（默认 2 次，指数退避，`Retry-After` 超过 `maxRetryDelayMs` 时直接失败）；凭据错误、普通 4xx、额度/账单类错误和无效响应不重试。重试本身也可能产生费用。
+- 成员唤醒失败（重试耗尽）时，已完成的步骤和收到的消息保留在它的历史里，成员进入 `failed` 并休眠，直到收到新消息；失败通知发给它的直接上级（上级已退役时向上找，最终是初始成员）；上游错误消息在落盘与通知前自动掩码常见 API Key / Bearer 凭据，且单步输出超长截断（`finish_reason=length`）保留已耗 Token 记账并先触发一次分块重试自愈。上级可发消息让它重试、用 `org.configure` 换模型或热重配 `waitFor`/`contacts`，或用 `org.retire` 裁撤（支持 `recursive: true` 一键递归裁撤整棵后代子树），裁撤会返回未处理和处理中的消息以便转派。
+- `org.ask_user` 暂停并在终端接收答复，被暂停打断的成员在答复后会收到继续工作的提醒；非交互输入遇到澄清会以等待状态退出（退出码 2），随后可通过 `clawminions resume <runDir|state.json|latest> "<answer>"` 跨进程恢复（完整保留 `waitStates` 与提问方等待态）。`org.complete` 才是最终交付，且若配置了客观验收门禁（`AcceptanceGate`：`requiredFiles` / `forbiddenPatterns` / `protectedPaths` / `command`），会先自动校验通过后才允许交付。
+- `maxMinions` / `maxConcurrent` / `maxTurns` / `maxTokens` / `warnTokens` / `maxDeadlockWakeups` 可配置（CLI 支持 `--max-tokens N` 覆盖）；其中 `maxMinions` 限制整个运行期间的创建次数，退役不会补充额度。预算阈值将服务商命中的 KV 前缀缓存（`cachedInputTokens`）按 `0.2x` 权重折算（账本 `usage.totalTokens` 保持 100% 原始精确统计）。达到 `warnTokens`（默认 `maxTokens` 的 80%）时提醒交付负责人收尾并在 wire 尾部动态展示实时剩额；达到 `maxTokens` 后不再发起新的模型请求或唤醒，已在进行的这一步做完后停止。超出量以当时在途的请求为限，不是账单硬限额。
+- 工作区提供 6 个能力（`read` / `write` / `edit` / `list` / `search` / `shell`），连续只读调用同轮并发执行，写/组织调用作为顺序屏障。文件读取带 1-based 行号并支持行区间；`workspace.write` / `workspace.edit` 采用同目录临时文件原子替换（`edit` 支持批量 `edits[]` 与 CRLF/LF 保留，上限 16 MiB）；写入/编辑支持按成员声明零拷贝虚拟写边界（`writablePaths`）及跨成员乐观并发冲突检测（CAS）；`workspace.shell` 在 Windows 下优先 Git Bash、其次 PowerShell（UTF-8）、最后回退 `cmd.exe`。**能力可见性与 `writablePaths` 均不是 OS 沙箱**，请在适合任务的宿主环境执行；Shell/网络外部副作用无法靠文件快照撤销。
+- 每次 CLI 运行写入独立目录 `.claw/runs/<runId>/`（`events.jsonl`、`run.log`、`state.json`、`summary.json`，每条记录带 runId），`.claw/latest.json` 指向最近一次，可用 `clawminions trace` 做离线泳道与 KV 缓存分析。`state.json` 可读组织/状态、等待拓扑、排队消息、dead letter 与文件归属，并可由 `clawminions resume` 恢复。`summary.json` 汇总耗时、并发、模型请求数（按成员/模型）、重试次数、请求字节数、Token（含 `cachedInputTokens` / `reasoningTokens`）与配置价格估算（支持 `cachedInputCostPerMillion` 缓存折扣单价）。
+- `git-shadow` 不生成普通提交、不改分支或用户索引；工作区恰为 Git 根且检测可用时直接利用 Git 对象库与私有 tree 零重复拷贝抓拍/恢复（非 Git 目录自动回退本地文件备份），默认自动淘汰超出上限的旧快照并响应 `AbortSignal`。diff 是 A/M/D 摘要，不是完整 patch。恢复会撤销快照范围内新增文件并重置 CAS 冲突状态，排除项与外部副作用不回退；`targetId` 只选择要清理的成员历史，不隔离共享文件。先在可丢弃工作区验证再用于重要文件。
 
 开发时以[开发指南](docs/DEVELOPER_GUIDE.md)为统一入口；其中记录真实默认值（例如工作区库默认输出 16000 字符、Shell 120000 ms，配置示例显式为 12000 / 30000）、测试覆盖和未实现边界。继续扩展前请先查[实现契约](docs/IMPLEMENTATION_CONTRACT.md)，真实模型验收按[实验床](experiments/README.md)记录，不把设想当现状。

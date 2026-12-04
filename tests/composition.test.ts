@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import * as rootBarrel from '../src/index.js';
 import { FileTelemetry } from '../src/adapters/telemetry/index.js';
+import { connectMcpCapabilities } from '../src/capabilities/mcp/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
+import { loadConfig } from '../src/cli/config.js';
 import { buildModelHints } from '../src/cli/index.js';
 import { analyzeRun, renderTraceHtml, renderTraceText } from '../src/cli/trace.js';
 import { Runtime } from '../src/core/runtime/index.js';
@@ -512,4 +517,273 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
   assert.match(gateErr, /protected file was modified: "app\.test\.mjs"/);
   assert.match(gateErr, /forbidden pattern .* matched in pkg\/math\.mjs:1/);
   assert.match(gateErr, /verification command "node app\.test\.mjs" failed/);
+});
+
+test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig rejects unknown keys, root barrel exports SDK, and MCP stdio/HTTP bridges lazy-activate via bundles', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-mcp-cfg-'));
+  let mcpHandle: Awaited<ReturnType<typeof connectMcpCapabilities>> | undefined;
+  let httpSrv: ReturnType<typeof createServer> | undefined;
+  t.after(async () => {
+    await mcpHandle?.close();
+    if (httpSrv) {
+      httpSrv.closeAllConnections();
+      await new Promise<void>(resolve => httpSrv!.close(() => resolve()));
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  // 1. Root barrel SDK check
+  assert.equal(rootBarrel.Runtime, Runtime);
+  assert.equal(rootBarrel.LlmRunner, LlmRunner);
+  assert.equal(rootBarrel.connectMcpCapabilities, connectMcpCapabilities);
+
+  // 2. Discounted cachedInputCostPerMillion in FileTelemetry
+  const telemetry = new FileTelemetry(dir, {
+    tiered: { inputCostPerMillion: 2, cachedInputCostPerMillion: 0.2, outputCostPerMillion: 8 },
+  });
+  // 1,000,000 input (800,000 cached @ $0.2 + 200,000 uncached @ $2 = $0.16 + $0.40 = $0.56) + 100,000 output @ $8 ($0.80) = $1.36
+  telemetry.emit({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'tiered',
+    usage: { inputTokens: 1_000_000, cachedInputTokens: 800_000, outputTokens: 100_000, totalTokens: 1_100_000 },
+  });
+  assert.ok(Math.abs(telemetry.summary().estimatedCost - 1.36) < 1e-9);
+
+  // 3. Strict unknown-key rejection in loadConfig
+  const badRootCfg = join(dir, 'bad-root.json');
+  await writeFile(badRootCfg, JSON.stringify({ defaultModel: 'a', models: { a: { model: 'x' } }, typoField: 123 }));
+  await assert.rejects(loadConfig(badRootCfg), /Unknown configuration key: typoField/);
+  const badModelCfg = join(dir, 'bad-model.json');
+  await writeFile(badModelCfg, JSON.stringify({ defaultModel: 'a', models: { a: { model: 'x', thinkingLevels: ['old'] } } }));
+  await assert.rejects(loadConfig(badModelCfg), /Unknown model configuration key: models\.a\.thinkingLevels/);
+
+  // 4. Zero-dependency MCP bridge over BOTH stdio subprocess and Streamable HTTP (SSE + mcp-session-id)
+  const stdioScript = join(dir, 'mock-mcp-stdio.mjs');
+  await writeFile(stdioScript, [
+    'import readline from "node:readline";',
+    'const rl = readline.createInterface({ input: process.stdin });',
+    'rl.on("line", line => {',
+    '  if (!line.trim()) return;',
+    '  const msg = JSON.parse(line);',
+    '  if (msg.id === undefined) return;',
+    '  if (msg.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2024-11-05", serverInfo: { name: "mock-stdio" } } }) + "\\n");',
+    '  else if (msg.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { tools: [{ name: "lookup", description: "Lookup doc", inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] }, annotations: { readOnlyHint: true } }] } }) + "\\n");',
+    '  else if (msg.method === "tools/call") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: `stdio:${msg.params.arguments.q}` }] } }) + "\\n");',
+    '});',
+  ].join('\n'), 'utf8');
+
+  let seenSessionHeader = '';
+  const httpServer = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const msg = JSON.parse(raw);
+    if (msg.method === 'initialize') {
+      res.setHeader('mcp-session-id', 'sess-42');
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05' } }));
+      return;
+    }
+    seenSessionHeader = String(req.headers['mcp-session-id'] ?? '');
+    if (msg.id === undefined) { res.statusCode = 202; res.end(); return; }
+    if (msg.method === 'tools/list') {
+      res.setHeader('content-type', 'text/event-stream');
+      res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'calc', description: 'Compute sum', inputSchema: { type: 'object', properties: { a: { type: 'number' }, b: { type: 'number' } } } }] } })}\n\n`);
+      return;
+    }
+    if (msg.method === 'tools/call') {
+      const { a, b } = msg.params.arguments;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: `sum=${a + b}` }] } }));
+      return;
+    }
+  });
+  httpServer.listen(0, '127.0.0.1'); await once(httpServer, 'listening');
+  httpSrv = httpServer;
+  const httpAddr = httpServer.address(); assert.ok(httpAddr && typeof httpAddr !== 'string');
+
+  const mcp = await connectMcpCapabilities({
+    docs: { command: process.execPath, args: [stdioScript] },
+    math: { url: `http://127.0.0.1:${httpAddr.port}/mcp` },
+  }, { workspace: dir });
+  mcpHandle = mcp;
+
+  assert.equal(mcp.capabilities.length, 2);
+  const docsTool = mcp.capabilities.find(c => c.name === 'mcp.docs.lookup')!;
+  const mathTool = mcp.capabilities.find(c => c.name === 'mcp.math.calc')!;
+  assert.equal(docsTool.bundle, 'docs');
+  assert.equal(docsTool.readOnly, true);
+  assert.equal(mathTool.bundle, 'math');
+  assert.equal(seenSessionHeader, 'sess-42');
+
+  // Verify deferred bundle integration: 0 MCP schemas on step 1 -> cap.activate({ bundle: "docs" }) -> execute on step 2!
+  const allCaps = [...createOrgCapabilities(), ...mcp.capabilities, createDiscoveryCapability()];
+  let step = 0;
+  const schemaCounts: number[] = [];
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      step++;
+      schemaCounts.push(req.capabilities.filter(c => c.name.startsWith('mcp.')).length);
+      if (step === 1) {
+        assert.match(req.messages[0]?.content ?? '', /Deferred capability bundles.*docs \(1 tools\), math \(1 tools\)/);
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'act', name: 'cap.activate', arguments: '{"bundle":"docs"}' }] },
+          usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+        };
+      }
+      if (step === 2) {
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'call-mcp', name: 'mcp.docs.lookup', arguments: '{"q":"claw"}' }] },
+          usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+        };
+      }
+      const mcpOut = req.messages.find(m => m.role === 'tool' && m.toolCallId === 'call-mcp')?.content ?? '';
+      return {
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'org.complete', arguments: JSON.stringify({ output: mcpOut }) }] },
+        usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
+      };
+    },
+  };
+  const runtime = new Runtime({ workspace: dir, capabilities: allCaps, runner: new LlmRunner(adapter) });
+  await runtime.start({
+    name: 'initial', model: 'm', instructions: 'use mcp',
+    capabilities: allCaps.map(c => ({ name: c.name, delegable: true, ...(c.bundle ? { deferred: true } : {}) })),
+  });
+  const runRes = await runtime.run();
+  assert.equal(runRes.status, 'completed');
+  assert.equal(runRes.output, 'stdio:claw');
+  assert.deepEqual(schemaCounts, [0, 1, 1], 'MCP tool schemas stay omitted until activated');
+  assert.equal(await mathTool.execute({ a: 19, b: 23 }, { minionId: 'm0', workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} }), 'sum=42');
+});
+
+test('workspace.denied & workspace.conflict emit structured events, FileTelemetry streams onPersistState, and ClawPlugin composes capabilities/snapshots/runners', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-plugin-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  // 1. Verify workspace.denied (B5) and workspace.conflict (B6)
+  const tracker = new WorkspaceTracker();
+  const wsCaps = createWorkspaceCapabilities({ tracker });
+  const writeTool = wsCaps.find(c => c.name === 'workspace.write')!;
+  const readTool = wsCaps.find(c => c.name === 'workspace.read')!;
+  const emittedWs: Array<{ type: string; minionId?: string; data?: Record<string, unknown> }> = [];
+  const makeCtx = (minionId: string, writablePaths?: string[]): CapabilityContext => ({
+    minionId,
+    workspace: dir,
+    signal: new AbortController().signal,
+    emit: ev => emittedWs.push({ type: ev.type, minionId, data: ev.data as Record<string, unknown> | undefined }),
+    runtime: {
+      get: () => ({ id: minionId, name: minionId, model: 'm', instructions: '', capabilities: [], status: 'running', history: [], writablePaths }),
+    } as any,
+  });
+
+  // Out-of-scope write -> emits workspace.denied before throwing
+  await assert.rejects(
+    writeTool.execute({ path: 'src/backend/db.ts', content: 'x' }, makeCtx('m-ui', ['src/frontend'])),
+    /writablePaths/,
+  );
+  const deniedEv = emittedWs.find(e => e.type === 'workspace.denied');
+  assert.ok(deniedEv);
+  assert.equal(deniedEv.minionId, 'm-ui');
+  assert.equal(deniedEv.data?.path, 'src/backend/db.ts');
+  assert.deepEqual(deniedEv.data?.writablePaths, ['src/frontend']);
+
+  // Concurrent CAS conflict -> emits workspace.conflict before throwing
+  await writeTool.execute({ path: 'shared.txt', content: 'v1\n' }, makeCtx('m-1'));
+  await readTool.execute({ path: 'shared.txt' }, makeCtx('m-2'));
+  await writeTool.execute({ path: 'shared.txt', content: 'v2 by m-1\n' }, makeCtx('m-1'));
+  await assert.rejects(
+    writeTool.execute({ path: 'shared.txt', content: 'stale overwrite\n' }, makeCtx('m-2')),
+    /modified by m-1/i,
+  );
+  const conflictEv = emittedWs.find(e => e.type === 'workspace.conflict');
+  assert.ok(conflictEv);
+  assert.equal(conflictEv.minionId, 'm-2');
+  assert.equal(conflictEv.data?.path, 'shared.txt');
+  assert.equal(conflictEv.data?.lastWriter, 'm-1');
+  assert.equal(conflictEv.data?.expectedVersion, 1);
+  assert.equal(conflictEv.data?.actualVersion, 2);
+
+  // 2. Verify FileTelemetry onPersistState (B4.2) and opt-in org.notify_user (P2.2)
+  const inMemoryStates: Array<Record<string, unknown>> = [];
+  const ledgerDir = join(dir, 'ledger');
+  const telemetry = new FileTelemetry(ledgerDir, {}, undefined, {
+    runId: 'run-live-1',
+    onPersistState: state => inMemoryStates.push(state as Record<string, unknown>),
+  });
+  telemetry.persistState({ rootId: 'minion-0', status: 'running' });
+  assert.equal(inMemoryStates.length, 1);
+  assert.equal(inMemoryStates[0]?.runId, 'run-live-1');
+  assert.equal(inMemoryStates[0]?.status, 'running');
+
+  assert.equal(createOrgCapabilities().length, 10, 'default org tool count must stay 10');
+  const notifyCap = rootBarrel.createNotifyUserCapability();
+  assert.equal(notifyCap.readOnly, true);
+  let notifiedMsg = '';
+  await notifyCap.execute({ message: 'Phase 1 schema ready' }, {
+    ...makeCtx('m-lead'),
+    emit: ev => { if (ev.type === 'user.notify') notifiedMsg = String(ev.data?.message ?? ''); },
+  });
+  assert.equal(notifiedMsg, 'Phase 1 schema ready');
+
+  // 3. Verify loadConfig accepts ui + plugins + custom plugin snapshot mode, and loadPluginModule + PluginRegistry lifecycle
+  const pluginPath = join(dir, 'custom-plugin.mjs');
+  await writeFile(pluginPath, `
+    export let disposed = false;
+    export default {
+      name: 'demo-extension',
+      setup(api) {
+        api.addCapability({
+          name: 'ext.echo',
+          bundle: 'ext',
+          description: 'Echo from plugin',
+          readOnly: true,
+          parameters: { type: 'object', properties: { msg: { type: 'string' } }, required: ['msg'] },
+          execute: async (args) => ({ echoed: args.msg }),
+        }, { immediate: true });
+        api.addSnapshotMode('mem-snap', () => ({
+          capture: async (label) => 'snap-' + (label || 'default'),
+          restore: async () => {},
+          diff: async () => 'M demo.txt',
+        }));
+        api.setRunner((defaultRunner) => ({
+          run: async (ctx) => {
+            ctx.emit({ type: 'plugin.hook', data: { actor: ctx.minion.name } });
+            return defaultRunner.run(ctx);
+          },
+        }));
+        return () => { disposed = true; };
+      }
+    };
+  `, 'utf8');
+
+  const cfgPath = join(dir, 'claw.ui.json');
+  await writeFile(cfgPath, JSON.stringify({
+    defaultModel: 'm',
+    models: { m: { model: 'gpt-test', baseUrl: 'http://127.0.0.1:9/v1' } },
+    snapshot: 'mem-snap',
+    plugins: [pluginPath],
+    ui: { preset: 'ocean', avatarPreset: 'kaomoji' },
+  }), 'utf8');
+  const loadedCfg = await loadConfig(cfgPath);
+  assert.deepEqual(loadedCfg.ui, { preset: 'ocean', avatarPreset: 'kaomoji' });
+  assert.deepEqual(loadedCfg.plugins, [pluginPath]);
+
+  const registry = new rootBarrel.PluginRegistry();
+  const mod = await rootBarrel.loadPluginModule(pluginPath);
+  await registry.apply(mod, loadedCfg, dir);
+  assert.equal(registry.capabilities.length, 1);
+  assert.equal(registry.immediateCapabilityNames.has('ext.echo'), true);
+  assert.equal(registry.snapshotModes.has('mem-snap'), true);
+  const snapAdapter = registry.snapshotModes.get('mem-snap')!(dir, loadedCfg);
+  assert.equal(await snapAdapter.capture('chk'), 'snap-chk');
+  const hookEvents: string[] = [];
+  const wrappedRunner = registry.buildRunner({ run: async () => ({ text: 'ok' }) }, {} as ModelAdapter, loadedCfg);
+  await wrappedRunner.run({
+    minion: { id: 'm0', name: 'root', model: 'm', instructions: '', capabilities: [], status: 'running', history: [] },
+    messages: [], capabilities: [], workspace: dir, signal: new AbortController().signal,
+    invoke: async () => ({}), drainMessages: () => [], emit: ev => hookEvents.push(ev.type),
+  });
+  assert.deepEqual(hookEvents, ['plugin.hook']);
+  await registry.dispose();
+  const importedPlugin = await import(new URL(`file:///${pluginPath.replace(/\\/g, '/')}`).href);
+  assert.equal(importedPlugin.disposed, true);
 });

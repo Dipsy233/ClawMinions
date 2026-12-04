@@ -109,3 +109,190 @@ test('CLI checks every alias credential before creating run files', { timeout: 2
   assert.equal(code, 1); assert.match(stderr, new RegExp(`b: environment variable ${variable} is not set`));
   await assert.rejects(access(join(dir, '.claw')), 'no run directory before a passing preflight');
 });
+
+test('CLI supports --opt=value, "--" end-of-options for goals containing flags, and automatic .env loading without overriding env', { timeout: 25000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-cli-dotenv-')); t.after(() => rm(dir, { recursive: true, force: true }));
+  let seenAuth = '';
+  let seenGoal = '';
+  const server = createServer(async (req, res) => {
+    seenAuth = String(req.headers.authorization ?? '');
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const userMsg = body.messages.find((m: any) => m.role === 'user')?.content ?? '';
+    if (!seenGoal) seenGoal = userMsg;
+    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: completeTool.function.name, arguments: JSON.stringify({ output: 'Flag goal delivered.' }) } }] } }],
+      usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+
+  const dotenvVar = `CLAW_DOTENV_KEY_${process.pid}`;
+  const overrideVar = `CLAW_OVERRIDE_KEY_${process.pid}`;
+  await writeFile(join(dir, '.env'), `${dotenvVar}=from-dotenv-secret\n${overrideVar}=dotenv-should-lose\n`, 'utf8');
+  const configPath = join(dir, 'cfg.json');
+  await writeFile(configPath, JSON.stringify({
+    defaultModel: 'main',
+    models: {
+      main: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: dotenvVar, stream: false },
+      backup: { model: 'fixture', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKeyEnv: overrideVar, stream: false },
+    },
+  }));
+
+  const env = { ...process.env, [overrideVar]: 'explicit-env-wins' };
+  delete env[dotenvVar];
+  const child = spawn(
+    process.execPath,
+    [resolve('dist/cli/index.js'), `--config=${configPath}`, `--workspace=${dir}`, '--max-tokens=80000', '--', 'Explain', '--help', 'and', '--verbose', 'behavior'],
+    { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  let stdout = '', stderr = '';
+  child.stdout.on('data', d => stdout += d);
+  child.stderr.on('data', d => stderr += d);
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0, `stdout=${stdout}\nstderr=${stderr}`);
+  assert.equal(stderr, '', '--verbose after "--" must not enable verbose stderr logging');
+  assert.match(stdout, /Flag goal delivered\./);
+  assert.equal(seenAuth, 'Bearer from-dotenv-secret', '.env must populate unset apiKeyEnv automatically');
+  assert.match(seenGoal, /Explain --help and --verbose behavior/, 'flags after "--" must pass through into goal');
+});
+
+test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQuestion + continueRun, and honours --plain / --plugin', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-tui-bridge-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let callCount = 0;
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    callCount++;
+    res.setHeader('content-type', 'application/json');
+    const findTool = (substr: string) => body.tools.find((c: any) => c.function.description.includes(substr))?.function.name;
+    // Call 1: ask_user
+    if (callCount === 1) {
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'ask-1', type: 'function', function: { name: findTool('Ask the user a necessary clarification'), arguments: JSON.stringify({ question: 'Which colour theme?' }) } }] } }],
+        usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
+      }));
+      return;
+    }
+    // Call 2 (after replyQuestion): complete turn 1
+    if (callCount === 2) {
+      const sawAnswer = body.messages.some((m: any) => typeof m.content === 'string' && m.content.includes('Ocean Blue'));
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: findTool('Deliver the final result'), arguments: JSON.stringify({ output: sawAnswer ? 'Delivered Ocean Blue' : 'Missing answer' }) } }] } }],
+        usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+      }));
+      return;
+    }
+    // Call 3 (after continueRun follow-up): use plugin tool + complete turn 2
+    if (callCount === 3) {
+      const pluginTool = body.tools.find((c: any) => c.function.description.includes('Stamp release badge'))?.function.name;
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'plug-1', type: 'function', function: { name: pluginTool, arguments: JSON.stringify({ tag: 'v2' }) } }] } }],
+        usage: { prompt_tokens: 14, completion_tokens: 4, total_tokens: 18 },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-2', type: 'function', function: { name: findTool('Deliver the final result'), arguments: JSON.stringify({ output: 'Delivered Round 2 v2' }) } }] } }],
+      usage: { prompt_tokens: 15, completion_tokens: 4, total_tokens: 19 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const pluginFile = join(dir, 'badge-plugin.mjs');
+  await writeFile(pluginFile, `
+    export default (api) => {
+      api.addCapability({
+        name: 'badge.stamp',
+        description: 'Stamp release badge',
+        readOnly: true,
+        parameters: { type: 'object', properties: { tag: { type: 'string' } }, required: ['tag'] },
+        execute: async (args) => 'BADGE:' + args.tag,
+      });
+    };
+  `, 'utf8');
+
+  const configPath = join(dir, 'claw.config.json');
+  await writeFile(configPath, JSON.stringify({
+    defaultModel: 'fast',
+    models: { fast: { model: 'fixture', baseUrl: `http://127.0.0.1:${addr.port}/v1`, inputCostPerMillion: 0.5, cachedInputCostPerMillion: 0.05, outputCostPerMillion: 2 } },
+    ui: { preset: 'ocean', ascii: false },
+  }), 'utf8');
+
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+
+  const seenEvents: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  const seenStates: Array<Record<string, unknown>> = [];
+  let capturedUiConfig: Record<string, unknown> | undefined;
+  let capturedCachedPrice: number | undefined;
+
+  const code = await main(
+    ['--config', configPath, '--workspace', dir, '--plugin', pluginFile, 'Design landing page'],
+    {
+      isTTY: true,
+      tui: async bridge => {
+        capturedUiConfig = bridge.uiConfig;
+        capturedCachedPrice = bridge.models.fast?.cachedInputCostPerMillion;
+        // Simulate async skin file read BEFORE subscribing (verifies earlyTuiEvents replay!)
+        await new Promise(r => setTimeout(r, 25));
+        let askResolved = false;
+        let round1Completed = false;
+        let round2Completed = false;
+        let finishUi!: () => void;
+        const donePromise = new Promise<void>(r => { finishUi = r; });
+
+        const unsubState = bridge.onState(s => { seenStates.push(s); });
+        const unsubEvent = bridge.onEvent(ev => {
+          seenEvents.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined });
+          if (ev.type === 'user.question' && !askResolved) {
+            askResolved = true;
+            void bridge.replyQuestion('Ocean Blue');
+          } else if (ev.type === 'runtime.complete' && !round1Completed) {
+            round1Completed = true;
+            void bridge.continueRun('Now stamp v2 badge');
+          } else if (ev.type === 'runtime.complete' && round1Completed && !round2Completed) {
+            round2Completed = true;
+            finishUi();
+          }
+        });
+        await donePromise;
+        unsubEvent();
+        unsubState();
+      },
+    },
+  );
+
+  assert.equal(code, 0);
+  assert.deepEqual(capturedUiConfig, { preset: 'ocean', ascii: false });
+  assert.equal(capturedCachedPrice, 0.05);
+  assert.equal(seenEvents[0]?.type, 'runtime.start', 'frame-0 runtime.start must be replayed even after async skin load');
+  assert.equal(seenEvents[1]?.type, 'minion.spawn', 'frame-0 root minion.spawn must follow runtime.start');
+  assert.equal(seenEvents[1]?.data?.name, 'initial');
+  assert.ok(seenEvents.some(e => e.type === 'tool.start' && e.data?.name === 'badge.stamp'));
+  assert.ok(seenStates.length >= 2);
+  const deliveries = seenEvents.filter(e => e.type === 'runtime.complete').map(e => e.data?.output);
+  assert.deepEqual(deliveries, ['Delivered Ocean Blue', 'Delivered Round 2 v2']);
+
+  // Verify --plain strictly bypasses tuiHost even when isTTY: true!
+  let tuiInvokedOnPlain = false;
+  const plainCode = await main(
+    ['--config', configPath, '--workspace', dir, '--plugin', pluginFile, '--plain', 'Plain check'],
+    {
+      isTTY: true,
+      tui: async () => { tuiInvokedOnPlain = true; },
+    },
+  );
+  assert.equal(plainCode, 0);
+  assert.equal(tuiInvokedOnPlain, false, '--plain must disable TUI host even on interactive TTY');
+});

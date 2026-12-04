@@ -16,8 +16,8 @@
 
 ## 当前范围
 
-仓库已有 TypeScript / Node.js 22+ 的 Stage 0–3 务实 MVP：薄内核、动态递归分权、事件驱动邮箱、OpenAI 兼容非流式工具循环、CLI、共享工作区、可选快照和文件账本。没有预设业务角色。
+仓库已有 TypeScript / Node.js 22+（当前基线 `v0.0.17`）的务实实现：薄内核、动态递归分权与自治团队编排（`org.spawn_team` / `waitFor` / `waitMode` / `standby` / `manager` / `org.retire(recursive)` / `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动邮箱、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 实时信号、只读并发、多模态 `contentParts`、KV 前缀缓存保活与固定步长折叠、JSON 参数修复、凭据掩码、`ModelErrorKind` 诊断分类与截断自愈）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`resume` 跨进程续跑与 `trace` 轨迹分析）、根 API barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。没有预设业务角色。
 
-Stage 4 的外部 Agent CLI、MCP、Web UI 尚未实现；也没有进程重启后的任务恢复、操作系统沙箱或真实模型质量/性价比结论。具体限制以[开发指南的边界](DEVELOPER_GUIDE.md#10-已知限制与证据边界)为准。
+内置 Web UI 尚未实现；也没有操作系统级沙箱、多租户或远程调度。具体限制以[开发指南的边界](DEVELOPER_GUIDE.md#10-已知限制与证据边界)为准。
 
 文档中的源码链接指向仓库当前版本；函数签名和行为变更时，请执行[维护清单](DEVELOPER_GUIDE.md#11-文档维护清单)，不要把计划中的能力写成已实现。

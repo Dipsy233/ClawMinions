@@ -6,10 +6,10 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`BoundedText`、`shellEnvironmentSummary`、文件路径检查、同路径内存串行队列、shell 生命周期 |
+| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测与改动追踪）、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
-| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件、shell 与快照回归测试 |
+| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、CRLF 区间读取、shell、零重复拷贝快照与 CAS 回归测试（共 7 项） |
 
 `Capability.execute(args, context)` 接收 `Record<string, unknown>`，返回 `Promise<unknown>`；本模块实际返回下文所列普通对象。`CapabilityContext` 含 `minionId`、`workspace`、`signal: AbortSignal`、`runtime: RuntimePort` 与 `emit(event)`。工作区工具使用 `workspace` / `signal`，不直接操作组织或发送 telemetry；调用层的事件见 [模型执行参考](MODELS.md) 与 [核心参考](CORE.md)。
 
@@ -33,6 +33,7 @@ const capabilities = createWorkspaceCapabilities({
 createWorkspaceCapabilities(options?: {
   maxOutputChars?: number;
   commandTimeoutMs?: number;
+  tracker?: WorkspaceTracker;
 }): Capability[]
 ```
 
@@ -40,23 +41,26 @@ createWorkspaceCapabilities(options?: {
 | --- | ---: | --- |
 | `maxOutputChars` | `16000` | 正的 JavaScript 安全整数；每个文本收集器保留的正文字符数，不含截断标记 |
 | `commandTimeoutMs` | `120000` | 正的安全整数；shell 默认超时，单次调用可用 `timeoutMs` 覆盖 |
+| `tracker` | 自动创建内部实例 | 可选共享 `WorkspaceTracker`，用于跨成员乐观并发冲突检测（CAS）、记录各成员 `touchedFiles`，以及与 `org.spawn(seedFiles)` / `org.restore` 联动 |
 
 校验不提供额外的定时器最大值保护；请使用 Node.js 定时器支持的实际范围，不要传入极大超时。计数单位是 JavaScript 字符串长度（UTF-16 code unit），不是字节或 token。
 
 所有 capability 的参数 schema 都是：`type: 'object'`、具体 `properties` / `required`、`additionalProperties: false`。字符串属性 schema 只有 `type: 'string'`，不隐含 `minLength`。正整数属性 schema 是 `{ type: 'integer', minimum: 1 }`。执行函数不运行通用 JSON Schema 验证器；它显式检查必需字符串和整数，不能把 schema 当作所有非法输入都会被拒绝的保证。例如可选布尔值只有严格 `=== true` 才启用；其他值虽不符合 schema，但直接调用时通常视为未启用。
 
-### 2.1 文件路径规则
+### 2.1 文件路径规则与 `writablePaths` 写边界
 
-文件 read/write/edit 与 list 起始路径使用同一个 `localPath`：
+文件 `read`/`write`/`edit`、`list` 与 `search` 使用同一个 `localPath`：
 
-1. `realpath(context.workspace)` 得到实际根目录，再用 `path.resolve(root, input)` 解析输入；允许根内绝对路径和相对路径。
-2. 拒绝解析到根目录外的路径；拒绝任何 `.git` 路径分段。Windows 对 `.git` 比较不区分大小写，并拒绝相对路径中含 `:` 的备用数据流形式。
-3. 对目标或最近已存在的祖先调用 `realpath`，拒绝符号链接解析到根外或 `.git` 的情况。仅 `ENOENT` 时向上寻找祖先；其他文件系统错误直接抛出。
+1. `realpath(context.workspace)` 得到实际根目录，再用 `path.resolve(root, input)` 解析输入；允许根内绝对路径和相对路径（越界报错明确提示使用工作区相对路径，如 `"file.md"` 而非 `"/file.md"`）。
+2. 拒绝解析到根目录外的路径；拒绝任何 `.git` 或 `.claw` 路径分段（防止模型将临时文件写入运行账本）。Windows 对保留目录名比较不区分大小写，并拒绝相对路径中含 `:` 的备用数据流形式。
+3. 对目标或最近已存在的祖先调用 `realpath`，拒绝符号链接解析到根外或 `.git`/`.claw` 的情况。仅 `ENOENT` 时向上寻找祖先；其他文件系统错误直接抛出。
 4. 返回原解析路径用于后续操作，而非将路径锁定或隔离。根内普通符号链接可被文件操作跟随，仍有检查与使用之间的竞态。
 
-`workspace.read`、`workspace.edit` 的目标文件和 `workspace.list` 的目录不存在（ENOENT）时，错误改写为 `Not found: <path>. If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.`，提示模型结束本轮、等消息，而不是在同一次 wake 里反复读取。不存在的工作区根、权限不足、对目录读文件等其他情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
+**零拷贝虚拟写边界（`MinionSpec.writablePaths`）**：当当前成员配置了非空 `writablePaths`（相对 POSIX 路径/目录前缀/glob，支持 `!` 排除项，如 `["packages/query/**", "!**/*.test.mjs"]`），`workspace.write` 与 `workspace.edit` 在写入前先经 `isPathAllowedByScope` 本地校验，越界即发出 `workspace.denied`（`{ path, writablePaths }`）并毫秒级拦截拒绝（不阻止只读 `read`/`list`/`search`）；同理，当 `WorkspaceTracker` 检测到文件自当前成员上次读取后已被其他成员更新，会先发出 `workspace.conflict`（`{ path, lastWriter, expectedVersion, actualVersion }`）再拒绝写入。这是编排层防踩踏软边界，**不能限制 `workspace.shell` 内的宿主机写操作**。
 
-### 2.2 `workspace.read`
+`workspace.read`、`workspace.edit` 的目标文件和 `workspace.list`/`search` 的路径不存在（ENOENT）时，错误改写为 `Not found: <path>. If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.`，提示模型结束本轮、等消息，而不是在同一次 wake 里反复读取。不存在的工作区根、权限不足、对目录读文件等其他情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
+
+### 2.2 `workspace.read`（`readOnly: true`）
 
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
@@ -64,7 +68,7 @@ createWorkspaceCapabilities(options?: {
 | `startLine: integer >= 1` | 否 | `1`，行号从 1 开始 |
 | `endLine: integer >= 1` | 否 | `Number.MAX_SAFE_INTEGER`，含末行 |
 
-拒绝 `endLine < startLine`。读取使用 UTF-8 流，不先把全文件读入内存；按 `\n` 分行，CRLF 中的 `\r` 会保留。正文没有自动添加行号。超过 `endLine` 后结束流；读取至文件末尾时不另外扫描统计总行数。
+拒绝 `endLine < startLine`。读取使用 UTF-8 流，不先把全文件读入内存；正确处理跨 chunk 拆分的 CRLF 与无尾随换行符的末行，并为每行附加 **1-based 行号前缀**（`N| text`）。超过 `endLine` 后结束流；读取完成后向 `WorkspaceTracker` 登记当前成员的已读版本（`recordRead`）。
 
 ```json
 { "path": "notes/task.txt", "startLine": 2, "endLine": 4 }
@@ -76,13 +80,13 @@ createWorkspaceCapabilities(options?: {
 {
   path: string;       // 调用者原始 path
   startLine: number;  // 请求值或默认值
-  endLine: number;    // Math.min(当前读取行计数, 请求末行)，不是文件总行数
-  content: string;
+  endLine: number;    // 实际读取到的末行（越过 EOF 时不夸大）
+  content: string;    // 带 "N| " 行号前缀的正文
   truncated: boolean;
 }
 ```
 
-请求起行在 EOF 之后时，`content` 可以为空，返回的 `endLine` 也可能小于 `startLine`。大文件/超长单行仍通过 `BoundedText` 保留头尾；提示使用 `startLine/endLine` 缩小范围。已取消的 signal 在开始时抛出；读取中取消由文件流处理。
+请求起行在 EOF 之后时，`content` 可以为空。大文件/超长单行仍通过 `BoundedText` 保留头尾；提示使用 `startLine/endLine` 缩小范围。已取消的 signal 在开始时抛出；读取中取消由文件流处理。
 
 ### 2.3 `workspace.write`
 
@@ -91,28 +95,29 @@ createWorkspaceCapabilities(options?: {
 | `path: string` | 是 | 工作区内目标文件 |
 | `content: string` | 是 | UTF-8 全量内容；允许空字符串 |
 
-创建父目录，直接覆盖目标文件；不是 append、不是原子 rename 写入，也没有覆盖确认。返回 `{ written: true, bytes: Buffer.byteLength(content) }`，其中 `bytes` 是 UTF-8 编码字节数。不回显正文，没有本模块设置的内容大小上限。开始及 `writeFile` 使用 signal；目录创建本身不接收 signal。
+先校验 `writablePaths` 写边界，并在同路径内存串行队列（`withFileMutationQueue`）内执行：先由 `WorkspaceTracker.assertFreshForWrite` 检查该文件自当前成员上次读取以来是否被其他成员修改过（若过期则拒绝并提示重新 `workspace.read`），再创建父目录、经同目录临时文件（`.claw-tmp-*`）原子 `rename` 替换目标文件（保留既有普通文件权限与工作区内符号链接，Windows 文件句柄冲突时回退直接覆盖），并登记新版本与 `touchedFiles`。不是 append。返回 `{ written: true, bytes: Buffer.byteLength(content), lines: number }`。不回显正文，没有本模块设置的内容大小上限。开始及写入使用 signal。
 
 ### 2.4 `workspace.edit`
 
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
 | `path: string` | 是 | 待编辑 UTF-8 文件 |
-| `oldText: string` | 是 | 非空精确匹配，不是正则表达式 |
-| `newText: string` | 是 | 替换正文；允许空字符串 |
+| `oldText: string` | 单处编辑时必需 | 非空精确匹配，不是正则表达式 |
+| `newText: string` | 单处编辑时必需 | 替换正文；允许空字符串 |
 | `replaceAll: boolean` | 否 | 默认只允许一个非重叠匹配；严格 `true` 时替换所有非重叠匹配 |
+| `edits: Array<{oldText, newText, replaceAll?}>` | 批量编辑时必需 | 同一文件的多处局部替换数组，按顺序在内存中原子应用（任一项失败不写入残缺文件），可替代顶层 `oldText`/`newText` |
 
-流程：检查文件大小 → 读完整文件 → 验证匹配 → 构造新正文 → 覆盖写入。
+流程：校验 `writablePaths` → 同路径串行队列 → `WorkspaceTracker` CAS 新鲜度检查 → 检查文件大小（≤ 16 MiB）→ 读完整文件 → 依次验证并应用全部替换（精确匹配失败时自动容忍 CRLF/LF 差异并保留原文件换行风格）→ 覆盖写入 → 登记新版本与 `touchedFiles`。
 
 - 大于 `16 * 1024 * 1024` 字节的输入文件拒绝；等于 16 MiB 可以读取。报错建议使用有针对性的 shell 脚本。
 - 空 `oldText` 报 `oldText must not be empty`。
 - 未找到报 `oldText not found; read the local range first`。
-- 默认模式发现第二个非重叠匹配时报歧义，要求扩大上下文或设置 `replaceAll`。匹配并不做换行标准化。
-- 成功返回 `{ edited: true, replacements: number }`；默认是 `1`，全部替换按 `split(oldText).length - 1` 计数。
+- 默认模式发现第二个非重叠匹配时报歧义，要求扩大上下文或设置 `replaceAll`。
+- 成功返回 `{ edited: true, replacements: number, lines: number }`。
 
-不是基于版本号的 compare-and-swap，不提供并发文件锁；读写之间其他进程的修改可能被覆盖。大小检查只限制原文件，替换结果可以更大。
+同一进程内通过内存串行队列 + `WorkspaceTracker` CAS 防止成员间并发静默覆盖（但不防进程外修改，不是 OS 文件锁）。大小检查只限制原文件，替换结果可以更大。
 
-### 2.5 `workspace.list`
+### 2.5 `workspace.list`（`readOnly: true`）
 
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
@@ -121,21 +126,37 @@ createWorkspaceCapabilities(options?: {
 
 使用 `opendir` 逐项遍历；顺序由文件系统提供，不做字母排序。输出为相对于起始目录的换行文本：目录加 `/`，符号链接加 ` [symlink]`。递归时不跟随遍历过程中发现的符号链接；起始路径本身仍先经过 `localPath`，因此可解析一个指向根内目录的符号链接。
 
-- `.git` 项完全不输出、不递归。
-- `.claw`、`node_modules`、`dist`、`build`、`coverage` 目录仍输出一行，但不进入递归。Windows 对这些名称使用小写比较。
+- `.git` 与 `.claw` 项完全不输出、不递归。
+- `node_modules`、`dist`、`build`、`coverage` 目录仍输出一行，但不进入递归。Windows 对这些名称使用小写比较。
 - 不使用 `.gitignore`，不会自动隐藏普通隐藏文件或凭据文件；这不是快照排除器。
 - 每个遍历项检查 signal；目录打开本身没有可取消参数。
 
-返回 `{ entries: string, content: string, count: number, truncated: boolean }`。`entries` 和 `content` 是相同文本，不是数组；`count` 是全部输出项数，即使正文截断仍继续扫描计数。截断时建议缩小 `path` 或关闭递归。
+返回 `{ entries: string, count: number, truncated: boolean }`（已移除早期重复的 `content` 字段以节省列表 Token）。`entries` 是换行分隔文本，不是数组；`count` 是全部输出项数，即使正文截断仍继续扫描计数。截断时建议缩小 `path` 或关闭递归。
 
-### 2.6 `workspace.shell`
+### 2.6 `workspace.search`（`readOnly: true`）
 
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
-| `command: string` | 是 | 直接交给 Node.js `spawn(..., { shell: true })` |
+| `pattern: string` | 是 | 非空字面量或正则表达式 |
+| `path: string` | 否 | 起始文件或目录，默认 `'.'` |
+| `regex: boolean` | 否 | 默认 `false`（字面量匹配）；`true` 按 `RegExp` 匹配 |
+| `caseSensitive: boolean` | 否 | 默认 `false`（不区分大小写） |
+| `maxMatches: integer >= 1` | 否 | 默认 `100` |
+
+零依赖递归扫描 UTF-8 文本文件：自动跳过 `.git`/`.claw`、符号链接、`node_modules`/`dist`/`build`/`coverage`、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
+
+### 2.7 `workspace.shell`
+
+| 参数 | 必需 | 默认/语义 |
+| --- | --- | --- |
+| `command: string` | 是 | 交由解析出的宿主 Shell 执行 |
 | `timeoutMs: integer >= 1` | 否 | 工厂 `commandTimeoutMs`，默认 120000 毫秒 |
 
-运行时设置 `cwd: context.workspace`，使用宿主平台默认 shell；Windows 不保证是 PowerShell。继承宿主环境，隐藏 Windows 控制台窗口，stdin 为 `ignore`，stdout/stderr 分别管道收集。没有交互输入、持久终端或会话环境；一次调用里的 `cd` / 环境修改不自动影响下一次调用。
+运行时设置 `cwd: context.workspace`：
+- **Windows**：按顺序自动解析 **Git Bash**（附 `MSYS_NO_PATHCONV=1`，避免路径自动转义并原生支持 POSIX 语法与 UTF-8）→ **PowerShell**（自动前置 UTF-8 输出编码）→ 回退系统默认 `cmd.exe`（`shell: true`）。工具描述通过 `shellEnvironmentSummary()` 明确告知当前 OS 与实际 Shell。
+- **非 Windows**：使用宿主默认 POSIX `sh`（`shell: true`, `detached: true`）。
+
+继承宿主环境，隐藏 Windows 控制台窗口，stdin 为 `ignore`，stdout/stderr 分别管道收集。没有交互输入、持久终端或会话环境；一次调用里的 `cd` / 环境修改不自动影响下一次调用。
 
 正常结束和超时/中途取消均 resolve：
 
@@ -159,7 +180,7 @@ createWorkspaceCapabilities(options?: {
 - 首次停止请求后最多再等约 2 秒，销毁 stdout/stderr 管道并以 `exitCode: null` 收口；这是 best-effort 清理，不保证所有逃逸进程已消失。
 - stdout/stderr 各自独立保留至 `maxOutputChars` 的头尾正文；不会因为输出量大而自动杀命令，只丢弃中间已收集文本，命令仍可占用 CPU、I/O、磁盘直至退出或被停止。
 
-### 2.7 `BoundedText` 导出
+### 2.8 `BoundedText` 导出
 
 ```ts
 new BoundedText(limit: number)
@@ -171,7 +192,7 @@ collector.text(guidance?: string): string
 
 工厂会验证正整数，但直接构造 `BoundedText` 不额外校验。正文保留前 `ceil(limit / 2)` 与后 `floor(limit / 2)` 个字符；未超限时按原顺序还原，超限时插入省略字符数和下一步提示。标记文本在预算之外，因此返回字符串不保证 `length <= limit`。limit 为 1 时只能保留头部一个字符。
 
-文件读取、目录列表和每个 shell 输出流均使用该机制；stdout 与 stderr 合计正文预算可达两倍 `maxOutputChars`。收集器不累积全部历史输出，但单次流 chunk 和字符串拼接仍有临时内存。列表返回重复的 `entries/content`，序列化后也会重复正文；不能把该选项理解为完整 JSON 返回值或模型 token 的硬上限。
+文件读取、目录列表、文本搜索和每个 shell 输出流均使用该机制；stdout 与 stderr 合计正文预算可达两倍 `maxOutputChars`。收集器不累积全部历史输出，但单次流 chunk 和字符串拼接仍有临时内存；不能把该选项理解为完整 JSON 返回值或模型 token 的硬上限。
 
 ## 3. 快照工厂与抽象 API
 
@@ -187,16 +208,20 @@ await snapshot.restore(id);
 ```
 
 ```ts
-createSnapshotAdapter(workspace: string, mode: 'noop' | 'git-shadow'): SnapshotAdapter
+createSnapshotAdapter(
+  workspace: string,
+  mode: 'noop' | 'git-shadow',
+  options?: { maxSnapshots?: number; exclude?: string[] },
+): SnapshotAdapter
 
 interface SnapshotAdapter {
-  capture(label?: string): Promise<string>;
-  restore(id: string): Promise<void>;
-  diff(id: string): Promise<string>;
+  capture(label?: string, signal?: AbortSignal): Promise<string>;
+  restore(id: string, signal?: AbortSignal): Promise<void>;
+  diff(id: string, signal?: AbortSignal): Promise<string>;
 }
 ```
 
-工厂同步返回适配器；路径存在性等检查在异步操作时进行。未知 mode 抛出 `Unknown snapshot mode: ...`。快照 API 没有 `AbortSignal` 参数，也没有通用超时；只有内部单个 Git 命令有 30 秒超时。
+工厂同步返回适配器；路径存在性等检查在异步操作时进行。未知 mode 抛出 `Unknown snapshot mode: ...`。`capture`/`restore`/`diff` 均接受可选合作式 `AbortSignal`（`org.snapshot/diff/restore` 自动传入 `ctx.signal`），且内部单条 Git 命令另有 30 秒超时保护；`maxSnapshots` 默认保留最近 `20` 个快照目录（`0` 关闭自动淘汰），`exclude` 可追加排除路径段名。
 
 同一个本地快照适配器实例用 Promise 队列串行执行 capture/restore/diff，一项失败不会永久阻断后续项。不同实例、shell、其他文件写入者不共享锁。建议调用方在捕获/恢复期间自行停止会改工作区的其他任务。
 
@@ -210,14 +235,13 @@ interface SnapshotAdapter {
 
 ### 3.2 `git-shadow` 的实际流程
 
-此模式实际总是先做本地文件备份，再根据工作区是否为 Git 仓库根目录选择是否额外生成 Git 树；恢复与 diff 均依赖本地备份/manifest，不依赖树对象。
+此模式根据工作区是否恰为 Git 仓库根目录自动分流：**在 Git 根目录下直接利用 Git 对象库与私有索引零重复拷贝抓拍与恢复（不在 `.claw/snapshots/` 下重复拷贝整套工作区普通文件）**；非 Git 目录或 Git 子目录自动回退为本地文件备份（`kind: 'backup'`）。
 
 1. `realpath(workspace)`；建立真实目录 `.claw/snapshots`。`.claw` 或 `.claw/snapshots` 若为符号链接或非目录则拒绝，防止把运行态存储重定向出去。
-2. 生成 `snapshot-<UUID>` 目录；扫描未排除项，记录普通文件、目录和符号链接，按相对路径排序。符号链接只 `readlink` 记录目标，不递归跟随；其他特殊文件类型不捕获。
-3. 每个普通文件复制到快照目录的 `file-<扫描索引>`，对备份文件流式计算 SHA-256。目录可为空；符号链接只记入 manifest。
-4. 用 `git rev-parse --show-toplevel` 检查是否恰好为该实际工作区根。不是仓库根、普通非 Git 目录、Git 不可用或探测失败均使用 `kind: 'backup'` 的本地备份回退。Git 子目录工作区不会自动扩展到整个父仓库。
-5. 若是仓库根，设独立 `GIT_INDEX_FILE=<快照目录>/index`，依次 `read-tree --empty`、`hash-object -w`、`update-index -z --index-info`、`write-tree`。文件 blob 来自刚复制的备份；符号链接 blob 来自目标字符串。Git 模式为 `120000` / `100755` / `100644`。成功后删除私有 index，manifest 保留 tree ID。
-6. 写 `manifest.json`，返回 ID。过程中抛错会删除该快照目录；已经写入 Git 对象库的 blob/tree 可能仍存在。
+2. 生成 `snapshot-<UUID>` 目录；用 `git rev-parse --show-toplevel` 探测是否恰好为该实际工作区根；扫描未排除项，记录普通文件、目录和符号链接，按相对路径排序。符号链接只 `readlink` 记录目标，不递归跟随；其他特殊文件类型不捕获。
+3. **Git 根目录路径（`kind: 'git-shadow'`）**：对每个普通文件流式计算 SHA-256（`entry.hash`），设独立 `GIT_INDEX_FILE=<快照目录>/index`，先 `read-tree --empty`，再以单次批量 `git hash-object --no-filters -w --stdin-paths` 将普通文件原始字节（保留 CRLF/LF，不受 `core.autocrlf` 改写）写入 Git 对象库记录 `entry.blob`，符号链接写入目标字符串 blob，随后单次 `update-index -z --index-info` 与 `write-tree` 生成私有树对象并删除临时私有 index。快照目录内仅保存 `manifest.json`。
+4. **非 Git / 子目录回退路径（`kind: 'backup'`）**：每个普通文件复制到快照目录的 `file-<扫描索引>`，并对备份文件流式计算 SHA-256。
+5. 以 `manifest.json.tmp` 原子替换为 `manifest.json`，若超出 `maxSnapshots`（默认 20）则按修改时间淘汰最旧快照目录，最后返回 ID。过程中抛错会删除该快照目录；已经写入 Git 对象库的 blob/tree 可能仍存在。
 
 **不执行普通提交、不切分支、不改变 HEAD，也不接触用户真实 index。** 使用空私有索引，不要求已有 HEAD，因此支持 unborn 仓库，不需要配置 Git 作者身份。它会向 Git 对象数据库写入 blob/tree，因此“无痕”是指不污染提交历史/分支/用户索引，不是指仓库完全没有新对象。
 
@@ -229,7 +253,7 @@ interface SnapshotAdapter {
 
 | 类别 | 名称/规则 |
 | --- | --- |
-| 元数据、运行态与构建/依赖目录名 | `.git`、`.claw`、`node_modules`、`dist`、`build`、`coverage`、`.next`、`.venv`、`venv`、`__pycache__` |
+| 元数据、运行态与构建/依赖目录名 | `.git`、`.claw`、`node_modules`、`dist`、`build`、`coverage`、`.next`、`.turbo`、`.cache`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`（另支持 `exclude` 选项追加及跳过 `.claw-tmp-*` 原子写临时文件） |
 | 环境文件 | 所有以 `.env` 开头的名称，唯独 `.env.example` 例外 |
 | 后缀 | `.pem`、`.key`、`.log`、`.tsbuildinfo` |
 | 本地配置名 | `claw.config.local.json` |
@@ -311,14 +335,19 @@ D removed.txt
 
 ## 4. 验证映射与未覆盖边界
 
-[workspace.test.ts](../../tests/workspace.test.ts) 当前有四个命名测试：
+[workspace.test.ts](../../tests/workspace.test.ts) 当前有 **7 个**命名测试：
 
 | 测试名 | 自动断言覆盖 |
 | --- | --- |
-| `file capabilities support exact edit, ranged reads and bounded head-tail output` | 写文件、行范围读取、精确编辑及找不到时拒绝、大文件头尾截断、目录列表 |
+| `file capabilities support exact edit, ranged reads and bounded head-tail output` | 写文件、1-based 行号范围读取、精确/批量编辑及找不到时拒绝、大文件头尾截断、目录列表与文本搜索 |
+| `ranged reads normalize split CRLF and count an unterminated last line` | 跨 chunk 拆分的 CRLF 归一化与无尾随换行末行计数 |
 | `shell truncates stdout/stderr, enforces timeout and accepts abort` | 两个流截断、命令超时及时收口、执行前已 abort |
 | `git-shadow captures/restores tracked, dirty and untracked files without branch/index changes` | 独立已提交仓库内 staged+unstaged+untracked、捕获前后 index 字节、HEAD/分支/提交数不变、恢复新增删除、`.env` 排除 |
 | `snapshots support unborn Git, non-Git fallback and explicit noop` | unborn 初始暂存文件、index 字节保持、普通非 Git 目录备份、noop 不改工作区 |
+| `WorkspaceTracker enforces optimistic conflict detection (CAS) across minions and tracks touched files` | 跨成员过期写/编辑冲突拦截、重读后放行、改动文件清单追踪与回滚后重置 |
+| `atomic workspace writes clean up temp files and zero-copy git-shadow preserves CRLF, honours exclude/maxSnapshots GC, and respects AbortSignal` | 原子写无残留临时文件、`git-shadow` 零重复拷贝备份、`core.autocrlf=true` 下 CRLF 字节级保真还原、自定义 `exclude`、`maxSnapshots` 自动淘汰与 `AbortSignal` 取消 |
+
+另在 [composition.test.ts](../../tests/composition.test.ts) 中覆盖了 `writablePaths` 虚拟写边界与 `AcceptanceGate`（含 `protectedPaths` SHA-256 防篡改校验），以及 `seedFiles` 对 CAS 已读版本的预热。
 
 运行：
 

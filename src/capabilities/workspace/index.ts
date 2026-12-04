@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { accessSync, constants, createReadStream } from 'node:fs';
-import { mkdir, opendir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, opendir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
 
@@ -48,6 +48,37 @@ const RESERVED_DIRS = new Set(['.git', '.claw']);
 const IGNORED_TREE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
+const isTempArtifact = (name: string): boolean => (process.platform === 'win32' ? name.toLowerCase() : name).startsWith('.claw-tmp-');
+
+let atomicWriteSeq = 0;
+/** Write via a sibling temp file + rename so concurrent readers never observe half-written files; preserves symlinks and Windows locks. */
+async function atomicWriteUtf8(filePath: string, content: string, signal: AbortSignal): Promise<void> {
+  checkAbort(signal);
+  const existing = await lstat(filePath).catch(() => null);
+  if (existing?.isSymbolicLink()) {
+    await writeFile(filePath, content, { encoding: 'utf8', signal });
+    return;
+  }
+  const mode = existing?.isFile() ? (existing.mode & 0o777) : undefined;
+  const tmp = path.join(path.dirname(filePath), `.claw-tmp-${process.pid}-${Date.now()}-${++atomicWriteSeq}`);
+  try {
+    await writeFile(tmp, content, { encoding: 'utf8', signal, ...(mode !== undefined ? { mode } : {}) });
+    try {
+      await rename(tmp, filePath);
+    } catch (renameError) {
+      const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+        await rm(tmp, { force: true }).catch(() => {});
+        await writeFile(filePath, content, { encoding: 'utf8', signal });
+        return;
+      }
+      throw renameError;
+    }
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
+}
 
 export async function localPath(workspace: string, input: string): Promise<string> {
   const root = await realpath(workspace);
@@ -200,11 +231,22 @@ export class WorkspaceTracker {
     if (entry) entry.seenBy.set(minionId, entry.version);
   }
 
-  assertFreshForWrite(resolvedPath: string, rawPath: string, minionId: string): void {
+  assertFreshForWrite(
+    resolvedPath: string,
+    rawPath: string,
+    minionId: string,
+    onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
+  ): void {
     const entry = this.files.get(this.key(resolvedPath));
     if (!entry || entry.lastWriter === minionId) return;
     const seen = entry.seenBy.get(minionId) ?? 0;
     if (seen < entry.version) {
+      onConflict?.({
+        path: entry.relPath || rawPath,
+        lastWriter: entry.lastWriter,
+        expectedVersion: seen,
+        actualVersion: entry.version,
+      });
       throw new Error(
         `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
       );
@@ -311,7 +353,7 @@ export async function snapshotProtectedDigests(
     for await (const entry of await opendir(dir)) {
       checkAbort(signal);
       const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-      if (RESERVED_DIRS.has(comparableName) || entry.isSymbolicLink()) continue;
+      if (RESERVED_DIRS.has(comparableName) || isTempArtifact(entry.name) || entry.isSymbolicLink()) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
@@ -329,12 +371,22 @@ export async function snapshotProtectedDigests(
 function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void {
   const scope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
   if (scope?.length && !isPathAllowedByScope(relPosixPath, scope)) {
+    ctx.emit?.({
+      type: 'workspace.denied',
+      minionId: ctx.minionId,
+      data: { path: relPosixPath, writablePaths: [...scope] },
+    });
     throw new Error(
       `Write scope violation: "${relPosixPath}" is outside your assigned writablePaths [${scope.join(', ')}]. Stay within your assigned scope or report to your manager.`,
     );
   }
   const gate = ctx.runtime?.getGate?.();
   if (gate?.protectedPaths?.length && gate.protectedPaths.some(pat => matchesPathPattern(relPosixPath, pat))) {
+    ctx.emit?.({
+      type: 'workspace.denied',
+      minionId: ctx.minionId,
+      data: { path: relPosixPath, writablePaths: scope ? [...scope] : [], protectedPaths: [...gate.protectedPaths] },
+    });
     throw new Error(
       `Protected path violation: "${relPosixPath}" is locked by acceptance gate protectedPaths [${gate.protectedPaths.join(', ')}] and must not be modified.`,
     );
@@ -419,9 +471,11 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
-        tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
+        tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
+          ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
+        });
         await mkdir(path.dirname(file), { recursive: true });
-        await writeFile(file, content, { encoding: 'utf8', signal: ctx.signal });
+        await atomicWriteUtf8(file, content, ctx.signal);
         tracker.recordWrite(file, rel, ctx.minionId);
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
@@ -458,7 +512,9 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
-        tracker.assertFreshForWrite(file, rawPath, ctx.minionId);
+        tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
+          ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
+        });
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
@@ -488,7 +544,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
             throw new Error('oldText not found; read the local range first');
           }
         }
-        await writeFile(file, current, { encoding: 'utf8', signal: ctx.signal });
+        await atomicWriteUtf8(file, current, ctx.signal);
         tracker.recordWrite(file, rel, ctx.minionId);
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
@@ -502,7 +558,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         for await (const entry of await opendir(directory)) {
           checkAbort(ctx.signal);
           const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-          if (RESERVED_DIRS.has(comparableName)) continue;
+          if (RESERVED_DIRS.has(comparableName) || isTempArtifact(entry.name)) continue;
           const name = prefix + entry.name;
           output.add(`${name}${entry.isDirectory() ? '/' : entry.isSymbolicLink() ? ' [symlink]' : ''}\n`);
           count++;
@@ -565,7 +621,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           if (limitHit) return;
           checkAbort(ctx.signal);
           const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
-          if (RESERVED_DIRS.has(comparableName) || entry.isSymbolicLink()) continue;
+          if (RESERVED_DIRS.has(comparableName) || isTempArtifact(entry.name) || entry.isSymbolicLink()) continue;
           const full = path.join(directory, entry.name);
           if (entry.isDirectory()) {
             if (!IGNORED_TREE_DIRS.has(comparableName)) await walk(full);
