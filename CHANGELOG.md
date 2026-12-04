@@ -5,7 +5,7 @@
 ## 未发布
 
 - **TUI 改为「单对话 + / 命令」，界面文案可切换语言与风格（均为纯前端显示，不进入模型输入输出与运行账本）**：
-  - **默认 inline 布局**：对话直接写入终端滚动区（可原生滚动、复制，退出后保留），底部只重绘输入行、状态行（小船 + 状态 + 用时/费用/预算 + 船员一览）与提示行；输入 `/` 弹出命令补全（`Tab` 补全）：`/crew` `/stats` `/files` `/group` `/dashboard` 以浮层打开原全屏面板（`Esc` 返回对话），`/style ship|plain`、`/language zh|en`、`/theme <name>` 即时切换并写入 `~/.clawminions/ui.json`，`/help`、`/exit`；所有按键归输入框，不再有单字母快捷键冲突；硬件光标停在输入处以便中文输入法候选框定位；
+  - **默认 inline 布局**：对话直接写入终端滚动区（可原生滚动、复制，退出后保留），底部只重绘输入行（仅提示符 ›，颜色与占位文字说明 Enter 的作用）和一行状态（小船 + 状态 + 用时 / 费用 / 预算 / 缓存命中 + 提示）；输入 `/` 弹出命令补全（`Tab` 补全）：`/crew` `/stats` `/files` `/group` `/dashboard` 以浮层打开原全屏面板（`Esc` 返回对话），`/style ship|plain`、`/language zh|en`、`/theme <name>` 即时切换并写入 `~/.clawminions/ui.json`，`/help`、`/exit`；所有按键归输入框，不再有单字母快捷键冲突；硬件光标停在输入处以便中文输入法候选框定位；
   - **原全屏看板保留**：`--dashboard` 或 `ui.layout: "dashboard"` 启用；
   - **文案包（`src/tui/i18n/words.ts`）**：中文 / English × 航海（ship，默认）/ 简洁（plain）四套，`ui.language`、`ui.style`、`CLAW_LANG`、`CLAW_STYLE` 可配置；reducer 改为存储与语言无关的 `Phrase`，切换后新旧事件统一按当前语言渲染；`labels.*` 覆盖仍优先于文案包；
   - **新项目提示**：首次在某个工作区打开时提示当前风格与 `/style`、`/language`（标记写入 `.claw/.style-tip`，每个项目只提示一次）；

@@ -12,7 +12,7 @@ import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
 import { truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import { rootId } from '../adapter/reduce.js';
 import { parseLanguage, parseStyle, type WordKey } from '../i18n/words.js';
-import { actorName, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
+import { actorName, itemText, renderAvatar, t } from './format.js';
 import { brandGlyph, runMeters, runStatusText, shortenPath, type PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
 import { renderExitReceipt } from './receipt.js';
@@ -124,26 +124,21 @@ export function renderLiveRegion(
   }
   lines.push(st.fg('border', '─'.repeat(Math.max(1, width - 1))));
 
-  const rootLabel = t(skin, 'role.root');
-  let label = '';
+  // Just the prompt glyph; its colour and the placeholder say what Enter will do.
   let role: 'waiting' | 'brand' | 'dim' = 'brand';
   let placeholder = t(skin, 'inl.phIdle');
   if (ctx.canReply) {
-    const who = actorName(v, v.question?.actorId, skin);
-    label = t(skin, 'inl.promptReply', { who });
     role = 'waiting';
-    placeholder = t(skin, 'inl.phWait', { who });
+    placeholder = t(skin, 'inl.phWait', { who: actorName(v, v.question?.actorId, skin) });
   } else if (ctx.canNote) {
-    label = t(skin, 'inl.promptNote');
-    placeholder = t(skin, 'inl.phRun', { who: rootLabel });
+    placeholder = t(skin, 'inl.phRun', { who: t(skin, 'role.root') });
   } else if (ctx.canFollowUp) {
-    label = t(skin, 'inl.promptNew');
     placeholder = t(skin, 'inl.phDone');
   } else {
     role = 'dim';
   }
   if (value.startsWith('/')) role = 'dim';
-  const promptText = `${label ? label + ' ' : ''}${g.prompt} `;
+  const promptText = `${g.prompt} `;
   const prompt = ` ${role === 'dim' ? st.dim(promptText) : st.bold(promptText, role)}`;
   const promptW = visWidth(prompt);
   const avail = Math.max(4, width - 2 - promptW);
@@ -157,16 +152,19 @@ export function renderLiveRegion(
   const cursorRow = lines.length;
   lines.push(`${prompt}${inputText}`);
 
-  const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
-  const head = ` ${boat} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}  ${st.dim('│')}`;
-  lines.push(`${head}${renderSquadStrip(v, skin, st, ctx.frame, Math.max(10, width - 1 - visWidth(head)))}`);
-
+  // One status line: boat · run status · time · cost · budget · cache hit, then hint / toast.
   const done = v.status === 'completed' || v.status === 'stopped';
-  lines.push(ctx.ctrlCArmed
-    ? st.bold(` ${t(skin, 'inl.ctrlc')}`, 'error')
+  const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
+  const members = Object.values(v.members);
+  const input = members.reduce((s, m) => s + m.usage.input, 0);
+  const cached = members.reduce((s, m) => s + m.usage.cached, 0);
+  const cache = input > 0 ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', Math.round((cached / input) * 100) + '%')}` : '';
+  const tail = ctx.ctrlCArmed
+    ? st.bold(t(skin, 'inl.ctrlc'), 'error')
     : ctx.toast
-      ? st.fg('brand', ` ✦ ${ctx.toast}`)
-      : st.dim(` ${t(skin, done ? 'inl.hintDone' : 'inl.hint')}`));
+      ? st.fg('brand', `✦ ${ctx.toast}`)
+      : st.dim(t(skin, done ? 'inl.hintDone' : 'inl.hint'));
+  lines.push(` ${boat} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}${cache}  ${st.dim('·')} ${tail}`);
 
   return { lines, cursor: { row: cursorRow, col: promptW + visWidth(before) } };
 }
