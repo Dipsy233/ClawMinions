@@ -35,11 +35,13 @@ interface ModelConfig {
   headers?: Record<string, string>;
   stream?: boolean;
   thinkingLevel?: string;
+  thinkingLevels?: string[];
   thinkingField?: string;
   requestOptions?: Record<string, unknown>;
 }
 interface ModelRequest {
   model: string;                 // 配置别名，不是 provider 的模型 ID
+  thinkingLevel?: string;        // 可选按成员覆盖；"none" 省略思考字段
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
   signal?: AbortSignal;
@@ -98,7 +100,7 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage }
 
 ### 2.3 请求体与 wire 工具名
 
-发送 `POST`，body 始终含 `{model, messages, stream:false}`；有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。如果模型配置了 `thinkingLevel`，adapter 按 `thinkingField`（默认 `reasoning_effort`）加入对应字段；`requestOptions` 中的 provider 专有字段会原样合并。思考等级和值、字段名均不做枚举或 provider 能力判断；未配置时不增加任何思考字段。
+发送 `POST`，body 始终含 `{model, messages, stream:false}`；有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。有效思考等级取 `request.thinkingLevel ?? config.thinkingLevel`：若非空且不为 `"none"`（忽略大小写），adapter 按 `thinkingField`（默认 `reasoning_effort`）加入对应字段；传 `"none"` 可为单个成员显式关闭额外推理字段；`requestOptions` 中的 provider 专有字段会原样合并。思考等级和值、字段名均不做枚举或 provider 能力判断；未配置时不增加任何思考字段。
 
 领域能力名可以含 `.`，provider 函数名则采用下列稳定转换：
 
