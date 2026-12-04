@@ -5,7 +5,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, renderFactMarks, renderAvatar, STATUS_TEXT, statusMark,
+  actorName, itemText, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
 } from './format.js';
 
 export type MemberSortMode = 'tree' | 'activity';
@@ -34,23 +34,9 @@ export function buildConvListIds(v: RunView, sortMode: MemberSortMode, glyphs: U
   return ['root', 'group', ...others];
 }
 
-function formatSysText(it: ConvItem, v: RunView, skin: UiSkin): string {
-  if (it.text === 'spawn_root') {
-    return `${skin.behavior.labels.rootName} 起航`;
-  }
-  if (it.text === 'spawn_child') {
-    const parent = actorName(v, it.from, skin);
-    const child = actorName(v, it.subjectId, skin);
-    const m = it.subjectId ? v.members[it.subjectId] : undefined;
-    const mod = m?.model ? ` (${m.model})` : '';
-    return `${child}${mod} 被捞上船了 · @${parent} 撒的网`;
-  }
-  if (it.text === 'retired') {
-    const actor = it.from ? `${actorName(v, it.from, skin)} 把 ` : '';
-    return `${actor}${actorName(v, it.subjectId, skin)} 丢到海里了`;
-  }
-  return it.text;
-}
+/** System/alert phrases that belong in the root conversation even when someone else triggered them. */
+const ROOT_SYS = new Set(['evt.rootStart', 'evt.gateSet', 'evt.gateCleared', 'evt.gatePassed', 'evt.snapshot']);
+const ROOT_ALERT = new Set(['evt.gateRejected', 'evt.stop', 'evt.fatal', 'evt.deadlock', 'evt.budgetWarn', 'evt.restore']);
 
 export function filterConvItems(v: RunView, conv: string): ConvItem[] {
   const rId = rootId(v);
@@ -60,13 +46,8 @@ export function filterConvItems(v: RunView, conv: string): ConvItem[] {
       i.kind === 'notify' ||
       i.kind === 'ask' ||
       i.kind === 'deliver' ||
-      (i.kind === 'sys' && (
-        i.text === 'spawn_root' ||
-        i.from === rId ||
-        i.text.includes('验货') ||
-        i.text.includes('抛锚')
-      )) ||
-      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.text.includes('验货') || i.text.includes('搁浅') || i.text.includes('钱袋') || i.text.includes('船票'))) ||
+      (i.kind === 'sys' && (i.from === rId || ROOT_SYS.has(i.phrase?.k ?? ''))) ||
+      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || ROOT_ALERT.has(i.phrase?.k ?? ''))) ||
       (i.from === rId && (i.kind === 'act' || i.kind === 'msg')),
     );
   }
@@ -88,7 +69,7 @@ interface DisplayEntry {
 function collapseItems(items: ConvItem[], foldActions: boolean, v: RunView, skin: UiSkin): DisplayEntry[] {
   const out: DisplayEntry[] = [];
   for (const it of items) {
-    const text = it.kind === 'sys' ? formatSysText(it, v, skin) : it.text;
+    const text = itemText(v, skin, it);
     if (foldActions && it.kind === 'act') {
       const prev = out[out.length - 1];
       if (prev && prev.kind === 'folded_acts' && prev.from === it.from) {
@@ -119,11 +100,12 @@ function renderEntryLines(
   const senderMember: Member | undefined = entry.from ? v.members[entry.from] : undefined;
   const av = renderAvatar(senderMember, v, skin, st);
   const who = actorName(v, entry.from, skin);
+  const verbatim = t(skin, 'chat.original');
 
   switch (entry.kind) {
     case 'user': {
       const toNote = entry.to && entry.to !== rId ? ` ${g.arrowRight} ${actorName(v, entry.to, skin)}` : '';
-      const hdr = padLeft(`${st.dim(time)} ${st.bold(skin.behavior.labels.youName + toNote, 'userText')}`, width);
+      const hdr = padLeft(`${st.dim(time)} ${st.bold(t(skin, 'role.you') + toNote, 'userText')}`, width);
       const wrapped = wrapAnsi(entry.text, Math.max(12, width - 6));
       return [
         hdr,
@@ -132,28 +114,28 @@ function renderEntryLines(
       ];
     }
     case 'notify': {
-      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · 进展 · 原文`)}`;
+      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.progress')} · ${verbatim}`)}`;
       const bar = st.fg('brand', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'ask': {
       const pausedCount = v.question?.interrupted.length ?? 0;
-      const pauseNote = pausedCount > 0 ? ` · 其余 ${pausedCount} 人已暂停` : '';
-      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · 请示船长 · 原文`)}${st.muted(pauseNote)}`;
+      const pauseNote = pausedCount > 0 ? ` · ${t(skin, 'chat.paused', { n: pausedCount })}` : '';
+      const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · ${t(skin, 'chat.ask')} · ${verbatim}`)}${st.muted(pauseNote)}`;
       const bar = st.fg('waiting', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('waiting', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'deliver': {
-      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · 靠岸交付 · 原文`)}`;
+      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · ${t(skin, 'chat.deliver')} · ${verbatim}`)}`;
       const bar = st.fg('done', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('done', l)}`);
       return [truncateAnsi(hdr, width), ...body, ''];
     }
     case 'msg': {
       const target = actorName(v, entry.to, skin);
-      const hdr = `${av}${st.bold(who)} ${st.dim(`${g.arrowRight} ${target} · ${time} · 原文`)}`;
+      const hdr = `${av}${st.bold(who)} ${st.dim(`${g.arrowRight} ${target} · ${time} · ${verbatim}`)}`;
       const bar = st.dim('│ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
       return [truncateAnsi(hdr, width), ...body, ''];
@@ -166,12 +148,7 @@ function renderEntryLines(
       if ((entry.count ?? 1) === 1) {
         return [truncateAnsi(st.dim(`  ${g.prompt} ${who}  ${entry.text}  (${time})`), width)];
       }
-      return [
-        truncateAnsi(
-          st.dim(`  ${g.foldClosed} ${who} ${entry.count} 个动作 · 最近 ${entry.text}  (f 展开)`),
-          width,
-        ),
-      ];
+      return [truncateAnsi(st.dim(`  ${g.foldClosed} ${who} ${t(skin, 'chat.folded', { n: entry.count ?? 1, last: entry.text })}`), width)];
     case 'warn':
       return wrapAnsi(`! ${who !== '?' ? who + ': ' : ''}${entry.text} (${time})`, width, '  ').map(l => st.fg('retry', l));
     case 'err':
@@ -201,8 +178,9 @@ function renderSidebar(
       const av = renderAvatar(r, v, skin, st);
       const mark = r ? st.status(r.status, statusMark(r, skin, frame)) : ' ';
       const askBang = v.status === 'waiting' && v.question?.actorId === rId ? ` ${st.bold('!', 'waiting')}` : '';
-      const line1 = ` ${av}${mark} ${st.bold(skin.behavior.labels.rootName, 'brand')}${askBang}`;
-      const sub = r?.stepBack ? `   ${st.dim(`${g.seals.stepBack} · 0 tok`)}` : r?.activity ? `   ${st.dim(r.activity)}` : '';
+      const line1 = ` ${av}${mark} ${st.bold(t(skin, 'role.root'), 'brand')}${askBang}`;
+      const act = renderPhrase(v, skin, r?.activity);
+      const sub = act ? `   ${st.dim(act)}` : '';
       const rawLines = sub ? [line1, sub] : [line1];
       rows.push({
         id,
@@ -212,14 +190,14 @@ function renderSidebar(
     }
     if (id === 'group') {
       const msgCount = v.items.filter(i => i.kind === 'msg').length;
-      const line = ` ${st.muted('#')} ${skin.behavior.labels.groupName} ${st.dim(`(${msgCount})`)}`;
+      const line = ` ${st.muted('#')} ${t(skin, 'role.group')} ${st.dim(`(${msgCount})`)}`;
       rows.push({
         id,
         lines: [selected ? st.selected(padRight(line, width)) : padRight(line, width)],
       });
       rows.push({
         id: '__hdr__',
-        lines: [padRight(st.dim(` ── ${skin.behavior.labels.crewName} (${Math.max(0, v.order.length - 1)}) ──`), width)],
+        lines: [padRight(st.dim(` ── ${t(skin, 'role.crew')} (${Math.max(0, v.order.length - 1)}) ──`), width)],
       });
       continue;
     }
@@ -231,14 +209,12 @@ function renderSidebar(
     const parentNote = m.parentId && m.parentId !== rId
       ? st.dim(` ${g.arrowLeft}${actorName(v, m.parentId, skin)}`)
       : '';
-    const seals = renderFactMarks(m, v, skin, st);
+    const facts = renderFactMarks(m, v, skin, st);
     const askBang = v.status === 'waiting' && v.question?.actorId === id ? ` ${st.bold('!', 'waiting')}` : '';
     const nameStr = m.status === 'retired' ? st.dim(m.name) : m.name;
-    const line1 = ` ${av}${mark} ${nameStr}${seals}${parentNote}${askBang}`;
-    const showSub = Boolean(m.activity) && m.status !== 'done' && m.status !== 'retired';
-    const rawLines = showSub
-      ? [line1, `   ${st.dim(m.activity!)}`]
-      : [line1];
+    const line1 = ` ${av}${mark} ${nameStr}${facts}${parentNote}${askBang}`;
+    const act = m.status !== 'done' && m.status !== 'retired' ? renderPhrase(v, skin, m.activity) : '';
+    const rawLines = act ? [line1, `   ${st.dim(act)}`] : [line1];
     rows.push({
       id,
       lines: rawLines.map(l => (selected ? st.selected(padRight(l, width)) : padRight(l, width))),
@@ -284,15 +260,14 @@ export function renderChatPanel(
   const m = conv !== 'root' && conv !== 'group' ? v.members[conv] : undefined;
   const header = (() => {
     if (conv === 'root') {
-      return ` ${st.bold(skin.behavior.labels.rootName, 'brand')} ${st.dim(`· 动作${foldActions ? '已折叠' : '已展开'} (f)`)}`;
+      return ` ${st.bold(t(skin, 'role.root'), 'brand')} ${st.dim(`· ${t(skin, foldActions ? 'chat.foldOn' : 'chat.foldOff')}`)}`;
     }
     if (conv === 'group') {
-      return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 船员之间的消息（只读）')}`;
+      return ` ${st.bold('# ' + t(skin, 'role.group'))} ${st.dim(`· ${t(skin, 'chat.groupHint')}`)}`;
     }
     if (m) {
-      const seals = renderFactMarks(m, v, skin, st);
       const scope = m.writablePaths.length ? ` · ${skin.glyphs.seals.writable} ${m.writablePaths.join(', ')}` : '';
-      return ` ${renderAvatar(m, v, skin, st)}${st.bold(m.name)}${seals} ${st.dim(`· ${m.model || '—'} · 上级 ${actorName(v, m.parentId ?? undefined, skin)} · ${STATUS_TEXT[m.status]}${scope}`)}`;
+      return ` ${renderAvatar(m, v, skin, st)}${st.bold(m.name)}${renderFactMarks(m, v, skin, st)} ${st.dim(`· ${m.model || '—'} · ${t(skin, 'chat.superior')} ${actorName(v, m.parentId ?? undefined, skin)} · ${statusText(skin, m.status)}${scope}`)}`;
     }
     return ` ${conv}`;
   })();
@@ -300,7 +275,7 @@ export function renderChatPanel(
   const entries = collapseItems(filterConvItems(v, conv), foldActions && conv === 'root', v, skin);
   const contentLines: string[] = [];
   if (m?.instructions) {
-    contentLines.push(st.dim('── 任务 (原文) ──'));
+    contentLines.push(st.dim(t(skin, 'chat.task')));
     for (const l of wrapAnsi(m.instructions, Math.max(12, mainW - 4))) {
       contentLines.push(`  ${st.muted(l)}`);
     }
@@ -326,7 +301,7 @@ export function renderChatPanel(
   ];
 
   if (clampedScroll > 0 && rightLines.length >= 3) {
-    const notice = ` ↓ 还有 ${clampedScroll} 行 · G 回到底部 `;
+    const notice = ` ${t(skin, 'chat.more', { n: clampedScroll })} `;
     const pad = Math.max(0, mainW - visWidth(notice));
     rightLines[rightLines.length - 1] = ' '.repeat(Math.floor(pad / 2)) + st.bold(notice, 'brand');
   }

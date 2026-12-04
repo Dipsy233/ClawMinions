@@ -11,36 +11,65 @@ import { DifferentialScreen } from '../term/screen.js';
 import { truncateAnsi } from '../term/width.js';
 import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
 import { rootId } from '../adapter/reduce.js';
-import { actorName, renderSquadStrip } from './format.js';
-import { renderTopBar, type PanelId } from './top-bar.js';
+import { actorName, renderSquadStrip, t } from './format.js';
+import { PANELS, renderTopBar, type PanelId } from './top-bar.js';
 import { buildConvListIds, renderChatPanel, SIDEBAR_MIN_WIDTH, type MemberSortMode } from './chat-panel.js';
 import { renderTreePanel } from './tree-panel.js';
 import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
+import type { RunView } from '../model/view-model.js';
 
-const PANELS: readonly PanelId[] = ['chat', 'tree', 'stats', 'diff'];
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
 const AVATAR_CYCLE = ['kaomoji', 'claw', 'minimal', 'none'] as const;
 /** Single-key shortcuts; any other printable key starts typing a message when input is possible. */
 const SHORTCUT_KEYS = new Set(['i', 'q', 'a', 'T', 'o', 'f', 'g', 'G', 't']);
 
-export async function runTuiApp(options: {
+export function windowTitle(v: RunView, skin: UiSkin): string {
+  const prefix = v.status === 'waiting'
+    ? t(skin, 'title.waiting')
+    : v.status === 'completed'
+      ? t(skin, 'title.done')
+      : v.status === 'running'
+        ? t(skin, 'title.running')
+        : '';
+  return `${prefix}ClawMinions${v.goal ? ' · ' + v.goal.slice(0, 32) : ''}`;
+}
+
+export function nextThemeName(current: string): string {
+  const names = listThemeNames();
+  return names[(names.indexOf(current) + 1) % names.length]!;
+}
+
+export interface TuiAppOptions {
   store: Store;
   source: RunSource;
   initialSkin: UiSkin;
-}): Promise<void> {
+  initialPanel?: PanelId;
+  initialConv?: string;
+  /**
+   * Opened from the inline chat (`/crew`, `/stats`, …): input stays owned by the caller, the source is
+   * neither started nor stopped, Esc / Ctrl+C / q return to the conversation and no receipt is printed.
+   */
+  embedded?: boolean;
+  /** Terminal streams (tests inject fakes). */
+  io?: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream };
+}
+
+/** Full-screen dashboard. Resolves with the (possibly re-themed) skin when the user leaves. */
+export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
   const { store, source } = options;
+  const embedded = Boolean(options.embedded);
   let skin: UiSkin = options.initialSkin;
   let styler: Styler = createStyler(skin);
 
-  const screen = new DifferentialScreen();
+  const screen = new DifferentialScreen(options.io?.stdout, options.io?.stdin);
   const keyParser = new KeyParser();
   const editor = new LineEditor();
   const diffCache = new DiffCache();
 
-  let panel: PanelId = 'chat';
-  let conv = 'root';
+  let panel: PanelId = options.initialPanel ?? 'chat';
+  let conv = options.initialConv ?? 'root';
   let sortMode: MemberSortMode = skin.behavior.defaultSort;
   let foldActions = true;
   let chatScroll = 0;
@@ -60,7 +89,7 @@ export async function runTuiApp(options: {
   let ctrlCTimer: NodeJS.Timeout | undefined;
   let spinTimer: NodeJS.Timeout | undefined;
   let frame = 0;
-  let prevStatus = '';
+  let prevStatus = store.getSnapshot().view.status;
   let toast = '';
   let toastTimer: NodeJS.Timeout | undefined;
 
@@ -74,8 +103,7 @@ export async function runTuiApp(options: {
   };
 
   const syncSpinTimer = () => {
-    const v = store.getSnapshot().view;
-    const shouldSpin = v.status === 'running';
+    const shouldSpin = store.getSnapshot().view.status === 'running';
     if (shouldSpin && !spinTimer) {
       spinTimer = setInterval(() => {
         frame++;
@@ -90,9 +118,7 @@ export async function runTuiApp(options: {
   const syncTerminalSignals = () => {
     const v = store.getSnapshot().view;
     if (v.status !== prevStatus) {
-      if (v.status === 'waiting' && skin.behavior.bellOnQuestion) {
-        screen.bell();
-      }
+      if (v.status === 'waiting' && skin.behavior.bellOnQuestion) screen.bell();
       prevStatus = v.status;
     }
     if (skin.behavior.osc7501Status) {
@@ -101,16 +127,7 @@ export async function runTuiApp(options: {
       else if (v.status === 'completed') screen.setProgramStatus('done', v.goal);
       else if (v.status === 'stopped') screen.setProgramStatus('error', v.stopReason);
     }
-    if (skin.behavior.windowTitle) {
-      const prefix = v.status === 'waiting'
-        ? '[? 等船长发话] '
-        : v.status === 'completed'
-          ? '[⚓ 已靠岸] '
-          : v.status === 'running'
-            ? '[航行中] '
-            : '';
-      screen.setWindowTitle(`${prefix}ClawMinions${v.goal ? ' · ' + v.goal.slice(0, 32) : ''}`);
-    }
+    if (skin.behavior.windowTitle) screen.setWindowTitle(windowTitle(v, skin));
   };
 
   const canAnswerQuestion = (): boolean => {
@@ -144,9 +161,7 @@ export async function runTuiApp(options: {
 
     const outLines: string[] = [];
     outLines.push(renderTopBar(v, panel, skin, styler, frame, cols, source.workspace));
-    if (showSquad) {
-      outLines.push(renderSquadStrip(v, skin, styler, frame, cols));
-    }
+    if (showSquad) outLines.push(renderSquadStrip(v, skin, styler, frame, cols));
     outLines.push(styler.fg('border', '─'.repeat(cols)));
 
     if (panel === 'chat') {
@@ -170,49 +185,40 @@ export async function runTuiApp(options: {
 
     outLines.push(styler.fg('border', '─'.repeat(cols)));
     const liveNoteTarget = noteRecipientId();
+    const cursor = (c: string) => styler.inverse(c);
     let inputLine: string;
     if (canAnswerQuestion()) {
       const who = actorName(v, v.question?.actorId, skin);
-      const prompt = styler.bold(` 回复 ${who} ${skin.glyphs.prompt} `, 'waiting');
-      inputLine = `${prompt}${editor.renderWithCursor(c => styler.inverse(c))}`;
+      inputLine = `${styler.bold(` ${t(skin, 'in.reply', { who })} ${skin.glyphs.prompt} `, 'waiting')}${editor.renderWithCursor(cursor)}`;
     } else if (v.status === 'waiting' && !source.reply) {
-      inputLine = styler.fg('waiting', ` ◌ 这里只能看 · 发话请运行: clawminions resume "${source.runDir ?? 'latest'}" "船长的话"`);
+      inputLine = styler.fg('waiting', ` ${t(skin, 'in.readonlyWait', { dir: source.runDir ?? 'latest', ph: t(skin, 'rc.answerPh') })}`);
     } else if (canSendFollowUp()) {
-      if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted('满意就按 q 下船；想再出海按 i 输入新目标，原班船员接着干')}`;
-      } else {
-        inputLine = ` ${styler.bold(`新航线 (R${v.round + 1}) ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Esc 取消)')}`;
-      }
+      inputLine = !composerFocused && editor.isEmpty
+        ? ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted(t(skin, 'in.followIdle'))}`
+        : ` ${styler.bold(`${t(skin, 'in.follow', { n: v.round + 1 })} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.cancel'))}`;
     } else if (liveNoteTarget) {
-      const targetLabel = actorName(v, liveNoteTarget, skin);
-      if (!composerFocused && editor.isEmpty) {
-        inputLine = ` ${styler.dim('◌ 航行中 · 按 i 给')} ${styler.muted(targetLabel)} ${styler.dim('捎句话（不会打断）')}`;
-      } else {
-        inputLine = ` ${styler.bold(`捎话 → ${targetLabel} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(c => styler.inverse(c))} ${styler.dim('(Enter 发送 · Esc 取消)')}`;
-      }
+      const who = actorName(v, liveNoteTarget, skin);
+      inputLine = !composerFocused && editor.isEmpty
+        ? ` ${styler.dim(t(skin, 'in.noteIdle', { who }))}`
+        : ` ${styler.bold(`${t(skin, 'in.note', { who })} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.noteKeys'))}`;
     } else if (v.status === 'completed' || v.status === 'stopped') {
-      inputLine = styler.muted(' ⚓ 已靠岸 · q 下船并打印交付内容');
+      inputLine = styler.muted(` ${t(skin, 'in.ended')}`);
     } else if (panel === 'chat' && conv === 'group') {
-      inputLine = styler.dim(' ◌ 群聊只读 · Esc 返回');
+      inputLine = styler.dim(` ${t(skin, 'in.groupRO')}`);
     } else {
-      inputLine = styler.dim(' ◌ 这里只能看 · 需要船长时会提醒');
+      inputLine = styler.dim(` ${t(skin, 'in.readonly')}`);
     }
     outLines.push(truncateAnsi(inputLine, cols));
 
     if (showHints) {
       const done = v.status === 'completed' || v.status === 'stopped';
-      const tail = done ? ' · q 退出' : '';
+      const tail = embedded ? t(skin, 'hint.back') : done ? t(skin, 'hint.quit') : '';
+      const hintKey = panel === 'chat' ? 'hint.chat' : panel === 'tree' ? 'hint.tree' : panel === 'diff' ? 'hint.diff' : 'hint.stats';
       const hintLine = ctrlCArmed
-        ? styler.bold(' ! 再按一次 Ctrl+C 停止 ', 'error')
+        ? styler.bold(` ${t(skin, 'hint.ctrlc')} `, 'error')
         : toast
           ? styler.fg('brand', ` ✦ ${toast}`)
-          : panel === 'chat'
-            ? ` Tab 切页 · ↑↓ 选对话 · PgUp/PgDn 翻看 · o 排序 · f 折叠 · T 换色${tail}`
-            : panel === 'tree'
-              ? ` Tab 切页 · ↑↓ 选船员 · ←→ 收起/展开 · Enter 看对话 · t 自身/含下级 · f 筛选${tail}`
-              : panel === 'diff'
-                ? ` Tab 切页 · ↑↓ 选文件 · PgUp/PgDn 翻看${tail}`
-                : ` Tab 切页 · a 换头像 · T 换色${tail}`;
+          : ` ${t(skin, hintKey)}${tail}`;
       outLines.push(styler.dim(truncateAnsi(hintLine, cols)));
     }
 
@@ -230,16 +236,14 @@ export async function runTuiApp(options: {
           ? createMinimalAvatarProvider(false)
           : NONE_AVATAR_PROVIDER;
     skin = { ...skin, avatar };
-    showToast(`头像: ${next}`);
+    showToast(t(skin, 'toast.avatar', { v: next }));
   };
 
   const cycleThemePreset = () => {
-    const names = listThemeNames();
-    const idx = names.indexOf(skin.theme.name);
-    const nextName = names[(idx + 1) % names.length]!;
+    const nextName = nextThemeName(skin.theme.name);
     skin = { ...skin, theme: lookupTheme(nextName) };
     styler = createStyler(skin);
-    showToast(`配色: ${nextName}`);
+    showToast(t(skin, 'toast.theme', { v: nextName }));
   };
 
   await new Promise<void>(resolveExit => {
@@ -254,6 +258,7 @@ export async function runTuiApp(options: {
         paint();
       },
       () => paint(),
+      { keepInput: embedded },
     );
 
     const unsubStore = store.subscribe(() => {
@@ -267,7 +272,7 @@ export async function runTuiApp(options: {
       clearTimeout(toastTimer);
       clearInterval(spinTimer);
       unsubStore();
-      source.stop();
+      if (!embedded) source.stop();
       cleanupScreen();
       return true;
     }
@@ -282,7 +287,7 @@ export async function runTuiApp(options: {
       const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty));
 
       if (ev.kind === 'ctrl' && ev.key === 'c') {
-        if (ctrlCArmed || done) return finishExit();
+        if (embedded || ctrlCArmed || done) return finishExit();
         ctrlCArmed = true;
         clearTimeout(ctrlCTimer);
         ctrlCTimer = setTimeout(() => {
@@ -300,6 +305,7 @@ export async function runTuiApp(options: {
       }
 
       if (answering) {
+        if (ev.kind === 'escape' && embedded && editor.isEmpty) return finishExit();
         if (ev.kind === 'enter') {
           const text = editor.value.trim();
           if (text) {
@@ -331,9 +337,9 @@ export async function runTuiApp(options: {
             } else if (noteTarget) {
               try {
                 source.sendNote?.(content, noteTarget === rootId(v) ? undefined : noteTarget);
-                showToast(`已捎话给 ${actorName(v, noteTarget, skin)}`);
+                showToast(t(skin, 'toast.noted', { who: actorName(v, noteTarget, skin) }));
               } catch (err) {
-                showToast(`没送到: ${err instanceof Error ? err.message : String(err)}`);
+                showToast(t(skin, 'toast.noteFail', { e: err instanceof Error ? err.message : String(err) }));
               }
             }
           }
@@ -343,6 +349,8 @@ export async function runTuiApp(options: {
         return false;
       }
 
+      if (embedded && ev.kind === 'escape') return finishExit();
+
       if (canCompose && ev.kind === 'enter') {
         composerFocused = true;
         return false;
@@ -351,14 +359,14 @@ export async function runTuiApp(options: {
       if (ev.kind === 'text' && !ev.pasted && ev.text.length === 1 && SHORTCUT_KEYS.has(ev.text)) {
         const ch = ev.text;
         if (ch === 'i' && canCompose) { composerFocused = true; return false; }
-        if (ch === 'q' && done) return finishExit();
+        if (ch === 'q' && (done || embedded)) return finishExit();
         if (ch === 'a') { cycleAvatarPreset(); return false; }
         if (ch === 'T') { cycleThemePreset(); return false; }
 
         if (panel === 'chat') {
           if (ch === 'o') {
             sortMode = sortMode === 'tree' ? 'activity' : 'tree';
-            showToast(`排序: ${sortMode === 'tree' ? '按上下级' : '按最近活动'}`);
+            showToast(t(skin, 'toast.sort', { v: t(skin, sortMode === 'tree' ? 'sort.tree' : 'sort.activity') }));
             return false;
           }
           if (ch === 'f') {
@@ -420,11 +428,11 @@ export async function runTuiApp(options: {
     syncSpinTimer();
     syncTerminalSignals();
     paint();
-    void source.start(store.apply, store.hydrate);
+    if (!embedded) void source.start(store.apply, store.hydrate);
   });
 
   store.flush();
-  if (skin.behavior.receiptOnExit) {
+  if (!embedded && skin.behavior.receiptOnExit) {
     process.stdout.write(
       renderExitReceipt(store.getSnapshot().view, skin, styler, {
         sourceLabel: source.label,
@@ -432,4 +440,5 @@ export async function runTuiApp(options: {
       }),
     );
   }
+  return skin;
 }

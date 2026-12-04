@@ -1,11 +1,13 @@
 import type { MemberStatus } from '../model/view-model.js';
+import type { Language, LabelOverrides, WordStyle, Words } from '../i18n/words.js';
 
 export type CharsetMode = 'unicode' | 'ascii';
-export type BuiltinThemeName = 'pink' | 'yellow' | 'green';
+export type BuiltinThemeName = 'reef' | 'pink' | 'yellow' | 'green';
+export type UiLayout = 'inline' | 'dashboard';
 
 /**
  * Semantic color palette.
- * Built-in presets ('pink' | 'yellow' | 'green') use split-tone grading;
+ * Built-in presets: `reef` (default signature palette) plus 'pink' | 'yellow' | 'green' split-tone grades;
  * users can override individual hex slots via `ui.colors` or register a full custom ThemePalette.
  */
 export interface ThemePalette {
@@ -57,12 +59,9 @@ export interface AvatarProvider {
 
 /** Authority & contract badges derived from CapabilityGrant[] without hardcoding glyphs in views. */
 export interface AuthoritySeals {
-  delegate: string;
   delegableMark: string;
   deliver: string;
-  askUser: string;
   deferred: string;
-  stepBack: string;
   writable: string;
   protected: string;
 }
@@ -87,12 +86,6 @@ export interface GlyphSet {
   arrowLeft: string;
   mail: string;
   status: Record<MemberStatus, string>;
-  runStatus: {
-    running: string;
-    waiting: string;
-    completed: string;
-    stopped: string;
-  };
   lane: {
     model: string;
     tool: string;
@@ -111,13 +104,10 @@ export interface UiBehaviorConfig {
   showSquadStrip: boolean;
   defaultSort: 'activity' | 'tree';
   receiptOnExit: boolean;
-  labels: {
-    rootName: string;
-    youName: string;
-    groupName: string;
-    /** Heading of the member list in the sidebar. */
-    crewName: string;
-  };
+  /** `inline` (default): one conversation in normal scrollback + slash commands; `dashboard`: full-screen panels. */
+  layout: UiLayout;
+  /** Optional overrides for role names; unset names come from the active wording pack. */
+  labels: LabelOverrides;
 }
 
 /** Complete resolved skin injected into TUI views. */
@@ -126,6 +116,8 @@ export interface UiSkin {
   avatar: AvatarProvider;
   glyphs: GlyphSet;
   behavior: UiBehaviorConfig;
+  /** Display-only wording pack (language × style); never reaches the model. */
+  words: Words;
 }
 
 /**
@@ -133,7 +125,13 @@ export interface UiSkin {
  * Supported in `claw.config.local.json -> "ui"`, `.claw/ui.json`, `~/.clawminions/ui.json`, or `--skin <path>`.
  */
 export interface UserSkinConfig {
-  /** Built-in theme ('pink' | 'yellow' | 'green') or custom registered theme name. */
+  /** UI language ('zh' | 'en'); default 'zh'. Display only. */
+  language?: Language;
+  /** Wording style ('ship' nautical flavour | 'plain'); default 'ship'. Display only. */
+  style?: WordStyle;
+  /** Terminal layout ('inline' | 'dashboard'); default 'inline'. */
+  layout?: UiLayout;
+  /** Built-in theme ('reef' | 'pink' | 'yellow' | 'green') or custom registered theme name. */
   theme?: BuiltinThemeName | (string & {});
   /** Alias for `theme` accepted in config.ui. */
   preset?: string;
@@ -165,6 +163,6 @@ export interface UserSkinConfig {
   seals?: Partial<AuthoritySeals>;
   /** Partial behavior & label overrides. */
   behavior?: Partial<Omit<UiBehaviorConfig, 'labels'>> & {
-    labels?: Partial<UiBehaviorConfig['labels']>;
+    labels?: LabelOverrides;
   };
 }

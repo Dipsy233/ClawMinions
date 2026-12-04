@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
@@ -20,8 +21,12 @@ import {
   stripAnsi,
   visWidth,
   wrapAnsi,
+  WORD_PACKS,
+  renderInlineItem,
   type AvatarProvider,
 } from '../src/tui/index.js';
+import { runInlineApp } from '../src/tui/ui/inline.js';
+import { MockSource } from '../src/tui/source/mock-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../src/tui/model/tree.js';
 import { renderTopBar } from '../src/tui/ui/top-bar.js';
 import { renderSquadStrip } from '../src/tui/ui/format.js';
@@ -32,11 +37,14 @@ import { renderExitReceipt } from '../src/tui/ui/receipt.js';
 
 const execFileAsync = promisify(execFile);
 
-test('TUI ships exactly three curated themes (pink, yellow, green), defaults to kaomoji, and opens full user customization', async t => {
-  assert.deepEqual(Object.keys(BUILTIN_THEMES), ['pink', 'yellow', 'green']);
+test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kaomoji, and opens full user customization', async t => {
+  assert.deepEqual(Object.keys(BUILTIN_THEMES), ['reef', 'pink', 'yellow', 'green']);
 
   const defaultSkin = resolveSkin({}, { WT_SESSION: '1' });
-  assert.equal(defaultSkin.theme.name, 'pink');
+  assert.equal(defaultSkin.theme.name, 'reef');
+  assert.equal(defaultSkin.behavior.layout, 'inline');
+  assert.equal(defaultSkin.words.lang, 'zh');
+  assert.equal(defaultSkin.words.style, 'ship');
   assert.equal(defaultSkin.avatar.id, 'kaomoji');
   assert.equal(defaultSkin.glyphs.mode, 'unicode');
 
@@ -100,6 +108,7 @@ test('TUI ships exactly three curated themes (pink, yellow, green), defaults to 
   assert.equal(customSkin.theme.waiting, '#abcdef');
   assert.equal(customSkin.glyphs.seals.deliver, '★终审');
   assert.equal(customSkin.behavior.labels.rootName, '大总管');
+  assert.equal(customSkin.words.map['role.root'], '大总管', 'label overrides win over the wording pack');
   assert.equal(customSkin.avatar.id, 'custom-tag');
 });
 
@@ -185,9 +194,9 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   assert.deepEqual(wc.chain, ['minion-1']);
   assert.equal(wc.hasCycle, false);
 
-  // Verify rendering across all 3 GTA themes without exceeding terminal width
+  // Verify rendering across all built-in themes without exceeding terminal width
   const cols = 108;
-  for (const themeName of ['pink', 'yellow', 'green'] as const) {
+  for (const themeName of ['reef', 'pink', 'yellow', 'green'] as const) {
     const skin = resolveSkin({ theme: themeName }, { WT_SESSION: '1' });
     const styler = createStyler(skin, { COLORTERM: 'truecolor' });
 
@@ -225,9 +234,9 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   assert.ok(visWidth(joined[0]!) <= 25);
 });
 
-test('CLI `watch mock --dump` works out of the box with pink, yellow, and green themes without API keys', { timeout: 25000 }, async () => {
+test('CLI `watch mock --dump` works out of the box with every built-in theme without API keys', { timeout: 30000 }, async () => {
   const cliEntry = resolve('dist/cli/index.js');
-  for (const theme of ['pink', 'yellow', 'green']) {
+  for (const theme of ['reef', 'pink', 'yellow', 'green']) {
     const { stdout } = await execFileAsync(
       process.execPath,
       [cliEntry, 'watch', 'mock', '--skin', theme, '--unicode', '--dump', 'stats'],
@@ -239,4 +248,108 @@ test('CLI `watch mock --dump` works out of the box with pink, yellow, and green 
     assert.match(plain, /缓存命中/);
     assert.doesNotMatch(plain, /GTA|甲方|总包/);
   }
+});
+
+test('wording packs: en/zh complete, phrases stay language-neutral, model errors keep the original reason in parentheses', () => {
+  const zhKeys = Object.keys(WORD_PACKS.zh).sort();
+  assert.deepEqual(Object.keys(WORD_PACKS.en).sort(), zhKeys, 'English pack must translate every key');
+  for (const [key, value] of Object.entries(WORD_PACKS.en)) assert.ok(value.trim(), `empty English text for ${key}`);
+
+  const store = new Store({}, 0);
+  const t0 = Date.parse('2026-12-04T12:00:00.000Z');
+  const ts = (ms: number) => new Date(t0 + ms).toISOString();
+  store.apply({ type: 'minion.spawn', minionId: 'r', timestamp: ts(0), data: { parentId: null, name: 'initial' } });
+  store.apply({ type: 'minion.spawn', minionId: 'w', timestamp: ts(1), model: 'worker', data: { parentId: 'r', name: 'coder', model: 'worker' } });
+  store.apply({ type: 'model.retry', minionId: 'w', timestamp: ts(2), data: { attempt: 1, maxRetries: 2, status: 429, kind: 'rate_limit' } });
+  store.apply({ type: 'model.retry', minionId: 'w', timestamp: ts(3), data: { attempt: 1, maxRetries: 2, kind: 'timeout' } });
+  store.apply({ type: 'model.retry', minionId: 'w', timestamp: ts(4), data: { attempt: 2, maxRetries: 2, status: 400, kind: 'upstream' } });
+  store.apply({ type: 'model.retry', minionId: 'w', timestamp: ts(5), data: { attempt: 2, maxRetries: 2, status: 500, kind: 'upstream' } });
+  store.apply({ type: 'minion.retire', minionId: 'w', timestamp: ts(6), data: { actorId: 'r' } });
+  store.flush();
+  const view = store.getSnapshot().view;
+  assert.ok(view.items.filter(i => i.kind !== 'user').every(i => i.phrase), 'reducer must store phrases, not finished text');
+
+  const render = (language: 'zh' | 'en', style: 'ship' | 'plain') => {
+    const skin = resolveSkin({ language, style }, { WT_SESSION: '1' });
+    const st = createStyler(skin, { NO_COLOR: '1' });
+    return view.items.flatMap(it => renderInlineItem(it, view, skin, st, 120)).map(stripAnsi).join('\n');
+  };
+  const zhShip = render('zh', 'ship');
+  assert.match(zhShip, /coder \(worker\) 被捞上船了 · @大副 撒的网/);
+  assert.match(zhShip, /风浪太大 \(HTTP 429 rate_limit\)/);
+  assert.match(zhShip, /不见了! \(timeout\)/);
+  assert.match(zhShip, /漏水了 \(HTTP 400\)/);
+  assert.match(zhShip, /模型逃跑了 \(HTTP 500\)/);
+  assert.match(zhShip, /大副 把 coder 丢到海里了/);
+
+  const zhPlain = render('zh', 'plain');
+  assert.match(zhPlain, /限流 \(HTTP 429 rate_limit\)/);
+  assert.doesNotMatch(zhPlain, /大副|船长|海/);
+
+  const enShip = render('en', 'ship');
+  assert.match(enShip, /coder \(worker\) was hauled aboard · net cast by @First Mate/);
+  assert.match(enShip, /Rough seas \(HTTP 429 rate_limit\)/);
+  assert.match(enShip, /The model jumped ship \(HTTP 500\)/);
+
+  const enPlain = render('en', 'plain');
+  assert.match(enPlain, /coder \(worker\) joined · invited by @Lead/);
+  assert.match(enPlain, /Server error \(HTTP 500\)/);
+  assert.doesNotMatch(enPlain, /[\u4e00-\u9fff]/, 'English plain UI text must not contain Chinese');
+});
+
+test('inline layout: conversation goes to scrollback, slash commands switch language/style and open the dashboard overlay', { timeout: 20000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-inline-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  class FakeOut extends Writable {
+    columns = 110;
+    rows = 32;
+    isTTY = true;
+    data = '';
+    override _write(chunk: Buffer | string, _enc: BufferEncoding, cb: () => void): void {
+      this.data += chunk.toString();
+      cb();
+    }
+  }
+  const stdout = new FakeOut();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return stdin; } });
+  const io = { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream };
+
+  const source = new MockSource({ speed: 40, autoReply: true, workspace: dir });
+  const store = new Store(source.prices, 0);
+  const skin = resolveSkin({}, { WT_SESSION: '1', NO_COLOR: '1' });
+  const app = runInlineApp({ store, source, initialSkin: skin, persist: false, io });
+
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 400 && !cond(); i++) await new Promise(r => setTimeout(r, 10));
+    assert.ok(cond(), 'timed out waiting for condition');
+  };
+  const type = async (text: string) => {
+    stdin.write(text);
+    await new Promise(r => setTimeout(r, 40));
+  };
+
+  await until(() => store.getSnapshot().view.status === 'completed');
+  await type('/he');
+  assert.match(stripAnsi(stdout.data), /\/help/, 'typing "/" shows command suggestions');
+  await type('\t\r');
+  await type('/language en\r');
+  await type('/style plain\r');
+  await type('/crew\r');
+  await until(() => stdout.data.includes('\x1b[?1049h'));
+  await type('\x1b');
+  await until(() => stdout.data.includes('\x1b[?1049l'));
+  await type('/exit\r');
+  await app;
+
+  const plain = stripAnsi(stdout.data);
+  assert.match(plain, /船长 › 给官网加个暗色模式/, 'goal printed into scrollback');
+  assert.match(plain, /qa 靠岸交付/);
+  assert.match(plain, /\/style/, 'new project tip mentions /style');
+  assert.match(plain, /\/crew\s+船员名单/, '/help lists commands');
+  assert.match(plain, /Language: English/);
+  assert.match(plain, /Style: plain/);
+  assert.match(plain, /Members/, 'overlay rendered in the new language/style');
+  assert.match(plain, /── Bill ──/, 'compact receipt after exit');
+  assert.ok((await stat(join(dir, '.claw', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });

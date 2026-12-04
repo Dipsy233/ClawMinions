@@ -5,13 +5,27 @@ import type { RunView } from '../model/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padRight, truncateAnsi } from '../term/width.js';
-import { actorName, allTouchedFiles } from './format.js';
+import { actorName, allTouchedFiles, t } from './format.js';
+
+export interface DiffLabels {
+  loading: string;
+  content: (path: string) => string;
+  missing: string;
+  file: (path: string) => string;
+}
+
+export const diffLabels = (skin: UiSkin): DiffLabels => ({
+  loading: t(skin, 'diff.loading'),
+  content: p => t(skin, 'diff.content', { p }),
+  missing: t(skin, 'diff.missing'),
+  file: p => t(skin, 'diff.fileLabel', { p }),
+});
 
 export class DiffCache {
   private readonly entries = new Map<string, { at: number; lines: string[] }>();
   private readonly inflight = new Set<string>();
 
-  getLines(workspace: string, relPath: string, onLoaded: () => void): string[] {
+  getLines(workspace: string, relPath: string, onLoaded: () => void, labels: DiffLabels): string[] {
     const key = `${workspace}::${relPath}`;
     const cached = this.entries.get(key);
     const now = Date.now();
@@ -19,7 +33,7 @@ export class DiffCache {
 
     if (!this.inflight.has(key)) {
       this.inflight.add(key);
-      void this.loadDiff(workspace, relPath)
+      void this.loadDiff(workspace, relPath, labels)
         .then(lines => {
           this.entries.set(key, { at: Date.now(), lines });
           onLoaded();
@@ -28,10 +42,10 @@ export class DiffCache {
           this.inflight.delete(key);
         });
     }
-    return cached?.lines ?? ['(读取中…)'];
+    return cached?.lines ?? [labels.loading];
   }
 
-  private loadDiff(workspace: string, relPath: string): Promise<string[]> {
+  private loadDiff(workspace: string, relPath: string, labels: DiffLabels): Promise<string[]> {
     return new Promise(done => {
       execFile(
         'git',
@@ -45,9 +59,9 @@ export class DiffCache {
           try {
             const raw = await readFile(resolve(workspace, relPath), 'utf8');
             const preview = raw.replace(/\r\n/g, '\n').split('\n').slice(0, 120);
-            done([`--- 文件内容: ${relPath} ---`, ...preview.map((l, i) => `+${String(i + 1).padStart(4)}  ${l}`)]);
+            done([labels.content(relPath), ...preview.map((l, i) => `+${String(i + 1).padStart(4)}  ${l}`)]);
           } catch {
-            done([`文件: ${relPath}`, '', '（工作区里找不到这个文件）']);
+            done([labels.file(relPath), '', labels.missing]);
           }
         },
       );
@@ -79,10 +93,10 @@ export function renderDiffPanel(
   if (touched.length === 0) {
     return {
       lines: [
-        ` ${st.bold('船舱')}`,
+        ` ${st.bold(t(skin, 'tab.diff'))}`,
         st.fg('border', '─'.repeat(width)),
         '',
-        ` ${st.dim('船舱还是空的。船员写入或修改文件后会放到这里。')}`,
+        ` ${st.dim(t(skin, 'diff.empty'))}`,
       ],
       maxDiffScroll: 0,
     };
@@ -94,7 +108,7 @@ export function renderDiffPanel(
   const rightW = Math.max(20, width - leftW - 1);
 
   const leftLines: string[] = [
-    truncateAnsi(` ${st.bold(`改动文件 (${touched.length})`)}`, leftW),
+    truncateAnsi(` ${st.bold(t(skin, 'diff.files', { n: touched.length }))}`, leftW),
     st.fg('border', '─'.repeat(leftW)),
   ];
 
@@ -109,10 +123,10 @@ export function renderDiffPanel(
     leftLines.push(on ? st.selected(row) : row);
   }
   if (v.snapshots.length) {
-    leftLines.push(truncateAnsi(` ${st.fg('done', `抛锚点 ${v.snapshots.length} 个，可回退`)}`, leftW));
+    leftLines.push(truncateAnsi(` ${st.fg('done', t(skin, 'diff.snapshots', { n: v.snapshots.length }))}`, leftW));
   }
 
-  const rawDiff = cache.getLines(workspace, current.path, onAsyncLoad);
+  const rawDiff = cache.getLines(workspace, current.path, onAsyncLoad, diffLabels(skin));
   const bodyCap = Math.max(1, height - 2);
   const maxDiffScroll = Math.max(0, rawDiff.length - bodyCap);
   const clamped = Math.max(0, Math.min(diffScroll, maxDiffScroll));

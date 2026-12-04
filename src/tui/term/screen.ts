@@ -19,6 +19,7 @@ export class DifferentialScreen {
   private active = false;
   private lastOscKey = '';
   private lastTitle = '';
+  private keepInput = false;
 
   constructor(
     private readonly out: NodeJS.WriteStream = process.stdout,
@@ -33,13 +34,21 @@ export class DifferentialScreen {
     return Math.max(12, this.out.rows ?? 30);
   }
 
-  enter(onKeyChunk: (chunk: string) => void, onResize: () => void): () => void {
+  /**
+   * Enter the alternate screen. With `keepInput`, raw mode / stdin flow belong to the caller (the inline chat)
+   * and are left untouched on leave, so the overlay can return to the conversation seamlessly.
+   */
+  enter(onKeyChunk: (chunk: string) => void, onResize: () => void, options: { keepInput?: boolean } = {}): () => void {
     if (this.active) return () => {};
     this.active = true;
+    this.keepInput = Boolean(options.keepInput);
+    this.prevLines = [];
     this.out.write('\x1b[?1049h\x1b[?25l\x1b[?2004h\x1b[2J\x1b[H');
-    if (this.inp.isTTY) this.inp.setRawMode(true);
-    this.inp.setEncoding('utf8');
-    this.inp.resume();
+    if (!this.keepInput) {
+      if (this.inp.isTTY) this.inp.setRawMode(true);
+      this.inp.setEncoding('utf8');
+      this.inp.resume();
+    }
 
     const dataHandler = (chunk: string | Buffer) => {
       onKeyChunk(typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
@@ -107,6 +116,10 @@ export class DifferentialScreen {
   leave(): void {
     if (!this.active) return;
     this.active = false;
+    if (this.keepInput) {
+      this.out.write('\x1b[?1049l');
+      return;
+    }
     if (this.inp.isTTY) {
       try { this.inp.setRawMode(false); } catch { /* ignore on closed stdin */ }
     }

@@ -1,14 +1,15 @@
-import { readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type {
-  AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiSkin, UserSkinConfig,
+  AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiLayout, UiSkin, UserSkinConfig,
 } from './types.js';
 import {
-  ASCII_GLYPHS, BUILTIN_THEMES, createClawAvatarProvider, createKaomojiAvatarProvider,
+  ASCII_GLYPHS, createClawAvatarProvider, createKaomojiAvatarProvider,
   createMinimalAvatarProvider, DEFAULT_BEHAVIOR, listThemeNames, lookupTheme,
   NONE_AVATAR_PROVIDER, UNICODE_GLYPHS,
 } from './presets.js';
+import { buildWords, parseLanguage, parseStyle } from '../i18n/words.js';
 
 export function detectCharset(override: CharsetMode | undefined, env: NodeJS.ProcessEnv): CharsetMode {
   if (override) return override;
@@ -44,12 +45,15 @@ function buildAvatarProvider(spec: UserSkinConfig['avatar']): AvatarProvider {
   });
 }
 
-/** Merge optional user config + CLI flags + env into an immutable UiSkin (defaults: `pink` + `kaomoji`). */
+const parseLayout = (v: unknown): UiLayout | undefined =>
+  v === 'inline' || v === 'dashboard' ? v : undefined;
+
+/** Merge optional user config + CLI flags + env into an immutable UiSkin (defaults: `reef`, `kaomoji`, zh, ship, inline). */
 export function resolveSkin(
   config: UserSkinConfig = {},
   env: NodeJS.ProcessEnv = process.env,
 ): UiSkin {
-  const requestedTheme = config.theme ?? config.preset ?? env.CLAW_THEME ?? 'pink';
+  const requestedTheme = config.theme ?? config.preset ?? env.CLAW_THEME ?? 'reef';
   const baseTheme: ThemePalette = lookupTheme(requestedTheme);
   const theme: ThemePalette = {
     ...baseTheme,
@@ -71,13 +75,21 @@ export function resolveSkin(
   const behavior = {
     ...DEFAULT_BEHAVIOR,
     ...(config.behavior ?? {}),
-    labels: {
-      ...DEFAULT_BEHAVIOR.labels,
-      ...(config.behavior?.labels ?? {}),
-    },
+    layout: parseLayout(config.layout) ?? parseLayout(config.behavior?.layout) ?? DEFAULT_BEHAVIOR.layout,
+    labels: { ...DEFAULT_BEHAVIOR.labels, ...(config.behavior?.labels ?? {}) },
   };
 
-  return { theme, avatar, glyphs, behavior };
+  const language = parseLanguage(config.language) ?? parseLanguage(env.CLAW_LANG) ?? 'zh';
+  const style = parseStyle(config.style) ?? parseStyle(env.CLAW_STYLE) ?? 'ship';
+  const words = buildWords(language, style, behavior.labels);
+
+  return { theme, avatar, glyphs, behavior, words };
+}
+
+/** Rebuild only the wording pack (used by `/language` and `/style`). */
+export function withWords(skin: UiSkin, patch: { language?: UserSkinConfig['language']; style?: UserSkinConfig['style'] }): UiSkin {
+  const words = buildWords(patch.language ?? skin.words.lang, patch.style ?? skin.words.style, skin.behavior.labels);
+  return { ...skin, words };
 }
 
 async function readJsonOptional(filePath: string): Promise<Record<string, unknown> | undefined> {
@@ -96,6 +108,9 @@ export function mergeSkinLayers(layers: ReadonlyArray<UserSkinConfig | undefined
     if (!layer) continue;
     const t = layer.theme ?? layer.preset;
     if (t !== undefined) merged.theme = t;
+    if (layer.language !== undefined) merged.language = layer.language;
+    if (layer.style !== undefined) merged.style = layer.style;
+    if (layer.layout !== undefined) merged.layout = layer.layout;
     if (layer.charset !== undefined) merged.charset = layer.charset;
     else if (typeof layer.ascii === 'boolean') merged.charset = layer.ascii ? 'ascii' : 'unicode';
     if (layer.avatar !== undefined) {
@@ -124,12 +139,21 @@ export function mergeSkinLayers(layers: ReadonlyArray<UserSkinConfig | undefined
   return merged;
 }
 
+export const userUiConfigPath = (): string => join(homedir(), '.clawminions', 'ui.json');
+
+/** Persist `/style`, `/language` and `/theme` choices to `~/.clawminions/ui.json`, keeping other keys. */
+export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' | 'style' | 'theme'>, file = userUiConfigPath()): Promise<void> {
+  const current = (await readJsonOptional(file)) ?? {};
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ ...current, ...patch }, null, 2) + '\n', 'utf8');
+}
+
 /**
  * Load user skin configuration in priority order (lowest -> highest):
  * 1. ~/.clawminions/ui.json (user global preference)
  * 2. <workspace>/.claw/ui.json (workspace preference)
  * 3. inlineConfig (from claw.config.json -> "ui")
- * 4. Explicit --skin <pink|yellow|green|file.json> & CLI flags
+ * 4. Explicit --skin <reef|pink|yellow|green|file.json> & CLI flags
  */
 export async function loadUserSkinConfig(options: {
   workspace: string;
@@ -138,10 +162,11 @@ export async function loadUserSkinConfig(options: {
   charsetOverride?: CharsetMode;
   avatarOverride?: string;
   noBell?: boolean;
+  layout?: UiLayout;
 }): Promise<UserSkinConfig> {
   const layers: Array<UserSkinConfig | undefined> = [];
 
-  const globalCfg = await readJsonOptional(join(homedir(), '.clawminions', 'ui.json'));
+  const globalCfg = await readJsonOptional(userUiConfigPath());
   if (globalCfg) layers.push(globalCfg as UserSkinConfig);
 
   const wsUiCfg = await readJsonOptional(join(options.workspace, '.claw', 'ui.json'));
@@ -152,14 +177,14 @@ export async function loadUserSkinConfig(options: {
   }
 
   if (options.skinArg) {
-    const known = new Set([...Object.keys(BUILTIN_THEMES), ...listThemeNames(), 'vice', 'amber', 'gold', 'grove', 'emerald']);
+    const known = new Set([...listThemeNames(), 'vice', 'amber', 'gold', 'grove', 'emerald', 'coral', 'sea']);
     const normalized = options.skinArg.trim().toLowerCase();
     if (known.has(normalized)) {
       layers.push({ theme: normalized });
     } else {
       const explicit = await readJsonOptional(resolve(options.skinArg));
       if (!explicit) {
-        throw new Error(`Cannot load skin JSON "${options.skinArg}" (built-in themes: pink, yellow, green)`);
+        throw new Error(`Cannot load skin JSON "${options.skinArg}" (built-in themes: ${listThemeNames().join(', ')})`);
       }
       layers.push(explicit as UserSkinConfig);
     }
@@ -169,6 +194,7 @@ export async function loadUserSkinConfig(options: {
   if (options.charsetOverride) cliLayer.charset = options.charsetOverride;
   if (options.avatarOverride) cliLayer.avatar = options.avatarOverride;
   if (options.noBell) cliLayer.behavior = { bellOnQuestion: false };
+  if (options.layout) cliLayer.layout = options.layout;
   layers.push(cliLayer);
 
   return mergeSkinLayers(layers);

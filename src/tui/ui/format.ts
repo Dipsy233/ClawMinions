@@ -1,8 +1,9 @@
-import type { Member, MemberStatus, RunView } from '../model/view-model.js';
+import type { ConvItem, Member, MemberStatus, Phrase, RunView } from '../model/view-model.js';
 import { displayName, rootId } from '../adapter/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi } from '../term/width.js';
+import { tr, type PhraseArgs, type WordKey } from '../i18n/words.js';
 
 export const fmtTok = (n: number): string => {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(2) + 'M';
@@ -22,16 +23,23 @@ export const fmtSec = (ms: number): string =>
 export const fmtCost = (usd: number, digits = 2): string =>
   `≈ $${usd.toFixed(digits)}`;
 
-export const STATUS_TEXT: Record<MemberStatus, string> = {
-  running: '干活中',
-  queued: '排队中',
-  waiting: '等待中',
-  idle: '休息中',
-  done: '完工',
-  retry: '补漏中',
-  failed: '搁浅了',
-  retired: '被丢进海里',
-};
+/** Translate a static UI string with the active wording pack. */
+export const t = (skin: UiSkin, key: WordKey, args?: PhraseArgs): string => tr(skin.words, key, args);
+
+export function actorName(v: RunView, id: string | undefined, skin: UiSkin): string {
+  return displayName(v, id, { root: t(skin, 'role.root'), you: t(skin, 'role.you'), system: t(skin, 'role.system') });
+}
+
+/** Render a reducer `Phrase`, resolving `@actor` args to display names. */
+export function renderPhrase(v: RunView, skin: UiSkin, p: Phrase | undefined): string {
+  if (!p) return '';
+  return tr(skin.words, p.k, p.a, id => actorName(v, id, skin));
+}
+
+export const itemText = (v: RunView, skin: UiSkin, it: Pick<ConvItem, 'text' | 'phrase'>): string =>
+  it.phrase ? renderPhrase(v, skin, it.phrase) : it.text;
+
+export const statusText = (skin: UiSkin, status: MemberStatus): string => t(skin, `st.${status}` as WordKey);
 
 export function statusMark(m: Member, skin: UiSkin, frame: number): string {
   if (m.status === 'running') {
@@ -63,10 +71,6 @@ export function renderFactMarks(m: Member, v: RunView, skin: UiSkin, st: Styler)
   return v.deliveryActorId === m.id ? ' ' + st.fg('done', skin.glyphs.seals.deliver) : '';
 }
 
-export function actorName(v: RunView, id: string | undefined, skin: UiSkin): string {
-  return displayName(v, id, skin.behavior.labels.rootName, skin.behavior.labels.youName);
-}
-
 export function allTouchedFiles(v: RunView): Array<{ path: string; owners: string[] }> {
   const map = new Map<string, string[]>();
   for (const id of v.order) {
@@ -81,36 +85,40 @@ export function allTouchedFiles(v: RunView): Array<{ path: string; owners: strin
   return [...map.entries()].map(([path, owners]) => ({ path, owners }));
 }
 
-/** One-line crew overview, shown when the chat sidebar is not on screen. */
+/** Root label plus what it is doing right now ("大副 钓鱼中", "大副 掌舵"). */
+export function rootStateText(v: RunView, skin: UiSkin, st: Styler, frame: number): string {
+  const rId = rootId(v);
+  const label = t(skin, 'role.root');
+  const root = rId ? v.members[rId] : undefined;
+  if (!root) return st.dim(t(skin, 'strip.preparing', { root: label }));
+  const hasCrew = v.order.length > 1;
+  if (root.status === 'running') {
+    const act = renderPhrase(v, skin, root.activity);
+    return st.fg('working', `${statusMark(root, skin, frame)} ${label}${act ? ' ' + act : ''}`);
+  }
+  if (root.stepBack || (hasCrew && (root.status === 'idle' || root.status === 'waiting'))) {
+    return st.muted(`${skin.glyphs.status.idle} ${label} ${t(skin, 'act.helm')}`);
+  }
+  return st.status(root.status, `${statusMark(root, skin, frame)} ${label}`);
+}
+
+/** One-line crew overview: root state → member chips. */
 export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: number, width: number): string {
   const rId = rootId(v);
-  const rootLabel = skin.behavior.labels.rootName;
-  if (!rId || v.order.length === 0) {
-    return st.dim(` ${rootLabel} 准备中…`);
-  }
-  const root = v.members[rId]!;
+  const rootState = rootStateText(v, skin, st, frame);
+  if (!rId || v.order.length === 0) return truncateAnsi(` ${rootState}`, width);
   const children = v.order.filter(id => id !== rId).map(id => v.members[id]!).filter(Boolean);
-  const g = skin.glyphs;
-  const sep = st.dim(` ${g.arrowRight} `);
-
-  const rootState = root.status === 'running'
-    ? st.fg('working', `${statusMark(root, skin, frame)} ${rootLabel} ${root.activity ?? ''}`.trimEnd())
-    : root.stepBack || (children.length > 0 && root.status === 'idle')
-      ? st.muted(`${g.status.idle} ${rootLabel} ${g.seals.stepBack}`)
-      : st.status(root.status, `${statusMark(root, skin, frame)} ${rootLabel}`);
-
   if (children.length === 0) {
-    return truncateAnsi(` ${rootState} ${st.dim('· 独自出海')}`, width);
+    return truncateAnsi(` ${rootState} ${st.dim(t(skin, 'strip.solo'))}`, width);
   }
-
+  const sep = st.dim(` ${skin.glyphs.arrowRight} `);
   const active = children.filter(m => m.status !== 'retired');
   const retiredCount = children.length - active.length;
 
   const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}${renderFactMarks(m, v, skin, st)}`);
   if (active.length > 7) chips.push(st.dim(`+${active.length - 7}`));
-  if (retiredCount > 0) chips.push(st.dim(`落海 ${retiredCount}`));
+  if (retiredCount > 0) chips.push(st.dim(t(skin, 'strip.retired', { n: retiredCount })));
 
-  const gateSegment = v.gate?.command ? st.dim(`  · 验货 ${v.gate.command}`) : '';
-  const line = ` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`;
-  return truncateAnsi(line, width);
+  const gateSegment = v.gate?.command ? st.dim(`  ${t(skin, 'strip.gate', { cmd: v.gate.command })}`) : '';
+  return truncateAnsi(` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`, width);
 }

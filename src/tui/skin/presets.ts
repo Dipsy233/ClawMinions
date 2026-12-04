@@ -132,12 +132,42 @@ export const NONE_AVATAR_PROVIDER: AvatarProvider = {
 };
 
 /**
- * Three curated split-tone palettes:
- * 1. `pink`   — neon sunset pink + aqua accents + plum shadows
- * 2. `yellow` — golden-hour amber + azure accents + warm sandstone shadows
- * 3. `green`  — emerald + bay cyan + lime accents + cedar shadows
+ * Built-in palettes:
+ * - `reef` (default, signature) — crab-shell coral on deep-sea slate, lagoon-teal waiting, sunlit-sand working,
+ *   sea-glass done; badges are reef creatures (coral, lagoon, sand, kelp, jelly, shrimp, deep water)
+ * - `pink`   — neon sunset pink + aqua accents + plum shadows
+ * - `yellow` — golden-hour amber + azure accents + warm sandstone shadows
+ * - `green`  — emerald + bay cyan + lime accents + cedar shadows
  */
 export const BUILTIN_THEMES: Record<BuiltinThemeName, ThemePalette> = {
+  reef: {
+    name: 'reef',
+    brand: '#ff7b5c',
+    text: '#e4eef2',
+    muted: '#8ea5b1',
+    dim: '#566d79',
+    border: '#1f3440',
+    selectionBg: '#12303b',
+    selectionFg: '#f2fbff',
+    userText: '#ffb59e',
+    working: '#ffc861',
+    waiting: '#46d3cf',
+    queued: '#8fa2ff',
+    done: '#72e0a1',
+    retry: '#ffa24c',
+    error: '#ff5d73',
+    rootBadgeBg: '#ff7b5c',
+    rootBadgeFg: '#1a0b07',
+    avatarBadges: [
+      { bg: '#3a1d17', fg: '#ff8a6b' },
+      { bg: '#0f3133', fg: '#4fd8d2' },
+      { bg: '#3a3015', fg: '#ffcf6e' },
+      { bg: '#173320', fg: '#7fe3a3' },
+      { bg: '#2a1f3f', fg: '#b9a1ff' },
+      { bg: '#3b1a2b', fg: '#ff8fc0' },
+      { bg: '#122640', fg: '#73b4ff' },
+    ],
+  },
   pink: {
     name: 'pink',
     brand: '#ff5da2',
@@ -237,6 +267,9 @@ export function listThemeNames(): string[] {
 }
 
 const THEME_ALIASES: Record<string, BuiltinThemeName> = {
+  reef: 'reef',
+  coral: 'reef',
+  sea: 'reef',
   pink: 'pink',
   vice: 'pink',
   yellow: 'yellow',
@@ -248,9 +281,9 @@ const THEME_ALIASES: Record<string, BuiltinThemeName> = {
 };
 
 export function lookupTheme(name?: string): ThemePalette {
-  const key = (name ?? 'pink').trim().toLowerCase();
+  const key = (name ?? 'reef').trim().toLowerCase();
   if (CUSTOM_THEMES.has(key)) return CUSTOM_THEMES.get(key)!;
-  const builtin = THEME_ALIASES[key] ?? 'pink';
+  const builtin = THEME_ALIASES[key] ?? 'reef';
   return BUILTIN_THEMES[builtin];
 }
 
@@ -305,12 +338,6 @@ export const UNICODE_GLYPHS: GlyphSet = {
     failed: '✗',
     retired: '·',
   },
-  runStatus: {
-    running: '航行中',
-    waiting: '◆ 等船长发话',
-    completed: '⚓ 已靠岸',
-    stopped: '✗ 搁浅了',
-  },
   lane: {
     model: '█',
     tool: '▓',
@@ -319,12 +346,9 @@ export const UNICODE_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '◈招人',
     delegableMark: '⇢',
-    deliver: '⚑交付',
-    askUser: '◇问你',
-    deferred: '⊞备用',
-    stepBack: '掌舵',
+    deliver: '⚑',
+    deferred: '⊞',
     writable: '✎',
     protected: '⊘',
   },
@@ -357,12 +381,6 @@ export const ASCII_GLYPHS: GlyphSet = {
     failed: 'x',
     retired: '.',
   },
-  runStatus: {
-    running: '航行中',
-    waiting: '? 等船长发话',
-    completed: '+ 已靠岸',
-    stopped: 'x 搁浅了',
-  },
   lane: {
     model: '#',
     tool: '=',
@@ -371,12 +389,9 @@ export const ASCII_GLYPHS: GlyphSet = {
     error: '!',
   },
   seals: {
-    delegate: '[+]',
     delegableMark: '->',
     deliver: '[OK]',
-    askUser: '[?]',
     deferred: '[..]',
-    stepBack: '掌舵',
     writable: 'W:',
     protected: 'RO:',
   },
@@ -389,10 +404,6 @@ export const DEFAULT_BEHAVIOR: UiBehaviorConfig = {
   showSquadStrip: true,
   defaultSort: 'tree',
   receiptOnExit: true,
-  labels: {
-    rootName: '大副',
-    youName: '船长',
-    groupName: '群聊',
-    crewName: '虾兵蟹将',
-  },
+  layout: 'inline',
+  labels: {},
 };
