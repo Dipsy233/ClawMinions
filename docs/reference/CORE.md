@@ -1,6 +1,6 @@
 # Core Runtime 开发参考
 
-本文以当前源码（`v0.0.17`）为准，描述无 provider SDK、文件系统或进程依赖的核心调度层。实现入口：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)；边界类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。核心行为由 [`tests/runtime.test.ts`](../../tests/runtime.test.ts)、[`tests/recovery.test.ts`](../../tests/recovery.test.ts) 与 [`tests/composition.test.ts`](../../tests/composition.test.ts) 覆盖。
+本文以当前源码（`v0.0.19`）为准，描述无 provider SDK、文件系统或进程依赖的核心调度层。实现入口：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)；边界类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。核心行为由 [`tests/runtime.test.ts`](../../tests/runtime.test.ts)、[`tests/recovery.test.ts`](../../tests/recovery.test.ts) 与 [`tests/composition.test.ts`](../../tests/composition.test.ts) 覆盖。
 
 ## 边界类型
 

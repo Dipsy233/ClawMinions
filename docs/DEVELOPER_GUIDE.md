@@ -4,17 +4,19 @@
 
 ## 1. 当前实现与阅读路线
 
-当前是 TypeScript / Node.js >=22、零第三方运行时依赖的务实实现（当前基线 `v0.0.17`）。它提供统一 Minion 实体、动态递归转授与自治团队编排（含可选递归 `org.retire` 与非打断式用户插话 `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动调度、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 预发信号、只读并发、多模态 `contentParts`、凭据掩码、`ModelErrorKind` 错误分类、截断自愈、KV 前缀缓存保活与固定步长折叠、JSON 参数修复）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`resume` 跨进程续跑与 `trace` 轨迹分析）、根 SDK barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。业务角色与组织策略不写在 core 内。
+当前是 TypeScript / Node.js >=22、零第三方运行时依赖的务实实现（当前基线 `v0.0.19`）。它提供统一 Minion 实体、动态递归转授与自治团队编排（含可选递归 `org.retire` 与非打断式用户插话 `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动调度、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 预发信号、只读并发、多模态 `contentParts`、凭据掩码、`ModelErrorKind` 错误分类、截断自愈、KV 前缀缓存保活与固定步长折叠、JSON 参数修复）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、零依赖交互式终端界面（默认 `inline` 对话流 + `/` 命令、`--dashboard` 全屏四面板看板、`zh`/`en` × `ship`/`plain` 纯展示文案包、`reef`/`pink`/`yellow`/`green` 主题皮肤及 `watch` 旁路观察与 `mock` 演示）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`resume` 跨进程续跑、`watch` 实时观察与 `trace` 轨迹分析）、根 SDK barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。业务角色与组织策略不写在 core 内。
 
-建议先按第 2 节打开文件，再跟第 3 节追踪一次调用。修改调度查[核心参考](reference/CORE.md)，修改 HTTP/工具协议查[模型参考](reference/MODELS.md)，修改文件/Shell/恢复查[工作区与快照参考](reference/WORKSPACE_SNAPSHOTS.md)。跨模块不变量见[实现契约](IMPLEMENTATION_CONTRACT.md)。
+建议先按第 2 节打开文件，再跟第 3 节追踪一次调用。修改调度查[核心参考](reference/CORE.md)，修改 HTTP/工具协议查[模型参考](reference/MODELS.md)，修改文件/Shell/恢复查[工作区与快照参考](reference/WORKSPACE_SNAPSHOTS.md)，修改终端界面与交互前端查[终端界面参考](reference/TUI.md)。跨模块不变量见[实现契约](IMPLEMENTATION_CONTRACT.md)。
 
 ## 2. 完整文件地图
 
-### 2.1 生产源码：16 个 TypeScript 文件和 1 个提示词
+### 2.1 生产源码：45 个 TypeScript 文件和 1 个提示词
+
+核心运行时、适配器、能力、宿主与 CLI 共 **16 个 TypeScript 文件** + **1 个提示词**，另加 `src/tui/` 终端界面前端 **29 个 TypeScript 文件**：
 
 | 文件 | 导出 / 入口 | 职责与直接关系 |
 | --- | --- | --- |
-| [src/index.ts](../src/index.ts) | 根 SDK barrel | 统一重导出核心类型、Runtime、LlmRunner、适配器、能力工厂、插件/TUI 宿主与 CLI 辅助函数 |
+| [src/index.ts](../src/index.ts) | 根 SDK barrel | 统一重导出核心类型、Runtime、LlmRunner、适配器、能力工厂、插件/TUI 宿主、CLI 辅助函数与 TUI 皮肤/启动/观察接口 |
 | [src/host/index.ts](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost` | 零依赖统一扩展宿主：显式挂载能力、模型适配器、Runner 包装、快照模式、事件/状态监听与同进程交互 TUI 桥接 |
 | [src/core/types/index.ts](../src/core/types/index.ts) | 类型与接口，见下表 | 全部模块共享的纯类型边界；不做 IO |
 | [src/core/capability/index.ts](../src/core/capability/index.ts) | `CapabilityRegistry` | Runtime 使用；唯一注册、授权校验、`bundle:<name>` 展开与延迟投影 |
@@ -29,8 +31,24 @@
 | [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换（及 `onPersistState` 零反序列化内存推送）、汇总计数（含缓存/推理 Token）与估算价格（支持 `cachedInputCostPerMillion`） |
 | [src/cli/config.ts](../src/cli/config.ts) | `ClawConfig`、`loadConfig(path)` | 读取 JSON，严格拦截未知顶层/模型/限制/MCP 配置键并校验显式字段类型（允许 `ui` 个性化配置块透传与 `plugins` 数组） |
 | [src/cli/trace.ts](../src/cli/trace.ts) | `analyzeRun`、`renderTraceText`、`renderTraceHtml`、`resolveRunDirectory` | 零依赖 `events.jsonl` 并发泳道、瓶颈步、KV 缓存骤降分析与离线 HTML 甘特报告 |
-| [src/cli/index.ts](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持 `.env` 自动加载、`--opt=value`/`--`/`--plain`/`--plugin`、`CliRuntimeBridge` 交互会话、主运行、`resume` 断点续跑与 `trace` 诊断） |
+| [src/cli/index.ts](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持 `.env` 自动加载、`--opt=value`/`--`/`--plain`/`--plugin`/`--skin`/`--dashboard` 等选项、`CliRuntimeBridge` 默认挂载 `launchCliTui`、主运行、`resume` 断点续跑、`watch` 实时/离线观察与 `trace` 诊断） |
 | [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始总包身份定位；按能力动态拼装协议位于 `LlmRunner.buildSystemPrompt` |
+
+终端界面前端 `src/tui/`（**29 个 TypeScript 文件**，详见[终端界面参考](reference/TUI.md)）：
+
+| 文件 | 导出 / 入口 | 职责与直接关系 |
+| --- | --- | --- |
+| [src/tui/index.ts](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin` 等 | TUI 公共 barrel（`exports["./tui"]`），串联默认布局运行与 `watch --dump` 静态输出 |
+| [src/tui/term/ansi.ts](../src/tui/term/ansi.ts)、[width.ts](../src/tui/term/width.ts)、[keys.ts](../src/tui/term/keys.ts) | `detectColorDepth`、`Styler`、`visWidth`、`wrapAnsi`、`KeyParser`、`LineEditor` | 零依赖终端底座：颜色深度探测、CJK/Emoji/ANSI 精确列宽、Bracketed Paste 与字素级行编辑 |
+| [src/tui/term/inline-screen.ts](../src/tui/term/inline-screen.ts)、[screen.ts](../src/tui/term/screen.ts) | `InlineScreen`、`DifferentialScreen`、`encodeOsc7501` | 默认滚动区 + 底部原地重绘（IME 光标定位）与备用屏逐行 Diff 刷屏（CSI 2026 / OSC 7501） |
+| [src/tui/skin/types.ts](../src/tui/skin/types.ts)、[presets.ts](../src/tui/skin/presets.ts)、[loader.ts](../src/tui/skin/loader.ts) | `BUILTIN_THEMES`、`registerTheme`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference` | `reef`/`pink`/`yellow`/`green` 调色板、小船动画、4 种头像预设、`~/.clawminions/ui.json` 与多层皮肤合并 |
+| [src/tui/i18n/words.ts](../src/tui/i18n/words.ts) | `WORD_PACKS`、`buildWords`、`tr`、`parseLanguage`、`parseStyle` | `zh`/`en` × `ship`/`plain` 四套纯展示文案包（不进入模型输入输出） |
+| [src/tui/model/view-model.ts](../src/tui/model/view-model.ts)、[tree.ts](../src/tui/model/tree.ts) | `RunView`、`Phrase`、`buildForest`、`flattenForest`、`traceWaitChain` | 视图状态模型、语言无关短语 `Phrase`、成员树筛选与 `waitFor` 环路检测 |
+| [src/tui/adapter/raw-event.ts](../src/tui/adapter/raw-event.ts)、[reduce.ts](../src/tui/adapter/reduce.ts)、[state.ts](../src/tui/adapter/state.ts) | `reduce`、`summarizeToolArgs`、`classifyError`、`hydrateFromState` | 事件归约、模型错误原意保留分类、KV 缓存省钱估算与 `state.json` 补全 |
+| [src/tui/state/store.ts](../src/tui/state/store.ts) | `Store` | 节流订阅容器（`apply`/`hydrate`/`flush`） |
+| [src/tui/source/types.ts](../src/tui/source/types.ts)、[bridge-source.ts](../src/tui/source/bridge-source.ts)、[telemetry-source.ts](../src/tui/source/telemetry-source.ts)、[mock-source.ts](../src/tui/source/mock-source.ts) | `RunSource`、`BridgeSource`、`TelemetrySource`、`MockSource` | 同进程桥接、200ms 只读 `.claw` 轮询与免 API Key 双轮演示剧本 |
+| [src/tui/ui/inline.ts](../src/tui/ui/inline.ts)、[controller.ts](../src/tui/ui/controller.ts)、[top-bar.ts](../src/tui/ui/top-bar.ts)、[format.ts](../src/tui/ui/format.ts) | `runInlineApp`、`SLASH_COMMANDS`、`suggestCommands`、`runTuiApp`、`renderTopBar`、`renderSquadStrip` | 默认 inline 对话 + `/` 命令选择器、全屏看板主控、路径优先顶栏与班子脉搏条 |
+| [src/tui/ui/chat-panel.ts](../src/tui/ui/chat-panel.ts)、[tree-panel.ts](../src/tui/ui/tree-panel.ts)、[stats-panel.ts](../src/tui/ui/stats-panel.ts)、[diff-panel.ts](../src/tui/ui/diff-panel.ts)、[receipt.ts](../src/tui/ui/receipt.ts) | `renderChatPanel`、`renderTreePanel`、`renderStatsPanel`、`renderDiffPanel`、`renderExitReceipt` | 四大看板面板（甲板/名单/统计/船舱）与退出账单回执 |
 
 共享类型按用途分组，所有名称都导出：
 
@@ -45,11 +63,11 @@
 
 | 文件 | 用途 / 修改时注意 |
 | --- | --- |
-| [package.json](../package.json) | private 包、Node >=22、ESM、CLI bin 和 6 个 npm scripts；只有开发依赖 |
+| [package.json](../package.json) | private 包、Node >=22、ESM、CLI bin、3 个 exports（`.`/`./cli`/`./tui`）和 6 个 npm scripts；只有开发依赖 |
 | [package-lock.json](../package-lock.json) | 精确依赖解析；依赖变更用 npm 更新，不手编锁文件 |
 | [tsconfig.json](../tsconfig.json) | ES2023 / NodeNext、strict/noUncheckedIndexedAccess、声明与 sourceMap；只 include `src/**/*.ts` |
 | [.gitignore](../.gitignore) | 忽略 node_modules/dist、私钥/本地配置/.env、.claw/日志及可选 Python 缓存；不是秘密脱敏或权限隔离 |
-| [claw.config.example.json](../claw.config.example.json) | 可复制的配置模板（含 `planner`/`manager`/`worker` 别名示例）；模型是占位值，价格 0，不是有效凭据或实际报价 |
+| [claw.config.example.json](../claw.config.example.json) | 可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui": { "theme": "pink", "avatar": "kaomoji" }` 示例）；模型是占位值，价格 0，不是有效凭据或实际报价 |
 | [scripts/copy-assets.mjs](../scripts/copy-assets.mjs) | 编译后递归复制 src/prompts 到 dist/prompts；不复制配置 |
 | [experiments/offline-demo.ts](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 Runtime/工具/账本，不调 LLM |
 | [experiments/README.md](../experiments/README.md) | 实验运行、产物解释与尚未执行的真实模型任务卡 |
@@ -59,21 +77,22 @@
 | [tests/workspace.test.ts](../tests/workspace.test.ts) | 7 个真实文件原子写/CRLF 区间读取/Shell/零重复拷贝 Git 快照（含保留配额与排除项）/noop 与 WorkspaceTracker CAS 冲突检测测试 |
 | [tests/composition.test.ts](../tests/composition.test.ts) | 13 个账本（含缓存折扣估价与 `onPersistState`）、严格配置校验、根 barrel、MCP stdio/HTTP 延迟激活、`workspace.denied`/`workspace.conflict`、`ClawPlugin` 扩展与 AcceptanceGate 测试 |
 | [tests/cli.test.ts](../tests/cli.test.ts) | 4 个编译 CLI + 本地 HTTP 端到端、`--opt=value`/`--`/`.env` 加载、`CliRuntimeBridge` 交互会话（含 `--plain`/`--plugin`）与启动前凭据检查测试 |
+| [tests/tui.test.ts](../tests/tui.test.ts) | 5 个 TUI 主题/头像/皮肤层叠、Store/Reducer/四面板 CJK 宽度对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性及 inline `/` 命令交互测试 |
 | [README.md](../README.md)、[docs/README.md](README.md) | 项目入口和文档导航；本手册、实现契约、3 个 reference 与原始设计组成完整文档集 |
 
 `dist/`、`node_modules/`、`.claw/` 是生成物，不是额外源码。仓库提供根 API barrel [`src/index.ts`](../src/index.ts) 与按配置显式挂载的 MCP 桥接，没有隐式扫盘插件自动发现器或内置服务端/Web 包。
 
 ## 3. 从命令行到交付的调用链
 
-1. `main()` 解析参数并判定模式（`run` / `resume` / `trace`）。`trace` 直接读取 `.claw/runs/<runId>/events.jsonl` 输出终端报告（及可选 `--html`）并退出 0；其余模式由 `loadConfig()` 从当前进程目录解析配置。
+1. `main()` 解析参数并判定模式（`run` / `resume` / `watch` / `trace`）。`trace` 直接读取 `.claw/runs/<runId>/events.jsonl` 输出终端报告（及可选 `--html`）并退出 0；`watch` 调用 `watchRunTui()` 旁路轮询 `.claw/runs/<runId>` 或运行内置 `mock` 演示（传入 `--dump` 时渲染单视图并退出 0），不强制加载完整模型配置、不做 `preflight()`；`run`/`resume` 由 `loadConfig()` 从当前进程目录解析配置。
 2. 创建 `OpenAIAdapter(config.models, 重试/超时选项)` 并对**全部**别名调用 `preflight()`；有问题则抛错退出（码 1），此时尚未建任何运行文件。
 3. 生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`（并挂载 `run.log` 观察器，默认静默终端、`--verbose` 同步 `stderr`），写 `.claw/latest.json`。创建 `WorkspaceTracker`（`resume` 时从旧 `state.json` 恢复 `touchedByMinion`），组合 6 个 workspace 能力和 10 个 org 能力，snapshot 模式（CLI → config → noop）不是 noop 时再加 3 个快照能力；若存在 `bundle` 能力再追加 `cap.activate`。构造 `LlmRunner` 与 `Runtime`（`resume` 模式走 `Runtime.hydrate`）。
-4. 正常 `run` 读取 `prime.txt`（或自定义 `promptFile`），以 `name:'initial'`、`defaultModel`、全部已注册能力且 `delegable:true` 调 `start()`；`goal` 作为初始消息，由 `buildModelHints` 透传的别名提示与 `validModels` 自动提供给各级委派者。`resume` 模式直接调 `runtime.continueRun(input, options)`。
+4. 判定交互式前端：`useTui = Boolean((mainOptions.isTTY ?? (stdin.isTTY && stdout.isTTY)) && !plain && !verbose)`。启用时构建 `CliRuntimeBridge`（含帧 0 `earlyTuiEvents` 缓存与 `onPersistState` 推送），在 `runtime.start()` 前拉起 TUI 宿主（`mainOptions.tui` → 插件 `tuiHost` → 默认 `launchCliTui`）。默认进入 `inline` 对话流（历史写滚动区 + 底部输入/状态 + `/` 命令，支持 `--dashboard` 进入全屏四面板）。正常 `run` 读取 `prime.txt`（或自定义 `promptFile`），以 `name:'initial'`、`defaultModel`、全部已注册能力且 `delegable:true` 调 `start()`；`goal` 作为初始消息，由 `buildModelHints` 透传的别名提示与 `validModels` 自动提供给各级委派者。`resume` 模式直接调 `runtime.continueRun(input, options)`（交互 TUI 下若处于 `waiting`/`completed` 且未传追问文本，则先等待用户在界面中输入）。
 5. Runtime 从邮箱取出一批消息，在全局并发与 turn 预算内唤醒 Runner。同一成员一次最多一个 turn；无消息时睡眠，不定时调用模型。
 6. LlmRunner 将信箱消息转为 user 历史，每一步通过 `buildSystemPrompt` 生成静态 `messages[0]` 系统前缀（不随步数抖动以保活 KV Cache），通过 `buildStepContext` / `attachStepContext` 在 wire 尾部临时注入易变状态（`Live teammates`、`awaitedBy`、`budgetStatus`、`Final step`），并在超长历史时按固定步长折叠旧工具输出。Adapter 以默认 SSE 流式请求发送到兼容端点。
 7. 同一 assistant 回复中连续的 `readOnly: true` 工具调用并发执行，写或组织变更调用自然作为顺序屏障并保持原始 `toolCallId` 顺序；参数原生 `JSON.parse` 失败时先由 `repairJsonArguments` 兜底。Runtime 经 `context.invoke()` 检查当前授权，结果/错误写回历史；每步完成后调 `checkpoint()` 持久化 `state.json`。
 8. 新成员/新消息唤醒调度器；org 操作改变组织，文件工具在 `writablePaths` 与 `WorkspaceTracker` CAS 保护下改变共享工作区。普通文本只结束 turn；必须 `org.complete`（且通过可选 `AcceptanceGate` 校验）才成为最终交付。
-9. `ask_user` 进入 `waiting`（保持提问方 `waiting` 状态）并合作式取消活动 turn；TTY 答复经同实例 `resume()` 送回提问成员，非 TTY 退出码 2 后可用 `clawminions resume` 跨进程恢复。完成/停止后等活动任务与持久化结束，CLI 写 `summary.json`，输出最终正文与 3 行摘要（`Summary` / `Log` / `State`）。
+9. `ask_user` 进入 `waiting`（保持提问方 `waiting` 状态）并合作式取消活动 turn；TUI 通过 `bridge.replyQuestion()`（或纯文本 TTY 经同实例 `resume()`）送回提问成员，非 TTY 退出码 2 后可用 `clawminions resume` 跨进程恢复。TUI 中按 `/exit`、`q` 或 `Ctrl+C` 退出会先调用 `activeRuntime.stop()` 合作式收尾；完成/停止后等活动任务与持久化结束，CLI 写 `summary.json`，输出（纯文本模式附交付正文及）3 行摘要（`Summary` / `Log` / `State`）。
 
 根成员 turn 失败会停止；子成员失败（重试耗尽）后保留历史、进入 `failed` 休眠，并通知最近的存活上级，直到收到新消息才再被调度。无活动任务且无人交付/提问时，有限次唤醒根处理死锁，之后停止。`state.json` 既是可读观测，也支持 `Runtime.hydrate` / `continueRun` 跨进程恢复。详细状态与 revision 规则见[核心参考](reference/CORE.md)。
 
@@ -105,10 +124,11 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 
 ### 参数、路径与退出码
 
-支持三种子命令模式：
+支持四种子命令模式：
 
-- 主运行：`clawminions [options] "goal"`
-- 断点续跑：`clawminions resume <runDir|state.json|latest> [options] ["answer or follow-up"]`
+- 主运行：`clawminions [options] [--] "goal"`
+- 断点续跑：`clawminions resume <runDir|state.json|latest> [options] [--] ["answer or follow-up"]`
+- 终端观察/演示：`clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--no-bell] [--speed N] [--dump view]`
 - 轨迹诊断：`clawminions trace [runDir|latest] [--workspace path] [--html report.html]`
 
 | 参数 | 默认 / 语义 |
@@ -118,20 +138,27 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--workspace path` | 进程 cwd；相对路径用 resolve 变绝对路径，作为共享文件目录 |
 | `--snapshot noop\|git-shadow\|<plugin-mode>` | 覆盖 config.snapshot；否则配置，再否则 noop（支持插件注册的自定义快照模式） |
 | `--max-tokens N` | 覆盖 `limits.maxTokens`（并按 80% 重算 `warnTokens`；`resume` 模式下也会传递为续跑预算上限） |
+| `--skin theme\|path` | 覆盖 TUI 主题（`reef` \| `pink` \| `yellow` \| `green` 或主题别名）或加载自定义皮肤 JSON 文件（`resolveSkin` 默认 `reef`） |
+| `--avatar preset` | 覆盖 TUI 头像预设（`kaomoji` \| `claw` \| `minimal` \| `none`，默认 `kaomoji`） |
+| `--dashboard` | 使用全屏四面板看板（`layout: 'dashboard'`）替代默认的 `inline` 对话流 |
+| `--ascii` / `--unicode` | 强制指定 TUI 字符集（缺省自动检测：Windows 无 `WT_SESSION`/`TERM_PROGRAM`/`VSCODE_PID` 时用 `ascii`，否则 `unicode`） |
+| `--no-bell` | 禁用 `org.ask_user` 暂停时的终端响铃（`\x07`） |
+| `--speed N` | 仅 `watch mock` 模式：回放倍速（`Math.max(0.1, Number(value) || 1)`） |
+| `--dump inline\|chat\|tree\|stats\|diff\|receipt` | 仅 `watch` 模式：跑完数据流后向 stdout 打印单次静态渲染并退出 0 |
 | `--plugin path` | 可重复指定；动态加载扩展插件模块（在 `config.plugins` 之后按顺序执行） |
 | `--log path` | 额外将带时间戳的可读事件日志写入指定路径（默认始终写入 `.claw/runs/<runId>/run.log`） |
 | `--html path` | 仅 `trace` 模式：输出离线单文件 HTML 并发泳道与甘特报告 |
-| `--plain` | 即使处于交互式 TTY 且已注册 TUI 宿主，也强制禁用全屏 TUI，保持纯文本静默输出（供自动化脚本与黑盒测试使用） |
-| `--verbose` | 显式将实时事件流镜像输出到 stderr（默认仅写日志文件，保持终端清爽） |
-| 其他非选项参数 | 主运行用空格连接为 goal；`resume` 首项为 `<runDir\|state.json\|latest>`，其余连接为答复或新一轮目标；`trace` 首项为可选运行目录 |
+| `--plain` | 即使处于交互式 TTY 且已注册 TUI 宿主，也强制禁用 TUI，保持纯文本静默输出（亦支持 `--plain=true\|false\|1\|0`） |
+| `--verbose` | 显式将实时事件流镜像输出到 stderr 并禁用 TUI（亦支持 `--verbose=true\|false\|1\|0`） |
+| 其他非选项参数 | 主运行用空格连接为 goal；`resume` 首项为 `<runDir\|state.json\|latest>`，其余连接为答复或新一轮目标；`watch`/`trace` 首项为可选目标 |
 
 支持 `--opt value` 与 `--opt=value` 两种写法，以及 `--` 结束选项解析（`--` 之后的 `--help` / `--verbose` 等均原样进入目标文本）；选项缺值报错，未知 `--*` 报错。除了 `-h`，单短横线文本并非统一短选项。主运行无目标时打印帮助、返回 1。
 
 | 退出码 | 实际路径 |
 | --- | --- |
-| `0` | help、`trace` 完成，或 Runtime 返回 completed |
-| `1` | 无目标，或顶层抛错（配置/JSON/启动等）；可执行入口向 stderr 打印 `ClawMinions: ...` |
-| `2` | Runtime stopped（预算、死锁、失败、中断等），或 waiting 时 stdin 非 TTY |
+| `0` | help、`trace` 完成、`watch` 完成，或 Runtime 返回 completed |
+| `1` | 无目标、`resume` 缺目标、非法选项，或顶层抛错（配置/JSON/启动等）；可执行入口向 stderr 打印 `ClawMinions: ...` |
+| `2` | Runtime stopped（预算、死锁、失败、中断或未完成时提前退出 TUI），或非 TTY 下 waiting |
 
 SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式停止而非强杀。非交互澄清会明确提示续跑命令（`clawminions resume "<stateDirectory>" "<answer>"`）并退出 2；跨进程可通过 `clawminions resume` 恢复 `waiting` 澄清、`stopped` 提预算续跑或 `completed` 多轮续写。进入 start/run 的 try/finally 后会 finish 账本并输出 3 行精简摘要（`Summary` / `Log` / `State`）；在读配置、构造适配器或读 prompt 时提前失败，不保证产生完整 summary。
 
@@ -165,7 +192,7 @@ SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式�
 | `promptFile` | 可选自定义初始指令文件（非空字符串）；相对**进程 cwd**，不是配置所在目录或 workspace；默认按模块位置读 src/dist/prompts/prime.txt |
 | `mcpServers` | 可选对象；按服务键配置 `stdio`（`command`/`args?`/`env?`/`cwd?`）或 HTTP（`url`/`headers?`）MCP 服务端，默认作为 `deferred: true` 能力包挂载 |
 | `plugins` | 可选非空字符串数组；按顺序加载自定义 `ClawPlugin` 模块（相对/绝对路径或包名），显式声明而非隐式扫盘 |
-| `ui` | 可选非数组 JSON 对象；原样透传给前端宿主 `bridge.uiConfig`（如主题/皮肤/头像偏好），后端不做业务耦合校验 |
+| `ui` | 可选非数组 JSON 对象；`loadConfig` 原样透传给 `bridge.uiConfig`，由内置 TUI 按 `UserSkinConfig` 解析（`language`/`style`/`layout`/`theme`/`colors`/`avatar`/`charset`/`seals`/`behavior.labels`，优先级高于 `.claw/ui.json` 与 `~/.clawminions/ui.json`、低于 `--skin` 等 CLI 参数）。**`resolveSkin` 代码默认 `theme:'reef'`、`language:'zh'`、`style:'ship'`、`layout:'inline'`、`avatar:'kaomoji'`；`claw.config.example.json` 中显式配置 `"theme":"pink"` 作为定制示例** |
 
 Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:250000`、`warnTokens:floor(maxTokens*0.8)`、`maxDeadlockWakeups:1`。`loadConfig` 会拒绝顶层、`models[alias]`、`limits` 与 `mcpServers[name]` 中的未知配置键，防止拼写错误静默失效。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完。预算消耗将服务商已命中的 KV 缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确统计）。`warnTokens`（0 关闭）首次达到时发一次收尾提醒（总包已下放 `org.complete` 并休眠时直达活跃/等待中的交付负责人），并在 wire 尾部动态展示实时剩余额度（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`）。`maxTokens` 在 usage 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止；它不是调用前的费用硬限额，在途请求可能超出。
 
@@ -257,7 +284,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 6 个测试文件共 **85 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 7 个测试文件共 **90 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |
@@ -267,8 +294,9 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 | [workspace.test.ts](../tests/workspace.test.ts) / 7 | 真实临时文件原子写/精确编辑/区间读取/CRLF 归一化与无换行末行/头尾截断；shell 输出/超时/abort；脏 tracked/staged/untracked 零重复拷贝 Git 快照（含 CRLF 字节保真、`maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）保持 HEAD/branch/index；unborn Git、非 Git fallback、noop；`WorkspaceTracker` 跨成员 CAS 乐观冲突检测与改动文件追踪 |
 | [composition.test.ts](../tests/composition.test.ts) / 13 | 账本 usage 单计、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`）；根 SDK barrel 导出；零依赖 MCP stdio/HTTP 桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`、`writablePaths` 与 `AcceptanceGate` |
 | [cli.test.ts](../tests/cli.test.ts) / 4 | before hook 编译 dist 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、latest.json、state/events/summary 与 16 个默认工具；`--opt=value`、`--` 结束选项与 `.env` 自动加载；`CliRuntimeBridge` 异步首帧事件回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级；缺凭据变量时退出 1 且不建 .claw |
+| [tui.test.ts](../tests/tui.test.ts) / 5 | `reef`/`pink`/`yellow`/`green` 主题、同 `runId` 确定性 `kaomoji` 头像与自定义皮肤覆盖；Store/Reducer/状态水合/阻塞链检测及四面板 CJK/ANSI 列宽对齐；编译 CLI `watch mock --dump stats` 全内置主题验证；`zh`/`en` × `ship`/`plain` 文案包完整性与 `Phrase` 语言无关渲染（错误括号保留原文）；`inline` 布局滚动区写入、`/` 模糊命令提示、选项选择器、dashboard 浮层及 `.claw/.style-tip` 首次提示 |
 
-建议改动后运行 `npm run check && npm run build`，再跑 `npm run demo`；改 CLI 还查 `node dist/cli/index.js --help`。测试会建临时文件/运行 shell/Git，但不需要真实密钥。CLI 测试本身也运行 tsc，不改变“项目 typecheck 只 include src”的事实。
+建议改动后运行 `npm run check && npm run build`，再跑 `npm run demo`；改 CLI 或 TUI 还查 `node dist/cli/index.js --help` 与 `node dist/cli/index.js watch mock --dump inline`。测试会建临时文件/运行 shell/Git，但不需要真实密钥。CLI 测试本身也运行 tsc，不改变“项目 typecheck 只 include src”的事实。
 
 离线实验的 single/dynamic/recursive 使用脚本化 Runner，不使用 LlmRunner 或 OpenAIAdapter。它验证实际调度、授权、文件与组织机制，usage/modelMs/prompt 字符为 0 是正常的。真实模型卡需要用户配置端点/凭据和人工质量验收；当前不能把离线或本地 HTTP 成功写成 live model 通过。详见[实验说明](../experiments/README.md)。
 
@@ -318,14 +346,15 @@ export const echoCapability: Capability = {
 
 ### 9.3 添加模型供应商 / 快照 / 遥测 / 统一插件（`ClawPlugin`）
 
-- **统一插件与前端宿主（[`src/host/index.ts`](../src/host/index.ts)）：**通过 `config.plugins`、`--plugin <path>` 或 `main(args, { plugins, tui })` 显式挂载 `ClawPlugin`（`setup(api)` 函数或 `{ name, setup }` 对象，可选返回清理回调）。`ClawPluginAPI` 暴露 `addCapability`（带 `bundle` 时默认 `deferred`，可设 `{ immediate: true }`）、`setModelAdapter`、`setRunner`、`addSnapshotMode`、`onEvent`、`onState` 与 `setTuiHost(bridge => ...)`。交互式前端通过 `CliRuntimeBridge` 零轮询订阅事件与内存快照（内置首帧缓冲回放，无视皮肤异步加载时序），并调用 `replyQuestion`、`continueRun`、`sendFromUser` 与 `stop`；非 TTY、`--plain` 或 `--verbose` 下自动退回静默纯文本 CLI。
+- **统一插件与前端宿主（[`src/host/index.ts`](../src/host/index.ts) 与 [`src/tui/index.ts`](../src/tui/index.ts)）：**通过 `config.plugins`、`--plugin <path>` 或 `main(args, { plugins, tui })` 显式挂载 `ClawPlugin`（`setup(api)` 函数或 `{ name, setup }` 对象，可选返回清理回调）。`ClawPluginAPI` 暴露 `addCapability`（带 `bundle` 时默认 `deferred`，可设 `{ immediate: true }`）、`setModelAdapter`、`setRunner`、`addSnapshotMode`、`onEvent`、`onState` 与 `setTuiHost(bridge => ...)`。未注册自定义 `tuiHost` 时，交互式 TTY 默认挂载内置 `launchCliTui`；可通过 `createTuiPlugin(skinOverrides)`、`registerTheme(palette)`、`AvatarProvider`、`~/.clawminions/ui.json`、`<workspace>/.claw/ui.json`、`config.ui` 或 `--skin` 定制界面（详见[终端界面参考](reference/TUI.md)）；非 TTY、`--plain` 或 `--verbose` 下自动退回静默纯文本 CLI。
 - **模型：**实现 `ModelAdapter.complete(ModelRequest):Promise<ModelResponse>`，输入是内部别名、ChatMessage、CapabilityDefinition、可选 signal；输出必须是 assistant 消息和完整 Usage。供应商格式/工具名转换留在 adapter，signal/响应大小/错误诊断也由实现负责。把新 adapter 传给 LlmRunner（或经 `api.setModelAdapter` 注入）；不要为多模型引入固定角色档位。
 - **快照：**实现 `SnapshotAdapter.capture/diff/restore` 后传给 createOrgCapabilities（或经 `api.addSnapshotMode` 注册自定义模式名）。该接口本身不负责 history，org.restore 完成文件恢复后才调用 Runtime.resetHistory。说明真实恢复范围、排除项、持久化与外部副作用边界，并测试恢复前的权限校验。
 - **遥测：**实现 `Telemetry.emit(event)` 可换日志接收器；`persistState` 是 RuntimeOptions 的独立可选回调（`FileTelemetry` 支持 `onPersistState` 同步转发内存快照），不是 Telemetry 接口方法。不要把异步持久化失败误认为普通遥测可忽略错误。
 
 ## 10. 已知限制与证据边界
 
-- 内置实时 Web UI 未实现（已有 `clawminions trace --html` 离线甘特报告）；刻意不做远程调度、多租户或隐式扫盘插件自动发现（MCP 通过 `mcpServers` 显式挂载并默认延迟激活）。
+- 内置实时 Web UI 未实现（已有 `clawminions trace --html` 离线甘特报告与内置零依赖终端 TUI）；刻意不做远程调度、多租户或隐式扫盘插件自动发现（MCP 通过 `mcpServers` 显式挂载并默认延迟激活）。
+- `clawminions watch <runDir>` 为只读轮询（200ms 间隔），不支持直接回复澄清或继续追单（需通过 `clawminions resume`）；`watch mock` 为内置离线脚本剧本；`inline` 中执行 `/style`、`/language`、`/theme` 会写入 `~/.clawminions/ui.json`，且首次打开某工作区会在 `.claw/.style-tip` 写入提示标记。
 - `OpenAIAdapter` 默认 SSE 流式（含 `streamIdleTimeoutMs` 空闲超时重试、多模态 `contentParts`、错误凭据掩码与 `finish_reason=length` 用量记账），但不引入重型官方 SDK 或本地分词器；取消依赖 `AbortSignal`。兼容性以端点实际行为为准。
 - `clawminions resume`（`Runtime.hydrate` + `continueRun`）可跨进程恢复 `state.json` 中的成员历史、`waitStates`、`acceptanceGate` 与 `touchedByMinion`，但不保证恢复崩溃瞬间尚未落盘的在途请求或进程外副作用；没有分布式/事务型 outbox。
 - 所有成员共享一个目录：虽有同目录临时文件原子替换、同路径内存串行队列、`WorkspaceTracker` 乐观 CAS 冲突检测与 `writablePaths` 写边界拦截，但**这些均是进程内编排软边界，不是 OS 沙箱或跨进程文件锁**。Shell 可触及宿主机，网络/进程/外部副作用不被快照撤销。

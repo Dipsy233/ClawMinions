@@ -7,13 +7,13 @@
 - Node.js >=22，TypeScript 严格模式、ESM / NodeNext，零运行时第三方依赖。
 - 共享接口集中在[类型定义](../src/core/types/index.ts)。core 不导入模型 SDK、文件系统、进程或 Git。
 - `Runtime` 接收 `Runner`、`Capability[]`、可选 `Telemetry` 和 `persistState`；能力通过 `RuntimePort` 操作组织，不依赖具体 Runtime 类。
-- 当前模块既支持各子目录 `index.ts` 导入，也提供根 barrel 入口 [`src/index.ts`](../src/index.ts)（对应 `package.json` `exports["."]`）；包保持 `private: true` 防止意外公开发布。
+- 当前模块既支持各子目录 `index.ts` 导入，也提供根 barrel 入口 [`src/index.ts`](../src/index.ts)（对应 `package.json` `exports["."]`，另暴露 `./cli` 与 `./tui`）；包保持 `private: true` 防止意外公开发布。
 
 ## 公开入口
 
 | 入口 | 导出与职责 |
 | --- | --- |
-| [src/index](../src/index.ts) | 根 SDK barrel；聚合导出核心类型、Runtime、LlmRunner、OpenAIAdapter、工作区/组织/MCP 能力工厂、快照、账本、插件/TUI 桥接宿主与 CLI 辅助函数 |
+| [src/index](../src/index.ts) | 根 SDK barrel；聚合导出核心类型、Runtime、LlmRunner、OpenAIAdapter、工作区/组织/MCP 能力工厂、快照、账本、插件/TUI 桥接宿主、CLI 辅助函数与 TUI 皮肤/启动/观察接口 |
 | [host](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost`；零依赖显式扩展槽（能力、模型适配器、Runner 包装、快照模式、事件/状态监听与交互式 TUI 宿主） |
 | [core/runtime](../src/core/runtime/index.ts) | `Runtime implements RuntimePort`；`start(spec)`、`run()`、`resume(content)`、`sendFromUser(content, targetId?)`、`stop(reason?)`、`Runtime.hydrate(state, options)`、`continueRun(input?, options?)` 与组织/递归退役/门禁/等待/激活操作 |
 | [core/capability](../src/core/capability/index.ts) | `CapabilityRegistry`；注册、持有检查、子集转授、`bundle:<name>` 展开与延迟投影 |
@@ -25,7 +25,8 @@
 | [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, options?)`、`createDiscoveryCapability()`、`createNotifyUserCapability()`、`compactMember`；默认 10 个组织工具（含 `org.spawn_team` 与可选递归 `org.retire`），传入快照适配器时再加 3 个快照工具，存在 bundle 能力时可选加 `cap.activate`，按需可选挂载非阻塞 `org.notify_user` |
 | [capabilities/mcp](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, options?)`、`McpServerConfig`；零依赖 `stdio` 与 Streamable HTTP JSON-RPC 桥接，默认按服务名封装为 `deferred` 能力包 |
 | [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?, onPersistState?})`、`LedgerSummary`；事件、状态（含零反序列化内存快照回调）和汇总（含 `cachedInputTokens`/`reasoningTokens` 与 `cachedInputCostPerMillion` 折扣估价） |
-| [cli/config](../src/cli/config.ts)、[cli/trace](../src/cli/trace.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`loadConfig(path)`、`loadDotEnvFile`、`analyzeRun`/`renderTraceText`/`renderTraceHtml`/`resolveRunDirectory`、`buildModelHints`、`main(args?, mainOptions?)`；严格配置键校验（含 `ui` 个性化透传与 `plugins`）、`.env` 加载、`--opt=value`/`--`/`--plain`/`--plugin` 解析、主运行、`resume` 断点续跑、`trace` 离线分析及 `CliRuntimeBridge` 交互会话 |
+| [cli/config](../src/cli/config.ts)、[cli/trace](../src/cli/trace.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`loadConfig(path)`、`loadDotEnvFile`、`analyzeRun`/`renderTraceText`/`renderTraceHtml`/`resolveRunDirectory`、`buildModelHints`、`main(args?, mainOptions?)`；严格配置键校验（含 `ui` 个性化透传与 `plugins`）、`.env` 加载、`--opt=value`/`--`/`--plain`/`--plugin`/`--skin`/`--dashboard`/`--dump` 等解析、主运行、`resume` 断点续跑、`watch` 旁路/离线演示、`trace` 离线分析及 `CliRuntimeBridge` 默认挂载 `launchCliTui` |
+| [tui](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference`、`registerTheme`、`Store`、`reduce`、`hydrateFromState`、`WORD_PACKS`、`buildWords` 等；零依赖 `inline`（滚动区 + `/` 命令与选项菜单）与 `dashboard`（四面板 Diff 刷屏）前端 |
 
 ## 运行不变量
 
@@ -49,7 +50,8 @@
 - git-shadow 不创建普通提交、不切分支、不替换用户索引；工作区恰为 Git 根时直接写入 Git 对象库与私有 tree（免除 `.claw/snapshots` 双倍文件拷贝），非 Git 目录回退本地备份，支持 `maxSnapshots` 自动淘汰、`exclude` 扩展与 `AbortSignal`。diff 是 A/M/D 摘要，不是完整 patch；外部副作用无法撤销。
 - Runtime 依据 `model.complete` / `model.error` 的 usage 事件立即记预算；无该类事件时才回退 RunnerResult.usage，避免重复计数。FileTelemetry 从 `model.*` 事件计 Token（含 `cachedInputTokens`/`reasoningTokens` 及可选 `cachedInputCostPerMillion` 缓存折扣估算），自定义 Runner 仅返回 usage 不足以填充账本。
 - CLI 每次运行使用 `.claw/runs/<runId>/`（含 `events.jsonl`、`run.log`、`state.json`、`summary.json`），事件、state、summary 均带 runId，`.claw/latest.json` 指向最近一次；同一 FileTelemetry 目录内事件仍是追加、state/summary 覆盖。事件/历史可能包含敏感工作区内容，不是审计级防篡改日志。
-- CLI 自动加载本地 `.env`（不覆盖已有环境变量），由 `loadConfig` 严格拦截未知顶层/模型/MCP 配置键，并在建运行目录前对全部模型别名做 `preflight()`；只检查配置与环境变量存在，不发网络请求。
+- CLI 自动加载本地 `.env`（不覆盖已有环境变量），由 `loadConfig` 严格拦截未知顶层/模型/MCP 配置键，并在建运行目录前对全部模型别名做 `preflight()`；只检查配置与环境变量存在，不发网络请求。`watch` 模式不调用 `loadConfig()` 与 `preflight()`，以 `TelemetrySource` 只读 200ms 轮询或 `MockSource` 运行。
+- 交互式 TTY（`!plain && !verbose`）默认挂载 `launchCliTui`（可被 `mainOptions.tui` 或插件 `setTuiHost` 覆盖）；非 TTY、`--plain` 或 `--verbose` 自动退化为静默纯文本 CLI。TUI 的主题（`reef`/`pink`/`yellow`/`green`）、头像、布局（`inline`/`dashboard`）、语言/风格文案包（`zh`/`en` × `ship`/`plain`）与 `Phrase` 归约仅作用于前端展示，**绝不进入模型上下文或 `.claw` 运行账本**；皮肤层叠优先级为 `~/.clawminions/ui.json` < `<workspace>/.claw/ui.json` < `config.ui` < `--skin` 与 CLI 参数（未显式设置时回退 `CLAW_THEME` / `CLAW_AVATAR` / `CLAW_LANG` / `CLAW_STYLE` 环境变量）。
 
 ## 验收与变更
 
@@ -59,8 +61,9 @@ npm run check
 npm run build
 npm run demo
 node dist/cli/index.js --help
+node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 6 个测试文件共 **85 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
+现有 7 个测试文件共 **90 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

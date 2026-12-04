@@ -10,13 +10,14 @@
    - [核心运行时](reference/CORE.md)：类型、授权、邮箱、调度、预算、历史和错误恢复。
    - [模型与工具循环](reference/MODELS.md)：模型别名、OpenAI 兼容 HTTP、工具往返与中断协议。
    - [工作区与快照](reference/WORKSPACE_SNAPSHOTS.md)：文件/Shell、输出边界、Git 私有树与目录恢复。
+   - [终端界面与交互（TUI）](reference/TUI.md)：默认 `inline` 对话流、`/` 命令与选项菜单、`--dashboard` 全屏四面板、主题皮肤、多语言文案包与 `watch` 模式。
 4. [当前实现契约](IMPLEMENTATION_CONTRACT.md)：跨模块不可破坏的约定和验收入口。
 5. [实验说明](../experiments/README.md)：确定性离线机制检查、输出文件和未执行的真实模型任务卡。
 6. [原始 MVP 设计稿](MVP_DESIGN.md)：Stage 0–4 的设计动机与演进路线，**不是当前功能清单**。
 
 ## 当前范围
 
-仓库已有 TypeScript / Node.js 22+（当前基线 `v0.0.17`）的务实实现：薄内核、动态递归分权与自治团队编排（`org.spawn_team` / `waitFor` / `waitMode` / `standby` / `manager` / `org.retire(recursive)` / `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动邮箱、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 实时信号、只读并发、多模态 `contentParts`、KV 前缀缓存保活与固定步长折叠、JSON 参数修复、凭据掩码、`ModelErrorKind` 诊断分类与截断自愈）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`resume` 跨进程续跑与 `trace` 轨迹分析）、根 API barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。没有预设业务角色。
+仓库已有 TypeScript / Node.js 22+（当前基线 `v0.0.19`）的务实实现：薄内核、动态递归分权与自治团队编排（`org.spawn_team` / `waitFor` / `waitMode` / `standby` / `manager` / `org.retire(recursive)` / `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动邮箱、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 实时信号、只读并发、多模态 `contentParts`、KV 前缀缓存保活与固定步长折叠、JSON 参数修复、凭据掩码、`ModelErrorKind` 诊断分类与截断自愈）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、零依赖交互式终端界面（默认 `inline` 对话流 + `/` 命令与选项菜单、`--dashboard` 全屏看板、`zh`/`en` × `ship`/`plain` 纯展示文案包、`reef`/`pink`/`yellow`/`green` 主题皮肤及 `watch` 旁路/离线演示）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`--skin`、`--dashboard`、`resume` 跨进程续跑、`watch` 终端观察与 `trace` 轨迹分析）、根与子包导出（`.`/`./cli`/`./tui`）、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。没有预设业务角色。
 
 内置 Web UI 尚未实现；也没有操作系统级沙箱、多租户或远程调度。具体限制以[开发指南的边界](DEVELOPER_GUIDE.md#10-已知限制与证据边界)为准。
 
