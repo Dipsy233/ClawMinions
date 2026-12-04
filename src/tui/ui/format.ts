@@ -1,5 +1,4 @@
 import type { Member, MemberStatus, RunView } from '../model/view-model.js';
-import { memberAuthorityFlags } from '../model/tree.js';
 import { displayName, rootId } from '../adapter/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
@@ -59,20 +58,9 @@ export function renderAvatar(m: Member | undefined, v: RunView, skin: UiSkin, st
   return st.avatar(badge, isRoot) + ' ';
 }
 
-export function renderAuthoritySeals(m: Member, isRoot: boolean, skin: UiSkin, st: Styler): string {
-  if (isRoot) return '';
-  const flags = memberAuthorityFlags(m);
-  const parts: string[] = [];
-  if (flags.canDelegate) {
-    parts.push(st.fg('brand', skin.glyphs.seals.delegate + (flags.delegableSpawn ? skin.glyphs.seals.delegableMark : '')));
-  }
-  if (flags.canDeliver) {
-    parts.push(st.fg('done', skin.glyphs.seals.deliver));
-  }
-  if (flags.canAskUser) {
-    parts.push(st.fg('waiting', skin.glyphs.seals.askUser));
-  }
-  return parts.length ? ' ' + parts.join(' ') : '';
+/** Only facts from events, never guesses from granted capabilities: ⚑ marks whoever actually called `org.complete`. */
+export function renderFactMarks(m: Member, v: RunView, skin: UiSkin, st: Styler): string {
+  return v.deliveryActorId === m.id ? ' ' + st.fg('done', skin.glyphs.seals.deliver) : '';
 }
 
 export function actorName(v: RunView, id: string | undefined, skin: UiSkin): string {
@@ -115,24 +103,14 @@ export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: nu
     return truncateAnsi(` ${rootState} ${st.dim('· 单干中')}`, width);
   }
 
-  const deliverers = children.filter(m => m.status !== 'retired' && memberAuthorityFlags(m).canDeliver);
-  const workers = children.filter(m => m.status !== 'retired' && !deliverers.includes(m));
-  const retiredCount = children.filter(m => m.status === 'retired').length;
+  const active = children.filter(m => m.status !== 'retired');
+  const retiredCount = children.length - active.length;
 
-  const chips = workers.slice(0, 6).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}`);
-  if (workers.length > 6) chips.push(st.dim(`+${workers.length - 6}`));
+  const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}${renderFactMarks(m, v, skin, st)}`);
+  if (active.length > 7) chips.push(st.dim(`+${active.length - 7}`));
   if (retiredCount > 0) chips.push(st.dim(`下班 ${retiredCount}`));
 
-  let gateSegment = '';
-  if (deliverers.length > 0) {
-    const d = deliverers[0]!;
-    const mark = st.status(d.status, statusMark(d, skin, frame));
-    const notes = [v.gate?.command, d.waitState?.waitingFor.length ? `等 ${d.waitState.waitingFor.length} 人` : '']
-      .filter(Boolean)
-      .join(' · ');
-    gateSegment = `${sep}${mark} ${d.name} ${st.fg('done', g.seals.deliver)}${notes ? st.dim(` ${notes}`) : ''}`;
-  }
-
+  const gateSegment = v.gate?.command ? st.dim(`  · 验收 ${v.gate.command}`) : '';
   const line = ` ${rootState}${chips.length ? sep + chips.join('  ') : ''}${gateSegment}`;
   return truncateAnsi(line, width);
 }

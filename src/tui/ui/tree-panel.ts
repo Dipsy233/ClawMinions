@@ -7,7 +7,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, fmtCost, fmtDur, fmtTok, renderAuthoritySeals, renderAvatar, STATUS_TEXT, statusMark,
+  actorName, fmtCost, fmtDur, fmtTok, renderFactMarks, renderAvatar, STATUS_TEXT, statusMark,
 } from './format.js';
 
 const FILTER_LABELS: Record<TreeFilter, string> = {
@@ -36,7 +36,7 @@ function renderMemberDetail(
     lines.push(truncateAnsi(` ${st.dim(padRight(k, 6))} ${val}`, width));
   };
 
-  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(isRoot ? `${skin.behavior.labels.rootName} (${m.name})` : m.name)}${renderAuthoritySeals(m, isRoot, skin, st)} ${st.dim(`#${m.id}`)}`, width));
+  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(isRoot ? `${skin.behavior.labels.rootName} (${m.name})` : m.name)}${renderFactMarks(m, v, skin, st)} ${st.dim(`#${m.id}`)}`, width));
   lines.push(st.fg('border', '─'.repeat(width)));
 
   const kids = v.order.filter(id => v.members[id]?.parentId === m.id);
@@ -187,7 +187,7 @@ export function renderTreePanel(
       : ' ';
     const av = renderAvatar(m, v, skin, st);
     const mark = st.status(m.status, statusMark(m, skin, frame));
-    const seals = renderAuthoritySeals(m, isRoot, skin, st);
+    const seals = renderFactMarks(m, v, skin, st);
     const peerMark = !on && connectedSet.has(m.id) ? ` ${st.fg('waiting', g.mail)}` : '';
     const foldCnt = collapsed.has(m.id) && r.node.children.length ? st.dim(` (+${r.node.children.length})`) : '';
     const nameDisplay = isRoot ? `${skin.behavior.labels.rootName} (${m.name})` : m.name;

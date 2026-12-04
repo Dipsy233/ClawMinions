@@ -5,7 +5,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, renderAuthoritySeals, renderAvatar, STATUS_TEXT, statusMark,
+  actorName, renderFactMarks, renderAvatar, STATUS_TEXT, statusMark,
 } from './format.js';
 
 export type MemberSortMode = 'tree' | 'activity';
@@ -43,7 +43,7 @@ function formatSysText(it: ConvItem, v: RunView, skin: UiSkin): string {
     const child = actorName(v, it.subjectId, skin);
     const m = it.subjectId ? v.members[it.subjectId] : undefined;
     const mod = m?.model ? ` (${m.model})` : '';
-    return `${parent} 拉来了 ${child}${mod}`;
+    return `${child}${mod} 加入了群聊 · 邀请者 @${parent}`;
   }
   if (it.text === 'retired') {
     const actor = it.from ? `${actorName(v, it.from, skin)} 让 ` : '';
@@ -231,7 +231,7 @@ function renderSidebar(
     const parentNote = m.parentId && m.parentId !== rId
       ? st.dim(` ${g.arrowLeft}${actorName(v, m.parentId, skin)}`)
       : '';
-    const seals = renderAuthoritySeals(m, false, skin, st);
+    const seals = renderFactMarks(m, v, skin, st);
     const askBang = v.status === 'waiting' && v.question?.actorId === id ? ` ${st.bold('!', 'waiting')}` : '';
     const nameStr = m.status === 'retired' ? st.dim(m.name) : m.name;
     const line1 = ` ${av}${mark} ${nameStr}${seals}${parentNote}${askBang}`;
@@ -290,7 +290,7 @@ export function renderChatPanel(
       return ` ${st.bold('# ' + skin.behavior.labels.groupName)} ${st.dim('· 成员之间的消息（只读）')}`;
     }
     if (m) {
-      const seals = renderAuthoritySeals(m, false, skin, st);
+      const seals = renderFactMarks(m, v, skin, st);
       const scope = m.writablePaths.length ? ` · ${skin.glyphs.seals.writable} ${m.writablePaths.join(', ')}` : '';
       return ` ${renderAvatar(m, v, skin, st)}${st.bold(m.name)}${seals} ${st.dim(`· ${m.model || '—'} · 上级 ${actorName(v, m.parentId ?? undefined, skin)} · ${STATUS_TEXT[m.status]}${scope}`)}`;
     }
