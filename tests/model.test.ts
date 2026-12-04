@@ -315,6 +315,20 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
   assert.ok(folded[2]!.content!.length < 1000);
   assert.equal(folded[8]!.content, recentBig, 'recent tool outputs stay intact');
   assert.equal(history[2]!.content, big, 'original persisted history is not mutated');
+
+  // Verify fixed-stride cutoff keeps prefix byte-identical across consecutive steps instead of sliding every step.
+  const longHist: ChatMessage[] = Array.from({ length: 16 }, (_, i) => (
+    i % 2 === 0
+      ? { role: 'assistant' as const, content: null, toolCalls: [{ id: `c-${i}`, name: 'workspace.read', arguments: '{}' }] }
+      : { role: 'tool' as const, content: big, toolCallId: `c-${i - 1}` }
+  ));
+  const stepA = compactWireHistory(longHist, 3_000);
+  const stepB = compactWireHistory([
+    ...longHist,
+    { role: 'assistant' as const, content: null, toolCalls: [{ id: 'c-16', name: 'workspace.read', arguments: '{}' }] },
+    { role: 'tool' as const, content: big, toolCallId: 'c-16' },
+  ], 3_000);
+  assert.deepEqual(stepB.slice(0, 16), stepA, 'prefix across consecutive steps must remain identical to preserve KV cache');
 });
 
 test('adapter maps dotted tool names to readable wire names and falls back to hash on collision', async t => {
@@ -386,10 +400,15 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
 
   const stepCtx = buildStepContext(
-    { capabilities: [cap('org.spawn'), cap('org.send')], teamSummary: () => 'root (minion-0): waiting; leaf (m2): running' },
+    {
+      capabilities: [cap('org.spawn'), cap('org.send')],
+      teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
+      awaitedBy: () => ['minion-4 "verifier"'],
+    },
     { step: 19, maxSteps: 20 },
   );
   assert.match(stepCtx ?? '', /Live teammates:.*leaf/);
+  assert.match(stepCtx ?? '', /Awaited by: minion-4 "verifier"/);
   assert.match(stepCtx ?? '', /Final step \(20\/20\)/);
   const base = [{ role: 'system' as const, content: lead }, { role: 'user' as const, content: 'go' }];
   const wired = attachStepContext(base, stepCtx);

@@ -1034,6 +1034,7 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
       return {};
     }
     if (ctx.minion.name === 'fast-racer') {
+      assert.deepEqual(ctx.awaitedBy?.(), ['minion-3 "judge"']);
       return { text: 'Angle A solved cleanly' };
     }
     if (ctx.minion.name === 'slow-racer') {
