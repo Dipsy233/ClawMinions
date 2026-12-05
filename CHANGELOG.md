@@ -10,12 +10,12 @@
   - **插件模型切换联动钩子与自定义斜杠命令（`src/host/index.ts`）**：`ClawPluginAPI` 新增 `onModelSwitch(({ profile, getLimits, setLimits, loadLimitsFile }) => ...)` 与 `addCommand(...)`；自动扫描 `plugins/` 下单文件或带 `package.json`/`index.mjs` 的子目录插件，允许需要“切换模型自动联动切换配套预算 JSON”的用户直接通过插件实现；
   - **`mcp/` 目录与 `skills/` 技能体系（`src/capabilities/skills/index.ts`）**：`mcp/` 支持单服务 JSON 与通用 `mcp.json`（含 `${ENV}` 环境变量插值与离线容错状态汇总）；新增零依赖 `SKILL.md` 技能扫描与按需只读能力 `skill.load`（启动仅在持有 `skill.load` 的成员静态提示词末尾列出技能名与简介，0 KV 缓存破坏、0 无关叶节点膨胀，支持 `/skill:<name> <task>` 直接点名调用）。
 - **CLI 待命会话、全套控制 `/` 命令与编辑器体验补齐（`src/tui/` & `src/cli/index.ts`）**：
-  - **零参数交互待命启动**：在任意目录直接运行 `claw`（或 `clawminions`）即可进入待命界面（发送首条任务前不创建空 `.claw/runs/`），顶部显示当前模型组、预算与已挂载扩展摘要及缺 Key 提示；
+  - **零参数交互待命启动**：在任意目录直接运行 `clawminions` 即可进入待命界面（发送首条任务前不创建空 `.claw/runs/`），顶部显示当前模型组、预算与已挂载扩展摘要及缺 Key 提示；
   - **新增 10 个核心交互控制命令**：补齐 `/model`（可视化切换模型组）、`/budget` / `/limits`（查看或调整预算/并发/快照并可写回 `limits.json`）、`/stop`（及 `Esc` 键仅中止当前运行而不退出软件）、`/new`（同窗口开新会话）、`/resume`（历史运行列表选择续跑）、`/plugins`、`/mcp`、`/skills`（状态查看与启停开关）、`/reload`（热刷新目录）与 `/trace`（一键导出 HTML 甘特报告）；
   - **输入与阅读升级**：保留多行粘贴并将长粘贴折叠为 `[paste #1 +N lines]`（提交时还原完整换行）、支持 `Alt+Enter`/`Shift+Enter` 换行、`↑`/`↓` 输入历史、`@文件` 工作区路径搜索补全、`!命令` 快捷执行、运行期底部紧凑小队实时脉搏条，以及零依赖终端 Markdown 排版（`src/tui/ui/markdown.ts`）。
 - **双形态软件打包与分发体系（`scripts/build-bundle.mjs`、`scripts/build-release.mjs`、`scripts/install.*`）**：
-  - **形态 A（免安装独立发行包）**：`npm run build:release` 生成单文件零依赖 bundle 及平台免安装压缩包（Windows 含原生启动器 `claw.exe` 与独立运行时，支持 `bun build --compile`），配套 `scripts/install.ps1` / `scripts/install.sh` 一键安装至 `~/.clawminions/bin`；
-  - **形态 B（标准 npm 全局包）**：开放 `package.json` 发布配置，提供简短命令 `claw` 与 `clawminions` 双入口及精简 `files` 白名单。
+  - **形态 A（免安装独立发行包）**：`npm run build:release` 生成单文件零依赖 bundle 及平台免安装压缩包（Windows 含原生启动器 `clawminions.exe` 与独立运行时，支持 `bun build --compile`），配套 `scripts/install.ps1` / `scripts/install.sh` 一键安装至 `~/.clawminions/bin`；
+  - **形态 B（标准 npm 全局包）**：开放 `package.json` 发布配置，统一提供 `clawminions` 命令入口及精简 `files` 白名单。
 
 ## 0.0.19 (2026-12-04)
 

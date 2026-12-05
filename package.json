@@ -24,8 +24,7 @@
     }
   },
   "bin": {
-    "claw": "dist/bundle/claw.mjs",
-    "clawminions": "dist/cli/index.js"
+    "clawminions": "dist/bundle/clawminions.mjs"
   },
   "files": [
     "dist",

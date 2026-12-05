@@ -116,15 +116,15 @@ const VALUE_OPTIONS = new Set([
   '--skin', '--avatar', '--speed', '--dump',
 ]);
 
-const help = `ClawMinions (claw) — dynamic minion teams (Node.js 22+)
+const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
-Usage: claw [options] [--] ["goal"]
-       claw resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
-       claw watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
-       claw trace [runDir|latest] [--workspace path] [--html report.html]
+Usage: clawminions [options] [--] ["goal"]
+       clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
+       clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
+       clawminions trace [runDir|latest] [--workspace path] [--html report.html]
 
 Interactive standby:
-  Run "claw" (or "clawminions") with no goal in any folder to enter interactive TUI mode.
+  Run "clawminions" with no goal in any folder to enter interactive TUI mode.
   Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /help.
 
 Configuration directories (auto-scanned when --config is not specified):

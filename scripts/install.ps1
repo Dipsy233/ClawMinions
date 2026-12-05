@@ -1,4 +1,4 @@
-# Install ClawMinions (`claw` & `clawminions`) into ~/.clawminions/bin and initialize ~/.clawminions directories
+# Install ClawMinions (`clawminions`) into ~/.clawminions/bin and initialize ~/.clawminions directories
 param(
   [switch]$NoPathUpdate
 )
@@ -14,18 +14,17 @@ foreach ($sub in @("models", "plugins", "mcp", "skills")) {
 }
 
 $ReleaseDir = Join-Path $RepoRoot "release\clawminions-windows-x64"
-$BundleFile = Join-Path $RepoRoot "dist\bundle\claw.mjs"
+$BundleFile = Join-Path $RepoRoot "dist\bundle\clawminions.mjs"
 
-if (Test-Path (Join-Path $ReleaseDir "claw.exe")) {
+if (Test-Path (Join-Path $ReleaseDir "clawminions.exe")) {
   Copy-Item -Recurse -Force "$ReleaseDir\*" $BinDir
 } else {
   if (-not (Test-Path $BundleFile)) {
     Push-Location $RepoRoot
     try { npm run build } finally { Pop-Location }
   }
-  Copy-Item -Force $BundleFile (Join-Path $BinDir "claw.mjs")
-  $CmdContent = "@echo off`r`nnode `"%~dp0claw.mjs`" %*`r`n"
-  Set-Content -Path (Join-Path $BinDir "claw.cmd") -Value $CmdContent -Encoding ASCII
+  Copy-Item -Force $BundleFile (Join-Path $BinDir "clawminions.mjs")
+  $CmdContent = "@echo off`r`nnode `"%~dp0clawminions.mjs`" %*`r`n"
   Set-Content -Path (Join-Path $BinDir "clawminions.cmd") -Value $CmdContent -Encoding ASCII
 }
 

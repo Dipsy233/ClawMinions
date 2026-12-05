@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const outFile = resolve(rootDir, 'dist', 'bundle', 'claw.mjs');
+const outFile = resolve(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 
 await mkdir(dirname(outFile), { recursive: true });
 

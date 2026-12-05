@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Build standalone distributable release archives (mirrors pi-1.7.0's Form A binary distribution):
- * - Uses `bun build --compile` when Bun is available (or `--compiler=bun`), producing a single native binary.
- * - Otherwise packages a self-contained zero-dependency bundle with embedded Node runtime + native launcher
- *   so end users can unzip and run `claw` / `claw.exe` directly without installing Node.js or npm.
+ * - Uses `bun build --compile` when Bun is available (or `--compiler=bun`), producing a single native `clawminions.exe` / `clawminions`.
+ * - Otherwise packages a self-contained zero-dependency bundle with embedded Node runtime + native `clawminions.exe` launcher
+ *   so end users can unzip and run `clawminions` directly without installing Node.js or npm.
  */
 import { execFileSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -28,7 +28,7 @@ const targetTag = `${platformName}-${archName}`;
 
 const releaseRoot = resolve(rootDir, 'release');
 const stageDir = join(releaseRoot, `clawminions-${targetTag}`);
-const bundlePath = resolve(rootDir, 'dist', 'bundle', 'claw.mjs');
+const bundlePath = resolve(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 
 if (!existsSync(bundlePath)) {
   execFileSync(process.execPath, [resolve(rootDir, 'scripts', 'build-bundle.mjs')], { cwd: rootDir, stdio: 'inherit' });
@@ -49,7 +49,7 @@ function hasCommand(cmd) {
 const useBun = compilerFlag === 'bun' || (!compilerFlag && hasCommand('bun'));
 
 if (useBun) {
-  const exeName = process.platform === 'win32' ? 'claw.exe' : 'claw';
+  const exeName = process.platform === 'win32' ? 'clawminions.exe' : 'clawminions';
   const outExe = join(stageDir, exeName);
   execFileSync('bun', [
     'build',
@@ -61,12 +61,8 @@ if (useBun) {
     '--outfile',
     outExe,
   ], { cwd: rootDir, stdio: 'inherit', windowsHide: true });
-  if (process.platform === 'win32') {
-    copyFileSync(outExe, join(stageDir, 'clawminions.exe'));
-  } else {
+  if (process.platform !== 'win32') {
     chmodSync(outExe, 0o755);
-    copyFileSync(outExe, join(stageDir, 'clawminions'));
-    chmodSync(join(stageDir, 'clawminions'), 0o755);
   }
 } else {
   const runtimeDir = join(stageDir, 'runtime');
@@ -74,11 +70,9 @@ if (useBun) {
   const nodeBinName = process.platform === 'win32' ? 'node.exe' : 'node';
   copyFileSync(process.execPath, join(runtimeDir, nodeBinName));
   if (process.platform !== 'win32') chmodSync(join(runtimeDir, nodeBinName), 0o755);
-  copyFileSync(bundlePath, join(runtimeDir, 'claw.mjs'));
+  copyFileSync(bundlePath, join(runtimeDir, 'clawminions.mjs'));
 
   if (process.platform === 'win32') {
-    // Compile a lightweight native launcher `claw.exe` via gcc when available so users get a real .exe,
-    // plus fallback `.cmd` shims.
     let builtNativeLauncher = false;
     if (hasCommand('gcc')) {
       const cSource = join(releaseRoot, '_launcher.c');
@@ -104,7 +98,7 @@ int wmain(void) {
   }
 
   wchar_t cmdLine[65536];
-  _snwprintf(cmdLine, 65535, L"\\"%ls\\\\runtime\\\\node.exe\\" \\"%ls\\\\runtime\\\\claw.mjs\\"%ls", exePath, exePath, args);
+  _snwprintf(cmdLine, 65535, L"\\"%ls\\\\runtime\\\\node.exe\\" \\"%ls\\\\runtime\\\\clawminions.mjs\\"%ls", exePath, exePath, args);
   cmdLine[65535] = L'\\0';
 
   STARTUPINFOW si;
@@ -126,8 +120,7 @@ int wmain(void) {
 }
 `, 'utf8');
       try {
-        execFileSync('gcc', ['-O2', '-municode', '-s', cSource, '-o', join(stageDir, 'claw.exe')], { stdio: 'ignore', windowsHide: true });
-        copyFileSync(join(stageDir, 'claw.exe'), join(stageDir, 'clawminions.exe'));
+        execFileSync('gcc', ['-O2', '-municode', '-s', cSource, '-o', join(stageDir, 'clawminions.exe')], { stdio: 'ignore', windowsHide: true });
         builtNativeLauncher = true;
       } catch {
         builtNativeLauncher = false;
@@ -136,15 +129,12 @@ int wmain(void) {
       }
     }
     if (!builtNativeLauncher) {
-      const cmdShim = '@echo off\r\n"%~dp0runtime\\node.exe" "%~dp0runtime\\claw.mjs" %*\r\n';
-      writeFileSync(join(stageDir, 'claw.cmd'), cmdShim, 'utf8');
+      const cmdShim = '@echo off\r\n"%~dp0runtime\\node.exe" "%~dp0runtime\\clawminions.mjs" %*\r\n';
       writeFileSync(join(stageDir, 'clawminions.cmd'), cmdShim, 'utf8');
     }
   } else {
-    const shShim = '#!/usr/bin/env sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$DIR/runtime/node" "$DIR/runtime/claw.mjs" "$@"\n';
-    writeFileSync(join(stageDir, 'claw'), shShim, 'utf8');
+    const shShim = '#!/usr/bin/env sh\nDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"\nexec "$DIR/runtime/node" "$DIR/runtime/clawminions.mjs" "$@"\n';
     writeFileSync(join(stageDir, 'clawminions'), shShim, 'utf8');
-    chmodSync(join(stageDir, 'claw'), 0o755);
     chmodSync(join(stageDir, 'clawminions'), 0o755);
   }
 }
