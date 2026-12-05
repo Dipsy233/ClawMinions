@@ -26,6 +26,8 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `npm run check` | `typecheck` 成功后运行 `test` |
 | `npm run build` | 清空 `dist/` 后由 `tsc` 生成 JS/声明/map，复制 `src/prompts`，并由 `esbuild` 生成单文件 `dist/bundle/clawminions.mjs` |
 | `npm run build:release` | 执行 `build` 并打包免安装发行目录与压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
+| `npm run dist` | 一键自动编译流水线（`scripts/dist.mjs` / Windows `scripts/build.ps1`）：顺序执行检查、编译打包、独立发行目录与压缩包、CLI 冒烟验证并生成 `SHA256SUMS.txt`；支持 `--skip-check` / `--skip-smoke` / `--no-archive` / `--compiler=bun\|node` / `--out=<dir>` / `--install` |
+| `npm run dist:install` | 执行 `npm run dist -- --install`，编译验证后同步安装至 `~/.clawminions/bin` |
 | `npm start -- ...` | `tsx` 执行 `src/cli/index.ts`，开发模式无需先 `build` |
 | `npm run demo -- [path]` | `tsx` 执行离线实验；可传一个输出目录位置参数 |
 
@@ -82,7 +84,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 支持两种配置入口（类型与解析见 [`src/cli/config.ts`](../../src/cli/config.ts)、[`src/cli/home.ts`](../../src/cli/home.ts)、[`ModelConfig`](../../src/core/types/index.ts)）：
 
 1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）：
-   - `models/*.json`：每份 JSON 代表一套模型组（含 `defaultModel`、`models`、可选展示名 `name`/`description` 与插件可读元数据 `meta`；单别名时 `defaultModel` 可省略）；
+   - `models/*.json`：每份 JSON 代表一套模型组（含 `defaultModel`、`models`、可选展示名 `name`/`description`、插件可读元数据 `meta`，以及可选顶层共享默认字段 `apiKey`/`apiKeyEnv`/`baseUrl`/`protocol`/`headers`——该组下所有 alias 自动继承、单 alias 可按需覆盖；单别名时 `defaultModel` 可省略）；
    - `limits.json`：独立共享的预算与运行上限（`limits`、`maxSteps`、超时/重试、`snapshot` 等，亦支持顶层扁平书写 `maxTokens` 等字段）；
    - `settings.json`：持久化 `activeModelProfile`、`disabledPlugins`、`disabledMcp`、`disabledSkills`、`promptFile`；
    - `plugins/`：扫描单文件 `*.{mjs,js,cjs,ts}` 或含 `package.json`/`index.*`/`plugin.*` 的一级子目录；
@@ -101,7 +103,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `.protocol` | 可选字符串，默认 `'openai-chat'`；支持 `'openai-chat'`（`openaichat`/`openai-completions`）、`'openai-responses'`（`openairesponses`/`responses`）、`'anthropic-messages'`（`anthropicmessages`/`anthropic`）、`'google-gemini'`（`googlegemini`/`google-generative-ai`/`gemini`），同一 `models` 对象内可按别名混搭不同协议；未知协议名报错 |
 | `.description` | 可选字符串；由 CLI `buildModelHints` 结合价格倍率格式化为路由提示，仅展示给持有委派权的成员 |
 | `.baseUrl` | 省略时按 `.protocol` 取默认官方基址（OpenAI `https://api.openai.com/v1`、Anthropic `https://api.anthropic.com/v1`、Gemini `https://generativelanguage.googleapis.com/v1beta`）；显式提供时经 URL + HTTP(S) 检查并按协议自动补全端点路径（`/chat/completions`、`/responses`、`/v1/messages`、`/models/<id>:streamGenerateContent?alt=sse`） |
-| `.apiKey` / `.apiKeyEnv` | adapter 优先直接 `apiKey`，否则读取 `apiKeyEnv` 指定的环境变量；配置了变量但缺值会报错；可不配置认证以接本地端点 |
+| `.apiKey` / `.apiKeyEnv` | 支持在 profile/配置顶层声明共享凭据（与 `.baseUrl`/`.protocol`/`.headers` 一同继承给各别名），单别名显式声明任一凭据字段即覆盖父级；adapter 优先非空 `apiKey`（本地明文 Key 不进入 `process.env`），为空或省略时回退读取 `apiKeyEnv` 环境变量（适合 CI 与共享仓库）；配置了变量但缺值会报错；均可不配置以接本地端点 |
 | `.headers` | 自定义字符串键值头；adapter 再按协议设置 `content-type`、`accept` 与默认鉴权头（`Bearer`、`x-api-key` + `anthropic-version`、`x-goog-api-key`；若已自定义同名头则保留用户覆盖） |
 | `.stream` | 可选布尔，默认 `true`（SSE 流式请求）；传 `false` 走非流式 JSON |
 | `.maxTokens` | 可选正安全整数；映射为各协议单次最大输出上限（`max_tokens` / `max_output_tokens` / `generationConfig.maxOutputTokens`；`anthropic-messages` 省略时默认 `8192`） |

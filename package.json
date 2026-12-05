@@ -37,6 +37,8 @@
     "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-bundle.mjs",
     "build:bundle": "node scripts/build-bundle.mjs",
     "build:release": "npm run build && node scripts/build-release.mjs",
+    "dist": "node scripts/dist.mjs",
+    "dist:install": "node scripts/dist.mjs --install",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test tests/*.test.ts",
     "check": "npm run typecheck && npm test",

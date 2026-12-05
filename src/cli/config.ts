@@ -29,7 +29,16 @@ export interface ClawLimitsConfig {
   snapshotExclude?: string[];
 }
 
-export interface ClawConfig extends ClawLimitsConfig {
+/** Shared connection/credential defaults declared at profile or config root and inherited by model aliases. */
+export interface ModelDefaults {
+  protocol?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  headers?: Record<string, string>;
+}
+
+export interface ClawConfig extends ClawLimitsConfig, ModelDefaults {
   defaultModel: string;
   models: Record<string, ModelConfig>;
   promptFile?: string;
@@ -42,7 +51,8 @@ export interface ClawConfig extends ClawLimitsConfig {
 }
 
 const CONFIG_KEYS = new Set([
-  'defaultModel', 'models', 'limits', 'maxSteps', 'maxStalledSteps', 'maxOutputChars',
+  'defaultModel', 'models', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'headers',
+  'limits', 'maxSteps', 'maxStalledSteps', 'maxOutputChars',
   'commandTimeoutMs', 'requestTimeoutMs', 'streamIdleTimeoutMs', 'maxRetries',
   'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'snapshotExclude',
   'promptFile', 'mcpServers', 'plugins', 'ui',
@@ -70,6 +80,72 @@ export function assertStringMap(value: unknown, label: string): void {
   for (const [k, v] of Object.entries(value)) {
     if (typeof v !== 'string') throw new Error(`${label}.${k} must be a string`);
   }
+}
+
+/**
+ * Validate optional top-level connection/credential defaults and inherit them into each alias in `models`.
+ * Per-alias fields always win; an alias declaring either `apiKey` or `apiKeyEnv` overrides both parent credential fields.
+ */
+export function applyModelDefaults(models: unknown, defaults?: Record<string, unknown>): unknown {
+  if (!defaults) return models;
+  const hasDefaults = defaults.protocol !== undefined
+    || defaults.baseUrl !== undefined
+    || defaults.apiKey !== undefined
+    || defaults.apiKeyEnv !== undefined
+    || defaults.headers !== undefined;
+  if (!hasDefaults) return models;
+  if (defaults.protocol !== undefined) {
+    if (typeof defaults.protocol !== 'string' || !defaults.protocol.trim()) {
+      throw new Error('protocol must be a nonempty string');
+    }
+    try {
+      normalizeModelProtocol(defaults.protocol);
+    } catch (err) {
+      throw new Error(`protocol: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (defaults.baseUrl !== undefined) {
+    if (typeof defaults.baseUrl !== 'string' || !defaults.baseUrl.trim()) {
+      throw new Error('baseUrl must be a nonempty HTTP(S) URL');
+    }
+    const url = new URL(defaults.baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('baseUrl must use HTTP(S)');
+  }
+  if (defaults.apiKey !== undefined && typeof defaults.apiKey !== 'string') {
+    throw new Error('apiKey must be a string');
+  }
+  if (defaults.apiKeyEnv !== undefined && (typeof defaults.apiKeyEnv !== 'string' || !defaults.apiKeyEnv)) {
+    throw new Error('apiKeyEnv must be a nonempty string');
+  }
+  if (defaults.headers !== undefined) assertStringMap(defaults.headers, 'headers');
+  if (!models || typeof models !== 'object' || Array.isArray(models)) return models;
+
+  const sharedHeaders = defaults.headers as Record<string, string> | undefined;
+  const out: Record<string, unknown> = {};
+  for (const [alias, rawEntry] of Object.entries(models as Record<string, unknown>)) {
+    if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
+      out[alias] = rawEntry;
+      continue;
+    }
+    const entry = rawEntry as Record<string, unknown>;
+    const merged: Record<string, unknown> = { ...entry };
+    if (merged.protocol === undefined && defaults.protocol !== undefined) merged.protocol = defaults.protocol;
+    if (merged.baseUrl === undefined && defaults.baseUrl !== undefined) merged.baseUrl = defaults.baseUrl;
+    const aliasSetsCred = entry.apiKey !== undefined || entry.apiKeyEnv !== undefined;
+    if (!aliasSetsCred) {
+      if (defaults.apiKey !== undefined) merged.apiKey = defaults.apiKey;
+      if (defaults.apiKeyEnv !== undefined) merged.apiKeyEnv = defaults.apiKeyEnv;
+    }
+    if (sharedHeaders) {
+      if (entry.headers === undefined) {
+        merged.headers = { ...sharedHeaders };
+      } else if (entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)) {
+        merged.headers = { ...sharedHeaders, ...(entry.headers as Record<string, unknown>) };
+      }
+    }
+    out[alias] = merged;
+  }
+  return out;
 }
 
 export function validateModelsMap(models: unknown, defaultModel?: string): Record<string, ModelConfig> {
@@ -219,7 +295,7 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
   }
   const config = raw as ClawConfig;
   if (typeof config.defaultModel !== 'string' || !config.defaultModel) throw new Error('defaultModel must name a configured model alias');
-  validateModelsMap(config.models, config.defaultModel);
+  config.models = validateModelsMap(applyModelDefaults(config.models, raw as Record<string, unknown>), config.defaultModel);
   if (config.limits !== undefined) validateLimitsObject(config.limits);
   for (const name of RUNTIME_EXEC_KEYS) {
     const value = config[name];

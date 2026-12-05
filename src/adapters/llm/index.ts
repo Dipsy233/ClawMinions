@@ -199,7 +199,7 @@ export class OpenAIAdapter implements ModelAdapter {
     const protocol = normalizeModelProtocol(config.protocol);
     const useStream = config.stream !== false;
     const headers = new Headers(config.headers);
-    const key = config.apiKey ?? (config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined);
+    const key = config.apiKey || (config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined);
     if (config.apiKeyEnv && !key) throw new Error(`Missing model credential environment variable: ${config.apiKeyEnv}`);
     applyProtocolHeaders(protocol, headers, key, useStream);
 

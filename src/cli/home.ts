@@ -7,7 +7,7 @@ import { discoverSkills, type DiscoveredSkill } from '../capabilities/skills/ind
 import type { JsonObject, ModelConfig } from '../core/types/index.js';
 import { resolvePluginDirectoryEntry } from '../host/index.js';
 import {
-  parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
+  applyModelDefaults, parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
   type ClawLimitsConfig,
 } from './config.js';
 
@@ -86,31 +86,26 @@ const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
 
 const EXAMPLE_MODEL_PROFILE = {
   name: 'Official 3-Tier Example',
-  description: 'Planner + Manager + Worker three-tier setup (set OPENAI_API_KEY in .env)',
+  description: 'Planner + Manager + Worker three-tier setup (paste apiKey directly below, or set OPENAI_API_KEY for CI/shared repos)',
+  baseUrl: 'https://api.openai.com/v1',
+  protocol: 'openai-chat',
+  apiKey: '',
+  apiKeyEnv: 'OPENAI_API_KEY',
   defaultModel: 'planner',
   models: {
     planner: {
       model: 'gpt-4.1',
-      protocol: 'openai-chat',
       description: 'Entry architect tier for requirement triage, system decomposition, and team planning',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKeyEnv: 'OPENAI_API_KEY',
       thinkingLevel: 'high',
     },
     manager: {
       model: 'gpt-4.1-mini',
-      protocol: 'openai-chat',
       description: 'Coordination tier for sub-team management, cross-unit integration, and verification',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKeyEnv: 'OPENAI_API_KEY',
       thinkingLevel: 'light',
     },
     worker: {
       model: 'gpt-4.1-mini',
-      protocol: 'openai-chat',
       description: 'Fast execution tier for module implementation, data/script processing, and unit fixes',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKeyEnv: 'OPENAI_API_KEY',
     },
   },
 };
@@ -200,7 +195,10 @@ export function checkModelCredentials(
   return { ready: missing.size === 0, missingEnv: [...missing] };
 }
 
-const PROFILE_KEYS = new Set(['$schema', 'name', 'description', 'defaultModel', 'models', 'meta']);
+const PROFILE_KEYS = new Set([
+  '$schema', 'name', 'description', 'defaultModel', 'models', 'meta',
+  'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'headers',
+]);
 
 export function parseModelProfileObject(
   id: string,
@@ -221,7 +219,7 @@ export function parseModelProfileObject(
       ? modelKeys[0]!
       : '';
   if (!defaultModel) throw new Error('defaultModel must name a configured model alias');
-  const models = validateModelsMap(modelsRaw, defaultModel);
+  const models = validateModelsMap(applyModelDefaults(modelsRaw, raw), defaultModel);
   const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id;
   const description = typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined;
   if (raw.meta !== undefined && !isRecord(raw.meta)) throw new Error('meta must be a JSON object');

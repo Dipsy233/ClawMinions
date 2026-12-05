@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 自动化测试清单（共 9 个文件 / 112 项测试）
+## 1. 自动化测试清单（共 9 个文件 / 113 项测试）
 
 测试通过 `npm run check`（`tsc --noEmit -p tsconfig.json` + `tsx --test tests/*.test.ts`）执行，全部用例基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**不需要真实 API Key**。测试名是检索精确行为的入口，不代表穷举所有外部服务商兼容性。
 
@@ -18,7 +18,7 @@
 | [`tests/cli.test.ts`](../../tests/cli.test.ts) / 4 | `before` hook 编译 `dist` 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、`latest.json`、`state`/`events`/`summary` 与默认工具装配；`--opt=value`、`--` 结束选项与 `.env` 自动加载；`CliRuntimeBridge` 异步首帧事件回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级；缺凭据变量时退出 `1` 且不建 `.claw` |
 | [`tests/tui.test.ts`](../../tests/tui.test.ts) / 6 | `reef`/`pink`/`yellow`/`green` 主题、同 `runId` 确定性 `kaomoji` 头像与自定义皮肤覆盖；Store/Reducer/状态水合/阻塞链检测及四面板 CJK/ANSI 列宽对齐；编译 CLI `watch mock --dump stats` 全内置主题验证；`zh`/`en` × `ship`/`plain` 文案包完整性与 `Phrase` 语言无关渲染（错误括号保留原文）；`inline` 布局滚动区写入、`/` 模糊命令提示、选项选择器、dashboard 浮层及 `.claw/.style-tip` 首次提示；未设置模型/缓存单价显示 `未设置`/`-` 及云端未上报缓存提示 |
 | [`tests/plugins.test.ts`](../../tests/plugins.test.ts) / 5 | `loadPluginModule` 与 `PluginRegistry` 全导出形态、子目录 `package.json` `clawminions.plugin` 清单、同名覆盖、LIFO `dispose`/`reset` 与清理异常隔离；`setModelAdapter` + `addSnapshotMode` + `--plugin <dir>` CLI 端到端及未设价格 `cost -`；多插件 `setRunner` 中间件链与 `onEvent`/`onState` 抛错隔离；`createTuiPlugin` 与自定义 `setTuiHost` 斜杠命令桥接；交互式 `/plugins` 与 `/reload` 动态热重载及旧插件资源销毁 |
-| [`tests/productization.test.ts`](../../tests/productization.test.ts) / 4 | `~/.clawminions` + `.clawminions` 双层自动发现、旧本地配置平滑迁移、`skill.load` 与静态提示词隔离、MCP `${ENV}` 插值；零参数交互待命 TUI、`/model` 触发插件 `onModelSwitch` 联动切换配套预算 JSON、插件自定义斜杠命令、`/skill:<name>` 点名执行与 `/trace` 导出；单文件 bundle `clawminions.mjs` 独立端到端交付；`LineEditor` 多行粘贴折叠/输入历史/`@文件` 补全与零依赖 Markdown 渲染 |
+| [`tests/productization.test.ts`](../../tests/productization.test.ts) / 5 | `~/.clawminions` + `.clawminions` 双层自动发现、旧本地配置平滑迁移、profile/单文件顶层 `apiKey`/`baseUrl`/`protocol`/`headers` 继承与空 `apiKey` 回退 `apiKeyEnv`、`skill.load` 与静态提示词隔离、MCP `${ENV}` 插值；零参数交互待命 TUI、`/model` 触发插件 `onModelSwitch` 联动切换配套预算 JSON、插件自定义斜杠命令、`/skill:<name>` 点名执行与 `/trace` 导出；单文件 bundle `clawminions.mjs` 独立端到端交付；`LineEditor` 多行粘贴折叠/输入历史/`@文件` 补全与零依赖 Markdown 渲染 |
 
 ---
 
@@ -27,7 +27,7 @@
 每次修改代码后建议依次执行：
 
 ```powershell
-npm run check                                    # tsc 类型检查 + 112 项测试
+npm run check                                    # tsc 类型检查 + 113 项测试
 npm run build                                    # 编译 dist、复制提示词与打包单文件 bundle
 npm run demo                                     # 确定性离线机制实验（single / dynamic / recursive）
 node dist/cli/index.js --help                    # 核对 CLI 帮助输出

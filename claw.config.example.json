@@ -1,28 +1,23 @@
 {
   "defaultModel": "planner",
+  "baseUrl": "https://api.openai.com/v1",
+  "protocol": "openai-chat",
+  "apiKey": "",
+  "apiKeyEnv": "OPENAI_API_KEY",
   "models": {
     "planner": {
       "model": "your-strong-model",
-      "protocol": "openai-chat",
       "description": "Entry architect tier for requirement triage, system decomposition, and team planning",
-      "baseUrl": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY",
       "thinkingLevel": "high"
     },
     "manager": {
       "model": "your-balanced-model",
-      "protocol": "openai-chat",
       "description": "Coordination tier for sub-team management, cross-unit integration, and acceptance verification",
-      "baseUrl": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY",
       "thinkingLevel": "light"
     },
     "worker": {
       "model": "your-fast-model",
-      "protocol": "openai-chat",
-      "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing",
-      "baseUrl": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY"
+      "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing"
     }
   },
   "limits": {
