@@ -142,6 +142,11 @@ export class OpenAIAdapter implements ModelAdapter {
     this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
   }
 
+  /** Optional context window lookup per alias for adaptive wire-history folding. */
+  contextWindowTokens(model: string): number | undefined {
+    return this.models[model]?.contextWindowTokens;
+  }
+
   /** Replace configured model aliases and optional retry/timeout settings (e.g. interactive `/model` switch). */
   setModels(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions): void {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
@@ -216,8 +221,13 @@ export class OpenAIAdapter implements ModelAdapter {
     const requestBytes = Buffer.byteLength(wire);
     for (let attempt = 1; ; attempt++) {
       try {
-        const payload = await this.send(url, headers, wire, protocol, request.signal, key);
-        return { ...parseProtocolPayload(protocol, payload, names, attempt, requestBytes, key), attempts: attempt, requestBytes };
+        const { payload, ttftMs } = await this.send(url, headers, wire, protocol, request.signal, key);
+        return {
+          ...parseProtocolPayload(protocol, payload, names, attempt, requestBytes, key),
+          attempts: attempt,
+          requestBytes,
+          ...(ttftMs === undefined ? {} : { ttftMs }),
+        };
       } catch (error) {
         // Caller cancellation and non-transient failures (credentials, 4xx, invalid payloads) end immediately.
         if (request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
@@ -261,7 +271,9 @@ export class OpenAIAdapter implements ModelAdapter {
     protocol: ModelProtocol,
     parent?: AbortSignal,
     secret?: string,
-  ): Promise<JsonObject> {
+  ): Promise<{ payload: JsonObject; ttftMs?: number }> {
+    const started = performance.now();
+    let ttftMs: number | undefined;
     const timeout = AbortSignal.timeout(this.requestTimeoutMs);
     const idleMs = Math.min(this.streamIdleTimeoutMs, this.requestTimeoutMs);
     const idle = new AbortController();
@@ -269,6 +281,13 @@ export class OpenAIAdapter implements ModelAdapter {
     const touch = (): void => {
       clearTimeout(idleTimer);
       idleTimer = setTimeout(() => idle.abort(), idleMs);
+    };
+    const onFirstToken = (): void => {
+      if (ttftMs === undefined) ttftMs = Math.max(0, Math.round(performance.now() - started));
+    };
+    const onBodyChunk = (): void => {
+      onFirstToken();
+      touch();
     };
     const signal = parent ? AbortSignal.any([parent, timeout, idle.signal]) : AbortSignal.any([timeout, idle.signal]);
     const transport = (error: unknown): never => {
@@ -308,20 +327,23 @@ export class OpenAIAdapter implements ModelAdapter {
       }
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
       if (contentType.includes('text/event-stream')) {
-        try { return await readSseResponse(response, protocol, touch, secret); } catch (error) {
+        try {
+          const payload = await readSseResponse(response, protocol, touch, secret, onFirstToken);
+          return { payload, ttftMs };
+        } catch (error) {
           if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
           if (error instanceof Error && error.message.startsWith('Model ')) throw error;
           return transport(error);
         }
       }
       let text: string;
-      try { text = await responseText(response, touch); } catch (error) {
+      try { text = await responseText(response, onBodyChunk); } catch (error) {
         if (error instanceof ResponseTooLarge) throw error;
         return transport(error);
       }
       const trimmedStart = text.trimStart();
       if (trimmedStart.startsWith('data:') || trimmedStart.startsWith('event:')) {
-        return assembleSseText(text, protocol, secret);
+        return { payload: assembleSseText(text, protocol, secret), ttftMs };
       }
       let payload: unknown;
       try { payload = JSON.parse(text); } catch {
@@ -330,7 +352,7 @@ export class OpenAIAdapter implements ModelAdapter {
       }
       if (!isObject(payload)) throw new Error('Model response must be an object');
       assertNoProviderError(payload, secret);
-      return payload;
+      return { payload, ttftMs };
     } finally {
       clearTimeout(idleTimer);
     }
@@ -356,11 +378,12 @@ async function readSseResponse(
   protocol: ModelProtocol,
   onChunk?: () => void,
   secret?: string,
+  onFirstToken?: () => void,
 ): Promise<JsonObject> {
   if (!response.body) throw new Error('Model stream ended without data');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
-  const acc = createProtocolSseAccumulator(protocol, secret);
+  const acc = createProtocolSseAccumulator(protocol, secret, onFirstToken);
   let size = 0;
   let buffer = '';
   let eventName: string | undefined;

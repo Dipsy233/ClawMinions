@@ -1432,4 +1432,111 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
   assert.ok((pricedSummary.savedCacheCost ?? 0) > 0);
 });
 
+test('compactWireHistory stabilizes short-history cutoff, LlmRunner recovers from context_length overflow using contextWindowTokens, and adapter records ttftMs + prompt_cache_key', async t => {
+  // 1. Short bulky histories (length 9, 10, 11 -> rawCutoff 3, 4, 5) keep fixed cutoff=3 across steps to avoid KV thrashing
+  const big = 'B'.repeat(2500);
+  const mkHist = (len: number): ChatMessage[] => Array.from({ length: len }, (_, i) => (
+    i === 0
+      ? { role: 'user' as const, content: 'start' }
+      : i % 2 === 1
+        ? { role: 'assistant' as const, content: null, toolCalls: [{ id: `c-${i}`, name: 'workspace.read', arguments: '{}' }] }
+        : { role: 'tool' as const, content: big, toolCallId: `c-${i - 1}` }
+  ));
+  const f9 = compactWireHistory(mkHist(9), 3_000);
+  const f10 = compactWireHistory(mkHist(10), 3_000);
+  const f11 = compactWireHistory(mkHist(11), 3_000);
+  assert.deepEqual(f10.slice(0, 9), f9, 'cutoff stays anchored at 3 when length grows 9 -> 10');
+  assert.deepEqual(f11.slice(0, 9), f9, 'cutoff stays anchored at 3 when length grows 9 -> 11');
+
+  // 2. Local HTTP server verifying ttftMs on SSE, prompt_cache_key on Responses (and NOT on non-OpenAI chat baseUrl), plus context_length auto-recovery
+  const seenBodies: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let overflowOnce = true;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw) as Record<string, unknown>;
+    seenBodies.push({ path: req.url ?? '', body });
+    if (req.url === '/v1/responses' && overflowOnce) {
+      overflowOnce = false;
+      res.statusCode = 400;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ error: { message: 'This model maximum context length is exceeded: context_length_exceeded' } }));
+      return;
+    }
+    if (req.url === '/v1/responses') {
+      res.setHeader('content-type', 'text/event-stream');
+      // Immediate SSE keep-alive & lifecycle framing must NOT prematurely trigger ttftMs
+      res.write(': keep-alive\n\n');
+      res.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { status: 'in_progress' } })}\n\n`);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      res.write(`event: response.output_text.delta\ndata: ${JSON.stringify({ type: 'response.output_text.delta', delta: 'Recovered cleanly' })}\n\n`);
+      res.write(`event: response.completed\ndata: ${JSON.stringify({
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Recovered cleanly' }] }],
+          usage: { input_tokens: 40, output_tokens: 5, total_tokens: 45 },
+        },
+      })}\n\n`);
+      res.end();
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'chat ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${port}/v1`;
+
+  const adapter = new OpenAIAdapter({
+    resp: { model: 'gpt-5', protocol: 'openai-responses', baseUrl, apiKey: 'sk-test', contextWindowTokens: 32_768 },
+    customChat: { model: 'deepseek-chat', protocol: 'openai-chat', baseUrl, apiKey: 'sk-test', stream: false },
+  });
+  assert.equal(adapter.contextWindowTokens('resp'), 32_768);
+  assert.equal(adapter.contextWindowTokens('customChat'), undefined);
+
+  const runner = new LlmRunner(adapter, { maxSteps: 4 });
+  const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+  const hugeToolHistory: ChatMessage[] = [
+    { role: 'user', content: 'U'.repeat(4000) },
+    { role: 'assistant', content: null, toolCalls: [{ id: 't1', name: 'workspace.read', arguments: '{}' }] },
+    { role: 'tool', content: 'X'.repeat(5000), toolCallId: 't1' },
+    { role: 'assistant', content: 'mid' },
+  ];
+  const res = await runner.run({
+    minion: { id: 'm1', name: 'worker', model: 'resp', instructions: 'do work', capabilities: [], status: 'running', history: hugeToolHistory },
+    messages: [{ id: 'msg-1', from: 'user', to: 'm1', content: 'finish', timestamp: new Date().toISOString() }],
+    history: hugeToolHistory,
+    capabilities: [],
+    workspace: process.cwd(),
+    signal: new AbortController().signal,
+    invoke: async () => ({}),
+    emit: ev => events.push({ type: ev.type, data: ev.data }),
+  });
+  assert.equal(res.error, undefined, 'LlmRunner must recover from context_length error via aggressive wire folding');
+  assert.equal(res.text, 'Recovered cleanly');
+  assert.equal(seenBodies.length, 2);
+  assert.equal(typeof seenBodies[0]!.body.prompt_cache_key, 'string', 'Responses API should receive stable prompt_cache_key');
+  assert.equal(seenBodies[1]!.body.prompt_cache_key, seenBodies[0]!.body.prompt_cache_key);
+  const firstWireSize = JSON.stringify(seenBodies[0]!.body.input).length;
+  const retryWireSize = JSON.stringify(seenBodies[1]!.body.input).length;
+  assert.ok(retryWireSize < firstWireSize, 'retry after context_length error must send aggressively compacted wire history');
+  const completeEvent = events.find(e => e.type === 'model.complete');
+  assert.equal(typeof completeEvent?.data?.ttftMs, 'number', 'model.complete should record ttftMs from SSE');
+  assert.ok((completeEvent?.data?.ttftMs as number) >= 10);
+
+  // Verify non-OpenAI chat baseUrl does NOT send prompt_cache_key (avoids 400 on strict third-party gateways)
+  await adapter.complete({
+    model: 'customChat',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [],
+    cacheKey: 'claw-test-key',
+  });
+  assert.equal(seenBodies[2]!.body.prompt_cache_key, undefined);
+});
+
 

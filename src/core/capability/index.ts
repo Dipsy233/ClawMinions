@@ -1,10 +1,12 @@
 import type { Capability, CapabilityDefinition, CapabilityGrant } from '../types/index.js';
 
 const BUNDLE_PREFIX = 'bundle:';
+const asciiCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 /** Registry and delegation checks are provider- and transport-independent. */
 export class CapabilityRegistry {
   private readonly entries = new Map<string, Capability>();
+  private readonly definitionCache = new Map<string, CapabilityDefinition>();
   private readonly bundles = new Map<string, string[]>();
 
   constructor(capabilities: Capability[]) {
@@ -13,6 +15,13 @@ export class CapabilityRegistry {
         throw new Error(`Duplicate or empty capability: ${capability.name}`);
       }
       this.entries.set(capability.name, capability);
+      this.definitionCache.set(capability.name, {
+        name: capability.name,
+        description: capability.description,
+        parameters: structuredClone(capability.parameters),
+        ...(capability.readOnly ? { readOnly: true } : {}),
+        ...(capability.bundle ? { bundle: capability.bundle } : {}),
+      });
       if (capability.bundle) {
         let list = this.bundles.get(capability.bundle);
         if (!list) { list = []; this.bundles.set(capability.bundle, list); }
@@ -95,23 +104,18 @@ export class CapabilityRegistry {
     return capability;
   }
 
-  /** Project active (non-deferred) capabilities to tool definitions sent to the model. */
+  /** Project active (non-deferred) capabilities in deterministic ASCII order so cross-member tool schemas share KV prefix cache. */
   definitions(grants: CapabilityGrant[]): CapabilityDefinition[] {
     return grants
       .filter(grant => grant.deferred !== true)
       .map(grant => {
-        const { name, description, parameters, readOnly, bundle } = this.require(grants, grant.name);
-        return {
-          name,
-          description,
-          parameters: structuredClone(parameters),
-          ...(readOnly ? { readOnly: true } : {}),
-          ...(bundle ? { bundle } : {}),
-        };
-      });
+        this.require(grants, grant.name);
+        return this.definitionCache.get(grant.name)!;
+      })
+      .sort((a, b) => asciiCompare(a.name, b.name));
   }
 
-  /** Summarize held deferred capabilities grouped by bundle name for zero-schema catalog disclosure. */
+  /** Summarize held deferred capabilities grouped by bundle name in deterministic order for zero-schema catalog disclosure. */
   deferredBundles(grants: CapabilityGrant[]): Array<{ bundle: string; count: number; tools: string[] }> {
     const grouped = new Map<string, string[]>();
     for (const grant of grants) {
@@ -123,7 +127,9 @@ export class CapabilityRegistry {
       if (!tools) { tools = []; grouped.set(bundle, tools); }
       tools.push(cap.name);
     }
-    return [...grouped.entries()].map(([bundle, tools]) => ({ bundle, count: tools.length, tools }));
+    return [...grouped.entries()]
+      .sort((a, b) => asciiCompare(a[0], b[0]))
+      .map(([bundle, tools]) => ({ bundle, count: tools.length, tools: tools.sort(asciiCompare) }));
   }
 
   bundleOf(name: string): string | undefined {

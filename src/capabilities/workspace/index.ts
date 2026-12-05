@@ -45,7 +45,10 @@ function notFound(error: unknown, input: string): never {
 
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
 const RESERVED_DIRS = new Set(['.git', '.claw', '.clawminions']);
-const IGNORED_TREE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
+const IGNORED_TREE_DIRS = new Set([
+  'node_modules', 'dist', 'build', 'coverage',
+  '.next', '.turbo', '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'target',
+]);
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
 const isTempArtifact = (name: string): boolean => (process.platform === 'win32' ? name.toLowerCase() : name).startsWith('.claw-tmp-');
@@ -198,6 +201,24 @@ function countLines(text: string): number {
   const end = text.endsWith('\n') ? text.length - 1 : text.length;
   for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) lines++;
   return lines;
+}
+
+function findMatchLines(haystack: string, needle: string, maxLines = 5): { count: number; lines: number[] } {
+  let count = 0;
+  const lines: number[] = [];
+  let line = 1;
+  let scanFrom = 0;
+  let pos = haystack.indexOf(needle, 0);
+  while (pos >= 0) {
+    count++;
+    if (lines.length < maxLines) {
+      for (let i = scanFrom; i < pos; i++) if (haystack.charCodeAt(i) === 10) line++;
+      scanFrom = pos;
+      lines.push(line);
+    }
+    pos = haystack.indexOf(needle, pos + needle.length);
+  }
+  return { count, lines };
 }
 
 export interface WorkspaceSliceRef {
@@ -520,11 +541,18 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         }
         let current = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
         let totalReplacements = 0;
-        for (const { oldText: old, newText: replacement, replaceAll } of ops) {
-          if (!old) throw new Error('oldText must not be empty');
+        const batch = ops.length > 1;
+        for (let idx = 0; idx < ops.length; idx++) {
+          const { oldText: old, newText: replacement, replaceAll } = ops[idx]!;
+          const prefix = batch ? `edits[${idx}]: ` : '';
+          if (!old) throw new Error(`${prefix}oldText must not be empty`);
           const first = current.indexOf(old);
           if (first >= 0) {
-            if (!replaceAll && current.indexOf(old, first + old.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+            if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
+              const info = findMatchLines(current, old);
+              const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+              throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+            }
             const parts = current.split(old);
             current = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
             totalReplacements += replaceAll ? parts.length - 1 : 1;
@@ -534,14 +562,18 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
             const normOld = old.replace(/\r\n/g, '\n');
             const normNew = replacement.replace(/\r\n/g, '\n');
             const normFirst = normContent.indexOf(normOld);
-            if (normFirst < 0) throw new Error('oldText not found; read the local range first');
-            if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) throw new Error('oldText is ambiguous; include more context or set replaceAll');
+            if (normFirst < 0) throw new Error(`${prefix}oldText not found; read the local range first`);
+            if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) {
+              const info = findMatchLines(normContent, normOld);
+              const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+              throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+            }
             const parts = normContent.split(normOld);
             const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
             current = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
             totalReplacements += replaceAll ? parts.length - 1 : 1;
           } else {
-            throw new Error('oldText not found; read the local range first');
+            throw new Error(`${prefix}oldText not found; read the local range first`);
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
@@ -571,13 +603,19 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
     }, true),
-    make('search', 'Search UTF-8 text files (literal or regex, case-insensitive default). Returns "path:line: text".', {
-      pattern: string, path: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
+    make('search', 'Search UTF-8 text files (literal or regex, optional glob filter like "*.ts", case-insensitive default). Returns "path:line: text".', {
+      pattern: string, path: string, glob: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
     }, ['pattern'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const pattern = textArg(args, 'pattern');
       if (!pattern) throw new Error('pattern must not be empty');
       const rawPath = typeof args.path === 'string' ? args.path : '.';
+      let globFilter: string | undefined;
+      if (args.glob !== undefined) {
+        const rawGlob = textArg(args, 'glob').trim().replace(/\\/g, '/');
+        if (!rawGlob) throw new Error('glob must be a nonempty string');
+        globFilter = rawGlob.includes('/') ? rawGlob : `**/${rawGlob}`;
+      }
       const root = await localPath(ctx.workspace, rawPath);
       const workspaceRoot = await realpath(ctx.workspace);
       const maxMatches = integer(args.maxMatches, 100, 'maxMatches');
@@ -598,13 +636,14 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const scanFile = async (filePath: string): Promise<void> => {
         if (limitHit) return;
         checkAbort(ctx.signal);
+        const rel = path.relative(workspaceRoot, filePath).split(path.sep).join('/');
+        if (globFilter && !matchesPathPattern(rel, globFilter)) return;
         const info = await stat(filePath).catch(() => null);
         if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return;
         const buf = await readFile(filePath, { signal: ctx.signal }).catch(() => null);
         if (!buf) return;
         // Skip likely binary files (NUL byte in leading 4 KiB).
         if (buf.subarray(0, 4096).includes(0)) return;
-        const rel = path.relative(workspaceRoot, filePath).split(path.sep).join('/');
         const lines = buf.toString('utf8').split('\n');
         for (let i = 0; i < lines.length; i++) {
           const text = lines[i]!.replace(/\r$/, '');

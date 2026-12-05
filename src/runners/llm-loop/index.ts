@@ -11,7 +11,18 @@ const WIRE_FOLD_THRESHOLD_CHARS = 200_000;
 const WIRE_FOLD_KEEP_RECENT = 6;
 const WIRE_FOLD_STRIDE = 16;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
+const asciiCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
+function shortCacheKey(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const c = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ c, 0x85ebca6b);
+  }
+  return `claw-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
+}
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 /**
@@ -111,7 +122,10 @@ export function buildSystemPrompt(
 
   if (canDelegate) {
     const meta: string[] = [];
-    const delegable = context.minion.capabilities.filter(g => g.delegable && g.deferred !== true).map(g => g.name);
+    const delegable = context.minion.capabilities
+      .filter(g => g.delegable && g.deferred !== true)
+      .map(g => g.name)
+      .sort(asciiCompare);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);
     if (context.availableModels?.length) {
       const aliases = context.availableModels.map(alias => {
@@ -380,14 +394,26 @@ function foldToolCallArguments(call: ToolCall): ToolCall {
 }
 
 /** Deterministic wire-only folding of old bulky tool outputs and write/spawn arguments in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
-export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD_THRESHOLD_CHARS): ChatMessage[] {
+export function compactWireHistory(
+  history: ChatMessage[],
+  threshold = WIRE_FOLD_THRESHOLD_CHARS,
+  options: { keepRecent?: number; aggressive?: boolean } = {},
+): ChatMessage[] {
+  const keepRecent = options.keepRecent ?? WIRE_FOLD_KEEP_RECENT;
+  const aggressive = options.aggressive === true;
   let totalChars = 0;
   for (const m of history) totalChars += messageWireChars(m);
-  if (totalChars <= threshold || history.length <= WIRE_FOLD_KEEP_RECENT) return history;
-  const rawCutoff = history.length - WIRE_FOLD_KEEP_RECENT;
-  const cutoff = rawCutoff >= WIRE_FOLD_STRIDE
-    ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
-    : Math.min(rawCutoff, 6);
+  if ((!aggressive && totalChars <= threshold) || history.length <= keepRecent) return history;
+  const rawCutoff = history.length - keepRecent;
+  const cutoff = aggressive
+    ? rawCutoff
+    : rawCutoff >= WIRE_FOLD_STRIDE
+      ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
+      : rawCutoff >= 6
+        ? 6
+        : rawCutoff >= 3
+          ? 3
+          : rawCutoff;
   return history.map((m, index) => {
     if (index >= cutoff) return m;
     if (m.role === 'tool' && m.content && m.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
@@ -395,6 +421,13 @@ export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD
       return {
         ...m,
         content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
+      };
+    }
+    if (aggressive && m.role === 'user' && m.content && m.content.length > 2_400 && !m.contentParts?.length) {
+      const omitted = m.content.length - 1_000;
+      return {
+        ...m,
+        content: `${m.content.slice(0, 600)}\n[... ${omitted} chars of earlier message folded to fit context window ...]\n${m.content.slice(-400)}`,
       };
     }
     if (m.role === 'assistant' && m.toolCalls?.some(c => c.arguments.length > WIRE_FOLD_MIN_TOOL_CHARS)) {
@@ -478,6 +511,8 @@ export class LlmRunner implements Runner {
     let stalled = 0;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
+    let contextOverflowRetries = 0;
+    let forceAggressiveFold = false;
     for (let step = 0; step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
       const pause = context.yieldRequested?.();
@@ -487,7 +522,7 @@ export class LlmRunner implements Runner {
       }
       if (step > 0) {
         const extra = context.drainMessages?.() ?? [];
-        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; toolErrorStreak.clear(); }
+        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; contextOverflowRetries = 0; toolErrorStreak.clear(); }
       }
       // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
       // Emit step status deltas ONLY when changed, and commit them append-only onto the tail message so previously
@@ -528,14 +563,20 @@ export class LlmRunner implements Runner {
         const updated = attachStepContext(history, stepContext);
         history[history.length - 1] = updated[updated.length - 1]!;
       }
-      const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;
+      const ctxWin = this.adapter.contextWindowTokens?.(model);
+      const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
+      const wireHistory = forceAggressiveFold
+        ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
+        : compactWireHistory(history, foldThreshold);
+      const messages = [system, ...wireHistory];
+      const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${context.minion.brief ?? context.minion.id}`);
       const modelStarted = performance.now();
       let response;
       try {
         response = await this.adapter.complete({
           model,
-          messages, capabilities, signal: context.signal,
+          messages, capabilities, signal: context.signal, cacheKey,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
         });
       } catch (error) {
@@ -546,17 +587,19 @@ export class LlmRunner implements Runner {
         const inferredKind: ModelErrorKind = meta.kind
           ?? (meta.code === 'length' || /finish_reason=length/i.test(msg)
             ? 'length'
-            : /credential|api.?key|unauthorized/i.test(msg)
-              ? 'auth'
-              : /insufficient_quota|quota|billing/i.test(msg)
-                ? 'quota'
-                : /stream stalled/i.test(msg)
-                  ? 'stream_idle'
-                  : /timed? ?out/i.test(msg)
-                    ? 'timeout'
-                    : /429|rate.?limit/i.test(msg)
-                      ? 'rate_limit'
-                      : 'upstream');
+            : /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|exceeds the maximum number of tokens/i.test(msg)
+              ? 'context_length'
+              : /credential|api.?key|unauthorized/i.test(msg)
+                ? 'auth'
+                : /insufficient_quota|quota|billing/i.test(msg)
+                  ? 'quota'
+                  : /stream stalled/i.test(msg)
+                    ? 'stream_idle'
+                    : /timed? ?out/i.test(msg)
+                      ? 'timeout'
+                      : /429|rate.?limit/i.test(msg)
+                        ? 'rate_limit'
+                        : 'upstream');
         if (meta.usage) accumulateUsage(meta.usage);
         emit({
           type: 'model.error',
@@ -573,6 +616,12 @@ export class LlmRunner implements Runner {
           },
         });
         if (context.signal.aborted) return result();
+        if (inferredKind === 'context_length' && contextOverflowRetries === 0 && step + 1 < this.maxSteps) {
+          contextOverflowRetries++;
+          forceAggressiveFold = true;
+          consecutiveErrorSteps++;
+          continue;
+        }
         const isLengthTruncated = inferredKind === 'length';
         if (isLengthTruncated && consecutiveTruncations === 0 && step + 1 < this.maxSteps) {
           consecutiveTruncations++;
@@ -587,6 +636,7 @@ export class LlmRunner implements Runner {
         return result(msg);
       }
       consecutiveTruncations = 0;
+      contextOverflowRetries = 0;
       accumulateUsage(response.usage);
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
@@ -595,6 +645,7 @@ export class LlmRunner implements Runner {
           toolCount: capabilities.length,
           promptCharacters: messages.reduce((sum, message) => sum + messageWireChars(message), 0),
           toolDescriptionCharacters: JSON.stringify(capabilities).length,
+          ...(response.ttftMs === undefined ? {} : { ttftMs: response.ttftMs }),
           ...(response.requestBytes === undefined ? {} : { requestBytes: response.requestBytes }),
           ...(response.attempts === undefined ? {} : { attempts: response.attempts }),
         },

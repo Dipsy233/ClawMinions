@@ -182,15 +182,17 @@ export interface SpawnTeamOptions {
   linkPeers?: boolean;
   /** Shared team mission & contracts stamped onto every member in this team. */
   brief?: string;
+  /** Optional acceptance gate applied atomically only after team validation succeeds. */
+  gate?: AcceptanceGate | null;
 }
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
   readonly rootId: string;
   list(): Minion[];
   get(id: string): Minion;
-  spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean }): Promise<Minion>;
+  spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean; gate?: AcceptanceGate | null }): Promise<Minion>;
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]>;
-  configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
+  configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
@@ -262,6 +264,8 @@ export interface ModelConfig {
   stream?: boolean;
   /** Optional max output token cap per request (required by anthropic-messages, where omitted defaults to 8192). */
   maxTokens?: number;
+  /** Optional model context window size in tokens; guides wire history folding threshold when configured. */
+  contextWindowTokens?: number;
   /** Optional provider-defined thinking/reasoning level bound to this alias ("none" or omitted sends none). */
   thinkingLevel?: string;
   /** Request field receiving thinkingLevel (defaults per protocol when omitted, e.g. reasoning_effort on openai-chat). */
@@ -276,6 +280,7 @@ export type ModelErrorKind =
   | 'stream_idle'
   | 'connection'
   | 'length'
+  | 'context_length'
   | 'auth'
   | 'quota'
   | 'upstream';
@@ -294,6 +299,8 @@ export interface ModelRequest {
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
   signal?: AbortSignal;
+  /** Optional stable cache routing key forwarded to providers that support prompt_cache_key (e.g. OpenAI). */
+  cacheKey?: string;
   /** Called before each backoff sleep when an adapter retries a transient failure. */
   onRetry?(info: ModelRetryInfo): void;
 }
@@ -304,5 +311,11 @@ export interface ModelResponse {
   attempts?: number;
   /** UTF-8 size of the request body actually sent. */
   requestBytes?: number;
+  /** Time to first response chunk/token in milliseconds (when streamed). */
+  ttftMs?: number;
 }
-export interface ModelAdapter { complete(request: ModelRequest): Promise<ModelResponse> }
+export interface ModelAdapter {
+  complete(request: ModelRequest): Promise<ModelResponse>;
+  /** Optional context window lookup per alias for adaptive wire-history folding. */
+  contextWindowTokens?(model: string): number | undefined;
+}

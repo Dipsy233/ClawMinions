@@ -194,3 +194,94 @@ test('request-time model alias remains attributed after mid-request configuratio
   await runtime.start(spec()); await runtime.run();
   assert.equal(events.find(e => e.type === 'model.complete')?.model, 'custom');
 });
+
+test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spawnTeam, sorts tool definitions, coalesces persistState, and clears cacheWriteInputTokens on continueRun', async () => {
+  const persisted: Array<Record<string, unknown>> = [];
+  let seenToolOrderA: string[] = [];
+  let seenToolOrderB: string[] = [];
+  let burstFlushes = 0;
+  let phase = 0;
+  let runtime!: Runtime;
+  runtime = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    persistState: state => { persisted.push(state); },
+    runner: {
+      async run(ctx) {
+        if (ctx.minion.id === runtime.rootId && phase === 0) {
+          phase = 1;
+          // 1. Cyclic waitFor inside spawnTeam must reject without mutating gate or spawning anyone
+          await assert.rejects(
+            () => ctx.invoke('org.spawn_team', {
+              gate: { requiredFiles: ['should-not-stick.txt'] },
+              members: [
+                { name: 'a', model: 'custom', instructions: 'a', capabilities: ['org.send'], waitFor: ['b'] },
+                { name: 'b', model: 'custom', instructions: 'b', capabilities: ['org.send'], waitFor: ['a'] },
+              ],
+            }),
+            /Cyclic waitFor/,
+          );
+          assert.equal(runtime.getGate(), undefined, 'failed org.spawn_team must not mutate acceptanceGate');
+          assert.equal(runtime.list().length, 1);
+
+          // 2. Same capabilities passed in opposite order must produce identical deterministic tool order
+          await ctx.invoke('org.spawn_team', {
+            members: [
+              { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['org.wait', 'org.send', 'org.list'], start: 'standby' },
+              { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['org.list', 'org.send', 'org.wait'], start: 'standby' },
+            ],
+          });
+          // 3. Configure cyclic waitFor against an existing waiter must also reject cleanly
+          const [wa, wb] = runtime.list().filter(m => m.id !== runtime.rootId);
+          await runtime.configure(ctx.minion.id, wa!.id, { waitFor: [wb!.id] });
+          await assert.rejects(
+            () => runtime.configure(ctx.minion.id, wb!.id, { waitFor: [wa!.id] }),
+            /Cyclic waitFor/,
+          );
+          await runtime.configure(ctx.minion.id, wa!.id, { waitFor: [] });
+
+          // 4. Emit cacheWriteInputTokens on turn 1 so we verify continueRun resets it
+          ctx.emit({ type: 'model.complete', usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheWriteInputTokens: 60 } });
+
+          // 5. Synchronous burst of state mutations coalesces into a single persistState flush
+          await new Promise(resolve => setImmediate(resolve));
+          const beforeBurst = persisted.length;
+          runtime.connect(runtime.rootId, wa!.id, wb!.id);
+          runtime.setGate(runtime.rootId, null);
+          runtime.send(runtime.rootId, wa!.id, 'go a');
+          runtime.send(runtime.rootId, wb!.id, 'go b');
+          await new Promise(resolve => setImmediate(resolve));
+          burstFlushes = persisted.length - beforeBurst;
+          return { text: 'spawned' };
+        }
+        if (ctx.minion.name === 'worker-a') {
+          seenToolOrderA = ctx.capabilities.map(c => c.name);
+          return { text: 'a done' };
+        }
+        if (ctx.minion.name === 'worker-b') {
+          seenToolOrderB = ctx.capabilities.map(c => c.name);
+          runtime.complete(runtime.rootId, 'turn-1-done');
+          return { text: 'b done' };
+        }
+        if (ctx.minion.id === runtime.rootId && phase === 1) {
+          phase = 2;
+          runtime.complete(runtime.rootId, 'turn-2-done');
+          return { text: 'turn 2 ok' };
+        }
+        return {};
+      },
+    },
+  });
+  await runtime.start(spec());
+  const r1 = await runtime.run();
+  assert.equal(r1.status, 'completed');
+  assert.equal(r1.usage.cacheWriteInputTokens, 60);
+  assert.deepEqual(seenToolOrderA, ['org.list', 'org.send', 'org.wait']);
+  assert.deepEqual(seenToolOrderB, seenToolOrderA, 'tool definitions must be canonically sorted regardless of grant order');
+  assert.ok(burstFlushes <= 2, `4 synchronous state mutations should coalesce into <=2 flushes, got ${burstFlushes}`);
+
+  // continueRun from completed must clear cacheWriteInputTokens alongside cachedInputTokens
+  const r2 = await runtime.continueRun('follow-up');
+  assert.equal(r2.status, 'completed');
+  assert.equal(r2.usage.cacheWriteInputTokens, undefined, 'continueRun must reset cacheWriteInputTokens');
+});

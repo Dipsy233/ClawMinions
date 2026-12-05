@@ -293,105 +293,132 @@ export async function connectMcpCapabilities(
   const close = async (): Promise<void> => {
     await Promise.allSettled(clients.map(client => client.close()));
   };
-  try {
-    for (const [serverName, config] of Object.entries(servers)) {
-      const bundle = config.bundle?.trim() || serverName;
-      if (config.enabled === false) {
-        statuses.push({
+  interface ServerConnectOutcome {
+    client?: McpClient;
+    capabilities: Capability[];
+    immediateNames: string[];
+    status: McpServerStatus;
+  }
+  const connectOne = async ([serverName, config]: [string, McpServerConfig]): Promise<ServerConnectOutcome> => {
+    const bundle = config.bundle?.trim() || serverName;
+    if (config.enabled === false) {
+      return {
+        capabilities: [],
+        immediateNames: [],
+        status: {
           name: serverName,
           connected: false,
           toolCount: 0,
           bundle,
           ...(config.description ? { description: config.description } : {}),
-        });
-        continue;
-      }
-      if (!/^[a-zA-Z0-9_-]+$/.test(serverName)) {
-        const msg = `MCP server key "${serverName}" must match /^[a-zA-Z0-9_-]+$/`;
-        if (!options.tolerant) throw new Error(msg);
-        statuses.push({ name: serverName, connected: false, toolCount: 0, bundle, error: msg });
-        continue;
-      }
-      const hasCommand = typeof config.command === 'string' && Boolean(config.command.trim());
-      const hasUrl = typeof config.url === 'string' && Boolean(config.url.trim());
-      if (hasCommand === hasUrl) {
-        const msg = `MCP server "${serverName}" must specify exactly one of command or url`;
-        if (!options.tolerant) throw new Error(msg);
-        statuses.push({ name: serverName, connected: false, toolCount: 0, bundle, error: msg });
-        continue;
-      }
-      let client: McpClient | undefined;
-      try {
-        client = hasCommand
-          ? new StdioMcpClient(serverName, config, options.workspace)
-          : new HttpMcpClient(serverName, config);
-        await client.request('initialize', {
-          protocolVersion: '2024-11-05',
-          capabilities: {},
-          clientInfo: { name: 'clawminions', version: '0.1.0' },
-        }, options.signal);
-        await client.notify('notifications/initialized');
-        let toolCount = 0;
-        let cursor: string | undefined;
-        for (let page = 0; page < 20; page++) {
-          const listResult = await client.request('tools/list', cursor ? { cursor } : undefined, options.signal);
-          const tools = isObject(listResult) && Array.isArray(listResult.tools) ? listResult.tools : [];
-          for (const rawTool of tools) {
-            if (!isObject(rawTool) || typeof rawTool.name !== 'string' || !rawTool.name.trim()) continue;
-            const remoteName = rawTool.name.trim();
-            const capName = `mcp.${serverName}.${remoteName}`;
-            const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
-              ? `[MCP ${serverName}] ${rawTool.description.trim()}`
-              : `[MCP ${serverName}] ${remoteName}`;
-            const parameters: JsonObject = isObject(rawTool.inputSchema)
-              ? { type: 'object', ...rawTool.inputSchema }
-              : { type: 'object', properties: {} };
-            const readOnly = isObject(rawTool.annotations) && rawTool.annotations.readOnlyHint === true;
-            if (config.deferred === false) immediateNames.add(capName);
-            const activeClient = client;
-            capabilities.push({
-              name: capName,
-              description: desc,
-              parameters,
-              bundle,
-              ...(readOnly ? { readOnly: true } : {}),
-              async execute(args, ctx) {
-                const raw = await activeClient.request('tools/call', { name: remoteName, arguments: args }, ctx.signal);
-                return formatMcpResult(raw);
-              },
-            });
-            toolCount++;
-          }
-          const next = isObject(listResult) && typeof listResult.nextCursor === 'string' && listResult.nextCursor
-            ? listResult.nextCursor
-            : undefined;
-          if (!next) break;
-          cursor = next;
+        },
+      };
+    }
+    if (!/^[a-zA-Z0-9_-]+$/.test(serverName)) {
+      const msg = `MCP server key "${serverName}" must match /^[a-zA-Z0-9_-]+$/`;
+      if (!options.tolerant) throw new Error(msg);
+      return { capabilities: [], immediateNames: [], status: { name: serverName, connected: false, toolCount: 0, bundle, error: msg } };
+    }
+    const hasCommand = typeof config.command === 'string' && Boolean(config.command.trim());
+    const hasUrl = typeof config.url === 'string' && Boolean(config.url.trim());
+    if (hasCommand === hasUrl) {
+      const msg = `MCP server "${serverName}" must specify exactly one of command or url`;
+      if (!options.tolerant) throw new Error(msg);
+      return { capabilities: [], immediateNames: [], status: { name: serverName, connected: false, toolCount: 0, bundle, error: msg } };
+    }
+    let client: McpClient | undefined;
+    try {
+      client = hasCommand
+        ? new StdioMcpClient(serverName, config, options.workspace)
+        : new HttpMcpClient(serverName, config);
+      await client.request('initialize', {
+        protocolVersion: '2024-11-05',
+        capabilities: {},
+        clientInfo: { name: 'clawminions', version: '0.1.0' },
+      }, options.signal);
+      await client.notify('notifications/initialized');
+      const serverCaps: Capability[] = [];
+      const serverImmediate: string[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < 20; page++) {
+        const listResult = await client.request('tools/list', cursor ? { cursor } : undefined, options.signal);
+        const tools = isObject(listResult) && Array.isArray(listResult.tools) ? listResult.tools : [];
+        for (const rawTool of tools) {
+          if (!isObject(rawTool) || typeof rawTool.name !== 'string' || !rawTool.name.trim()) continue;
+          const remoteName = rawTool.name.trim();
+          const capName = `mcp.${serverName}.${remoteName}`;
+          const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
+            ? `[MCP ${serverName}] ${rawTool.description.trim()}`
+            : `[MCP ${serverName}] ${remoteName}`;
+          const parameters: JsonObject = isObject(rawTool.inputSchema)
+            ? { type: 'object', ...rawTool.inputSchema }
+            : { type: 'object', properties: {} };
+          const readOnly = isObject(rawTool.annotations) && rawTool.annotations.readOnlyHint === true;
+          if (config.deferred === false) serverImmediate.push(capName);
+          const activeClient = client;
+          serverCaps.push({
+            name: capName,
+            description: desc,
+            parameters,
+            bundle,
+            ...(readOnly ? { readOnly: true } : {}),
+            async execute(args, ctx) {
+              const raw = await activeClient.request('tools/call', { name: remoteName, arguments: args }, ctx.signal);
+              return formatMcpResult(raw);
+            },
+          });
         }
-        clients.push(client);
-        statuses.push({
+        const next = isObject(listResult) && typeof listResult.nextCursor === 'string' && listResult.nextCursor
+          ? listResult.nextCursor
+          : undefined;
+        if (!next) break;
+        cursor = next;
+      }
+      return {
+        client,
+        capabilities: serverCaps,
+        immediateNames: serverImmediate,
+        status: {
           name: serverName,
           connected: true,
-          toolCount,
+          toolCount: serverCaps.length,
           bundle,
           ...(config.description ? { description: config.description } : {}),
-        });
-      } catch (serverErr) {
-        if (client) await client.close().catch(() => {});
-        if (!options.tolerant) throw serverErr;
-        statuses.push({
+        },
+      };
+    } catch (serverErr) {
+      if (client) await client.close().catch(() => {});
+      if (!options.tolerant) throw serverErr;
+      return {
+        capabilities: [],
+        immediateNames: [],
+        status: {
           name: serverName,
           connected: false,
           toolCount: 0,
           bundle,
           ...(config.description ? { description: config.description } : {}),
           error: serverErr instanceof Error ? serverErr.message : String(serverErr),
-        });
-      }
+        },
+      };
     }
-    return { capabilities, immediateNames, statuses, close };
-  } catch (error) {
-    await close();
-    throw error;
+  };
+
+  const settled = await Promise.allSettled(Object.entries(servers).map(connectOne));
+  let firstError: unknown;
+  for (const item of settled) {
+    if (item.status === 'fulfilled') {
+      if (item.value.client) clients.push(item.value.client);
+      capabilities.push(...item.value.capabilities);
+      for (const name of item.value.immediateNames) immediateNames.add(name);
+      statuses.push(item.value.status);
+    } else if (firstError === undefined) {
+      firstError = item.reason;
+    }
   }
+  if (firstError !== undefined) {
+    await close();
+    throw firstError;
+  }
+  return { capabilities, immediateNames, statuses, close };
 }

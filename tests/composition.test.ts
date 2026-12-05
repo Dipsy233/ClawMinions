@@ -11,7 +11,7 @@ import { connectMcpCapabilities } from '../src/capabilities/mcp/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
 import { loadConfig } from '../src/cli/config.js';
-import { buildModelHints } from '../src/cli/index.js';
+import { buildModelHints, DEFAULT_PRIME_PROMPT } from '../src/cli/index.js';
 import { analyzeRun, renderTraceHtml, renderTraceText } from '../src/cli/trace.js';
 import { Runtime } from '../src/core/runtime/index.js';
 import { LlmRunner } from '../src/runners/llm-loop/index.js';
@@ -882,4 +882,64 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
   assert.equal(res.output, 'Delivered by single worker');
   assert.deepEqual(callsByActor, { root: 1, 'solo-worker': 1 }, 'root must step back immediately after 1 request');
   assert.ok(yields.some(y => y.reason === 'stepped_back'));
+});
+
+test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace renders avgTtftMs, and MCP servers connect concurrently', async t => {
+  // 1. Guard against prompt drift between src/prompts/prime.txt and CLI embedded fallback
+  const primeFile = await readFile(join(process.cwd(), 'src', 'prompts', 'prime.txt'), 'utf8');
+  assert.equal(DEFAULT_PRIME_PROMPT.replace(/\r\n/g, '\n').trim(), primeFile.replace(/\r\n/g, '\n').trim());
+
+  // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
+  const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));
+  t.after(() => rm(traceDir, { recursive: true, force: true }));
+  const t0 = Date.parse('2026-01-01T00:00:00.000Z');
+  const iso = (ms: number) => new Date(t0 + ms).toISOString();
+  await writeFile(join(traceDir, 'events.jsonl'), [
+    JSON.stringify({ runId: 'ttft-run', type: 'minion.wake', minionId: 'minion-0', timestamp: iso(0) }),
+    JSON.stringify({ runId: 'ttft-run', type: 'model.complete', minionId: 'minion-0', model: 'fast', timestamp: iso(1200), durationMs: 1200, usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 }, data: { step: 1, ttftMs: 240 } }),
+    JSON.stringify({ runId: 'ttft-run', type: 'model.complete', minionId: 'minion-0', model: 'fast', timestamp: iso(3000), durationMs: 1800, usage: { inputTokens: 200, outputTokens: 30, totalTokens: 230 }, data: { step: 2, ttftMs: 360 } }),
+    JSON.stringify({ runId: 'ttft-run', type: 'runtime.complete', minionId: 'minion-0', timestamp: iso(3100) }),
+  ].join('\n') + '\n', 'utf8');
+  const report = await analyzeRun(traceDir);
+  assert.equal(report.totals.avgTtftMs, 300);
+  assert.equal(report.bottlenecks[0]!.ttftMs, 360);
+  assert.match(renderTraceText(report), /avgTtft=300ms/);
+  assert.match(renderTraceText(report), /ttft 360ms/);
+  assert.match(renderTraceHtml(report), /\(360ms\)/);
+
+  // 3. Verify multiple HTTP MCP servers connect concurrently while preserving declaration order
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const rpc = JSON.parse(raw) as { id?: number; method?: string };
+    if (rpc.method === 'initialize') {
+      inFlight++;
+      peakInFlight = Math.max(peakInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      inFlight--;
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'slow', version: '1.0' } } }));
+      return;
+    }
+    if (rpc.method === 'tools/list') {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ jsonrpc: '2.0', id: rpc.id, result: { tools: [{ name: 'ping', description: 'ping', inputSchema: { type: 'object', properties: {} } }] } }));
+      return;
+    }
+    res.statusCode = 202;
+    res.end();
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+  const mcpUrl = `http://127.0.0.1:${port}/mcp`;
+  const session = await connectMcpCapabilities({
+    alpha: { url: mcpUrl },
+    beta: { url: mcpUrl },
+  });
+  t.after(() => session.close());
+  assert.equal(peakInFlight, 2, 'MCP servers should initialize concurrently');
+  assert.deepEqual(session.statuses.map(s => s.name), ['alpha', 'beta'], 'declaration order must be preserved');
 });
