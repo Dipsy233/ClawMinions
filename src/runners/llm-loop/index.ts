@@ -50,7 +50,7 @@ export function buildSystemPrompt(
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
       ? (hasTeam
-          ? ' Prefer assembling a complementary crew via org.spawn_team({ brief, members, gate?, stepBack:true })—put shared goals & interface contracts once in brief (crewmates & waitFor peers auto-link as contacts), assign focused scope owners + a waitFor integrator/verifier holding org.complete + org.send + org.wait so you stepBack and sleep at 0 tokens while the crew collaborates and delivers (never outsource a whole task to a single pass-through clone subagent, and never call org.wait after delegating org.complete).'
+          ? ' Prefer assembling a complementary crew via org.spawn_team({ brief, members, gate?, stepBack:true })—put shared goals & interface contracts once in brief (crewmates & waitFor peers auto-link as contacts), assign focused scope owners (without org.complete—they finish by replying without tool calls) + ONE waitFor integrator/verifier holding org.complete + org.send + org.wait so you stepBack and sleep at 0 tokens while the crew collaborates and delivers (never outsource a whole task to a single pass-through clone subagent, and never call org.wait after delegating org.complete).'
           : ' When delegating execution + org.complete, pass stepBack:true so you sleep at 0 tokens instead of acting as a central hub (never call org.wait after delegating org.complete).')
       : '';
     const waitHint = has('org.wait')
