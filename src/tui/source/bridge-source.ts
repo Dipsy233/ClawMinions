@@ -36,7 +36,7 @@ export class BridgeSource implements RunSource {
     if (bridge.switchModelProfile) {
       this.switchModelProfile = async id => {
         const next = await bridge.switchModelProfile!(id);
-        this.prices = { ...this.prices, ...next.models };
+        this.prices = { ...next.models };
         return next;
       };
     }
@@ -53,7 +53,11 @@ export class BridgeSource implements RunSource {
       this.toggleResource = (kind, id, enabled) => bridge.toggleResource!(kind, id, enabled);
     }
     if (bridge.reloadResources) {
-      this.reloadResources = () => bridge.reloadResources!();
+      this.reloadResources = async () => {
+        const res = await bridge.reloadResources!();
+        this.prices = { ...bridge.models };
+        return res;
+      };
     }
     if (bridge.expandSkillCommand) {
       this.expandSkillCommand = (name, task) => bridge.expandSkillCommand!(name, task);

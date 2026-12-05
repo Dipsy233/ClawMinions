@@ -9,9 +9,9 @@
 ## 核心特性
 
 - **动态组织与递归委派**：不写死岗位模板或固定工作流；支持 `org.spawn` / `org.spawn_team` 原子建队、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）与 `stepBack` 退居二线。
-- **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；系统提示词前缀静态保活与固定步长历史折叠保护 Provider KV 前缀缓存，预算计算支持按缓存命中折扣加权（`cachedInputTokens × 0.2`）。
+- **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；本地通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
 - **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写、可选 `git-shadow` 零重复拷贝快照回退，以及绑定在 `org.complete` 上的 `AcceptanceGate` 客观验收门禁。
-- **开放生态与按需加载**：内置 OpenAI 兼容 SSE 流式适配器（支持自定义多模型别名路由、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一插件接口 `ClawPlugin`。
+- **开放生态与模块化插件**：内置 OpenAI 兼容 SSE 流式适配器（支持自定义多模型别名路由、可选按需单价配置、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
 - **开箱即用的终端体验与诊断**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令`、多行粘贴折叠、中英文及多套配色主题），支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
 
 ```mermaid
@@ -41,7 +41,7 @@ flowchart TB
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 95 项单元测试
+npm run check    # 运行类型检查与 101 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
@@ -138,6 +138,7 @@ clawminions trace latest --html report.html
 
 - [文档导航](docs/README.md)：完整的文档目录与阅读顺序。
 - [开发指南](docs/DEVELOPER_GUIDE.md)：源码文件地图、配置默认值、事件/账本结构与扩展开发方式。
+- [插件与个性化模块化开发指南](docs/reference/PLUGINS_EXTENSIONS.md)：`ClawPluginAPI` 全接口契约、模块化实战模板与插件测试方法。
 - [模块参考](docs/reference/CORE.md)：[Core 运行时](docs/reference/CORE.md) · [模型与工具循环](docs/reference/MODELS.md) · [工作区与快照](docs/reference/WORKSPACE_SNAPSHOTS.md) · [终端界面](docs/reference/TUI.md)。
 - [当前实现契约](docs/IMPLEMENTATION_CONTRACT.md)：跨模块接口约定与验收命令。
 - [离线机制演示与实验](experiments/README.md)：确定性离线机制验证与真实模型任务卡片。

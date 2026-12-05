@@ -23,8 +23,11 @@ export {
 } from './adapters/snapshot/index.js';
 export {
   FileTelemetry,
+  hasCachedPrice,
+  hasModelPrice,
   type FileTelemetryOptions,
   type LedgerSummary,
+  type PriceConfig,
 } from './adapters/telemetry/index.js';
 export {
   BoundedText,
@@ -62,12 +65,14 @@ export {
 export {
   PluginRegistry,
   loadPluginModule,
+  resolvePluginDirectoryEntry,
   type ClawPlugin,
   type ClawPluginAPI,
   type ClawPluginCleanup,
   type ClawPluginSetup,
   type CliRuntimeBridge,
   type CliTuiHost,
+  type LoadPluginOptions,
   type ModelProfileInfo,
   type ModelSwitchContext,
   type PluginCommandContext,

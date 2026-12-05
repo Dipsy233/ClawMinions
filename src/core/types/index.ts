@@ -32,8 +32,10 @@ export interface Usage {
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
-  /** Prompt tokens served from provider KV prefix cache, when reported. */
+  /** Prompt tokens served from provider cloud KV prefix cache (cache read/hit), when reported. */
   cachedInputTokens?: number;
+  /** Prompt tokens written into provider cloud KV cache (cache creation/write), when reported. */
+  cacheWriteInputTokens?: number;
   /** Internal reasoning tokens included in output, when reported. */
   reasoningTokens?: number;
 }
@@ -224,8 +226,10 @@ export interface ModelConfig {
   apiKey?: string;
   apiKeyEnv?: string;
   inputCostPerMillion?: number;
-  /** Optional discounted rate per 1M KV-cached input tokens; defaults to inputCostPerMillion when omitted. */
+  /** Optional discounted rate per 1M cloud KV-cached input tokens; unset unless configured in models JSON. */
   cachedInputCostPerMillion?: number;
+  /** Optional rate per 1M cloud KV-cache write/creation tokens; defaults to inputCostPerMillion when omitted. */
+  cacheWriteCostPerMillion?: number;
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
   /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */

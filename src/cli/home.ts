@@ -5,6 +5,7 @@ import { basename, extname, join, resolve } from 'node:path';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import { discoverSkills, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import type { JsonObject, ModelConfig } from '../core/types/index.js';
+import { resolvePluginDirectoryEntry } from '../host/index.js';
 import {
   parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
   type ClawLimitsConfig,
@@ -94,8 +95,6 @@ const EXAMPLE_MODEL_PROFILE = {
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',
       thinkingLevel: 'high',
-      inputCostPerMillion: 0,
-      outputCostPerMillion: 0,
     },
     manager: {
       model: 'gpt-4.1-mini',
@@ -103,16 +102,12 @@ const EXAMPLE_MODEL_PROFILE = {
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',
       thinkingLevel: 'light',
-      inputCostPerMillion: 0,
-      outputCostPerMillion: 0,
     },
     worker: {
       model: 'gpt-4.1-mini',
       description: 'Fast execution tier for module implementation, data/script processing, and unit fixes',
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',
-      inputCostPerMillion: 0,
-      outputCostPerMillion: 0,
     },
   },
 };
@@ -401,22 +396,6 @@ export async function saveSettingsPatch(targetDir: string, patch: Partial<ClawSe
 
 const PLUGIN_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts']);
 
-async function resolvePluginSubdirEntry(dir: string): Promise<{ name?: string; entry?: string }> {
-  const pkgJson = await readJsonOptional(join(dir, 'package.json'));
-  const declaredName = typeof pkgJson?.name === 'string' && pkgJson.name.trim() ? pkgJson.name.trim() : undefined;
-  const clawBlock = isRecord(pkgJson?.clawminions) ? pkgJson.clawminions : undefined;
-  const relCandidates: string[] = [];
-  if (typeof clawBlock?.plugin === 'string') relCandidates.push(clawBlock.plugin);
-  if (typeof pkgJson?.main === 'string') relCandidates.push(pkgJson.main);
-  relCandidates.push('index.mjs', 'index.js', 'index.ts', 'plugin.mjs', 'plugin.js', 'plugin.ts');
-  for (const rel of relCandidates) {
-    const candidate = resolve(dir, rel);
-    const st = await stat(candidate).catch(() => undefined);
-    if (st?.isFile()) return { name: declaredName, entry: candidate };
-  }
-  return { name: declaredName };
-}
-
 async function scanPluginsDir(
   dir: string,
   source: 'global' | 'project',
@@ -435,7 +414,7 @@ async function scanPluginsDir(
       const id = basename(entry.name, ext);
       out.push({ id, name: id, entryPath: resolve(full), source, enabled: !disabled.has(id) });
     } else if (entry.isDirectory()) {
-      const resolved = await resolvePluginSubdirEntry(full);
+      const resolved = await resolvePluginDirectoryEntry(full);
       if (!resolved.entry) continue;
       const id = entry.name;
       out.push({

@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import type { RunView } from '../model/view-model.js';
+import { isRunCostKnown, type RunView } from '../model/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi, visWidth } from '../term/width.js';
@@ -49,7 +49,7 @@ export function elapsedMs(v: RunView): number {
   return v.lastAt === 0 ? 0 : (live ? Math.max(Date.now(), v.lastAt) : v.lastAt) - v.startedAt;
 }
 
-/** `00:42  ≈ $0.03  预算 5%` */
+/** `00:42  ≈ $0.03  预算 5%` (or `-` when model pricing is not configured) */
 export function runMeters(v: RunView, skin: UiSkin, st: Styler): string {
   let budgetSeg = '';
   if (v.budget.max && v.budget.max > 0) {
@@ -61,7 +61,8 @@ export function runMeters(v: RunView, skin: UiSkin, st: Styler): string {
         : 'muted';
     budgetSeg = `  ${st.dim(t(skin, 'top.budget'))} ${st.fg(role, Math.round(pct * 100) + '%')}`;
   }
-  return `${st.muted(fmtDur(elapsedMs(v)))}  ${st.muted(fmtCost(v.cost))}${budgetSeg}`;
+  const costText = isRunCostKnown(v) ? fmtCost(v.cost) : '-';
+  return `${st.muted(fmtDur(elapsedMs(v)))}  ${st.muted(costText)}${budgetSeg}`;
 }
 
 export function renderTopBar(

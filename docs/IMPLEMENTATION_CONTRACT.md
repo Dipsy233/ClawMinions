@@ -14,7 +14,7 @@
 | 入口 | 导出与职责 |
 | --- | --- |
 | [src/index](../src/index.ts) | 根 SDK barrel；聚合导出核心类型、Runtime、LlmRunner、OpenAIAdapter、工作区/组织/MCP/Skill 能力工厂、双层配置发现（`home`）、快照、账本、插件/TUI 桥接宿主、CLI 辅助函数与 TUI API |
-| [host](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost`；零依赖扩展槽（能力、斜杠命令 `addCommand`、模型切换联动钩子 `onModelSwitch`、模型适配器、Runner 包装、快照模式、事件/状态监听与交互式 TUI 宿主） |
+| [host](../src/host/index.ts) | `PluginRegistry`（含 `reset` 热重载重置）、`loadPluginModule`（兼容单文件与 `package.json` 子目录插件）、`resolvePluginDirectoryEntry`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost`；零依赖扩展槽（能力、斜杠命令 `addCommand`、模型切换联动钩子 `onModelSwitch`、模型适配器、Runner 包装、快照模式、事件/状态监听与交互式 TUI 宿主） |
 | [core/runtime](../src/core/runtime/index.ts) | `Runtime implements RuntimePort`；`start(spec)`、`run()`、`resume(content)`、`sendFromUser(content, targetId?)`、`stop(reason?)`、`getLimits()`、`updateConfig(patch)`、`Runtime.hydrate(state, options)`、`continueRun(input?, options?)` 与组织/递归退役/门禁/等待/激活操作 |
 | [core/capability](../src/core/capability/index.ts) | `CapabilityRegistry`；注册、持有检查、子集转授、`bundle:<name>` 展开与延迟投影 |
 | [core/mailbox](../src/core/mailbox/index.ts) | `Mailboxes`；双向联系人、入队、批量取出、替换与移除 |
@@ -25,7 +25,7 @@
 | [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, options?)`、`createDiscoveryCapability()`、`createNotifyUserCapability()`、`compactMember`；默认 10 个组织工具（含 `org.spawn_team` 与可选递归 `org.retire`），传入快照适配器时再加 3 个快照工具，存在 bundle 能力时可选加 `cap.activate`，按需可选挂载非阻塞 `org.notify_user` |
 | [capabilities/mcp](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, options?)`、`McpServerConfig`、`McpServerStatus`；零依赖 `stdio` 与 Streamable HTTP JSON-RPC 桥接（支持 `tolerant` 容错连接与状态报告），默认按服务名封装为 `deferred` 能力包 |
 | [capabilities/skills](../src/capabilities/skills/index.ts) | `discoverSkills`、`createSkillCapability`、`parseSkillMarkdown`、`loadSkillBody`、`formatSkillUserPrompt`；零依赖 `SKILL.md` 发现、只读 `skill.load` 按需读取与 `/skill:<name>` 提示词组装 |
-| [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?, onPersistState?})`（支持 `setPrices` 热更新）、`LedgerSummary`；事件、状态（含零反序列化内存快照回调）和汇总（含 `cachedInputTokens`/`reasoningTokens` 与 `cachedInputCostPerMillion` 折扣估价） |
+| [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?, onPersistState?})`（支持 `setPrices` 热更新）、`hasModelPrice`、`hasCachedPrice`、`LedgerSummary`；事件、状态（含零反序列化内存快照回调）和汇总（含云端返回的 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens`，按需配置的 `estimatedCost`/`savedCacheCost`，未设置价格时为 `null`） |
 | [cli/config](../src/cli/config.ts)、[cli/home](../src/cli/home.ts)、[cli/trace](../src/cli/trace.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`ClawLimitsConfig`、`loadConfig(path)`、`parseLimitsConfig`、`loadClawEnvironment`、`ensureClawHomeScaffold`、`loadDotEnvFile`、`analyzeRun`/`renderTraceText`/`renderTraceHtml`/`resolveRunDirectory`、`buildModelHints`、`main(args?, mainOptions?)`；双层配置与四大目录自动发现（`~/.clawminions` + `<workspace>/.clawminions`）、显式 `--config` 确定性模式、零参数交互待命、主运行、`resume`、`watch`、`trace` 及 `CliRuntimeBridge` 同进程热切换 |
 | [tui](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference`、`registerTheme`、`Store`、`reduce`、`hydrateFromState`、`WORD_PACKS`、`buildWords`、`renderMarkdownLines` 等；零依赖 `inline`（滚动区 + 全套控制 `/` 命令 + 多行粘贴折叠/`@文件`/`!命令`/实时脉搏条/Markdown）与 `dashboard`（四面板 Diff 刷屏）前端 |
 
@@ -65,6 +65,6 @@ node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 8 个测试文件共 **95 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
+现有 9 个测试文件共 **101 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

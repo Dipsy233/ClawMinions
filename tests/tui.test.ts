@@ -361,3 +361,85 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   assert.match(plain, /── 账单 ──/, 'compact receipt after exit, in the language picked last');
   assert.ok((await stat(join(dir, '.claw', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });
+
+test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt when model pricing or cloud cache is unset', () => {
+  // 1. Default unpriced models + cloud responses without cache fields
+  const store = new Store({
+    planner: { description: '规划层（未设价格）' },
+    worker: { description: '执行层（未设价格）' },
+  }, 0);
+  const t0 = Date.parse('2026-12-05T10:00:00.000Z');
+  const ts = (ms: number) => new Date(t0 + ms).toISOString();
+
+  store.apply({
+    type: 'runtime.start',
+    runId: 'run-unpriced',
+    minionId: 'm0',
+    timestamp: ts(0),
+    data: { goal: '检查未设置计价与未上报云端缓存展示', limits: { maxTokens: 100_000, warnTokens: 80_000 } },
+  });
+  store.apply({
+    type: 'minion.spawn',
+    minionId: 'm0',
+    model: 'planner',
+    timestamp: ts(10),
+    data: { parentId: null, name: 'initial' },
+  });
+  store.apply({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'planner',
+    durationMs: 900,
+    timestamp: ts(910),
+    usage: { inputTokens: 2000, outputTokens: 300, totalTokens: 2300 },
+    data: { step: 1 },
+  });
+  store.flush();
+
+  const view = store.getSnapshot().view;
+  const skin = resolveSkin({ language: 'zh', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+  const st = createStyler(skin, { NO_COLOR: '1' });
+
+  const topPlain = stripAnsi(renderTopBar(view, 'stats', skin, st, 0, 108));
+  assert.doesNotMatch(topPlain, /\$0\.00/, 'top bar must not show $0.00 when pricing is unset');
+  assert.match(topPlain, /00:0\d\s+-\s+预算/, 'top bar shows - when pricing is unset');
+
+  const statsPlain = renderStatsPanel(view, skin, st, 108, 20).map(stripAnsi).join('\n');
+  assert.match(statsPlain, /缓存命中 -/);
+  assert.match(statsPlain, /费用 未设置/);
+  assert.match(statsPlain, /缓存省下 未设置/);
+  assert.match(statsPlain, /planner 1req\/2\.3k\/-/);
+  assert.match(statsPlain, /云端未上报缓存/);
+  assert.doesNotMatch(statsPlain, /\$0\.00/);
+
+  const rows = flattenForest(buildForest(view), new Set(), skin.glyphs, 'all');
+  const treePlain = renderTreePanel(view, rows, 0, new Set(), false, 'all', skin, st, 0, 108, 20).map(stripAnsi).join('\n');
+  assert.match(treePlain, /输入 2\.0k · 缓存 - · 输出 300/);
+  assert.match(treePlain, /自身 2\.3k \(-\) │ 含下级 2\.3k \(-\)/);
+
+  const receiptPlain = stripAnsi(renderExitReceipt(view, skin, st, { sourceLabel: 'run-unpriced', hosted: false }));
+  assert.match(receiptPlain, /\(缓存 -\) │ -/);
+  assert.doesNotMatch(receiptPlain, /\$0\.00/);
+
+  // 2. Input/output prices configured, but cachedInputCostPerMillion omitted -> cost shown, cache saved shows "not set"
+  const enSkin = resolveSkin({ language: 'en', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+  const enSt = createStyler(enSkin, { NO_COLOR: '1' });
+  const partialStore = new Store({
+    planner: { inputCostPerMillion: 2, outputCostPerMillion: 10 },
+  }, 0);
+  partialStore.apply({ type: 'minion.spawn', minionId: 'm0', model: 'planner', timestamp: ts(0), data: { parentId: null, name: 'initial' } });
+  partialStore.apply({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'planner',
+    durationMs: 500,
+    timestamp: ts(500),
+    usage: { inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000, cachedInputTokens: 5_000 },
+    data: { step: 1 },
+  });
+  partialStore.flush();
+  const partialStats = renderStatsPanel(partialStore.getSnapshot().view, enSkin, enSt, 108, 20).map(stripAnsi).join('\n');
+  assert.match(partialStats, /cache hit 50%/);
+  assert.match(partialStats, /cost ≈ \$0\.03/);
+  assert.match(partialStats, /cache saved not set/);
+});

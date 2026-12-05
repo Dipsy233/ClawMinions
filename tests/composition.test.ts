@@ -31,7 +31,9 @@ test('transparent telemetry counts model usage once, tracks concurrency, timings
   assert.equal(summary.usage.totalTokens, 15); assert.equal(summary.byMinion.a?.totalTokens, 15); assert.equal(summary.byModel.custom?.totalTokens, 15);
   assert.equal(summary.maxConcurrent, 2); assert.equal(summary.turns, 2); assert.equal(summary.modelMs, 20); assert.equal(summary.toolMs, 7);
   assert.equal(summary.promptCharacters, 100); assert.equal(summary.toolDescriptionCharacters, 50); assert.equal(summary.completed, true);
-  assert.ok(summary.estimatedCost > 0);
+  assert.equal(summary.pricingConfigured, true);
+  assert.ok(summary.estimatedCost !== null && summary.estimatedCost > 0);
+  assert.equal(summary.savedCacheCost, null, 'savedCacheCost stays null when cachedInputCostPerMillion is unset');
   assert.equal(JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')).minions[0].id, 'a');
   const events = (await readFile(join(dir, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(events.length, 8); assert.ok(events.every(event => typeof event.timestamp === 'string'));
@@ -88,6 +90,9 @@ test('ledger stamps runId and counts requests, retries, wire bytes and skipped t
   telemetry.persistState({ status: 'stopped' });
   const summary = telemetry.finish();
   assert.equal(summary.runId, 'run-fixture');
+  assert.equal(summary.pricingConfigured, false);
+  assert.equal(summary.estimatedCost, null, 'unpriced models report null estimatedCost instead of 0');
+  assert.equal(summary.savedCacheCost, null);
   assert.equal(summary.modelRequests, 3); assert.equal(summary.failedModelRequests, 1); assert.equal(summary.modelRetries, 1);
   assert.deepEqual(summary.requestsByMinion, { a: 1, b: 2 }); assert.equal(summary.requestBytes, 500); assert.equal(summary.toolsSkipped, 1);
   assert.equal(JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')).runId, 'run-fixture');
@@ -375,6 +380,22 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   assert.match(html, /<!doctype html>/i);
   assert.match(html, /Concurrent Swimlanes/);
   assert.match(html, /2,500 → 500/);
+
+  // Provider without cloud cache telemetry reports "-" instead of 0% / steady
+  const dirNoCache = await mkdtemp(join(tmpdir(), 'claw-trace-nocache-'));
+  t.after(() => rm(dirNoCache, { recursive: true, force: true }));
+  const noCacheEvents = [
+    { runId: 'run-nc', type: 'runtime.start', minionId: 'm0', timestamp: iso(0) },
+    { runId: 'run-nc', type: 'minion.wake', minionId: 'm0', model: 'm', timestamp: iso(10) },
+    { runId: 'run-nc', type: 'model.complete', minionId: 'm0', model: 'm', durationMs: 500, usage: { inputTokens: 1500, outputTokens: 100, totalTokens: 1600 }, data: { step: 1 }, timestamp: iso(510) },
+    { runId: 'run-nc', type: 'runtime.complete', minionId: 'm0', timestamp: iso(520) },
+  ];
+  await writeFile(join(dirNoCache, 'events.jsonl'), `${noCacheEvents.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf8');
+  const ncReport = await analyzeRun(dirNoCache);
+  assert.equal(ncReport.totals.cacheReported, false);
+  assert.equal(ncReport.totals.cacheHitRate, null);
+  assert.match(renderTraceText(ncReport), /cached=- \| uncachedIn=1,500/);
+  assert.match(renderTraceText(ncReport), /cloud provider did not report cache usage/);
 });
 
 test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifies requiredFiles, forbiddenPatterns, protectedPaths, and command on org.complete', async t => {
@@ -537,18 +558,22 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
   assert.equal(rootBarrel.LlmRunner, LlmRunner);
   assert.equal(rootBarrel.connectMcpCapabilities, connectMcpCapabilities);
 
-  // 2. Discounted cachedInputCostPerMillion in FileTelemetry
+  // 2. Discounted cachedInputCostPerMillion & cacheWriteCostPerMillion in FileTelemetry
   const telemetry = new FileTelemetry(dir, {
-    tiered: { inputCostPerMillion: 2, cachedInputCostPerMillion: 0.2, outputCostPerMillion: 8 },
+    tiered: { inputCostPerMillion: 2, cachedInputCostPerMillion: 0.2, cacheWriteCostPerMillion: 2.5, outputCostPerMillion: 8 },
   });
-  // 1,000,000 input (800,000 cached @ $0.2 + 200,000 uncached @ $2 = $0.16 + $0.40 = $0.56) + 100,000 output @ $8 ($0.80) = $1.36
+  // 1,000,000 input (700,000 cached @ $0.2 = $0.14; 100,000 cacheWrite @ $2.5 = $0.25; 200,000 uncached @ $2 = $0.40 -> $0.79) + 100,000 output @ $8 ($0.80) = $1.59
   telemetry.emit({
     type: 'model.complete',
     minionId: 'm0',
     model: 'tiered',
-    usage: { inputTokens: 1_000_000, cachedInputTokens: 800_000, outputTokens: 100_000, totalTokens: 1_100_000 },
+    usage: { inputTokens: 1_000_000, cachedInputTokens: 700_000, cacheWriteInputTokens: 100_000, outputTokens: 100_000, totalTokens: 1_100_000 },
   });
-  assert.ok(Math.abs(telemetry.summary().estimatedCost - 1.36) < 1e-9);
+  const tieredSummary = telemetry.summary();
+  assert.equal(tieredSummary.pricingConfigured, true);
+  assert.ok(tieredSummary.estimatedCost !== null && Math.abs(tieredSummary.estimatedCost - 1.59) < 1e-9);
+  // Saved cache cost: 700,000 * ($2 - $0.2) / 1e6 = $1.26
+  assert.ok(tieredSummary.savedCacheCost !== null && Math.abs(tieredSummary.savedCacheCost - 1.26) < 1e-9);
 
   // 3. Strict unknown-key rejection in loadConfig
   const badRootCfg = join(dir, 'bad-root.json');

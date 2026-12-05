@@ -6,26 +6,20 @@
       "description": "Entry architect tier for requirement triage, system decomposition, and team planning",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
-      "thinkingLevel": "high",
-      "inputCostPerMillion": 0,
-      "outputCostPerMillion": 0
+      "thinkingLevel": "high"
     },
     "manager": {
       "model": "your-balanced-model",
       "description": "Coordination tier for sub-team management, cross-unit integration, and acceptance verification",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
-      "thinkingLevel": "light",
-      "inputCostPerMillion": 0,
-      "outputCostPerMillion": 0
+      "thinkingLevel": "light"
     },
     "worker": {
       "model": "your-fast-model",
       "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing",
       "baseUrl": "https://api.openai.com/v1",
-      "apiKeyEnv": "OPENAI_API_KEY",
-      "inputCostPerMillion": 0,
-      "outputCostPerMillion": 0
+      "apiKeyEnv": "OPENAI_API_KEY"
     }
   },
   "limits": {

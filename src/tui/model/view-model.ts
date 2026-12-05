@@ -12,8 +12,11 @@ export interface TokenUsage {
   input: number;
   output: number;
   cached: number;
+  cacheWrite: number;
   reasoning: number;
   total: number;
+  /** True once at least one model response reported cloud KV cache metrics (`cachedInputTokens` or `cacheWriteInputTokens`). */
+  cacheReported: boolean;
 }
 
 export interface CapabilityGrantView {
@@ -64,6 +67,9 @@ export interface Member {
   usage: TokenUsage;
   cost: number;
   savedCacheCost: number;
+  pricedUsageCount: number;
+  unpricedUsageCount: number;
+  unpricedCacheCount: number;
   requests: number;
   failedRequests: number;
   retries: number;
@@ -163,6 +169,14 @@ export interface RunView {
   };
   cost: number;
   savedCacheCost: number;
+  pricing: {
+    anyModelPriced: boolean;
+    anyCachePriced: boolean;
+    pricedUsageCount: number;
+    unpricedUsageCount: number;
+    unpricedCacheCount: number;
+    aliases: Record<string, { cost: boolean; cache: boolean }>;
+  };
   modelMs: number;
   toolMs: number;
   peakConcurrent: number;
@@ -180,9 +194,39 @@ export const emptyUsage = (): TokenUsage => ({
   input: 0,
   output: 0,
   cached: 0,
+  cacheWrite: 0,
   reasoning: 0,
   total: 0,
+  cacheReported: false,
 });
+
+export function isMemberCostKnown(v: RunView, m: Member): boolean {
+  if (m.pricedUsageCount + m.unpricedUsageCount > 0) return m.unpricedUsageCount === 0;
+  return Boolean(m.model && v.pricing.aliases[m.model]?.cost);
+}
+
+export function isMemberCacheSavedKnown(v: RunView, m: Member): boolean {
+  if (m.pricedUsageCount + m.unpricedUsageCount > 0) return m.unpricedCacheCount === 0;
+  return Boolean(m.model && v.pricing.aliases[m.model]?.cache);
+}
+
+export function isRunCostKnown(v: RunView): boolean {
+  if (v.pricing.pricedUsageCount + v.pricing.unpricedUsageCount > 0) {
+    return v.pricing.unpricedUsageCount === 0;
+  }
+  const withModel = v.order.map(id => v.members[id]).filter((m): m is Member => Boolean(m?.model));
+  if (withModel.length > 0) return withModel.every(m => Boolean(v.pricing.aliases[m.model]?.cost));
+  return v.pricing.anyModelPriced;
+}
+
+export function isRunCacheSavedKnown(v: RunView): boolean {
+  if (v.pricing.pricedUsageCount + v.pricing.unpricedUsageCount > 0) {
+    return v.pricing.unpricedCacheCount === 0;
+  }
+  const withModel = v.order.map(id => v.members[id]).filter((m): m is Member => Boolean(m?.model));
+  if (withModel.length > 0) return withModel.every(m => Boolean(v.pricing.aliases[m.model]?.cache));
+  return v.pricing.anyCachePriced;
+}
 
 export const initialView = (): RunView => {
   const now = Date.now();
@@ -200,6 +244,14 @@ export const initialView = (): RunView => {
     budget: { used: 0, warned: false, exhausted: false },
     cost: 0,
     savedCacheCost: 0,
+    pricing: {
+      anyModelPriced: false,
+      anyCachePriced: false,
+      pricedUsageCount: 0,
+      unpricedUsageCount: 0,
+      unpricedCacheCount: 0,
+      aliases: {},
+    },
     modelMs: 0,
     toolMs: 0,
     peakConcurrent: 0,
