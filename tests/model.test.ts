@@ -366,7 +366,8 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
     { role: 'assistant', content: null, toolCalls: [{ id: 'w-recent', name: 'workspace.write', arguments: JSON.stringify({ path: 'recent.md', content: writeBody }) }] },
     { role: 'tool', content: '{"written":true}', toolCallId: 'w-recent' },
   ];
-  const foldedWrites = compactWireHistory(writeHistory);
+  assert.equal(compactWireHistory(writeHistory), writeHistory, 'normal ~57k-char coding wakes stay untouched under 200k default threshold');
+  const foldedWrites = compactWireHistory(writeHistory, 32_000);
   const foldedWriteParsed = JSON.parse(foldedWrites[1]!.toolCalls![0]!.arguments);
   assert.equal(foldedWriteParsed.path, 'plan.md');
   assert.match(foldedWriteParsed.content, /earlier tool argument folded.*plan\.md/);
@@ -419,12 +420,24 @@ test('adapter maps dotted tool names to readable wire names and falls back to ha
 test('buildSystemPrompt stays static across steps while buildStepContext attaches volatile status at the wire tail', () => {
   const cap = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
   const leaf = buildSystemPrompt({
-    minion: { id: 'm2', name: 'leaf', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
+    minion: { id: 'm2', name: 'leaf', brief: 'Shared Contract v2', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
     workspace: '/repo',
     capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
     availableModels: ['primary', 'fast'],
   });
-  assert.match(leaf, /^Fix module A/);
+  const peerLeaf = buildSystemPrompt({
+    minion: { id: 'm3', name: 'peer', brief: 'Shared Contract v2', instructions: 'Fix module B', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
+    workspace: '/repo',
+    capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
+    availableModels: ['primary', 'fast'],
+  });
+  assert.match(leaf, /Fix module A$/);
+  assert.equal(
+    leaf.split('Current actor:')[0],
+    peerLeaf.split('Current actor:')[0],
+    'co-workers with identical capabilities and Team brief must share an identical leading system prefix for Step-1 KV caching',
+  );
+  assert.match(leaf.split('Current actor:')[0]!, /Team brief \(shared mission & contracts\):\nShared Contract v2/);
   assert.match(leaf, /Workspace:/);
   assert.match(leaf, /Reporting:.*org\.send with yield:true/);
   assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:|Live teammates:/);

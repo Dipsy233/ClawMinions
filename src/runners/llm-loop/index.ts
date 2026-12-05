@@ -3,10 +3,13 @@ import type {
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
-/** Only fold old tool outputs and bulky tool-call arguments on the wire once history exceeds this threshold, preserving prompt prefix cache on short runs. */
-const WIRE_FOLD_THRESHOLD_CHARS = 32_000;
+/**
+ * Only fold old tool outputs and bulky tool-call arguments once wire history crosses ~55k+ tokens (200k chars),
+ * because cloud KV-cached tokens cost ~0.1x whereas mutating mid-history invalidates downstream prefix cache.
+ */
+const WIRE_FOLD_THRESHOLD_CHARS = 200_000;
 const WIRE_FOLD_KEEP_RECENT = 6;
-const WIRE_FOLD_STRIDE = 10;
+const WIRE_FOLD_STRIDE = 16;
 const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
@@ -32,14 +35,6 @@ export function buildSystemPrompt(
   const scopeLine = context.minion.writablePaths?.length
     ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
     : '';
-  const sections: string[] = [];
-  if (context.minion.brief?.trim()) {
-    sections.push(`Team brief (shared mission & contracts):\n${context.minion.brief.trim()}`);
-  }
-  sections.push(
-    context.minion.instructions,
-    `${actorLine}\nWorkspace: ${context.workspace}${scopeLine}`,
-  );
 
   const protocol: string[] = [
     `Runtime: replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for others' work. Batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant checks.`,
@@ -107,7 +102,12 @@ export function buildSystemPrompt(
     }
   }
 
-  sections.push(protocol.join('\n'));
+  // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
+  // identity/instructions LAST so co-workers sharing a model & capability set hit each other's Step-1 KV prefix cache.
+  const sections: string[] = [
+    protocol.join('\n'),
+    `Workspace: ${context.workspace}`,
+  ];
 
   if (canDelegate) {
     const meta: string[] = [];
@@ -138,6 +138,12 @@ export function buildSystemPrompt(
       : 'call skill.load(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
+
+  if (context.minion.brief?.trim()) {
+    sections.push(`Team brief (shared mission & contracts):\n${context.minion.brief.trim()}`);
+  }
+
+  sections.push(`${actorLine}${scopeLine}\n\n${context.minion.instructions}`);
 
   return sections.join('\n\n');
 }
@@ -381,7 +387,7 @@ export function compactWireHistory(history: ChatMessage[], threshold = WIRE_FOLD
   const rawCutoff = history.length - WIRE_FOLD_KEEP_RECENT;
   const cutoff = rawCutoff >= WIRE_FOLD_STRIDE
     ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
-    : rawCutoff >= 5 ? 5 : Math.min(rawCutoff, 3);
+    : Math.min(rawCutoff, 6);
   return history.map((m, index) => {
     if (index >= cutoff) return m;
     if (m.role === 'tool' && m.content && m.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
@@ -467,6 +473,8 @@ export class LlmRunner implements Runner {
     };
     const seen = new Map<string, string>();
     const toolErrorStreak = new Map<string, number>();
+    let lastTeamKey = '';
+    let lastWaitersKey = '';
     let stalled = 0;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
@@ -481,16 +489,47 @@ export class LlmRunner implements Runner {
         const extra = context.drainMessages?.() ?? [];
         if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; toolErrorStreak.clear(); }
       }
-      // Rebuild instructions on each request so self-reconfiguration takes effect immediately,
-      // while attaching volatile step status only at the wire tail to preserve full-history KV prefix cache.
+      // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
+      // Emit step status deltas ONLY when changed, and commit them append-only onto the tail message so previously
+      // sent messages are NEVER stripped or mutated on subsequent steps (preserving 100% cloud KV prefix cache).
+      const capabilities = context.capabilities;
+      const isCoordinator = capabilities.some(c =>
+        c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
+      );
       const system: ChatMessage = {
         role: 'system',
         content: buildSystemPrompt(context),
       };
-      const stepContext = buildStepContext(context, { step, maxSteps: this.maxSteps });
-      const messages = attachStepContext([system, ...compactWireHistory(history)], stepContext);
+      const stepContext = buildStepContext(
+        {
+          capabilities,
+          teamSummary: () => {
+            const raw = context.teamSummary?.();
+            if (!raw) return undefined;
+            const key = isCoordinator
+              ? raw.replace(/, \d+ queued/g, '')
+              : raw.replace(/\((?:running|queued)(?:, [^)]*)?\)/g, '(active)');
+            if (key === lastTeamKey) return undefined;
+            lastTeamKey = key;
+            return raw;
+          },
+          awaitedBy: () => {
+            const waiters = context.awaitedBy?.();
+            const key = waiters?.join(',') ?? '';
+            if (!waiters?.length || key === lastWaitersKey) return undefined;
+            lastWaitersKey = key;
+            return waiters;
+          },
+          budgetStatus: context.budgetStatus,
+        },
+        { step, maxSteps: this.maxSteps },
+      );
+      if (stepContext && history.length > 0) {
+        const updated = attachStepContext(history, stepContext);
+        history[history.length - 1] = updated[updated.length - 1]!;
+      }
+      const messages = [system, ...compactWireHistory(history)];
       const model = context.minion.model;
-      const capabilities = context.capabilities;
       const modelStarted = performance.now();
       let response;
       try {

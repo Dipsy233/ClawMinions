@@ -1050,6 +1050,7 @@ export class Runtime implements RuntimePort {
           runtime.changed();
         },
         teamSummary: (): string | undefined => {
+          if (!actor.minion.capabilities.some(g => g.name.startsWith('org.'))) return undefined;
           const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
           if (!peers.length) return undefined;
           const items = peers.slice(0, 12).map(other => {

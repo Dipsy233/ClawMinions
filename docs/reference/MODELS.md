@@ -234,9 +234,9 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 <content>
 ```
 
-这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态** `messages[0]`（跨步骤字节级稳定以最大化 provider KV Prefix Cache 命中）：可选团队公共航令 `Team brief`（`minion.brief`，同队共享前缀以提升跨成员 KV 缓存命中）→ 当前角色个人 `instructions` → `Current actor` / `Workspace` / 可选 `Assigned writable scope` → 按当前持有能力子集动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ 委派者的 `Delegable capabilities` / `Available model aliases` → 延迟能力包 `Deferred capability bundles` → 已启用技能索引 `Available skills`（仅当持有 `skill.load` 时注入）。易变单步状态（`Live teammates` 含队友 `scope`/`deliverer`/`waiting`/`files`、`Awaited by`、`Budget`、`Final step`）不再写入 `messages[0]`，而是经 `buildStepContext` / `attachStepContext` 临时挂载在 wire 末尾最后一条 `user`/`tool` 消息后，不写入持久化历史。
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态共享优先**的 `messages[0]`（跨步骤字节级稳定，且同队同能力成员在首步共享最长公共前缀以最大化云端 KV Prefix Cache 命中）：公共能力协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ `Workspace` 路径 → 委派元数据 / 延迟能力包 / 已启用技能索引 → 可选团队公共航令 `Team brief`（`minion.brief`）→ 最末尾才是成员专属的 `Current actor` / `Assigned writable scope` / 个人 `instructions`。单步运行状态（`Live teammates` 仅对持有 `org.*` 能力的成员按增量变化发出，连同 `Awaited by`、`Budget`、`Final step`）一旦附加到尾部消息即以只追加（Append-Only）方式保留，绝不在下一步撕除改写已发送过的消息正文。
 
-当历史总字符数超过 **80,000 字符**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 10`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免滑动窗口每步改写中间消息击穿后半段 KV Prefix Cache。
+当单成员历史总字符数超过 **200,000 字符（约 55k+ Tokens）**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
 
 每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
 
