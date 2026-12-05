@@ -66,7 +66,7 @@
 | [`package-lock.json`](../package-lock.json) | 精确依赖解析；依赖变更用 npm 更新，不手编锁文件 |
 | [`tsconfig.json`](../tsconfig.json) | ES2023 / NodeNext、`strict`/`noUncheckedIndexedAccess`、声明与 sourceMap；只 include `src/**/*.ts` |
 | [`.gitignore`](../.gitignore)、[`.gitattributes`](../.gitattributes) | 忽略 `node_modules`/`dist`/`release`/`*.tgz`、私钥/本地配置/`.env`、`.claw/`、`.clawminions/` 与 `tmp/`，并统一行尾换行策略 |
-| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | GitHub Actions 跨平台（Linux / Windows）自动校验与构建流水线 |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)、[`.github/workflows/publish.yml`](../.github/workflows/publish.yml) | GitHub Actions 跨平台 CI 校验与带 Provenance 溯源的 npm 发布流水线 |
 | [`LICENSE`](../LICENSE) | MIT 开源协议文本 |
 | [`claw.config.example.json`](../claw.config.example.json) | 单文件模式可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui"` 示例）；模型为占位值，默认不预设价格 |
 | [`scripts/copy-assets.mjs`](../scripts/copy-assets.mjs) | 编译后递归复制 `src/prompts` 到 `dist/prompts` |

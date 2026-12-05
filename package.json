@@ -4,6 +4,15 @@
   "type": "module",
   "license": "MIT",
   "description": "Thin, dynamically delegated multi-agent runtime and CLI harness",
+  "author": "Dipsy233",
+  "homepage": "https://github.com/Dipsy233/ClawMinions#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dipsy233/ClawMinions.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Dipsy233/ClawMinions/issues"
+  },
   "keywords": [
     "ai",
     "agents",
