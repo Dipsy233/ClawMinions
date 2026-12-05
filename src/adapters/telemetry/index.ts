@@ -56,7 +56,7 @@ export interface FileTelemetryOptions {
 export class FileTelemetry implements Telemetry {
   private readonly started = Date.now();
   private active = new Set<string>();
-  private readonly prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }>;
+  private prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }>;
   private readonly runId?: string;
   private readonly onPersistState?: (state: JsonObject) => void;
   private readonly ledger: LedgerSummary = {
@@ -66,11 +66,15 @@ export class FileTelemetry implements Telemetry {
     usage: zero(), byMinion: {}, byModel: {}, promptCharacters: 0, toolDescriptionCharacters: 0, estimatedCost: 0,
   };
   constructor(readonly directory: string, prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
-    this.prices = prices;
+    this.prices = { ...prices };
     this.runId = options.runId;
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
     mkdirSync(directory, { recursive: true });
+  }
+  setPrices(prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }>): void {
+    this.prices = { ...prices, ...this.prices };
+    for (const [alias, cfg] of Object.entries(prices)) this.prices[alias] = cfg;
   }
   emit(event: RuntimeEvent): void {
     const entry = { ...(this.runId ? { runId: this.runId } : {}), ...event, timestamp: event.timestamp ?? new Date().toISOString() };

@@ -1,7 +1,7 @@
 import { splitGraphemes } from './width.js';
 
 export type KeyEvent =
-  | { kind: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end' | 'tab' | 'shiftTab' | 'enter' | 'backspace' | 'delete' | 'escape' }
+  | { kind: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end' | 'tab' | 'shiftTab' | 'enter' | 'newline' | 'backspace' | 'delete' | 'escape' }
   | { kind: 'ctrl'; key: string }
   | { kind: 'text'; text: string; pasted?: boolean };
 
@@ -25,7 +25,7 @@ export class KeyParser {
         }
         this.pasteBuf += rest.slice(0, endIdx);
         this.pasting = false;
-        const clean = this.pasteBuf.replace(/[\r\n]+/g, ' ').trim();
+        const clean = this.pasteBuf.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
         this.pasteBuf = '';
         if (clean) events.push({ kind: 'text', text: clean, pasted: true });
         rest = rest.slice(endIdx + PASTE_END.length);
@@ -60,6 +60,10 @@ export class KeyParser {
 
       if (ch === '\x1b') {
         const seq = input.slice(i);
+        // Alt+Enter or Shift+Enter (Kitty CSI u / xterm modifyOtherKeys) inserts a newline without submitting
+        if (seq.startsWith('\x1b\r') || seq.startsWith('\x1b\n')) { out.push({ kind: 'newline' }); i += 2; continue; }
+        const modEnter = seq.match(/^\x1b\[(?:13;[2-9]u|27;[2-9];13~)/);
+        if (modEnter) { out.push({ kind: 'newline' }); i += modEnter[0].length; continue; }
         if (seq.startsWith('\x1b[A') || seq.startsWith('\x1bOA')) { out.push({ kind: 'up' }); i += 3; continue; }
         if (seq.startsWith('\x1b[B') || seq.startsWith('\x1bOB')) { out.push({ kind: 'down' }); i += 3; continue; }
         if (seq.startsWith('\x1b[C') || seq.startsWith('\x1bOC')) { out.push({ kind: 'right' }); i += 3; continue; }
@@ -78,7 +82,7 @@ export class KeyParser {
         if (seq.startsWith('\x1b[6~')) { out.push({ kind: 'pageDown' }); i += 4; continue; }
         if (seq.startsWith('\x1b[3~')) { out.push({ kind: 'delete' }); i += 4; continue; }
         if (seq.startsWith('\x1b[Z')) { out.push({ kind: 'shiftTab' }); i += 3; continue; }
-        const csi = seq.match(/^\x1b\[[0-9;?]*[A-Za-z~]/);
+        const csi = seq.match(/^\x1b\[[0-9;?]*[A-Za-z~u]/);
         if (csi) { i += csi[0].length; continue; }
         out.push({ kind: 'escape' });
         i += 1;
@@ -111,9 +115,24 @@ export class KeyParser {
 export class LineEditor {
   private clusters: string[] = [];
   private cursor = 0;
+  private pastes = new Map<string, string>();
+  private pasteSeq = 0;
+  private history: string[] = [];
+  private historyIdx = -1;
+  private draft = '';
 
+  /** Raw visual text in the input bar (large pastes folded as `[paste #N +M lines]`, newlines shown as `↵`). */
   get value(): string {
     return this.clusters.join('');
+  }
+
+  /** Expanded text to send on Enter (restores folded pastes and converts `↵` markers to real `\n`). */
+  submitValue(): string {
+    let text = this.value.replace(/↵/g, '\n');
+    for (const [token, content] of this.pastes.entries()) {
+      text = text.split(token).join(content);
+    }
+    return text;
   }
 
   get isEmpty(): boolean {
@@ -129,23 +148,95 @@ export class LineEditor {
   }
 
   set(text: string): void {
-    this.clusters = splitGraphemes(text);
+    this.clusters = splitGraphemes(text.replace(/\r?\n/g, '↵'));
     this.cursor = this.clusters.length;
+  }
+
+  /** Replace the current `@query` token before the cursor with a completed `@path `. */
+  completeAtToken(replacement: string): void {
+    const before = this.beforeCursor;
+    const atMatch = before.match(/(?:^|\s)(@[^\s]*)$/);
+    if (!atMatch) {
+      this.insertText(replacement);
+      return;
+    }
+    const tokenLen = splitGraphemes(atMatch[1]!).length;
+    const repClusters = splitGraphemes(replacement);
+    this.clusters.splice(this.cursor - tokenLen, tokenLen, ...repClusters);
+    this.cursor = this.cursor - tokenLen + repClusters.length;
+  }
+
+  insertText(raw: string, pasted = false): void {
+    const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const lineCount = normalized.split('\n').length;
+    if (pasted && (lineCount > 3 || normalized.length > 240)) {
+      const id = ++this.pasteSeq;
+      const token = lineCount > 1 ? `[paste #${id} +${lineCount} lines]` : `[paste #${id} ${normalized.length} chars]`;
+      this.pastes.set(token, normalized);
+      const parts = splitGraphemes(token);
+      this.clusters.splice(this.cursor, 0, ...parts);
+      this.cursor += parts.length;
+      return;
+    }
+    const visual = normalized.replace(/\n/g, '↵');
+    const parts = splitGraphemes(visual);
+    this.clusters.splice(this.cursor, 0, ...parts);
+    this.cursor += parts.length;
+  }
+
+  recordHistory(entry: string): void {
+    const trimmed = entry.trim();
+    if (!trimmed) return;
+    if (this.history.at(-1) !== trimmed) {
+      this.history.push(trimmed);
+      if (this.history.length > 60) this.history.shift();
+    }
+    this.historyIdx = -1;
+    this.draft = '';
+  }
+
+  historyPrev(): boolean {
+    if (!this.history.length) return false;
+    if (this.historyIdx < 0) {
+      this.draft = this.value;
+      this.historyIdx = this.history.length - 1;
+    } else if (this.historyIdx > 0) {
+      this.historyIdx--;
+    } else {
+      return false;
+    }
+    this.set(this.history[this.historyIdx]!);
+    return true;
+  }
+
+  historyNext(): boolean {
+    if (this.historyIdx < 0) return false;
+    if (this.historyIdx < this.history.length - 1) {
+      this.historyIdx++;
+      this.set(this.history[this.historyIdx]!);
+    } else {
+      this.historyIdx = -1;
+      this.set(this.draft);
+    }
+    return true;
   }
 
   clear(): void {
     this.clusters = [];
     this.cursor = 0;
+    this.pastes.clear();
+    this.historyIdx = -1;
+    this.draft = '';
   }
 
   handle(ev: KeyEvent): boolean {
     switch (ev.kind) {
-      case 'text': {
-        const parts = splitGraphemes(ev.text);
-        this.clusters.splice(this.cursor, 0, ...parts);
-        this.cursor += parts.length;
+      case 'text':
+        this.insertText(ev.text, ev.pasted);
         return true;
-      }
+      case 'newline':
+        this.insertText('\n');
+        return true;
       case 'backspace':
         if (this.cursor > 0) {
           this.clusters.splice(this.cursor - 1, 1);

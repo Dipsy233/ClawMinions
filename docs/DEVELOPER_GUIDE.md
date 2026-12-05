@@ -10,29 +10,31 @@
 
 ## 2. 完整文件地图
 
-### 2.1 生产源码：45 个 TypeScript 文件和 1 个提示词
+### 2.1 生产源码：48 个 TypeScript 文件和 1 个提示词
 
-核心运行时、适配器、能力、宿主与 CLI 共 **16 个 TypeScript 文件** + **1 个提示词**，另加 `src/tui/` 终端界面前端 **29 个 TypeScript 文件**：
+核心运行时、适配器、能力、宿主与 CLI 共 **18 个 TypeScript 文件** + **1 个提示词**，另加 `src/tui/` 终端界面前端 **30 个 TypeScript 文件**：
 
 | 文件 | 导出 / 入口 | 职责与直接关系 |
 | --- | --- | --- |
-| [src/index.ts](../src/index.ts) | 根 SDK barrel | 统一重导出核心类型、Runtime、LlmRunner、适配器、能力工厂、插件/TUI 宿主、CLI 辅助函数与 TUI 皮肤/启动/观察接口 |
-| [src/host/index.ts](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost` | 零依赖统一扩展宿主：显式挂载能力、模型适配器、Runner 包装、快照模式、事件/状态监听与同进程交互 TUI 桥接 |
+| [src/index.ts](../src/index.ts) | 根 SDK barrel | 统一重导出核心类型、Runtime、LlmRunner、适配器、能力工厂、Skill/Home 发现、插件/TUI 宿主、CLI 辅助函数与 TUI API |
+| [src/host/index.ts](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost` | 零依赖统一扩展宿主：能力、斜杠命令（`addCommand`）、模型切换联动钩子（`onModelSwitch`）、模型适配器、Runner 包装、快照模式、事件/状态监听与交互 TUI 桥接 |
 | [src/core/types/index.ts](../src/core/types/index.ts) | 类型与接口，见下表 | 全部模块共享的纯类型边界；不做 IO |
 | [src/core/capability/index.ts](../src/core/capability/index.ts) | `CapabilityRegistry` | Runtime 使用；唯一注册、授权校验、`bundle:<name>` 展开与延迟投影 |
 | [src/core/mailbox/index.ts](../src/core/mailbox/index.ts) | `Mailboxes` | Runtime 使用；双向连通、消息队列、联系人替换与清理 |
-| [src/core/runtime/index.ts](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/等待拓扑/递归退役/验收门禁/KV 加权预算/非打断用户插话 `sendFromUser`，支持 `hydrate`/`continueRun`，转发遥测/持久化 |
-| [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments` | 调 ModelAdapter，发出 `tool.start` 后按只读批量并发+写屏障调用 context.invoke，静态前缀 + wire 尾态注入、固定步长折叠、JSON 参数修复、输出截断自愈提示与语义报错停滞保护 |
-| [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions` | 别名配置→原生 fetch 默认 SSE 流式（含 `streamIdleTimeoutMs`、`ModelErrorKind` 分类、重试/超时、多模态 `contentParts`、`reasoning_content` 同轮回传、错误凭据掩码、`finish_reason=length` 用量携带）；可读 wire 工具名映射、响应与 usage 校验 |
-| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, opts?)`、`createDiscoveryCapability`、`createNotifyUserCapability`、`compactMember` | 将 RuntimePort 包装为默认 **10 个**普通能力（可选 +3 快照能力、+`cap.activate`、按需可选 +`org.notify_user`）；支持可选递归退役、`seedFiles`、`AcceptanceGate` 校验与紧凑成员视图 |
-| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`、`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary` | 6 个文件/搜索/Shell 能力、同目录临时文件原子写、零拷贝 `writablePaths` 拦截（发 `workspace.denied`）、乐观 CAS 冲突检测（发 `workspace.conflict`）、改动文件追踪与有界文本收集器 |
-| [src/capabilities/mcp/index.ts](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, opts?)`、`McpServerConfig` | 零依赖 `stdio` 与 Streamable HTTP JSON-RPC MCP 客户端桥接，按服务名封装为 `deferred` 能力包 |
-| [src/adapters/snapshot/index.ts](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode, opts?)`、`SnapshotAdapterOptions` | noop 与零重复拷贝 git-shadow（含 `maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）的 capture/diff/restore |
-| [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换（及 `onPersistState` 零反序列化内存推送）、汇总计数（含缓存/推理 Token）与估算价格（支持 `cachedInputCostPerMillion`） |
-| [src/cli/config.ts](../src/cli/config.ts) | `ClawConfig`、`loadConfig(path)` | 读取 JSON，严格拦截未知顶层/模型/限制/MCP 配置键并校验显式字段类型（允许 `ui` 个性化配置块透传与 `plugins` 数组） |
+| [src/core/runtime/index.ts](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/等待拓扑/递归退役/验收门禁/KV 加权预算/实时 `updateConfig` 与 `sendFromUser`，支持 `hydrate`/`continueRun` |
+| [src/runners/llm-loop/index.ts](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments` | 调 ModelAdapter，发出 `tool.start` 后按只读批量并发+写屏障调用 context.invoke，静态前缀（含按需技能目录）+ wire 尾态注入、固定步长折叠、JSON 参数修复 |
+| [src/adapters/llm/index.ts](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions` | 别名配置（支持 `setModels` 热切换）→原生 fetch 默认 SSE 流式、重试/超时、多模态、凭据掩码与用量校验 |
+| [src/capabilities/org/index.ts](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, opts?)`、`createDiscoveryCapability`、`createNotifyUserCapability`、`compactMember` | 将 RuntimePort 包装为默认 **10 个**普通能力（可选 +3 快照能力、+`cap.activate`、按需可选 +`org.notify_user`） |
+| [src/capabilities/workspace/index.ts](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`runShell` | 6 个文件/搜索/Shell 能力（保留 `.git`/`.claw`/`.clawminions` 边界）、同目录临时文件原子写、`writablePaths` 拦截与 CAS 冲突检测 |
+| [src/capabilities/mcp/index.ts](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, opts?)`、`McpServerConfig`、`McpServerStatus` | 零依赖 `stdio` 与 Streamable HTTP MCP 客户端桥接（支持 `tolerant` 容错状态汇总与 `deferred` 延迟能力包） |
+| [src/capabilities/skills/index.ts](../src/capabilities/skills/index.ts) | `discoverSkills`、`createSkillCapability`、`parseSkillMarkdown`、`loadSkillBody`、`formatSkillUserPrompt` | 零依赖 `SKILL.md` 技能目录扫描、按需只读加载能力 `skill.load` 与 `/skill:<name>` 提示词展开 |
+| [src/adapters/snapshot/index.ts](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode, opts?)`、`SnapshotAdapterOptions` | noop 与零重复拷贝 git-shadow 的 capture/diff/restore |
+| [src/adapters/telemetry/index.ts](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、state 原子替换、汇总计数与估算价格（支持 `setPrices` 热更新） |
+| [src/cli/config.ts](../src/cli/config.ts) | `ClawConfig`、`ClawLimitsConfig`、`loadConfig(path)`、`parseLimitsConfig` | 严格校验单文件配置与独立 `limits.json` 预算配置 |
+| [src/cli/home.ts](../src/cli/home.ts) | `loadClawEnvironment`、`ensureClawHomeScaffold`、`discoverModelProfiles`、`discoverPlugins`、`discoverMcpServers`、`listRecentRuns` | `~/.clawminions` 全局 + `<workspace>/.clawminions` 项目双层目录初始化、自动发现、旧本地配置平滑迁移与持久化 |
 | [src/cli/trace.ts](../src/cli/trace.ts) | `analyzeRun`、`renderTraceText`、`renderTraceHtml`、`resolveRunDirectory` | 零依赖 `events.jsonl` 并发泳道、瓶颈步、KV 缓存骤降分析与离线 HTML 甘特报告 |
-| [src/cli/index.ts](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持 `.env` 自动加载、`--opt=value`/`--`/`--plain`/`--plugin`/`--skin`/`--dashboard` 等选项、`CliRuntimeBridge` 默认挂载 `launchCliTui`、主运行、`resume` 断点续跑、`watch` 实时/离线观察与 `trace` 诊断） |
-| [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始总包身份定位；按能力动态拼装协议位于 `LlmRunner.buildSystemPrompt` |
+| [src/cli/index.ts](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持零参数交互待命、`--model`、`--config`、`resume`、`watch`、`trace` 与完整同进程热切换桥接） |
+| [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始总包身份定位（同时内置编译兜底以支持单文件二进制独立运行） |
 
 终端界面前端 `src/tui/`（**29 个 TypeScript 文件**，详见[终端界面参考](reference/TUI.md)）：
 

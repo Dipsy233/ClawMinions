@@ -1,3 +1,6 @@
+import type { ClawLimitsConfig } from '../../cli/config.js';
+import type { RecentRunSummary } from '../../cli/home.js';
+import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary } from '../../host/index.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 
 export interface RunSource {
@@ -8,11 +11,43 @@ export interface RunSource {
   /** True when hosted inside `src/cli/index.ts` (which prints its own Summary/Log/State footer). */
   readonly hosted?: boolean;
   start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void>;
+  /** Submit initial goal when launched in zero-arg standby (`status === 'idle'`). */
+  startGoal?(goal: string): void | Promise<void>;
   /** Submit answer when status === 'waiting' (`org.ask_user`). */
   reply?(answer: string): void | Promise<void>;
   /** Submit follow-up goal when status === 'completed' or 'stopped' (`runtime.continueRun`). */
   followUp?(goal: string): void | Promise<void>;
   /** Queue a non-preemptive user note while status === 'running' (`runtime.sendFromUser`). */
   sendNote?(content: string, targetId?: string): void;
+  /** Cooperatively stop only the active turn without tearing down the interactive TUI session (`/stop` or Esc). */
+  cancelRun?(reason?: string): void;
+  /** Reset and start a clean new session (`/new`). */
+  startNewSession?(goal?: string): Promise<void>;
+  /** List recent runs in workspace for `/resume`. */
+  listRecentRuns?(): Promise<RecentRunSummary[]>;
+  /** Switch active session to a previous run (`/resume <id>`). */
+  switchSessionToRun?(runIdOrDir: string): Promise<void>;
+  /** List model profiles from `~/.clawminions/models` + `.clawminions/models` (`/model`). */
+  listModelProfiles?(): ModelProfileInfo[];
+  /** Switch active model profile (`/model <id>`). */
+  switchModelProfile?(profileId: string): Promise<ModelProfileInfo>;
+  /** Read active limits/budget config (`/budget`). */
+  getLimitsConfig?(): ClawLimitsConfig;
+  /** Update active limits/budget config (`/budget`). */
+  updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean }): Promise<ClawLimitsConfig>;
+  /** Inspect discovered plugins, MCP servers, and skills (`/plugins`, `/mcp`, `/skills`). */
+  getResourceStatus?(): ResourceStatusSummary;
+  /** Enable or disable a discovered plugin, MCP server, or skill. */
+  toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean): Promise<boolean>;
+  /** Reload discovered resources from disk (`/reload`). */
+  reloadResources?(): Promise<ResourceStatusSummary>;
+  /** Expand `/skill:<name> [task]` into full skill instructions + task. */
+  expandSkillCommand?(skillName: string, taskText?: string): Promise<string>;
+  /** Export swimlane HTML trace report (`/trace`). */
+  exportTraceReport?(outputPath?: string): Promise<string>;
+  /** Custom slash commands registered by plugins. */
+  listPluginCommands?(): ReadonlyArray<PluginSlashCommand>;
+  /** Run a plugin-registered slash command. */
+  runPluginCommand?(name: string, args: string, notify: (msg: string) => void): Promise<string | void>;
   stop(): void;
 }

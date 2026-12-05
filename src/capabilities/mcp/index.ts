@@ -17,6 +17,19 @@ export interface McpServerConfig {
   bundle?: string;
   /** Whether initial minion grants start deferred (default true to avoid upfront schema token tax). */
   deferred?: boolean;
+  /** Optional summary shown in CLI `/mcp` inspection. */
+  description?: string;
+  /** Whether this server is enabled (default true). */
+  enabled?: boolean;
+}
+
+export interface McpServerStatus {
+  name: string;
+  connected: boolean;
+  toolCount: number;
+  bundle: string;
+  description?: string;
+  error?: string;
 }
 
 interface JsonRpcResponse {
@@ -271,71 +284,112 @@ class HttpMcpClient implements McpClient {
  */
 export async function connectMcpCapabilities(
   servers: Record<string, McpServerConfig>,
-  options: { workspace?: string; signal?: AbortSignal } = {},
-): Promise<{ capabilities: Capability[]; immediateNames: Set<string>; close: () => Promise<void> }> {
+  options: { workspace?: string; signal?: AbortSignal; tolerant?: boolean } = {},
+): Promise<{ capabilities: Capability[]; immediateNames: Set<string>; statuses: McpServerStatus[]; close: () => Promise<void> }> {
   const clients: McpClient[] = [];
   const capabilities: Capability[] = [];
   const immediateNames = new Set<string>();
+  const statuses: McpServerStatus[] = [];
   const close = async (): Promise<void> => {
     await Promise.allSettled(clients.map(client => client.close()));
   };
   try {
     for (const [serverName, config] of Object.entries(servers)) {
+      const bundle = config.bundle?.trim() || serverName;
+      if (config.enabled === false) {
+        statuses.push({
+          name: serverName,
+          connected: false,
+          toolCount: 0,
+          bundle,
+          ...(config.description ? { description: config.description } : {}),
+        });
+        continue;
+      }
       if (!/^[a-zA-Z0-9_-]+$/.test(serverName)) {
-        throw new Error(`MCP server key "${serverName}" must match /^[a-zA-Z0-9_-]+$/`);
+        const msg = `MCP server key "${serverName}" must match /^[a-zA-Z0-9_-]+$/`;
+        if (!options.tolerant) throw new Error(msg);
+        statuses.push({ name: serverName, connected: false, toolCount: 0, bundle, error: msg });
+        continue;
       }
       const hasCommand = typeof config.command === 'string' && Boolean(config.command.trim());
       const hasUrl = typeof config.url === 'string' && Boolean(config.url.trim());
       if (hasCommand === hasUrl) {
-        throw new Error(`MCP server "${serverName}" must specify exactly one of command or url`);
+        const msg = `MCP server "${serverName}" must specify exactly one of command or url`;
+        if (!options.tolerant) throw new Error(msg);
+        statuses.push({ name: serverName, connected: false, toolCount: 0, bundle, error: msg });
+        continue;
       }
-      const client: McpClient = hasCommand
-        ? new StdioMcpClient(serverName, config, options.workspace)
-        : new HttpMcpClient(serverName, config);
-      clients.push(client);
-      await client.request('initialize', {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { name: 'clawminions', version: '0.0.16' },
-      }, options.signal);
-      await client.notify('notifications/initialized');
-      const bundle = config.bundle?.trim() || serverName;
-      let cursor: string | undefined;
-      for (let page = 0; page < 20; page++) {
-        const listResult = await client.request('tools/list', cursor ? { cursor } : undefined, options.signal);
-        const tools = isObject(listResult) && Array.isArray(listResult.tools) ? listResult.tools : [];
-        for (const rawTool of tools) {
-          if (!isObject(rawTool) || typeof rawTool.name !== 'string' || !rawTool.name.trim()) continue;
-          const remoteName = rawTool.name.trim();
-          const capName = `mcp.${serverName}.${remoteName}`;
-          const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
-            ? `[MCP ${serverName}] ${rawTool.description.trim()}`
-            : `[MCP ${serverName}] ${remoteName}`;
-          const parameters: JsonObject = isObject(rawTool.inputSchema)
-            ? { type: 'object', ...rawTool.inputSchema }
-            : { type: 'object', properties: {} };
-          const readOnly = isObject(rawTool.annotations) && rawTool.annotations.readOnlyHint === true;
-          if (config.deferred === false) immediateNames.add(capName);
-          capabilities.push({
-            name: capName,
-            description: desc,
-            parameters,
-            bundle,
-            ...(readOnly ? { readOnly: true } : {}),
-            async execute(args, ctx) {
-              const raw = await client.request('tools/call', { name: remoteName, arguments: args }, ctx.signal);
-              return formatMcpResult(raw);
-            },
-          });
+      let client: McpClient | undefined;
+      try {
+        client = hasCommand
+          ? new StdioMcpClient(serverName, config, options.workspace)
+          : new HttpMcpClient(serverName, config);
+        await client.request('initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'clawminions', version: '0.1.0' },
+        }, options.signal);
+        await client.notify('notifications/initialized');
+        let toolCount = 0;
+        let cursor: string | undefined;
+        for (let page = 0; page < 20; page++) {
+          const listResult = await client.request('tools/list', cursor ? { cursor } : undefined, options.signal);
+          const tools = isObject(listResult) && Array.isArray(listResult.tools) ? listResult.tools : [];
+          for (const rawTool of tools) {
+            if (!isObject(rawTool) || typeof rawTool.name !== 'string' || !rawTool.name.trim()) continue;
+            const remoteName = rawTool.name.trim();
+            const capName = `mcp.${serverName}.${remoteName}`;
+            const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
+              ? `[MCP ${serverName}] ${rawTool.description.trim()}`
+              : `[MCP ${serverName}] ${remoteName}`;
+            const parameters: JsonObject = isObject(rawTool.inputSchema)
+              ? { type: 'object', ...rawTool.inputSchema }
+              : { type: 'object', properties: {} };
+            const readOnly = isObject(rawTool.annotations) && rawTool.annotations.readOnlyHint === true;
+            if (config.deferred === false) immediateNames.add(capName);
+            const activeClient = client;
+            capabilities.push({
+              name: capName,
+              description: desc,
+              parameters,
+              bundle,
+              ...(readOnly ? { readOnly: true } : {}),
+              async execute(args, ctx) {
+                const raw = await activeClient.request('tools/call', { name: remoteName, arguments: args }, ctx.signal);
+                return formatMcpResult(raw);
+              },
+            });
+            toolCount++;
+          }
+          const next = isObject(listResult) && typeof listResult.nextCursor === 'string' && listResult.nextCursor
+            ? listResult.nextCursor
+            : undefined;
+          if (!next) break;
+          cursor = next;
         }
-        const next = isObject(listResult) && typeof listResult.nextCursor === 'string' && listResult.nextCursor
-          ? listResult.nextCursor
-          : undefined;
-        if (!next) break;
-        cursor = next;
+        clients.push(client);
+        statuses.push({
+          name: serverName,
+          connected: true,
+          toolCount,
+          bundle,
+          ...(config.description ? { description: config.description } : {}),
+        });
+      } catch (serverErr) {
+        if (client) await client.close().catch(() => {});
+        if (!options.tolerant) throw serverErr;
+        statuses.push({
+          name: serverName,
+          connected: false,
+          toolCount: 0,
+          bundle,
+          ...(config.description ? { description: config.description } : {}),
+          error: serverErr instanceof Error ? serverErr.message : String(serverErr),
+        });
       }
     }
-    return { capabilities, immediateNames, close };
+    return { capabilities, immediateNames, statuses, close };
   } catch (error) {
     await close();
     throw error;

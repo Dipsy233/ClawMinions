@@ -44,7 +44,7 @@ function notFound(error: unknown, input: string): never {
 }
 
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
-const RESERVED_DIRS = new Set(['.git', '.claw']);
+const RESERVED_DIRS = new Set(['.git', '.claw', '.clawminions']);
 const IGNORED_TREE_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);

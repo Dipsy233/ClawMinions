@@ -1,0 +1,668 @@
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { basename, extname, join, resolve } from 'node:path';
+import type { McpServerConfig } from '../capabilities/mcp/index.js';
+import { discoverSkills, type DiscoveredSkill } from '../capabilities/skills/index.js';
+import type { JsonObject, ModelConfig } from '../core/types/index.js';
+import {
+  parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
+  type ClawLimitsConfig,
+} from './config.js';
+
+export const getGlobalClawDir = (env: NodeJS.ProcessEnv = process.env): string =>
+  env.CLAWMINIONS_DIR?.trim() ? resolve(env.CLAWMINIONS_DIR.trim()) : join(homedir(), '.clawminions');
+
+export const getProjectClawDir = (workspace: string): string => join(resolve(workspace), '.clawminions');
+
+export interface ModelProfile {
+  id: string;
+  name: string;
+  description?: string;
+  source: 'global' | 'project';
+  filePath: string;
+  defaultModel: string;
+  models: Record<string, ModelConfig>;
+  /** Optional metadata readable by plugins via `api.onModelSwitch` (e.g. custom budget preset). */
+  meta?: JsonObject;
+  ready: boolean;
+  missingEnv: string[];
+}
+
+export interface DiscoveredPlugin {
+  id: string;
+  name: string;
+  entryPath: string;
+  source: 'global' | 'project';
+  enabled: boolean;
+}
+
+export interface DiscoveredMcpEntry {
+  name: string;
+  config: McpServerConfig;
+  source: 'global' | 'project';
+  filePath: string;
+  enabled: boolean;
+}
+
+export interface ClawSettings {
+  activeModelProfile?: string;
+  disabledPlugins?: string[];
+  disabledMcp?: string[];
+  disabledSkills?: string[];
+  promptFile?: string;
+}
+
+export interface RecentRunSummary {
+  runId: string;
+  directory: string;
+  status: string;
+  goal: string;
+  updatedAt: string;
+  totalTokens: number;
+}
+
+const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
+  limits: {
+    maxMinions: 32,
+    maxConcurrent: 4,
+    maxTurns: 100,
+    maxTokens: 250_000,
+    warnTokens: 200_000,
+    maxDeadlockWakeups: 1,
+  },
+  maxSteps: 20,
+  maxStalledSteps: 3,
+  maxOutputChars: 12_000,
+  commandTimeoutMs: 30_000,
+  requestTimeoutMs: 300_000,
+  streamIdleTimeoutMs: 90_000,
+  maxRetries: 2,
+  retryBaseDelayMs: 1_000,
+  maxRetryDelayMs: 30_000,
+  snapshot: 'noop',
+};
+
+const EXAMPLE_MODEL_PROFILE = {
+  name: 'Official 3-Tier Example',
+  description: 'Planner + Manager + Worker three-tier setup (set OPENAI_API_KEY in .env)',
+  defaultModel: 'planner',
+  models: {
+    planner: {
+      model: 'gpt-4.1',
+      description: 'Entry architect tier for requirement triage, system decomposition, and team planning',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      thinkingLevel: 'high',
+      inputCostPerMillion: 0,
+      outputCostPerMillion: 0,
+    },
+    manager: {
+      model: 'gpt-4.1-mini',
+      description: 'Coordination tier for sub-team management, cross-unit integration, and verification',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      thinkingLevel: 'light',
+      inputCostPerMillion: 0,
+      outputCostPerMillion: 0,
+    },
+    worker: {
+      model: 'gpt-4.1-mini',
+      description: 'Fast execution tier for module implementation, data/script processing, and unit fixes',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKeyEnv: 'OPENAI_API_KEY',
+      inputCostPerMillion: 0,
+      outputCostPerMillion: 0,
+    },
+  },
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+
+async function readJsonOptional(filePath: string): Promise<Record<string, unknown> | undefined> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(filePath, 'utf8'));
+    if (isRecord(raw)) return raw;
+  } catch { /* missing or invalid optional file */ }
+  return undefined;
+}
+
+/**
+ * Initialize `~/.clawminions/{models,plugins,mcp,skills}` and `limits.json` on first run.
+ * If `models/` is empty and an existing `claw.config.local.json` is present in `importFromDir`,
+ * automatically migrates its models into `models/default.json` and its limits into `limits.json`.
+ */
+export async function ensureClawHomeScaffold(
+  globalDir: string,
+  options: { importFromDir?: string } = {},
+): Promise<{ importedFromLocal?: boolean }> {
+  await Promise.all([
+    mkdir(join(globalDir, 'models'), { recursive: true }),
+    mkdir(join(globalDir, 'plugins'), { recursive: true }),
+    mkdir(join(globalDir, 'mcp'), { recursive: true }),
+    mkdir(join(globalDir, 'skills'), { recursive: true }),
+  ]);
+
+  const limitsPath = join(globalDir, 'limits.json');
+  const existingModels = (await readdir(join(globalDir, 'models')).catch(() => []))
+    .filter(f => f.toLowerCase().endsWith('.json'));
+
+  let importedFromLocal = false;
+  if (existingModels.length === 0 && options.importFromDir) {
+    const legacyPath = join(resolve(options.importFromDir), 'claw.config.local.json');
+    const legacy = await readJsonOptional(legacyPath);
+    if (legacy && typeof legacy.defaultModel === 'string' && isRecord(legacy.models)) {
+      const profilePayload = {
+        name: 'Default (Migrated Local)',
+        description: 'Imported from claw.config.local.json',
+        defaultModel: legacy.defaultModel,
+        models: legacy.models,
+      };
+      await writeFile(join(globalDir, 'models', 'default.json'), `${JSON.stringify(profilePayload, null, 2)}\n`, 'utf8');
+      if (!existsSync(limitsPath)) {
+        const migratedLimits: Record<string, unknown> = { ...DEFAULT_LIMITS_TEMPLATE };
+        if (isRecord(legacy.limits)) migratedLimits.limits = { ...DEFAULT_LIMITS_TEMPLATE.limits, ...legacy.limits };
+        for (const key of [...RUNTIME_EXEC_KEYS, 'snapshot', 'snapshotExclude'] as const) {
+          if (legacy[key] !== undefined) migratedLimits[key] = legacy[key];
+        }
+        await writeFile(limitsPath, `${JSON.stringify(migratedLimits, null, 2)}\n`, 'utf8');
+      }
+      const settingsPath = join(globalDir, 'settings.json');
+      if (!existsSync(settingsPath)) {
+        await writeFile(settingsPath, `${JSON.stringify({ activeModelProfile: 'default' }, null, 2)}\n`, 'utf8');
+      }
+      importedFromLocal = true;
+    }
+  }
+
+  if (!existsSync(limitsPath)) {
+    await writeFile(limitsPath, `${JSON.stringify(DEFAULT_LIMITS_TEMPLATE, null, 2)}\n`, 'utf8');
+  }
+  if (!importedFromLocal && existingModels.length === 0) {
+    await writeFile(
+      join(globalDir, 'models', 'example.json'),
+      `${JSON.stringify(EXAMPLE_MODEL_PROFILE, null, 2)}\n`,
+      'utf8',
+    );
+  }
+  return { importedFromLocal };
+}
+
+export function checkModelCredentials(
+  models: Record<string, ModelConfig>,
+  env: NodeJS.ProcessEnv = process.env,
+): { ready: boolean; missingEnv: string[] } {
+  const missing = new Set<string>();
+  for (const cfg of Object.values(models)) {
+    if (cfg.apiKeyEnv && !cfg.apiKey && !env[cfg.apiKeyEnv]) {
+      missing.add(cfg.apiKeyEnv);
+    }
+  }
+  return { ready: missing.size === 0, missingEnv: [...missing] };
+}
+
+const PROFILE_KEYS = new Set(['$schema', 'name', 'description', 'defaultModel', 'models', 'meta']);
+
+export function parseModelProfileObject(
+  id: string,
+  raw: unknown,
+  filePath: string,
+  source: 'global' | 'project',
+  env: NodeJS.ProcessEnv = process.env,
+): ModelProfile {
+  if (!isRecord(raw)) throw new Error('Model profile must be a JSON object');
+  for (const key of Object.keys(raw)) {
+    if (!PROFILE_KEYS.has(key)) throw new Error(`Unknown model profile key "${key}"`);
+  }
+  const modelsRaw = raw.models;
+  const modelKeys = isRecord(modelsRaw) ? Object.keys(modelsRaw) : [];
+  const defaultModel = typeof raw.defaultModel === 'string' && raw.defaultModel.trim()
+    ? raw.defaultModel.trim()
+    : modelKeys.length === 1
+      ? modelKeys[0]!
+      : '';
+  if (!defaultModel) throw new Error('defaultModel must name a configured model alias');
+  const models = validateModelsMap(modelsRaw, defaultModel);
+  const name = typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim() : id;
+  const description = typeof raw.description === 'string' && raw.description.trim() ? raw.description.trim() : undefined;
+  if (raw.meta !== undefined && !isRecord(raw.meta)) throw new Error('meta must be a JSON object');
+  const creds = checkModelCredentials(models, env);
+  return {
+    id,
+    name,
+    ...(description ? { description } : {}),
+    source,
+    filePath: resolve(filePath),
+    defaultModel,
+    models,
+    ...(isRecord(raw.meta) ? { meta: raw.meta as JsonObject } : {}),
+    ready: creds.ready,
+    missingEnv: creds.missingEnv,
+  };
+}
+
+async function scanModelsDir(
+  dir: string,
+  source: 'global' | 'project',
+  env: NodeJS.ProcessEnv,
+): Promise<{ profiles: ModelProfile[]; warnings: string[] }> {
+  const profiles: ModelProfile[] = [];
+  const warnings: string[] = [];
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.json') || entry.name.startsWith('.')) continue;
+    const id = entry.name.slice(0, -5);
+    const full = join(dir, entry.name);
+    try {
+      const parsed: unknown = JSON.parse(await readFile(full, 'utf8'));
+      profiles.push(parseModelProfileObject(id, parsed, full, source, env));
+    } catch (err) {
+      warnings.push(`Model profile skipped (${full}): ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return { profiles, warnings };
+}
+
+export async function discoverModelProfiles(options: {
+  globalDir: string;
+  projectDir?: string;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ profiles: ModelProfile[]; warnings: string[] }> {
+  const env = options.env ?? process.env;
+  const byId = new Map<string, ModelProfile>();
+  const warnings: string[] = [];
+
+  const g = await scanModelsDir(join(options.globalDir, 'models'), 'global', env);
+  warnings.push(...g.warnings);
+  for (const p of g.profiles) byId.set(p.id, p);
+
+  if (options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir)) {
+    const pr = await scanModelsDir(join(options.projectDir, 'models'), 'project', env);
+    warnings.push(...pr.warnings);
+    for (const p of pr.profiles) byId.set(p.id, p);
+  }
+  return { profiles: [...byId.values()], warnings };
+}
+
+export async function loadLimitsFile(filePath: string): Promise<ClawLimitsConfig> {
+  const raw: unknown = JSON.parse(await readFile(resolve(filePath), 'utf8'));
+  return parseLimitsConfig(raw);
+}
+
+export function mergeLimitsConfigs(layers: ReadonlyArray<ClawLimitsConfig | undefined>): ClawLimitsConfig {
+  const merged: ClawLimitsConfig = { ...DEFAULT_LIMITS_TEMPLATE, limits: { ...DEFAULT_LIMITS_TEMPLATE.limits } };
+  for (const layer of layers) {
+    if (!layer) continue;
+    if (layer.limits) {
+      const nextLimits = { ...merged.limits, ...layer.limits };
+      if (layer.limits.maxTokens !== undefined && layer.limits.warnTokens === undefined) {
+        nextLimits.warnTokens = Math.floor(layer.limits.maxTokens * 0.8);
+      }
+      merged.limits = nextLimits;
+    }
+    for (const key of RUNTIME_EXEC_KEYS) {
+      if (layer[key] !== undefined) merged[key] = layer[key];
+    }
+    if (layer.snapshot !== undefined) merged.snapshot = layer.snapshot;
+    if (layer.snapshotExclude !== undefined) merged.snapshotExclude = [...layer.snapshotExclude];
+  }
+  return merged;
+}
+
+export async function loadMergedLimits(options: {
+  globalDir: string;
+  projectDir?: string;
+}): Promise<{ limitsConfig: ClawLimitsConfig; warnings: string[]; targetFile: string }> {
+  const warnings: string[] = [];
+  const globalFile = join(options.globalDir, 'limits.json');
+  const projectFile = options.projectDir ? join(options.projectDir, 'limits.json') : undefined;
+  let globalLayer: ClawLimitsConfig | undefined;
+  let projectLayer: ClawLimitsConfig | undefined;
+
+  if (existsSync(globalFile)) {
+    try { globalLayer = await loadLimitsFile(globalFile); } catch (err) {
+      warnings.push(`Invalid ${globalFile}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  if (projectFile && resolve(projectFile) !== resolve(globalFile) && existsSync(projectFile)) {
+    try { projectLayer = await loadLimitsFile(projectFile); } catch (err) {
+      warnings.push(`Invalid ${projectFile}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  const targetFile = projectLayer && projectFile ? projectFile : globalFile;
+  return {
+    limitsConfig: mergeLimitsConfigs([globalLayer, projectLayer]),
+    warnings,
+    targetFile,
+  };
+}
+
+export async function saveLimitsPatch(filePath: string, patch: ClawLimitsConfig): Promise<ClawLimitsConfig> {
+  let existing: ClawLimitsConfig | undefined;
+  if (existsSync(filePath)) {
+    existing = await loadLimitsFile(filePath).catch(() => undefined);
+  }
+  const updated = mergeLimitsConfigs([existing, patch]);
+  await mkdir(resolve(filePath, '..'), { recursive: true });
+  await writeFile(filePath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+  return updated;
+}
+
+export async function loadMergedSettings(options: {
+  globalDir: string;
+  projectDir?: string;
+}): Promise<{ settings: ClawSettings; activeProfileTargetDir: string }> {
+  const globalRaw = await readJsonOptional(join(options.globalDir, 'settings.json'));
+  const hasDistinctProject = Boolean(options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir));
+  const projectRaw = hasDistinctProject ? await readJsonOptional(join(options.projectDir!, 'settings.json')) : undefined;
+
+  const strList = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim()) : [];
+
+  const activeModelProfile = typeof projectRaw?.activeModelProfile === 'string' && projectRaw.activeModelProfile.trim()
+    ? projectRaw.activeModelProfile.trim()
+    : typeof globalRaw?.activeModelProfile === 'string' && globalRaw.activeModelProfile.trim()
+      ? globalRaw.activeModelProfile.trim()
+      : undefined;
+
+  const promptFile = typeof projectRaw?.promptFile === 'string' && projectRaw.promptFile.trim()
+    ? resolve(options.projectDir!, projectRaw.promptFile.trim())
+    : typeof globalRaw?.promptFile === 'string' && globalRaw.promptFile.trim()
+      ? resolve(options.globalDir, globalRaw.promptFile.trim())
+      : undefined;
+
+  const disabledPlugins = [...new Set([...strList(globalRaw?.disabledPlugins), ...strList(projectRaw?.disabledPlugins)])];
+  const disabledMcp = [...new Set([...strList(globalRaw?.disabledMcp), ...strList(projectRaw?.disabledMcp)])];
+  const disabledSkills = [...new Set([...strList(globalRaw?.disabledSkills), ...strList(projectRaw?.disabledSkills)])];
+
+  return {
+    settings: {
+      ...(activeModelProfile ? { activeModelProfile } : {}),
+      ...(promptFile ? { promptFile } : {}),
+      disabledPlugins,
+      disabledMcp,
+      disabledSkills,
+    },
+    activeProfileTargetDir: typeof projectRaw?.activeModelProfile === 'string' && options.projectDir
+      ? options.projectDir
+      : options.globalDir,
+  };
+}
+
+export async function saveSettingsPatch(targetDir: string, patch: Partial<ClawSettings>): Promise<void> {
+  const file = join(targetDir, 'settings.json');
+  const current = (await readJsonOptional(file)) ?? {};
+  const next = { ...current, ...patch };
+  await mkdir(targetDir, { recursive: true });
+  await writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+}
+
+const PLUGIN_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts']);
+
+async function resolvePluginSubdirEntry(dir: string): Promise<{ name?: string; entry?: string }> {
+  const pkgJson = await readJsonOptional(join(dir, 'package.json'));
+  const declaredName = typeof pkgJson?.name === 'string' && pkgJson.name.trim() ? pkgJson.name.trim() : undefined;
+  const clawBlock = isRecord(pkgJson?.clawminions) ? pkgJson.clawminions : undefined;
+  const relCandidates: string[] = [];
+  if (typeof clawBlock?.plugin === 'string') relCandidates.push(clawBlock.plugin);
+  if (typeof pkgJson?.main === 'string') relCandidates.push(pkgJson.main);
+  relCandidates.push('index.mjs', 'index.js', 'index.ts', 'plugin.mjs', 'plugin.js', 'plugin.ts');
+  for (const rel of relCandidates) {
+    const candidate = resolve(dir, rel);
+    const st = await stat(candidate).catch(() => undefined);
+    if (st?.isFile()) return { name: declaredName, entry: candidate };
+  }
+  return { name: declaredName };
+}
+
+async function scanPluginsDir(
+  dir: string,
+  source: 'global' | 'project',
+  disabled: ReadonlySet<string>,
+): Promise<DiscoveredPlugin[]> {
+  const out: DiscoveredPlugin[] = [];
+  const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    const full = join(dir, entry.name);
+    if (entry.isFile()) {
+      if (entry.name.endsWith('.d.ts') || /\.test\.[a-z]+$/i.test(entry.name)) continue;
+      const ext = extname(entry.name).toLowerCase();
+      if (!PLUGIN_EXTS.has(ext)) continue;
+      const id = basename(entry.name, ext);
+      out.push({ id, name: id, entryPath: resolve(full), source, enabled: !disabled.has(id) });
+    } else if (entry.isDirectory()) {
+      const resolved = await resolvePluginSubdirEntry(full);
+      if (!resolved.entry) continue;
+      const id = entry.name;
+      out.push({
+        id,
+        name: resolved.name ?? id,
+        entryPath: resolved.entry,
+        source,
+        enabled: !disabled.has(id),
+      });
+    }
+  }
+  return out;
+}
+
+export async function discoverPlugins(options: {
+  globalDir: string;
+  projectDir?: string;
+  disabledPlugins?: Iterable<string>;
+}): Promise<DiscoveredPlugin[]> {
+  const disabled = new Set(options.disabledPlugins ?? []);
+  const byId = new Map<string, DiscoveredPlugin>();
+  for (const p of await scanPluginsDir(join(options.globalDir, 'plugins'), 'global', disabled)) {
+    byId.set(p.id, p);
+  }
+  if (options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir)) {
+    for (const p of await scanPluginsDir(join(options.projectDir, 'plugins'), 'project', disabled)) {
+      byId.set(p.id, p);
+    }
+  }
+  return [...byId.values()];
+}
+
+function interpolateEnvString(value: string, env: NodeJS.ProcessEnv): string {
+  return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (_m, varName: string) => env[varName] ?? '');
+}
+
+function interpolateMcpConfig(cfg: McpServerConfig, env: NodeJS.ProcessEnv): McpServerConfig {
+  const next: McpServerConfig = { ...cfg };
+  if (next.url) next.url = interpolateEnvString(next.url, env);
+  if (next.cwd) next.cwd = interpolateEnvString(next.cwd, env);
+  if (next.args) next.args = next.args.map(a => interpolateEnvString(a, env));
+  if (next.env) {
+    next.env = Object.fromEntries(Object.entries(next.env).map(([k, v]) => [k, interpolateEnvString(v, env)]));
+  }
+  if (next.headers) {
+    next.headers = Object.fromEntries(Object.entries(next.headers).map(([k, v]) => [k, interpolateEnvString(v, env)]));
+  }
+  return next;
+}
+
+async function parseMcpFile(
+  filePath: string,
+  fallbackServerName: string,
+  source: 'global' | 'project',
+  disabled: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<{ entries: DiscoveredMcpEntry[]; warnings: string[] }> {
+  const entries: DiscoveredMcpEntry[] = [];
+  const warnings: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(await readFile(filePath, 'utf8'));
+    if (!isRecord(parsed)) throw new Error('MCP config must be a JSON object');
+    if (isRecord(parsed.mcpServers)) {
+      for (const [srvName, rawSrv] of Object.entries(parsed.mcpServers)) {
+        try {
+          const validated = interpolateMcpConfig(validateMcpServerEntry(srvName, rawSrv), env);
+          const enabled = validated.enabled !== false && !disabled.has(srvName);
+          entries.push({ name: srvName, config: { ...validated, enabled }, source, filePath: resolve(filePath), enabled });
+        } catch (err) {
+          warnings.push(`MCP "${srvName}" skipped (${filePath}): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    } else {
+      const safeName = fallbackServerName.replace(/[^a-zA-Z0-9_-]/g, '_');
+      const validated = interpolateMcpConfig(validateMcpServerEntry(safeName, parsed), env);
+      const enabled = validated.enabled !== false && !disabled.has(safeName);
+      entries.push({ name: safeName, config: { ...validated, enabled }, source, filePath: resolve(filePath), enabled });
+    }
+  } catch (err) {
+    warnings.push(`MCP config skipped (${filePath}): ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { entries, warnings };
+}
+
+async function scanMcpLocation(
+  rootDir: string,
+  source: 'global' | 'project',
+  disabled: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<{ entries: DiscoveredMcpEntry[]; warnings: string[] }> {
+  const entries: DiscoveredMcpEntry[] = [];
+  const warnings: string[] = [];
+  const rootMcp = join(rootDir, 'mcp.json');
+  if (existsSync(rootMcp)) {
+    const res = await parseMcpFile(rootMcp, 'default', source, disabled, env);
+    entries.push(...res.entries);
+    warnings.push(...res.warnings);
+  }
+  const mcpSubdir = join(rootDir, 'mcp');
+  const files = await readdir(mcpSubdir, { withFileTypes: true }).catch(() => []);
+  files.sort((a, b) => a.name.localeCompare(b.name));
+  for (const f of files) {
+    if (!f.isFile() || !f.name.toLowerCase().endsWith('.json') || f.name.startsWith('.')) continue;
+    const base = f.name.slice(0, -5);
+    const res = await parseMcpFile(join(mcpSubdir, f.name), base, source, disabled, env);
+    entries.push(...res.entries);
+    warnings.push(...res.warnings);
+  }
+  return { entries, warnings };
+}
+
+export async function discoverMcpServers(options: {
+  globalDir: string;
+  projectDir?: string;
+  disabledMcp?: Iterable<string>;
+  env?: NodeJS.ProcessEnv;
+}): Promise<{ servers: DiscoveredMcpEntry[]; warnings: string[] }> {
+  const disabled = new Set(options.disabledMcp ?? []);
+  const env = options.env ?? process.env;
+  const byName = new Map<string, DiscoveredMcpEntry>();
+  const warnings: string[] = [];
+
+  const g = await scanMcpLocation(options.globalDir, 'global', disabled, env);
+  warnings.push(...g.warnings);
+  for (const s of g.entries) byName.set(s.name, s);
+
+  if (options.projectDir && resolve(options.projectDir) !== resolve(options.globalDir)) {
+    const pr = await scanMcpLocation(options.projectDir, 'project', disabled, env);
+    warnings.push(...pr.warnings);
+    for (const s of pr.entries) byName.set(s.name, s);
+  }
+  return { servers: [...byName.values()], warnings };
+}
+
+export interface DiscoveredEnvironment {
+  globalDir: string;
+  projectDir: string;
+  settings: ClawSettings;
+  activeProfileTargetDir: string;
+  profiles: ModelProfile[];
+  activeProfile?: ModelProfile;
+  limitsConfig: ClawLimitsConfig;
+  limitsTargetFile: string;
+  plugins: DiscoveredPlugin[];
+  mcpServers: DiscoveredMcpEntry[];
+  skills: DiscoveredSkill[];
+  warnings: string[];
+}
+
+/** Discover the full dual-layer (`~/.clawminions` + `<workspace>/.clawminions`) environment. */
+export async function loadClawEnvironment(options: {
+  workspace: string;
+  globalDir?: string;
+  requestedProfileId?: string;
+  scaffold?: boolean;
+  env?: NodeJS.ProcessEnv;
+}): Promise<DiscoveredEnvironment> {
+  const env = options.env ?? process.env;
+  const globalDir = options.globalDir ? resolve(options.globalDir) : getGlobalClawDir(env);
+  const projectDir = getProjectClawDir(options.workspace);
+
+  if (options.scaffold !== false) {
+    await ensureClawHomeScaffold(globalDir, { importFromDir: options.workspace });
+  }
+
+  const { settings, activeProfileTargetDir } = await loadMergedSettings({ globalDir, projectDir });
+  const [modelsRes, limitsRes, plugins, mcpRes, skillsRes] = await Promise.all([
+    discoverModelProfiles({ globalDir, projectDir, env }),
+    loadMergedLimits({ globalDir, projectDir }),
+    discoverPlugins({ globalDir, projectDir, disabledPlugins: settings.disabledPlugins }),
+    discoverMcpServers({ globalDir, projectDir, disabledMcp: settings.disabledMcp, env }),
+    discoverSkills({
+      globalDir: join(globalDir, 'skills'),
+      projectDir: join(projectDir, 'skills'),
+      disabledSkills: settings.disabledSkills,
+    }),
+  ]);
+
+  const wantedId = options.requestedProfileId?.trim() || settings.activeModelProfile;
+  let activeProfile = wantedId
+    ? modelsRes.profiles.find(p => p.id === wantedId || p.id.toLowerCase() === wantedId.toLowerCase())
+    : undefined;
+  if (!activeProfile) {
+    activeProfile = modelsRes.profiles.find(p => p.ready && p.id !== 'example')
+      ?? modelsRes.profiles.find(p => p.ready)
+      ?? modelsRes.profiles[0];
+  }
+
+  return {
+    globalDir,
+    projectDir,
+    settings,
+    activeProfileTargetDir,
+    profiles: modelsRes.profiles,
+    activeProfile,
+    limitsConfig: limitsRes.limitsConfig,
+    limitsTargetFile: limitsRes.targetFile,
+    plugins,
+    mcpServers: mcpRes.servers,
+    skills: skillsRes.skills,
+    warnings: [...modelsRes.warnings, ...limitsRes.warnings, ...mcpRes.warnings, ...skillsRes.warnings],
+  };
+}
+
+/** List recent `.claw/runs/<runId>` entries in a workspace for interactive `/resume`. */
+export async function listRecentRuns(workspace: string, maxCount = 12): Promise<RecentRunSummary[]> {
+  const runsRoot = join(resolve(workspace), '.claw', 'runs');
+  const entries = await readdir(runsRoot, { withFileTypes: true }).catch(() => []);
+  const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort().reverse().slice(0, maxCount * 2);
+  const out: RecentRunSummary[] = [];
+  for (const name of dirs) {
+    if (out.length >= maxCount) break;
+    const dir = join(runsRoot, name);
+    const state = await readJsonOptional(join(dir, 'state.json'));
+    if (!state) continue;
+    const summary = await readJsonOptional(join(dir, 'summary.json'));
+    const usage = isRecord(summary?.usage) ? summary.usage : isRecord(state.usage) ? state.usage : undefined;
+    const totalTokens = typeof usage?.totalTokens === 'number' ? usage.totalTokens : 0;
+    const st = await stat(join(dir, 'state.json')).catch(() => undefined);
+    out.push({
+      runId: typeof state.runId === 'string' ? state.runId : name,
+      directory: dir,
+      status: typeof state.status === 'string' ? state.status : 'unknown',
+      goal: typeof state.goal === 'string' ? state.goal.replace(/\s+/g, ' ').trim().slice(0, 80) : '',
+      updatedAt: st ? st.mtime.toISOString() : '',
+      totalTokens,
+    });
+  }
+  return out;
+}

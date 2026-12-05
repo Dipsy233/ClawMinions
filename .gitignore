@@ -1,6 +1,8 @@
 # Dependencies and build products
 node_modules/
 dist/
+release/
+*.tgz
 coverage/
 *.tsbuildinfo
 

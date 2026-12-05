@@ -240,12 +240,12 @@ function integerOption(value: number | undefined, fallback: number, name: string
 }
 /** Dependency-free adapter for configured OpenAI-compatible endpoints (SSE streaming by default). */
 export class OpenAIAdapter implements ModelAdapter {
-  private readonly models: Record<string, ModelConfig>;
-  private readonly maxRetries: number;
-  private readonly retryBaseDelayMs: number;
-  private readonly maxRetryDelayMs: number;
-  private readonly requestTimeoutMs: number;
-  private readonly streamIdleTimeoutMs: number;
+  private models: Record<string, ModelConfig>;
+  private maxRetries: number;
+  private retryBaseDelayMs: number;
+  private maxRetryDelayMs: number;
+  private requestTimeoutMs: number;
+  private streamIdleTimeoutMs: number;
 
   constructor(models: Record<string, ModelConfig>, options: OpenAIAdapterOptions = {}) {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
@@ -256,6 +256,20 @@ export class OpenAIAdapter implements ModelAdapter {
     this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
     this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
     this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
+  }
+
+  /** Replace configured model aliases and optional retry/timeout settings (e.g. interactive `/model` switch). */
+  setModels(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions): void {
+    this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
+      alias, { ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) },
+    ]));
+    if (options) {
+      if (options.maxRetries !== undefined) this.maxRetries = integerOption(options.maxRetries, 2, 'maxRetries', 0);
+      if (options.retryBaseDelayMs !== undefined) this.retryBaseDelayMs = integerOption(options.retryBaseDelayMs, 1000, 'retryBaseDelayMs', 1);
+      if (options.maxRetryDelayMs !== undefined) this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
+      if (options.requestTimeoutMs !== undefined) this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
+      if (options.streamIdleTimeoutMs !== undefined) this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
+    }
   }
 
   /**

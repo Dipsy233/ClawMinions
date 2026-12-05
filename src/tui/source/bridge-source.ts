@@ -1,4 +1,6 @@
-import type { CliRuntimeBridge } from '../../host/index.js';
+import type { ClawLimitsConfig } from '../../cli/config.js';
+import type { RecentRunSummary } from '../../cli/home.js';
+import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary } from '../../host/index.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -6,7 +8,7 @@ export class BridgeSource implements RunSource {
   readonly label: string;
   readonly workspace: string;
   readonly runDir: string;
-  readonly prices: Prices;
+  prices: Prices;
   readonly hosted = true;
   private unsubEvent?: () => void;
   private unsubState?: () => void;
@@ -16,7 +18,72 @@ export class BridgeSource implements RunSource {
     this.runDir = bridge.runDir;
     this.label = bridge.runDir;
     this.prices = bridge.models;
+    if (bridge.startGoal) {
+      this.startGoal = async goal => { await bridge.startGoal!(goal); };
+    }
+    if (bridge.startNewSession) {
+      this.startNewSession = async goal => { await bridge.startNewSession!(goal); };
+    }
+    if (bridge.listRecentRuns) {
+      this.listRecentRuns = () => bridge.listRecentRuns!();
+    }
+    if (bridge.switchSessionToRun) {
+      this.switchSessionToRun = id => bridge.switchSessionToRun!(id);
+    }
+    if (bridge.listModelProfiles) {
+      this.listModelProfiles = () => bridge.listModelProfiles!();
+    }
+    if (bridge.switchModelProfile) {
+      this.switchModelProfile = async id => {
+        const next = await bridge.switchModelProfile!(id);
+        this.prices = { ...this.prices, ...next.models };
+        return next;
+      };
+    }
+    if (bridge.getLimitsConfig) {
+      this.getLimitsConfig = () => bridge.getLimitsConfig!();
+    }
+    if (bridge.updateLimitsConfig) {
+      this.updateLimitsConfig = (patch, opts) => bridge.updateLimitsConfig!(patch, opts);
+    }
+    if (bridge.getResourceStatus) {
+      this.getResourceStatus = () => bridge.getResourceStatus!();
+    }
+    if (bridge.toggleResource) {
+      this.toggleResource = (kind, id, enabled) => bridge.toggleResource!(kind, id, enabled);
+    }
+    if (bridge.reloadResources) {
+      this.reloadResources = () => bridge.reloadResources!();
+    }
+    if (bridge.expandSkillCommand) {
+      this.expandSkillCommand = (name, task) => bridge.expandSkillCommand!(name, task);
+    }
+    if (bridge.exportTraceReport) {
+      this.exportTraceReport = path => bridge.exportTraceReport!(path);
+    }
+    if (bridge.listPluginCommands) {
+      this.listPluginCommands = () => bridge.listPluginCommands!();
+    }
+    if (bridge.runPluginCommand) {
+      this.runPluginCommand = (name, args, notify) => bridge.runPluginCommand!(name, args, notify);
+    }
   }
+
+  startGoal?: (goal: string) => Promise<void>;
+  startNewSession?: (goal?: string) => Promise<void>;
+  listRecentRuns?: () => Promise<RecentRunSummary[]>;
+  switchSessionToRun?: (runIdOrDir: string) => Promise<void>;
+  listModelProfiles?: () => ModelProfileInfo[];
+  switchModelProfile?: (profileId: string) => Promise<ModelProfileInfo>;
+  getLimitsConfig?: () => ClawLimitsConfig;
+  updateLimitsConfig?: (patch: ClawLimitsConfig, options?: { persist?: boolean }) => Promise<ClawLimitsConfig>;
+  getResourceStatus?: () => ResourceStatusSummary;
+  toggleResource?: (kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean) => Promise<boolean>;
+  reloadResources?: () => Promise<ResourceStatusSummary>;
+  expandSkillCommand?: (skillName: string, taskText?: string) => Promise<string>;
+  exportTraceReport?: (outputPath?: string) => Promise<string>;
+  listPluginCommands?: () => ReadonlyArray<PluginSlashCommand>;
+  runPluginCommand?: (name: string, args: string, notify: (msg: string) => void) => Promise<string | void>;
 
   async start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void> {
     if (onState) this.unsubState = this.bridge.onState(onState);
@@ -33,6 +100,10 @@ export class BridgeSource implements RunSource {
 
   sendNote(content: string, targetId?: string): void {
     this.bridge.sendFromUser(content, targetId);
+  }
+
+  cancelRun(reason?: string): void {
+    this.bridge.stop(reason ?? 'Stopped by user');
   }
 
   stop(): void {

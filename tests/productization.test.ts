@@ -1,0 +1,420 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import { spawn, execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { PassThrough, Writable } from 'node:stream';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  buildSystemPrompt,
+  createSkillCapability,
+  ensureClawHomeScaffold,
+  loadClawEnvironment,
+  main,
+  resolveSkin,
+} from '../src/index.js';
+import {
+  createStyler,
+  renderMarkdownLines,
+  Store,
+  stripAnsi,
+} from '../src/tui/index.js';
+import { KeyParser, LineEditor } from '../src/tui/term/keys.js';
+import { BridgeSource } from '../src/tui/source/bridge-source.js';
+import { runInlineApp } from '../src/tui/ui/inline.js';
+
+test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config, scans models/limits/plugins/mcp/skills, and lazily checks keys', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-home-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'global-home');
+  const workspace = join(root, 'project-ws');
+  await mkdir(workspace, { recursive: true });
+
+  // Legacy claw.config.local.json in workspace migrates cleanly into globalDir on first scaffold
+  await writeFile(join(workspace, 'claw.config.local.json'), JSON.stringify({
+    defaultModel: 'planner',
+    models: {
+      planner: { model: 'legacy-planner', baseUrl: 'http://127.0.0.1:9999/v1' },
+    },
+    limits: { maxTokens: 320_000, maxConcurrent: 6 },
+    maxSteps: 18,
+  }), 'utf8');
+
+  const scaffoldRes = await ensureClawHomeScaffold(globalDir, { importFromDir: workspace });
+  assert.equal(scaffoldRes.importedFromLocal, true);
+
+  // Add a second multi-model profile in global models/ with an unset env var (must NOT block startup if inactive!)
+  await writeFile(join(globalDir, 'models', 'unconfigured-cloud.json'), JSON.stringify({
+    name: 'Cloud Dual',
+    description: 'Requires missing key',
+    defaultModel: 'arch',
+    models: {
+      arch: { model: 'cloud-1', apiKeyEnv: 'CLAW_NEVER_SET_ENV_999' },
+      fast: { model: 'cloud-2', apiKeyEnv: 'CLAW_NEVER_SET_ENV_999' },
+    },
+  }), 'utf8');
+
+  // Add a project-specific 2-model profile in <workspace>/.clawminions/models/ + project skill + global skill + MCP
+  const projClaw = join(workspace, '.clawminions');
+  await mkdir(join(projClaw, 'models'), { recursive: true });
+  await mkdir(join(projClaw, 'skills', 'code-audit', 'references'), { recursive: true });
+  await mkdir(join(globalDir, 'skills', 'code-audit'), { recursive: true });
+  await mkdir(join(globalDir, 'skills', 'release-notes'), { recursive: true });
+  await mkdir(join(globalDir, 'mcp'), { recursive: true });
+  await mkdir(join(globalDir, 'plugins', 'sub-plug'), { recursive: true });
+
+  await writeFile(join(projClaw, 'models', 'team-two.json'), JSON.stringify({
+    name: 'Project Dual Team',
+    description: 'Custom two-role setup',
+    defaultModel: 'lead',
+    models: {
+      lead: { model: 'm-lead', description: 'Architecture & review', baseUrl: 'http://127.0.0.1:9999/v1' },
+      maker: { model: 'm-maker', description: 'Implementation', baseUrl: 'http://127.0.0.1:9999/v1' },
+    },
+    meta: { companionLimits: 'heavy' },
+  }), 'utf8');
+
+  await writeFile(join(globalDir, 'skills', 'code-audit', 'SKILL.md'), `---\nname: code-audit\ndescription: Global audit\n---\nGlobal body\n`, 'utf8');
+  await writeFile(join(projClaw, 'skills', 'code-audit', 'SKILL.md'), `---\nname: code-audit\ndescription: Project-specific audit checklist\n---\nRead references/rules.md first.\n`, 'utf8');
+  await writeFile(join(projClaw, 'skills', 'code-audit', 'references', 'rules.md'), 'Rule 1: Fast, accurate, cheap.\n', 'utf8');
+  await writeFile(join(globalDir, 'skills', 'release-notes', 'SKILL.md'), `---\nname: release-notes\ndescription: Draft concise changelog entries\n---\nGroup changes by user impact.\n`, 'utf8');
+
+  await writeFile(join(globalDir, 'mcp', 'docs-http.json'), JSON.stringify({
+    url: 'http://127.0.0.1:19999/mcp',
+    headers: { Authorization: 'Bearer ${TEST_MCP_TOKEN}' },
+    description: 'Documentation server',
+  }), 'utf8');
+
+  await writeFile(join(globalDir, 'plugins', 'sub-plug', 'package.json'), JSON.stringify({
+    name: 'custom-sub-plugin',
+    main: 'entry.mjs',
+  }), 'utf8');
+  await writeFile(join(globalDir, 'plugins', 'sub-plug', 'entry.mjs'), 'export default () => {};\n', 'utf8');
+
+  const envObj = { ...process.env, TEST_MCP_TOKEN: 'interpolated-secret' };
+  delete envObj.CLAW_NEVER_SET_ENV_999;
+
+  const env = await loadClawEnvironment({ workspace, globalDir, scaffold: false, env: envObj });
+  assert.equal(env.activeProfile?.id, 'default', 'migrated default profile selected');
+  assert.equal(env.limitsConfig.limits?.maxTokens, 320_000, 'migrated limits.json loaded');
+  assert.equal(env.limitsConfig.maxSteps, 18);
+
+  const cloudProf = env.profiles.find(p => p.id === 'unconfigured-cloud');
+  assert.ok(cloudProf);
+  assert.equal(cloudProf.ready, false);
+  assert.deepEqual(cloudProf.missingEnv, ['CLAW_NEVER_SET_ENV_999']);
+
+  const projProf = env.profiles.find(p => p.id === 'team-two');
+  assert.ok(projProf);
+  assert.equal(projProf.source, 'project');
+  assert.deepEqual(projProf.meta, { companionLimits: 'heavy' });
+
+  // Project skill overrides global skill with same name, and skill.load lists bundled assets
+  assert.equal(env.skills.length, 2);
+  const auditSkill = env.skills.find(s => s.name === 'code-audit')!;
+  assert.equal(auditSkill.source, 'project');
+  assert.equal(auditSkill.description, 'Project-specific audit checklist');
+
+  const skillCap = createSkillCapability(() => env.skills);
+  const loadedSkill = await skillCap.execute({ name: 'code-audit' }, {
+    minionId: 'm-0',
+    workspace,
+    signal: new AbortController().signal,
+    runtime: null as never,
+    emit: () => {},
+  }) as { instructions: string; bundledFiles: string[] };
+  assert.match(loadedSkill.instructions, /Read references\/rules\.md first/);
+  assert.deepEqual(loadedSkill.bundledFiles, ['references/rules.md']);
+
+  // Static system prompt advertises skills ONLY when minion holds skill.load (preserving KV cache & 0 leaf bloat)
+  const promptWithSkill = buildSystemPrompt({
+    minion: { id: 'm-0', name: 'initial', model: 'lead', instructions: 'Prime.', capabilities: [{ name: 'skill.load', delegable: true }, { name: 'org.spawn', delegable: true }], status: 'running', history: [] },
+    workspace,
+    capabilities: [skillCap],
+    availableSkills: env.skills.map(s => ({ name: s.name, description: s.description })),
+  });
+  assert.match(promptWithSkill, /Available skills.*code-audit \(Project-specific audit checklist\)/);
+
+  const leafPromptWithoutSkill = buildSystemPrompt({
+    minion: { id: 'm-1', name: 'leaf', model: 'maker', instructions: 'Leaf.', capabilities: [], status: 'running', history: [] },
+    workspace,
+    capabilities: [],
+    availableSkills: env.skills.map(s => ({ name: s.name, description: s.description })),
+  });
+  assert.doesNotMatch(leafPromptWithoutSkill, /Available skills/);
+
+  // MCP ${VAR} env interpolation & subdirectory plugin discovery
+  assert.equal(env.mcpServers[0]?.config.headers?.Authorization, 'Bearer interpolated-secret');
+  assert.equal(env.plugins[0]?.id, 'sub-plug');
+  assert.equal(env.plugins[0]?.name, 'custom-sub-plugin');
+});
+
+test('zero-arg interactive standby TUI: /model switches profile + triggers plugin companion-limits hook, /skill:<name> invokes skill, /trace exports HTML', { timeout: 30000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-standby-e2e-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'home');
+  const workspace = join(root, 'ws');
+  await mkdir(join(globalDir, 'models'), { recursive: true });
+  await mkdir(join(globalDir, 'plugins'), { recursive: true });
+  await mkdir(join(globalDir, 'skills', 'doc-writer'), { recursive: true });
+  await mkdir(workspace, { recursive: true });
+
+  const seenModels: string[] = [];
+  const seenPrompts: string[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    seenModels.push(body.model);
+    const userMsg = body.messages.filter((m: any) => m.role === 'user').at(-1)?.content ?? '';
+    seenPrompts.push(String(userMsg));
+    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{
+            id: `done-${seenModels.length}`,
+            type: 'function',
+            function: { name: completeTool.function.name, arguments: JSON.stringify({ output: `## Result\n\nHandled by **${body.model}**` }) },
+          }],
+        },
+      }],
+      usage: { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+  // Two model profiles in ~/.clawminions/models/
+  await writeFile(join(globalDir, 'models', 'alpha.json'), JSON.stringify({
+    name: 'Alpha Trio',
+    defaultModel: 'planner',
+    models: {
+      planner: { model: 'alpha-planner-v1', baseUrl, stream: false },
+      worker: { model: 'alpha-worker-v1', baseUrl, stream: false },
+    },
+  }), 'utf8');
+
+  const proLimitsFile = join(globalDir, 'pro-limits.json');
+  await writeFile(proLimitsFile, JSON.stringify({
+    limits: { maxTokens: 777_000, maxConcurrent: 8 },
+  }), 'utf8');
+
+  await writeFile(join(globalDir, 'models', 'omega.json'), JSON.stringify({
+    name: 'Omega Custom Dual',
+    description: 'Two custom roles with companion budget metadata',
+    defaultModel: 'chief',
+    models: {
+      chief: { model: 'omega-chief-v2', description: 'Chief architect', baseUrl, stream: false },
+      builder: { model: 'omega-builder-v2', description: 'Fast builder', baseUrl, stream: false },
+    },
+    meta: { limitsPath: proLimitsFile },
+  }), 'utf8');
+
+  // User plugin in ~/.clawminions/plugins/ that auto-switches limits JSON when model profile changes + adds /ping command
+  await writeFile(join(globalDir, 'plugins', 'auto-budget.mjs'), `
+    export default (api) => {
+      api.onModelSwitch(async ({ profile, loadLimitsFile, setLimits }) => {
+        if (profile.meta && typeof profile.meta.limitsPath === 'string') {
+          const companion = await loadLimitsFile(profile.meta.limitsPath);
+          setLimits(companion);
+        }
+      });
+      api.addCommand({
+        name: 'ping-plugin',
+        description: 'Verify custom plugin command',
+        execute: (args, ctx) => \`PONG:\${ctx.activeProfileId}:\${ctx.getLimits().limits?.maxTokens}:\${args}\`,
+      });
+    };
+  `, 'utf8');
+
+  // User skill in ~/.clawminions/skills/doc-writer/SKILL.md
+  await writeFile(join(globalDir, 'skills', 'doc-writer', 'SKILL.md'), `---
+name: doc-writer
+description: Write crisp technical documentation
+---
+Always include an Overview section.
+`, 'utf8');
+
+  const prevEnv = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = globalDir;
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = prevEnv;
+  });
+
+  class FakeOut extends Writable {
+    columns = 110;
+    rows = 30;
+    isTTY = true;
+    data = '';
+    override _write(chunk: Buffer | string, _enc: BufferEncoding, cb: () => void): void {
+      this.data += chunk.toString();
+      cb();
+    }
+  }
+  const stdout = new FakeOut();
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return stdin; } });
+  const io = { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream };
+
+  let storeRef!: Store;
+  const cliPromise = main(['--workspace', workspace], {
+    isTTY: true,
+    tui: async bridge => {
+      // Verify no .claw/runs directory was created yet on zero-arg standby entry!
+      await assert.rejects(access(join(workspace, '.claw', 'runs')));
+      const source = new BridgeSource(bridge);
+      storeRef = new Store(source.prices, 0);
+      const skin = resolveSkin({ language: 'en', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
+      await runInlineApp({ store: storeRef, source, initialSkin: skin, persist: false, io });
+    },
+  });
+
+  const until = async (cond: () => boolean) => {
+    for (let i = 0; i < 500 && !cond(); i++) await new Promise(r => setTimeout(r, 10));
+    assert.ok(cond(), `Timed out waiting. Output tail:\n${stripAnsi(stdout.data).slice(-800)}`);
+  };
+  const sendLine = async (line: string) => {
+    stdin.write(line + '\r');
+    await new Promise(r => setTimeout(r, 50));
+  };
+
+  await until(() => stripAnsi(stdout.data).includes('model: Alpha Trio'));
+
+  // Switch model profile via /model -> triggers auto-budget.mjs onModelSwitch -> maxTokens becomes 777,000!
+  await sendLine('/model omega');
+  await until(() => stripAnsi(stdout.data).includes('Model profile: omega (Omega Custom Dual)'));
+
+  // Verify custom plugin slash command sees new profile & plugin-applied companion limits!
+  await sendLine('/ping-plugin hello');
+  await until(() => stripAnsi(stdout.data).includes('PONG:omega:777000:hello'));
+
+  // Invoke /skill:doc-writer directly from standby!
+  await sendLine('/skill:doc-writer Summarize architecture');
+  await until(() => storeRef.getSnapshot().view.status === 'completed');
+
+  assert.deepEqual(seenModels, ['omega-chief-v2']);
+  assert.match(seenPrompts[0]!, /\[Skill: doc-writer/);
+  assert.match(seenPrompts[0]!, /Always include an Overview section/);
+  assert.match(seenPrompts[0]!, /Summarize architecture/);
+
+  // Export HTML trace via /trace
+  await sendLine('/trace my-trace.html');
+  await until(() => stripAnsi(stdout.data).includes('Trace HTML:'));
+  const htmlContent = await readFile(join(workspace, 'my-trace.html'), 'utf8');
+  assert.match(htmlContent, /<!doctype html>/i);
+
+  // Verify settings.json persisted activeModelProfile = "omega"
+  const savedSettings = JSON.parse(await readFile(join(globalDir, 'settings.json'), 'utf8'));
+  assert.equal(savedSettings.activeModelProfile, 'omega');
+
+  await sendLine('/exit');
+  const exitCode = await cliPromise;
+  assert.equal(exitCode, 0);
+});
+
+test('bundled single-file CLI (dist/bundle/claw.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
+  if (!existsSync(resolve('dist/bundle/claw.mjs'))) {
+    execFileSync(process.execPath, ['scripts/build-bundle.mjs'], { cwd: process.cwd() });
+  }
+  const root = await mkdtemp(join(tmpdir(), 'claw-bundle-e2e-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'clawhome');
+  const workspace = join(root, 'work');
+  await mkdir(join(globalDir, 'models'), { recursive: true });
+  await mkdir(workspace, { recursive: true });
+
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{
+            id: 'b-1',
+            type: 'function',
+            function: { name: completeTool.function.name, arguments: JSON.stringify({ output: 'Standalone bundle delivered!' }) },
+          }],
+        },
+      }],
+      usage: { prompt_tokens: 9, completion_tokens: 3, total_tokens: 12 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  await writeFile(join(globalDir, ' .env'.trim()), 'BUNDLE_KEY=ok-secret\n', 'utf8');
+  await writeFile(join(globalDir, 'models', 'solo.json'), JSON.stringify({
+    name: 'Solo Fast',
+    models: {
+      only: { model: 'solo-model', baseUrl: `http://127.0.0.1:${addr.port}/v1`, apiKeyEnv: 'BUNDLE_KEY', stream: false },
+    },
+  }), 'utf8');
+
+  const env = { ...process.env, CLAWMINIONS_DIR: globalDir };
+  delete env.BUNDLE_KEY;
+  const child = spawn(process.execPath, [resolve('dist/bundle/claw.mjs'), '--model', 'solo', '--workspace', workspace, '--plain', 'Ship bundle'], {
+    cwd: workspace,
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let out = '', err = '';
+  child.stdout.on('data', d => out += d);
+  child.stderr.on('data', d => err += d);
+  const [code] = await once(child, 'exit');
+  assert.equal(code, 0, `stdout=${out}\nstderr=${err}`);
+  assert.match(out, /Standalone bundle delivered!/);
+});
+
+test('LineEditor preserves multi-line pastes via folded placeholders, navigates input history, completes @file, and Markdown styles blocks', () => {
+  const parser = new KeyParser();
+  const editor = new LineEditor();
+
+  // Multi-line bracketed paste folds visually into [paste #1 +5 lines] and restores exact newlines on submitValue()
+  const multiLine = 'Step 1: Read API\nStep 2: Write tests\nStep 3: Implement\nStep 4: Lint\nStep 5: Deliver';
+  for (const ev of parser.feed(`\x1b[200~${multiLine}\x1b[201~`)) {
+    editor.handle(ev);
+  }
+  assert.match(editor.value, /^\[paste #1 \+5 lines\]$/);
+  assert.equal(editor.submitValue(), multiLine);
+
+  editor.recordHistory('first task');
+  editor.recordHistory('second task');
+  editor.clear();
+  assert.equal(editor.historyPrev(), true);
+  assert.equal(editor.value, 'second task');
+  assert.equal(editor.historyPrev(), true);
+  assert.equal(editor.value, 'first task');
+  assert.equal(editor.historyNext(), true);
+  assert.equal(editor.value, 'second task');
+
+  editor.set('Inspect @src/cl');
+  editor.completeAtToken('@src/cli/index.ts ');
+  assert.equal(editor.value, 'Inspect @src/cli/index.ts ');
+
+  // Markdown renderer handles headings, lists, and fenced code blocks cleanly
+  const skin = resolveSkin({}, { NO_COLOR: '1' });
+  const st = createStyler(skin, { NO_COLOR: '1' });
+  const mdLines = renderMarkdownLines('# Summary\n\n- Fixed `config.ts`\n\n```ts\nconst ok = true;\n```', 60, st).map(stripAnsi);
+  assert.ok(mdLines.some(l => l.includes('Summary')));
+  assert.ok(mdLines.some(l => l.includes('• Fixed `config.ts`')));
+  assert.ok(mdLines.some(l => l.includes('│ const ok = true;')));
+});
