@@ -19,6 +19,7 @@
 new OpenAIAdapter(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions)
 adapter.complete(request: ModelRequest): Promise<ModelResponse>
 adapter.preflight(aliases?: string[]): string[]
+adapter.setModels(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions): void
 new LlmRunner(adapter: ModelAdapter, options?: LlmRunnerOptions)
 runner.run(context: RunnerContext): Promise<RunnerResult>
 ```
@@ -166,7 +167,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 <content>
 ```
 
-这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态** `messages[0]`（跨步骤字节级稳定以最大化 provider KV Prefix Cache 命中）：当前 `instructions` → `Current actor` / `Workspace` / 可选 `Assigned writable scope` → 按当前持有能力子集动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ 委派者的 `Delegable capabilities` / `Available model aliases` / 延迟能力包 `Deferred capability bundles`。易变单步状态（`Live teammates`、`Awaited by`、`Budget`、`Final step`）不再写入 `messages[0]`，而是经 `buildStepContext` / `attachStepContext` 临时挂载在 wire 末尾最后一条 `user`/`tool` 消息后，不写入持久化历史。
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态** `messages[0]`（跨步骤字节级稳定以最大化 provider KV Prefix Cache 命中）：当前 `instructions` → `Current actor` / `Workspace` / 可选 `Assigned writable scope` → 按当前持有能力子集动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ 委派者的 `Delegable capabilities` / `Available model aliases` → 延迟能力包 `Deferred capability bundles` → 已启用技能索引 `Available skills`（仅当持有 `skill.load` 时注入）。易变单步状态（`Live teammates`、`Awaited by`、`Budget`、`Final step`）不再写入 `messages[0]`，而是经 `buildStepContext` / `attachStepContext` 临时挂载在 wire 末尾最后一条 `user`/`tool` 消息后，不写入持久化历史。
 
 当历史总字符数超过 **80,000 字符**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 10`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免滑动窗口每步改写中间消息击穿后半段 KV Prefix Cache。
 
@@ -286,4 +287,4 @@ class OneWakeRunner implements Runner {
 > [!IMPORTANT]
 > 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型黑盒回归在独立测试仓库执行（见 [README](../../README.md)），不同兼容网关与模型的行为仍以实际端点为准。
 
-当前刻意不引入：同成员同轮写工具乱序并发（保留写屏障以确保因果顺序）、重型 provider 官方 SDK、运行中热更新 adapter 模型配置表、本地重型分词器依赖。schema/headers/功能支持取决于目标服务；最大步数、32k 截断、80k 固定步长折叠与取消多工具路径均有实现保护，但不能把源码检查等同于穷举覆盖。
+当前刻意不引入：同成员同轮写工具乱序并发（保留写屏障以确保因果顺序）、重型 provider 官方 SDK、本地重型分词器依赖。schema/headers/功能支持取决于目标服务；最大步数、32k 截断、固定步长折叠与取消多工具路径均有实现保护，但不能把源码检查等同于穷举覆盖。

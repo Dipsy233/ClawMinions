@@ -52,8 +52,8 @@ createWorkspaceCapabilities(options?: {
 文件 `read`/`write`/`edit`、`list` 与 `search` 使用同一个 `localPath`：
 
 1. `realpath(context.workspace)` 得到实际根目录，再用 `path.resolve(root, input)` 解析输入；允许根内绝对路径和相对路径（越界报错明确提示使用工作区相对路径，如 `"file.md"` 而非 `"/file.md"`）。
-2. 拒绝解析到根目录外的路径；拒绝任何 `.git` 或 `.claw` 路径分段（防止模型将临时文件写入运行账本）。Windows 对保留目录名比较不区分大小写，并拒绝相对路径中含 `:` 的备用数据流形式。
-3. 对目标或最近已存在的祖先调用 `realpath`，拒绝符号链接解析到根外或 `.git`/`.claw` 的情况。仅 `ENOENT` 时向上寻找祖先；其他文件系统错误直接抛出。
+2. 拒绝解析到根目录外的路径；拒绝任何 `.git`、`.claw` 或 `.clawminions` 路径分段（防止模型误改运行账本与项目专属配置目录）。Windows 对保留目录名比较不区分大小写，并拒绝相对路径中含 `:` 的备用数据流形式。
+3. 对目标或最近已存在的祖先调用 `realpath`，拒绝符号链接解析到根外或 `.git`/`.claw`/`.clawminions` 的情况。仅 `ENOENT` 时向上寻找祖先；其他文件系统错误直接抛出。
 4. 返回原解析路径用于后续操作，而非将路径锁定或隔离。根内普通符号链接可被文件操作跟随，仍有检查与使用之间的竞态。
 
 **零拷贝虚拟写边界（`MinionSpec.writablePaths`）**：当当前成员配置了非空 `writablePaths`（相对 POSIX 路径/目录前缀/glob，支持 `!` 排除项，如 `["packages/query/**", "!**/*.test.mjs"]`），`workspace.write` 与 `workspace.edit` 在写入前先经 `isPathAllowedByScope` 本地校验，越界即发出 `workspace.denied`（`{ path, writablePaths }`）并毫秒级拦截拒绝（不阻止只读 `read`/`list`/`search`）；同理，当 `WorkspaceTracker` 检测到文件自当前成员上次读取后已被其他成员更新，会先发出 `workspace.conflict`（`{ path, lastWriter, expectedVersion, actualVersion }`）再拒绝写入。这是编排层防踩踏软边界，**不能限制 `workspace.shell` 内的宿主机写操作**。
@@ -126,7 +126,7 @@ createWorkspaceCapabilities(options?: {
 
 使用 `opendir` 逐项遍历；顺序由文件系统提供，不做字母排序。输出为相对于起始目录的换行文本：目录加 `/`，符号链接加 ` [symlink]`。递归时不跟随遍历过程中发现的符号链接；起始路径本身仍先经过 `localPath`，因此可解析一个指向根内目录的符号链接。
 
-- `.git` 与 `.claw` 项完全不输出、不递归。
+- `.git`、`.claw` 与 `.clawminions` 项完全不输出、不递归。
 - `node_modules`、`dist`、`build`、`coverage` 目录仍输出一行，但不进入递归。Windows 对这些名称使用小写比较。
 - 不使用 `.gitignore`，不会自动隐藏普通隐藏文件或凭据文件；这不是快照排除器。
 - 每个遍历项检查 signal；目录打开本身没有可取消参数。
@@ -143,7 +143,7 @@ createWorkspaceCapabilities(options?: {
 | `caseSensitive: boolean` | 否 | 默认 `false`（不区分大小写） |
 | `maxMatches: integer >= 1` | 否 | 默认 `100` |
 
-零依赖递归扫描 UTF-8 文本文件：自动跳过 `.git`/`.claw`、符号链接、`node_modules`/`dist`/`build`/`coverage`、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
+零依赖递归扫描 UTF-8 文本文件：自动跳过 `.git`/`.claw`/`.clawminions`、符号链接、`node_modules`/`dist`/`build`/`coverage`、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
 
 ### 2.7 `workspace.shell`
 
@@ -253,7 +253,7 @@ interface SnapshotAdapter {
 
 | 类别 | 名称/规则 |
 | --- | --- |
-| 元数据、运行态与构建/依赖目录名 | `.git`、`.claw`、`node_modules`、`dist`、`build`、`coverage`、`.next`、`.turbo`、`.cache`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`（另支持 `exclude` 选项追加及跳过 `.claw-tmp-*` 原子写临时文件） |
+| 元数据、运行态与构建/依赖目录名 | `.git`、`.claw`、`.clawminions`、`node_modules`、`dist`、`build`、`coverage`、`.next`、`.turbo`、`.cache`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`（另支持 `exclude` 选项追加及跳过 `.claw-tmp-*` 原子写临时文件） |
 | 环境文件 | 所有以 `.env` 开头的名称，唯独 `.env.example` 例外 |
 | 后缀 | `.pem`、`.key`、`.log`、`.tsbuildinfo` |
 | 本地配置名 | `claw.config.local.json` |

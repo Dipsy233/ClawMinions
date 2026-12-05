@@ -1,40 +1,41 @@
 # 当前实现契约
 
-这是一份**当前源码的跨模块约定**，不是永久协议，也不是原始设计的全部承诺。完整阅读入口见[开发指南](DEVELOPER_GUIDE.md)，设计动机见[原始设计稿](MVP_DESIGN.md)。
+这是一份**当前源码（`v0.1.0`）的跨模块约定**，不是永久协议，也不是原始设计的全部承诺。完整阅读入口见[开发指南](DEVELOPER_GUIDE.md)，设计动机见[原始设计稿](MVP_DESIGN.md)。
 
 ## 技术与依赖边界
 
 - Node.js >=22，TypeScript 严格模式、ESM / NodeNext，零运行时第三方依赖。
 - 共享接口集中在[类型定义](../src/core/types/index.ts)。core 不导入模型 SDK、文件系统、进程或 Git。
 - `Runtime` 接收 `Runner`、`Capability[]`、可选 `Telemetry` 和 `persistState`；能力通过 `RuntimePort` 操作组织，不依赖具体 Runtime 类。
-- 当前模块既支持各子目录 `index.ts` 导入，也提供根 barrel 入口 [`src/index.ts`](../src/index.ts)（对应 `package.json` `exports["."]`，另暴露 `./cli` 与 `./tui`）；包保持 `private: true` 防止意外公开发布。
+- 模块既支持各子目录 `index.ts` 导入，也提供根 barrel 入口 [`src/index.ts`](../src/index.ts)（对应 `package.json` `exports["."]`，另暴露 `./cli` 与 `./tui`）；CLI 同时支持标准 npm 包（`bin.clawminions` 指向单文件零依赖 bundle `dist/bundle/clawminions.mjs`）、`dist/cli/index.js` 直接执行，以及 `npm run build:release` 生成的免安装独立发行包（Windows 含 `clawminions.exe`）。
 
 ## 公开入口
 
 | 入口 | 导出与职责 |
 | --- | --- |
-| [src/index](../src/index.ts) | 根 SDK barrel；聚合导出核心类型、Runtime、LlmRunner、OpenAIAdapter、工作区/组织/MCP 能力工厂、快照、账本、插件/TUI 桥接宿主、CLI 辅助函数与 TUI 皮肤/启动/观察接口 |
-| [host](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost`；零依赖显式扩展槽（能力、模型适配器、Runner 包装、快照模式、事件/状态监听与交互式 TUI 宿主） |
-| [core/runtime](../src/core/runtime/index.ts) | `Runtime implements RuntimePort`；`start(spec)`、`run()`、`resume(content)`、`sendFromUser(content, targetId?)`、`stop(reason?)`、`Runtime.hydrate(state, options)`、`continueRun(input?, options?)` 与组织/递归退役/门禁/等待/激活操作 |
+| [src/index](../src/index.ts) | 根 SDK barrel；聚合导出核心类型、Runtime、LlmRunner、OpenAIAdapter、工作区/组织/MCP/Skill 能力工厂、双层配置发现（`home`）、快照、账本、插件/TUI 桥接宿主、CLI 辅助函数与 TUI API |
+| [host](../src/host/index.ts) | `PluginRegistry`、`loadPluginModule`、`ClawPlugin`、`ClawPluginAPI`、`CliRuntimeBridge`、`CliTuiHost`；零依赖扩展槽（能力、斜杠命令 `addCommand`、模型切换联动钩子 `onModelSwitch`、模型适配器、Runner 包装、快照模式、事件/状态监听与交互式 TUI 宿主） |
+| [core/runtime](../src/core/runtime/index.ts) | `Runtime implements RuntimePort`；`start(spec)`、`run()`、`resume(content)`、`sendFromUser(content, targetId?)`、`stop(reason?)`、`getLimits()`、`updateConfig(patch)`、`Runtime.hydrate(state, options)`、`continueRun(input?, options?)` 与组织/递归退役/门禁/等待/激活操作 |
 | [core/capability](../src/core/capability/index.ts) | `CapabilityRegistry`；注册、持有检查、子集转授、`bundle:<name>` 展开与延迟投影 |
 | [core/mailbox](../src/core/mailbox/index.ts) | `Mailboxes`；双向联系人、入队、批量取出、替换与移除 |
-| [runners/llm-loop](../src/runners/llm-loop/index.ts) | `LlmRunner(adapter, {maxSteps?, maxStalledSteps?})`、`LlmRunnerOptions`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments`；每次唤醒的有限工具循环（`tool.start` 预发信号、只读并发 + 写屏障、截断自愈提示、语义报错循环保护、失败返回部分历史与 `error`） |
-| [adapters/llm](../src/adapters/llm/index.ts) | `OpenAIAdapter(models, options?)`、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions`；原生 fetch 默认 SSE 流式 Chat Completions 兼容协议（含 `streamIdleTimeoutMs`、`ModelErrorKind` 错误分类、多模态 `contentParts`、错误凭据掩码、`finish_reason=length` 用量携带、`reasoning_content` 同轮回传、`cachedInputTokens`/`reasoningTokens` 解析、`preflight()` 静态凭据检查） |
-| [capabilities/workspace](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`、`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`（含 `workspace.denied` 与 `workspace.conflict` 事件） |
-| [adapters/snapshot](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode, options?)`、`SnapshotAdapterOptions`；noop / 零重复拷贝 git-shadow（含保留配额 GC、额外排除项与 `AbortSignal`） |
+| [runners/llm-loop](../src/runners/llm-loop/index.ts) | `LlmRunner(adapter, {maxSteps?, maxStalledSteps?})`、`LlmRunnerOptions`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments`；每次唤醒的有限工具循环（`tool.start` 预发信号、只读并发 + 写屏障、静态提示词含按需技能索引、截断自愈提示、语义报错循环保护、失败返回部分历史与 `error`） |
+| [adapters/llm](../src/adapters/llm/index.ts) | `OpenAIAdapter(models, options?)`（支持 `setModels` 热切换）、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions`；原生 fetch 默认 SSE 流式 Chat Completions 兼容协议（含 `streamIdleTimeoutMs`、`ModelErrorKind` 错误分类、多模态 `contentParts`、错误凭据掩码、`finish_reason=length` 用量携带、`reasoning_content` 同轮回传、`cachedInputTokens`/`reasoningTokens` 解析、`preflight()` 静态凭据检查） |
+| [capabilities/workspace](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`、`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`（保留 `.git`/`.claw`/`.clawminions` 边界，含 `workspace.denied` 与 `workspace.conflict` 事件） |
+| [adapters/snapshot](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode, options?)`、`SnapshotAdapterOptions`；noop / 零重复拷贝 git-shadow（排除 `.git`/`.claw`/`.clawminions`，含保留配额 GC、额外排除项与 `AbortSignal`） |
 | [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, options?)`、`createDiscoveryCapability()`、`createNotifyUserCapability()`、`compactMember`；默认 10 个组织工具（含 `org.spawn_team` 与可选递归 `org.retire`），传入快照适配器时再加 3 个快照工具，存在 bundle 能力时可选加 `cap.activate`，按需可选挂载非阻塞 `org.notify_user` |
-| [capabilities/mcp](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, options?)`、`McpServerConfig`；零依赖 `stdio` 与 Streamable HTTP JSON-RPC 桥接，默认按服务名封装为 `deferred` 能力包 |
-| [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?, onPersistState?})`、`LedgerSummary`；事件、状态（含零反序列化内存快照回调）和汇总（含 `cachedInputTokens`/`reasoningTokens` 与 `cachedInputCostPerMillion` 折扣估价） |
-| [cli/config](../src/cli/config.ts)、[cli/trace](../src/cli/trace.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`loadConfig(path)`、`loadDotEnvFile`、`analyzeRun`/`renderTraceText`/`renderTraceHtml`/`resolveRunDirectory`、`buildModelHints`、`main(args?, mainOptions?)`；严格配置键校验（含 `ui` 个性化透传与 `plugins`）、`.env` 加载、`--opt=value`/`--`/`--plain`/`--plugin`/`--skin`/`--dashboard`/`--dump` 等解析、主运行、`resume` 断点续跑、`watch` 旁路/离线演示、`trace` 离线分析及 `CliRuntimeBridge` 默认挂载 `launchCliTui` |
-| [tui](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference`、`registerTheme`、`Store`、`reduce`、`hydrateFromState`、`WORD_PACKS`、`buildWords` 等；零依赖 `inline`（滚动区 + `/` 命令与选项菜单）与 `dashboard`（四面板 Diff 刷屏）前端 |
+| [capabilities/mcp](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, options?)`、`McpServerConfig`、`McpServerStatus`；零依赖 `stdio` 与 Streamable HTTP JSON-RPC 桥接（支持 `tolerant` 容错连接与状态报告），默认按服务名封装为 `deferred` 能力包 |
+| [capabilities/skills](../src/capabilities/skills/index.ts) | `discoverSkills`、`createSkillCapability`、`parseSkillMarkdown`、`loadSkillBody`、`formatSkillUserPrompt`；零依赖 `SKILL.md` 发现、只读 `skill.load` 按需读取与 `/skill:<name>` 提示词组装 |
+| [adapters/telemetry](../src/adapters/telemetry/index.ts) | `FileTelemetry(dir, prices?, observer?, {runId?, onPersistState?})`（支持 `setPrices` 热更新）、`LedgerSummary`；事件、状态（含零反序列化内存快照回调）和汇总（含 `cachedInputTokens`/`reasoningTokens` 与 `cachedInputCostPerMillion` 折扣估价） |
+| [cli/config](../src/cli/config.ts)、[cli/home](../src/cli/home.ts)、[cli/trace](../src/cli/trace.ts)、[cli/index](../src/cli/index.ts) | `ClawConfig`、`ClawLimitsConfig`、`loadConfig(path)`、`parseLimitsConfig`、`loadClawEnvironment`、`ensureClawHomeScaffold`、`loadDotEnvFile`、`analyzeRun`/`renderTraceText`/`renderTraceHtml`/`resolveRunDirectory`、`buildModelHints`、`main(args?, mainOptions?)`；双层配置与四大目录自动发现（`~/.clawminions` + `<workspace>/.clawminions`）、显式 `--config` 确定性模式、零参数交互待命、主运行、`resume`、`watch`、`trace` 及 `CliRuntimeBridge` 同进程热切换 |
+| [tui](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference`、`registerTheme`、`Store`、`reduce`、`hydrateFromState`、`WORD_PACKS`、`buildWords`、`renderMarkdownLines` 等；零依赖 `inline`（滚动区 + 全套控制 `/` 命令 + 多行粘贴折叠/`@文件`/`!命令`/实时脉搏条/Markdown）与 `dashboard`（四面板 Diff 刷屏）前端 |
 
 ## 运行不变量
 
 1. 所有成员都是同一种 `Minion` 数据实体，没有内置主管/开发/测试类。初始成员的全部授权由调用者传入；CLI 选择把已注册能力全部设为可转授。模型型号、思考等级（`thinkingLevel` / `thinkingField`）与专有参数（`requestOptions`）统一封装在用户配置的模型别名中，Agent 侧仅按别名调度。
-2. 能调用工具，不等于能转授工具。spawn/configure 中每一项新授权都要求操作方已持有且 `delegable:true`；没有管理员绕过。支持 `bundle:<name>` 批量展开与 `deferred: true` 延迟加载（经 `cap.activate` 激活）。管理目标必须是自己或后代；connect 只需管理至少一个端点。
+2. 能调用工具，不等于能转授工具。spawn/configure 中每一项新授权都要求操作方已持有且 `delegable:true`；没有管理员绕过。支持 `bundle:<name>` 批量展开与 `deferred: true` 延迟加载（经 `cap.activate` 激活）；仅当存在已启用技能时注册 `skill.load`（仅持有 `skill.load` 的成员在系统提示词末尾看到技能标题与简介索引）。管理目标必须是自己或后代；connect 只需管理至少一个端点。
 3. spawn 默认连接 `manager`（缺省为操作方）与子成员，按 `start`/`waitFor`/`waitMode` 决定立即排启动消息、`standby` 休眠待命，或 `waiting` 等待上游落定（`all` 全落定 / `any` 首个落定）后自动唤醒；`spawnTeam` 支持单次原子批量建队、前向互连与 `stepBack` 立即休眠。联系人配置是双向关系（支持 ID 或唯一存活名称解析）；configure 的 `contacts` 替换非上级关系并自动保留与 `parentId` 的连接，且支持 `waitFor`/`waitMode` 热重配（含已提前 `idle` 目标的自动结算 `reconcileIdleWaiters`）。修改 `initialMessage` 不会自动投递。
 4. send 要求持有能力且已连接（允许自发消息，支持 `toId`/`toIds` 多播与 `yield: true`）；正在运行时收到的消息留到下一次唤醒。同一成员不重入，不同成员可并发；空闲不轮询模型。`failed` 成员不被调度，直到有人给它发新消息。
-5. `org.complete` 才交付（若配置了客观验收门禁 `AcceptanceGate`，先自动校验 `requiredFiles` / `forbiddenPatterns` / `protectedPaths` / `command`，未通过则打回）；普通 assistant 文本只是结束本次唤醒。`org.ask_user` 返回 waiting（保持提问方 `waiting` 状态），`resume` 在同一内存实例中继续；跨进程可通过 `Runtime.hydrate` + `continueRun`（CLI 为 `clawminions resume`）恢复 `waiting` 澄清、`stopped` 提预算续跑及 `completed` 活体组织多轮续写（完整保留 `waitStates`、`acceptanceGate` 与 `touchedByMinion`；`completed` 续写开启本轮独立预算窗口并重置门禁）。
+5. `org.complete` 才交付（若配置了客观验收门禁 `AcceptanceGate`，先自动校验 `requiredFiles` / `forbiddenPatterns` / `protectedPaths` / `command`，未通过则打回）；普通 assistant 文本只是结束本次唤醒。`org.ask_user` 返回 waiting（保持提问方 `waiting` 状态），`resume` 在同一内存实例中继续；跨进程可通过 `Runtime.hydrate` + `continueRun`（CLI 为 `clawminions resume` 或界面内 `/resume`）恢复 `waiting` 澄清、`stopped` 提预算续跑及 `completed` 活体组织多轮续写（完整保留 `waitStates`、`acceptanceGate` 与 `touchedByMinion`；`completed` 续写开启本轮独立预算窗口并重置门禁）。
 6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、250000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。预算消耗将服务商命中的 KV 前缀缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确值）。达到 `warnTokens` 时提醒交付负责人（若总包已下放 `org.complete` 并休眠，直达活跃/等待中的交付负责人）并在 wire 尾部动态展示实时剩余额度；达到 `maxTokens` 后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行）然后停止。超出量以当时在途请求为限；不能保证账单硬上限。
 7. 暂停、交付、停止、历史重置通过 AbortSignal 合作式取消。Runner/工具不响应中断可能阻塞返回。历史 revision 防止已重置分支的旧结果覆盖新历史。
 8. resetHistory 清空目标历史和邮箱（被清掉的消息记为 dead letter），投递一条短 lesson；`org.restore` 先校验参数/管理关系，再恢复**共享工作区**、重置 `WorkspaceTracker` CAS 冲突状态，再重置一个目标历史。targetId 不是文件隔离范围。
@@ -43,27 +44,27 @@
 
 ## 模型、工具、观测边界
 
-- ModelAdapter 输入内部工具名、别名、中断信号和可选 `onRetry`，输出 assistant ChatMessage（支持 `contentParts` 多模态部件发送与数组响应归一化）、Usage（含可选 `cachedInputTokens`/`reasoningTokens`）及可选 attempts/requestBytes；OpenAIAdapter 默认启用 SSE 流式并带可重置的分片空闲超时（`streamIdleTimeoutMs`，默认 90s），对错误消息中的 API Key / Bearer 凭据做自动掩码，并在 `finish_reason=length` 时将已产生的 `usage` 随 `ModelRequestError` 返回。
-- LlmRunner 保持 `messages[0]` 系统前缀稳定，将易变状态（`Live teammates` / `awaitedBy` / `budgetStatus` / `Final step`）挂载在 wire 末尾；历史超 80k 字符时以固定步长（`WIRE_FOLD_STRIDE = 10`）折叠旧大段工具输出以稳定 KV 缓存；同一回复中连续 `readOnly: true` 工具调用并发执行，写/组织调用作为顺序屏障并保持原始 `toolCallId` 顺序；原生 `JSON.parse` 失败时由 `repairJsonArguments` 确定性修复兜底；单步遭遇 `finish_reason=length` 输出截断时保留 `usage` 记账并先注入一次分块重试自愈提示；错误转为有限长 tool feedback，连续全报错步数达上限触发 `error_loop` 暂停；被中断而跳过的调用发 `tool.skipped`。
+- ModelAdapter 输入内部工具名、别名、中断信号和可选 `onRetry`，输出 assistant ChatMessage（支持 `contentParts` 多模态部件发送与数组响应归一化）、Usage（含可选 `cachedInputTokens`/`reasoningTokens`）及可选 attempts/requestBytes；OpenAIAdapter 默认启用 SSE 流式并带可重置的分片空闲超时（`streamIdleTimeoutMs`，默认 90s），支持交互式会话间 `setModels` 热切换模型组，对错误消息中的 API Key / Bearer 凭据做自动掩码，并在 `finish_reason=length` 时将已产生的 `usage` 随 `ModelRequestError` 返回。
+- LlmRunner 保持 `messages[0]` 系统前缀稳定，将易变状态（`Live teammates` / `awaitedBy` / `budgetStatus` / `Final step`）挂载在 wire 末尾；历史超 32k 字符时以固定步长（`WIRE_FOLD_STRIDE = 10`）折叠旧大段工具输出与超长参数以稳定 KV 缓存；同一回复中连续 `readOnly: true` 工具调用并发执行，写/组织调用作为顺序屏障并保持原始 `toolCallId` 顺序；原生 `JSON.parse` 失败时由 `repairJsonArguments` 确定性修复兜底；单步遭遇 `finish_reason=length` 输出截断时保留 `usage` 记账并先注入一次分块重试自愈提示；错误转为有限长 tool feedback，连续全报错步数达上限触发 `error_loop` 暂停；被中断而跳过的调用发 `tool.skipped`。
 - 工具 JSON schema 用于向模型描述，**没有通用 JSON-schema 执行器**；执行函数与 Runtime 各自校验实际所需约束。
-- 文件工具采用同目录临时文件原子替换（`workspace.write`/`edit`），支持按成员声明零拷贝写边界（`writablePaths`，含 `!` 排除项）及跨成员乐观并发冲突检测（`WorkspaceTracker` CAS）；文件与 Shell 输出有界；Shell 在 Windows 优先 Git Bash / PowerShell（UTF-8）/ `cmd.exe`，仍是宿主机原生命令，不是 OS 沙箱。能力授权与 `writablePaths` 均是编排边界，不代替基础设施隔离。
+- 文件工具采用同目录临时文件原子替换（`workspace.write`/`edit`），拒绝直接读写 `.git`/`.claw`/`.clawminions`，支持按成员声明零拷贝写边界（`writablePaths`，含 `!` 排除项）及跨成员乐观并发冲突检测（`WorkspaceTracker` CAS）；文件与 Shell 输出有界；Shell 在 Windows 优先 Git Bash / PowerShell（UTF-8）/ `cmd.exe`，仍是宿主机原生命令，不是 OS 沙箱。能力授权与 `writablePaths` 均是编排边界，不代替基础设施隔离。
 - git-shadow 不创建普通提交、不切分支、不替换用户索引；工作区恰为 Git 根时直接写入 Git 对象库与私有 tree（免除 `.claw/snapshots` 双倍文件拷贝），非 Git 目录回退本地备份，支持 `maxSnapshots` 自动淘汰、`exclude` 扩展与 `AbortSignal`。diff 是 A/M/D 摘要，不是完整 patch；外部副作用无法撤销。
 - Runtime 依据 `model.complete` / `model.error` 的 usage 事件立即记预算；无该类事件时才回退 RunnerResult.usage，避免重复计数。FileTelemetry 从 `model.*` 事件计 Token（含 `cachedInputTokens`/`reasoningTokens` 及可选 `cachedInputCostPerMillion` 缓存折扣估算），自定义 Runner 仅返回 usage 不足以填充账本。
-- CLI 每次运行使用 `.claw/runs/<runId>/`（含 `events.jsonl`、`run.log`、`state.json`、`summary.json`），事件、state、summary 均带 runId，`.claw/latest.json` 指向最近一次；同一 FileTelemetry 目录内事件仍是追加、state/summary 覆盖。事件/历史可能包含敏感工作区内容，不是审计级防篡改日志。
-- CLI 自动加载本地 `.env`（不覆盖已有环境变量），由 `loadConfig` 严格拦截未知顶层/模型/MCP 配置键，并在建运行目录前对全部模型别名做 `preflight()`；只检查配置与环境变量存在，不发网络请求。`watch` 模式不调用 `loadConfig()` 与 `preflight()`，以 `TelemetrySource` 只读 200ms 轮询或 `MockSource` 运行。
-- 交互式 TTY（`!plain && !verbose`）默认挂载 `launchCliTui`（可被 `mainOptions.tui` 或插件 `setTuiHost` 覆盖）；非 TTY、`--plain` 或 `--verbose` 自动退化为静默纯文本 CLI。TUI 的主题（`reef`/`pink`/`yellow`/`green`）、头像、布局（`inline`/`dashboard`）、语言/风格文案包（`zh`/`en` × `ship`/`plain`）与 `Phrase` 归约仅作用于前端展示，**绝不进入模型上下文或 `.claw` 运行账本**；皮肤层叠优先级为 `~/.clawminions/ui.json` < `<workspace>/.claw/ui.json` < `config.ui` < `--skin` 与 CLI 参数（未显式设置时回退 `CLAW_THEME` / `CLAW_AVATAR` / `CLAW_LANG` / `CLAW_STYLE` 环境变量）。
+- CLI 每次实际启动运行使用 `.claw/runs/<runId>/`（含 `events.jsonl`、`run.log`、`state.json`、`summary.json`），事件、state、summary 均带 runId，`.claw/latest.json` 指向最近一次（零参数交互待命进入时，在首条目标提交前不创建空 run 目录）。事件/历史可能包含敏感工作区内容，不是审计级防篡改日志。
+- 未传 `--config` 时，CLI 自动加载工作区 `.env` 与 `~/.clawminions/.env`（不覆盖已有环境变量），扫描 `~/.clawminions`（或 `CLAWMINIONS_DIR`）及项目 `<workspace>/.clawminions` 的 `models/`、`limits.json`、`settings.json`、`plugins/`、`mcp/`、`skills/`，仅对当前选中的模型组执行 `preflight()`；显式传 `--config <path>` 时仅读取该单文件配置及显式 `--plugin`，保持完全确定性。`watch` 模式不调用 `preflight()`，以 `TelemetrySource` 只读 200ms 轮询或 `MockSource` 运行。
+- 交互式 TTY（`!plain && !verbose`）默认挂载 `launchCliTui`（可被 `mainOptions.tui` 或插件 `setTuiHost` 覆盖）；非 TTY、`--plain` 或 `--verbose` 自动退化为静默纯文本 CLI。TUI 的主题（`reef`/`pink`/`yellow`/`green`）、头像、布局（`inline`/`dashboard`）、语言/风格文案包（`zh`/`en` × `ship`/`plain`）与 `Phrase` 归约仅作用于前端展示，**绝不进入模型上下文或 `.claw` 运行账本**；皮肤层叠优先级为 `~/.clawminions/ui.json` < `<workspace>/.claw/ui.json` < `<workspace>/.clawminions/ui.json` < `config.ui` < `--skin` 与 CLI 参数。
 
 ## 验收与变更
 
 ```powershell
 npm ci
 npm run check
-npm run build
+npm run build:release
 npm run demo
 node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 7 个测试文件共 **90 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
+现有 8 个测试文件共 **95 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。
