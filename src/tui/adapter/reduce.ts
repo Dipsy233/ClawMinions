@@ -169,12 +169,17 @@ export function syncPricingView(v: RunView, prices: Prices): void {
   v.pricing.anyCachePriced = entries.length > 0 && entries.every(([, cfg]) => hasCachedPrice(cfg));
 }
 
-function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: string): void {
+function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: string, failed = false): void {
   const cached = Math.min(Math.max(0, u.cachedInputTokens ?? 0), u.inputTokens);
   const cacheWrite = Math.min(Math.max(0, u.cacheWriteInputTokens ?? 0), Math.max(0, u.inputTokens - cached));
   const reasoning = Math.max(0, u.reasoningTokens ?? 0);
   if (u.cachedInputTokens !== undefined || u.cacheWriteInputTokens !== undefined) {
     m.usage.cacheReported = true;
+  }
+  if (!failed && u.inputTokens > 0) {
+    m.usage.lastInput = u.inputTokens;
+    m.usage.lastCached = cached;
+    v.lastCacheHit = { input: u.inputTokens, cached };
   }
   m.usage.input += u.inputTokens;
   m.usage.output += u.outputTokens;
@@ -431,7 +436,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         m.status = 'running';
       }
       if (e.usage) {
-        applyUsage(v, m, e.usage, prices, e.model ?? m.model);
+        applyUsage(v, m, e.usage, prices, e.model ?? m.model, failed);
         const step = Number(d.step ?? m.requests);
         const cloudCached = e.usage.cachedInputTokens;
         if (!failed && cloudCached !== undefined) {

@@ -23,6 +23,20 @@ export const fmtSec = (ms: number): string =>
 export const fmtCost = (usd: number, digits = 2): string =>
   `≈ $${usd.toFixed(digits)}`;
 
+/** Format dual cloud KV cache hit rate `latest%/total%` (e.g. `98%/88%`), or `-` when unreported. */
+export function fmtCacheHitPair(
+  cacheReported: boolean,
+  totalInput: number,
+  totalCached: number,
+  lastInput: number,
+  lastCached: number,
+): string {
+  if (!cacheReported || totalInput <= 0) return '-';
+  const totalPct = `${Math.round((Math.min(totalCached, totalInput) / totalInput) * 100)}%`;
+  const lastPct = lastInput > 0 ? `${Math.round((Math.min(lastCached, lastInput) / lastInput) * 100)}%` : '-';
+  return `${lastPct}/${totalPct}`;
+}
+
 /** Translate a static UI string with the active wording pack. */
 export const t = (skin: UiSkin, key: WordKey, args?: PhraseArgs): string => tr(skin.words, key, args);
 

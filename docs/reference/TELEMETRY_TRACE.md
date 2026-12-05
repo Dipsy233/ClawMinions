@@ -57,6 +57,7 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | `runId` | 构造时传入的 `runId`（CLI 始终传入） |
 | `completed` | 收到 `runtime.complete`（兼容 `runtime.completed`/`task.completed`）后为 `true` |
 | `usage` | 仅累加带 `usage` 的 `model.*` 事件；含 `inputTokens`、`outputTokens`、`totalTokens` 及云端按需返回的 `cachedInputTokens`、`cacheWriteInputTokens`、`reasoningTokens`（云端未返回时对应可选字段保持 `undefined`） |
+| `lastRequestUsage` | 最近一次非错误且 `inputTokens > 0` 的模型请求 `Usage` 快照，供 CLI `Summary` 行与前端展示 `本轮%/整轮%`（最新单次请求命中率 / 整轮累计命中率，如 `98%/88%`） |
 | `byMinion` / `byModel` | 按事件成员 / 模型别名拆分上述 `usage`；缺相应键时不生成分组 |
 | `promptCharacters` | 累加 `event.data.promptCharacters`（每次成功响应对应请求中 `message.content` 长度之和） |
 | `toolDescriptionCharacters` | 累加 `event.data.toolDescriptionCharacters`（每次成功响应对应能力定义 `JSON.stringify` 长度之和） |

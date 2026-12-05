@@ -373,8 +373,10 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   assert.equal(report.bottlenecks[0]?.step, 2);
   assert.equal(report.cacheDrops.length, 1, 'drop from 2500 -> 500 must be flagged');
   assert.equal(report.cacheDrops[0]?.step, 2);
+  assert.equal(report.totals.lastCacheHitRate, 12.5);
   const text = renderTraceText(report);
   assert.match(text, /ClawMinions Trace: run-t1/);
+  assert.match(text, /cached=3,000 \(12\.5%\/42\.9%\)/);
   assert.match(text, /KV Cache Drops \(1\)/);
   const html = renderTraceHtml(report);
   assert.match(html, /<!doctype html>/i);

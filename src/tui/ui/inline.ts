@@ -15,7 +15,7 @@ import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
 import { truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import { rootId } from '../adapter/reduce.js';
 import { parseLanguage, parseStyle, type WordKey } from '../i18n/words.js';
-import { actorName, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
+import { actorName, fmtCacheHitPair, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
 import { brandGlyph, runMeters, runStatusText, shortenPath, type PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
 import { renderMarkdownLines } from './markdown.js';
@@ -395,7 +395,8 @@ export function renderLiveRegion(
   const cacheReported = members.some(m => m.usage.cacheReported);
   const input = members.reduce((s, m) => s + m.usage.input, 0);
   const cached = members.reduce((s, m) => s + m.usage.cached, 0);
-  const cache = cacheReported && input > 0 ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', Math.round((cached / input) * 100) + '%')}` : '';
+  const hitPair = fmtCacheHitPair(cacheReported, input, cached, v.lastCacheHit?.input ?? 0, v.lastCacheHit?.cached ?? 0);
+  const cache = hitPair !== '-' ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', hitPair)}` : '';
   const tail = ctx.ctrlCArmed
     ? st.bold(t(skin, 'inl.ctrlc'), 'error')
     : ctx.toast

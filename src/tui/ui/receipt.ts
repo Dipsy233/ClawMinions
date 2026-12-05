@@ -1,7 +1,7 @@
 import { isRunCacheSavedKnown, isRunCostKnown, type RunView } from '../model/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
-import { actorName, allTouchedFiles, fmtCost, fmtDur, fmtSec, t } from './format.js';
+import { actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, t } from './format.js';
 import { runStatusText } from './top-bar.js';
 
 export function renderExitReceipt(
@@ -19,7 +19,13 @@ export function renderExitReceipt(
   const totalCached = members.reduce((s, m) => s + m.usage.cached, 0);
   const totalTok = members.reduce((s, m) => s + m.usage.total, 0);
   const cacheReported = members.some(m => m.usage.cacheReported);
-  const hitPct = cacheReported && totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '-';
+  const hitPct = fmtCacheHitPair(
+    cacheReported,
+    totalIn,
+    totalCached,
+    v.lastCacheHit?.input ?? 0,
+    v.lastCacheHit?.cached ?? 0,
+  );
   const costKnown = isRunCostKnown(v);
   const savedKnown = isRunCacheSavedKnown(v);
   const reqs = members.reduce((s, m) => s + m.requests, 0);
@@ -65,7 +71,7 @@ export function renderExitReceipt(
     lines.push(
       `  ${t(skin, 'rc.time', { t: st.bold(fmtDur(wallMs)), m: fmtSec(v.modelMs), p: st.fg('working', speedup) })}` +
       ` │ ${t(skin, 'rc.crew', { n: members.length, r: reqs, tools })}` +
-      ` │ ${t(skin, 'rc.tok', { tok: totalTok.toLocaleString('en-US'), h: cacheReported && totalIn > 0 ? st.fg('done', hitPct) : st.dim('-') })}` +
+      ` │ ${t(skin, 'rc.tok', { tok: totalTok.toLocaleString('en-US'), h: hitPct !== '-' ? st.fg('done', hitPct) : st.dim('-') })}` +
       ` │ ${costPart}${savedPart}`,
     );
     if (options.sourceLabel !== 'mock') {

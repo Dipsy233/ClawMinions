@@ -50,6 +50,8 @@ export interface LedgerSummary {
   restores: number;
   completed: boolean;
   usage: Usage;
+  /** Usage of the latest non-error model request (`inputTokens > 0`), used for instant vs cumulative cache rate display. */
+  lastRequestUsage?: Usage;
   byMinion: Record<string, Usage>;
   byModel: Record<string, Usage>;
   promptCharacters: number;
@@ -138,6 +140,9 @@ export class FileTelemetry implements Telemetry {
     // Usage is counted only at model-response level; turn totals are observational duplicates.
     if (event.usage && type.startsWith('model.')) {
       add(this.ledger.usage, event.usage);
+      if (!type.endsWith('error') && event.usage.inputTokens > 0) {
+        this.ledger.lastRequestUsage = structuredClone(event.usage);
+      }
       if (event.minionId) add(this.ledger.byMinion[event.minionId] ??= zero(), event.usage);
       if (event.model) add(this.ledger.byModel[event.model] ??= zero(), event.usage);
       const price = event.model ? this.prices[event.model] : undefined;
