@@ -71,6 +71,8 @@ export interface AcceptanceGate {
 }
 export interface MinionSpec {
   name: string;
+  /** Optional shared team charter / interface contract injected at the top of the member's static system prompt. */
+  brief?: string;
   instructions: string;
   model: string;
   /** Optional relative POSIX path/glob write boundary (prefix "!" to exclude, e.g. ["packages/query", "!*.test.mjs"]). */
@@ -173,13 +175,21 @@ export interface RetireResult {
   /** IDs of all minions retired by this call (target first, followed by live descendants when recursive:true). */
   retiredIds?: string[];
 }
+export interface SpawnTeamOptions {
+  /** Sleep caller immediately after spawning the team. */
+  stepBack?: boolean;
+  /** Automatically connect all spawned batch members as mutual mailbox contacts (default true). */
+  linkPeers?: boolean;
+  /** Shared team mission & contracts stamped onto every member in this team. */
+  brief?: string;
+}
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
   readonly rootId: string;
   list(): Minion[];
   get(id: string): Minion;
   spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean }): Promise<Minion>;
-  spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]>;
+  spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;

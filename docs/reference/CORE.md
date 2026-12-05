@@ -6,7 +6,7 @@
 
 `JsonObject` 是 `Record<string, unknown>`。`CapabilityGrant` 为 `{name, delegable, deferred?}`；能力定义 `CapabilityDefinition` 为 `{name, description, parameters, readOnly?, bundle?}`，执行签名是 `execute(args, context): Promise<unknown>`。`Message` 含 `id/from/to/content/timestamp` 和可选 `metadata`。`Usage` 含 `inputTokens/outputTokens/totalTokens` 及可选 `cachedInputTokens`/`reasoningTokens`。`ChatMessage` 支持 `content: string | null`、可选结构化多模态部件 `contentParts?: ChatContentPart[]` 与可选 `reasoningContent`。
 
-`MinionSpec` 必须有非空 `name`、字符串 `instructions`、非空 `model`、已注册能力的 `capabilities`；可选 `writablePaths`（相对 POSIX 路径/glob 与 `!` 排除项）、`manager`（ID 或唯一存活名）、`contacts`、`start`（`'now' | 'standby'`）、`waitFor`、`waitMode`（`'all' | 'any'`）、`initialMessage`、`metadata`。运行时扩展为 `Minion`：增加 `id`、可选 `parentId`、字符串 `status`（`idle`/`queued`/`running`/`waiting`/`failed`/`retired`）、`history: ChatMessage[]`，以及 runtime 维护的可选 `note`（最近一次 wake 的最后回复，截到 240 字符）和 `lastError`（最近一次失败，下次成功 wake 清除）。不会从角色名称推导权限或流程。
+`MinionSpec` 必须有非空 `name`、字符串 `instructions`、非空 `model`、已注册能力的 `capabilities`；可选 `brief`（团队公共航令/接口契约）、`writablePaths`（相对 POSIX 路径/glob 与 `!` 排除项）、`manager`（ID 或唯一存活名）、`contacts`、`start`（`'now' | 'standby'`）、`waitFor`、`waitMode`（`'all' | 'any'`）、`initialMessage`、`metadata`。运行时扩展为 `Minion`：增加 `id`、可选 `parentId`、字符串 `status`（`idle`/`queued`/`running`/`waiting`/`failed`/`retired`）、`history: ChatMessage[]`，以及 runtime 维护的可选 `note`（最近一次 wake 的最后回复，截到 240 字符）和 `lastError`（最近一次失败，下次成功 wake 清除）。不会从角色名称推导权限或流程。
 
 `AcceptanceGate` 定义客观验收门禁：`requiredFiles?`、`forbiddenPatterns?`、`protectedPaths?`、`protectedDigests?`、`command?`。
 
@@ -15,7 +15,7 @@
 - `yieldRequested?()`：返回原因（如 `maxTokens`）时 Runner 不再发起新模型请求；
 - `drainMessages?()`：唤醒内实时拉取新入队消息；
 - `checkpoint?(history, text?)`：每步完成后实时持久化历史到 `state.json`；
-- `teamSummary?()`：存在其他存活成员时返回单行同伴状态摘要（含 `contact` 标记与多轮恢复后的文件归属）；
+- `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`deliverer` 交付权标记、`contact` 连通标记、`scope:` 可写领地及已改 `files:`）；
 - `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
 - `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`，未超预警线前返回 `undefined`）；
 - `availableModels?`、`modelHints?`、`deferredBundles?`、`availableSkills?`、`acceptanceGate?`。
@@ -58,9 +58,9 @@ new Runtime({
 
 `maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。`maxTurns` 默认 100，启动新 wake 前检查；已启动的 wake 会完成。
 
-- **建队与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts`；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack? })` 原子创建整支团队，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
-- **聚合等待与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
-- **热重配与自动结算**：`configure(..., { contacts })` 替换非上级双向边并自动保留与 `parentId` 的连接；支持热重配 `waitFor`/`waitMode`，并通过 `reconcileIdleWaiters` 自动结算已提前完工回到 `idle` 的目标，防止跨轮次永久等待死锁。
+- **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
+- **聚合等待、点对点返工与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `org.send` 发起返工并在同轮调用 `org.wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
+- **热重配与自动结算**：`configure(..., { contacts })` 替换非上级双向边并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持热重配 `brief`/`waitFor`/`waitMode`（自动连通新 `waitFor` 目标），并通过 `reconcileIdleWaiters` 自动结算已提前完工回到 `idle` 的目标，防止跨轮次永久等待死锁。
 
 ## 组织能力、延迟包与验收门禁
 

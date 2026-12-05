@@ -32,10 +32,14 @@ export function buildSystemPrompt(
   const scopeLine = context.minion.writablePaths?.length
     ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
     : '';
-  const sections: string[] = [
+  const sections: string[] = [];
+  if (context.minion.brief?.trim()) {
+    sections.push(`Team brief (shared mission & contracts):\n${context.minion.brief.trim()}`);
+  }
+  sections.push(
     context.minion.instructions,
     `${actorLine}\nWorkspace: ${context.workspace}${scopeLine}`,
-  ];
+  );
 
   const protocol: string[] = [
     `Runtime: replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for others' work. Batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant checks.`,
@@ -45,12 +49,14 @@ export function buildSystemPrompt(
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
-      ? ` Prefer handing off execution + org.complete with stepBack:true (${hasTeam ? 'org.spawn(..., stepBack:true) for one cohesive fast worker, or org.spawn_team(..., stepBack:true) for parallel unit owners + a waitFor verifier/integrator' : 'org.spawn(..., stepBack:true)'}) so you sleep at 0 tokens instead of acting as a central hub or calling org.wait when your delegate(s) already own org.complete.`
+      ? (hasTeam
+          ? ' Prefer assembling a complementary crew via org.spawn_team({ brief, members, gate?, stepBack:true })—put shared goals & interface contracts once in brief (crewmates & waitFor peers auto-link as contacts), assign focused scope owners + a waitFor integrator/verifier holding org.complete + org.send + org.wait so you stepBack and sleep at 0 tokens while the crew collaborates and delivers (never outsource a whole task to a single pass-through clone subagent, and never call org.wait after delegating org.complete).'
+          : ' When delegating execution + org.complete, pass stepBack:true so you sleep at 0 tokens instead of acting as a central hub (never call org.wait after delegating org.complete).')
       : '';
     const waitHint = has('org.wait')
-      ? ' Use org.wait only when you need sub-workers\' results to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer (retire unneeded racers via org.retire).'
+      ? ' Use org.spawn / org.spawn_team + org.wait when you need scouts\' or sub-workers\' findings to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer (retire unneeded racers via org.retire).'
       : '';
-    const connectHint = has('org.connect') ? ' Wire peer links via contacts (or org.connect), manager to transfer supervision, and start:"standby" for on-demand specialists.' : '';
+    const connectHint = has('org.connect') ? ' org.spawn_team links batch peers & waitFor dependencies automatically (pass linkPeers:false to isolate); use org.connect for ad-hoc links, manager to transfer supervision, and start:"standby" for on-demand specialists.' : '';
     const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
     protocol.push(
       `Delegation: orient briefly before delegating rather than reading and pre-solving every sub-unit yourself. Give each member a focused scope (one writer per file, optional writablePaths to prevent clobbering or editing read-only specs/tests), grant minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn + org.wait to sub-managers when hierarchical decomposition fits), route model aliases from Available model aliases by role difficulty, and attach an objective gate when clear acceptance criteria exist.${handoffHint}${waitHint}${connectHint}${listHint}`,
@@ -71,9 +77,12 @@ export function buildSystemPrompt(
 
   const hasShell = has('workspace.shell');
   if (hasSend && !hasComplete) {
-    protocol.push('Reporting: if a teammate is awaiting you (waitFor / org.wait), finish by replying concisely without tool calls so your summary flows to them automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
+    protocol.push('Reporting: coordinate directly with connected teammates (marked "contact" in Live teammates) via org.send when aligning cross-scope interfaces or waking a standby peer. When your scope or rework is done: if a teammate is awaiting you (waitFor / org.wait), finish by replying concisely without tool calls so your summary flows to them automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
   } else if (hasComplete) {
-    protocol.push(`Delivery: plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch fixes when needed, and emit any final file write + org.complete together in the same reply${hasSend ? ' (use org.send only for targeted upstream rework, never to echo completion back to an idle manager)' : ''}.`);
+    const reworkHint = hasSend && has('org.wait')
+      ? ' (if an upstream teammate\'s work fails checks, violates contracts, or lies outside your writablePaths, send targeted rework via org.send to that contact and call org.wait({minionIds:[peer]}) in the same reply so they fix it with warm context; never echo completion back to an idle manager)'
+      : (hasSend ? ' (use org.send only for targeted upstream rework, never to echo completion back to an idle manager)' : '');
+    protocol.push(`Delivery: plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch small integration fixes when within your scope, and emit any final file write + org.complete together in the same reply${reworkHint}.`);
   } else if (hasShell) {
     protocol.push('Completion: verify only your assigned scope via workspace.shell (within writablePaths), then reply concisely without tool calls so your summary flows downstream.');
   } else {
@@ -341,6 +350,9 @@ function foldToolCallArguments(call: ToolCall): ToolCall {
   } else if (call.name === 'org.spawn_team' && Array.isArray(obj.members)) {
     folded = {
       ...obj,
+      ...(typeof obj.brief === 'string' && obj.brief.length > 500
+        ? { brief: `${obj.brief.slice(0, 240)}… [folded ${obj.brief.length} chars]` }
+        : {}),
       members: obj.members.map(raw => {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
         const m = raw as Record<string, unknown>;

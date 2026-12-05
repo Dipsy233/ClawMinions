@@ -1351,3 +1351,205 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
   assert.equal(round2Start?.data?.continuedFromPhase, 'completed');
   assert.equal(round2Start?.data?.resumedFrom, 'run-prev');
 });
+
+test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief prefix, exposes scope/deliverer in teamSummary, and runs peer rework loop while root sleeps', async () => {
+  const requestsByActor = new Map<string, number>();
+  const systemPrompts = new Map<string, string>();
+  let apiTeamSummary = '';
+  let uiSawPeerNote = false;
+  let apiReworkStepSawHistory = false;
+  let savedState: JsonObject = {};
+
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? 'unknown';
+      const stepNum = (requestsByActor.get(actor) ?? 0) + 1;
+      requestsByActor.set(actor, stepNum);
+      systemPrompts.set(actor, sys);
+      const tail = req.messages.at(-1)?.content ?? '';
+
+      // 1. Root ("First Mate") spawns a 3-member crew with shared brief & stepBack:true (no manual contacts needed!)
+      if (actor === 'initial') {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'crew-1',
+              name: 'org.spawn_team',
+              arguments: JSON.stringify({
+                brief: 'Shared Contract: parseItem(raw: string) returns { id: string } | null on blank input.',
+                stepBack: true,
+                members: [
+                  {
+                    name: 'api-owner',
+                    model: 'm',
+                    writablePaths: ['src/api/**'],
+                    instructions: 'Implement src/api/parser.ts.',
+                    capabilities: ['org.send'],
+                    initialMessage: 'Build API parser.',
+                  },
+                  {
+                    name: 'ui-owner',
+                    model: 'm',
+                    writablePaths: ['src/ui/**'],
+                    instructions: 'Implement src/ui/view.ts.',
+                    capabilities: ['org.send'],
+                    initialMessage: 'Build UI view.',
+                  },
+                  {
+                    name: 'verifier',
+                    model: 'm',
+                    instructions: 'Verify integration across api & ui and deliver.',
+                    waitFor: ['api-owner', 'ui-owner'],
+                    capabilities: ['org.send', 'org.wait', 'org.complete'],
+                    initialMessage: 'Verify once builders settle.',
+                  },
+                ],
+              }),
+            }],
+          },
+          usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
+        };
+      }
+
+      // 2. api-owner coordinates directly with ui-owner (auto-meshed peer!) on wake 1, and handles rework on wake 2
+      if (actor === 'api-owner') {
+        if (stepNum === 1) {
+          apiTeamSummary = tail;
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [{
+                id: 'api-msg',
+                name: 'org.send',
+                arguments: JSON.stringify({ toId: 'ui-owner', content: 'Exported parseItem signature in src/api/parser.ts:1-8' }),
+              }],
+            },
+            usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
+          };
+        }
+        if (stepNum === 2) {
+          return {
+            message: { role: 'assistant', content: 'Initial API parser written.' },
+            usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
+          };
+        }
+        // Wake 2 (stepNum === 3): targeted rework from verifier arrives with warm history intact!
+        apiReworkStepSawHistory = req.messages.some(m => m.role === 'assistant' && m.content === 'Initial API parser written.')
+          && req.messages.some(m => (m.content ?? '').includes('Fix blank input returning undefined'));
+        return {
+          message: { role: 'assistant', content: 'Fixed blank input to return null in src/api/parser.ts.' },
+          usage: { inputTokens: 18, outputTokens: 6, totalTokens: 24 },
+        };
+      }
+
+      // 3. ui-owner receives horizontal peer message from api-owner and settles
+      if (actor === 'ui-owner') {
+        if (req.messages.some(m => (m.content ?? '').includes('Exported parseItem signature'))) {
+          uiSawPeerNote = true;
+        }
+        return {
+          message: { role: 'assistant', content: 'UI view wired to parseItem.' },
+          usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
+        };
+      }
+
+      // 4. verifier wakes after both settle -> sends targeted rework to api-owner + org.wait(['api-owner']) -> delivers on wake 2
+      if (actor === 'verifier') {
+        if (stepNum === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                {
+                  id: 'rework-send',
+                  name: 'org.send',
+                  arguments: JSON.stringify({ toId: 'api-owner', content: 'Fix blank input returning undefined in src/api/parser.ts' }),
+                },
+                {
+                  id: 'rework-wait',
+                  name: 'org.wait',
+                  arguments: JSON.stringify({ minionIds: ['api-owner'] }),
+                },
+              ],
+            },
+            usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 },
+          };
+        }
+        assert.match(tail, /Fixed blank input to return null/, 'verifier must wake with api-owner rework settlement');
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'done-1',
+              name: 'org.complete',
+              arguments: JSON.stringify({ output: 'Crew delivered after peer rework!' }),
+            }],
+          },
+          usage: { inputTokens: 20, outputTokens: 6, totalTokens: 26 },
+        };
+      }
+      throw new Error(`Unexpected actor: ${actor}`);
+    },
+  };
+
+  const runtime = new Runtime({
+    workspace: process.cwd(),
+    runner: new LlmRunner(adapter),
+    capabilities,
+    persistState: s => { savedState = s; },
+  });
+  await runtime.start(spec('initial'));
+  const outcome = await runtime.run();
+
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.output, 'Crew delivered after peer rework!');
+  assert.equal(requestsByActor.get('initial'), 1, 'First Mate slept at 0 extra requests after org.spawn_team(stepBack:true)');
+  assert.equal(uiSawPeerNote, true, 'auto-linked crewmates exchanged direct horizontal mail');
+  assert.equal(apiReworkStepSawHistory, true, 'specialist handled verifier rework on warm history without waking root');
+
+  // Shared Team brief sits identically at the very top of every crewmate's static system prompt
+  const expectedPrefix = 'Team brief (shared mission & contracts):\nShared Contract: parseItem(raw: string) returns { id: string } | null on blank input.';
+  for (const mate of ['api-owner', 'ui-owner', 'verifier']) {
+    assert.ok(systemPrompts.get(mate)?.startsWith(expectedPrefix), `${mate} system prompt must start with shared Team brief`);
+  }
+
+  // Enriched teamSummary shows peer scopes, waiting targets, and deliverer role
+  assert.match(apiTeamSummary, /"ui-owner" \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
+  assert.match(apiTeamSummary, /"verifier" \([^)]*waiting:api-owner\+ui-owner[^)]*deliverer[^)]*contact/);
+
+  // Persisted state & hydrate preserve minion.brief and crew mesh contacts
+  const hydrated = Runtime.hydrate(savedState, { workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
+  const apiHydrated = hydrated.get('api-owner');
+  assert.equal(apiHydrated.brief, 'Shared Contract: parseItem(raw: string) returns { id: string } | null on blank input.');
+  assert.equal(apiHydrated.contacts?.length, 3, 'api-owner connected to root + ui-owner + verifier');
+});
+
+test('org.spawn_team linkPeers:false isolates siblings while waitFor on spawn/spawnTeam/configure still auto-connects dependencies', async () => {
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
+  const root = await runtime.start(spec('root'));
+  const [a, b, c] = await runtime.spawnTeam(root.id, [
+    spec('sib-a', { start: 'standby', initialMessage: undefined, capabilities: only('org.send') }),
+    spec('sib-b', { start: 'standby', initialMessage: undefined, capabilities: only('org.send') }),
+    spec('verifier-c', { waitFor: ['sib-a'], capabilities: only('org.send') }),
+  ], { linkPeers: false });
+
+  // Siblings are isolated when linkPeers:false
+  assert.throws(() => runtime.send(a!.id, b!.id, 'blocked'), /not connected/i);
+  // But waitFor dependency (verifier-c -> sib-a) is still auto-connected for rework!
+  assert.doesNotThrow(() => runtime.send(c!.id, a!.id, 'rework allowed'));
+
+  // Standalone spawn + configure with waitFor also auto-connects and preserves active waitFor link across contacts patch
+  runtime.send(root.id, b!.id, 'start work');
+  const d = await runtime.spawn(root.id, spec('solo-verifier', { waitFor: [b!.id], capabilities: only('org.send') }));
+  assert.equal(d.status, 'waiting');
+  assert.doesNotThrow(() => runtime.send(d.id, b!.id, 'spawn waitFor auto-connected'));
+  await runtime.configure(root.id, d.id, { contacts: [a!.id] });
+  assert.doesNotThrow(() => runtime.send(d.id, b!.id, 'active waitFor peer preserved across contacts reconfigure'));
+  assert.doesNotThrow(() => runtime.send(d.id, a!.id, 'newly configured contact reachable'));
+});

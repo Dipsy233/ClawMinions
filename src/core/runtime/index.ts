@@ -2,7 +2,7 @@ import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
-  RuntimeOptions, RuntimePort, RuntimeResult, Usage, WaitMode,
+  RuntimeOptions, RuntimePort, RuntimeResult, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
 /**
@@ -210,9 +210,15 @@ export class Runtime implements RuntimePort {
     }
     const { manager: _manager, start: _start, waitFor: _waitFor, waitMode: _waitMode, ...storedSpec } = expanded;
     if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
+    if (storedSpec.brief !== undefined && !storedSpec.brief.trim()) delete storedSpec.brief;
     const child = this.create({ ...storedSpec, ...(expanded.contacts ? { contacts: contactIds } : {}) }, managerId);
     this.mail.connect(managerId, child.minion.id);
     for (const contactId of contactIds) this.mail.connect(child.minion.id, contactId);
+    for (const waitActor of waitActors) {
+      if (waitActor.minion.status !== 'retired' && waitActor.minion.id !== child.minion.id) {
+        this.mail.connect(child.minion.id, waitActor.minion.id);
+      }
+    }
     const spawnData = this.buildSpawnData(child, managerId, actorId, expanded, waitActors.map(t => t.minion.id));
     this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: spawnData });
     if (waitActors.length) {
@@ -226,14 +232,18 @@ export class Runtime implements RuntimePort {
     return this.view(child);
   }
 
-  async spawnTeam(actorId: string, specs: MinionSpec[], options?: { stepBack?: boolean }): Promise<Minion[]> {
+  async spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]> {
     const caller = this.authorize(actorId, 'org.spawn_team');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
+    if (options?.brief !== undefined && typeof options.brief !== 'string') throw new Error('brief must be a string');
+    if (options?.linkPeers !== undefined && typeof options.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
     if (this.actors.size + specs.length > this.limits.maxMinions) {
       this.emit({ type: 'budget.minions', minionId: actorId });
       throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
     }
+    const sharedBrief = options?.brief?.trim() ? options.brief.trim() : undefined;
+    const linkPeers = options?.linkPeers !== false;
     const expandedList = specs.map(spec => ({ ...spec, capabilities: this.registry.expandGrants(spec.capabilities) }));
     const batchNames = new Set<string>();
     for (const item of expandedList) {
@@ -287,6 +297,12 @@ export class Runtime implements RuntimePort {
     for (const item of expandedList) {
       const { manager: _m, start: _s, waitFor: _w, waitMode: _wm, contacts: _c, ...storedSpec } = item;
       if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
+      const memberBrief = storedSpec.brief?.trim() ? storedSpec.brief.trim() : undefined;
+      const mergedBrief = sharedBrief && memberBrief && sharedBrief !== memberBrief
+        ? `${sharedBrief}\n\n${memberBrief}`
+        : (memberBrief ?? sharedBrief);
+      if (mergedBrief) storedSpec.brief = mergedBrief;
+      else delete storedSpec.brief;
       const actor = this.create(storedSpec, actorId);
       created.push({ actor, spec: item });
       byName.set(item.name, actor);
@@ -297,8 +313,15 @@ export class Runtime implements RuntimePort {
       return requireLive ? this.liveActor(ref) : this.actor(ref);
     };
 
-    // Phase 2: Assign final managers (parentId), wire all bidirectional links, and pre-mark waitFor statuses
+    // Phase 2: Assign final managers (parentId), wire crew mesh + explicit + waitFor links, and pre-mark waitFor statuses
     // so arbitrary forward or chained waitFor references resolve cleanly regardless of array order.
+    if (linkPeers && created.length > 1) {
+      for (let i = 0; i < created.length; i++) {
+        for (let j = i + 1; j < created.length; j++) {
+          this.mail.connect(created[i]!.actor.minion.id, created[j]!.actor.minion.id);
+        }
+      }
+    }
     const resolvedManagers = new Map<string, string>();
     const resolvedWaits = new Map<string, Actor[]>();
     for (const { actor, spec } of created) {
@@ -317,6 +340,9 @@ export class Runtime implements RuntimePort {
         if (target.minion.id === actor.minion.id || seenWait.has(target.minion.id)) continue;
         seenWait.add(target.minion.id);
         waitActors.push(target);
+        if (target.minion.status !== 'retired') {
+          this.mail.connect(actor.minion.id, target.minion.id);
+        }
       }
       resolvedWaits.set(actor.minion.id, waitActors);
       if (waitActors.length) actor.minion.status = 'waiting';
@@ -378,12 +404,20 @@ export class Runtime implements RuntimePort {
     const liveParent = target.minion.parentId && this.actors.get(target.minion.parentId)?.minion.status !== 'retired'
       ? [target.minion.parentId]
       : [];
+    const liveWaitIds = (waitActors
+      ? waitActors.map(peer => peer.minion.id)
+      : [...(target.waitingFor ?? [])]
+    ).filter(id => this.actors.get(id)?.minion.status !== 'retired' && id !== resolvedId);
     const contactIds = expandedPatch.contacts
-      ? [...new Set([...liveParent, ...expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id)].filter(id => id !== resolvedId))]
+      ? [...new Set([...liveParent, ...liveWaitIds, ...expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id)].filter(id => id !== resolvedId))]
       : undefined;
     // Only declared specification fields may change; never spread untrusted ID/status/history.
     for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
       if (expandedPatch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(expandedPatch[key]) });
+    }
+    if (expandedPatch.brief !== undefined) {
+      if (expandedPatch.brief.trim()) target.minion.brief = expandedPatch.brief.trim();
+      else delete target.minion.brief;
     }
     if (expandedPatch.writablePaths !== undefined) {
       if (expandedPatch.writablePaths.length) target.minion.writablePaths = structuredClone(expandedPatch.writablePaths);
@@ -391,6 +425,11 @@ export class Runtime implements RuntimePort {
     }
     if (contactIds) this.mail.replaceContacts(resolvedId, contactIds);
     if (waitActors) {
+      for (const peer of waitActors) {
+        if (peer.minion.status !== 'retired' && peer.minion.id !== resolvedId) {
+          this.mail.connect(resolvedId, peer.minion.id);
+        }
+      }
       if (waitActors.length) {
         const prompt = expandedPatch.initialMessage ?? (this.mail.pending(resolvedId) === 0 ? 'Continue with your updated instructions.' : undefined);
         this.armWaitFor(target, waitActors, expandedPatch.waitMode, prompt, actorId, true);
@@ -1013,11 +1052,24 @@ export class Runtime implements RuntimePort {
         teamSummary: (): string | undefined => {
           const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
           if (!peers.length) return undefined;
-          const items = peers.slice(0, 12).map(({ minion }) => {
+          const items = peers.slice(0, 12).map(other => {
+            const { minion } = other;
             const pending = runtime.mail.pending(minion.id);
             const parts: string[] = [minion.status];
+            if (other.waitingFor?.size) {
+              const waitNames = [...other.waitingFor]
+                .slice(0, 3)
+                .map(wid => clip(runtime.actors.get(wid)?.minion.name ?? wid, 20));
+              parts.push(`waiting:${waitNames.join('+')}${other.waitingFor.size > 3 ? `+${other.waitingFor.size - 3}` : ''}`);
+            }
             if (pending) parts.push(`${pending} queued`);
+            if (minion.id !== runtime.root && minion.capabilities.some(g => g.name === 'org.complete')) {
+              parts.push('deliverer');
+            }
             if (runtime.mail.connected(id, minion.id)) parts.push('contact');
+            if (minion.writablePaths?.length) {
+              parts.push(`scope: ${minion.writablePaths.slice(0, 2).join(', ')}${minion.writablePaths.length > 2 ? ` +${minion.writablePaths.length - 2}` : ''}`);
+            }
             const files = runtime.filesOf(minion.id);
             if (files.length) parts.push(`files: ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`);
             return `${minion.id} "${clip(minion.name, 30)}" (${parts.join(', ')})`;
@@ -1355,6 +1407,7 @@ export class Runtime implements RuntimePort {
       ...(spec.start === 'standby' ? { start: 'standby' } : {}),
       ...(waitForIds.length ? { waitFor: waitForIds, ...(spec.waitMode === 'any' ? { waitMode: 'any' } : {}) } : {}),
       ...(parentId === null && spec.initialMessage !== undefined ? { initialMessage: spec.initialMessage } : {}),
+      ...(actor.minion.brief ? { briefPreview: actor.minion.brief.slice(0, 300) } : {}),
       instructionsPreview: actor.minion.instructions.slice(0, 500),
     };
   }
@@ -1401,6 +1454,9 @@ export class Runtime implements RuntimePort {
   private validateSpec(spec: MinionSpec): void {
     if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {
       throw new Error('Minion requires a name, model and instructions');
+    }
+    if (spec.brief !== undefined && typeof spec.brief !== 'string') {
+      throw new Error('Minion brief must be a string');
     }
     if (spec.writablePaths !== undefined) {
       if (!Array.isArray(spec.writablePaths) || spec.writablePaths.some(p => typeof p !== 'string' || !p.trim())) {
