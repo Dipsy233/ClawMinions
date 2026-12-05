@@ -2,9 +2,24 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { OpenAIAdapter, ModelRequestError, redactSecrets } from '../src/adapters/llm/index.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MultiProtocolAdapter,
+  OpenAIAdapter,
+  ModelRequestError,
+  SUPPORTED_MODEL_PROTOCOLS,
+  normalizeModelProtocol,
+  redactSecrets,
+  resolveProtocolEndpoint,
+} from '../src/adapters/llm/index.js';
+import { FileTelemetry } from '../src/adapters/telemetry/index.js';
+import { createOrgCapabilities } from '../src/capabilities/org/index.js';
+import { validateModelsMap } from '../src/cli/config.js';
+import { Runtime } from '../src/core/runtime/index.js';
 import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../src/runners/llm-loop/index.js';
-import type { RunnerContext } from '../src/core/types/index.js';
+import type { Capability, ChatMessage, ModelAdapter, RunnerContext } from '../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
   return { minion: { id: 'm0', name: 'arbitrary', instructions: 'Be useful', model: 'cheap-custom', capabilities: [], status: 'running', history: [] }, messages: [{ id: 'msg', from: 'user', to: 'm0', content: 'Read file', timestamp: new Date().toISOString() }], history: [], capabilities: [{ name: 'workspace.read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } }], workspace: process.cwd(), signal: new AbortController().signal, invoke, emit: () => {} };
@@ -824,4 +839,584 @@ test('LlmRunner emits tool.start before tool execution and OpenAIAdapter classif
   assert.equal(retryKinds.length, 2, '401 auth error must not retry');
   assert.deepEqual(errorEvents[1], { kind: 'auth', status: 401 });
 });
+
+test('normalizeModelProtocol, resolveProtocolEndpoint, validateModelsMap, and preflight validate all supported protocols', () => {
+  assert.equal(MultiProtocolAdapter, OpenAIAdapter);
+  assert.deepEqual(SUPPORTED_MODEL_PROTOCOLS, ['openai-chat', 'openai-responses', 'anthropic-messages', 'google-gemini']);
+
+  assert.equal(normalizeModelProtocol(undefined), 'openai-chat');
+  assert.equal(normalizeModelProtocol('openaichat'), 'openai-chat');
+  assert.equal(normalizeModelProtocol('openai-completions'), 'openai-chat');
+  assert.equal(normalizeModelProtocol('openairesponses'), 'openai-responses');
+  assert.equal(normalizeModelProtocol('openai-responses'), 'openai-responses');
+  assert.equal(normalizeModelProtocol('responses'), 'openai-responses');
+  assert.equal(normalizeModelProtocol('anthropicmessages'), 'anthropic-messages');
+  assert.equal(normalizeModelProtocol('anthropic-messages'), 'anthropic-messages');
+  assert.equal(normalizeModelProtocol('anthropic'), 'anthropic-messages');
+  assert.equal(normalizeModelProtocol('googlegemini'), 'google-gemini');
+  assert.equal(normalizeModelProtocol('google-generative-ai'), 'google-gemini');
+  assert.equal(normalizeModelProtocol('gemini'), 'google-gemini');
+  assert.throws(() => normalizeModelProtocol('soap-xml'), /Unsupported model protocol "soap-xml"/);
+
+  assert.equal(resolveProtocolEndpoint('openai-chat', undefined).href, 'https://api.openai.com/v1/chat/completions');
+  assert.equal(resolveProtocolEndpoint('openai-responses', undefined).href, 'https://api.openai.com/v1/responses');
+  assert.equal(resolveProtocolEndpoint('openai-responses', 'https://api.openai.com').href, 'https://api.openai.com/v1/responses');
+  assert.equal(resolveProtocolEndpoint('anthropic-messages', undefined).href, 'https://api.anthropic.com/v1/messages');
+  assert.equal(resolveProtocolEndpoint('anthropic-messages', 'https://api.anthropic.com').href, 'https://api.anthropic.com/v1/messages');
+  assert.equal(resolveProtocolEndpoint('anthropic-messages', 'https://open.bigmodel.cn/api/anthropic').href, 'https://open.bigmodel.cn/api/anthropic/v1/messages');
+  assert.equal(resolveProtocolEndpoint('anthropic-messages', 'https://open.bigmodel.cn/api/anthropic/v1').href, 'https://open.bigmodel.cn/api/anthropic/v1/messages');
+  assert.equal(
+    resolveProtocolEndpoint('google-gemini', undefined, 'models/gemini-2.5-pro', true).href,
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+  );
+  assert.equal(
+    resolveProtocolEndpoint('google-gemini', 'https://generativelanguage.googleapis.com', 'gemini-2.5-flash', false).href,
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
+  );
+
+  validateModelsMap({
+    a: { model: 'gpt-4.1', protocol: 'openaichat', maxTokens: 4096 },
+    b: { model: 'gpt-5', protocol: 'openairesponses' },
+    c: { model: 'claude-sonnet-4-5', protocol: 'anthropicmessages', maxTokens: 8192 },
+    d: { model: 'gemini-2.5-pro', protocol: 'gemini' },
+  }, 'a');
+  assert.throws(() => validateModelsMap({ bad: { model: 'x', protocol: 'unknown-proto' } }), /Unsupported model protocol/);
+  assert.throws(() => validateModelsMap({ bad: { model: 'x', maxTokens: 0 } }), /maxTokens must be a positive integer/);
+
+  const preflightProblems = new OpenAIAdapter({
+    badProto: { model: 'x', protocol: 'not-a-proto' },
+    okAnthropic: { model: 'claude-sonnet-4-5', protocol: 'anthropicmessages', apiKey: 'sk-ant-test' },
+  }).preflight();
+  assert.equal(preflightProblems.length, 1);
+  assert.match(preflightProblems[0]!, /badProto: Unsupported model protocol/);
+});
+
+test('openai-responses protocol supports SSE streaming, flat tools, reasoning replay, cloud cached_tokens, and incomplete max_output_tokens self-healing', async t => {
+  const requests: Array<{ path?: string; auth?: string; body: any }> = [];
+  let hit = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    requests.push({ path: req.url, auth: req.headers.authorization, body });
+    hit++;
+    if (hit === 1) {
+      const toolName = body.tools[0].name;
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      res.write(`event: response.created\ndata: ${JSON.stringify({ type: 'response.created', response: { id: 'resp_1', status: 'in_progress' } })}\n\n`);
+      res.write(`event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [] } })}\n\n`);
+      res.write(`event: response.reasoning_summary_text.delta\ndata: ${JSON.stringify({ type: 'response.reasoning_summary_text.delta', output_index: 0, delta: 'Inspecting notes ' })}\n\n`);
+      res.write(`event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { id: 'rs_1', type: 'reasoning', summary: [{ type: 'summary_text', text: 'Inspecting notes' }], encrypted_content: 'enc_blob_1' } })}\n\n`);
+      res.write(`event: response.output_item.added\ndata: ${JSON.stringify({ type: 'response.output_item.added', output_index: 1, item: { id: 'fc_1', type: 'function_call', call_id: 'call_resp_1', name: toolName, arguments: '' } })}\n\n`);
+      res.write(`event: response.function_call_arguments.delta\ndata: ${JSON.stringify({ type: 'response.function_call_arguments.delta', output_index: 1, delta: '{"path":' })}\n\n`);
+      res.write(`event: response.function_call_arguments.delta\ndata: ${JSON.stringify({ type: 'response.function_call_arguments.delta', output_index: 1, delta: '"spec.md"}' })}\n\n`);
+      res.write(`event: response.output_item.done\ndata: ${JSON.stringify({ type: 'response.output_item.done', output_index: 1, item: { id: 'fc_1', type: 'function_call', call_id: 'call_resp_1', name: toolName, arguments: '{"path":"spec.md"}' } })}\n\n`);
+      res.write(`event: response.completed\ndata: ${JSON.stringify({
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          output: [],
+          usage: {
+            input_tokens: 200,
+            input_tokens_details: { cached_tokens: 128 },
+            output_tokens: 45,
+            output_tokens_details: { reasoning_tokens: 20 },
+            total_tokens: 245,
+          },
+        },
+      })}\n\n`);
+      res.end();
+      return;
+    }
+    if (hit === 2) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        id: 'resp_2',
+        status: 'incomplete',
+        incomplete_details: { reason: 'max_output_tokens' },
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'truncated...' }] }],
+        usage: { input_tokens: 220, input_tokens_details: { cached_tokens: 192 }, output_tokens: 100, total_tokens: 320 },
+      }));
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      id: 'resp_3',
+      status: 'completed',
+      output: [{ type: 'message', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'Responses done.' }] }],
+      usage: { input_tokens: 250, input_tokens_details: { cached_tokens: 192 }, output_tokens: 15, total_tokens: 265 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+
+  const adapter = new OpenAIAdapter({
+    resp: {
+      model: 'gpt-5-mini',
+      protocol: 'openairesponses',
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      apiKey: 'resp-key-1234',
+      thinkingLevel: 'high',
+      maxTokens: 2048,
+    },
+  });
+  const base = context(async (_name, args) => ({ ok: true, read: args.path }));
+  const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
+    ...base,
+    minion: { ...base.minion, model: 'resp' },
+    messages: [],
+    history: [{
+      role: 'user',
+      content: 'Check spec and screenshot',
+      contentParts: [
+        { type: 'text', text: 'Check spec and screenshot' },
+        { type: 'image_url', image_url: { url: 'https://example.test/screen.png', detail: 'high' } },
+      ],
+    }],
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.text, 'Responses done.');
+  assert.equal(requests.length, 3);
+  assert.equal(requests[0]!.path, '/v1/responses');
+  assert.equal(requests[0]!.auth, 'Bearer resp-key-1234');
+  assert.equal(requests[0]!.body.store, false);
+  assert.equal(requests[0]!.body.max_output_tokens, 2048);
+  assert.deepEqual(requests[0]!.body.reasoning, { effort: 'high', summary: 'auto' });
+  assert.equal(requests[0]!.body.tools[0].name, 'workspace__read');
+  assert.equal(requests[0]!.body.tools[0].function, undefined, 'Responses API uses flat tool definitions');
+  assert.equal(requests[0]!.body.input[1].content[1].type, 'input_image');
+
+  // Step 2 replays encrypted reasoning + function_call + function_call_output within active turn
+  const step2Input = requests[1]!.body.input as any[];
+  assert.ok(step2Input.some(i => i.type === 'reasoning' && i.encrypted_content === 'enc_blob_1'));
+  assert.ok(step2Input.some(i => i.type === 'function_call' && i.call_id === 'call_resp_1' && i.name === 'workspace__read'));
+  assert.ok(step2Input.some(i => i.type === 'function_call_output' && i.call_id === 'call_resp_1' && /spec\.md/.test(i.output)));
+
+  // Usage sums all 3 calls (245 + 320 truncated + 265 recovery = 830 total, 512 cached, 20 reasoning)
+  assert.equal(result.usage?.totalTokens, 830);
+  assert.equal(result.usage?.cachedInputTokens, 512);
+  assert.equal(result.usage?.reasoningTokens, 20);
+});
+
+test('anthropic-messages protocol handles event/data SSE, x-api-key, cache_control, signed thinking replay, merged tool_result blocks, and max_tokens truncation', async t => {
+  const requests: Array<{ path?: string; headers: Record<string, string | string[] | undefined>; body: any }> = [];
+  let hit = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    requests.push({
+      path: req.url,
+      headers: {
+        xApiKey: req.headers['x-api-key'],
+        anthropicVersion: req.headers['anthropic-version'],
+        authorization: req.headers.authorization,
+      },
+      body: JSON.parse(raw),
+    });
+    hit++;
+    if (hit === 1) {
+      const readWire = requests[0]!.body.tools[0].name;
+      const listWire = requests[0]!.body.tools[1].name;
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      res.write(`event: message_start\ndata: ${JSON.stringify({
+        type: 'message_start',
+        message: {
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          content: [],
+          usage: { input_tokens: 80, cache_read_input_tokens: 400, cache_creation_input_tokens: 120, output_tokens: 1 },
+        },
+      })}\n\n`);
+      res.write(`event: ping\ndata: {"type":"ping"}\n\n`);
+      res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } })}\n\n`);
+      res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'Read both first.' } })}\n\n`);
+      res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 0, delta: { type: 'signature_delta', signature: 'sig_anth_99' } })}\n\n`);
+      res.write(`event: content_block_stop\ndata: {"type":"content_block_stop","index":0}\n\n`);
+      res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_read', name: readWire, input: {} } })}\n\n`);
+      res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":' } })}\n\n`);
+      res.write(`event: content_block_delta\ndata: ${JSON.stringify({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '"readme.md"}' } })}\n\n`);
+      res.write(`event: content_block_stop\ndata: {"type":"content_block_stop","index":1}\n\n`);
+      // Zero-argument tool_use with empty partial_json
+      res.write(`event: content_block_start\ndata: ${JSON.stringify({ type: 'content_block_start', index: 2, content_block: { type: 'tool_use', id: 'toolu_list', name: listWire, input: {} } })}\n\n`);
+      res.write(`event: content_block_stop\ndata: {"type":"content_block_stop","index":2}\n\n`);
+      res.write(`event: message_delta\ndata: ${JSON.stringify({
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use' },
+        usage: { output_tokens: 35, output_tokens_details: { thinking_tokens: 12 } },
+      })}\n\n`);
+      res.write(`event: message_stop\ndata: {"type":"message_stop"}\n\n`);
+      res.end();
+      return;
+    }
+    if (hit === 2) {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({
+        id: 'msg_2',
+        type: 'message',
+        role: 'assistant',
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: 'cut off' }],
+        usage: { input_tokens: 100, cache_read_input_tokens: 500, output_tokens: 50 },
+      }));
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      id: 'msg_3',
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'Anthropic complete.' }],
+      usage: { input_tokens: 110, cache_read_input_tokens: 500, output_tokens: 20 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+
+  const adapter = new OpenAIAdapter({
+    claude: {
+      model: 'claude-sonnet-4-5',
+      protocol: 'anthropicmessages',
+      // Verify custom gateway base without /v1 appends /v1/messages cleanly
+      baseUrl: `http://127.0.0.1:${addr.port}/api/anthropic`,
+      apiKey: 'sk-ant-api03-fixture1234',
+      thinkingLevel: 'medium',
+      maxTokens: 2048,
+    },
+  });
+  const executed: string[] = [];
+  const base = context(async (name, args) => {
+    executed.push(`${name}:${JSON.stringify(args)}`);
+    return { ok: true, name };
+  });
+  const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
+    ...base,
+    minion: { ...base.minion, model: 'claude' },
+    capabilities: [
+      { name: 'workspace.read', description: 'read', readOnly: true, parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+      { name: 'workspace.list', description: 'list', readOnly: true, parameters: { type: 'object', properties: {} } },
+    ],
+    messages: [],
+    history: [{
+      role: 'user',
+      content: 'Analyze image and repo',
+      contentParts: [
+        { type: 'text', text: 'Analyze image and repo' },
+        { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } },
+      ],
+    }],
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.text, 'Anthropic complete.');
+  assert.deepEqual(executed, ['workspace.read:{"path":"readme.md"}', 'workspace.list:{}']);
+  assert.equal(requests[0]!.path, '/api/anthropic/v1/messages');
+  assert.equal(requests[0]!.headers.xApiKey, 'sk-ant-api03-fixture1234');
+  assert.equal(requests[0]!.headers.anthropicVersion, '2023-06-01');
+  assert.equal(requests[0]!.headers.authorization, undefined);
+  // maxTokens (2048) <= medium budget (4096) auto-bumps max_tokens above budget_tokens
+  assert.deepEqual(requests[0]!.body.thinking, { type: 'enabled', budget_tokens: 4096 });
+  assert.equal(requests[0]!.body.max_tokens, 8192);
+  // Automatic cloud prompt caching breakpoints on system, last tool, and last user block
+  assert.deepEqual(requests[0]!.body.system[0].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(requests[0]!.body.tools[1].cache_control, { type: 'ephemeral' });
+  assert.equal(requests[0]!.body.messages[0].content[1].type, 'image');
+  assert.equal(requests[0]!.body.messages[0].content[1].source.media_type, 'image/png');
+  assert.deepEqual(requests[0]!.body.messages[0].content[1].cache_control, { type: 'ephemeral' });
+
+  // Step 2: assistant replays signed thinking + 2 tool_use blocks; 2 tool outputs merge into ONE user message!
+  const step2Msgs = requests[1]!.body.messages as any[];
+  assert.deepEqual(step2Msgs.map(m => m.role), ['user', 'assistant', 'user']);
+  assert.equal(step2Msgs[1].content[0].type, 'thinking');
+  assert.equal(step2Msgs[1].content[0].signature, 'sig_anth_99');
+  assert.equal(step2Msgs[2].content.length, 2, 'consecutive tool results must merge into one Anthropic user message');
+  assert.equal(step2Msgs[2].content[0].type, 'tool_result');
+  assert.equal(step2Msgs[2].content[1].type, 'tool_result');
+
+  // Anthropic inputTokens = uncached + cache_read + cache_creation:
+  // Hit 1: (80+400+120)=600 in + 35 out = 635; Hit 2 (truncated): (100+500)=600 in + 50 out = 650; Hit 3: (110+500)=610 in + 20 out = 630
+  assert.equal(result.usage?.inputTokens, 1810);
+  assert.equal(result.usage?.cachedInputTokens, 1400);
+  assert.equal(result.usage?.cacheWriteInputTokens, 120);
+  assert.equal(result.usage?.outputTokens, 105);
+  assert.equal(result.usage?.reasoningTokens, 12);
+  assert.equal(result.usage?.totalTokens, 1915);
+});
+
+test('google-gemini protocol streams SSE chunks, strips $schema, preserves thoughtSignature across tool turns, and parses usageMetadata', async t => {
+  const requests: Array<{ path?: string; apiKeyHeader?: string | string[]; body: any }> = [];
+  let hit = 0;
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    requests.push({
+      path: req.url,
+      apiKeyHeader: req.headers['x-goog-api-key'],
+      body: JSON.parse(raw),
+    });
+    hit++;
+    if (hit === 1) {
+      const fnName = requests[0]!.body.tools[0].functionDeclarations[0].name;
+      res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+      res.write(`data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'Need to inspect file.', thought: true, thoughtSignature: 'c2lnX3Rob3VnaHQ=' }] } }],
+      })}\r\n\r\n`);
+      res.write(`data: ${JSON.stringify({
+        candidates: [{
+          content: {
+            role: 'model',
+            parts: [{ functionCall: { id: 'gem_tc_1', name: fnName, args: { path: 'index.ts' } }, thoughtSignature: 'c2lnX2NhbGw=' }],
+          },
+          finishReason: 'STOP',
+        }],
+        usageMetadata: {
+          promptTokenCount: 300,
+          cachedContentTokenCount: 200,
+          candidatesTokenCount: 18,
+          thoughtsTokenCount: 12,
+          totalTokenCount: 330,
+        },
+      })}\r\n\r\n`);
+      res.end();
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      candidates: [{ content: { role: 'model', parts: [{ text: 'Gemini verified.' }] }, finishReason: 'STOP' }],
+      usageMetadata: { promptTokenCount: 340, cachedContentTokenCount: 280, candidatesTokenCount: 10, totalTokenCount: 350 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+
+  const adapter = new OpenAIAdapter({
+    gem: {
+      model: 'gemini-3-flash-preview',
+      protocol: 'google-gemini',
+      baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+      apiKey: 'AIzaSyFixtureKey1234567890',
+      thinkingLevel: 'high',
+      maxTokens: 4096,
+    },
+  });
+  const base = context(async (_name, args) => ({ content: `loaded ${String(args.path)}` }));
+  const result = await new LlmRunner(adapter).run({
+    ...base,
+    minion: { ...base.minion, model: 'gem' },
+    capabilities: [{
+      name: 'workspace.read',
+      description: 'Read file',
+      parameters: { $schema: 'https://json-schema.org/draft/2020-12/schema', type: 'object', additionalProperties: false, properties: { path: { type: 'string' } } },
+    }],
+  });
+
+  assert.equal(result.error, undefined);
+  assert.equal(result.text, 'Gemini verified.');
+  assert.equal(requests[0]!.path, '/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse');
+  assert.equal(requests[0]!.apiKeyHeader, 'AIzaSyFixtureKey1234567890');
+  assert.ok(requests[0]!.body.systemInstruction.parts[0].text.length > 0);
+  assert.equal(requests[0]!.body.tools[0].functionDeclarations[0].parameters.$schema, undefined);
+  assert.equal(requests[0]!.body.tools[0].functionDeclarations[0].parameters.additionalProperties, undefined);
+  assert.deepEqual(requests[0]!.body.generationConfig, {
+    maxOutputTokens: 4096,
+    thinkingConfig: { includeThoughts: true, thinkingLevel: 'HIGH' },
+  });
+
+  // Step 2 replays thoughtSignature on both thought part and functionCall part, plus functionResponse
+  const step2Contents = requests[1]!.body.contents as any[];
+  assert.deepEqual(step2Contents.map(c => c.role), ['user', 'model', 'user']);
+  assert.equal(step2Contents[1].parts[0].thought, true);
+  assert.equal(step2Contents[1].parts[0].thoughtSignature, 'c2lnX3Rob3VnaHQ=');
+  assert.equal(step2Contents[1].parts[1].functionCall.name, 'workspace__read');
+  assert.equal(step2Contents[1].parts[1].thoughtSignature, 'c2lnX2NhbGw=');
+  assert.equal(step2Contents[2].parts[0].functionResponse.name, 'workspace__read');
+  assert.equal(step2Contents[2].parts[0].functionResponse.id, 'gem_tc_1');
+
+  assert.deepEqual(result.usage, {
+    inputTokens: 640,
+    outputTokens: 40,
+    totalTokens: 680,
+    cachedInputTokens: 480,
+    reasoningTokens: 12,
+  });
+});
+
+test('mixed-protocol team runs anthropic-messages planner, openaichat worker, and openairesponses coordinator in one Runtime session', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-mixed-proto-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const seenPaths: string[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    seenPaths.push(req.url ?? '');
+    res.setHeader('content-type', 'application/json');
+
+    // 1. Anthropic planner -> spawns openaichat worker + openairesponses coordinator with stepBack:true
+    if (req.url === '/v1/messages') {
+      const spawnTeamWire = body.tools.find((tool: any) => tool.name.includes('spawn_team')).name;
+      res.end(JSON.stringify({
+        id: 'msg_plan',
+        type: 'message',
+        role: 'assistant',
+        stop_reason: 'tool_use',
+        content: [{
+          type: 'tool_use',
+          id: 'toolu_team_1',
+          name: spawnTeamWire,
+          input: {
+            stepBack: true,
+            members: [
+              {
+                name: 'builder',
+                model: 'worker-chat',
+                instructions: 'Implement module',
+                capabilities: [],
+              },
+              {
+                name: 'verifier',
+                model: 'coord-responses',
+                instructions: 'Deliver final output',
+                waitFor: ['builder'],
+                capabilities: [{ name: 'org.complete', delegable: false }],
+              },
+            ],
+          },
+        }],
+        usage: { input_tokens: 100, cache_read_input_tokens: 400, output_tokens: 50 },
+      }));
+      return;
+    }
+
+    // 2. OpenAI Chat worker -> replies with completed summary
+    if (req.url === '/v1/chat/completions') {
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'Module built cleanly.' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 200, completion_tokens: 30, total_tokens: 230, prompt_tokens_details: { cached_tokens: 150 } },
+      }));
+      return;
+    }
+
+    // 3. OpenAI Responses coordinator -> wakes on builder settlement and calls org.complete
+    if (req.url === '/v1/responses') {
+      const hasToolOutput = body.input.some((item: any) => item.type === 'function_call_output');
+      if (!hasToolOutput) {
+        const completeWire = body.tools.find((tool: any) => tool.name.includes('complete')).name;
+        res.end(JSON.stringify({
+          id: 'resp_coord_1',
+          status: 'completed',
+          output: [{
+            type: 'function_call',
+            call_id: 'call_complete_1',
+            name: completeWire,
+            arguments: JSON.stringify({ output: 'Mixed-protocol team delivered!' }),
+          }],
+          usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 200 }, output_tokens: 25, total_tokens: 325 },
+        }));
+      } else {
+        res.end(JSON.stringify({
+          id: 'resp_coord_2',
+          status: 'completed',
+          output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] }],
+          usage: { input_tokens: 50, output_tokens: 5, total_tokens: 55 },
+        }));
+      }
+      return;
+    }
+    res.statusCode = 404;
+    res.end('not found');
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+  const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+  const models = {
+    'planner-anthropic': {
+      model: 'claude-sonnet-4-5',
+      protocol: 'anthropicmessages',
+      baseUrl,
+      apiKey: 'sk-ant-test-key',
+      stream: false,
+      inputCostPerMillion: 3,
+      cachedInputCostPerMillion: 0.3,
+      outputCostPerMillion: 15,
+    },
+    'coord-responses': {
+      model: 'gpt-5-mini',
+      protocol: 'openairesponses',
+      baseUrl,
+      apiKey: 'sk-oai-test-key',
+      stream: false,
+      inputCostPerMillion: 1,
+      cachedInputCostPerMillion: 0.1,
+      outputCostPerMillion: 4,
+    },
+    'worker-chat': {
+      model: 'deepseek-chat',
+      protocol: 'openaichat',
+      baseUrl,
+      apiKey: 'sk-ds-test-key',
+      stream: false,
+      // Intentionally omit pricing on worker-chat to verify partial pricing tracking alongside multi-protocol cloud cache
+    },
+  };
+
+  const telemetry = new FileTelemetry(dir, models, undefined, { runId: 'mixed-proto-run' });
+  const adapter = new OpenAIAdapter(models);
+  const orgCaps = createOrgCapabilities();
+  const runtime = new Runtime({
+    workspace: dir,
+    runner: new LlmRunner(adapter),
+    capabilities: orgCaps,
+    telemetry,
+    validModels: Object.keys(models),
+  });
+  await runtime.start({
+    name: 'architect',
+    model: 'planner-anthropic',
+    instructions: 'Coordinate team',
+    capabilities: orgCaps.map(c => ({ name: c.name, delegable: true })),
+    initialMessage: 'Ship feature across mixed protocols',
+  });
+  const outcome = await runtime.run();
+  const ledger = telemetry.finish();
+
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.output, 'Mixed-protocol team delivered!');
+  assert.deepEqual(new Set(seenPaths), new Set(['/v1/messages', '/v1/chat/completions', '/v1/responses']));
+  assert.equal(ledger.pricingConfigured, false, 'worker-chat omitted pricing so run-level pricingConfigured is false');
+  assert.equal(ledger.estimatedCost, null);
+  assert.equal(ledger.byModel['planner-anthropic']?.cachedInputTokens, 400);
+  assert.equal(ledger.byModel['worker-chat']?.cachedInputTokens, 150);
+  assert.equal(ledger.byModel['coord-responses']?.cachedInputTokens, 200);
+  assert.equal(ledger.usage.cachedInputTokens, 750);
+
+  // When worker-chat also sets pricing, telemetry.setPrices computes exact cross-protocol USD cost + savedCacheCost
+  telemetry.setPrices({
+    ...models,
+    'worker-chat': {
+      ...models['worker-chat'],
+      inputCostPerMillion: 0.5,
+      cachedInputCostPerMillion: 0.05,
+      outputCostPerMillion: 2,
+    },
+  });
+  // Re-check summary when prices are configured for all aliases
+  const pricedTelemetry = new FileTelemetry(join(dir, 'priced'), {
+    ...models,
+    'worker-chat': { ...models['worker-chat'], inputCostPerMillion: 0.5, cachedInputCostPerMillion: 0.05, outputCostPerMillion: 2 },
+  });
+  pricedTelemetry.emit({ type: 'model.complete', model: 'planner-anthropic', usage: ledger.byModel['planner-anthropic'] });
+  pricedTelemetry.emit({ type: 'model.complete', model: 'worker-chat', usage: ledger.byModel['worker-chat'] });
+  pricedTelemetry.emit({ type: 'model.complete', model: 'coord-responses', usage: ledger.byModel['coord-responses'] });
+  const pricedSummary = pricedTelemetry.summary();
+  assert.equal(pricedSummary.pricingConfigured, true);
+  assert.ok((pricedSummary.estimatedCost ?? 0) > 0);
+  assert.ok((pricedSummary.savedCacheCost ?? 0) > 0);
+});
+
 

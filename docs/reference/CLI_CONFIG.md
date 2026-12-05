@@ -98,13 +98,15 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `defaultModel` | 必填非空字符串；`models` 中必须有对应的真值条目；这是别名，不是供应商模型 ID |
 | `models` | 必填非数组对象；每条 `.model` 必须非空字符串；未知模型字段被 `loadConfig` 拒绝 |
 | `models[alias].model` | 实际发送的模型名称；`alias` 是任意配置键（如 `planner`/`manager`/`worker`），成员仅持有 alias |
+| `.protocol` | 可选字符串，默认 `'openai-chat'`；支持 `'openai-chat'`（`openaichat`/`openai-completions`）、`'openai-responses'`（`openairesponses`/`responses`）、`'anthropic-messages'`（`anthropicmessages`/`anthropic`）、`'google-gemini'`（`googlegemini`/`google-generative-ai`/`gemini`），同一 `models` 对象内可按别名混搭不同协议；未知协议名报错 |
 | `.description` | 可选字符串；由 CLI `buildModelHints` 结合价格倍率格式化为路由提示，仅展示给持有委派权的成员 |
-| `.baseUrl` | 未提供时 `https://api.openai.com/v1`；truthy 值经 URL + HTTP(S) 检查；adapter 追加 `/chat/completions`（若已以此结尾则不追加） |
+| `.baseUrl` | 省略时按 `.protocol` 取默认官方基址（OpenAI `https://api.openai.com/v1`、Anthropic `https://api.anthropic.com/v1`、Gemini `https://generativelanguage.googleapis.com/v1beta`）；显式提供时经 URL + HTTP(S) 检查并按协议自动补全端点路径（`/chat/completions`、`/responses`、`/v1/messages`、`/models/<id>:streamGenerateContent?alt=sse`） |
 | `.apiKey` / `.apiKeyEnv` | adapter 优先直接 `apiKey`，否则读取 `apiKeyEnv` 指定的环境变量；配置了变量但缺值会报错；可不配置认证以接本地端点 |
-| `.headers` | 自定义字符串键值头；adapter 再设置 `content-type`，有有效 key 时再设置 `Bearer Authorization` |
-| `.stream` | 可选布尔，默认 `true`（SSE 流式请求，附 `stream_options.include_usage`）；传 `false` 走非流式 JSON |
-| `.thinkingLevel` / `.thinkingField` | 可选非空字符串；底层思考等级统一绑定在模型别名配置中（Agent 侧不感知或选择 `thinkingLevel`）。非空且不为 `"none"` 时按 `thinkingField`（默认 `reasoning_effort`）发送 |
-| `.requestOptions` | 可选 JSON 对象；provider 专有请求字段原样透传合并到 chat completions 请求体 |
+| `.headers` | 自定义字符串键值头；adapter 再按协议设置 `content-type`、`accept` 与默认鉴权头（`Bearer`、`x-api-key` + `anthropic-version`、`x-goog-api-key`；若已自定义同名头则保留用户覆盖） |
+| `.stream` | 可选布尔，默认 `true`（SSE 流式请求）；传 `false` 走非流式 JSON |
+| `.maxTokens` | 可选正安全整数；映射为各协议单次最大输出上限（`max_tokens` / `max_output_tokens` / `generationConfig.maxOutputTokens`；`anthropic-messages` 省略时默认 `8192`） |
+| `.thinkingLevel` / `.thinkingField` | 可选非空字符串；底层思考等级统一绑定在模型别名配置中（Agent 侧不感知或选择 `thinkingLevel`）。非空且不为 `"none"` 时按协议默认结构（`reasoning_effort`、`reasoning.effort`、`thinking`、`thinkingConfig`）或显式 `thinkingField` 发送 |
+| `.requestOptions` | 可选 JSON 对象；provider 专有请求字段原样透传合并到对应协议请求体 |
 | `.inputCostPerMillion` / `.cachedInputCostPerMillion` / `.cacheWriteCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；**默认模板均不预设价格**，由用户在 `models` 配置文件中按需填写。同时配置 `inputCostPerMillion` 与 `outputCostPerMillion` 后启用费用估算；配置 `cachedInputCostPerMillion` 后按云端返回的 `cachedInputTokens` 计算缓存命中折扣与节省额（可选 `cacheWriteCostPerMillion` 用于云端缓存创建计价，省略回退 `inputCostPerMillion`）。未设置时账本 `estimatedCost` 为 `null`，紧凑栏显示 `-`，TUI 统计面板显示 `未设置` |
 | `limits` | 值须安全整数，除 `maxDeadlockWakeups`/`warnTokens` 可为 0 外均 `>= 1`；未知键会被 `loadConfig` 拒绝 |
 | `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 `20` |

@@ -91,6 +91,7 @@ const EXAMPLE_MODEL_PROFILE = {
   models: {
     planner: {
       model: 'gpt-4.1',
+      protocol: 'openai-chat',
       description: 'Entry architect tier for requirement triage, system decomposition, and team planning',
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',
@@ -98,6 +99,7 @@ const EXAMPLE_MODEL_PROFILE = {
     },
     manager: {
       model: 'gpt-4.1-mini',
+      protocol: 'openai-chat',
       description: 'Coordination tier for sub-team management, cross-unit integration, and verification',
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',
@@ -105,6 +107,7 @@ const EXAMPLE_MODEL_PROFILE = {
     },
     worker: {
       model: 'gpt-4.1-mini',
+      protocol: 'openai-chat',
       description: 'Fast execution tier for module implementation, data/script processing, and unit fixes',
       baseUrl: 'https://api.openai.com/v1',
       apiKeyEnv: 'OPENAI_API_KEY',

@@ -11,7 +11,7 @@
 - **动态组织与递归委派**：不写死岗位模板或固定工作流；支持 `org.spawn` / `org.spawn_team` 原子建队、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）与 `stepBack` 退居二线。
 - **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；本地通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
 - **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写、可选 `git-shadow` 零重复拷贝快照回退，以及绑定在 `org.complete` 上的 `AcceptanceGate` 客观验收门禁。
-- **开放生态与模块化插件**：内置 OpenAI 兼容 SSE 流式适配器（支持自定义多模型别名路由、可选按需单价配置、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
+- **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openaichat`、`openairesponses`、`anthropicmessages`、`google-gemini` 四种原生协议，支持可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
 - **开箱即用的终端体验与诊断**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令`、多行粘贴折叠、中英文及多套配色主题），支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
 
 ```mermaid
@@ -41,7 +41,7 @@ flowchart TB
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 101 项单元测试
+npm run check    # 运行类型检查与 106 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
@@ -130,7 +130,7 @@ clawminions trace latest --html report.html
 
 - **仅提供 CLI / TUI 与 TypeScript SDK**：当前不包含内置实时 Web UI（提供离线 HTML 泳道报告 `trace --html`）。
 - **编排软边界而非 OS 沙箱**：能力授权与 `writablePaths` 用于降低上下文噪音和避免并发写冲突，不替代操作系统或容器级权限隔离；`workspace.shell` 与外部网络副作用无法通过文件快照撤销。
-- **默认适配 OpenAI 兼容协议**：内置 `OpenAIAdapter` 面向 Chat Completions SSE/JSON 接口；其他协议或外部 CLI Agent 可通过 `ClawPlugin` 注册自定义 `ModelAdapter` 或 `Runner`。
+- **原生四大模型协议 + 插件扩展**：内置 `OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议；其余私有协议或外部 CLI Agent 可通过 `ClawPlugin` 注册自定义 `ModelAdapter` 或 `Runner`。
 
 ---
 

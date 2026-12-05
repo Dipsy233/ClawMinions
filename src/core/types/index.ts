@@ -14,7 +14,13 @@ export interface Message {
   timestamp: string;
   metadata?: JsonObject;
 }
-export interface ToolCall { id: string; name: string; arguments: string }
+export interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+  /** Optional provider cryptographic signature (e.g. Gemini thoughtSignature) replayed on multi-step tool turns. */
+  thoughtSignature?: string;
+}
 export type ChatContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
@@ -27,6 +33,8 @@ export interface ChatMessage {
   toolCallId?: string;
   /** Optional model-emitted reasoning text preserved within a multi-step tool turn. */
   reasoningContent?: string;
+  /** Optional protocol-tagged replay metadata (e.g. Anthropic signed thinking blocks, OpenAI Responses reasoning items). */
+  providerData?: JsonObject;
 }
 export interface Usage {
   inputTokens: number;
@@ -218,8 +226,16 @@ export interface SnapshotAdapter {
   restore(id: string, signal?: AbortSignal): Promise<void>;
   diff(id: string, signal?: AbortSignal): Promise<string>;
 }
+export type ModelProtocol =
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-gemini';
+
 export interface ModelConfig {
   model: string;
+  /** Wire API protocol for this alias (default 'openai-chat'; accepts 'openaichat', 'openairesponses', 'anthropicmessages', 'google-gemini', etc.). */
+  protocol?: string;
   /** Optional short routing hint (e.g. speed, strength, cost tier) exposed to delegating minions. */
   description?: string;
   baseUrl?: string;
@@ -234,11 +250,13 @@ export interface ModelConfig {
   headers?: Record<string, string>;
   /** Use SSE streaming (default true) to avoid gateway idle timeouts on long responses. */
   stream?: boolean;
+  /** Optional max output token cap per request (required by anthropic-messages, where omitted defaults to 8192). */
+  maxTokens?: number;
   /** Optional provider-defined thinking/reasoning level bound to this alias ("none" or omitted sends none). */
   thinkingLevel?: string;
-  /** Request field receiving thinkingLevel. Defaults to reasoning_effort. */
+  /** Request field receiving thinkingLevel (defaults per protocol when omitted, e.g. reasoning_effort on openai-chat). */
   thinkingField?: string;
-  /** Provider-specific request fields passed through to chat completions. */
+  /** Provider-specific request fields merged into the wire request body. */
   requestOptions?: JsonObject;
 }
 

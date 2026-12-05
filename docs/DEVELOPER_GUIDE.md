@@ -10,22 +10,22 @@
 | --- | --- | --- |
 | 核心运行时 | [reference/CORE.md](reference/CORE.md) | 统一 `Minion` 模型、能力授权校验、邮箱与等待拓扑、KV 加权预算、停止与跨进程恢复 |
 | 组织与快照能力 | [reference/ORG_CAPABILITIES.md](reference/ORG_CAPABILITIES.md) | `org.*`（10 个）与 `org.snapshot`/`diff`/`restore`、`cap.activate`、`org.notify_user` 契约 |
-| 模型与工具循环 | [reference/MODELS.md](reference/MODELS.md) | `OpenAIAdapter` SSE 流式/重试/超时/掩码、`LlmRunner` 静态前缀与固定步长折叠、只读并发 |
+| 模型与工具循环 | [reference/MODELS.md](reference/MODELS.md) | 多协议 `OpenAIAdapter`（`openai-chat`/`openai-responses`/`anthropic-messages`/`google-gemini`）SSE 流式/重试/超时/掩码、`LlmRunner` 静态前缀与固定步长折叠、只读并发 |
 | 工作区与快照 | [reference/WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) | 6 个工作区能力、`writablePaths` 写边界、`WorkspaceTracker` CAS 与零拷贝 `git-shadow` |
 | 终端界面（TUI） | [reference/TUI.md](reference/TUI.md) | 默认 `inline` 对话流、`/` 命令与选项菜单、`--dashboard` 看板、皮肤、文案包与 `watch` |
 | CLI、构建与配置 | [reference/CLI_CONFIG.md](reference/CLI_CONFIG.md) | npm scripts、独立发行包、CLI 参数与退出码、`~/.clawminions` + `.clawminions` 配置默认值 |
 | 事件、账本与轨迹 | [reference/TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) | `.claw/runs/<runId>/` 产物、`RuntimeEvent` 全目录、`LedgerSummary` 计算规则与 `trace` |
 | 插件、MCP 与扩展 | [reference/PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) | 添加能力、替换 `Runner`/`ModelAdapter`、`ClawPlugin`、`CliRuntimeBridge`、MCP 与 `SKILL.md` |
-| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 9 个测试文件（101 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
+| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 9 个测试文件（106 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
 | 跨模块不变契约 | [IMPLEMENTATION_CONTRACT.md](IMPLEMENTATION_CONTRACT.md) | 依赖倒置红线、公开导出与运行时不变量 |
 
 ---
 
 ## 2. 完整文件地图
 
-### 2.1 生产源码：48 个 TypeScript 文件 + 1 个提示词
+### 2.1 生产源码：49 个 TypeScript 文件 + 1 个提示词
 
-核心运行时、适配器、能力、宿主与 CLI 共 **18 个 TypeScript 文件** + **1 个提示词**，另加 `src/tui/` 终端界面前端 **30 个 TypeScript 文件**（`src/tui/` 逐文件分层见 [reference/TUI.md](reference/TUI.md#2-模块分层srctui-共-30-个文件)）：
+核心运行时、适配器、能力、宿主与 CLI 共 **19 个 TypeScript 文件** + **1 个提示词**，另加 `src/tui/` 终端界面前端 **30 个 TypeScript 文件**（`src/tui/` 逐文件分层见 [reference/TUI.md](reference/TUI.md#2-模块分层srctui-共-30-个文件)）：
 
 | 文件 | 导出 / 入口 | 职责与直接关系 |
 | --- | --- | --- |
@@ -36,7 +36,8 @@
 | [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | `Runtime` 使用；双向连通、消息队列、联系人替换与清理 |
 | [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/等待拓扑/递归退役/验收门禁/KV 加权预算/实时 `updateConfig` 与 `sendFromUser`，支持 `hydrate`/`continueRun` |
 | [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments` | 调 `ModelAdapter`，发出 `tool.start` 后按只读批量并发 + 写屏障调用 `context.invoke`，静态前缀 + wire 尾态注入、固定步长折叠、JSON 参数修复 |
-| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions` | 别名配置（支持 `setModels` 热切换）→ 原生 `fetch` 默认 SSE 流式、重试/超时、多模态、凭据掩码与用量校验 |
+| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter`（`MultiProtocolAdapter`）`implements ModelAdapter`、`ModelRequestError`、`SUPPORTED_MODEL_PROTOCOLS`、`normalizeModelProtocol`、`resolveProtocolEndpoint`、`redactSecrets`、`OpenAIAdapterOptions` | 别名配置（支持 `setModels` 热切换与按别名路由协议）→ 原生 `fetch` 默认 SSE 流式、重试/超时、凭据掩码与用量校验 |
+| [`src/adapters/llm/protocols.ts`](../src/adapters/llm/protocols.ts) | 多协议编解码器 | `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini` 四大协议请求构造、SSE 增量重组、云端缓存计费指标归一化与签名重放 |
 | [`src/capabilities/org/index.ts`](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, opts?)`、`createDiscoveryCapability`、`createNotifyUserCapability`、`compactMember` | 将 `RuntimePort` 包装为默认 10 个组织能力（可选 +3 快照能力、+`cap.activate`、+`org.notify_user`） |
 | [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`runShell` | 6 个文件/搜索/Shell 能力（保留 `.git`/`.claw`/`.clawminions` 边界）、同目录临时文件原子写、`writablePaths` 拦截与 CAS 冲突检测 |
 | [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities(servers, opts?)`、`McpServerConfig`、`McpServerStatus` | 零依赖 `stdio` 与 Streamable HTTP MCP 客户端桥接（支持 `tolerant` 容错状态汇总与 `deferred` 延迟能力包） |
@@ -55,7 +56,7 @@
 - **JSON / 授权 / 消息**：`JsonObject`、`CapabilityGrant`、`Message`、`ToolCall`、`ChatContentPart`、`ChatMessage`、`Usage`
 - **成员 / 契约 / 工具**：`WaitMode`、`AcceptanceGate`、`MinionSpec`、`Minion`、`CapabilityDefinition`、`Capability`、`CapabilityContext`
 - **运行**：`RunnerContext`、`RunnerResult`、`Runner`、`RuntimeLimits`、`RuntimeResult`、`RetireResult`、`RuntimeOptions`、`RuntimePort`
-- **IO 端口**：`RuntimeEvent`、`Telemetry`、`SnapshotAdapter`、`ModelConfig`、`ModelErrorKind`、`ModelRetryInfo`、`ModelRequest`、`ModelResponse`、`ModelAdapter`
+- **IO 端口**：`RuntimeEvent`、`Telemetry`、`SnapshotAdapter`、`ModelProtocol`、`ModelConfig`、`ModelErrorKind`、`ModelRetryInfo`、`ModelRequest`、`ModelResponse`、`ModelAdapter`
 
 ### 2.2 配套文件
 
@@ -72,7 +73,7 @@
 | [`scripts/install.ps1`](../scripts/install.ps1)、[`scripts/install.sh`](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
 | [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与独立黑盒测试床 `clawminionstest` 说明 |
-| `tests/*.test.ts`（9 个文件，101 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
+| `tests/*.test.ts`（9 个文件，106 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
 | [`README.md`](../README.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 产品说明、Agent 开发规范、文档总导航与各模块 reference |
 
 ---
@@ -95,9 +96,9 @@
 
 - **无内置实时 Web UI**：仅提供终端交互 TUI 与 `clawminions trace --html` 离线甘特报告；刻意不做远程调度或多租户控制面。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 `WorkspaceTracker` CAS 属于进程内防踩踏机制；`workspace.shell` 直接运行在宿主机，网络与外部进程副作用不可通过快照回退。
-- **协议与持久化边界**：`OpenAIAdapter` 默认面向 OpenAI Chat Completions 兼容接口；`resume` 依赖已落盘的 `state.json`，不提供分布式事务 outbox。
+- **协议与持久化边界**：`OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议（其余私有协议可通过插件注册 `ModelAdapter`）；`resume` 依赖已落盘的 `state.json`，不提供分布式事务 outbox。
 - **快照与账本边界**：`git-shadow` 在 Git 根目录向对象库写入 blob/tree（不创建普通 commit、不改分支/index，但对象库不自动 `git gc`）；`.claw` 运行产物保持明文可读，计数不等价服务商最终账单。
-- **测试证据分级**：仓库内 101 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需通过独立黑盒仓库 `clawminionstest` 评估。
+- **测试证据分级**：仓库内 106 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需通过独立黑盒仓库 `clawminionstest` 评估。
 
 ---
 

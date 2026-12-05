@@ -10,13 +10,13 @@
 4. 按模块或功能查阅专题参考：
    - [核心运行时](reference/CORE.md)：类型边界、授权校验、邮箱与等待拓扑、预算与恢复协议。
    - [组织与快照编排能力](reference/ORG_CAPABILITIES.md)：`org.*` 组织工具、`cap.activate` 与快照恢复作用域边界。
-   - [模型与工具循环](reference/MODELS.md)：模型别名、OpenAI 兼容 HTTP/SSE、工具往返、KV 缓存保活与中断协议。
+   - [模型与工具循环](reference/MODELS.md)：模型别名、多协议原生 HTTP/SSE（`openai-chat` / `openai-responses` / `anthropic-messages` / `google-gemini`）、工具往返、KV 缓存保活与中断协议。
    - [工作区与快照](reference/WORKSPACE_SNAPSHOTS.md)：文件/Shell 工具、`writablePaths`、CAS 冲突检测与 `git-shadow` 快照。
    - [终端界面与交互（TUI）](reference/TUI.md)：默认 `inline` 对话流、`/` 命令、全屏 `dashboard`、主题皮肤、文案包与 `watch` 模式。
    - [CLI、构建与配置](reference/CLI_CONFIG.md)：构建脚本、子命令与参数、退出码、`~/.clawminions` + `.clawminions` 配置默认值。
    - [事件、账本与轨迹诊断](reference/TELEMETRY_TRACE.md)：`.claw/runs/` 产物、`RuntimeEvent` 全目录、`LedgerSummary` 口径与 `trace` 分析。
    - [插件、MCP 与扩展开发](reference/PLUGINS_EXTENSIONS.md)：添加能力、替换 Runner/适配器、`ClawPlugin`、MCP 与 `SKILL.md`。
-   - [测试与验收边界](reference/TESTING.md)：9 个测试文件（101 项测试）覆盖地图、本地验证命令与证据分级。
+   - [测试与验收边界](reference/TESTING.md)：9 个测试文件（106 项测试）覆盖地图、本地验证命令与证据分级。
 5. [当前实现契约](IMPLEMENTATION_CONTRACT.md)：跨模块不变约定与验收入口。
 6. [实验与黑盒测试说明](../experiments/README.md)：确定性离线机制实验、真实模型任务卡与外部黑盒测试仓库用法。
 
