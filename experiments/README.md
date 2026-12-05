@@ -38,7 +38,7 @@ npm run demo -- E:\disposable\claw-experiment
 - `kind`：固定 `deterministic-offline-not-live-model`，避免与真实模型混淆。
 - `result`：RuntimeResult（status、turns、usage，及 output/question/reason 中适用的字段）。
 - `organization`：runtime.list() 的成员视图，但移除 history；可检查 parentId、grants、contacts、model 和状态。
-- `summary`：LedgerSummary，完整字段见[主指南](../docs/DEVELOPER_GUIDE.md#7-事件状态与账本)。
+- `summary`：LedgerSummary，完整字段见[事件与账本参考](../docs/reference/TELEMETRY_TRACE.md)。
 
 离线 Runner 没有模型调用/标准 model.* 事件，所以 Token、modelMs、prompt/tool-description 字符与估价为 0 正常；也不发 LlmRunner 的 tool.* 事件，因此账本 toolCalls/toolMs 可为 0，**不表示没有调用文件或组织能力**。看实际产物、state 和 mailbox/minion/runtime 事件核对机制。
 
@@ -48,7 +48,7 @@ npm run demo -- E:\disposable\claw-experiment
 
 ## 3. 真实模型任务卡（需要凭据，当前不据此宣称通过）
 
-先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[开发指南](../docs/DEVELOPER_GUIDE.md#4-安装构建与-cli)。
+先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[CLI 与配置参考](../docs/reference/CLI_CONFIG.md)。
 
 | 卡片 | 目标 | 客观验收 |
 | --- | --- | --- |
@@ -60,3 +60,23 @@ npm run demo -- E:\disposable\claw-experiment
 比较单兵/动态/递归时，统一输入、验收标准和配置，记录墙钟、model/tool 时间、峰值并发、正确性、Token、模型请求数（`modelRequests`、`requestsByMinion`，成本乘数是请求次数而不是 turn 数）、`requestBytes`、重试次数、字符开销与配置价格估算；这些都在对应 run 目录的 summary.json 里。模型别名可做混合模型实验。不要把并发时长之和当墙钟，不要预设人数越多越快或越便宜。
 
 **证据规则：**只有确实执行并人工验收的真实服务商/模型任务才能标记 live pass；无凭据时写“未执行”。`npm run demo` 成功只单独记录为“确定性离线机制通过”。
+
+## 4. 真实黑盒回归测试床（独立仓库 `clawminionstest`）
+
+日常真实模型端到端验证在独立于本仓库的配套黑盒测试项目（通常位于同级目录 `../clawminionstest`）中进行，不与本仓库源码耦合：
+
+- **声明式 YAML 驱动**：每个测试用例通过 YAML（如 `configs/cases/001-doc-repair.yaml`）声明 `case` 编号、`run` 轮次（支持 `auto` 递增）、`sandbox` 模拟环境与 `prompt` 提示词引用，并可继承 `configs/default.yaml`。
+- **外部黑盒拉起与自动复原**：测试脚本以子进程方式调用编译后的 `ClawMinions` CLI，在独立 Git 基线的 `sandbox/` 中运行真实模型；结束后自动收集 `.claw` 原生账本、生成 `diff.patch`、存档修改后的完整工作区至 `cases/<case>/results/<run-id>/workspace/`，并将原 `sandbox/` 字节级复原至基线。
+- **版本化复盘与横向对比**：每次运行自动读取被测 `ClawMinions` 的 `package.json` 版本号与 Git 分支/Commit/Tag，写入 `process.md`、`stats.json` 与 `run.yaml`，支持按版本对比耗时、成员数、模型请求数与 Token 消耗。
+
+```powershell
+# 在独立黑盒测试仓库中运行单个用例
+cd ..\clawminionstest
+pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml
+
+# 临时指向某 worktree 或分支做 A/B 回归对比（无需修改 YAML）
+pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml -Project E:/0down/ClawMinions/tmp/<branch>
+
+# 按版本汇总对比所有历史测试轮次
+node ./scripts/project/list-runs.mjs
+```

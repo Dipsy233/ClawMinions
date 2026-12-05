@@ -1,6 +1,6 @@
 # 当前实现契约
 
-这是一份**当前源码（`v0.1.0`）的跨模块约定**，不是永久协议，也不是原始设计的全部承诺。完整阅读入口见[开发指南](DEVELOPER_GUIDE.md)，设计动机见[原始设计稿](MVP_DESIGN.md)。
+这是一份**当前源码（`v0.1.0`）的跨模块约定**，随着真实任务反馈持续演进。完整阅读入口见[开发指南](DEVELOPER_GUIDE.md)，设计原则见 [AGENTS.md](../AGENTS.md)。
 
 ## 技术与依赖边界
 
@@ -36,7 +36,7 @@
 3. spawn 默认连接 `manager`（缺省为操作方）与子成员，按 `start`/`waitFor`/`waitMode` 决定立即排启动消息、`standby` 休眠待命，或 `waiting` 等待上游落定（`all` 全落定 / `any` 首个落定）后自动唤醒；`spawnTeam` 支持单次原子批量建队、前向互连与 `stepBack` 立即休眠。联系人配置是双向关系（支持 ID 或唯一存活名称解析）；configure 的 `contacts` 替换非上级关系并自动保留与 `parentId` 的连接，且支持 `waitFor`/`waitMode` 热重配（含已提前 `idle` 目标的自动结算 `reconcileIdleWaiters`）。修改 `initialMessage` 不会自动投递。
 4. send 要求持有能力且已连接（允许自发消息，支持 `toId`/`toIds` 多播与 `yield: true`）；正在运行时收到的消息留到下一次唤醒。同一成员不重入，不同成员可并发；空闲不轮询模型。`failed` 成员不被调度，直到有人给它发新消息。
 5. `org.complete` 才交付（若配置了客观验收门禁 `AcceptanceGate`，先自动校验 `requiredFiles` / `forbiddenPatterns` / `protectedPaths` / `command`，未通过则打回）；普通 assistant 文本只是结束本次唤醒。`org.ask_user` 返回 waiting（保持提问方 `waiting` 状态），`resume` 在同一内存实例中继续；跨进程可通过 `Runtime.hydrate` + `continueRun`（CLI 为 `clawminions resume` 或界面内 `/resume`）恢复 `waiting` 澄清、`stopped` 提预算续跑及 `completed` 活体组织多轮续写（完整保留 `waitStates`、`acceptanceGate` 与 `touchedByMinion`；`completed` 续写开启本轮独立预算窗口并重置门禁）。
-6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、250000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。预算消耗将服务商命中的 KV 前缀缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确值）。达到 `warnTokens` 时提醒交付负责人（若总包已下放 `org.complete` 并休眠，直达活跃/等待中的交付负责人）并在 wire 尾部动态展示实时剩余额度；达到 `maxTokens` 后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行）然后停止。超出量以当时在途请求为限；不能保证账单硬上限。
+6. 默认预算：整个生命周期最多创建 32 个成员（含初始成员与已退役成员）、4 并发 turn、100 turns、250000 tokens、1 次死锁接管唤醒；`warnTokens` 默认为 maxTokens 的 80%，0 表示不提醒。预算消耗将服务商命中的 KV 前缀缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确值）。达到 `warnTokens` 时提醒交付负责人（若初始节点已下放 `org.complete` 并休眠，直达活跃/等待中的交付负责人）并在 wire 尾部动态展示实时剩余额度；达到 `maxTokens` 后不再启动新的 wake、模型请求或 spawn，正在执行的步骤做完（工具照常执行）然后停止。超出量以当时在途请求为限；不能保证账单硬上限。
 7. 暂停、交付、停止、历史重置通过 AbortSignal 合作式取消。Runner/工具不响应中断可能阻塞返回。历史 revision 防止已重置分支的旧结果覆盖新历史。
 8. resetHistory 清空目标历史和邮箱（被清掉的消息记为 dead letter），投递一条短 lesson；`org.restore` 先校验参数/管理关系，再恢复**共享工作区**、重置 `WorkspaceTracker` CAS 冲突状态，再重置一个目标历史。targetId 不是文件隔离范围。
 9. 唤醒失败：Runner 返回 `error` 时提交其返回的部分历史（消息视为已消费）；Runner 抛错时把本次取出的消息放回队首，同一消息最多交还 3 次，之后转为 dead letter。两种情况都会把成员置为 `failed`，并向最近的存活上级发系统通知（不提前误唤醒无关下游 `waitFor` 成员）；初始成员失败则停止运行。retire（可选 `recursive: true` 递归覆盖全部存活后代）返回队列中和处理中的消息，并记为 dead letter。
@@ -65,6 +65,6 @@ node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 8 个测试文件共 **95 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](DEVELOPER_GUIDE.md#8-测试与验收地图)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
+现有 8 个测试文件共 **95 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。
