@@ -77,7 +77,7 @@
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
 | [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与外部黑盒回归占位指引 |
 | `tests/*.test.ts`（9 个文件，113 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
-| [`README.md`](../README.md)、[`README.en.md`](../README.en.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 中英文产品说明、Agent 开发规范、文档总导航与各模块 reference |
+| [`README.md`](../README.md)、[`README.zh-CN.md`](../README.zh-CN.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 英文主 README、中文 README、Agent 开发规范、文档总导航与各模块 reference |
 
 ---
 

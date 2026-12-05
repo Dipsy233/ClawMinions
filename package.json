@@ -40,7 +40,7 @@
     "dist",
     "LICENSE",
     "README.md",
-    "README.en.md",
+    "README.zh-CN.md",
     "CHANGELOG.md",
     "claw.config.example.json"
   ],

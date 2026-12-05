@@ -165,6 +165,12 @@ int wmain(void) {
 }
 
 copyFileSync(join(rootDir, 'README.md'), join(stageDir, 'README.md'));
+if (existsSync(join(rootDir, 'README.zh-CN.md'))) {
+  copyFileSync(join(rootDir, 'README.zh-CN.md'), join(stageDir, 'README.zh-CN.md'));
+}
+if (existsSync(join(rootDir, 'LICENSE'))) {
+  copyFileSync(join(rootDir, 'LICENSE'), join(stageDir, 'LICENSE'));
+}
 copyFileSync(join(rootDir, 'CHANGELOG.md'), join(stageDir, 'CHANGELOG.md'));
 
 // Include ready-to-copy configuration templates
