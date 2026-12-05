@@ -177,6 +177,12 @@ export interface RunView {
     input: number;
     cached: number;
   };
+  /** Output token throughput (tokens/sec) of the latest completed model request. */
+  lastOutputRate?: {
+    output: number;
+    durationMs: number;
+    tps: number;
+  };
   pricing: {
     anyModelPriced: boolean;
     anyCachePriced: boolean;

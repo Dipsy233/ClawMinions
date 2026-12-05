@@ -6,7 +6,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';
 import {
-  actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, fmtTok, renderAvatar, t,
+  actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, fmtTok, fmtTps, renderAvatar, t,
 } from './format.js';
 
 function renderSwimlane(
@@ -106,10 +106,12 @@ export function renderStatsPanel(
       ? st.fg('done', fmtCost(v.savedCacheCost))
       : st.dim('-');
 
+  const speedText = fmtTps(v.lastOutputRate?.tps);
   const lines: string[] = [
     renderMetricGroup(t(skin, 'grp.time'), [
       [t(skin, 'm.total'), st.bold(fmtDur(wallMs))],
       [t(skin, 'm.model'), fmtSec(v.modelMs)],
+      [t(skin, 'm.speed'), speedText !== '-' ? st.bold(speedText, 'working') : st.dim('-')],
       [t(skin, 'm.parallel'), st.bold(speedup, 'working')],
       [t(skin, 'm.peak'), maxConc],
       [t(skin, 'm.crew'), t(skin, 'm.crewVal', { n: members.length, a: activeCount })],

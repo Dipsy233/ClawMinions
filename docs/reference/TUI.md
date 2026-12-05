@@ -61,10 +61,10 @@ registerTheme(palette: ThemePalette): void
 |  | [`ui/markdown.ts`](../../src/tui/ui/markdown.ts) | 零依赖终端 Markdown 排版器（标题、代码块边框、引用、列表、行内代码与加粗） |
 |  | [`ui/controller.ts`](../../src/tui/ui/controller.ts) | 全屏 `dashboard` 主控制器（`runTuiApp`，支持独立运行与从 `inline` 以 `embedded: true` 浮层打开） |
 |  | [`ui/top-bar.ts`](../../src/tui/ui/top-bar.ts) | 路径优先顶栏（工作区路径、小船图标、轮次 `R2`、运行状态、耗时/费用/预算% 与四页签） |
-|  | [`ui/format.ts`](../../src/tui/ui/format.ts) | `fmtCacheHitPair`（`本轮%/整轮%` 即时/累计双缓存率格式化）、成员状态/头像/事实交付印章 `⚑`、大副活动态与单行班子脉搏条 `renderSquadStrip` |
+|  | [`ui/format.ts`](../../src/tui/ui/format.ts) | `fmtCacheHitPair`（`本轮%/整轮%` 即时/累计双缓存率格式化）、`fmtTps`（最近一次请求输出速率 `t/s`）、成员状态/头像/事实交付印章 `⚑`、大副活动态与单行班子脉搏条 `renderSquadStrip` |
 |  | [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts) | 甲板/对话面板（左侧会话列表宽 ≥82 列时显示，支持树形/活跃排序与连续动作折叠） |
 |  | [`ui/tree-panel.ts`](../../src/tui/ui/tree-panel.ts) | 名单/组织面板（成员树、筛选、写域 `writablePaths`、冲突/越界计数、`本轮%/整轮%` 缓存命中与具名 `waitFor` 阻塞链） |
-|  | [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts) | 统计面板（用时/产出/花费分组、`本轮%/整轮%` 双缓存命中率、未设置单价提示 `未设置`、ASCII/Unicode 并发泳道、按模型分档汇总与云端 KV 缓存健康度） |
+|  | [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts) | 统计面板（用时/产出/花费分组、最近请求 `t/s` 速率、`本轮%/整轮%` 双缓存命中率、未设置单价提示 `未设置`、ASCII/Unicode 并发泳道、按模型分档汇总与云端 KV 缓存健康度） |
 |  | [`ui/diff-panel.ts`](../../src/tui/ui/diff-panel.ts) | 船舱/文件面板（异步缓存 `git diff --no-color --unified=3`，无 git 差异时预览文件前 120 行，最多 300 行） |
 |  | [`ui/receipt.ts`](../../src/tui/ui/receipt.ts) | 退出留痕回执（展示 `本轮%/整轮%` 缓存率；`compact` 模式用于 `inline`；`hosted: true` 时跳过重复账单以衔接 CLI 3 行摘要） |
 
@@ -102,7 +102,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 
 ### 4.1 默认 `inline` 布局（`src/tui/ui/inline.ts`）
 
-- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏。
+- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏（显示状态、耗时、费用、预算%、最近一次请求输出速率 `t/s` 与云端缓存命中率）。
 - **输入与状态行为**：
   - `idle`（零参数待命进入）：回车调用 `source.startGoal` 启动首轮任务（首帧前不创建 `.claw/runs/` 空目录）；
   - `waiting`（待回复澄清）：回车调用 `source.reply` 提交答复；

@@ -2,6 +2,7 @@ import { open, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { loadClawEnvironment } from '../../cli/home.js';
+import { parseJsonc } from '../../cli/config.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -108,7 +109,7 @@ export async function loadOptionalPrices(workspace: string): Promise<Prices> {
     if (Object.keys(merged).length > 0) return merged;
   } catch { /* fallback to local config file */ }
   try {
-    const raw = JSON.parse(await readFile(join(workspace, 'claw.config.local.json'), 'utf8')) as { models?: Prices };
+    const raw = parseJsonc(await readFile(join(workspace, 'claw.config.local.json'), 'utf8')) as { models?: Prices };
     if (raw?.models && typeof raw.models === 'object') return raw.models;
   } catch { /* unconfigured */ }
   return {};

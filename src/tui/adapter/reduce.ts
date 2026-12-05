@@ -437,6 +437,13 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       }
       if (e.usage) {
         applyUsage(v, m, e.usage, prices, e.model ?? m.model, failed);
+        if (!failed && e.usage.outputTokens > 0 && dur > 0) {
+          v.lastOutputRate = {
+            output: e.usage.outputTokens,
+            durationMs: dur,
+            tps: e.usage.outputTokens / (dur / 1000),
+          };
+        }
         const step = Number(d.step ?? m.requests);
         const cloudCached = e.usage.cachedInputTokens;
         if (!failed && cloudCached !== undefined) {

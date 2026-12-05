@@ -14,8 +14,7 @@ npm run demo
 node dist/cli/index.js --help
 
 Copy-Item claw.config.example.json claw.config.local.json
-# 修改真实模型名与端点。密钥只放本地环境，不写入示例。
-$env:OPENAI_API_KEY = "your-secret"
+# 修改真实模型名、端点并在顶层 apiKey 填入密钥（CI 场景可改用 apiKeyEnv 读取环境变量）。
 npm start -- --config claw.config.local.json --workspace . "你的目标"
 ```
 
@@ -83,8 +82,8 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 
 支持两种配置入口（类型与解析见 [`src/cli/config.ts`](../../src/cli/config.ts)、[`src/cli/home.ts`](../../src/cli/home.ts)、[`ModelConfig`](../../src/core/types/index.ts)）：
 
-1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）：
-   - `models/*.json`：每份 JSON 代表一套模型组（含 `defaultModel`、`models`、可选展示名 `name`/`description`、插件可读元数据 `meta`，以及可选顶层共享默认字段 `apiKey`/`apiKeyEnv`/`baseUrl`/`protocol`/`headers`——该组下所有 alias 自动继承、单 alias 可按需覆盖；单别名时 `defaultModel` 可省略）；
+1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）；所有用户配置文件（`models/*.json(c)`、`limits.json`、`settings.json`、`mcp/*.json(c)`、`ui.json` 与 `--config` 单文件）均支持 **JSONC**（`//` 单行注释、`/* */` 块注释与尾逗号）：
+   - `models/*.json` / `models/*.jsonc`：每份文件代表一套模型组，支持**文件全局默认 + 模型局部覆盖**（顶层可声明 `model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions` 与单价字段，下方 `models.<alias>` 未写则自动继承全局、局部声明则优先覆盖，`headers` 与 `requestOptions` 按 key 合并；单别名时 `defaultModel` 可省略；首次初始化生成的 `example.json` 自带逐项中文注释与多提供商混搭示例）；
    - `limits.json`：独立共享的预算与运行上限（`limits`、`maxSteps`、超时/重试、`snapshot` 等，亦支持顶层扁平书写 `maxTokens` 等字段）；
    - `settings.json`：持久化 `activeModelProfile`、`disabledPlugins`、`disabledMcp`、`disabledSkills`、`promptFile`；
    - `plugins/`：扫描单文件 `*.{mjs,js,cjs,ts}` 或含 `package.json`/`index.*`/`plugin.*` 的一级子目录；
@@ -104,7 +103,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `.description` | 可选字符串；由 CLI `buildModelHints` 结合价格倍率格式化为路由提示，仅展示给持有委派权的成员 |
 | `.baseUrl` | 省略时按 `.protocol` 取默认官方基址（OpenAI `https://api.openai.com/v1`、Anthropic `https://api.anthropic.com/v1`、Gemini `https://generativelanguage.googleapis.com/v1beta`）；显式提供时经 URL + HTTP(S) 检查并按协议自动补全端点路径（`/chat/completions`、`/responses`、`/v1/messages`、`/models/<id>:streamGenerateContent?alt=sse`） |
 | `.apiKey` / `.apiKeyEnv` | 支持在 profile/配置顶层声明共享凭据（与 `.baseUrl`/`.protocol`/`.headers` 一同继承给各别名），单别名显式声明任一凭据字段即覆盖父级；adapter 优先非空 `apiKey`（本地明文 Key 不进入 `process.env`），为空或省略时回退读取 `apiKeyEnv` 环境变量（适合 CI 与共享仓库）；配置了变量但缺值会报错；均可不配置以接本地端点 |
-| `.headers` | 自定义字符串键值头；adapter 再按协议设置 `content-type`、`accept` 与默认鉴权头（`Bearer`、`x-api-key` + `anthropic-version`、`x-goog-api-key`；若已自定义同名头则保留用户覆盖） |
+| `.headers` | 自定义字符串键值头（支持顶层全局声明 + 单模型局部按 key 合并覆盖）；adapter 仅在未自定义时补齐 `content-type`、`accept` 与默认鉴权头（`Bearer`、`x-api-key` + `anthropic-version`、`x-goog-api-key`），用户显式指定的同名头始终优先 |
 | `.stream` | 可选布尔，默认 `true`（SSE 流式请求）；传 `false` 走非流式 JSON |
 | `.maxTokens` | 可选正安全整数；映射为各协议单次最大输出上限（`max_tokens` / `max_output_tokens` / `generationConfig.maxOutputTokens`；`anthropic-messages` 省略时默认 `8192`） |
 | `.thinkingLevel` / `.thinkingField` | 可选非空字符串；底层思考等级统一绑定在模型别名配置中（Agent 侧不感知或选择 `thinkingLevel`）。非空且不为 `"none"` 时按协议默认结构（`reasoning_effort`、`reasoning.effort`、`thinking`、`thinkingConfig`）或显式 `thinkingField` 发送 |

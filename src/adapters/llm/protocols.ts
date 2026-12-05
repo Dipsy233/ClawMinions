@@ -201,8 +201,8 @@ export function applyProtocolHeaders(
   key: string | undefined,
   useStream: boolean,
 ): void {
-  headers.set('content-type', 'application/json');
-  headers.set('accept', useStream ? 'text/event-stream, application/json' : 'application/json');
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  if (!headers.has('accept')) headers.set('accept', useStream ? 'text/event-stream, application/json' : 'application/json');
   switch (protocol) {
     case 'openai-chat':
     case 'openai-responses':

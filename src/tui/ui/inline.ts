@@ -15,7 +15,7 @@ import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
 import { truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import { rootId } from '../adapter/reduce.js';
 import { parseLanguage, parseStyle, type WordKey } from '../i18n/words.js';
-import { actorName, fmtCacheHitPair, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
+import { actorName, fmtCacheHitPair, fmtTps, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
 import { brandGlyph, runMeters, runStatusText, shortenPath, type PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
 import { renderMarkdownLines } from './markdown.js';
@@ -388,7 +388,7 @@ export function renderLiveRegion(
   const cursorRow = lines.length;
   lines.push(`${prompt}${inputText}`);
 
-  // One status line: boat · run status · time · cost · budget · cache hit, then hint / toast.
+  // One status line: boat · run status · time · cost · budget · latest t/s · cache hit, then hint / toast.
   const done = v.status === 'completed' || v.status === 'stopped' || (v.status === 'idle' && Boolean(ctx.canStart));
   const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
   const members = Object.values(v.members);
@@ -396,13 +396,15 @@ export function renderLiveRegion(
   const input = members.reduce((s, m) => s + m.usage.input, 0);
   const cached = members.reduce((s, m) => s + m.usage.cached, 0);
   const hitPair = fmtCacheHitPair(cacheReported, input, cached, v.lastCacheHit?.input ?? 0, v.lastCacheHit?.cached ?? 0);
+  const tpsText = fmtTps(v.lastOutputRate?.tps);
+  const tps = tpsText !== '-' ? `  ${st.fg('working', tpsText)}` : '';
   const cache = hitPair !== '-' ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', hitPair)}` : '';
   const tail = ctx.ctrlCArmed
     ? st.bold(t(skin, 'inl.ctrlc'), 'error')
     : ctx.toast
       ? st.fg('brand', `✦ ${ctx.toast}`)
       : st.dim(t(skin, done ? 'inl.hintDone' : 'inl.hint'));
-  lines.push(` ${boat} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}${cache}  ${st.dim('·')} ${tail}`);
+  lines.push(` ${boat} ${runStatusText(v, skin, st)}  ${runMeters(v, skin, st)}${tps}${cache}  ${st.dim('·')} ${tail}`);
 
   return { lines, cursor: { row: cursorRow, col: promptW + visWidth(before) } };
 }
@@ -427,8 +429,8 @@ export function renderInlineHeader(skin: UiSkin, st: Styler, workspace: string, 
     const activeProf = source?.listModelProfiles?.().find(p => p.active);
     if (activeProf && !activeProf.ready) {
       const msg = skin.words.lang === 'zh'
-        ? `! 当前模型方案缺少环境变量 ${activeProf.missingEnv.join(', ')}（请在 ${res.globalDir ?? '~/.clawminions'}/.env 中配置，或输入 /model 切换方案）`
-        : `! Active model profile is missing ${activeProf.missingEnv.join(', ')} (set it in ${res.globalDir ?? '~/.clawminions'}/.env or run /model)`;
+        ? `! 当前模型方案缺少环境变量 ${activeProf.missingEnv.join(', ')}（可在 models/*.json 填 apiKey，或在 ${res.globalDir ?? '~/.clawminions'}/.env 配置，或输入 /model 切换）`
+        : `! Active model profile is missing ${activeProf.missingEnv.join(', ')} (set apiKey in models/*.json, configure ${res.globalDir ?? '~/.clawminions'}/.env, or run /model)`;
       lines.push(`  ${st.fg('retry', msg)}`);
     }
     for (const w of res.warnings.slice(0, 3)) {

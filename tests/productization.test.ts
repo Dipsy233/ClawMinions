@@ -16,6 +16,7 @@ import {
   loadConfig,
   main,
   OpenAIAdapter,
+  parseJsonc,
   parseModelProfileObject,
   resolveSkin,
 } from '../src/index.js';
@@ -426,36 +427,97 @@ test('profile and single-file config inherit top-level apiKey/baseUrl/protocol/h
   const dir = await mkdtemp(join(tmpdir(), 'claw-profile-defaults-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
-  // 1. Model profile with top-level plaintext apiKey, baseUrl, protocol, headers — zero env vars needed
+  // 1. Model profile with top-level global defaults (model, apiKey, baseUrl, protocol, headers, requestOptions, sizing, pricing)
   const profile = parseModelProfileObject('deepseek', {
     name: 'DeepSeek Plaintext',
     baseUrl: 'https://api.deepseek.com/v1',
     protocol: 'openai-chat',
     apiKey: 'sk-top-secret',
+    model: 'deepseek-chat',
+    contextWindowTokens: 128_000,
+    maxTokens: 16_384,
+    stream: true,
+    thinkingLevel: 'low',
     headers: { 'X-Shared': '1', 'X-Override': 'base' },
+    requestOptions: { temperature: 0.2, top_p: 0.9 },
+    inputCostPerMillion: 0.5,
+    outputCostPerMillion: 1.5,
     defaultModel: 'planner',
     models: {
       planner: { model: 'deepseek-reasoner', thinkingLevel: 'high' },
-      worker: { model: 'deepseek-chat', headers: { 'X-Override': 'worker' } },
-      // Per-alias apiKeyEnv override must NOT be shadowed by parent plaintext apiKey
-      altEnv: { model: 'gpt-4.1-mini', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'ALT_KEY_ENV' },
+      // Local alias omits model/baseUrl/apiKey/protocol -> inherits all global defaults cleanly
+      worker: { maxTokens: 8_192, headers: { 'X-Override': 'worker', 'X-Local': 'yes' }, requestOptions: { temperature: 0.7 } },
+      // Per-alias provider & credential override (different protocol/url/key) must NOT be shadowed by parent apiKey
+      altEnv: { protocol: 'anthropic-messages', model: 'claude-sonnet-4-5', baseUrl: 'https://api.anthropic.com/v1', apiKeyEnv: 'ALT_KEY_ENV' },
     },
   }, join(dir, 'deepseek.json'), 'global', { ALT_KEY_ENV: 'sk-from-env' });
 
   assert.equal(profile.ready, true);
+  assert.equal(profile.models.planner?.model, 'deepseek-reasoner');
+  assert.equal(profile.models.planner?.thinkingLevel, 'high');
   assert.equal(profile.models.planner?.apiKey, 'sk-top-secret');
   assert.equal(profile.models.planner?.baseUrl, 'https://api.deepseek.com/v1');
   assert.equal(profile.models.planner?.protocol, 'openai-chat');
+  assert.equal(profile.models.planner?.contextWindowTokens, 128_000);
+  assert.equal(profile.models.planner?.maxTokens, 16_384);
+  assert.equal(profile.models.planner?.stream, true);
+  assert.equal(profile.models.planner?.inputCostPerMillion, 0.5);
+  assert.equal(profile.models.worker?.model, 'deepseek-chat', 'worker inherits global model when omitted locally');
+  assert.equal(profile.models.worker?.thinkingLevel, 'low', 'worker inherits global thinkingLevel');
+  assert.equal(profile.models.worker?.maxTokens, 8_192, 'per-alias maxTokens overrides top-level default');
   assert.deepEqual(profile.models.planner?.headers, { 'X-Shared': '1', 'X-Override': 'base' });
-  assert.deepEqual(profile.models.worker?.headers, { 'X-Shared': '1', 'X-Override': 'worker' });
+  assert.deepEqual(profile.models.worker?.headers, { 'X-Shared': '1', 'X-Override': 'worker', 'X-Local': 'yes' });
+  assert.deepEqual(profile.models.worker?.requestOptions, { temperature: 0.7, top_p: 0.9 });
+  assert.equal(profile.models.altEnv?.protocol, 'anthropic-messages');
   assert.equal(profile.models.altEnv?.apiKey, undefined, 'explicit alias apiKeyEnv must not inherit parent apiKey');
   assert.equal(profile.models.altEnv?.apiKeyEnv, 'ALT_KEY_ENV');
-  assert.equal(profile.models.altEnv?.baseUrl, 'https://api.openai.com/v1');
+  assert.equal(profile.models.altEnv?.baseUrl, 'https://api.anthropic.com/v1');
 
-  // 2. Single-file loadConfig inherits top-level defaults too, and empty apiKey:"" falls back to apiKeyEnv at runtime
+  // 1b. Fresh first-run scaffold generates Linux-style commented example.json (JSONC) with direct apiKey + global/local inheritance, and discovers *.jsonc
+  const freshHome = join(dir, 'fresh-home');
+  await ensureClawHomeScaffold(freshHome);
+  const exampleText = await readFile(join(freshHome, 'models', 'example.json'), 'utf8');
+  assert.match(exampleText, /\/\/.*请求协议格式/, 'first-run example.json includes Chinese comments');
+  assert.match(exampleText, /\/\/.*Request protocol/, 'first-run example.json includes English comments');
+  const exampleRaw = parseJsonc(exampleText) as Record<string, unknown>;
+  assert.equal(exampleRaw.protocol, 'openai-chat');
+  assert.equal(exampleRaw.apiKey, '');
+  assert.equal(exampleRaw.apiKeyEnv, undefined, 'first-run example.json should use apiKey directly without apiKeyEnv');
+  assert.equal(exampleRaw.model, 'gpt-4.1-mini');
+  assert.equal(exampleRaw.contextWindowTokens, 128_000);
+  assert.equal(exampleRaw.maxTokens, 16_384);
+  const parsedExample = parseModelProfileObject('example', exampleRaw, join(freshHome, 'models', 'example.json'), 'global', {});
+  assert.equal(parsedExample.ready, true);
+  assert.equal(parsedExample.models.planner?.model, 'gpt-4.1');
+  assert.equal(parsedExample.models.worker?.model, 'gpt-4.1-mini', 'worker inherits top-level default model');
+  assert.equal(parsedExample.models.worker?.maxTokens, 8_192);
+
+  // Write a .jsonc profile with block comments, trailing commas, and custom headers
+  await writeFile(join(freshHome, 'models', 'multi.jsonc'), `{
+    /* multi-provider profile with comments & trailing commas */
+    "baseUrl": "https://api.example.com/v1", // URL with // inside string must survive
+    "apiKey": "sk-global",
+    "model": "default-m",
+    "headers": { "X-App": "ClawMinions", },
+    "defaultModel": "a",
+    "models": {
+      "a": {}, // inherits everything from top-level
+      "b": { "model": "override-m", "headers": { "X-Role": "b", }, },
+    },
+  }\n`, 'utf8');
+  const discovered = await loadClawEnvironment({ workspace: dir, globalDir: freshHome, scaffold: false, env: {} });
+  const multiProf = discovered.profiles.find(p => p.id === 'multi');
+  assert.ok(multiProf, 'models/*.jsonc profile must be discovered');
+  assert.equal(multiProf.models.a?.model, 'default-m');
+  assert.equal(multiProf.models.a?.baseUrl, 'https://api.example.com/v1');
+  assert.deepEqual(multiProf.models.b?.headers, { 'X-App': 'ClawMinions', 'X-Role': 'b' });
+
+  // 2. Single-file loadConfig supports JSONC + custom headers sent over HTTP + empty apiKey:"" env fallback
   let seenAuthHeader = '';
+  let seenCustomHeaders: Record<string, string | string[] | undefined> = {};
   const server = createServer(async (req, res) => {
     seenAuthHeader = String(req.headers.authorization ?? '');
+    seenCustomHeaders = { 'x-global': req.headers['x-global'], 'x-local': req.headers['x-local'], 'x-override': req.headers['x-override'] };
     for await (const _ of req) { /* drain */ }
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
@@ -472,22 +534,25 @@ test('profile and single-file config inherit top-level apiKey/baseUrl/protocol/h
   const envVar = `CLAW_EMPTY_KEY_FALLBACK_${process.pid}`;
   process.env[envVar] = 'sk-env-fallback-token';
   t.after(() => { delete process.env[envVar]; });
-  await writeFile(cfgPath, JSON.stringify({
-    defaultModel: 'fast',
-    baseUrl: `http://127.0.0.1:${port}/v1`,
-    protocol: 'openai-chat',
-    apiKey: '',
-    apiKeyEnv: envVar,
-    models: {
-      fast: { model: 'demo', stream: false },
+  await writeFile(cfgPath, `{
+    // JSONC config file with global headers & local override
+    "defaultModel": "fast",
+    "baseUrl": "http://127.0.0.1:${port}/v1",
+    "protocol": "openai-chat",
+    "apiKey": "",
+    "apiKeyEnv": "${envVar}",
+    "headers": { "X-Global": "g1", "X-Override": "from-global", },
+    "models": {
+      "fast": { "model": "demo", "stream": false, "headers": { "X-Local": "l1", "X-Override": "from-local", }, },
     },
-  }), 'utf8');
+  }\n`, 'utf8');
   const loaded = await loadConfig(cfgPath);
   assert.equal(loaded.models.fast?.baseUrl, `http://127.0.0.1:${port}/v1`);
   const adapter = new OpenAIAdapter(loaded.models);
   assert.deepEqual(adapter.preflight(), []);
   await adapter.complete({ model: 'fast', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
   assert.equal(seenAuthHeader, 'Bearer sk-env-fallback-token', 'empty string apiKey must fall back to apiKeyEnv');
+  assert.deepEqual(seenCustomHeaders, { 'x-global': 'g1', 'x-local': 'l1', 'x-override': 'from-local' });
 
   // 3. Invalid top-level default URL is rejected
   await assert.rejects(

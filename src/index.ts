@@ -86,6 +86,7 @@ export {
 export {
   applyModelDefaults,
   loadConfig,
+  parseJsonc,
   parseLimitsConfig,
   type ClawConfig,
   type ClawLimitsConfig,
