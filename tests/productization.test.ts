@@ -323,8 +323,8 @@ Always include an Overview section.
   assert.equal(exitCode, 0);
 });
 
-test('bundled single-file CLI (dist/bundle/claw.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
-  if (!existsSync(resolve('dist/bundle/claw.mjs'))) {
+test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
+  if (!existsSync(resolve('dist/bundle/clawminions.mjs'))) {
     execFileSync(process.execPath, ['scripts/build-bundle.mjs'], { cwd: process.cwd() });
   }
   const root = await mkdtemp(join(tmpdir(), 'claw-bundle-e2e-'));
@@ -371,7 +371,7 @@ test('bundled single-file CLI (dist/bundle/claw.mjs) runs standalone via CLAWMIN
 
   const env = { ...process.env, CLAWMINIONS_DIR: globalDir };
   delete env.BUNDLE_KEY;
-  const child = spawn(process.execPath, [resolve('dist/bundle/claw.mjs'), '--model', 'solo', '--workspace', workspace, '--plain', 'Ship bundle'], {
+  const child = spawn(process.execPath, [resolve('dist/bundle/clawminions.mjs'), '--model', 'solo', '--workspace', workspace, '--plain', 'Ship bundle'], {
     cwd: workspace,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],

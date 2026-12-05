@@ -1,5 +1,5 @@
 #!/usr/bin/env sh
-# Install ClawMinions (`claw` & `clawminions`) into ~/.clawminions/bin
+# Install ClawMinions (`clawminions`) into ~/.clawminions/bin
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -9,14 +9,13 @@ BIN_DIR="$CLAW_HOME/bin"
 
 mkdir -p "$BIN_DIR" "$CLAW_HOME/models" "$CLAW_HOME/plugins" "$CLAW_HOME/mcp" "$CLAW_HOME/skills"
 
-BUNDLE_FILE="$REPO_ROOT/dist/bundle/claw.mjs"
+BUNDLE_FILE="$REPO_ROOT/dist/bundle/clawminions.mjs"
 if [ ! -f "$BUNDLE_FILE" ]; then
   (cd "$REPO_ROOT" && npm run build)
 fi
 
-cp "$BUNDLE_FILE" "$BIN_DIR/claw"
-chmod +x "$BIN_DIR/claw"
-ln -sf "$BIN_DIR/claw" "$BIN_DIR/clawminions"
+cp "$BUNDLE_FILE" "$BIN_DIR/clawminions"
+chmod +x "$BIN_DIR/clawminions"
 
 echo "ClawMinions installed to $BIN_DIR"
 echo "Global config directory: $CLAW_HOME"
