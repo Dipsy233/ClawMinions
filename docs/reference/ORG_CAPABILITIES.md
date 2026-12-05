@@ -20,12 +20,14 @@
 
 组织工具 Schema 中可选字段包括：
 
+- `brief: string`（可选公共航令/接口契约；在 `org.spawn_team` 顶层传入时自动注入全队每位成员静态系统提示词首部，也可按单成员设置或在 `org.configure` 中更新/清空）
 - `writablePaths: string[]`（相对 POSIX 路径/glob，支持 `!` 排除项）
 - `manager: string`（指定存活后代 ID 或唯一名称接管 `parentId`、默认连通与失败通知路由）
 - `contacts: string[]`
 - `start: 'now' | 'standby'`
-- `waitFor: string[]`、`waitMode: 'all' | 'any'`
+- `waitFor: string[]`、`waitMode: 'all' | 'any'`（凡声明 `waitFor` 的依赖自动建立双向信箱连通，便于下游点对点打回返工）
 - `initialMessage: string`
+- `linkPeers: boolean`（仅 `org.spawn_team`，默认 `true`：同批创建的船员自动两两建立双向信箱连通；传 `false` 仅保留上级、显式 `contacts` 与 `waitFor` 连接）
 - `seedFiles` 与顶层 `gate`（仅 `org.spawn` / `org.spawn_team` 支持，后者在 `org.configure` 亦可配置）
 
 > [!NOTE]
@@ -37,10 +39,10 @@
 
 | 工具 | 参数 | 结果 / 约束 |
 | --- | --- | --- |
-| `org.list` | `id?` | `readOnly`；无 `id`：返回紧凑名单（`id`/`name`/`model`/`writablePaths?`/`status`/`parentId`、能力名、可转授能力名、`contacts`、截断的 `note` 与 `lastError`），不含 `instructions`/`history`；有 `id`（支持唯一存活名）：该成员完整 spec（去掉 `history`）。不做局部联系人可见性过滤 |
-| `org.spawn` | `name, instructions, model, capabilities, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, gate?, stepBack?` | 返回紧凑成员视图（不回显 `instructions`）；预算耗尽后拒绝；操作方须持有 `org.spawn`，每项子授权须可转授，联系人须存活，受 lifetime `maxMinions` 额度限制；默认连向 `manager`（缺省为操作方）；支持 `start:"standby"` 0-Token 待命、`waitFor`/`waitMode` 自动唤醒、`gate` 门禁及 `stepBack:true` |
-| `org.spawn_team` | `members[], gate?, stepBack?` | 返回 `{members, gateActive?, steppingBack?}`；单次原子批量建队，批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；可选顶层 `gate`；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
-| `org.configure` | `targetId, patch`（支持 `name/instructions/model/writablePaths/capabilities/contacts/waitFor/waitMode/initialMessage`）`, gate?` | 返回紧凑成员视图；仅限自己或后代；授权仍按**操作方**可转授子集校验；`contacts` 替换非上级关系并自动保留与 `parentId` 的连接；支持 `waitFor`/`waitMode` 热重配（含已提前 `idle` 目标自动结算）；`initialMessage` 改值不自动投递 |
+| `org.list` | `id?` | `readOnly`；无 `id`：返回紧凑名单（`id`/`name`/`model`/`hasBrief?`/`writablePaths?`/`status`/`parentId`、能力名、可转授能力名、`contacts`、截断的 `note` 与 `lastError`），不含 `instructions`/`history`；有 `id`（支持唯一存活名）：该成员完整 spec（含完整 `brief`/`instructions`，去掉 `history`）。不做局部联系人可见性过滤 |
+| `org.spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, gate?, stepBack?` | 返回紧凑成员视图（不回显 `instructions`）；预算耗尽后拒绝；操作方须持有 `org.spawn`，每项子授权须可转授，联系人须存活，受 lifetime `maxMinions` 额度限制；默认连向 `manager`（缺省为操作方）并自动连通 `waitFor` 目标；支持 `start:"standby"` 0-Token 待命、`waitFor`/`waitMode` 自动唤醒、`gate` 门禁及 `stepBack:true` |
+| `org.spawn_team` | `brief?, members[], linkPeers?, gate?, stepBack?` | 返回 `{members, peersLinked, briefShared?, gateActive?, steppingBack?}`；单次原子批量建队，默认自动将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 可隔离）并自动连通 `waitFor` 上下游；顶层 `brief` 一次声明全队共享目标与接口契约（注入每位船员静态系统提示词最前部以最大化跨成员 KV 前缀缓存命中）；批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；可选顶层 `gate`；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
+| `org.configure` | `targetId, patch`（支持 `name/brief/instructions/model/writablePaths/capabilities/contacts/waitFor/waitMode/initialMessage`）`, gate?` | 返回紧凑成员视图；仅限自己或后代；授权仍按**操作方**可转授子集校验；`contacts` 替换非上级关系并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持 `waitFor`/`waitMode` 热重配（自动连通新 `waitFor` 目标，含已提前 `idle` 目标自动结算）；`initialMessage` 改值不自动投递 |
 | `org.retire` | `targetId, recursive?` | 返回 `{retired:true, retiredIds?, inProgress?, undelivered?}`：返回被裁撤成员正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；仅限自己或后代；中断目标并清理邮箱/联系人；默认只裁撤目标本人，`recursive:true` 时递归裁撤其全部存活后代（跨已退役中间节点仍可达）；裁撤根会停止任务 |
 | `org.connect` | `leftId, rightId` | 返回 `{connected:true}`；两端须存活（支持 ID 或唯一名），操作方须管理至少一个端点；添加双向连接 |
 | `org.send` | `toId?, toIds?, content, yield?` | 单目标 `{queued:true, recipientStatus, yielding?}`，多播 `{queued:true, recipients, yielding?}`；支持 `toIds` 群发与 `yield:true` 立即休眠，自动附带发件人客观 `touchedFiles`；目标须存活且已连通，允许自发消息 |

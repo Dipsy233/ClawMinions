@@ -234,7 +234,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 <content>
 ```
 
-这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态** `messages[0]`（跨步骤字节级稳定以最大化 provider KV Prefix Cache 命中）：当前 `instructions` → `Current actor` / `Workspace` / 可选 `Assigned writable scope` → 按当前持有能力子集动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ 委派者的 `Delegable capabilities` / `Available model aliases` → 延迟能力包 `Deferred capability bundles` → 已启用技能索引 `Available skills`（仅当持有 `skill.load` 时注入）。易变单步状态（`Live teammates`、`Awaited by`、`Budget`、`Final step`）不再写入 `messages[0]`，而是经 `buildStepContext` / `attachStepContext` 临时挂载在 wire 末尾最后一条 `user`/`tool` 消息后，不写入持久化历史。
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态** `messages[0]`（跨步骤字节级稳定以最大化 provider KV Prefix Cache 命中）：可选团队公共航令 `Team brief`（`minion.brief`，同队共享前缀以提升跨成员 KV 缓存命中）→ 当前角色个人 `instructions` → `Current actor` / `Workspace` / 可选 `Assigned writable scope` → 按当前持有能力子集动态拼装的通用协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ 委派者的 `Delegable capabilities` / `Available model aliases` → 延迟能力包 `Deferred capability bundles` → 已启用技能索引 `Available skills`（仅当持有 `skill.load` 时注入）。易变单步状态（`Live teammates` 含队友 `scope`/`deliverer`/`waiting`/`files`、`Awaited by`、`Budget`、`Final step`）不再写入 `messages[0]`，而是经 `buildStepContext` / `attachStepContext` 临时挂载在 wire 末尾最后一条 `user`/`tool` 消息后，不写入持久化历史。
 
 当历史总字符数超过 **80,000 字符**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 10`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免滑动窗口每步改写中间消息击穿后半段 KV Prefix Cache。
 

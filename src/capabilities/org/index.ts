@@ -48,6 +48,7 @@ const gateSchema = {
 };
 const specProperties = {
   name: text,
+  brief: text,
   instructions: text,
   model: text,
   writablePaths: { type: 'array', items: text },
@@ -76,7 +77,9 @@ const memberProperties = (() => {
   return rest;
 })();
 const spawnTeamSchema = schema({
+  brief: text,
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model', 'capabilities']) },
+  linkPeers: { type: 'boolean' },
   gate: gateSchema,
   stepBack: { type: 'boolean' },
 }, ['members']);
@@ -290,6 +293,7 @@ export function compactMember(member: Minion): JsonObject {
   const delegable = member.capabilities.filter(grant => grant.delegable).map(grant => grant.name);
   return {
     id: member.id, name: member.name, model: member.model,
+    ...(member.brief ? { hasBrief: true } : {}),
     ...(member.writablePaths?.length ? { writablePaths: member.writablePaths } : {}),
     status: member.status,
     ...(member.parentId ? { parentId: member.parentId } : {}),
@@ -319,8 +323,9 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return ctx.runtime.list().map(compactMember);
     }, true),
-    tool('org.spawn', 'Spawn one minion (capabilities accepts tool name strings or {name,delegable?}). Set stepBack:true when delegating org.complete so you sleep immediately; use org.spawn_team for 2+ members.', spawnSchema, async (args, ctx) => {
+    tool('org.spawn', 'Spawn an individual specialist, scout, or incremental crewmate (capabilities accepts tool name strings or {name,delegable?}; auto-links waitFor peers as contacts). For multi-role crew collaboration, prefer org.spawn_team.', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
+      if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
       const { seedFiles, gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
       const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
       let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
@@ -352,8 +357,12 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.spawn_team', 'Atomically spawn a multi-minion team (each member needs name, model, capabilities, instructions). Optional gate verifies acceptance before org.complete; set stepBack:true when a member owns org.complete.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically spawn a collaborative crew (auto-links team peers as contacts unless linkPeers:false, plus waitFor links). Put shared mission/contracts once in brief so member instructions stay concise; optional gate verifies org.complete; set stepBack:true when the crew owns org.complete.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
+      if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
+      if (args.linkPeers !== undefined && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
+      const teamBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief.trim() : undefined;
+      const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
       const seededByIndex: string[][] = [];
@@ -361,6 +370,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each team member must be an object');
         const entry = raw as JsonObject;
         string(entry, 'name'); string(entry, 'instructions'); string(entry, 'model');
+        if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
         const { seedFiles, ...rawSpec } = entry;
         let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
         let seededPaths: string[] = [];
@@ -381,7 +391,11 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       const stepBack = args.stepBack === true;
-      const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, stepBack ? { stepBack: true } : undefined);
+      const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, {
+        ...(stepBack ? { stepBack: true } : {}),
+        linkPeers,
+        ...(teamBrief ? { brief: teamBrief } : {}),
+      });
       if (tracker) {
         for (let i = 0; i < spawned.length; i++) {
           for (const resolvedPath of seededByIndex[i] ?? []) tracker.recordRead(resolvedPath, spawned[i]!.id);
@@ -389,6 +403,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return {
         members: spawned.map(compactMember),
+        peersLinked: linkPeers && spawned.length > 1,
+        ...(teamBrief ? { briefShared: true } : {}),
         ...(parsedGate !== undefined ? { gateActive: parsedGate !== null } : {}),
         ...(stepBack ? { steppingBack: true } : {}),
       };
