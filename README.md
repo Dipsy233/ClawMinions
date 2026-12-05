@@ -1,5 +1,9 @@
 # ClawMinions
 
+[![npm version](https://img.shields.io/npm/v/clawminions.svg)](https://www.npmjs.com/package/clawminions)
+[![CI](https://github.com/Dipsy233/ClawMinions/actions/workflows/ci.yml/badge.svg)](https://github.com/Dipsy233/ClawMinions/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 English | [简体中文](README.zh-CN.md)
 
 **ClawMinions** is a lightweight, dynamically delegated multi-agent orchestration runtime and interactive CLI built with **TypeScript / Node.js 22+** (`v0.1.0`, **zero third-party runtime dependencies**).
@@ -39,16 +43,16 @@ flowchart TB
 
 - **Node.js >= 22** (required for source runs or npm installation; standalone release packages bundle a runtime)
 
-### Option A: Install CLI via npm
+### Option A: Install via npm (Recommended)
 
 ```powershell
-# Once published to npm:
+# Install globally from npm
 npm install -g clawminions
 
-# Or run directly without global install:
+# Or run directly without global installation
 npx clawminions
 
-# Or install globally from a local clone:
+# Or install globally from a local clone
 npm run build
 npm install -g .
 ```

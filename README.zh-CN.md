@@ -1,5 +1,9 @@
 # ClawMinions
 
+[![npm version](https://img.shields.io/npm/v/clawminions.svg)](https://www.npmjs.com/package/clawminions)
+[![CI](https://github.com/Dipsy233/ClawMinions/actions/workflows/ci.yml/badge.svg)](https://github.com/Dipsy233/ClawMinions/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 [English](README.md) | 简体中文
 
 **ClawMinions（虾兵蟹将）** 是一个基于 **TypeScript / Node.js 22+** 的轻量级动态多智能体（Multi-Agent）编排运行时与交互式命令行工具（当前版本 `v0.1.0`，**零第三方运行时依赖**）。
@@ -39,7 +43,21 @@ flowchart TB
 
 - **Node.js >= 22**（仅开发源码或使用 npm 安装时需要；独立发行包内置运行时）
 
-### 方式 A：源码运行与开发
+### 方式 A：通过 npm 安装（推荐）
+
+```powershell
+# 从 npm 全局安装
+npm install -g clawminions
+
+# 或无需全局安装直接运行
+npx clawminions
+
+# 或从本地源码目录构建并安装
+npm run build
+npm install -g .
+```
+
+### 方式 B：源码运行与开发
 
 ```powershell
 npm install
@@ -48,20 +66,7 @@ npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
 
-### 方式 B：安装为本地命令
-
-**标准 npm 全局安装：**
-
-```powershell
-# 发布到 npm 后可直接远程安装：
-npm install -g clawminions
-
-# 或从本地源码目录构建并安装：
-npm run build
-npm install -g .
-```
-
-**构建免安装独立发行包（含 Windows `clawminions.exe`）：**
+### 方式 C：构建免安装独立发行包（含 Windows `clawminions.exe`）
 
 ```powershell
 # 一键全量构建：类型检查 + 单测 + 编译打包 + 独立发行包 + 冒烟测试 + SHA256SUMS
