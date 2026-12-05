@@ -1513,11 +1513,17 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
   assert.equal(uiSawPeerNote, true, 'auto-linked crewmates exchanged direct horizontal mail');
   assert.equal(apiReworkStepSawHistory, true, 'specialist handled verifier rework on warm history without waking root');
 
-  // Shared Team brief sits identically at the very top of every crewmate's static system prompt
-  const expectedPrefix = 'Team brief (shared mission & contracts):\nShared Contract: parseItem(raw: string) returns { id: string } | null on blank input.';
+  // Shared protocol + Workspace + Team brief sit identically before Current actor across co-workers, maximizing Step-1 KV cache
+  const expectedBrief = 'Team brief (shared mission & contracts):\nShared Contract: parseItem(raw: string) returns { id: string } | null on blank input.';
   for (const mate of ['api-owner', 'ui-owner', 'verifier']) {
-    assert.ok(systemPrompts.get(mate)?.startsWith(expectedPrefix), `${mate} system prompt must start with shared Team brief`);
+    const sys = systemPrompts.get(mate) ?? '';
+    assert.ok(sys.includes(expectedBrief) && sys.indexOf(expectedBrief) < sys.indexOf('Current actor:'), `${mate} must place Team brief before Current actor`);
   }
+  assert.equal(
+    systemPrompts.get('api-owner')!.split('Current actor:')[0],
+    systemPrompts.get('ui-owner')!.split('Current actor:')[0],
+    'parallel co-workers sharing capability grants and Team brief share 100% leading system prefix',
+  );
 
   // Enriched teamSummary shows peer scopes, waiting targets, and deliverer role
   assert.match(apiTeamSummary, /"ui-owner" \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
