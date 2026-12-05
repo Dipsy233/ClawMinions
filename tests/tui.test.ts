@@ -235,11 +235,11 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
 });
 
 test('CLI `watch mock --dump` works out of the box with every built-in theme without API keys', { timeout: 30000 }, async () => {
-  const cliEntry = resolve('dist/cli/index.js');
+  const cliEntry = resolve('src/cli/index.ts');
   for (const theme of ['reef', 'pink', 'yellow', 'green']) {
     const { stdout } = await execFileAsync(
       process.execPath,
-      [cliEntry, 'watch', 'mock', '--skin', theme, '--unicode', '--dump', 'stats'],
+      ['--import', 'tsx', cliEntry, 'watch', 'mock', '--skin', theme, '--unicode', '--dump', 'stats'],
       { env: { ...process.env, FORCE_COLOR: '3' } },
     );
     const plain = stripAnsi(stdout);
