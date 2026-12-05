@@ -105,7 +105,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `.stream` | 可选布尔，默认 `true`（SSE 流式请求，附 `stream_options.include_usage`）；传 `false` 走非流式 JSON |
 | `.thinkingLevel` / `.thinkingField` | 可选非空字符串；底层思考等级统一绑定在模型别名配置中（Agent 侧不感知或选择 `thinkingLevel`）。非空且不为 `"none"` 时按 `thinkingField`（默认 `reasoning_effort`）发送 |
 | `.requestOptions` | 可选 JSON 对象；provider 专有请求字段原样透传合并到 chat completions 请求体 |
-| `.inputCostPerMillion` / `.cachedInputCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；`cachedInputCostPerMillion` 用于服务商缓存命中部分的折扣估价（缺省回退 `inputCostPerMillion`），未配置价格按 0 估价 |
+| `.inputCostPerMillion` / `.cachedInputCostPerMillion` / `.cacheWriteCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；**默认模板均不预设价格**，由用户在 `models` 配置文件中按需填写。同时配置 `inputCostPerMillion` 与 `outputCostPerMillion` 后启用费用估算；配置 `cachedInputCostPerMillion` 后按云端返回的 `cachedInputTokens` 计算缓存命中折扣与节省额（可选 `cacheWriteCostPerMillion` 用于云端缓存创建计价，省略回退 `inputCostPerMillion`）。未设置时账本 `estimatedCost` 为 `null`，紧凑栏显示 `-`，TUI 统计面板显示 `未设置` |
 | `limits` | 值须安全整数，除 `maxDeadlockWakeups`/`warnTokens` 可为 0 外均 `>= 1`；未知键会被 `loadConfig` 拒绝 |
 | `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 `20` |
 | `maxStalledSteps` | 连续多少步只重复本次 wake 中已出现过的相同调用且结果不变（或语义连续全报错步数达上限）时暂停 wake；正安全整数，默认 `3` |

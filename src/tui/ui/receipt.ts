@@ -1,4 +1,4 @@
-import type { RunView } from '../model/view-model.js';
+import { isRunCacheSavedKnown, isRunCostKnown, type RunView } from '../model/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { actorName, allTouchedFiles, fmtCost, fmtDur, fmtSec, t } from './format.js';
@@ -18,7 +18,10 @@ export function renderExitReceipt(
   const totalIn = members.reduce((s, m) => s + m.usage.input, 0);
   const totalCached = members.reduce((s, m) => s + m.usage.cached, 0);
   const totalTok = members.reduce((s, m) => s + m.usage.total, 0);
-  const hitPct = totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '—';
+  const cacheReported = members.some(m => m.usage.cacheReported);
+  const hitPct = cacheReported && totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '-';
+  const costKnown = isRunCostKnown(v);
+  const savedKnown = isRunCacheSavedKnown(v);
   const reqs = members.reduce((s, m) => s + m.requests, 0);
   const tools = members.reduce((s, m) => s + m.tools, 0);
 
@@ -55,11 +58,15 @@ export function renderExitReceipt(
   // When hosted inside src/cli/index.ts, the CLI `finally` block prints Summary/Log/State immediately below.
   if (!options.hosted) {
     lines.push(st.dim(`${t(skin, 'rc.bill')}──────────────────────────────────`));
+    const costPart = costKnown ? st.bold(fmtCost(v.cost)) : st.dim('-');
+    const savedPart = savedKnown && v.savedCacheCost > 0
+      ? st.fg('done', t(skin, 'rc.saved', { c: fmtCost(v.savedCacheCost) }))
+      : '';
     lines.push(
       `  ${t(skin, 'rc.time', { t: st.bold(fmtDur(wallMs)), m: fmtSec(v.modelMs), p: st.fg('working', speedup) })}` +
       ` │ ${t(skin, 'rc.crew', { n: members.length, r: reqs, tools })}` +
-      ` │ ${t(skin, 'rc.tok', { tok: totalTok.toLocaleString('en-US'), h: st.fg('done', hitPct) })}` +
-      ` │ ${st.bold(fmtCost(v.cost))}${v.savedCacheCost > 0 ? st.fg('done', t(skin, 'rc.saved', { c: fmtCost(v.savedCacheCost) })) : ''}`,
+      ` │ ${t(skin, 'rc.tok', { tok: totalTok.toLocaleString('en-US'), h: cacheReported && totalIn > 0 ? st.fg('done', hitPct) : st.dim('-') })}` +
+      ` │ ${costPart}${savedPart}`,
     );
     if (options.sourceLabel !== 'mock') {
       const target = v.runId ?? 'latest';

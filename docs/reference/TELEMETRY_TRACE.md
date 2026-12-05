@@ -56,11 +56,13 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | `restores` | `snapshot.restored` 事件次数（HTTP 重试请看 `modelRetries`） |
 | `runId` | 构造时传入的 `runId`（CLI 始终传入） |
 | `completed` | 收到 `runtime.complete`（兼容 `runtime.completed`/`task.completed`）后为 `true` |
-| `usage` | 仅累加带 `usage` 的 `model.*` 事件；含 `inputTokens`、`outputTokens`、`totalTokens` 及可选 `cachedInputTokens`/`reasoningTokens` |
+| `usage` | 仅累加带 `usage` 的 `model.*` 事件；含 `inputTokens`、`outputTokens`、`totalTokens` 及云端按需返回的 `cachedInputTokens`、`cacheWriteInputTokens`、`reasoningTokens`（云端未返回时对应可选字段保持 `undefined`） |
 | `byMinion` / `byModel` | 按事件成员 / 模型别名拆分上述 `usage`；缺相应键时不生成分组 |
 | `promptCharacters` | 累加 `event.data.promptCharacters`（每次成功响应对应请求中 `message.content` 长度之和） |
 | `toolDescriptionCharacters` | 累加 `event.data.toolDescriptionCharacters`（每次成功响应对应能力定义 `JSON.stringify` 长度之和） |
-| `estimatedCost` | 每个带模型别名的 `usage`：`((inputTokens - cachedInputTokens) * inputCostPerMillion + cachedInputTokens * cachedCost + outputTokens * outputCostPerMillion) / 1_000_000`（未配置 `cachedInputCostPerMillion` 时回退 `inputCostPerMillion`，未配置价格按 0） |
+| `pricingConfigured` | 本次运行涉及的模型别名是否均已在 `models` 配置中设置了 `inputCostPerMillion` 与 `outputCostPerMillion` |
+| `estimatedCost` | 当 `pricingConfigured` 为 `true` 时按云端返回的未缓存输入、缓存命中（`cachedInputCostPerMillion`，缺省回退 `inputCostPerMillion`）、缓存写入（`cacheWriteCostPerMillion`，缺省回退 `inputCostPerMillion`）与输出单价累加美元估算值；未设置价格时为 `null`（CLI 摘要显示 `cost -`，TUI 统计面板显示 `未设置`） |
+| `savedCacheCost` | 当已配置 `cachedInputCostPerMillion` 时按 `cachedInputTokens * (inputCostPerMillion - cachedInputCostPerMillion) / 1_000_000` 计算云端缓存节省额；未设置 `cachedInputCostPerMillion` 时为 `null` |
 
 字符代理指标不含完整 HTTP 结构开销，不等于 Tokenizer 分词数；估价仅供横向比较，不等价于服务商最终账单。
 

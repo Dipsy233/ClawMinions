@@ -1,4 +1,4 @@
-import type { Prices, RawEvent, RawUsage } from './raw-event.js';
+import { hasCachedPrice, hasModelPrice, type Prices, type RawEvent, type RawUsage } from './raw-event.js';
 import {
   emptyUsage, phrase, type CapabilityGrantView, type ItemKind, type Member, type Phrase, type RunView,
 } from '../model/view-model.js';
@@ -113,6 +113,9 @@ export function ensureMember(v: RunView, id: string, at: number): Member {
       usage: emptyUsage(),
       cost: 0,
       savedCacheCost: 0,
+      pricedUsageCount: 0,
+      unpricedUsageCount: 0,
+      unpricedCacheCount: 0,
       requests: 0,
       failedRequests: 0,
       retries: 0,
@@ -155,33 +158,66 @@ export function displayName(
   return m ? m.name : id;
 }
 
+export function syncPricingView(v: RunView, prices: Prices): void {
+  const entries = Object.entries(prices);
+  const aliases: Record<string, { cost: boolean; cache: boolean }> = {};
+  for (const [alias, cfg] of entries) {
+    aliases[alias] = { cost: hasModelPrice(cfg), cache: hasCachedPrice(cfg) };
+  }
+  v.pricing.aliases = aliases;
+  v.pricing.anyModelPriced = entries.length > 0 && entries.every(([, cfg]) => hasModelPrice(cfg));
+  v.pricing.anyCachePriced = entries.length > 0 && entries.every(([, cfg]) => hasCachedPrice(cfg));
+}
+
 function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: string): void {
   const cached = Math.min(Math.max(0, u.cachedInputTokens ?? 0), u.inputTokens);
+  const cacheWrite = Math.min(Math.max(0, u.cacheWriteInputTokens ?? 0), Math.max(0, u.inputTokens - cached));
   const reasoning = Math.max(0, u.reasoningTokens ?? 0);
+  if (u.cachedInputTokens !== undefined || u.cacheWriteInputTokens !== undefined) {
+    m.usage.cacheReported = true;
+  }
   m.usage.input += u.inputTokens;
   m.usage.output += u.outputTokens;
   m.usage.cached += cached;
+  m.usage.cacheWrite += cacheWrite;
   m.usage.reasoning += reasoning;
   m.usage.total += u.totalTokens;
 
-  const p = prices[alias];
-  if (p) {
-    const inPrice = p.inputCostPerMillion ?? 0;
-    const cachedPrice = p.cachedInputCostPerMillion ?? inPrice;
-    const outPrice = p.outputCostPerMillion ?? 0;
-    const cost = ((u.inputTokens - cached) * inPrice + cached * cachedPrice + u.outputTokens * outPrice) / 1_000_000;
-    const saved = cached > 0 && inPrice > cachedPrice
-      ? (cached * (inPrice - cachedPrice)) / 1_000_000
-      : 0;
+  const p = alias ? prices[alias] : undefined;
+  if (hasModelPrice(p)) {
+    m.pricedUsageCount++;
+    v.pricing.pricedUsageCount++;
+    const inPrice = p.inputCostPerMillion;
+    const outPrice = p.outputCostPerMillion;
+    const cachedPrice = hasCachedPrice(p) ? p.cachedInputCostPerMillion : inPrice;
+    const cacheWritePrice = typeof p.cacheWriteCostPerMillion === 'number' && Number.isFinite(p.cacheWriteCostPerMillion) && p.cacheWriteCostPerMillion >= 0
+      ? p.cacheWriteCostPerMillion
+      : inPrice;
+    const uncached = Math.max(0, u.inputTokens - cached - cacheWrite);
+    const cost = (uncached * inPrice + cached * cachedPrice + cacheWrite * cacheWritePrice + u.outputTokens * outPrice) / 1_000_000;
     m.cost += cost;
-    m.savedCacheCost += saved;
     v.cost += cost;
-    v.savedCacheCost += saved;
+    if (hasCachedPrice(p)) {
+      const saved = cached > 0 && inPrice > p.cachedInputCostPerMillion
+        ? (cached * (inPrice - p.cachedInputCostPerMillion)) / 1_000_000
+        : 0;
+      m.savedCacheCost += saved;
+      v.savedCacheCost += saved;
+    } else {
+      m.unpricedCacheCount++;
+      v.pricing.unpricedCacheCount++;
+    }
+  } else {
+    m.unpricedUsageCount++;
+    m.unpricedCacheCount++;
+    v.pricing.unpricedUsageCount++;
+    v.pricing.unpricedCacheCount++;
   }
   v.budget.used += Math.max(0, u.totalTokens - cached) + Math.ceil(cached * 0.2);
 }
 
 export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
+  syncPricingView(v, prices);
   const at = (e.timestamp && Date.parse(e.timestamp)) || Date.now();
   if (v.lastAt === 0) {
     v.startedAt = at;
@@ -396,18 +432,20 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       }
       if (e.usage) {
         applyUsage(v, m, e.usage, prices, e.model ?? m.model);
-        const cached = e.usage.cachedInputTokens ?? 0;
         const step = Number(d.step ?? m.requests);
-        if (!failed && m.prevCached >= 1000 && cached < m.prevCached * 0.8) {
-          v.cacheDrops.push({ minionId: m.id, step, prevCached: m.prevCached, currCached: cached });
+        const cloudCached = e.usage.cachedInputTokens;
+        if (!failed && cloudCached !== undefined) {
+          if (m.prevCached >= 1000 && cloudCached < m.prevCached * 0.8) {
+            v.cacheDrops.push({ minionId: m.id, step, prevCached: m.prevCached, currCached: cloudCached });
+          }
+          if (cloudCached > 0) m.prevCached = cloudCached;
         }
-        if (!failed && cached > 0) m.prevCached = cached;
         v.bottlenecks.push({
           minionId: m.id,
           step,
           durationMs: dur,
           tokens: e.usage.totalTokens,
-          cached,
+          cached: cloudCached ?? 0,
         });
         v.bottlenecks.sort((a, b) => b.durationMs - a.durationMs);
         if (v.bottlenecks.length > 8) v.bottlenecks.length = 8;

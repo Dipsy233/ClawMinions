@@ -48,7 +48,7 @@ const CONFIG_KEYS = new Set([
 ]);
 export const MODEL_KEYS = new Set([
   'model', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
-  'inputCostPerMillion', 'cachedInputCostPerMillion', 'outputCostPerMillion',
+  'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
   'headers', 'stream', 'thinkingLevel', 'thinkingField', 'requestOptions',
 ]);
 export const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
@@ -100,7 +100,7 @@ export function validateModelsMap(models: unknown, defaultModel?: string): Recor
     if (model.thinkingLevel !== undefined && (typeof model.thinkingLevel !== 'string' || !model.thinkingLevel.trim())) throw new Error(`models.${alias}.thinkingLevel must be a nonempty string`);
     if (model.thinkingField !== undefined && (typeof model.thinkingField !== 'string' || !model.thinkingField.trim())) throw new Error(`models.${alias}.thinkingField must be a nonempty string`);
     if (model.requestOptions !== undefined && (!model.requestOptions || typeof model.requestOptions !== 'object' || Array.isArray(model.requestOptions))) throw new Error(`models.${alias}.requestOptions must be a JSON object`);
-    for (const field of ['inputCostPerMillion', 'cachedInputCostPerMillion', 'outputCostPerMillion'] as const) {
+    for (const field of ['inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion'] as const) {
       if (model[field] !== undefined && (!Number.isFinite(model[field]) || model[field]! < 0)) throw new Error(`models.${alias}.${field} must be nonnegative`);
     }
   }

@@ -2,6 +2,31 @@ import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
 
+export interface PriceConfig {
+  inputCostPerMillion?: number;
+  cachedInputCostPerMillion?: number;
+  cacheWriteCostPerMillion?: number;
+  outputCostPerMillion?: number;
+}
+
+export function hasModelPrice(price?: PriceConfig): price is PriceConfig & { inputCostPerMillion: number; outputCostPerMillion: number } {
+  return typeof price?.inputCostPerMillion === 'number'
+    && Number.isFinite(price.inputCostPerMillion)
+    && price.inputCostPerMillion >= 0
+    && typeof price?.outputCostPerMillion === 'number'
+    && Number.isFinite(price.outputCostPerMillion)
+    && price.outputCostPerMillion >= 0;
+}
+
+export function hasCachedPrice(
+  price?: PriceConfig,
+): price is PriceConfig & { inputCostPerMillion: number; outputCostPerMillion: number; cachedInputCostPerMillion: number } {
+  return hasModelPrice(price)
+    && typeof price.cachedInputCostPerMillion === 'number'
+    && Number.isFinite(price.cachedInputCostPerMillion)
+    && price.cachedInputCostPerMillion >= 0;
+}
+
 export interface LedgerSummary {
   runId?: string;
   elapsedMs: number;
@@ -29,7 +54,12 @@ export interface LedgerSummary {
   byModel: Record<string, Usage>;
   promptCharacters: number;
   toolDescriptionCharacters: number;
-  estimatedCost: number;
+  /** Whether every model used in this run had input & output per-million pricing configured in models config. */
+  pricingConfigured: boolean;
+  /** Estimated USD cost when pricing is configured for all used models; `null` when pricing is unset. */
+  estimatedCost: number | null;
+  /** Estimated USD saved by cloud KV cache hits when `cachedInputCostPerMillion` is configured; `null` when unset. */
+  savedCacheCost: number | null;
 }
 const zero = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 function add(target: Usage, usage: Usage): void {
@@ -38,6 +68,9 @@ function add(target: Usage, usage: Usage): void {
   target.totalTokens += usage.totalTokens;
   if (typeof usage.cachedInputTokens === 'number' && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens >= 0) {
     target.cachedInputTokens = (target.cachedInputTokens ?? 0) + usage.cachedInputTokens;
+  }
+  if (typeof usage.cacheWriteInputTokens === 'number' && Number.isFinite(usage.cacheWriteInputTokens) && usage.cacheWriteInputTokens >= 0) {
+    target.cacheWriteInputTokens = (target.cacheWriteInputTokens ?? 0) + usage.cacheWriteInputTokens;
   }
   if (typeof usage.reasoningTokens === 'number' && Number.isFinite(usage.reasoningTokens) && usage.reasoningTokens >= 0) {
     target.reasoningTokens = (target.reasoningTokens ?? 0) + usage.reasoningTokens;
@@ -56,25 +89,30 @@ export interface FileTelemetryOptions {
 export class FileTelemetry implements Telemetry {
   private readonly started = Date.now();
   private active = new Set<string>();
-  private prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }>;
+  private prices: Record<string, PriceConfig>;
   private readonly runId?: string;
   private readonly onPersistState?: (state: JsonObject) => void;
+  private costAcc = 0;
+  private savedCacheAcc = 0;
+  private pricedUsageEvents = 0;
+  private unpricedUsageEvents = 0;
+  private unpricedCacheEvents = 0;
   private readonly ledger: LedgerSummary = {
     elapsedMs: 0, modelMs: 0, toolMs: 0, maxConcurrent: 0, turns: 0,
     modelRequests: 0, failedModelRequests: 0, modelRetries: 0, requestsByMinion: {}, requestsByModel: {}, requestBytes: 0,
     toolCalls: 0, toolsSkipped: 0, errors: 0, restores: 0, completed: false,
-    usage: zero(), byMinion: {}, byModel: {}, promptCharacters: 0, toolDescriptionCharacters: 0, estimatedCost: 0,
+    usage: zero(), byMinion: {}, byModel: {}, promptCharacters: 0, toolDescriptionCharacters: 0,
+    pricingConfigured: false, estimatedCost: null, savedCacheCost: null,
   };
-  constructor(readonly directory: string, prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
+  constructor(readonly directory: string, prices: Record<string, PriceConfig> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
     this.prices = { ...prices };
     this.runId = options.runId;
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
     mkdirSync(directory, { recursive: true });
   }
-  setPrices(prices: Record<string, { inputCostPerMillion?: number; cachedInputCostPerMillion?: number; outputCostPerMillion?: number }>): void {
-    this.prices = { ...prices, ...this.prices };
-    for (const [alias, cfg] of Object.entries(prices)) this.prices[alias] = cfg;
+  setPrices(prices: Record<string, PriceConfig>): void {
+    this.prices = { ...prices };
   }
   emit(event: RuntimeEvent): void {
     const entry = { ...(this.runId ? { runId: this.runId } : {}), ...event, timestamp: event.timestamp ?? new Date().toISOString() };
@@ -101,18 +139,36 @@ export class FileTelemetry implements Telemetry {
     if (event.usage && type.startsWith('model.')) {
       add(this.ledger.usage, event.usage);
       if (event.minionId) add(this.ledger.byMinion[event.minionId] ??= zero(), event.usage);
-      if (event.model) {
-        add(this.ledger.byModel[event.model] ??= zero(), event.usage);
-        const price = this.prices[event.model];
-        const inPrice = price?.inputCostPerMillion ?? 0;
-        const cachedPrice = price?.cachedInputCostPerMillion;
-        const outPrice = price?.outputCostPerMillion ?? 0;
-        const cached = cachedPrice !== undefined && typeof event.usage.cachedInputTokens === 'number' && event.usage.cachedInputTokens > 0
+      if (event.model) add(this.ledger.byModel[event.model] ??= zero(), event.usage);
+      const price = event.model ? this.prices[event.model] : undefined;
+      if (hasModelPrice(price)) {
+        this.pricedUsageEvents++;
+        const inPrice = price.inputCostPerMillion;
+        const outPrice = price.outputCostPerMillion;
+        const cachedRead = typeof event.usage.cachedInputTokens === 'number' && event.usage.cachedInputTokens > 0
           ? Math.min(event.usage.cachedInputTokens, event.usage.inputTokens)
           : 0;
-        const uncached = Math.max(0, event.usage.inputTokens - cached);
-        const inputCost = uncached * inPrice + cached * (cachedPrice ?? inPrice);
-        this.ledger.estimatedCost += (inputCost + event.usage.outputTokens * outPrice) / 1_000_000;
+        const cacheWriteRaw = typeof event.usage.cacheWriteInputTokens === 'number' && event.usage.cacheWriteInputTokens > 0
+          ? event.usage.cacheWriteInputTokens
+          : 0;
+        const cacheWrite = Math.min(cacheWriteRaw, Math.max(0, event.usage.inputTokens - cachedRead));
+        const uncached = Math.max(0, event.usage.inputTokens - cachedRead - cacheWrite);
+        const cachedReadPrice = hasCachedPrice(price) ? price.cachedInputCostPerMillion : inPrice;
+        const cacheWritePrice = typeof price.cacheWriteCostPerMillion === 'number' && Number.isFinite(price.cacheWriteCostPerMillion) && price.cacheWriteCostPerMillion >= 0
+          ? price.cacheWriteCostPerMillion
+          : inPrice;
+        const inputCost = uncached * inPrice + cachedRead * cachedReadPrice + cacheWrite * cacheWritePrice;
+        this.costAcc += (inputCost + event.usage.outputTokens * outPrice) / 1_000_000;
+        if (hasCachedPrice(price)) {
+          if (cachedRead > 0 && inPrice > price.cachedInputCostPerMillion) {
+            this.savedCacheAcc += (cachedRead * (inPrice - price.cachedInputCostPerMillion)) / 1_000_000;
+          }
+        } else {
+          this.unpricedCacheEvents++;
+        }
+      } else {
+        this.unpricedUsageEvents++;
+        this.unpricedCacheEvents++;
       }
     }
     this.ledger.promptCharacters += Number(event.data?.promptCharacters ?? 0);
@@ -126,7 +182,23 @@ export class FileTelemetry implements Telemetry {
     renameSync(`${target}.tmp`, target);
     this.onPersistState?.(stamped);
   }
-  summary(): LedgerSummary { return structuredClone({ ...this.ledger, elapsedMs: Date.now() - this.started }); }
+  summary(): LedgerSummary {
+    const totalEvents = this.pricedUsageEvents + this.unpricedUsageEvents;
+    const configuredVals = Object.values(this.prices);
+    const pricingConfigured = totalEvents > 0
+      ? this.unpricedUsageEvents === 0
+      : configuredVals.length > 0 && configuredVals.every(p => hasModelPrice(p));
+    const cachePricingConfigured = totalEvents > 0
+      ? this.unpricedCacheEvents === 0
+      : configuredVals.length > 0 && configuredVals.every(p => hasCachedPrice(p));
+    return structuredClone({
+      ...this.ledger,
+      elapsedMs: Date.now() - this.started,
+      pricingConfigured,
+      estimatedCost: pricingConfigured ? this.costAcc : null,
+      savedCacheCost: cachePricingConfigured ? this.savedCacheAcc : null,
+    });
+  }
   finish(): LedgerSummary {
     const summary = this.summary();
     writeFileSync(join(this.directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');

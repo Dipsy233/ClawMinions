@@ -1,4 +1,7 @@
-import type { Member, RunView, SpanView } from '../model/view-model.js';
+import {
+  isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
+  type Member, type RunView, type SpanView,
+} from '../model/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';
@@ -73,11 +76,14 @@ export function renderStatsPanel(
   const totalIn = sum(m => m.usage.input);
   const totalCached = sum(m => m.usage.cached);
   const totalTok = sum(m => m.usage.total);
-  const hitRate = totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '—';
+  const anyCacheReported = members.some(m => m.usage.cacheReported);
+  const hitRate = anyCacheReported && totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '-';
+  const costKnown = isRunCostKnown(v);
+  const cacheSavedKnown = isRunCacheSavedKnown(v);
   const touchedCount = allTouchedFiles(v).length;
   const activeCount = members.filter(m => m.status === 'running').length;
   const maxConc = v.limits.maxConcurrent ? `${v.peakConcurrent}/${v.limits.maxConcurrent}` : String(v.peakConcurrent);
-  const budgetPct = v.budget.max ? `${Math.round((v.budget.used / v.budget.max) * 100)}%` : '—';
+  const budgetPct = v.budget.max ? `${Math.round((v.budget.used / v.budget.max) * 100)}%` : '-';
 
   const gateStr = !v.gate
     ? st.dim(t(skin, 'gate.none'))
@@ -86,6 +92,13 @@ export function renderStatsPanel(
       : v.gate.status === 'rejected'
         ? st.fg('error', t(skin, 'gate.fail', { n: v.gate.reworkCount }))
         : st.fg('waiting', t(skin, 'gate.armed', { c: v.gate.command ?? t(skin, 'gate.filesWord') }));
+
+  const costDisplay = costKnown ? st.bold(fmtCost(v.cost)) : st.dim(t(skin, 'cost.unset'));
+  const savedDisplay = !cacheSavedKnown
+    ? st.dim(t(skin, 'cost.unset'))
+    : v.savedCacheCost > 0
+      ? st.fg('done', fmtCost(v.savedCacheCost))
+      : st.dim('-');
 
   const lines: string[] = [
     renderMetricGroup(t(skin, 'grp.time'), [
@@ -105,9 +118,9 @@ export function renderStatsPanel(
     ], st, width),
     renderMetricGroup(t(skin, 'grp.cost'), [
       [t(skin, 'm.tokens'), st.bold(totalTok.toLocaleString('en-US'))],
-      [t(skin, 'm.hit'), st.bold(hitRate, 'done')],
-      [t(skin, 'm.cost'), st.bold(fmtCost(v.cost))],
-      [t(skin, 'm.saved'), v.savedCacheCost > 0 ? st.fg('done', fmtCost(v.savedCacheCost)) : st.dim('—')],
+      [t(skin, 'm.hit'), anyCacheReported && totalIn > 0 ? st.bold(hitRate, 'done') : st.dim('-')],
+      [t(skin, 'm.cost'), costDisplay],
+      [t(skin, 'm.saved'), savedDisplay],
       [t(skin, 'm.budget'), budgetPct],
     ], st, width),
     st.fg('border', '─'.repeat(width)),
@@ -131,8 +144,9 @@ export function renderStatsPanel(
     const av = renderAvatar(m, v, skin, st);
     const label = padRight(` ${av}${actorName(v, m.id, skin)}`, nameColW);
     const lane = renderSwimlane(liveSpans, wallMs, laneW, skin, st);
-    const mHit = m.usage.input > 0 ? `${Math.round((m.usage.cached / m.usage.input) * 100)}%` : '—';
-    const tail = ` ${padLeft(fmtTok(m.usage.total), 6)}  ${padLeft('c:' + mHit, 6)}  ${padLeft(fmtCost(m.cost, 3), 9)}`;
+    const mHit = m.usage.cacheReported && m.usage.input > 0 ? `${Math.round((m.usage.cached / m.usage.input) * 100)}%` : '-';
+    const mCost = isMemberCostKnown(v, m) ? fmtCost(m.cost, 3) : '-';
+    const tail = ` ${padLeft(fmtTok(m.usage.total), 6)}  ${padLeft('c:' + mHit, 6)}  ${padLeft(mCost, 9)}`;
     const row = `${label} ${st.dim('│')}${lane}${st.dim('│')}${st.muted(tail)}`;
     lines.push(m.status === 'retired' ? st.dim(truncateAnsi(row, width)) : truncateAnsi(row, width));
   }
@@ -142,19 +156,21 @@ export function renderStatsPanel(
 
   lines.push(st.fg('border', '─'.repeat(width)));
 
-  const byModel = new Map<string, { reqs: number; tok: number; cost: number }>();
+  const byModel = new Map<string, { reqs: number; tok: number; cost: number; priced: boolean }>();
   for (const m of members) {
     const k = m.model || 'unknown';
-    const rec = byModel.get(k) ?? { reqs: 0, tok: 0, cost: 0 };
+    const mKnown = isMemberCostKnown(v, m);
+    const rec = byModel.get(k) ?? { reqs: 0, tok: 0, cost: 0, priced: true };
     rec.reqs += m.requests;
     rec.tok += m.usage.total;
     rec.cost += m.cost;
+    rec.priced = rec.priced && mKnown;
     byModel.set(k, rec);
   }
   const modelChips = [...byModel.entries()]
-    .map(([alias, r]) => `${st.bold(alias)} ${st.dim(`${r.reqs}req/${fmtTok(r.tok)}/${fmtCost(r.cost, 3)}`)}`)
+    .map(([alias, r]) => `${st.bold(alias)} ${st.dim(`${r.reqs}req/${fmtTok(r.tok)}/${r.priced ? fmtCost(r.cost, 3) : '-'}`)}`)
     .join('   ');
-  lines.push(truncateAnsi(` ${st.dim(t(skin, 'stats.byModel'))} ${modelChips || '—'}`, width));
+  lines.push(truncateAnsi(` ${st.dim(t(skin, 'stats.byModel'))} ${modelChips || '-'}`, width));
 
   const topB = v.bottlenecks[0];
   const bottleText = topB
@@ -162,7 +178,9 @@ export function renderStatsPanel(
     : t(skin, 'stats.slowestNone');
   const cacheHealth = v.cacheDrops.length > 0
     ? st.fg('retry', t(skin, 'stats.cacheDrop', { n: v.cacheDrops.length, who: actorName(v, v.cacheDrops[0]!.minionId, skin), s: v.cacheDrops[0]!.step }))
-    : st.fg('done', t(skin, 'stats.cacheOk'));
+    : anyCacheReported
+      ? st.fg('done', t(skin, 'stats.cacheOk'))
+      : st.dim(t(skin, 'stats.cacheUnreported'));
 
   lines.push(truncateAnsi(` ${cacheHealth}   ${st.dim('│')}   ${st.muted(bottleText)}`, width));
   lines.push(truncateAnsi(st.dim(` ${t(skin, 'stats.report', { cmd: `clawminions trace ${v.runId ?? 'latest'} --html report.html` })}`), width));

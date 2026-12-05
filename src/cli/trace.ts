@@ -26,6 +26,8 @@ export interface MinionTrace {
   inputTokens: number;
   outputTokens: number;
   cachedInputTokens: number;
+  cacheWriteInputTokens: number;
+  cacheReported: boolean;
   reasoningTokens: number;
   spans: TraceSpan[];
 }
@@ -67,9 +69,11 @@ export interface TraceReport {
     outputTokens: number;
     totalTokens: number;
     cachedInputTokens: number;
+    cacheWriteInputTokens: number;
     uncachedInputTokens: number;
     reasoningTokens: number;
-    cacheHitRate: number;
+    cacheReported: boolean;
+    cacheHitRate: number | null;
   };
   minions: MinionTrace[];
   bottlenecks: BottleneckStep[];
@@ -141,6 +145,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         inputTokens: 0,
         outputTokens: 0,
         cachedInputTokens: 0,
+        cacheWriteInputTokens: 0,
+        cacheReported: false,
         reasoningTokens: 0,
         spans: [],
       };
@@ -172,6 +178,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let outputTokens = 0;
   let totalTokens = 0;
   let cachedInputTokens = 0;
+  let cacheWriteInputTokens = 0;
+  let cacheReported = false;
   let reasoningTokens = 0;
   let wallMs = Math.max(1, tEnd - t0);
 
@@ -215,18 +223,26 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       const outTok = u?.outputTokens ?? 0;
       const totTok = u?.totalTokens ?? 0;
       const cachedTok = u?.cachedInputTokens ?? 0;
+      const cacheWriteTok = u?.cacheWriteInputTokens ?? 0;
       const reasonTok = u?.reasoningTokens ?? 0;
+      const hasCloudCache = u?.cachedInputTokens !== undefined || u?.cacheWriteInputTokens !== undefined;
+      if (hasCloudCache) {
+        cacheReported = true;
+        m.cacheReported = true;
+      }
       inputTokens += inTok;
       outputTokens += outTok;
       totalTokens += totTok;
       cachedInputTokens += cachedTok;
+      cacheWriteInputTokens += cacheWriteTok;
       reasoningTokens += reasonTok;
       m.inputTokens += inTok;
       m.outputTokens += outTok;
       m.cachedInputTokens += cachedTok;
+      m.cacheWriteInputTokens += cacheWriteTok;
       m.reasoningTokens += reasonTok;
       const step = Number(event.data?.step ?? m.requests);
-      if (!failed && u) {
+      if (!failed && u && u.cachedInputTokens !== undefined) {
         const prev = prevCachedByMinion.get(id);
         if (prev !== undefined && prev >= 1000 && cachedTok < prev * 0.8) {
           cacheDrops.push({ minionId: id, minionName: m.name, step, prevCached: prev, currCached: cachedTok });
@@ -277,8 +293,10 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   bottlenecks.sort((a, b) => b.durationMs - a.durationMs);
 
   const minions = [...byId.values()].sort((a, b) => a.firstMs - b.firstMs || a.id.localeCompare(b.id));
-  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens);
-  const cacheHitRate = inputTokens > 0 ? Number(((cachedInputTokens / inputTokens) * 100).toFixed(1)) : 0;
+  const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens - cacheWriteInputTokens);
+  const cacheHitRate = cacheReported && inputTokens > 0
+    ? Number(((cachedInputTokens / inputTokens) * 100).toFixed(1))
+    : null;
   return {
     runId: state?.runId ?? events[0]!.runId ?? 'unknown',
     directory: runDir,
@@ -290,7 +308,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     maxConcurrent: Math.max(1, maxConcurrent),
     totals: {
       requests, failedRequests, retries, tools, errors,
-      inputTokens, outputTokens, totalTokens, cachedInputTokens, uncachedInputTokens, reasoningTokens, cacheHitRate,
+      inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteInputTokens,
+      uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate,
     },
     minions,
     bottlenecks: bottlenecks.slice(0, 5),
@@ -317,16 +336,19 @@ function asciiLane(spans: TraceSpan[], wallMs: number, width = 56): string {
 
 export function renderTraceText(report: TraceReport): string {
   const t = report.totals;
+  const cachedSummary = t.cacheReported && t.cacheHitRate !== null
+    ? `${t.cachedInputTokens.toLocaleString()} (${t.cacheHitRate}%)${t.cacheWriteInputTokens ? ` | cacheWrite=${t.cacheWriteInputTokens.toLocaleString()}` : ''}`
+    : '-';
   const lines: string[] = [
     `=== ClawMinions Trace: ${report.runId} (${report.status}) ===`,
     `Fast : wall=${fmtSec(report.wallMs)} | model=${fmtSec(report.modelMs)} | tool=${fmtSec(report.toolMs)} | speedup=${report.speedup}x | maxConcurrent=${report.maxConcurrent}`,
     `Acc  : reqs=${t.requests} (failed=${t.failedRequests}, retries=${t.retries}) | tools=${t.tools} | errors=${t.errors}`,
-    `Cheap: total=${t.totalTokens.toLocaleString()} (in=${t.inputTokens.toLocaleString()}, out=${t.outputTokens.toLocaleString()}) | cached=${t.cachedInputTokens.toLocaleString()} (${t.cacheHitRate}%) | uncachedIn=${t.uncachedInputTokens.toLocaleString()}${t.reasoningTokens ? ` | reasoning=${t.reasoningTokens.toLocaleString()}` : ''}`,
+    `Cheap: total=${t.totalTokens.toLocaleString()} (in=${t.inputTokens.toLocaleString()}, out=${t.outputTokens.toLocaleString()}) | cached=${cachedSummary} | uncachedIn=${t.uncachedInputTokens.toLocaleString()}${t.reasoningTokens ? ` | reasoning=${t.reasoningTokens.toLocaleString()}` : ''}`,
     '',
     'Swimlanes (█ model, ▓ tool, ░ active/wait, · idle, X/! error):',
   ];
   for (const m of report.minions) {
-    const hit = m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(0)}%` : '-';
+    const hit = m.cacheReported && m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(0)}%` : '-';
     const label = `${m.id} (${m.name})`.slice(0, 22).padEnd(22);
     lines.push(`  ${label} |${asciiLane(m.spans, report.wallMs)}| ${fmtSec(m.modelMs)} reqs=${m.requests} cache=${hit}`);
   }
@@ -340,7 +362,9 @@ export function renderTraceText(report: TraceReport): string {
     '',
     report.cacheDrops.length
       ? `KV Cache Drops (${report.cacheDrops.length}):\n` + report.cacheDrops.map(d => `  - ${d.minionId} (${d.minionName}) step ${d.step}: cached dropped ${d.prevCached} -> ${d.currCached}`).join('\n')
-      : 'KV Cache Health: no prefix cache drops detected.',
+      : t.cacheReported
+        ? 'KV Cache Health: no prefix cache drops detected.'
+        : 'KV Cache Health: cloud provider did not report cache usage.',
   );
   return `${lines.join('\n')}\n`;
 }
@@ -350,7 +374,7 @@ const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'
 export function renderTraceHtml(report: TraceReport): string {
   const t = report.totals;
   const rows = report.minions.map(m => {
-    const hit = m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(1)}%` : '-';
+    const hit = m.cacheReported && m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(1)}%` : '-';
     const bars = m.spans.map(s => {
       const left = ((s.startMs / report.wallMs) * 100).toFixed(3);
       const width = Math.max(0.4, ((s.endMs - s.startMs) / report.wallMs) * 100).toFixed(3);
@@ -373,7 +397,13 @@ export function renderTraceHtml(report: TraceReport): string {
 
   const cacheSection = report.cacheDrops.length
     ? `<ul>${report.cacheDrops.map(d => `<li><code>${esc(d.minionId)}</code> (${esc(d.minionName)}) step ${d.step}: ${d.prevCached.toLocaleString()} → ${d.currCached.toLocaleString()}</li>`).join('')}</ul>`
-    : `<p class="ok">No KV prefix cache drops detected across consecutive steps.</p>`;
+    : t.cacheReported
+      ? `<p class="ok">No KV prefix cache drops detected across consecutive steps.</p>`
+      : `<p class="muted">Cloud provider did not report KV cache usage in responses.</p>`;
+  const hitCardValue = t.cacheReported && t.cacheHitRate !== null ? `${t.cacheHitRate}%` : '-';
+  const hitCardSub = t.cacheReported
+    ? `${t.cachedInputTokens.toLocaleString()} / ${t.inputTokens.toLocaleString()} in`
+    : 'cloud cache not reported';
 
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -405,7 +435,7 @@ export function renderTraceHtml(report: TraceReport): string {
     <div class="card"><div class="k">Wall / Speedup</div><div class="v">${fmtSec(report.wallMs)} · ${report.speedup}x</div><div class="sub">model ${fmtSec(report.modelMs)} · tool ${fmtSec(report.toolMs)}</div></div>
     <div class="card"><div class="k">Concurrency</div><div class="v">${report.minions.length} / ${report.maxConcurrent}</div><div class="sub">minions / peak active</div></div>
     <div class="card"><div class="k">Requests / Tools</div><div class="v">${t.requests} / ${t.tools}</div><div class="sub">errors ${t.errors} · retries ${t.retries}</div></div>
-    <div class="card"><div class="k">KV Cache Hit</div><div class="v">${t.cacheHitRate}%</div><div class="sub">${t.cachedInputTokens.toLocaleString()} / ${t.inputTokens.toLocaleString()} in</div></div>
+    <div class="card"><div class="k">KV Cache Hit</div><div class="v">${hitCardValue}</div><div class="sub">${hitCardSub}</div></div>
     <div class="card"><div class="k">Total Tokens</div><div class="v">${t.totalTokens.toLocaleString()}</div><div class="sub">uncached in ${t.uncachedInputTokens.toLocaleString()} · out ${t.outputTokens.toLocaleString()}</div></div>
   </div>
   <h2>Concurrent Swimlanes (0s → ${fmtSec(report.wallMs)})</h2>

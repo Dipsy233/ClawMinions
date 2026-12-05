@@ -740,6 +740,7 @@ export class Runtime implements RuntimePort {
       runtime.usage.outputTokens = u.outputTokens ?? 0;
       runtime.usage.totalTokens = u.totalTokens ?? 0;
       if (typeof u.cachedInputTokens === 'number') runtime.usage.cachedInputTokens = u.cachedInputTokens;
+      if (typeof u.cacheWriteInputTokens === 'number') runtime.usage.cacheWriteInputTokens = u.cacheWriteInputTokens;
       if (typeof u.reasoningTokens === 'number') runtime.usage.reasoningTokens = u.reasoningTokens;
     }
     if (snapshot.usageByMinion && typeof snapshot.usageByMinion === 'object') {
@@ -1474,7 +1475,7 @@ export class Runtime implements RuntimePort {
       const amount = usage[key];
       if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
     }
-    for (const key of ['cachedInputTokens', 'reasoningTokens'] as const) {
+    for (const key of ['cachedInputTokens', 'cacheWriteInputTokens', 'reasoningTokens'] as const) {
       const amount = usage[key];
       if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
         this.usage[key] = (this.usage[key] ?? 0) + amount;

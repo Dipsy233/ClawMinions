@@ -80,16 +80,18 @@ export async function loadDotEnvFile(envPath = resolve('.env'), targetEnv: NodeJ
 /** Build concise per-alias routing hints from optional model descriptions and relative prices. */
 export function buildModelHints(models: Record<string, ModelConfig>): Record<string, string> | undefined {
   const priced = Object.entries(models)
-    .map(([alias, cfg]) => ({ alias, total: (cfg.inputCostPerMillion ?? 0) + (cfg.outputCostPerMillion ?? 0) }))
+    .filter(([, cfg]) => typeof cfg.inputCostPerMillion === 'number' && typeof cfg.outputCostPerMillion === 'number')
+    .map(([alias, cfg]) => ({ alias, total: cfg.inputCostPerMillion! + cfg.outputCostPerMillion! }))
     .filter(entry => entry.total > 0);
   const minCost = priced.length >= 2 ? Math.min(...priced.map(entry => entry.total)) : 0;
   const hints: Record<string, string> = {};
   for (const [alias, cfg] of Object.entries(models)) {
     const parts: string[] = [];
     if (cfg.description?.trim()) parts.push(cfg.description.trim());
+    const hasPrice = typeof cfg.inputCostPerMillion === 'number' && typeof cfg.outputCostPerMillion === 'number';
     const inCost = cfg.inputCostPerMillion ?? 0;
     const outCost = cfg.outputCostPerMillion ?? 0;
-    const total = inCost + outCost;
+    const total = hasPrice ? inCost + outCost : 0;
     if (minCost > 0 && total > 0) {
       const ratio = total / minCost;
       parts.push(`~${ratio >= 10 ? Math.round(ratio) : Number(ratio.toFixed(1))}x cost`);
@@ -358,25 +360,30 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     }
 
     // Apply discovered plugins (tolerant per plugin) + explicit config.plugins / --plugin / programmatic plugins.
-    if (discoveredEnv) {
-      for (const plug of discoveredEnv.plugins) {
-        if (!plug.enabled) continue;
-        try {
-          const mod = await loadPluginModule(plug.entryPath, workspace);
-          await pluginRegistry.apply(mod, config, workspace);
-        } catch (err) {
-          pluginLoadDiagnostics.push({ id: plug.id, error: err instanceof Error ? err.message : String(err) });
+    const loadActivePlugins = async (cacheBust = false): Promise<void> => {
+      await pluginRegistry.reset();
+      pluginLoadDiagnostics = [];
+      if (discoveredEnv) {
+        for (const plug of discoveredEnv.plugins) {
+          if (!plug.enabled) continue;
+          try {
+            const mod = await loadPluginModule(plug.entryPath, workspace, { cacheBust });
+            await pluginRegistry.apply(mod, config, workspace);
+          } catch (err) {
+            pluginLoadDiagnostics.push({ id: plug.id, error: err instanceof Error ? err.message : String(err) });
+          }
         }
       }
-    }
-    for (const spec of [...(config.plugins ?? []), ...cliPluginPaths]) {
-      const mod = await loadPluginModule(spec);
-      await pluginRegistry.apply(mod, config, workspace);
-    }
-    for (const inlinePlugin of mainOptions.plugins ?? []) {
-      await pluginRegistry.apply(inlinePlugin, config, workspace);
-    }
-    if (mainOptions.tui) pluginRegistry.tuiHost = mainOptions.tui;
+      for (const spec of [...(config.plugins ?? []), ...cliPluginPaths]) {
+        const mod = await loadPluginModule(spec, process.cwd(), { cacheBust });
+        await pluginRegistry.apply(mod, config, workspace);
+      }
+      for (const inlinePlugin of mainOptions.plugins ?? []) {
+        await pluginRegistry.apply(inlinePlugin, config, workspace);
+      }
+      if (mainOptions.tui) pluginRegistry.tuiHost = mainOptions.tui;
+    };
+    await loadActivePlugins(false);
 
     // Fire initial model-switch hook so plugins that manage companion limits JSONs can adjust activeLimitsConfig.
     const applyLimitsPatch = (patch: ClawLimitsConfig): void => {
@@ -654,15 +661,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           description?: string;
           inputCostPerMillion?: number;
           cachedInputCostPerMillion?: number;
+          cacheWriteCostPerMillion?: number;
           outputCostPerMillion?: number;
-        }> = Object.fromEntries(
-          Object.entries(modelConfigs).map(([alias, cfg]) => [alias, {
-            ...(cfg.description !== undefined ? { description: cfg.description } : {}),
-            ...(cfg.inputCostPerMillion !== undefined ? { inputCostPerMillion: cfg.inputCostPerMillion } : {}),
-            ...(cfg.cachedInputCostPerMillion !== undefined ? { cachedInputCostPerMillion: cfg.cachedInputCostPerMillion } : {}),
-            ...(cfg.outputCostPerMillion !== undefined ? { outputCostPerMillion: cfg.outputCostPerMillion } : {}),
-          }]),
-        );
+        }> = {};
+        const syncBridgeModels = (sourceModels: Record<string, ModelConfig>): void => {
+          for (const key of Object.keys(bridgeModels)) delete bridgeModels[key];
+          for (const [alias, cfg] of Object.entries(sourceModels)) {
+            bridgeModels[alias] = {
+              ...(cfg.description !== undefined ? { description: cfg.description } : {}),
+              ...(cfg.inputCostPerMillion !== undefined ? { inputCostPerMillion: cfg.inputCostPerMillion } : {}),
+              ...(cfg.cachedInputCostPerMillion !== undefined ? { cachedInputCostPerMillion: cfg.cachedInputCostPerMillion } : {}),
+              ...(cfg.cacheWriteCostPerMillion !== undefined ? { cacheWriteCostPerMillion: cfg.cacheWriteCostPerMillion } : {}),
+              ...(cfg.outputCostPerMillion !== undefined ? { outputCostPerMillion: cfg.outputCostPerMillion } : {}),
+            };
+          }
+        };
+        syncBridgeModels(modelConfigs);
 
         const buildProfileList = (): ModelProfileInfo[] => {
           if (!discoveredEnv) {
@@ -861,16 +875,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             });
             if (pluginRegistry.modelAdapterFactory) {
               adapter = pluginRegistry.modelAdapterFactory(modelConfigs, config);
+            } else {
+              adapter = defaultAdapter;
             }
             telemetry?.setPrices(modelConfigs);
-            for (const [alias, cfg] of Object.entries(modelConfigs)) {
-              bridgeModels[alias] = {
-                ...(cfg.description !== undefined ? { description: cfg.description } : {}),
-                ...(cfg.inputCostPerMillion !== undefined ? { inputCostPerMillion: cfg.inputCostPerMillion } : {}),
-                ...(cfg.cachedInputCostPerMillion !== undefined ? { cachedInputCostPerMillion: cfg.cachedInputCostPerMillion } : {}),
-                ...(cfg.outputCostPerMillion !== undefined ? { outputCostPerMillion: cfg.outputCostPerMillion } : {}),
-              };
-            }
+            syncBridgeModels(modelConfigs);
             runtime?.updateConfig({
               defaultModel: config.defaultModel,
               validModels: Object.keys(modelConfigs),
@@ -921,6 +930,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               for (const p of discoveredEnv.plugins) {
                 if (p.id === id) p.enabled = nextEnabled;
               }
+              await loadActivePlugins(true);
+              adapter = pluginRegistry.modelAdapterFactory
+                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
+                : defaultAdapter;
             }
             return nextEnabled;
           },
@@ -941,7 +954,30 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 modelConfigs = config.models;
                 defaultAdapter.setModels(modelConfigs);
                 telemetry?.setPrices(modelConfigs);
+                syncBridgeModels(modelConfigs);
               }
+              await loadActivePlugins(true);
+              if (discoveredEnv.activeProfile) {
+                await pluginRegistry.notifyModelSwitch({
+                  profile: {
+                    id: discoveredEnv.activeProfile.id,
+                    name: discoveredEnv.activeProfile.name,
+                    description: discoveredEnv.activeProfile.description,
+                    source: discoveredEnv.activeProfile.source,
+                    filePath: discoveredEnv.activeProfile.filePath,
+                    defaultModel: discoveredEnv.activeProfile.defaultModel,
+                    models: discoveredEnv.activeProfile.models,
+                    meta: discoveredEnv.activeProfile.meta,
+                  },
+                  workspace,
+                  getLimits: () => structuredClone(activeLimitsConfig),
+                  setLimits: applyLimitsPatch,
+                  loadLimitsFile,
+                });
+              }
+              adapter = pluginRegistry.modelAdapterFactory
+                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
+                : defaultAdapter;
               await connectActiveMcp();
               runtime?.updateConfig({
                 defaultModel: config.defaultModel,
@@ -950,6 +986,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 availableSkills: getPromptSkillCatalog(),
                 limits: activeLimitsConfig.limits,
               });
+            } else {
+              await loadActivePlugins(true);
+              adapter = pluginRegistry.modelAdapterFactory
+                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
+                : defaultAdapter;
             }
             return buildResourceStatus();
           },
@@ -1133,11 +1174,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       await mcpSession?.close();
       if (telemetry && runtime) {
         const summary = telemetry.finish();
-        const cached = summary.usage.cachedInputTokens ? ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')})` : '';
+        const cached = summary.usage.cachedInputTokens !== undefined
+          ? ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')})`
+          : '';
+        const costText = summary.estimatedCost !== null ? `$${summary.estimatedCost.toFixed(4)}` : '-';
         const minionsCount = runtime.list().length;
         const sec = (summary.elapsedMs / 1000).toFixed(1);
         stdout.write(
-          `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
+          `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached} | cost ${costText} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
           + `Log: ${logPathOverride ?? runLogPath}\n`
           + `State: ${stateDirectory}\n`,
         );

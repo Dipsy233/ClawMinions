@@ -1,6 +1,7 @@
 import { open, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
+import { loadClawEnvironment } from '../../cli/home.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -94,11 +95,21 @@ export async function resolveWatchRunDir(arg: string | undefined, workspace: str
 }
 
 export async function loadOptionalPrices(workspace: string): Promise<Prices> {
-  for (const file of ['claw.config.local.json', 'claw.config.example.json']) {
-    try {
-      const raw = JSON.parse(await readFile(join(workspace, file), 'utf8')) as { models?: Prices };
-      if (raw?.models && typeof raw.models === 'object') return raw.models;
-    } catch { /* try next */ }
-  }
+  try {
+    const env = await loadClawEnvironment({ workspace, scaffold: false });
+    const merged: Prices = {};
+    for (const profile of env.profiles) {
+      if (profile.id === env.activeProfile?.id) continue;
+      Object.assign(merged, profile.models);
+    }
+    if (env.activeProfile) {
+      Object.assign(merged, env.activeProfile.models);
+    }
+    if (Object.keys(merged).length > 0) return merged;
+  } catch { /* fallback to local config file */ }
+  try {
+    const raw = JSON.parse(await readFile(join(workspace, 'claw.config.local.json'), 'utf8')) as { models?: Prices };
+    if (raw?.models && typeof raw.models === 'object') return raw.models;
+  } catch { /* unconfigured */ }
   return {};
 }

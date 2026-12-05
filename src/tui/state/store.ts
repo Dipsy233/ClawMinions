@@ -1,6 +1,6 @@
 import { initialView, type RunView } from '../model/view-model.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
-import { reduce } from '../adapter/reduce.js';
+import { reduce, syncPricingView } from '../adapter/reduce.js';
 import { hydrateFromState } from '../adapter/state.js';
 
 export interface Snapshot {
@@ -20,15 +20,19 @@ export class Store {
     private readonly throttleMs = 60,
   ) {
     this.prices = { ...prices };
+    syncPricingView(this.view, this.prices);
   }
 
   setPrices(prices: Prices): void {
-    this.prices = { ...this.prices, ...prices };
+    this.prices = { ...prices };
+    syncPricingView(this.view, this.prices);
+    this.schedule();
   }
 
   reset(prices?: Prices): void {
     if (prices) this.prices = { ...prices };
     this.view = initialView();
+    syncPricingView(this.view, this.prices);
     this.flush();
   }
 

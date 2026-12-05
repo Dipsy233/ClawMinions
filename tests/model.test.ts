@@ -451,18 +451,42 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.equal(base[1]!.content, 'go', 'persisted message must not be mutated');
 });
 
-test('adapter parses cached_tokens, prompt_cache_hit_tokens, and reasoning_tokens when reported', async t => {
+test('adapter parses cloud cached_tokens, prompt_cache_hit_tokens, cache_write_tokens, split Anthropic cache fields, and choice.usage SSE fallback', async t => {
   const payloads = [
-    { choices: [{ message: { role: 'assistant', content: 'a' } }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_tokens_details: { cached_tokens: 80 }, completion_tokens_details: { reasoning_tokens: 25 } } },
+    { choices: [{ message: { role: 'assistant', content: 'a' } }], usage: { prompt_tokens: 100, completion_tokens: 40, total_tokens: 140, prompt_tokens_details: { cached_tokens: 80, cache_write_tokens: 10 }, completion_tokens_details: { reasoning_tokens: 25 } } },
     { choices: [{ message: { role: 'assistant', content: 'b' } }], usage: { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60, prompt_cache_hit_tokens: 32 } },
+    // Anthropic-compatible proxy reporting uncached prompt_tokens alongside cache_read_input_tokens + cache_creation_input_tokens
+    { choices: [{ message: { role: 'assistant', content: 'c' } }], usage: { prompt_tokens: 20, completion_tokens: 15, cache_read_input_tokens: 200, cache_creation_input_tokens: 30 } },
+    // Provider not reporting any cloud cache fields -> cachedInputTokens stays undefined
+    { choices: [{ message: { role: 'assistant', content: 'd' } }], usage: { prompt_tokens: 45, completion_tokens: 5, total_tokens: 50 } },
   ];
   let idx = 0;
-  const fixture = await scripted(t, (_hit, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(payloads[idx++])); });
-  const adapter = new OpenAIAdapter({ m: { model: 'fixture', baseUrl: fixture.baseUrl, stream: false } });
+  const fixture = await scripted(t, (hit, res) => {
+    if (hit === 5) {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      // Moonshot/Kimi-style SSE usage attached on choices[0].usage with top-level cached_tokens
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { role: 'assistant', content: 'kimi' }, finish_reason: 'stop', usage: { prompt_tokens: 60, completion_tokens: 8, total_tokens: 68, cached_tokens: 48 } }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(payloads[idx++]));
+  });
+  const adapter = new OpenAIAdapter({
+    m: { model: 'fixture', baseUrl: fixture.baseUrl, stream: false },
+    s: { model: 'fixture', baseUrl: fixture.baseUrl, stream: true },
+  });
   const r1 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
-  assert.deepEqual(r1.usage, { inputTokens: 100, outputTokens: 40, totalTokens: 140, cachedInputTokens: 80, reasoningTokens: 25 });
+  assert.deepEqual(r1.usage, { inputTokens: 100, outputTokens: 40, totalTokens: 140, cachedInputTokens: 80, cacheWriteInputTokens: 10, reasoningTokens: 25 });
   const r2 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
   assert.deepEqual(r2.usage, { inputTokens: 50, outputTokens: 10, totalTokens: 60, cachedInputTokens: 32 });
+  const r3 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.deepEqual(r3.usage, { inputTokens: 250, outputTokens: 15, totalTokens: 265, cachedInputTokens: 200, cacheWriteInputTokens: 30 });
+  const r4 = await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.deepEqual(r4.usage, { inputTokens: 45, outputTokens: 5, totalTokens: 50 });
+  assert.equal(r4.usage.cachedInputTokens, undefined);
+  const r5 = await adapter.complete({ model: 's', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.deepEqual(r5.usage, { inputTokens: 60, outputTokens: 8, totalTokens: 68, cachedInputTokens: 48 });
 });
 
 test('LlmRunner executes contiguous read-only tool batches concurrently with write barriers and preserves order', async () => {

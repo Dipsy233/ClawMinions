@@ -87,19 +87,53 @@ function optionalTokenCount(value: unknown): number | undefined {
 function parseUsage(value: unknown): Usage {
   if (value === undefined || value === null) return { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
   if (!isObject(value)) throw new Error('Invalid model usage object');
-  const inputTokens = tokenCount(value.prompt_tokens, 'prompt_tokens');
-  const outputTokens = tokenCount(value.completion_tokens, 'completion_tokens');
   const promptDetails = isObject(value.prompt_tokens_details) ? value.prompt_tokens_details : undefined;
   const completionDetails = isObject(value.completion_tokens_details) ? value.completion_tokens_details : undefined;
+  // Cloud KV cache read/hit tokens across OpenAI/OpenRouter, DeepSeek, Kimi/Moonshot/GLM, and Anthropic-compatible gateways.
   const cachedInputTokens = optionalTokenCount(promptDetails?.cached_tokens)
+    ?? optionalTokenCount(promptDetails?.cache_read_tokens)
     ?? optionalTokenCount(value.prompt_cache_hit_tokens)
-    ?? optionalTokenCount(value.cache_read_input_tokens);
-  const reasoningTokens = optionalTokenCount(completionDetails?.reasoning_tokens);
+    ?? optionalTokenCount(value.cache_read_input_tokens)
+    ?? optionalTokenCount(value.cached_tokens);
+  // Cloud KV cache creation/write tokens across OpenRouter and Anthropic-compatible gateways.
+  const cacheWriteInputTokens = optionalTokenCount(promptDetails?.cache_write_tokens)
+    ?? optionalTokenCount(promptDetails?.cache_creation_tokens)
+    ?? optionalTokenCount(value.cache_creation_input_tokens)
+    ?? optionalTokenCount(value.cache_write_input_tokens);
+  const reasoningTokens = optionalTokenCount(completionDetails?.reasoning_tokens)
+    ?? optionalTokenCount(value.reasoning_tokens);
+  const rawPrompt = value.prompt_tokens !== undefined
+    ? tokenCount(value.prompt_tokens, 'prompt_tokens')
+    : (value.input_tokens !== undefined ? tokenCount(value.input_tokens, 'input_tokens') : undefined);
+  const outputTokens = value.completion_tokens !== undefined
+    ? tokenCount(value.completion_tokens, 'completion_tokens')
+    : tokenCount(value.output_tokens, 'output_tokens');
+  const explicitTotal = value.total_tokens !== undefined ? tokenCount(value.total_tokens, 'total_tokens') : undefined;
+  const cacheMiss = optionalTokenCount(value.prompt_cache_miss_tokens);
+  const cacheTotal = (cachedInputTokens ?? 0) + (cacheWriteInputTokens ?? 0);
+  const hasSplitAnthropicFields = value.cache_read_input_tokens !== undefined
+    || value.cache_creation_input_tokens !== undefined
+    || value.input_tokens !== undefined;
+
+  let inputTokens: number;
+  if (rawPrompt === undefined) {
+    inputTokens = cacheMiss !== undefined || cacheTotal > 0 ? (cacheMiss ?? 0) + cacheTotal : 0;
+  } else if (
+    rawPrompt < cacheTotal
+    || (cacheTotal > 0 && hasSplitAnthropicFields && explicitTotal !== undefined && explicitTotal === rawPrompt + cacheTotal + outputTokens)
+  ) {
+    // Normalize gateways that report only uncached input in prompt_tokens / input_tokens alongside separate cache_read / cache_creation fields.
+    inputTokens = rawPrompt + cacheTotal;
+  } else {
+    inputTokens = rawPrompt;
+  }
+
   return {
     inputTokens,
     outputTokens,
-    totalTokens: value.total_tokens === undefined ? inputTokens + outputTokens : tokenCount(value.total_tokens, 'total_tokens'),
+    totalTokens: explicitTotal ?? inputTokens + outputTokens,
     ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
+    ...(cacheWriteInputTokens === undefined ? {} : { cacheWriteInputTokens }),
     ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
   };
 }
@@ -506,6 +540,10 @@ function applySseData(acc: SseAccumulator, data: string, secret?: string): boole
   if (chunk.usage !== undefined && chunk.usage !== null) acc.usage = chunk.usage;
   if (!Array.isArray(chunk.choices) || !isObject(chunk.choices[0])) return false;
   const choice = chunk.choices[0];
+  // Some OpenAI-compatible streaming endpoints (e.g. Moonshot/Kimi) place final usage on choices[0].usage.
+  if ((chunk.usage === undefined || chunk.usage === null) && choice.usage !== undefined && choice.usage !== null) {
+    acc.usage = choice.usage;
+  }
   if (typeof choice.finish_reason === 'string') acc.finishReason = choice.finish_reason;
   const delta = isObject(choice.delta) ? choice.delta : (isObject(choice.message) ? choice.message : null);
   if (!delta) return false;

@@ -1,4 +1,4 @@
-import type { Member, RunView } from './view-model.js';
+import { isMemberCostKnown, type Member, type RunView } from './view-model.js';
 import type { GlyphSet } from '../skin/types.js';
 
 export interface TreeNode {
@@ -35,6 +35,10 @@ export function subtreeTokens(n: TreeNode): number {
 
 export function subtreeCost(n: TreeNode): number {
   return n.m.cost + n.children.reduce((s, c) => s + subtreeCost(c), 0);
+}
+
+export function subtreeCostKnown(v: RunView, n: TreeNode): boolean {
+  return isMemberCostKnown(v, n.m) && n.children.every(c => subtreeCostKnown(v, c));
 }
 
 function matchesFilter(n: TreeNode, filter: TreeFilter, askingId?: string): boolean {

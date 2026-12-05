@@ -392,9 +392,10 @@ export function renderLiveRegion(
   const done = v.status === 'completed' || v.status === 'stopped' || (v.status === 'idle' && Boolean(ctx.canStart));
   const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
   const members = Object.values(v.members);
+  const cacheReported = members.some(m => m.usage.cacheReported);
   const input = members.reduce((s, m) => s + m.usage.input, 0);
   const cached = members.reduce((s, m) => s + m.usage.cached, 0);
-  const cache = input > 0 ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', Math.round((cached / input) * 100) + '%')}` : '';
+  const cache = cacheReported && input > 0 ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', Math.round((cached / input) * 100) + '%')}` : '';
   const tail = ctx.ctrlCArmed
     ? st.bold(t(skin, 'inl.ctrlc'), 'error')
     : ctx.toast
@@ -918,6 +919,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
         if (!source.reloadResources) { showToast(t(skin, 'inl.cannotSend')); return; }
         try {
           const res = await source.reloadResources();
+          store.setPrices(source.prices ?? {});
           filesScannedAt = 0;
           refreshWorkspaceFiles();
           refreshRecentRuns();

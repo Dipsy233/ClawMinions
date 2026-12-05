@@ -57,7 +57,11 @@ export {
 } from './skin/presets.js';
 export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords } from './skin/loader.js';
 export { Store } from './state/store.js';
-export { reduce, summarizeToolArgs } from './adapter/reduce.js';
+export { reduce, summarizeToolArgs, syncPricingView } from './adapter/reduce.js';
+export { hasCachedPrice, hasModelPrice, type ModelPrice, type Prices, type RawEvent, type RawUsage } from './adapter/raw-event.js';
+export {
+  isMemberCacheSavedKnown, isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
+} from './model/view-model.js';
 export { hydrateFromState } from './adapter/state.js';
 export { createStyler, detectColorDepth, Styler } from './term/ansi.js';
 export { joinColumns, padLeft, padRight, stripAnsi, truncateAnsi, visWidth, wrapAnsi } from './term/width.js';

@@ -1,6 +1,6 @@
-import type { Member, RunView } from '../model/view-model.js';
+import { isMemberCacheSavedKnown, isMemberCostKnown, type Member, type RunView } from '../model/view-model.js';
 import {
-  subtreeCost, subtreeTokens, traceWaitChain, type FlatTreeRow, type TreeFilter,
+  subtreeCost, subtreeCostKnown, subtreeTokens, traceWaitChain, type FlatTreeRow, type TreeFilter,
 } from '../model/tree.js';
 import { rootId } from '../adapter/reduce.js';
 import type { UiSkin } from '../skin/types.js';
@@ -112,11 +112,17 @@ function renderMemberDetail(
   const u = m.usage;
   const hitPct = u.input > 0 ? Math.round((u.cached / u.input) * 100) : 0;
   lines.push(` ${st.dim(t(skin, 'sec.usage'))}`);
-  lines.push(truncateAnsi(` ${t(skin, 'tree.usageIO', { in: fmtTok(u.input), c: fmtTok(u.cached), p: hitPct, out: fmtTok(u.output) })}`, width));
+  lines.push(truncateAnsi(` ${u.cacheReported
+    ? t(skin, 'tree.usageIO', { in: fmtTok(u.input), c: fmtTok(u.cached), p: hitPct, out: fmtTok(u.output) })
+    : t(skin, 'tree.usageIONoCache', { in: fmtTok(u.input), out: fmtTok(u.output) })}`, width));
+  const selfCostStr = isMemberCostKnown(v, m) ? fmtCost(m.cost, 3) : '-';
+  const subCostStr = subtreeCostKnown(v, row.node) ? fmtCost(subtreeCost(row.node), 3) : '-';
   lines.push(truncateAnsi(` ${t(skin, 'tree.usageSelf', {
-    a: st.bold(fmtTok(u.total)), ac: fmtCost(m.cost, 3), b: st.bold(fmtTok(subtreeTokens(row.node))), bc: fmtCost(subtreeCost(row.node), 3),
+    a: st.bold(fmtTok(u.total)), ac: selfCostStr, b: st.bold(fmtTok(subtreeTokens(row.node))), bc: subCostStr,
   })}`, width));
-  const saved = m.savedCacheCost > 0 ? ` · ${st.fg('done', t(skin, 'tree.saved', { c: fmtCost(m.savedCacheCost, 3) }))}` : '';
+  const saved = isMemberCacheSavedKnown(v, m) && m.savedCacheCost > 0
+    ? ` · ${st.fg('done', t(skin, 'tree.saved', { c: fmtCost(m.savedCacheCost, 3) }))}`
+    : '';
   lines.push(truncateAnsi(` ${t(skin, 'tree.usageReq', { r: m.requests, t: m.tools, x: m.retries })}${saved}`, width));
 
   if (m.lastError) {

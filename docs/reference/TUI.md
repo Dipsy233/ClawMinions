@@ -10,7 +10,7 @@
 | [`src/cli/index.ts`](../../src/cli/index.ts) | `main()` 在交互式 TTY 且未传 `--plain`/`--verbose` 时自动挂载 `launchCliTui`；同时承载 `clawminions watch` 子命令 |
 | [`src/host/index.ts`](../../src/host/index.ts) | 定义 `CliRuntimeBridge` 与 `CliTuiHost`，内置 TUI 与外部插件通过同一宿主契约接入 |
 | [`src/index.ts`](../../src/index.ts) | 根 SDK barrel，重导出 TUI 启动、观察、皮肤解析与主题/头像构建 API |
-| [`tests/tui.test.ts`](../../tests/tui.test.ts) | 5 项测试：主题/头像/覆盖、Store/四面板列宽对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性、inline 滚动区与 `/` 命令 |
+| [`tests/tui.test.ts`](../../tests/tui.test.ts) | 6 项测试：主题/头像/覆盖、Store/四面板列宽对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性、inline 滚动区与 `/` 命令、未设置计价与云端缓存提示 |
 | [`tests/cli.test.ts`](../../tests/cli.test.ts) | 含 `CliRuntimeBridge` 异步首帧回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级端到端测试 |
 
 核心导出签名：
@@ -64,7 +64,7 @@ registerTheme(palette: ThemePalette): void
 |  | [`ui/format.ts`](../../src/tui/ui/format.ts) | 成员状态/头像/事实交付印章 `⚑`、大副活动态与单行班子脉搏条 `renderSquadStrip` |
 |  | [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts) | 甲板/对话面板（左侧会话列表宽 ≥82 列时显示，支持树形/活跃排序与连续动作折叠） |
 |  | [`ui/tree-panel.ts`](../../src/tui/ui/tree-panel.ts) | 名单/组织面板（成员树、筛选、写域 `writablePaths`、冲突/越界计数与具名 `waitFor` 阻塞链） |
-|  | [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts) | 统计面板（用时/产出/花费分组、ASCII/Unicode 并发泳道、按模型分档汇总与 KV 缓存健康度） |
+|  | [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts) | 统计面板（用时/产出/花费分组、未设置单价提示 `未设置`、ASCII/Unicode 并发泳道、按模型分档汇总与云端 KV 缓存健康度） |
 |  | [`ui/diff-panel.ts`](../../src/tui/ui/diff-panel.ts) | 船舱/文件面板（异步缓存 `git diff --no-color --unified=3`，无 git 差异时预览文件前 120 行，最多 300 行） |
 |  | [`ui/receipt.ts`](../../src/tui/ui/receipt.ts) | 退出留痕回执（`compact` 模式用于 `inline`；`hosted: true` 时跳过重复账单以衔接 CLI 3 行摘要） |
 
@@ -91,7 +91,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 | 目标 / 参数 | 精确行为 |
 | --- | --- |
 | 省略或 `latest` | 读取 `<workspace>/.claw/latest.json` 指向的运行目录（缺省回退 `<workspace>/.claw`），使用 `TelemetrySource` 只读轮询 |
-| `<runDir>` | 支持传入运行目录或含 `.claw/` 的工作区目录；同时尝试读取 `<workspace>/claw.config.local.json` 或 `claw.config.example.json` 的 `models` 单价估算费用 |
+| `<runDir>` | 支持传入运行目录或含 `.claw/` 的工作区目录；同时读取双层目录 `models/*.json`（或回退 `<workspace>/claw.config.local.json`）中的 `models` 单价估算费用（未配置价格时显示 `-` / `未设置`） |
 | `mock` | 使用内置 `MockSource` 双轮剧本进行免 Key 离线演示；可通过 `--speed N`（下限 `0.1`）加速回放 |
 | `--dashboard` | 以全屏四面板看板启动（替代默认的 `inline` 对话流） |
 | `--dump <view>` | 跑完/加载后向 stdout 输出单次静态渲染并退出 0；支持 `inline`、`chat`、`tree`、`stats`、`diff`、`receipt` |

@@ -35,6 +35,7 @@ interface ModelConfig {
   apiKeyEnv?: string;
   inputCostPerMillion?: number;
   cachedInputCostPerMillion?: number;
+  cacheWriteCostPerMillion?: number;
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
   stream?: boolean;
@@ -62,6 +63,7 @@ interface Usage {
   outputTokens: number;
   totalTokens: number;
   cachedInputTokens?: number;
+  cacheWriteInputTokens?: number;
   reasoningTokens?: number;
 }
 interface ToolCall { id: string; name: string; arguments: string }
@@ -92,7 +94,7 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; 
 - key 解析是 `config.apiKey ?? process.env[config.apiKeyEnv]`（未配置环境变量名时不读环境变量）。若设置了 `apiKeyEnv` 而解析结果为假值，抛出 `Missing model credential environment variable: <name>`；已有非空显式 key 可满足此检查。显式空字符串不会回退到环境变量。
 - 未设置 `apiKeyEnv` 且没有 key 时可以无 Bearer key 请求本地/其他兼容服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
 - 先创建 `Headers(config.headers)`，再强制设 `content-type: application/json`；解析出非空 key 时设 `authorization: Bearer <key>`，覆盖自定义同名头。无 key 时自定义 authorization 头可保留。
-- `inputCostPerMillion` / `outputCostPerMillion` 不影响 HTTP 请求或路由，由 telemetry 装配使用。adapter 自身不校验价目；CLI loader 会检查有限且非负。
+- `inputCostPerMillion` / `cachedInputCostPerMillion` / `cacheWriteCostPerMillion` / `outputCostPerMillion` 不影响 HTTP 请求或路由，默认不预设任何价格；仅当用户在 `models` 配置中设置后，才由 telemetry 与 TUI 计算费用（未设置时在状态栏/行尾显示 `-`，在统计面板显示 `未设置`）。adapter 自身不校验价目；CLI loader 会检查有限且非负。
 - `preflight(aliases?)` 对给定（缺省为全部）别名做静态检查，返回问题字符串数组：provider model 为空、baseUrl 非法、配置了 `apiKeyEnv` 但既无显式 `apiKey` 又无该环境变量。**不发网络请求**，所以不能证明密钥有效。CLI 在建运行目录前调用它，有问题即退出。请求时的凭据检查仍保留，供直接使用库的调用方。
 
 ### 2.4 重试、超时与错误分类
@@ -147,7 +149,7 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; 
 5. 第一项 `message.role` 必须为 `assistant`；`content` 接受 `string`、文本部件数组（`Array<{type:'text', text:string}>`）、`null` 或 `undefined`（undefined 归为 null）。空字符串是有效文本，不等同于 null。若响应包含 `reasoning_content` 或 `reasoning`，提取到 `ChatMessage.reasoningContent`。
 6. 若有 `tool_calls`，必须为 array；每项必须有非空 string ID、`type:'function'`、object function、非空 string name 和 string arguments。同一响应内 ID 不得重复；不跨历史检查 ID 唯一性。
 7. content 为 null 且无工具调用时报错。arguments 是否是合法 JSON object **留给 runner**处理（先尝试 `repairJsonArguments` 确定性修复，再将无法修复的错误转为模型反馈）。
-8. `usage` 缺失或 null 返回全零；非 object 报错。`prompt_tokens`、`completion_tokens` 缺失分别按 0；出现时必须为非负安全整数。`total_tokens` 缺失取输入+输出之和，出现时也须非负安全整数。同时按需解析 `cachedInputTokens`（`prompt_tokens_details.cached_tokens` / `prompt_cache_hit_tokens` / `cache_read_input_tokens`）与 `reasoningTokens`（`completion_tokens_details.reasoning_tokens`）。**不验证 provider 给定 total 等于两项之和，不估算缺失 token。**
+8. `usage` 缺失或 null 返回全零；非 object 报错（SSE 流式兼容顶层 `chunk.usage` 与 `choices[0].usage` 回退）。`prompt_tokens`（或 `input_tokens`）、`completion_tokens`（或 `output_tokens`）缺失分别按 0（或由 `prompt_cache_hit_tokens + prompt_cache_miss_tokens` 归并）；出现时必须为非负安全整数。`total_tokens` 缺失取输入+输出之和，出现时也须非负安全整数。**缓存命中与计费完全依据云端 API 返回值判定**（本地静态前缀与固定步长折叠仅用于提升云端前缀命中率，绝不在本地伪造缓存命中指标）：按需解析云端缓存命中 `cachedInputTokens`（`prompt_tokens_details.cached_tokens` / `prompt_tokens_details.cache_read_tokens` / `prompt_cache_hit_tokens` / `cache_read_input_tokens` / `cached_tokens`）、云端缓存写入 `cacheWriteInputTokens`（`prompt_tokens_details.cache_write_tokens` / `prompt_tokens_details.cache_creation_tokens` / `cache_creation_input_tokens` / `cache_write_input_tokens`）与推理 `reasoningTokens`（`completion_tokens_details.reasoning_tokens` / `reasoning_tokens`）。若兼容代理将未缓存输入单独放在 `prompt_tokens`/`input_tokens`（小于缓存 Token 之和或与 `total_tokens` 呈拆分关系），自动归一化为完整总输入 `inputTokens`；若云端未返回任何缓存字段，`cachedInputTokens` 保持 `undefined`，前端与 `trace` 显示 `-` / `云端未上报缓存`。
 
 映射为 `Usage`。`finish_reason === 'length'` 虽不返回成功 `ModelResponse`，但已解析的 `usage` 会挂载在 `ModelRequestError.usage` 上，由 `LlmRunner` 在 `model.error` 事件中上报并计入预算与账本；其他结构错误响应无 `ModelResponse` 亦不记成功用量。
 
