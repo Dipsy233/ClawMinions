@@ -49,7 +49,16 @@ export {
 export {
   connectMcpCapabilities,
   type McpServerConfig,
+  type McpServerStatus,
 } from './capabilities/mcp/index.js';
+export {
+  createSkillCapability,
+  discoverSkills,
+  formatSkillUserPrompt,
+  loadSkillBody,
+  parseSkillMarkdown,
+  type DiscoveredSkill,
+} from './capabilities/skills/index.js';
 export {
   PluginRegistry,
   loadPluginModule,
@@ -59,8 +68,42 @@ export {
   type ClawPluginSetup,
   type CliRuntimeBridge,
   type CliTuiHost,
+  type ModelProfileInfo,
+  type ModelSwitchContext,
+  type PluginCommandContext,
+  type PluginSlashCommand,
+  type ResourceStatusSummary,
 } from './host/index.js';
-export { loadConfig, type ClawConfig } from './cli/config.js';
+export {
+  loadConfig,
+  parseLimitsConfig,
+  type ClawConfig,
+  type ClawLimitsConfig,
+} from './cli/config.js';
+export {
+  checkModelCredentials,
+  discoverMcpServers,
+  discoverModelProfiles,
+  discoverPlugins,
+  ensureClawHomeScaffold,
+  getGlobalClawDir,
+  getProjectClawDir,
+  listRecentRuns,
+  loadClawEnvironment,
+  loadLimitsFile,
+  loadMergedLimits,
+  loadMergedSettings,
+  mergeLimitsConfigs,
+  parseModelProfileObject,
+  saveLimitsPatch,
+  saveSettingsPatch,
+  type ClawSettings,
+  type DiscoveredEnvironment,
+  type DiscoveredMcpEntry,
+  type DiscoveredPlugin,
+  type ModelProfile,
+  type RecentRunSummary,
+} from './cli/home.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
 export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';
 export {

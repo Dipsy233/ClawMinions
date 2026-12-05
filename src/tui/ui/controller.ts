@@ -135,6 +135,11 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     return v.status === 'waiting' && Boolean(source.reply);
   };
 
+  const canStartInitial = (): boolean => {
+    const v = store.getSnapshot().view;
+    return v.status === 'idle' && Boolean(source.startGoal) && panel === 'chat' && conv === 'root';
+  };
+
   const canSendFollowUp = (): boolean => {
     const v = store.getSnapshot().view;
     return (v.status === 'completed' || v.status === 'stopped') && Boolean(source.followUp) && panel === 'chat' && conv === 'root';
@@ -192,6 +197,10 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       inputLine = `${styler.bold(` ${t(skin, 'in.reply', { who })} ${skin.glyphs.prompt} `, 'waiting')}${editor.renderWithCursor(cursor)}`;
     } else if (v.status === 'waiting' && !source.reply) {
       inputLine = styler.fg('waiting', ` ${t(skin, 'in.readonlyWait', { dir: source.runDir ?? 'latest', ph: t(skin, 'rc.answerPh') })}`);
+    } else if (canStartInitial()) {
+      inputLine = !composerFocused && editor.isEmpty
+        ? ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted(t(skin, 'inl.phReady'))}`
+        : ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.cancel'))}`;
     } else if (canSendFollowUp()) {
       inputLine = !composerFocused && editor.isEmpty
         ? ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted(t(skin, 'in.followIdle'))}`
@@ -279,11 +288,12 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
 
     function handleKey(ev: KeyEvent): boolean {
       const v = store.getSnapshot().view;
-      const done = v.status === 'completed' || v.status === 'stopped';
+      const done = v.status === 'completed' || v.status === 'stopped' || (v.status === 'idle' && Boolean(source.startGoal));
       const answering = canAnswerQuestion();
+      const initialReady = canStartInitial();
       const followUpReady = canSendFollowUp();
       const noteTarget = noteRecipientId();
-      const canCompose = followUpReady || Boolean(noteTarget);
+      const canCompose = initialReady || followUpReady || Boolean(noteTarget);
       const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty));
 
       if (ev.kind === 'ctrl' && ev.key === 'c') {
@@ -307,8 +317,9 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       if (answering) {
         if (ev.kind === 'escape' && embedded && editor.isEmpty) return finishExit();
         if (ev.kind === 'enter') {
-          const text = editor.value.trim();
+          const text = editor.submitValue().trim();
           if (text) {
+            editor.recordHistory(text);
             editor.clear();
             void source.reply?.(text);
           }
@@ -327,12 +338,15 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
           return false;
         }
         if (ev.kind === 'enter') {
-          const content = editor.value.trim();
+          const content = editor.submitValue().trim();
           if (content) {
+            editor.recordHistory(content);
             editor.clear();
             composerFocused = false;
             chatScroll = 0;
-            if (followUpReady) {
+            if (initialReady) {
+              void source.startGoal?.(content);
+            } else if (followUpReady) {
               void source.followUp?.(content);
             } else if (noteTarget) {
               try {

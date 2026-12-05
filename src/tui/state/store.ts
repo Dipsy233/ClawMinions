@@ -9,15 +9,28 @@ export interface Snapshot {
 }
 
 export class Store {
-  private readonly view = initialView();
+  private view = initialView();
   private snap: Snapshot = { view: this.view, version: 0 };
   private readonly listeners = new Set<() => void>();
   private timer?: NodeJS.Timeout;
+  private prices: Prices;
 
   constructor(
-    private readonly prices: Prices = {},
+    prices: Prices = {},
     private readonly throttleMs = 60,
-  ) {}
+  ) {
+    this.prices = { ...prices };
+  }
+
+  setPrices(prices: Prices): void {
+    this.prices = { ...this.prices, ...prices };
+  }
+
+  reset(prices?: Prices): void {
+    if (prices) this.prices = { ...prices };
+    this.view = initialView();
+    this.flush();
+  }
 
   apply = (e: RawEvent): void => {
     reduce(this.view, e, this.prices);

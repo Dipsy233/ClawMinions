@@ -101,20 +101,31 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 
 ### 4.1 默认 `inline` 布局（`src/tui/ui/inline.ts`）
 
-- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（支持终端原生滚轮、选词复制，退出后保留）；高噪音的逐个工具动作（`act`）不刷入滚动区。底部仅原地重绘可选命令列表、分隔线、输入行（仅显示提示符 `›`，按可回复/可插话/可续写状态变色并显示占位引导）和单行状态栏（漂浮小船 + 运行状态 + 用时/估算费用/预算% + 缓存命中% + 操作提示或 toast）。
+- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏。
 - **输入与状态行为**：
+  - `idle`（零参数待命进入）：回车调用 `source.startGoal` 启动首轮任务（首帧前不创建 `.claw/runs/` 空目录）；
   - `waiting`（待回复澄清）：回车调用 `source.reply` 提交答复；
-  - `running`（运行中）：回车调用 `source.sendNote` 向总包（`rootId`）排队非打断插话；
+  - `running`（运行中）：回车调用 `source.sendNote` 向总包（`rootId`）排队非打断插话；输入框为空时按 `Esc`（或 `/stop`）仅合作式中止当前轮次而不退出会话；
   - `completed` / `stopped`（已结束）：回车调用 `source.followUp`（即 `continueRun`）开启新一轮热团队追单；
-  - `Ctrl+C`：运行中连续按两次（2 秒窗口）确认停止；已结束时按一次即退出。
+  - `Ctrl+C`：待命或已结束时按一次即退出；运行中连续按两次（2 秒窗口）确认停止并退出。
 - **首次工作区提示**：若 `<workspace>/.claw/.style-tip` 不存在，首次打开打印一行当前风格与 `/style`、`/language` 提示并创建该标记文件（只读工作区下跳过写入）。
 
-#### 内置 `/` 命令与选项菜单
+#### 内置 `/` 命令、扩展命令与选项菜单
 
-输入 `/` 后自动弹出候选列表（**前缀匹配优先，包含匹配兜底**，最多显示 6 行）；`↑`/`↓` 选择、`Tab` 补全、`Enter` 执行高亮项（带固定选项的 `/style`、`/language`、`/theme` 按 `Enter` 展开选项选择器并用 `✓` 标出当前项）。所有非 `/` 普通按键与数字均直接归输入框，无单字母快捷键冲突。
+输入 `/` 后自动弹出候选列表（**前缀匹配优先，包含匹配兜底**，同时合并插件通过 `api.addCommand` 注册的命令与已启用技能 `/skill:<name>`）；`↑`/`↓` 选择、`Tab` 补全、`Enter` 执行高亮项（`/model`、`/budget`、`/resume`、`/style`、`/language`、`/theme` 按 `Enter` 直接展开可视化选项菜单并用 `✓` 标出当前项）。
 
 | 命令 | 别名 | 作用 |
 | --- | --- | --- |
+| `/model [profile]` | — | 列出或切换 `models/*.json` 模型组方案，触发插件 `onModelSwitch` 钩子并持久化至 `settings.json` |
+| `/budget [tokens\|preset]` | `/limits` | 查看或即时调整 `maxTokens`、`concurrent:N`、`minions:N`、`snapshot:git-shadow`，传 `save` 写入 `limits.json` |
+| `/stop` | — | 合作式中止当前运行轮次，留在当前交互会话中继续调整或输入 |
+| `/new [goal]` | — | 在同一窗口内重置并开启干净新会话 |
+| `/resume [runId]` | — | 弹出当前工作区历史运行选择器并切换水合该会话 |
+| `/plugins [id]` | — | 查看 `~/.clawminions/plugins` 与 `.clawminions/plugins` 已扫描插件，传 `id` 切换启用/禁用 |
+| `/mcp [server]` | — | 查看已扫描 MCP 服务连接状态与工具数，传 `server` 切换启用/禁用并重连 |
+| `/skills [skill]` | — | 查看已扫描 `SKILL.md` 技能列表，传 `skill` 切换启用/禁用；亦支持 `/skill:<name> <task>` 直接点名调用 |
+| `/reload` | — | 热刷新 `.env`、`models/`、`limits.json`、`mcp/` 与 `skills/` |
+| `/trace [file.html]` | — | 将当前或最近一次运行导出为单文件 HTML 并发泳道甘特报告 |
 | `/crew` | — | 以全屏浮层打开「名单 / 成员（`tree`）」面板（`Esc` 或 `q` 返回对话） |
 | `/stats` | — | 以全屏浮层打开「统计（`stats`）」面板 |
 | `/files` | — | 以全屏浮层打开「船舱 / 文件（`diff`）」面板 |
@@ -123,7 +134,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 | `/style [ship\|plain]` | — | 切换或指定航海/简洁文案风格并保存至 `~/.clawminions/ui.json` |
 | `/language [zh\|en]` | `/lang` | 切换或指定中/英文界面并保存至 `~/.clawminions/ui.json` |
 | `/theme [name]` | — | 切换或轮换主题配色并保存至 `~/.clawminions/ui.json` |
-| `/help` | — | 在滚动区打印 `/` 命令清单 |
+| `/help` | — | 在滚动区打印内置及插件 `/` 命令清单 |
 | `/exit` | `/quit` | 退出界面（运行中需二次确认） |
 
 ### 4.2 全屏看板 `dashboard` 布局（`src/tui/ui/controller.ts`）

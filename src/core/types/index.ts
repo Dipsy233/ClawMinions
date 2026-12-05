@@ -115,6 +115,8 @@ export interface RunnerContext {
   modelHints?: Record<string, string>;
   /** Summary of deferred capability bundles held by this minion (zero prompt tax until activated or delegated). */
   deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
+  /** Summary of enabled skills whose full instructions can be loaded via skill.load. */
+  availableSkills?: Array<{ name: string; description: string }>;
   /** Active objective acceptance contract verified before org.complete succeeds, if configured. */
   acceptanceGate?: Readonly<AcceptanceGate>;
 }
@@ -202,6 +204,8 @@ export interface RuntimeOptions {
   validModels?: string[];
   /** Optional per-alias hints (description / relative cost) passed to delegating minions. */
   modelHints?: Record<string, string>;
+  /** Optional catalog of enabled skills exposed to minions holding skill.load. */
+  availableSkills?: Array<{ name: string; description: string }>;
   /** Optional objective workspace-change provider: returns relative paths written/edited by a minion. */
   touchedFiles?: (minionId: string) => string[];
   /** If supplied, runtime persists transparent org snapshot after state changes. */

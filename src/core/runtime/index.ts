@@ -42,8 +42,9 @@ export class Runtime implements RuntimePort {
   private readonly actors = new Map<string, Actor>();
   private readonly active = new Map<string, Promise<void>>();
   private readonly limits: Required<RuntimeLimits>;
-  private readonly validModels?: Set<string>;
-  private readonly modelHints?: Record<string, string>;
+  private validModels?: Set<string>;
+  private modelHints?: Record<string, string>;
+  private availableSkills?: Array<{ name: string; description: string }>;
   private readonly usage = zeroUsage();
   private readonly actorUsage = new Map<string, Usage>();
   private readonly deliveryAttempts = new Map<string, number>();
@@ -77,6 +78,7 @@ export class Runtime implements RuntimePort {
     this.registry = new CapabilityRegistry(options.capabilities);
     if (options.validModels?.length) this.validModels = new Set(options.validModels);
     if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
+    if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
     const supplied = Object.fromEntries(Object.entries(options.limits ?? {}).filter(([, value]) => value !== undefined));
     const merged = { ...defaults, ...supplied } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
     this.limits = { ...merged, warnTokens: merged.warnTokens ?? Math.floor(merged.maxTokens * 0.8) };
@@ -89,6 +91,60 @@ export class Runtime implements RuntimePort {
   }
 
   get rootId(): string { return this.root; }
+  getLimits(): Readonly<Required<RuntimeLimits>> { return { ...this.limits }; }
+
+  /** Update active model aliases, routing hints, skill catalog, or budget limits between interactive turns. */
+  updateConfig(patch: {
+    defaultModel?: string;
+    validModels?: string[];
+    modelHints?: Record<string, string>;
+    availableSkills?: Array<{ name: string; description: string }>;
+    limits?: Partial<RuntimeLimits>;
+  }): void {
+    if (patch.validModels !== undefined) {
+      this.validModels = patch.validModels.length ? new Set(patch.validModels) : undefined;
+    }
+    if (patch.modelHints !== undefined) {
+      this.modelHints = Object.keys(patch.modelHints).length ? { ...patch.modelHints } : undefined;
+    }
+    if (patch.availableSkills !== undefined) {
+      this.availableSkills = patch.availableSkills.length ? patch.availableSkills.map(s => ({ ...s })) : undefined;
+    }
+    if (patch.defaultModel) {
+      for (const actor of this.actors.values()) {
+        if (actor.minion.status === 'retired') continue;
+        if (actor.minion.id === this.root || (this.validModels && !this.validModels.has(actor.minion.model))) {
+          actor.minion.model = patch.defaultModel;
+        }
+      }
+    }
+    if (patch.limits) {
+      const nextMaxTokens = patch.limits.maxTokens ?? this.limits.maxTokens;
+      const nextWarnTokens = patch.limits.warnTokens !== undefined
+        ? patch.limits.warnTokens
+        : patch.limits.maxTokens !== undefined
+          ? Math.floor(nextMaxTokens * 0.8)
+          : this.limits.warnTokens;
+      const candidate: Required<RuntimeLimits> = {
+        maxMinions: patch.limits.maxMinions ?? this.limits.maxMinions,
+        maxConcurrent: patch.limits.maxConcurrent ?? this.limits.maxConcurrent,
+        maxTurns: patch.limits.maxTurns ?? this.limits.maxTurns,
+        maxTokens: nextMaxTokens,
+        warnTokens: nextWarnTokens,
+        maxDeadlockWakeups: patch.limits.maxDeadlockWakeups ?? this.limits.maxDeadlockWakeups,
+      };
+      for (const [key, value] of Object.entries(candidate)) {
+        const minimum = key === 'maxDeadlockWakeups' || key === 'warnTokens' ? 0 : 1;
+        if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
+          throw new Error(`Invalid runtime limit ${key}: ${value}`);
+        }
+      }
+      Object.assign(this.limits, candidate);
+      const used = this.budgetTokens();
+      this.tokensExhausted = used >= this.limits.maxTokens;
+      this.tokenWarned = this.limits.warnTokens > 0 && used >= this.limits.warnTokens;
+    }
+  }
   list(): Minion[] { return [...this.actors.values()].map(actor => this.view(actor)); }
   get(id: string): Minion { return this.view(this.actor(id)); }
 
@@ -995,6 +1051,7 @@ export class Runtime implements RuntimePort {
         },
         ...(this.validModels ? { availableModels: [...this.validModels] } : {}),
         ...(this.modelHints ? { modelHints: { ...this.modelHints } } : {}),
+        ...(this.availableSkills?.length ? { availableSkills: this.availableSkills.map(s => ({ ...s })) } : {}),
         get deferredBundles() {
           const bundles = runtime.registry.deferredBundles(actor.minion.capabilities);
           return bundles.length ? bundles : undefined;

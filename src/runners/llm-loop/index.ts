@@ -17,7 +17,7 @@ const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wa
  * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'acceptanceGate'>,
+  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'availableSkills' | 'acceptanceGate'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
@@ -120,6 +120,14 @@ export function buildSystemPrompt(
       ? canDelegate ? 'call cap.activate to load for yourself, or delegate with "bundle:<name>"' : 'call cap.activate to load when needed'
       : 'delegate with "bundle:<name>"';
     sections.push(`Deferred capability bundles (${action}): ${list}`);
+  }
+
+  if (context.availableSkills?.length && has('skill.load')) {
+    const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
+    const action = canDelegate
+      ? 'call skill.load(name) to read full instructions, or delegate skill.load to specialists'
+      : 'call skill.load(name) to read full instructions when relevant';
+    sections.push(`Available skills (${action}): ${list}`);
   }
 
   return sections.join('\n\n');

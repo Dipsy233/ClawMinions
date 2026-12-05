@@ -1,9 +1,9 @@
 {
   "name": "clawminions",
-  "version": "0.0.19",
-  "private": true,
+  "version": "0.1.0",
   "type": "module",
-  "description": "Thin, dynamically delegated multi-agent runtime",
+  "license": "MIT",
+  "description": "Thin, dynamically delegated multi-agent runtime and CLI harness",
   "engines": {
     "node": ">=22"
   },
@@ -24,15 +24,26 @@
     }
   },
   "bin": {
+    "claw": "dist/bundle/claw.mjs",
     "clawminions": "dist/cli/index.js"
   },
+  "files": [
+    "dist",
+    "README.md",
+    "CHANGELOG.md",
+    "claw.config.example.json"
+  ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-assets.mjs",
+    "clean": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\"",
+    "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-assets.mjs && node scripts/build-bundle.mjs",
+    "build:bundle": "node scripts/build-bundle.mjs",
+    "build:release": "npm run build && node scripts/build-release.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test tests/*.test.ts",
     "check": "npm run typecheck && npm test",
     "start": "tsx src/cli/index.ts",
-    "demo": "tsx experiments/offline-demo.ts"
+    "demo": "tsx experiments/offline-demo.ts",
+    "prepublishOnly": "npm run check && npm run build"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

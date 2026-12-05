@@ -3,9 +3,8 @@ import { resolve } from 'node:path';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import type { JsonObject, ModelConfig, RuntimeLimits } from '../core/types/index.js';
 
-export interface ClawConfig {
-  defaultModel: string;
-  models: Record<string, ModelConfig>;
+/** Standalone budget & runtime execution configuration (`limits.json`), shared across model profiles. */
+export interface ClawLimitsConfig {
   limits?: RuntimeLimits;
   maxSteps?: number;
   /** Consecutive no-progress steps (repeated identical calls and results) before a wake pauses. */
@@ -27,6 +26,11 @@ export interface ClawConfig {
   snapshotMaxCount?: number;
   /** Additional path segment names excluded from git-shadow snapshots. */
   snapshotExclude?: string[];
+}
+
+export interface ClawConfig extends ClawLimitsConfig {
+  defaultModel: string;
+  models: Record<string, ModelConfig>;
   promptFile?: string;
   /** Optional MCP servers exposed as deferred capability bundles (0 schema tokens until activated or delegated). */
   mcpServers?: Record<string, McpServerConfig>;
@@ -42,39 +46,52 @@ const CONFIG_KEYS = new Set([
   'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'snapshotExclude',
   'promptFile', 'mcpServers', 'plugins', 'ui',
 ]);
-const MODEL_KEYS = new Set([
+export const MODEL_KEYS = new Set([
   'model', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
   'inputCostPerMillion', 'cachedInputCostPerMillion', 'outputCostPerMillion',
   'headers', 'stream', 'thinkingLevel', 'thinkingField', 'requestOptions',
 ]);
-const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
-const MCP_KEYS = new Set(['command', 'args', 'env', 'cwd', 'url', 'headers', 'timeoutMs', 'bundle', 'deferred']);
+export const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
+export const RUNTIME_EXEC_KEYS = [
+  'maxSteps', 'maxStalledSteps', 'maxOutputChars', 'commandTimeoutMs', 'requestTimeoutMs',
+  'streamIdleTimeoutMs', 'maxRetries', 'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshotMaxCount',
+] as const;
+const LIMITS_FILE_KEYS = new Set([
+  'limits', ...LIMIT_KEYS, ...RUNTIME_EXEC_KEYS, 'snapshot', 'snapshotExclude',
+]);
+export const MCP_KEYS = new Set([
+  'command', 'args', 'env', 'cwd', 'url', 'headers', 'timeoutMs', 'bundle', 'deferred', 'description', 'enabled',
+]);
 const ZERO_ALLOWED = new Set(['maxDeadlockWakeups', 'warnTokens', 'maxRetries', 'snapshotMaxCount']);
 
-function assertStringMap(value: unknown, label: string): void {
+export function assertStringMap(value: unknown, label: string): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object of string values`);
   for (const [k, v] of Object.entries(value)) {
     if (typeof v !== 'string') throw new Error(`${label}.${k} must be a string`);
   }
 }
 
-export async function loadConfig(path: string): Promise<ClawConfig> {
-  const raw: unknown = JSON.parse(await readFile(resolve(path), 'utf8'));
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Configuration must be a JSON object');
-  for (const key of Object.keys(raw)) {
-    if (!CONFIG_KEYS.has(key)) throw new Error(`Unknown configuration key: ${key}`);
+export function validateModelsMap(models: unknown, defaultModel?: string): Record<string, ModelConfig> {
+  if (!models || typeof models !== 'object' || Array.isArray(models)) {
+    throw new Error('models must be a non-empty JSON object');
   }
-  const config = raw as ClawConfig;
-  if (typeof config.defaultModel !== 'string' || !config.defaultModel) throw new Error('defaultModel must name a configured model alias');
-  if (!config.models || typeof config.models !== 'object' || Array.isArray(config.models) || !config.models[config.defaultModel]) throw new Error('models must include defaultModel');
-  for (const [alias, model] of Object.entries(config.models)) {
+  const entries = Object.entries(models);
+  if (!entries.length) throw new Error('models must contain at least one model alias');
+  if (defaultModel !== undefined && !(models as Record<string, unknown>)[defaultModel]) {
+    throw new Error('models must include defaultModel');
+  }
+  for (const [alias, rawModel] of entries) {
+    const model = rawModel as ModelConfig;
     if (!model || typeof model !== 'object' || Array.isArray(model) || typeof model.model !== 'string' || !model.model) {
       throw new Error(`models.${alias}.model must be a nonempty string`);
     }
     for (const key of Object.keys(model)) {
       if (!MODEL_KEYS.has(key)) throw new Error(`Unknown model configuration key: models.${alias}.${key}`);
     }
-    if (model.baseUrl) { const url = new URL(model.baseUrl); if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`models.${alias}.baseUrl must use HTTP(S)`); }
+    if (model.baseUrl) {
+      const url = new URL(model.baseUrl);
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`models.${alias}.baseUrl must use HTTP(S)`);
+    }
     if (model.apiKey !== undefined && typeof model.apiKey !== 'string') throw new Error(`models.${alias}.apiKey must be a string`);
     if (model.apiKeyEnv !== undefined && (typeof model.apiKeyEnv !== 'string' || !model.apiKeyEnv)) throw new Error(`models.${alias}.apiKeyEnv must be a nonempty string`);
     if (model.description !== undefined && typeof model.description !== 'string') throw new Error(`models.${alias}.description must be a string`);
@@ -87,16 +104,111 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
       if (model[field] !== undefined && (!Number.isFinite(model[field]) || model[field]! < 0)) throw new Error(`models.${alias}.${field} must be nonnegative`);
     }
   }
-  if (config.limits !== undefined && (!config.limits || typeof config.limits !== 'object' || Array.isArray(config.limits))) {
+  return models as Record<string, ModelConfig>;
+}
+
+export function validateLimitsObject(limits: unknown): RuntimeLimits {
+  if (!limits || typeof limits !== 'object' || Array.isArray(limits)) {
     throw new Error('limits must be a JSON object');
   }
-  for (const [name, value] of Object.entries(config.limits ?? {})) {
+  for (const [name, value] of Object.entries(limits)) {
     if (!LIMIT_KEYS.has(name)) throw new Error(`Unknown limit: limits.${name}`);
-    if (!Number.isSafeInteger(value) || Number(value) < (ZERO_ALLOWED.has(name) ? 0 : 1)) throw new Error(`limits.${name} must be a positive integer (maxDeadlockWakeups/warnTokens may be zero)`);
+    if (!Number.isSafeInteger(value) || Number(value) < (ZERO_ALLOWED.has(name) ? 0 : 1)) {
+      throw new Error(`limits.${name} must be a positive integer (maxDeadlockWakeups/warnTokens may be zero)`);
+    }
   }
-  for (const name of ['maxSteps', 'maxStalledSteps', 'maxOutputChars', 'commandTimeoutMs', 'requestTimeoutMs', 'streamIdleTimeoutMs', 'maxRetries', 'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshotMaxCount'] as const) {
+  return limits as RuntimeLimits;
+}
+
+/** Validate a standalone `limits.json` object (supports both nested `limits.{...}` and top-level limit keys). */
+export function parseLimitsConfig(raw: unknown): ClawLimitsConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Limits configuration must be a JSON object');
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (!LIMITS_FILE_KEYS.has(key)) throw new Error(`Unknown limits configuration key: ${key}`);
+  }
+  const out: ClawLimitsConfig = {};
+  const mergedLimits: Record<string, unknown> = {};
+  if (obj.limits !== undefined) {
+    Object.assign(mergedLimits, validateLimitsObject(obj.limits));
+  }
+  for (const key of LIMIT_KEYS) {
+    if (obj[key] !== undefined) mergedLimits[key] = obj[key];
+  }
+  if (Object.keys(mergedLimits).length) {
+    out.limits = validateLimitsObject(mergedLimits);
+  }
+  for (const name of RUNTIME_EXEC_KEYS) {
+    const value = obj[name];
+    if (value !== undefined) {
+      if (!Number.isSafeInteger(value) || Number(value) < (ZERO_ALLOWED.has(name) ? 0 : 1)) {
+        throw new Error(`${name} must be a ${ZERO_ALLOWED.has(name) ? 'nonnegative' : 'positive'} integer`);
+      }
+      out[name] = value as number;
+    }
+  }
+  if (obj.snapshot !== undefined) {
+    if (typeof obj.snapshot !== 'string' || !obj.snapshot.trim()) {
+      throw new Error('snapshot must be a nonempty string (e.g. "noop" or "git-shadow")');
+    }
+    out.snapshot = obj.snapshot.trim();
+  }
+  if (obj.snapshotExclude !== undefined) {
+    if (!Array.isArray(obj.snapshotExclude) || obj.snapshotExclude.some(s => typeof s !== 'string' || !s.trim())) {
+      throw new Error('snapshotExclude must be an array of nonempty strings');
+    }
+    out.snapshotExclude = obj.snapshotExclude as string[];
+  }
+  return out;
+}
+
+export function validateMcpServerEntry(name: string, srv: unknown): McpServerConfig {
+  if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error(`mcpServers.${name} key must match /^[a-zA-Z0-9_-]+$/`);
+  if (!srv || typeof srv !== 'object' || Array.isArray(srv)) throw new Error(`mcpServers.${name} must be a JSON object`);
+  const record = srv as Record<string, unknown>;
+  for (const k of Object.keys(record)) {
+    if (!MCP_KEYS.has(k)) throw new Error(`Unknown MCP server key: mcpServers.${name}.${k}`);
+  }
+  const hasCommand = typeof record.command === 'string' && Boolean(record.command.trim());
+  const hasUrl = typeof record.url === 'string' && Boolean(record.url.trim());
+  if (hasCommand === hasUrl) throw new Error(`mcpServers.${name} must specify exactly one of command or url`);
+  if (typeof record.url === 'string' && record.url) {
+    const parsed = new URL(record.url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(`mcpServers.${name}.url must use HTTP(S)`);
+  }
+  if (record.args !== undefined && (!Array.isArray(record.args) || record.args.some(a => typeof a !== 'string'))) {
+    throw new Error(`mcpServers.${name}.args must be an array of strings`);
+  }
+  if (record.env !== undefined) assertStringMap(record.env, `mcpServers.${name}.env`);
+  if (record.headers !== undefined) assertStringMap(record.headers, `mcpServers.${name}.headers`);
+  if (record.cwd !== undefined && (typeof record.cwd !== 'string' || !record.cwd.trim())) throw new Error(`mcpServers.${name}.cwd must be a nonempty string`);
+  if (record.bundle !== undefined && (typeof record.bundle !== 'string' || !record.bundle.trim())) throw new Error(`mcpServers.${name}.bundle must be a nonempty string`);
+  if (record.deferred !== undefined && typeof record.deferred !== 'boolean') throw new Error(`mcpServers.${name}.deferred must be a boolean`);
+  if (record.description !== undefined && typeof record.description !== 'string') throw new Error(`mcpServers.${name}.description must be a string`);
+  if (record.enabled !== undefined && typeof record.enabled !== 'boolean') throw new Error(`mcpServers.${name}.enabled must be a boolean`);
+  if (record.timeoutMs !== undefined && (!Number.isSafeInteger(record.timeoutMs) || Number(record.timeoutMs) < 1)) {
+    throw new Error(`mcpServers.${name}.timeoutMs must be a positive integer`);
+  }
+  return record as unknown as McpServerConfig;
+}
+
+export async function loadConfig(path: string): Promise<ClawConfig> {
+  const raw: unknown = JSON.parse(await readFile(resolve(path), 'utf8'));
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Configuration must be a JSON object');
+  for (const key of Object.keys(raw)) {
+    if (!CONFIG_KEYS.has(key)) throw new Error(`Unknown configuration key: ${key}`);
+  }
+  const config = raw as ClawConfig;
+  if (typeof config.defaultModel !== 'string' || !config.defaultModel) throw new Error('defaultModel must name a configured model alias');
+  validateModelsMap(config.models, config.defaultModel);
+  if (config.limits !== undefined) validateLimitsObject(config.limits);
+  for (const name of RUNTIME_EXEC_KEYS) {
     const value = config[name];
-    if (value !== undefined && (!Number.isSafeInteger(value) || value < (ZERO_ALLOWED.has(name) ? 0 : 1))) throw new Error(`${name} must be a ${ZERO_ALLOWED.has(name) ? 'nonnegative' : 'positive'} integer`);
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < (ZERO_ALLOWED.has(name) ? 0 : 1))) {
+      throw new Error(`${name} must be a ${ZERO_ALLOWED.has(name) ? 'nonnegative' : 'positive'} integer`);
+    }
   }
   if (config.snapshot !== undefined && (typeof config.snapshot !== 'string' || !config.snapshot.trim())) {
     throw new Error('snapshot must be a nonempty string (e.g. "noop" or "git-shadow")');
@@ -125,29 +237,7 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
       throw new Error('mcpServers must be a JSON object');
     }
     for (const [name, srv] of Object.entries(config.mcpServers)) {
-      if (!/^[a-zA-Z0-9_-]+$/.test(name)) throw new Error(`mcpServers.${name} key must match /^[a-zA-Z0-9_-]+$/`);
-      if (!srv || typeof srv !== 'object' || Array.isArray(srv)) throw new Error(`mcpServers.${name} must be a JSON object`);
-      for (const k of Object.keys(srv)) {
-        if (!MCP_KEYS.has(k)) throw new Error(`Unknown MCP server key: mcpServers.${name}.${k}`);
-      }
-      const hasCommand = typeof srv.command === 'string' && Boolean(srv.command.trim());
-      const hasUrl = typeof srv.url === 'string' && Boolean(srv.url.trim());
-      if (hasCommand === hasUrl) throw new Error(`mcpServers.${name} must specify exactly one of command or url`);
-      if (srv.url) {
-        const parsed = new URL(srv.url);
-        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(`mcpServers.${name}.url must use HTTP(S)`);
-      }
-      if (srv.args !== undefined && (!Array.isArray(srv.args) || srv.args.some(a => typeof a !== 'string'))) {
-        throw new Error(`mcpServers.${name}.args must be an array of strings`);
-      }
-      if (srv.env !== undefined) assertStringMap(srv.env, `mcpServers.${name}.env`);
-      if (srv.headers !== undefined) assertStringMap(srv.headers, `mcpServers.${name}.headers`);
-      if (srv.cwd !== undefined && (typeof srv.cwd !== 'string' || !srv.cwd.trim())) throw new Error(`mcpServers.${name}.cwd must be a nonempty string`);
-      if (srv.bundle !== undefined && (typeof srv.bundle !== 'string' || !srv.bundle.trim())) throw new Error(`mcpServers.${name}.bundle must be a nonempty string`);
-      if (srv.deferred !== undefined && typeof srv.deferred !== 'boolean') throw new Error(`mcpServers.${name}.deferred must be a boolean`);
-      if (srv.timeoutMs !== undefined && (!Number.isSafeInteger(srv.timeoutMs) || srv.timeoutMs < 1)) {
-        throw new Error(`mcpServers.${name}.timeoutMs must be a positive integer`);
-      }
+      validateMcpServerEntry(name, srv);
     }
   }
   return config;

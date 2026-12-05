@@ -139,7 +139,10 @@ export function mergeSkinLayers(layers: ReadonlyArray<UserSkinConfig | undefined
   return merged;
 }
 
-export const userUiConfigPath = (): string => join(homedir(), '.clawminions', 'ui.json');
+export const getClawGlobalDir = (env: NodeJS.ProcessEnv = process.env): string =>
+  env.CLAWMINIONS_DIR?.trim() ? resolve(env.CLAWMINIONS_DIR.trim()) : join(homedir(), '.clawminions');
+
+export const userUiConfigPath = (env: NodeJS.ProcessEnv = process.env): string => join(getClawGlobalDir(env), 'ui.json');
 
 /** Persist `/style`, `/language` and `/theme` choices to `~/.clawminions/ui.json`, keeping other keys. */
 export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' | 'style' | 'theme'>, file = userUiConfigPath()): Promise<void> {
@@ -151,7 +154,7 @@ export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' 
 /**
  * Load user skin configuration in priority order (lowest -> highest):
  * 1. ~/.clawminions/ui.json (user global preference)
- * 2. <workspace>/.claw/ui.json (workspace preference)
+ * 2. <workspace>/.claw/ui.json & <workspace>/.clawminions/ui.json (workspace preference)
  * 3. inlineConfig (from claw.config.json -> "ui")
  * 4. Explicit --skin <reef|pink|yellow|green|file.json> & CLI flags
  */
@@ -169,8 +172,11 @@ export async function loadUserSkinConfig(options: {
   const globalCfg = await readJsonOptional(userUiConfigPath());
   if (globalCfg) layers.push(globalCfg as UserSkinConfig);
 
-  const wsUiCfg = await readJsonOptional(join(options.workspace, '.claw', 'ui.json'));
-  if (wsUiCfg) layers.push(wsUiCfg as UserSkinConfig);
+  const wsClawUi = await readJsonOptional(join(options.workspace, '.claw', 'ui.json'));
+  if (wsClawUi) layers.push(wsClawUi as UserSkinConfig);
+
+  const wsProjectUi = await readJsonOptional(join(options.workspace, '.clawminions', 'ui.json'));
+  if (wsProjectUi) layers.push(wsProjectUi as UserSkinConfig);
 
   if (options.inlineConfig) {
     layers.push(options.inlineConfig as UserSkinConfig);

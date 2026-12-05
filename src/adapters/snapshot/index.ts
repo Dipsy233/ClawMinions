@@ -31,7 +31,7 @@ export interface SnapshotAdapterOptions {
 }
 
 const DEFAULT_EXCLUDED_DIRS = [
-  '.git', '.claw', 'node_modules', 'dist', 'build', 'coverage',
+  '.git', '.claw', '.clawminions', 'node_modules', 'dist', 'build', 'coverage',
   '.next', '.turbo', '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
 ];
 const idPattern = /^snapshot-[a-f0-9-]+$/;
