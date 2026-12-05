@@ -15,6 +15,10 @@ export interface TokenUsage {
   cacheWrite: number;
   reasoning: number;
   total: number;
+  /** Input tokens of the latest completed model request (`inputTokens > 0`). */
+  lastInput: number;
+  /** Cloud cached input tokens of the latest completed model request (`inputTokens > 0`). */
+  lastCached: number;
   /** True once at least one model response reported cloud KV cache metrics (`cachedInputTokens` or `cacheWriteInputTokens`). */
   cacheReported: boolean;
 }
@@ -169,6 +173,10 @@ export interface RunView {
   };
   cost: number;
   savedCacheCost: number;
+  lastCacheHit?: {
+    input: number;
+    cached: number;
+  };
   pricing: {
     anyModelPriced: boolean;
     anyCachePriced: boolean;
@@ -197,6 +205,8 @@ export const emptyUsage = (): TokenUsage => ({
   cacheWrite: 0,
   reasoning: 0,
   total: 0,
+  lastInput: 0,
+  lastCached: 0,
   cacheReported: false,
 });
 

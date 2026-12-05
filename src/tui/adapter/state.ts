@@ -92,6 +92,8 @@ export function hydrateFromState(v: RunView, state: unknown): void {
         cacheWrite: Number(u.cacheWriteInputTokens ?? 0),
         reasoning: Number(u.reasoningTokens ?? 0),
         total: Number(u.totalTokens ?? 0),
+        lastInput: 0,
+        lastCached: 0,
         cacheReported: u.cachedInputTokens !== undefined || u.cacheWriteInputTokens !== undefined,
       };
     }

@@ -27,6 +27,8 @@ export interface MinionTrace {
   outputTokens: number;
   cachedInputTokens: number;
   cacheWriteInputTokens: number;
+  lastInputTokens: number;
+  lastCachedInputTokens: number;
   cacheReported: boolean;
   reasoningTokens: number;
   spans: TraceSpan[];
@@ -74,6 +76,7 @@ export interface TraceReport {
     reasoningTokens: number;
     cacheReported: boolean;
     cacheHitRate: number | null;
+    lastCacheHitRate: number | null;
   };
   minions: MinionTrace[];
   bottlenecks: BottleneckStep[];
@@ -146,6 +149,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         outputTokens: 0,
         cachedInputTokens: 0,
         cacheWriteInputTokens: 0,
+        lastInputTokens: 0,
+        lastCachedInputTokens: 0,
         cacheReported: false,
         reasoningTokens: 0,
         spans: [],
@@ -179,6 +184,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let totalTokens = 0;
   let cachedInputTokens = 0;
   let cacheWriteInputTokens = 0;
+  let lastInputTokens = 0;
+  let lastCachedInputTokens = 0;
   let cacheReported = false;
   let reasoningTokens = 0;
   let wallMs = Math.max(1, tEnd - t0);
@@ -241,6 +248,13 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       m.cachedInputTokens += cachedTok;
       m.cacheWriteInputTokens += cacheWriteTok;
       m.reasoningTokens += reasonTok;
+      if (!failed && inTok > 0) {
+        const clampedCached = Math.min(Math.max(0, cachedTok), inTok);
+        m.lastInputTokens = inTok;
+        m.lastCachedInputTokens = clampedCached;
+        lastInputTokens = inTok;
+        lastCachedInputTokens = clampedCached;
+      }
       const step = Number(event.data?.step ?? m.requests);
       if (!failed && u && u.cachedInputTokens !== undefined) {
         const prev = prevCachedByMinion.get(id);
@@ -297,6 +311,9 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   const cacheHitRate = cacheReported && inputTokens > 0
     ? Number(((cachedInputTokens / inputTokens) * 100).toFixed(1))
     : null;
+  const lastCacheHitRate = cacheReported && lastInputTokens > 0
+    ? Number(((lastCachedInputTokens / lastInputTokens) * 100).toFixed(1))
+    : null;
   return {
     runId: state?.runId ?? events[0]!.runId ?? 'unknown',
     directory: runDir,
@@ -309,7 +326,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     totals: {
       requests, failedRequests, retries, tools, errors,
       inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteInputTokens,
-      uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate,
+      uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate, lastCacheHitRate,
     },
     minions,
     bottlenecks: bottlenecks.slice(0, 5),
@@ -336,8 +353,11 @@ function asciiLane(spans: TraceSpan[], wallMs: number, width = 56): string {
 
 export function renderTraceText(report: TraceReport): string {
   const t = report.totals;
-  const cachedSummary = t.cacheReported && t.cacheHitRate !== null
-    ? `${t.cachedInputTokens.toLocaleString()} (${t.cacheHitRate}%)${t.cacheWriteInputTokens ? ` | cacheWrite=${t.cacheWriteInputTokens.toLocaleString()}` : ''}`
+  const hitPair = t.cacheHitRate !== null
+    ? `${t.lastCacheHitRate !== null ? `${t.lastCacheHitRate}%` : '-'}/${t.cacheHitRate}%`
+    : null;
+  const cachedSummary = t.cacheReported && hitPair !== null
+    ? `${t.cachedInputTokens.toLocaleString()} (${hitPair})${t.cacheWriteInputTokens ? ` | cacheWrite=${t.cacheWriteInputTokens.toLocaleString()}` : ''}`
     : '-';
   const lines: string[] = [
     `=== ClawMinions Trace: ${report.runId} (${report.status}) ===`,
@@ -348,7 +368,9 @@ export function renderTraceText(report: TraceReport): string {
     'Swimlanes (█ model, ▓ tool, ░ active/wait, · idle, X/! error):',
   ];
   for (const m of report.minions) {
-    const hit = m.cacheReported && m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(0)}%` : '-';
+    const hit = m.cacheReported && m.inputTokens > 0
+      ? `${m.lastInputTokens > 0 ? `${((m.lastCachedInputTokens / m.lastInputTokens) * 100).toFixed(0)}%` : '-'}/${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(0)}%`
+      : '-';
     const label = `${m.id} (${m.name})`.slice(0, 22).padEnd(22);
     lines.push(`  ${label} |${asciiLane(m.spans, report.wallMs)}| ${fmtSec(m.modelMs)} reqs=${m.requests} cache=${hit}`);
   }
@@ -374,7 +396,9 @@ const esc = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;'
 export function renderTraceHtml(report: TraceReport): string {
   const t = report.totals;
   const rows = report.minions.map(m => {
-    const hit = m.cacheReported && m.inputTokens > 0 ? `${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(1)}%` : '-';
+    const hit = m.cacheReported && m.inputTokens > 0
+      ? `${m.lastInputTokens > 0 ? `${((m.lastCachedInputTokens / m.lastInputTokens) * 100).toFixed(1)}%` : '-'}/${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(1)}%`
+      : '-';
     const bars = m.spans.map(s => {
       const left = ((s.startMs / report.wallMs) * 100).toFixed(3);
       const width = Math.max(0.4, ((s.endMs - s.startMs) / report.wallMs) * 100).toFixed(3);
@@ -400,7 +424,9 @@ export function renderTraceHtml(report: TraceReport): string {
     : t.cacheReported
       ? `<p class="ok">No KV prefix cache drops detected across consecutive steps.</p>`
       : `<p class="muted">Cloud provider did not report KV cache usage in responses.</p>`;
-  const hitCardValue = t.cacheReported && t.cacheHitRate !== null ? `${t.cacheHitRate}%` : '-';
+  const hitCardValue = t.cacheReported && t.cacheHitRate !== null
+    ? `${t.lastCacheHitRate !== null ? `${t.lastCacheHitRate}%` : '-'}/${t.cacheHitRate}%`
+    : '-';
   const hitCardSub = t.cacheReported
     ? `${t.cachedInputTokens.toLocaleString()} / ${t.inputTokens.toLocaleString()} in`
     : 'cloud cache not reported';

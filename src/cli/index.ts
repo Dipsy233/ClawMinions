@@ -1178,7 +1178,16 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (telemetry && runtime) {
         const summary = telemetry.finish();
         const cached = summary.usage.cachedInputTokens !== undefined
-          ? ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')})`
+          ? (() => {
+              const totalIn = summary.usage.inputTokens;
+              const totalCached = Math.min(summary.usage.cachedInputTokens, totalIn);
+              const lastIn = summary.lastRequestUsage?.inputTokens ?? 0;
+              const lastCached = Math.min(summary.lastRequestUsage?.cachedInputTokens ?? 0, lastIn);
+              const pair = totalIn > 0
+                ? ` ${lastIn > 0 ? `${Math.round((lastCached / lastIn) * 100)}%` : '-'}/${Math.round((totalCached / totalIn) * 100)}%`
+                : '';
+              return ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')}${pair})`;
+            })()
           : '';
         const costText = summary.estimatedCost !== null ? `$${summary.estimatedCost.toFixed(4)}` : '-';
         const minionsCount = runtime.list().length;

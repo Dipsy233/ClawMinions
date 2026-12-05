@@ -6,7 +6,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';
 import {
-  actorName, allTouchedFiles, fmtCost, fmtDur, fmtSec, fmtTok, renderAvatar, t,
+  actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, fmtTok, renderAvatar, t,
 } from './format.js';
 
 function renderSwimlane(
@@ -77,7 +77,13 @@ export function renderStatsPanel(
   const totalCached = sum(m => m.usage.cached);
   const totalTok = sum(m => m.usage.total);
   const anyCacheReported = members.some(m => m.usage.cacheReported);
-  const hitRate = anyCacheReported && totalIn > 0 ? Math.round((totalCached / totalIn) * 100) + '%' : '-';
+  const hitRate = fmtCacheHitPair(
+    anyCacheReported,
+    totalIn,
+    totalCached,
+    v.lastCacheHit?.input ?? 0,
+    v.lastCacheHit?.cached ?? 0,
+  );
   const costKnown = isRunCostKnown(v);
   const cacheSavedKnown = isRunCacheSavedKnown(v);
   const touchedCount = allTouchedFiles(v).length;
@@ -118,7 +124,7 @@ export function renderStatsPanel(
     ], st, width),
     renderMetricGroup(t(skin, 'grp.cost'), [
       [t(skin, 'm.tokens'), st.bold(totalTok.toLocaleString('en-US'))],
-      [t(skin, 'm.hit'), anyCacheReported && totalIn > 0 ? st.bold(hitRate, 'done') : st.dim('-')],
+      [t(skin, 'm.hit'), hitRate !== '-' ? st.bold(hitRate, 'done') : st.dim('-')],
       [t(skin, 'm.cost'), costDisplay],
       [t(skin, 'm.saved'), savedDisplay],
       [t(skin, 'm.budget'), budgetPct],
@@ -133,7 +139,7 @@ export function renderStatsPanel(
   ));
 
   const nameColW = Math.min(24, Math.max(16, Math.floor(width * 0.22)));
-  const statsColW = 30;
+  const statsColW = 35;
   const laneW = Math.max(14, width - nameColW - statsColW - 5);
 
   const maxMemberRows = Math.max(2, height - lines.length - 6);
@@ -144,9 +150,9 @@ export function renderStatsPanel(
     const av = renderAvatar(m, v, skin, st);
     const label = padRight(` ${av}${actorName(v, m.id, skin)}`, nameColW);
     const lane = renderSwimlane(liveSpans, wallMs, laneW, skin, st);
-    const mHit = m.usage.cacheReported && m.usage.input > 0 ? `${Math.round((m.usage.cached / m.usage.input) * 100)}%` : '-';
+    const mHit = fmtCacheHitPair(m.usage.cacheReported, m.usage.input, m.usage.cached, m.usage.lastInput, m.usage.lastCached);
     const mCost = isMemberCostKnown(v, m) ? fmtCost(m.cost, 3) : '-';
-    const tail = ` ${padLeft(fmtTok(m.usage.total), 6)}  ${padLeft('c:' + mHit, 6)}  ${padLeft(mCost, 9)}`;
+    const tail = ` ${padLeft(fmtTok(m.usage.total), 6)}  ${padLeft('c:' + mHit, 11)}  ${padLeft(mCost, 9)}`;
     const row = `${label} ${st.dim('│')}${lane}${st.dim('│')}${st.muted(tail)}`;
     lines.push(m.status === 'retired' ? st.dim(truncateAnsi(row, width)) : truncateAnsi(row, width));
   }

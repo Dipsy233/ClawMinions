@@ -437,9 +437,25 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
     usage: { inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000, cachedInputTokens: 5_000 },
     data: { step: 1 },
   });
+  partialStore.apply({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'planner',
+    durationMs: 400,
+    timestamp: ts(900),
+    usage: { inputTokens: 10_000, outputTokens: 1_000, totalTokens: 11_000, cachedInputTokens: 9_000 },
+    data: { step: 2 },
+  });
   partialStore.flush();
-  const partialStats = renderStatsPanel(partialStore.getSnapshot().view, enSkin, enSt, 108, 20).map(stripAnsi).join('\n');
-  assert.match(partialStats, /cache hit 50%/);
-  assert.match(partialStats, /cost ≈ \$0\.03/);
+  const partialView = partialStore.getSnapshot().view;
+  const partialStats = renderStatsPanel(partialView, enSkin, enSt, 108, 20).map(stripAnsi).join('\n');
+  assert.match(partialStats, /cache hit 90%\/70%/, 'stats panel displays instant/cumulative cache hit pair');
+  assert.match(partialStats, /c:90%\/70%/, 'swimlane row displays instant/cumulative cache hit pair');
+  assert.match(partialStats, /cost ≈ \$0\.06/);
   assert.match(partialStats, /cache saved not set/);
+  const partialRows = flattenForest(buildForest(partialView), new Set(), enSkin.glyphs, 'all');
+  const partialTree = renderTreePanel(partialView, partialRows, 0, new Set(), false, 'all', enSkin, enSt, 0, 108, 20).map(stripAnsi).join('\n');
+  assert.match(partialTree, /cached 14k \(90%\/70%\)/);
+  const partialReceipt = stripAnsi(renderExitReceipt(partialView, enSkin, enSt, { sourceLabel: 'run-partial', hosted: false }));
+  assert.match(partialReceipt, /\(cache 90%\/70%\)/);
 });

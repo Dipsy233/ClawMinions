@@ -7,7 +7,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, fmtCost, fmtDur, fmtTok, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
+  actorName, fmtCacheHitPair, fmtCost, fmtDur, fmtTok, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
 } from './format.js';
 import type { WordKey } from '../i18n/words.js';
 
@@ -110,9 +110,9 @@ function renderMemberDetail(
   }
 
   const u = m.usage;
-  const hitPct = u.input > 0 ? Math.round((u.cached / u.input) * 100) : 0;
+  const hitPct = fmtCacheHitPair(u.cacheReported, u.input, u.cached, u.lastInput, u.lastCached);
   lines.push(` ${st.dim(t(skin, 'sec.usage'))}`);
-  lines.push(truncateAnsi(` ${u.cacheReported
+  lines.push(truncateAnsi(` ${hitPct !== '-'
     ? t(skin, 'tree.usageIO', { in: fmtTok(u.input), c: fmtTok(u.cached), p: hitPct, out: fmtTok(u.output) })
     : t(skin, 'tree.usageIONoCache', { in: fmtTok(u.input), out: fmtTok(u.output) })}`, width));
   const selfCostStr = isMemberCostKnown(v, m) ? fmtCost(m.cost, 3) : '-';
