@@ -6,17 +6,21 @@
 
 | 文件 | 职责与导出 |
 | --- | --- |
-| [src/adapters/llm/index.ts](../../src/adapters/llm/index.ts) | `OpenAIAdapter implements ModelAdapter`、`ModelRequestError`、`redactSecrets`；原生 `fetch`，默认 SSE 流式 OpenAI-compatible Chat Completions（支持 `stream: false`、JSON 回退、结构化多模态 `contentParts`、错误凭据掩码、`finish_reason=length` 用量携带与 `reasoning_content` 同轮回传） |
+| [src/adapters/llm/index.ts](../../src/adapters/llm/index.ts) | `OpenAIAdapter`（别名 `MultiProtocolAdapter`）`implements ModelAdapter`、`ModelRequestError`、`SUPPORTED_MODEL_PROTOCOLS`、`normalizeModelProtocol`、`resolveProtocolEndpoint`、`redactSecrets`；原生 `fetch` 传输、指数退避重试、分片空闲超时与凭据掩码，按模型别名 `protocol` 分发协议 |
+| [src/adapters/llm/protocols.ts](../../src/adapters/llm/protocols.ts) | 零第三方依赖四大原生协议编解码与 SSE 流式解析：`openai-chat`（默认）、`openai-responses`、`anthropic-messages`、`google-gemini`（含云端 KV 缓存计费指标归一化、跨步签名/加密推理重放、多模态 `contentParts` 与截断 `length` 自愈分类） |
 | [src/runners/llm-loop/index.ts](../../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`；单次 wake 的有界工具循环 |
-| [src/core/types/index.ts](../../src/core/types/index.ts) | 模型、消息、用量、执行器边界类型；无 provider SDK 依赖 |
+| [src/core/types/index.ts](../../src/core/types/index.ts) | 模型、协议（`ModelProtocol`）、消息、用量、执行器边界类型；无 provider SDK 依赖 |
 | [src/core/runtime/index.ts](../../src/core/runtime/index.ts) | 提供动态上下文、实际能力调用、usage 预算、取消与历史 revision 提交 |
 | [src/adapters/telemetry/index.ts](../../src/adapters/telemetry/index.ts) | 消费模型/工具事件并生成账本；模型价目用于费用估算 |
-| [src/cli/config.ts](../../src/cli/config.ts) | CLI 配置读取与另一层配置校验，不属于 adapter 构造函数 |
+| [src/cli/config.ts](../../src/cli/config.ts) | CLI 配置读取与模型协议/参数校验，不属于 adapter 构造函数 |
 
 精确签名：
 
 ```ts
 new OpenAIAdapter(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions)
+// MultiProtocolAdapter === OpenAIAdapter
+normalizeModelProtocol(raw?: string): ModelProtocol
+resolveProtocolEndpoint(protocol: ModelProtocol, baseUrl?: string, model?: string, useStream?: boolean): URL
 adapter.complete(request: ModelRequest): Promise<ModelResponse>
 adapter.preflight(aliases?: string[]): string[]
 adapter.setModels(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions): void
@@ -27,8 +31,15 @@ runner.run(context: RunnerContext): Promise<RunnerResult>
 关键类型（完整声明以类型文件为准）：
 
 ```ts
+type ModelProtocol =
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-gemini';
+
 interface ModelConfig {
   model: string;
+  protocol?: string;             // 默认 'openai-chat'；兼容紧凑与连字符写法（见 2.2）
   description?: string;
   baseUrl?: string;
   apiKey?: string;
@@ -39,6 +50,7 @@ interface ModelConfig {
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
   stream?: boolean;
+  maxTokens?: number;            // 单次请求最大输出 Token（anthropic-messages 省略时默认 8192）
   thinkingLevel?: string;
   thinkingField?: string;
   requestOptions?: Record<string, unknown>;
@@ -66,7 +78,12 @@ interface Usage {
   cacheWriteInputTokens?: number;
   reasoningTokens?: number;
 }
-interface ToolCall { id: string; name: string; arguments: string }
+interface ToolCall {
+  id: string;
+  name: string;
+  arguments: string;
+  thoughtSignature?: string;     // Gemini thinking 工具调用跨步重放签名
+}
 type ChatContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
@@ -77,6 +94,7 @@ interface ChatMessage {
   toolCalls?: ToolCall[];
   toolCallId?: string;
   reasoningContent?: string;
+  providerData?: Record<string, unknown>; // 按协议标记的本轮跨步元数据（Anthropic thinking signature / Responses reasoning item / Gemini thoughtParts）
 }
 interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number }
 interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string }
@@ -92,64 +110,111 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; 
 - 构造时复制配置表、各模型配置及 `headers`，修改调用方原对象不会更新这个 adapter；环境变量则每次请求重新读取。
 - `config.model` 在调用时须为非空白字符串，作为请求体 `model` 原样发送（不做 trim 后替换）。
 - key 解析是 `config.apiKey ?? process.env[config.apiKeyEnv]`（未配置环境变量名时不读环境变量）。若设置了 `apiKeyEnv` 而解析结果为假值，抛出 `Missing model credential environment variable: <name>`；已有非空显式 key 可满足此检查。显式空字符串不会回退到环境变量。
-- 未设置 `apiKeyEnv` 且没有 key 时可以无 Bearer key 请求本地/其他兼容服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
-- 先创建 `Headers(config.headers)`，再强制设 `content-type: application/json`；解析出非空 key 时设 `authorization: Bearer <key>`，覆盖自定义同名头。无 key 时自定义 authorization 头可保留。
+- 未设置 `apiKeyEnv` 且没有 key 时可以无认证请求本地/兼容网关服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
+- 先创建 `Headers(config.headers)`，再按别名 `protocol` 设置 `content-type: application/json`、`accept` 与默认鉴权头（若 `config.headers` 已显式指定同名鉴权头则保留用户覆盖）：
+  - `openai-chat` / `openai-responses`：`authorization: Bearer <key>`；
+  - `anthropic-messages`：`anthropic-version: 2023-06-01`，普通密钥发 `x-api-key: <key>`（`sk-ant-oat*` OAuth 令牌自动发 `authorization: Bearer <key>`）；
+  - `google-gemini`：`x-goog-api-key: <key>`。
 - `inputCostPerMillion` / `cachedInputCostPerMillion` / `cacheWriteCostPerMillion` / `outputCostPerMillion` 不影响 HTTP 请求或路由，默认不预设任何价格；仅当用户在 `models` 配置中设置后，才由 telemetry 与 TUI 计算费用（未设置时在状态栏/行尾显示 `-`，在统计面板显示 `未设置`）。adapter 自身不校验价目；CLI loader 会检查有限且非负。
-- `preflight(aliases?)` 对给定（缺省为全部）别名做静态检查，返回问题字符串数组：provider model 为空、baseUrl 非法、配置了 `apiKeyEnv` 但既无显式 `apiKey` 又无该环境变量。**不发网络请求**，所以不能证明密钥有效。CLI 在建运行目录前调用它，有问题即退出。请求时的凭据检查仍保留，供直接使用库的调用方。
+- `preflight(aliases?)` 对给定（缺省为全部）别名做静态检查，返回问题字符串数组：provider model 为空、`protocol` 不受支持、`baseUrl` 非法、配置了 `apiKeyEnv` 但既无显式 `apiKey` 又无该环境变量。**不发网络请求**，所以不能证明密钥有效。CLI 在建运行目录前调用它，有问题即退出。请求时的凭据检查仍保留，供直接使用库的调用方。
 
-### 2.4 重试、超时与错误分类
+### 2.2 多协议路由（`protocol`）与 URL 规则
 
-构造参数 `new OpenAIAdapter(models, {maxRetries=2, retryBaseDelayMs=1000, maxRetryDelayMs=30000, requestTimeoutMs=300000, streamIdleTimeoutMs=90000})`。
+同一套 `models/*.json`（或 `--config` JSON）中的不同别名可各自指定不同的 `protocol`，支持跨协议混编团队（例如 `planner` 走 `anthropicmessages`、`manager` 走 `openairesponses`、`worker` 走 `openaichat` 或 `gemini`）。协议名忽略大小写、连字符与下划线，省略时默认 `openai-chat`：
 
-- 每次尝试使用 `AbortSignal.any([调用方 signal, AbortSignal.timeout(requestTimeoutMs), idle.signal])`：`requestTimeoutMs` 覆盖整次尝试总时长，`streamIdleTimeoutMs`（默认 `90000` ms，受 `requestTimeoutMs` 上界约束）是可重置的首包/分片空闲计时器，每收到一个响应 chunk 即重置；若 SSE 流在 HTTP 200 中途静默假死，到期自动中止本次尝试并触发重试。
-- 可重试（抛 `ModelRequestError` 且 `retryable:true`）：HTTP 408/409/425/429/500–599（含 Cloudflare 524）；fetch 传输错误（连接拒绝/重置、DNS 等，消息带 cause code）；单次超时或 SSE 流空闲假死（`Model stream stalled`）；HTTP 200 但 body 含 `error` 且其 code 属上述状态或文本像过载/限流/临时不可用。响应头 `x-should-retry: true/false` 优先。
-- HTML 形态的网关错误页（如 Cloudflare 524 页面）会被提炼为简洁单行诊断文本，避免把整页 HTML/CSS 写入日志和上级通知。
-- 不重试：调用方 signal 已中断；响应正文含 insufficient_quota/quota exceeded/billing/usage limit 等额度类文本（即使是 429）；其他 4xx（401/403/400/404…）；无效 JSON（含状态码、Content-Type 与摘要）、无 choices、`finish_reason=length/content_filter` 等响应结构错误；超过 4 MiB 的响应。
-- 等待时间：有 `retry-after-ms` / `retry-after`（秒或 HTTP 日期）时按服务端要求，否则 `retryBaseDelayMs × 2^(n-1)` 减去最多 25% 抖动。等待超过 `maxRetryDelayMs` 时**直接失败**，不截短后继续。退避期间调用方中断会立即结束。
-- 每次重试前调用 `request.onRetry({attempt, maxRetries, delayMs, error, status?})`；最终错误消息以 `[N attempts]` 结尾。成功时 `ModelResponse.attempts` 为尝试次数，`requestBytes` 为请求体 UTF-8 字节数（工具 schema 也在其中）。
-- 每次重试都是一次新的计费请求；失败尝试通常没有 usage，因此不进入 Token 账本，只记在 `model.retry` 与 `modelRetries`。
+| 规范协议名 | 兼容写法（`protocol`） | 默认 `baseUrl` | URL 补全规则 |
+| --- | --- | --- | --- |
+| `openai-chat` | `openaichat`、`openai-chat`、`openai-completions`、`chat-completions` | `https://api.openai.com/v1` | 去末尾 `/` 后，若不以 `/chat/completions` 结尾则追加 `/chat/completions`（`api.openai.com` 根路径自动补 `/v1/chat/completions`） |
+| `openai-responses` | `openairesponses`、`openai-responses`、`responses` | `https://api.openai.com/v1` | 去末尾 `/` 后，若不以 `/responses` 结尾则追加 `/responses`（`api.openai.com` 根路径自动补 `/v1/responses`） |
+| `anthropic-messages` | `anthropicmessages`、`anthropic-messages`、`anthropic` | `https://api.anthropic.com/v1` | 去末尾 `/` 后，已以 `/messages` 结尾则保留；以 `/v1` 结尾则追加 `/messages`；否则追加 `/v1/messages`（兼容 `https://api.anthropic.com` 与 `/api/anthropic` 代理网关，避免双 `/v1`） |
+| `google-gemini` | `googlegemini`、`google-gemini`、`google-generative-ai`、`gemini`、`google` | `https://generativelanguage.googleapis.com/v1beta` | 自动剥离 `model` 前导 `models/`；追加 `/models/<model>:streamGenerateContent?alt=sse`（`stream: false` 时为 `:generateContent`） |
 
-### 2.2 URL 规则
+多协议混编配置示例（`~/.clawminions/models/mixed.json`）：
 
-默认 `baseUrl` 为 `https://api.openai.com/v1`。通过 `new URL()` 解析，协议仅允许 `http:` / `https:`，拒绝 URL 内嵌用户名或密码。原生 URL/Headers/fetch 的非法输入也可直接抛错。
+```json
+{
+  "name": "Multi-Protocol Team",
+  "defaultModel": "planner",
+  "models": {
+    "planner": {
+      "model": "claude-sonnet-4-5",
+      "protocol": "anthropicmessages",
+      "baseUrl": "https://api.anthropic.com",
+      "apiKeyEnv": "ANTHROPIC_API_KEY",
+      "thinkingLevel": "medium",
+      "maxTokens": 8192,
+      "inputCostPerMillion": 3,
+      "cachedInputCostPerMillion": 0.3,
+      "cacheWriteCostPerMillion": 3.75,
+      "outputCostPerMillion": 15
+    },
+    "manager": {
+      "model": "gpt-5-mini",
+      "protocol": "openairesponses",
+      "baseUrl": "https://api.openai.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "thinkingLevel": "medium",
+      "maxTokens": 4096
+    },
+    "scout": {
+      "model": "gemini-2.5-flash",
+      "protocol": "gemini",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "thinkingLevel": "low"
+    },
+    "worker": {
+      "model": "deepseek-chat",
+      "protocol": "openaichat",
+      "baseUrl": "https://api.deepseek.com/v1",
+      "apiKeyEnv": "DEEPSEEK_API_KEY"
+    }
+  }
+}
+```
 
-去掉 pathname 末尾所有 `/` 后，若 pathname 不以 `/chat/completions` 结束则追加该后缀：
+### 2.3 各协议请求体、思考参数与 wire 工具名
 
-| 输入 | 请求路径 |
-| --- | --- |
-| `https://example.invalid/v1/` | `/v1/chat/completions` |
-| `https://example.invalid/v1/chat/completions` | `/v1/chat/completions` |
-| `http://localhost:8000` | `/chat/completions` |
+发送 `POST`，默认启用 SSE 流式（`stream` 默认为 `true`；传 `stream: false` 走非流式 JSON，若响应仍为 `text/event-stream` 或以 `event:`/`data:` 开头亦可自动重组 SSE）。`requestOptions` 中的 provider 专有字段会原样合并到请求体：
 
-不会自动补 `/v1`；query/hash 不主动清除（URL 对象保留它们，HTTP 不发送 fragment）。这不是任意 provider SDK，目标服务必须理解该兼容协议。
+- **`openai-chat`**：发送 `{model, messages, stream}`（流式附 `stream_options: { include_usage: true }`，配置 `maxTokens` 且未指定 `max_tokens`/`max_completion_tokens` 时设 `max_tokens`）；工具格式为 `[{type:'function', function:{name, description, parameters}}]` + `tool_choice:'auto'`；`thinkingLevel` 默认写入 `thinkingField ?? 'reasoning_effort'`；本轮 assistant `reasoningContent` 以 `reasoning_content` 回传。
+- **`openai-responses`**：发送 `{model, input, stream, store: false}`（可通过 `requestOptions.store` 覆盖；`maxTokens` 映射为 `max_output_tokens`）；工具采用扁平声明 `[{type:'function', name, description, parameters}]`；工具调用/结果映射为 `function_call` 与 `function_call_output`；`thinkingLevel` 默认映射为 `reasoning: { effort: thinkingLevel, summary: 'auto' }`（配置 `thinkingField` 时按指定字段名写入），并在同一轮工具步内重放带 `encrypted_content`/`summary` 的 `reasoning` 项。
+- **`anthropic-messages`**：发送 `{model, max_tokens, system?, messages, tools?, stream}`（`max_tokens` 默认 `maxTokens ?? 8192`）；前导 `system` 提取为顶层 `system` 数组，连续多条 `role: 'tool'` 结果自动合并进单条 `role: 'user'` 的 `tool_result` 数组以满足 Anthropic 严格交替角色要求；默认在 `system`、末个 `tool` 与末尾 `user`/`tool_result` 块自动挂载 `cache_control: { type: 'ephemeral' }` 激活云端前缀缓存（可通过 `requestOptions.cacheControl: false` 关闭）；`thinkingLevel` 支持 `adaptive`、档位名（`minimal`/`light`/`low`/`medium`/`high`/`xhigh`）或正整数预算（映射为 `thinking: { type: 'enabled', budget_tokens }`，当 `max_tokens <= budget_tokens` 时自动抬升 `max_tokens`）；本轮内带 `signature` 的 `thinking`/`redacted_thinking` 块跨工具步原样重放。
+- **`google-gemini`**：发送 `{systemInstruction?, contents, tools?, generationConfig?}`；前导 `system` 提取为 `systemInstruction`，工具映射为 `tools: [{ functionDeclarations }]`（自动剥离 Gemini v1beta 不接受的 `$schema`/`additionalProperties`），连续 `tool` 返回自动合并为单条 `user` 的 `functionResponse` parts；`maxTokens` 映射为 `generationConfig.maxOutputTokens`；`thinkingLevel` 在 Gemini 3+ 映射为 `thinkingConfig: { includeThoughts: true, thinkingLevel }`，在 Gemini 2.5 映射为 `thinkingConfig: { includeThoughts: true, thinkingBudget }`；本轮内完整保留并重放 `thought: true` 与 `functionCall` 上的 `thoughtSignature`。
 
-### 2.3 请求体与 wire 工具名
-
-发送 `POST`，body 含 `{model, messages, stream}`（`stream` 默认 `true`，此时附加 `stream_options: { include_usage: true }`；传 `stream: false` 走非流式 JSON，若响应体为 `text/event-stream` 或以 `data:` 开头仍可自动重组 SSE）。有能力时才附加 `tools` 与 `tool_choice:'auto'`，没有能力时两个字段都省略。`tools` 为 `[{type:'function',function:{name,description,parameters}}]`。模型档位与推理参数完全由用户在对应别名的 `ModelConfig` 中配置（Agent 只选择模型别名，不感知底层思考等级）：若 `config.thinkingLevel` 非空且不为 `"none"`（忽略大小写），adapter 按 `thinkingField`（默认 `reasoning_effort`）加入对应字段；`requestOptions` 中的 provider 专有字段会原样合并。未配置时不增加任何思考字段。
-
-领域能力名可以含 `.`，provider 函数名采用「可读短名优先、碰撞/超长回退哈希」的稳定转换：
+领域能力名可以含 `.`，全部四种协议共享「可读短名优先、碰撞/超长回退哈希」的稳定转换：
 
 1. 匹配 `/^[a-zA-Z0-9_-]{1,64}$/` 的名称原样发送。
 2. 含 `.` 等字符的名称优先转为可读短名（`.` → `__`，其他非法字符 → `_`，如 `workspace.read` → `workspace__read`），要求长度 ≤ 64 且本次名称集合内无碰撞。
 3. 若发生碰撞或超长，回退发送 `claw_` 加 `sha256(name)` 的十六进制摘要前 56 字符（共 61 字符）；极端情况下仍碰撞则抛出 `Capability wire-name collision`。
 4. 每次请求为当前能力名与所有历史 `toolCalls` 名建逆映射；返回函数名命中映射时还原领域名，未知名称保持原样再由 runner 的当前授权检查拒绝。
 
-消息转换保持 `role/content`；`toolCalls` 转成 `tool_calls`，`toolCallId` 转成 `tool_call_id`；`reasoningContent` 在同一轮多步工具调用内原样以 `reasoning_content` 回传（跨轮次自动丢弃以控成本）。历史中的函数名也走相同转换，调用 ID 与 arguments 字符串保持不变。adapter 不修复调用方传入的不完整历史。
+### 2.4 重试、超时与错误分类
 
-## 3. HTTP 响应与用量校验
+构造参数 `new OpenAIAdapter(models, {maxRetries=2, retryBaseDelayMs=1000, maxRetryDelayMs=30000, requestTimeoutMs=300000, streamIdleTimeoutMs=90000})`。
 
-按流读取响应字节并累计；超过 **4 × 1024 × 1024 字节**即取消 reader 并抛错。该限额同样用于错误响应；到达超限的那个 chunk 会先读入，但不再追加到已保存 chunks。响应最终按 UTF-8 解码。SSE 响应增量重组 `content`、`reasoning_content`（或 `reasoning`）、分片 `tool_calls`、`finish_reason` 与尾包 `usage`。
+- 每次尝试使用 `AbortSignal.any([调用方 signal, AbortSignal.timeout(requestTimeoutMs), idle.signal])`：`requestTimeoutMs` 覆盖整次尝试总时长，`streamIdleTimeoutMs`（默认 `90000` ms，受 `requestTimeoutMs` 上界约束）是可重置的首包/分片空闲计时器，每收到一个响应 chunk 即重置；若 SSE 流在 HTTP 200 中途静默假死，到期自动中止本次尝试并触发重试。
+- 可重试（抛 `ModelRequestError` 且 `retryable:true`）：HTTP 408/409/425/429/500–599（含 Cloudflare 524）；fetch 传输错误（连接拒绝/重置、DNS 等，消息带 cause code）；单次超时或 SSE 流空闲假死（`Model stream stalled`）；HTTP 200 但 body/SSE 事件含 `error` 且其 code 属上述状态或文本像过载/限流/临时不可用。响应头 `x-should-retry: true/false` 优先。
+- HTML 形态的网关错误页（如 Cloudflare 524 页面）会被提炼为简洁单行诊断文本，避免把整页 HTML/CSS 写入日志和上级通知。
+- 不重试：调用方 signal 已中断；响应正文含 insufficient_quota/quota exceeded/billing/usage limit 等额度类文本（即使是 429）；其他 4xx（401/403/400/404…）；无效 JSON（含状态码、Content-Type 与摘要）、输出截断（`finish_reason=length` / `max_output_tokens` / `stop_reason=max_tokens` / `finishReason=MAX_TOKENS`）或安全过滤阻断；超过 4 MiB 的响应。
+- 等待时间：有 `retry-after-ms` / `retry-after`（秒或 HTTP 日期）时按服务端要求，否则 `retryBaseDelayMs × 2^(n-1)` 减去最多 25% 抖动。等待超过 `maxRetryDelayMs` 时**直接失败**，不截短后继续。退避期间调用方中断会立即结束。
+- 每次重试前调用 `request.onRetry({attempt, maxRetries, delayMs, error, status?, kind?})`；最终错误消息以 `[N attempts]` 结尾。成功时 `ModelResponse.attempts` 为尝试次数，`requestBytes` 为请求体 UTF-8 字节数（工具 schema 也在其中）。
+- 每次重试都是一次新的计费请求；失败尝试通常没有 usage，因此不进入 Token 账本，只记在 `model.retry` 与 `modelRetries`。
+
+## 3. HTTP 响应与各协议云端用量校验
+
+按流读取响应字节并累计；超过 **4 × 1024 × 1024 字节**即取消 reader 并抛错。该限额同样用于错误响应；响应最终按 UTF-8 解码。SSE 读取器同时支持 `event:` + `data:` 双行事件流（Anthropic / OpenAI Responses）与纯 `data:` 帧流（OpenAI Chat / Google Gemini）。
 
 检查顺序与行为：
 
 1. 非 2xx：抛出含 HTTP status/statusText 与响应文本摘要（HTML 错误页自动精简，其余截前 **2000 字符**）的错误（是否重试见 2.4）。
-2. 2xx：须是合法 SSE 或可解析的 JSON object；出现 `error` 属性即报 provider error（错误对象序列化前 2000 字符；是否重试见 2.4）。
-3. 必须有数组 `choices` 且 `choices[0]` 为 object；只使用第一项，不处理多候选。
-4. `finish_reason === 'length'` 抛出 `ModelRequestError`（`retryable: false`，`code: 'length'`，并附带已解析出的 `usage` 与 `requestBytes` 供上层记账与自愈）；`'content_filter'` 报错；其他值或缺失不单独拒绝。
-5. 第一项 `message.role` 必须为 `assistant`；`content` 接受 `string`、文本部件数组（`Array<{type:'text', text:string}>`）、`null` 或 `undefined`（undefined 归为 null）。空字符串是有效文本，不等同于 null。若响应包含 `reasoning_content` 或 `reasoning`，提取到 `ChatMessage.reasoningContent`。
-6. 若有 `tool_calls`，必须为 array；每项必须有非空 string ID、`type:'function'`、object function、非空 string name 和 string arguments。同一响应内 ID 不得重复；不跨历史检查 ID 唯一性。
-7. content 为 null 且无工具调用时报错。arguments 是否是合法 JSON object **留给 runner**处理（先尝试 `repairJsonArguments` 确定性修复，再将无法修复的错误转为模型反馈）。
-8. `usage` 缺失或 null 返回全零；非 object 报错（SSE 流式兼容顶层 `chunk.usage` 与 `choices[0].usage` 回退）。`prompt_tokens`（或 `input_tokens`）、`completion_tokens`（或 `output_tokens`）缺失分别按 0（或由 `prompt_cache_hit_tokens + prompt_cache_miss_tokens` 归并）；出现时必须为非负安全整数。`total_tokens` 缺失取输入+输出之和，出现时也须非负安全整数。**缓存命中与计费完全依据云端 API 返回值判定**（本地静态前缀与固定步长折叠仅用于提升云端前缀命中率，绝不在本地伪造缓存命中指标）：按需解析云端缓存命中 `cachedInputTokens`（`prompt_tokens_details.cached_tokens` / `prompt_tokens_details.cache_read_tokens` / `prompt_cache_hit_tokens` / `cache_read_input_tokens` / `cached_tokens`）、云端缓存写入 `cacheWriteInputTokens`（`prompt_tokens_details.cache_write_tokens` / `prompt_tokens_details.cache_creation_tokens` / `cache_creation_input_tokens` / `cache_write_input_tokens`）与推理 `reasoningTokens`（`completion_tokens_details.reasoning_tokens` / `reasoning_tokens`）。若兼容代理将未缓存输入单独放在 `prompt_tokens`/`input_tokens`（小于缓存 Token 之和或与 `total_tokens` 呈拆分关系），自动归一化为完整总输入 `inputTokens`；若云端未返回任何缓存字段，`cachedInputTokens` 保持 `undefined`，前端与 `trace` 显示 `-` / `云端未上报缓存`。
+2. 2xx：须是合法 SSE 或可解析的 JSON object；出现 `error`（或 `type:'error'` / `response.failed`）即报 provider error（错误对象序列化前 2000 字符；是否重试见 2.4）。
+3. **输出长度截断统一自愈分类**：`openai-chat` 的 `finish_reason === 'length'`、`openai-responses` 的 `status === 'incomplete'`（`reason === 'max_output_tokens'`）、`anthropic-messages` 的 `stop_reason === 'max_tokens'`、`google-gemini` 的 `finishReason === 'MAX_TOKENS'` 均统一抛出 `ModelRequestError`（`retryable: false`，`code: 'length'`，`kind: 'length'`，并附带已解析出的 `usage` 与 `requestBytes`），供 `LlmRunner` 精确记账并触发单步分块重试自愈。
+4. 内容与工具调用还原：将各协议返回的文本、推理摘要（`reasoning_content` / `summary_text` / `thinking` / `thought: true`）与工具调用（`tool_calls` / `function_call` / `tool_use` / `functionCall`）统一归一化为 `ChatMessage`（`role: 'assistant'`）。同一响应内工具调用 ID 不得重复；`content` 为 `null` 且无工具调用时报错。arguments 是否是合法 JSON object **留给 runner** 处理（先尝试 `repairJsonArguments` 确定性修复，再将无法修复的错误转为模型反馈）。
+5. **各协议云端缓存与 Token 用量归一化**（**缓存命中与计费完全依据云端 API 返回值判定**，若云端未返回缓存字段则 `cachedInputTokens` 保持 `undefined`）：
+   - `openai-chat`：`prompt_tokens` / `completion_tokens`（兼容 `prompt_tokens_details.cached_tokens`、`prompt_cache_hit_tokens`、`cache_read_input_tokens`、`cached_tokens` 及 `cache_write_tokens` / `cache_creation_input_tokens`；拆分上报未缓存输入时自动归并为完整 `inputTokens`）；
+   - `openai-responses`：`input_tokens`（已包含缓存命中）、`output_tokens`、`input_tokens_details.cached_tokens`、`output_tokens_details.reasoning_tokens`；
+   - `anthropic-messages`：原生 `input_tokens` 仅代表缓存断点之后的未缓存输入，因此归一化为 `inputTokens = input_tokens + (cache_read_input_tokens ?? 0) + (cache_creation_input_tokens ?? 0)`，`cachedInputTokens = cache_read_input_tokens`，`cacheWriteInputTokens = cache_creation_input_tokens`，确保与 `FileTelemetry` 计价公式严格逐 Token 对齐；
+   - `google-gemini`：`usageMetadata.promptTokenCount` → `inputTokens`，`cachedContentTokenCount` → `cachedInputTokens`，`thoughtsTokenCount` → `reasoningTokens`，`candidatesTokenCount + (thoughtsTokenCount ?? 0)` → `outputTokens`。
 
 映射为 `Usage`。`finish_reason === 'length'` 虽不返回成功 `ModelResponse`，但已解析的 `usage` 会挂载在 `ModelRequestError.usage` 上，由 `LlmRunner` 在 `model.error` 事件中上报并计入预算与账本；其他结构错误响应无 `ModelResponse` 亦不记成功用量。
 
@@ -280,7 +345,7 @@ class OneWakeRunner implements Runner {
 
 | 测试文件/场景 | 覆盖内容 |
 | --- | --- |
-| [tests/model.test.ts](../../tests/model.test.ts)（共 23 项） | 本地假 HTTP 往返、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、`reasoning_content` 同轮回传、HTML 错误页精简与凭据掩码、`finish_reason=length` 截断用量记账与分块自愈、多模态 `contentParts` 往返、`cachedInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`、只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
+| [tests/model.test.ts](../../tests/model.test.ts)（共 28 项） | 四大协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP 往返、协议归一化与混编团队运行、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、跨步签名/加密推理重放（`reasoning_content` / `thinking.signature` / `thoughtSignature`）、HTML 错误页精简与凭据掩码、各协议截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）用量记账与分块自愈、多模态 `contentParts` 往返、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`、只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
 | [tests/recovery.test.ts](../../tests/recovery.test.ts) | Runner 返回 error 后成员 failed、只通知直接上级、收到消息后带原历史重试；唤醒内实时预警与中途 checkpoint；`waitFor`/`waitMode`/`spawn_team`/跨进程 `hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
 | [tests/composition.test.ts](../../tests/composition.test.ts) | 真实 LlmRunner + Runtime 澄清取消保留 tool ID 配对；账本 usage/缓存/推理 Token 聚合、`seedFiles`/`buildModelHints`、`bundle` 延迟激活、`trace` 分析、`writablePaths` 与 `AcceptanceGate` |
 | [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |

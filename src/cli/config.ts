@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { normalizeModelProtocol } from '../adapters/llm/index.js';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import type { JsonObject, ModelConfig, RuntimeLimits } from '../core/types/index.js';
 
@@ -47,9 +48,9 @@ const CONFIG_KEYS = new Set([
   'promptFile', 'mcpServers', 'plugins', 'ui',
 ]);
 export const MODEL_KEYS = new Set([
-  'model', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
+  'model', 'protocol', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
   'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
-  'headers', 'stream', 'thinkingLevel', 'thinkingField', 'requestOptions',
+  'headers', 'stream', 'maxTokens', 'thinkingLevel', 'thinkingField', 'requestOptions',
 ]);
 export const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
 export const RUNTIME_EXEC_KEYS = [
@@ -88,6 +89,16 @@ export function validateModelsMap(models: unknown, defaultModel?: string): Recor
     for (const key of Object.keys(model)) {
       if (!MODEL_KEYS.has(key)) throw new Error(`Unknown model configuration key: models.${alias}.${key}`);
     }
+    if (model.protocol !== undefined) {
+      if (typeof model.protocol !== 'string' || !model.protocol.trim()) {
+        throw new Error(`models.${alias}.protocol must be a nonempty string`);
+      }
+      try {
+        normalizeModelProtocol(model.protocol);
+      } catch (err) {
+        throw new Error(`models.${alias}.protocol: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
     if (model.baseUrl) {
       const url = new URL(model.baseUrl);
       if (!['http:', 'https:'].includes(url.protocol)) throw new Error(`models.${alias}.baseUrl must use HTTP(S)`);
@@ -97,6 +108,9 @@ export function validateModelsMap(models: unknown, defaultModel?: string): Recor
     if (model.description !== undefined && typeof model.description !== 'string') throw new Error(`models.${alias}.description must be a string`);
     if (model.headers !== undefined) assertStringMap(model.headers, `models.${alias}.headers`);
     if (model.stream !== undefined && typeof model.stream !== 'boolean') throw new Error(`models.${alias}.stream must be a boolean`);
+    if (model.maxTokens !== undefined && (!Number.isSafeInteger(model.maxTokens) || model.maxTokens < 1)) {
+      throw new Error(`models.${alias}.maxTokens must be a positive integer`);
+    }
     if (model.thinkingLevel !== undefined && (typeof model.thinkingLevel !== 'string' || !model.thinkingLevel.trim())) throw new Error(`models.${alias}.thinkingLevel must be a nonempty string`);
     if (model.thinkingField !== undefined && (typeof model.thinkingField !== 'string' || !model.thinkingField.trim())) throw new Error(`models.${alias}.thinkingField must be a nonempty string`);
     if (model.requestOptions !== undefined && (!model.requestOptions || typeof model.requestOptions !== 'object' || Array.isArray(model.requestOptions))) throw new Error(`models.${alias}.requestOptions must be a JSON object`);

@@ -3,6 +3,7 @@
   "models": {
     "planner": {
       "model": "your-strong-model",
+      "protocol": "openai-chat",
       "description": "Entry architect tier for requirement triage, system decomposition, and team planning",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
@@ -10,6 +11,7 @@
     },
     "manager": {
       "model": "your-balanced-model",
+      "protocol": "openai-chat",
       "description": "Coordination tier for sub-team management, cross-unit integration, and acceptance verification",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY",
@@ -17,6 +19,7 @@
     },
     "worker": {
       "model": "your-fast-model",
+      "protocol": "openai-chat",
       "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing",
       "baseUrl": "https://api.openai.com/v1",
       "apiKeyEnv": "OPENAI_API_KEY"

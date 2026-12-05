@@ -4,7 +4,7 @@
 
 ---
 
-## 1. 自动化测试清单（共 9 个文件 / 101 项测试）
+## 1. 自动化测试清单（共 9 个文件 / 106 项测试）
 
 测试通过 `npm run check`（`tsc --noEmit -p tsconfig.json` + `tsx --test tests/*.test.ts`）执行，全部用例基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**不需要真实 API Key**。测试名是检索精确行为的入口，不代表穷举所有外部服务商兼容性。
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | [`tests/runtime.test.ts`](../../tests/runtime.test.ts) / 13 | 任意名称/别名递归团队；`spawn`/`configure` 拒绝未持有/不可转授权限放大；未连通发送与无关管理拒绝；活动期邮件留待下 turn 且跨成员并发；空闲不轮询与有限死锁唤醒；澄清续跑；成员/turn/token 预算；未授权 `invoke` 与透明状态；`resetHistory` `revision` 抵挡过期返回；live 配置与失败前 usage；事件与 aggregate 不双计；`contacts` 替换与 lifetime 退役额度；请求时别名记账 |
 | [`tests/recovery.test.ts`](../../tests/recovery.test.ts) / 25 | 失败挂起/交还/`dead_letter`、裁撤返还与 `recursive:true` 递归子树退役、预算收尾、暂停续跑、死锁名单；唤醒内实时预警与中途 `checkpoint`；`org.wait` 批量汇入/多级递归与叶子自动交付；`org.spawn_team`、`waitFor`/`waitMode:"any"`、`start:"standby"`、`manager` 移交与退居二线预算路由；`Runtime.hydrate` + `continueRun`；KV 缓存 `0.2x` 预算加权；`org.configure` 保留 `parentId` 与 `reconcileIdleWaiters`；`runtime.start`/根 `minion.spawn`/`user.question.interrupted`/`user.resume.answer`/`wait.settled`/`budget.tokens` 与非打断式 `sendFromUser` |
-| [`tests/model.test.ts`](../../tests/model.test.ts) / 23 | 本地假 HTTP 往返、可读 wire 工具名与碰撞回退；用户自定义分级别名封装思考等级与 `requestOptions`；`tool.start` 预发信号与 `ModelErrorKind` 错误分类；坏 JSON/未知工具反馈与 `repairJsonArguments` 修复；未知 alias/HTTP 诊断、HTML 错误页精简与凭据掩码；`finish_reason=length` 截断用量记账与分块自愈；多模态 `contentParts` 往返；524/单次超时/`streamIdleTimeoutMs` 空闲假死重试与退避中断；`preflight`；部分历史/停滞/语义 `error_loop` 暂停；SSE 流式重组与 `reasoning_content` 同轮回传；固定步长 `compactWireHistory`；静态 `buildSystemPrompt` + `buildStepContext`；`cachedInputTokens`/`reasoningTokens` 解析；连续只读工具并发 + 写屏障 |
+| [`tests/model.test.ts`](../../tests/model.test.ts) / 28 | 四大原生协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP/SSE 往返、协议归一化、混编团队运行与跨步签名/推理重放；可读 wire 工具名与碰撞回退；用户自定义分级别名封装思考等级与 `requestOptions`；`tool.start` 预发信号与 `ModelErrorKind` 错误分类；坏 JSON/未知工具反馈与 `repairJsonArguments` 修复；未知 alias/HTTP 诊断、HTML 错误页精简与凭据掩码；各协议长度截断用量记账与分块自愈；多模态 `contentParts` 往返；524/单次超时/`streamIdleTimeoutMs` 空闲假死重试与退避中断；`preflight`；部分历史/停滞/语义 `error_loop` 暂停；固定步长 `compactWireHistory`；静态 `buildSystemPrompt` + `buildStepContext`；云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析；连续只读工具并发 + 写屏障 |
 | [`tests/workspace.test.ts`](../../tests/workspace.test.ts) / 7 | 临时文件原子写/精确编辑/区间读取/CRLF 归一化与无换行末行/头尾截断；shell 输出/超时/abort；脏 tracked/staged/untracked 零重复拷贝 `git-shadow` 快照（含 CRLF 字节保真、`maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）保持 HEAD/branch/index；unborn Git、非 Git fallback、`noop`；`WorkspaceTracker` 跨成员 CAS 乐观冲突检测与改动文件追踪 |
 | [`tests/composition.test.ts`](../../tests/composition.test.ts) / 14 | 账本 usage 单计、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`）；根 SDK barrel 导出；零依赖 MCP `stdio`/HTTP 桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`org.spawn(stepBack)`、`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`、`writablePaths` 与 `AcceptanceGate` |
 | [`tests/cli.test.ts`](../../tests/cli.test.ts) / 4 | `before` hook 编译 `dist` 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、`latest.json`、`state`/`events`/`summary` 与默认工具装配；`--opt=value`、`--` 结束选项与 `.env` 自动加载；`CliRuntimeBridge` 异步首帧事件回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级；缺凭据变量时退出 `1` 且不建 `.claw` |
@@ -27,7 +27,7 @@
 每次修改代码后建议依次执行：
 
 ```powershell
-npm run check                                    # tsc 类型检查 + 101 项测试
+npm run check                                    # tsc 类型检查 + 106 项测试
 npm run build                                    # 编译 dist、复制提示词与打包单文件 bundle
 npm run demo                                     # 确定性离线机制实验（single / dynamic / recursive）
 node dist/cli/index.js --help                    # 核对 CLI 帮助输出

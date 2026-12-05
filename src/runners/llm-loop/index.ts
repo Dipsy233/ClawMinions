@@ -291,6 +291,7 @@ function copyMessage(message: ChatMessage): ChatMessage {
     ...message,
     ...(message.contentParts ? { contentParts: structuredClone(message.contentParts) } : {}),
     ...(message.toolCalls ? { toolCalls: message.toolCalls.map(call => ({ ...call })) } : {}),
+    ...(message.providerData ? { providerData: structuredClone(message.providerData) } : {}),
   };
 }
 
@@ -444,6 +445,9 @@ export class LlmRunner implements Runner {
       usage.totalTokens += delta.totalTokens;
       if (delta.cachedInputTokens !== undefined) {
         usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + delta.cachedInputTokens;
+      }
+      if (delta.cacheWriteInputTokens !== undefined) {
+        usage.cacheWriteInputTokens = (usage.cacheWriteInputTokens ?? 0) + delta.cacheWriteInputTokens;
       }
       if (delta.reasoningTokens !== undefined) {
         usage.reasoningTokens = (usage.reasoningTokens ?? 0) + delta.reasoningTokens;

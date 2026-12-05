@@ -19,7 +19,7 @@
 | [core/capability](../src/core/capability/index.ts) | `CapabilityRegistry`；注册、持有检查、子集转授、`bundle:<name>` 展开与延迟投影 |
 | [core/mailbox](../src/core/mailbox/index.ts) | `Mailboxes`；双向联系人、入队、批量取出、替换与移除 |
 | [runners/llm-loop](../src/runners/llm-loop/index.ts) | `LlmRunner(adapter, {maxSteps?, maxStalledSteps?})`、`LlmRunnerOptions`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments`；每次唤醒的有限工具循环（`tool.start` 预发信号、只读并发 + 写屏障、静态提示词含按需技能索引、截断自愈提示、语义报错循环保护、失败返回部分历史与 `error`） |
-| [adapters/llm](../src/adapters/llm/index.ts) | `OpenAIAdapter(models, options?)`（支持 `setModels` 热切换）、`ModelRequestError`、`redactSecrets`、`OpenAIAdapterOptions`；原生 fetch 默认 SSE 流式 Chat Completions 兼容协议（含 `streamIdleTimeoutMs`、`ModelErrorKind` 错误分类、多模态 `contentParts`、错误凭据掩码、`finish_reason=length` 用量携带、`reasoning_content` 同轮回传、`cachedInputTokens`/`reasoningTokens` 解析、`preflight()` 静态凭据检查） |
+| [adapters/llm](../src/adapters/llm/index.ts) | `OpenAIAdapter(models, options?)`（别名 `MultiProtocolAdapter`，支持 `setModels` 热切换与按别名路由协议）、`ModelRequestError`、`SUPPORTED_MODEL_PROTOCOLS`、`normalizeModelProtocol`、`resolveProtocolEndpoint`、`redactSecrets`、`OpenAIAdapterOptions`；原生 fetch 默认 SSE 流式多协议支持（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`，含 `streamIdleTimeoutMs`、`ModelErrorKind` 错误分类、多模态 `contentParts`、错误凭据掩码、各协议长度截断用量携带、跨步推理签名重放、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、`preflight()` 静态检查） |
 | [capabilities/workspace](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities(options?)`、`WorkspaceTracker`、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`、`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`（保留 `.git`/`.claw`/`.clawminions` 边界，含 `workspace.denied` 与 `workspace.conflict` 事件） |
 | [adapters/snapshot](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter(workspace, mode, options?)`、`SnapshotAdapterOptions`；noop / 零重复拷贝 git-shadow（排除 `.git`/`.claw`/`.clawminions`，含保留配额 GC、额外排除项与 `AbortSignal`） |
 | [capabilities/org](../src/capabilities/org/index.ts) | `createOrgCapabilities(snapshot?, options?)`、`createDiscoveryCapability()`、`createNotifyUserCapability()`、`compactMember`；默认 10 个组织工具（含 `org.spawn_team` 与可选递归 `org.retire`），传入快照适配器时再加 3 个快照工具，存在 bundle 能力时可选加 `cap.activate`，按需可选挂载非阻塞 `org.notify_user` |
@@ -65,6 +65,6 @@ node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 9 个测试文件共 **101 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
+现有 9 个测试文件共 **106 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型黑盒回归在独立测试仓库执行。内置 Web UI 未实现。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

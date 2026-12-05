@@ -12,9 +12,13 @@ export {
   type LlmRunnerOptions,
 } from './runners/llm-loop/index.js';
 export {
+  MultiProtocolAdapter,
   OpenAIAdapter,
   ModelRequestError,
+  SUPPORTED_MODEL_PROTOCOLS,
+  normalizeModelProtocol,
   redactSecrets,
+  resolveProtocolEndpoint,
   type OpenAIAdapterOptions,
 } from './adapters/llm/index.js';
 export {
