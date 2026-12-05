@@ -229,12 +229,15 @@ export async function ensureClawHomeScaffold(
     const legacyPath = join(resolve(options.importFromDir), 'claw.config.local.json');
     const legacy = await readJsonOptional(legacyPath);
     if (legacy && typeof legacy.defaultModel === 'string' && isRecord(legacy.models)) {
-      const profilePayload = {
+      const profilePayload: Record<string, unknown> = {
         name: 'Default (Migrated Local)',
         description: 'Imported from claw.config.local.json',
         defaultModel: legacy.defaultModel,
         models: legacy.models,
       };
+      for (const key of MODEL_DEFAULT_KEYS) {
+        if (legacy[key] !== undefined) profilePayload[key] = legacy[key];
+      }
       await writeFile(join(globalDir, 'models', 'default.json'), `${JSON.stringify(profilePayload, null, 2)}\n`, 'utf8');
       if (!existsSync(limitsPath)) {
         const migratedLimits: Record<string, unknown> = { ...DEFAULT_LIMITS_TEMPLATE };

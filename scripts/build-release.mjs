@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Build standalone distributable release archives (mirrors pi-1.7.0's Form A binary distribution):
+ * Build standalone distributable release archives (standalone native executable or bundled-runtime distribution):
  * - Uses `bun build --compile` when Bun is available (or `--compiler=bun`), producing a single native `clawminions.exe` / `clawminions`.
  * - Otherwise packages a self-contained zero-dependency bundle with embedded Node runtime + native `clawminions.exe` launcher
  *   so end users can unzip and run `clawminions` directly without installing Node.js or npm.

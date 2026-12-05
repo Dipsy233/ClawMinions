@@ -208,7 +208,7 @@ if (doInstall) {
       stageDir,
     ]);
   } else {
-    runStep('[+] Install to ~/.clawminions/bin', 'sh', [join(rootDir, 'scripts', 'install.sh')]);
+    runStep('[+] Install to ~/.clawminions/bin', 'sh', [join(rootDir, 'scripts', 'install.sh'), '--stage-dir', stageDir]);
   }
 }
 

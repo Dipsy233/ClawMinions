@@ -353,6 +353,6 @@ class OneWakeRunner implements Runner {
 | [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI 运行两次→配置→adapter→workspace.write→org.complete→各自 run 目录的 state/ledger；缺别名凭据变量时退出 1 且不创建 `.claw` |
 
 > [!IMPORTANT]
-> 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型黑盒回归在独立测试仓库执行（见 [实验与黑盒测试说明](../../experiments/README.md#4-真实黑盒回归测试床独立仓库-clawminionstest)），不同兼容网关与模型的行为仍以实际端点为准。
+> 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型端到端效果需在外部真实端点环境中独立验证（见 [实验与黑盒测试说明](../../experiments/README.md#4-外部真实模型黑盒回归占位指引)），不同兼容网关与模型的行为仍以实际端点为准。
 
 当前刻意不引入：同成员同轮写工具乱序并发（保留写屏障以确保因果顺序）、重型 provider 官方 SDK、本地重型分词器依赖。schema/headers/功能支持取决于目标服务；最大步数、32k 截断、固定步长折叠与取消多工具路径均有实现保护，但不能把源码检查等同于穷举覆盖。

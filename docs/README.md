@@ -18,7 +18,7 @@
    - [插件、MCP 与扩展开发](reference/PLUGINS_EXTENSIONS.md)：添加能力、替换 Runner/适配器、`ClawPlugin`、MCP 与 `SKILL.md`。
    - [测试与验收边界](reference/TESTING.md)：9 个测试文件（113 项测试）覆盖地图、本地验证命令与证据分级。
 5. [当前实现契约](IMPLEMENTATION_CONTRACT.md)：跨模块不变约定与验收入口。
-6. [实验与黑盒测试说明](../experiments/README.md)：确定性离线机制实验、真实模型任务卡与外部黑盒测试仓库用法。
+6. [实验与黑盒测试说明](../experiments/README.md)：确定性离线机制实验、真实模型任务卡与外部黑盒回归占位指引。
 
 ## 当前范围（`v0.1.0`）
 

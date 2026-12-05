@@ -43,4 +43,4 @@ node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
 
 1. **单元测试与本地假 HTTP 测试**：验证类型契约、协议格式、错误处理与装配正确性，不代表真实远程模型服务商兼容性。
 2. **离线实验（`experiments/offline-demo.ts`）**：使用脚本化 Runner 驱动生产 `Runtime`、工作区与组织能力，不调 `LlmRunner` 与 `OpenAIAdapter`（账本 `usage`/`modelMs`/`promptCharacters` 为 `0` 属正常行为），用于验证机制闭环而非模型质量。
-3. **真实模型黑盒回归**：需在独立测试仓库（见 [实验与黑盒测试说明](../../experiments/README.md#4-真实黑盒回归测试床独立仓库-clawminionstest)）配置真实模型端点并做人工验收；更大团队规模不保证对所有任务都更快或更省。
+3. **真实模型黑盒回归**：需在外部独立环境（见 [实验与黑盒测试说明](../../experiments/README.md#4-外部真实模型黑盒回归占位指引)）配置真实模型端点并做人工验收；更大团队规模不保证对所有任务都更快或更省。
