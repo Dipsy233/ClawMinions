@@ -110,6 +110,7 @@ export class ModelRequestError extends Error {
 
 // Account/quota exhaustion is not transient even when sent as HTTP 429.
 export const NON_RETRYABLE_BODY = /insufficient_quota|quota.?exceeded|out of budget|billing|usage.?limit.?(?:reached|exceeded)|account.?(?:suspended|deactivated)/i;
+export const CONTEXT_LENGTH_BODY = /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|exceeds the maximum number of tokens|input is too long|context window/i;
 export const TRANSIENT_BODY = /overloaded|server.?busy|at capacity|rate.?limit|too many requests|temporarily.?unavailable|service.?unavailable|internal.?(?:server.?)?error|upstream|timed? ?out|try again/i;
 
 export function retryableStatus(status: number): boolean {
@@ -118,6 +119,7 @@ export function retryableStatus(status: number): boolean {
 
 export function classifyHttpErrorKind(status: number | undefined, rawText: string): ModelErrorKind {
   if (NON_RETRYABLE_BODY.test(rawText)) return 'quota';
+  if ((status === 400 || status === 413 || status === undefined) && CONTEXT_LENGTH_BODY.test(rawText)) return 'context_length';
   if (status === 401 || status === 403 || /invalid.*api.?key|unauthorized|authentication/i.test(rawText)) return 'auth';
   if (status === 429 || /rate.?limit|too many requests/i.test(rawText)) return 'rate_limit';
   if (status === 408 || status === 504 || status === 524 || /timed? ?out/i.test(rawText)) return 'timeout';
@@ -131,7 +133,9 @@ export function assertNoProviderError(payload: JsonObject, secret?: string): voi
   const detail = redactSecrets(rawDetail, secret);
   const code = isObject(errObj) ? Number(errObj.code ?? errObj.status) : Number.NaN;
   const status = Number.isInteger(code) ? code : undefined;
-  const retryable = !NON_RETRYABLE_BODY.test(rawDetail) && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(rawDetail));
+  const retryable = !NON_RETRYABLE_BODY.test(rawDetail)
+    && !CONTEXT_LENGTH_BODY.test(rawDetail)
+    && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(rawDetail));
   const kind = classifyHttpErrorKind(status, rawDetail);
   throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable, 1, undefined, undefined, undefined, undefined, kind);
 }
@@ -465,6 +469,9 @@ function buildOpenAIResponsesBody(
     input,
     stream: useStream,
   };
+  if (request.cacheKey && body.prompt_cache_key === undefined) {
+    body.prompt_cache_key = request.cacheKey;
+  }
   if (config.maxTokens !== undefined && body.max_output_tokens === undefined) {
     body.max_output_tokens = config.maxTokens;
   }
@@ -615,7 +622,9 @@ interface ResponsesSseState {
   completedResponse?: JsonObject;
 }
 
-function createResponsesSseAccumulator(secret?: string): ProtocolSseAccumulator {
+function createResponsesSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
+  let sawToken = false;
+  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
   const state: ResponsesSseState = {
     chunks: 0,
     text: '',
@@ -673,11 +682,14 @@ function createResponsesSseAccumulator(secret?: string): ProtocolSseAccumulator 
           state.reasoningItems.set(idx, item);
         }
       } else if (type === 'response.output_text.delta' && typeof chunk.delta === 'string') {
+        if (chunk.delta) markToken();
         state.text += chunk.delta;
         state.hasText = true;
       } else if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && typeof chunk.delta === 'string') {
+        if (chunk.delta) markToken();
         state.reasoning += chunk.delta;
       } else if (type === 'response.function_call_arguments.delta' && typeof chunk.delta === 'string') {
+        if (chunk.delta) markToken();
         const idx = resolveIndex(chunk);
         const slot = state.calls.get(idx) ?? { callId: '', itemId: '', name: '', arguments: '' };
         slot.arguments += chunk.delta;
@@ -1036,8 +1048,10 @@ interface AnthropicBlockSlot {
   partialJson: string;
 }
 
-function createAnthropicSseAccumulator(secret?: string): ProtocolSseAccumulator {
+function createAnthropicSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
   let chunks = 0;
+  let sawToken = false;
+  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
   let stopReason: string | null = null;
   const usage: JsonObject = {};
   const blocks = new Map<number, AnthropicBlockSlot>();
@@ -1094,10 +1108,10 @@ function createAnthropicSseAccumulator(secret?: string): ProtocolSseAccumulator 
           initialInput: {},
           partialJson: '',
         };
-        if (delta.type === 'text_delta' && typeof delta.text === 'string') slot.text += delta.text;
-        else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') slot.thinking += delta.thinking;
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') { if (delta.text) markToken(); slot.text += delta.text; }
+        else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') { if (delta.thinking) markToken(); slot.thinking += delta.thinking; }
         else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') slot.signature += delta.signature;
-        else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') slot.partialJson += delta.partial_json;
+        else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') { if (delta.partial_json) markToken(); slot.partialJson += delta.partial_json; }
         blocks.set(idx, slot);
       } else if (type === 'message_delta') {
         if (isObject(chunk.delta) && typeof chunk.delta.stop_reason === 'string') {
@@ -1449,8 +1463,10 @@ function parseGoogleGeminiPayload(
   };
 }
 
-function createGeminiSseAccumulator(secret?: string): ProtocolSseAccumulator {
+function createGeminiSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
   let chunks = 0;
+  let sawToken = false;
+  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
   let finishReason: string | undefined;
   let usageMetadata: unknown;
   let promptFeedback: unknown;
@@ -1479,7 +1495,10 @@ function createGeminiSseAccumulator(secret?: string): ProtocolSseAccumulator {
         }
         if (isObject(cand.content) && Array.isArray(cand.content.parts)) {
           for (const part of cand.content.parts) {
-            if (isObject(part)) parts.push(part);
+            if (isObject(part)) {
+              if ((typeof part.text === 'string' && part.text) || isObject(part.functionCall)) markToken();
+              parts.push(part);
+            }
           }
         }
       }
@@ -1527,6 +1546,16 @@ function toOpenAIChatWireMessage(message: ChatMessage, includeReasoning: boolean
   return result;
 }
 
+function isOfficialOpenAIBaseUrl(baseUrl?: string): boolean {
+  if (!baseUrl) return true;
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    return host === 'api.openai.com' || host.endsWith('.openai.azure.com');
+  } catch {
+    return false;
+  }
+}
+
 function buildOpenAIChatBody(
   config: ModelConfig,
   request: ModelRequest,
@@ -1545,6 +1574,9 @@ function buildOpenAIChatBody(
       ? { [config.thinkingField?.trim() || 'reasoning_effort']: effectiveThinking }
       : {}),
   };
+  if (request.cacheKey && body.prompt_cache_key === undefined && isOfficialOpenAIBaseUrl(config.baseUrl)) {
+    body.prompt_cache_key = request.cacheKey;
+  }
   if (config.maxTokens !== undefined && body.max_tokens === undefined && body.max_completion_tokens === undefined) {
     body.max_tokens = config.maxTokens;
   }
@@ -1574,7 +1606,7 @@ function extractAssistantText(raw: unknown): string | null {
   throw new Error('Model assistant content must be a string, content-part array, or null');
 }
 
-function createOpenAIChatSseAccumulator(secret?: string): ProtocolSseAccumulator {
+function createOpenAIChatSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
   let role = 'assistant';
   let content = '';
   let hasContent = false;
@@ -1583,6 +1615,8 @@ function createOpenAIChatSseAccumulator(secret?: string): ProtocolSseAccumulator
   let usage: unknown;
   const toolCalls = new Map<number, { id: string; type: string; function: { name: string; arguments: string } }>();
   let chunks = 0;
+  let sawToken = false;
+  const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
 
   return {
     onData(data: string): boolean {
@@ -1607,11 +1641,11 @@ function createOpenAIChatSseAccumulator(secret?: string): ProtocolSseAccumulator
       const reasoningDelta = typeof delta.reasoning_content === 'string' && delta.reasoning_content
         ? delta.reasoning_content
         : (typeof delta.reasoning === 'string' && delta.reasoning ? delta.reasoning : '');
-      if (reasoningDelta) reasoningContent += reasoningDelta;
-      if (typeof delta.content === 'string' && delta.content) { content += delta.content; hasContent = true; }
+      if (reasoningDelta) { markToken(); reasoningContent += reasoningDelta; }
+      if (typeof delta.content === 'string' && delta.content) { markToken(); content += delta.content; hasContent = true; }
       else if (Array.isArray(delta.content)) {
         const piece = extractAssistantText(delta.content);
-        if (piece) { content += piece; hasContent = true; }
+        if (piece) { markToken(); content += piece; hasContent = true; }
       }
       if (Array.isArray(delta.tool_calls)) {
         for (let i = 0; i < delta.tool_calls.length; i++) {
@@ -1619,11 +1653,11 @@ function createOpenAIChatSseAccumulator(secret?: string): ProtocolSseAccumulator
           if (!isObject(tc)) continue;
           const idx = typeof tc.index === 'number' && Number.isInteger(tc.index) && tc.index >= 0 ? tc.index : i;
           const slot = toolCalls.get(idx) ?? { id: '', type: 'function', function: { name: '', arguments: '' } };
-          if (typeof tc.id === 'string' && tc.id) slot.id = tc.id;
+          if (typeof tc.id === 'string' && tc.id) { markToken(); slot.id = tc.id; }
           if (typeof tc.type === 'string' && tc.type) slot.type = tc.type;
           if (isObject(tc.function)) {
-            if (typeof tc.function.name === 'string') slot.function.name += tc.function.name;
-            if (typeof tc.function.arguments === 'string') slot.function.arguments += tc.function.arguments;
+            if (typeof tc.function.name === 'string') { if (tc.function.name) markToken(); slot.function.name += tc.function.name; }
+            if (typeof tc.function.arguments === 'string') { if (tc.function.arguments) markToken(); slot.function.arguments += tc.function.arguments; }
           }
           toolCalls.set(idx, slot);
         }
@@ -1737,16 +1771,20 @@ export function buildProtocolRequestBody(
   }
 }
 
-export function createProtocolSseAccumulator(protocol: ModelProtocol, secret?: string): ProtocolSseAccumulator {
+export function createProtocolSseAccumulator(
+  protocol: ModelProtocol,
+  secret?: string,
+  onFirstToken?: () => void,
+): ProtocolSseAccumulator {
   switch (protocol) {
     case 'openai-chat':
-      return createOpenAIChatSseAccumulator(secret);
+      return createOpenAIChatSseAccumulator(secret, onFirstToken);
     case 'openai-responses':
-      return createResponsesSseAccumulator(secret);
+      return createResponsesSseAccumulator(secret, onFirstToken);
     case 'anthropic-messages':
-      return createAnthropicSseAccumulator(secret);
+      return createAnthropicSseAccumulator(secret, onFirstToken);
     case 'google-gemini':
-      return createGeminiSseAccumulator(secret);
+      return createGeminiSseAccumulator(secret, onFirstToken);
   }
 }
 

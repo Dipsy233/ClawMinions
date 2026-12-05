@@ -16,7 +16,7 @@
    - [CLI、构建与配置](reference/CLI_CONFIG.md)：构建脚本、子命令与参数、退出码、`~/.clawminions` + `.clawminions` 配置默认值。
    - [事件、账本与轨迹诊断](reference/TELEMETRY_TRACE.md)：`.claw/runs/` 产物、`RuntimeEvent` 全目录、`LedgerSummary` 口径与 `trace` 分析。
    - [插件、MCP 与扩展开发](reference/PLUGINS_EXTENSIONS.md)：添加能力、替换 Runner/适配器、`ClawPlugin`、MCP 与 `SKILL.md`。
-   - [测试与验收边界](reference/TESTING.md)：9 个测试文件（108 项测试）覆盖地图、本地验证命令与证据分级。
+   - [测试与验收边界](reference/TESTING.md)：9 个测试文件（112 项测试）覆盖地图、本地验证命令与证据分级。
 5. [当前实现契约](IMPLEMENTATION_CONTRACT.md)：跨模块不变约定与验收入口。
 6. [实验与黑盒测试说明](../experiments/README.md)：确定性离线机制实验、真实模型任务卡与外部黑盒测试仓库用法。
 

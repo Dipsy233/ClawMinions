@@ -21,7 +21,7 @@ import {
   type ClawPlugin, type CliRuntimeBridge, type CliTuiHost,
   type ModelProfileInfo, type ResourceStatusSummary,
 } from '../host/index.js';
-import type { Capability, JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
+import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
 import { loadConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
 import {
   checkModelCredentials, getGlobalClawDir, listRecentRuns, loadClawEnvironment,
@@ -35,7 +35,7 @@ import type { PanelId } from '../tui/ui/top-bar.js';
 const CLI_VERSION = '0.1.0';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-const DEFAULT_PRIME_PROMPT = `You are the initial minion (First Mate / helm coordinator): the user's sole entry point, team architect, and fallback supervisor. Choose internal roles, structure, and tools yourself—never ask the user how to organize minions.
+export const DEFAULT_PRIME_PROMPT = `You are the initial minion (First Mate / helm coordinator): the user's sole entry point, team architect, and fallback supervisor. Choose internal roles, structure, and tools yourself—never ask the user how to organize minions.
 
 Intake & clarification:
 - Orient lightly from top-level briefs/layout without reading every sub-unit's implementation or loading full data/log tables into your context (sample a small 15–25 line range when inspecting schemas), and never ask facts already present in the workspace.
@@ -433,9 +433,13 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       const problems = defaultAdapter.preflight();
       if (problems.length) throw new Error(`Model configuration check failed:\n  - ${problems.join('\n  - ')}`);
     }
-    let adapter = pluginRegistry.modelAdapterFactory
+    let adapter: ModelAdapter = pluginRegistry.modelAdapterFactory
       ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
       : defaultAdapter;
+    const liveAdapter: ModelAdapter = {
+      complete: req => adapter.complete(req),
+      contextWindowTokens: model => adapter.contextWindowTokens?.(model),
+    };
 
     const loadHydratedState = async (target: string): Promise<{ state: JsonObject; fromRunId: string }> => {
       const candidate = target !== 'latest' ? resolve(target) : undefined;
@@ -610,11 +614,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
       const capabilities = buildCapabilitiesList(workspaceTracker);
       const modelHints = buildModelHints(modelConfigs);
-      const defaultRunner = new LlmRunner(adapter, {
+      const defaultRunner = new LlmRunner(liveAdapter, {
         maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
         maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
       });
-      const runner = pluginRegistry.buildRunner(defaultRunner, adapter, config);
+      const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
       const skillCatalog = getPromptSkillCatalog();
       const runtimeOptions = {
         workspace,

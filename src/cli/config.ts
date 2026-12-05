@@ -50,7 +50,7 @@ const CONFIG_KEYS = new Set([
 export const MODEL_KEYS = new Set([
   'model', 'protocol', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
   'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
-  'headers', 'stream', 'maxTokens', 'thinkingLevel', 'thinkingField', 'requestOptions',
+  'headers', 'stream', 'maxTokens', 'contextWindowTokens', 'thinkingLevel', 'thinkingField', 'requestOptions',
 ]);
 export const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
 export const RUNTIME_EXEC_KEYS = [
@@ -110,6 +110,9 @@ export function validateModelsMap(models: unknown, defaultModel?: string): Recor
     if (model.stream !== undefined && typeof model.stream !== 'boolean') throw new Error(`models.${alias}.stream must be a boolean`);
     if (model.maxTokens !== undefined && (!Number.isSafeInteger(model.maxTokens) || model.maxTokens < 1)) {
       throw new Error(`models.${alias}.maxTokens must be a positive integer`);
+    }
+    if (model.contextWindowTokens !== undefined && (!Number.isSafeInteger(model.contextWindowTokens) || model.contextWindowTokens < 1)) {
+      throw new Error(`models.${alias}.contextWindowTokens must be a positive integer`);
     }
     if (model.thinkingLevel !== undefined && (typeof model.thinkingLevel !== 'string' || !model.thinkingLevel.trim())) throw new Error(`models.${alias}.thinkingLevel must be a nonempty string`);
     if (model.thinkingField !== undefined && (typeof model.thinkingField !== 'string' || !model.thinkingField.trim())) throw new Error(`models.${alias}.thinkingField must be a nonempty string`);

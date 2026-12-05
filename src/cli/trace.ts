@@ -39,6 +39,7 @@ export interface BottleneckStep {
   minionName: string;
   step: number;
   durationMs: number;
+  ttftMs?: number;
   sharePct: number;
   tokens: number;
   cachedInputTokens: number;
@@ -77,6 +78,7 @@ export interface TraceReport {
     cacheReported: boolean;
     cacheHitRate: number | null;
     lastCacheHitRate: number | null;
+    avgTtftMs: number | null;
   };
   minions: MinionTrace[];
   bottlenecks: BottleneckStep[];
@@ -188,6 +190,8 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let lastCachedInputTokens = 0;
   let cacheReported = false;
   let reasoningTokens = 0;
+  let ttftSumMs = 0;
+  let ttftCount = 0;
   let wallMs = Math.max(1, tEnd - t0);
 
   for (const event of events) {
@@ -256,6 +260,12 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         lastCachedInputTokens = clampedCached;
       }
       const step = Number(event.data?.step ?? m.requests);
+      const rawTtft = event.data?.ttftMs;
+      const ttftMs = !failed && typeof rawTtft === 'number' && Number.isFinite(rawTtft) && rawTtft >= 0 ? rawTtft : undefined;
+      if (ttftMs !== undefined) {
+        ttftSumMs += ttftMs;
+        ttftCount++;
+      }
       if (!failed && u && u.cachedInputTokens !== undefined) {
         const prev = prevCachedByMinion.get(id);
         if (prev !== undefined && prev >= 1000 && cachedTok < prev * 0.8) {
@@ -268,6 +278,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         minionName: m.name,
         step,
         durationMs: dur,
+        ...(ttftMs === undefined ? {} : { ttftMs }),
         sharePct: 0,
         tokens: totTok,
         cachedInputTokens: cachedTok,
@@ -277,7 +288,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         startMs,
         endMs,
         label: `step ${step}`,
-        detail: `${(dur / 1000).toFixed(1)}s | tok=${totTok}${cachedTok ? ` cached=${cachedTok}` : ''}`,
+        detail: `${(dur / 1000).toFixed(1)}s${ttftMs !== undefined ? ` (ttft ${fmtSec(ttftMs)})` : ''} | tok=${totTok}${cachedTok ? ` cached=${cachedTok}` : ''}`,
         failed,
       });
       wallMs = Math.max(wallMs, endMs);
@@ -314,6 +325,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   const lastCacheHitRate = cacheReported && lastInputTokens > 0
     ? Number(((lastCachedInputTokens / lastInputTokens) * 100).toFixed(1))
     : null;
+  const avgTtftMs = ttftCount > 0 ? Math.round(ttftSumMs / ttftCount) : null;
   return {
     runId: state?.runId ?? events[0]!.runId ?? 'unknown',
     directory: runDir,
@@ -326,7 +338,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     totals: {
       requests, failedRequests, retries, tools, errors,
       inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteInputTokens,
-      uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate, lastCacheHitRate,
+      uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate, lastCacheHitRate, avgTtftMs,
     },
     minions,
     bottlenecks: bottlenecks.slice(0, 5),
@@ -361,7 +373,7 @@ export function renderTraceText(report: TraceReport): string {
     : '-';
   const lines: string[] = [
     `=== ClawMinions Trace: ${report.runId} (${report.status}) ===`,
-    `Fast : wall=${fmtSec(report.wallMs)} | model=${fmtSec(report.modelMs)} | tool=${fmtSec(report.toolMs)} | speedup=${report.speedup}x | maxConcurrent=${report.maxConcurrent}`,
+    `Fast : wall=${fmtSec(report.wallMs)} | model=${fmtSec(report.modelMs)} | tool=${fmtSec(report.toolMs)} | speedup=${report.speedup}x | maxConcurrent=${report.maxConcurrent}${t.avgTtftMs !== null ? ` | avgTtft=${fmtSec(t.avgTtftMs)}` : ''}`,
     `Acc  : reqs=${t.requests} (failed=${t.failedRequests}, retries=${t.retries}) | tools=${t.tools} | errors=${t.errors}`,
     `Cheap: total=${t.totalTokens.toLocaleString()} (in=${t.inputTokens.toLocaleString()}, out=${t.outputTokens.toLocaleString()}) | cached=${cachedSummary} | uncachedIn=${t.uncachedInputTokens.toLocaleString()}${t.reasoningTokens ? ` | reasoning=${t.reasoningTokens.toLocaleString()}` : ''}`,
     '',
@@ -377,7 +389,7 @@ export function renderTraceText(report: TraceReport): string {
   if (report.bottlenecks.length) {
     lines.push('', 'Top Bottleneck Model Steps:');
     for (const b of report.bottlenecks) {
-      lines.push(`  - ${b.minionId} (${b.minionName}) step ${b.step}: ${fmtSec(b.durationMs)} (${b.sharePct}% of wall) | tok=${b.tokens}${b.cachedInputTokens ? `, cached=${b.cachedInputTokens}` : ''}`);
+      lines.push(`  - ${b.minionId} (${b.minionName}) step ${b.step}: ${fmtSec(b.durationMs)}${b.ttftMs !== undefined ? ` (ttft ${fmtSec(b.ttftMs)})` : ''} (${b.sharePct}% of wall) | tok=${b.tokens}${b.cachedInputTokens ? `, cached=${b.cachedInputTokens}` : ''}`);
     }
   }
   lines.push(
@@ -416,7 +428,7 @@ export function renderTraceHtml(report: TraceReport): string {
   }).join('\n');
 
   const bottleneckRows = report.bottlenecks.map(b =>
-    `<tr><td>${esc(b.minionId)} (${esc(b.minionName)})</td><td class="num">step ${b.step}</td><td class="num">${fmtSec(b.durationMs)}</td><td class="num">${b.sharePct}%</td><td class="num">${b.tokens.toLocaleString()}</td><td class="num">${b.cachedInputTokens.toLocaleString()}</td></tr>`,
+    `<tr><td>${esc(b.minionId)} (${esc(b.minionName)})</td><td class="num">step ${b.step}</td><td class="num">${fmtSec(b.durationMs)}${b.ttftMs !== undefined ? ` <span class="muted">(${fmtSec(b.ttftMs)})</span>` : ''}</td><td class="num">${b.sharePct}%</td><td class="num">${b.tokens.toLocaleString()}</td><td class="num">${b.cachedInputTokens.toLocaleString()}</td></tr>`,
   ).join('\n');
 
   const cacheSection = report.cacheDrops.length

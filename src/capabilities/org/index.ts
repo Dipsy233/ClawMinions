@@ -343,9 +343,11 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(initialMessage === undefined ? {} : { initialMessage }),
         capabilities: normalizeGrants(args.capabilities),
       };
-      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       const stepBack = rawStepBack === true;
-      const spawned = await ctx.runtime.spawn(ctx.minionId, spec, stepBack ? { stepBack: true } : undefined);
+      const spawnOpts = (stepBack || parsedGate !== undefined)
+        ? { ...(stepBack ? { stepBack: true } : {}), ...(parsedGate !== undefined ? { gate: parsedGate } : {}) }
+        : undefined;
+      const spawned = await ctx.runtime.spawn(ctx.minionId, spec, spawnOpts);
       if (tracker && seededPaths.length) {
         for (const resolvedPath of seededPaths) tracker.recordRead(resolvedPath, spawned.id);
       }
@@ -389,12 +391,12 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         });
         seededByIndex.push(seededPaths);
       }
-      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
       const stepBack = args.stepBack === true;
       const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, {
         ...(stepBack ? { stepBack: true } : {}),
         linkPeers,
         ...(teamBrief ? { brief: teamBrief } : {}),
+        ...(parsedGate !== undefined ? { gate: parsedGate } : {}),
       });
       if (tracker) {
         for (let i = 0; i < spawned.length; i++) {
@@ -417,8 +419,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(rawPatch as Partial<MinionSpec>),
         ...(rawPatch.capabilities !== undefined ? { capabilities: normalizeGrants(rawPatch.capabilities) } : {}),
       };
-      if (parsedGate !== undefined) ctx.runtime.setGate(ctx.minionId, parsedGate);
-      return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch));
+      const configureOpts = parsedGate !== undefined ? { gate: parsedGate } : undefined;
+      return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch, configureOpts));
     }),
     tool('org.retire', 'Retire a managed minion (set recursive:true to include descendants) and return unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean' } }, ['targetId']), async (args, ctx) => {
       const recursive = args.recursive === true;

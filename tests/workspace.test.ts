@@ -203,3 +203,39 @@ test('atomic workspace writes clean up temp files and zero-copy git-shadow prese
   aborted.abort(new Error('cancelled snapshot'));
   await assert.rejects(adapter.capture('aborted', aborted.signal), /cancelled snapshot|abort/i);
 });
+
+test('workspace.edit reports batch index and ambiguous match line numbers; workspace.search supports glob filter and skips .venv/target', async t => {
+  const dir = await fixture(t);
+  const tools = createWorkspaceCapabilities();
+  const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
+
+  await call('workspace.write', { path: 'sample.ts', content: 'const a = 1;\nfoo();\nconst b = 2;\nfoo();\nconst c = 3;\n' });
+  await assert.rejects(
+    () => call('workspace.edit', { path: 'sample.ts', oldText: 'foo();', newText: 'bar();' }),
+    /2 matches at lines 2, 4/,
+  );
+  await assert.rejects(
+    () => call('workspace.edit', {
+      path: 'sample.ts',
+      edits: [
+        { oldText: 'const a = 1;', newText: 'const a = 10;' },
+        { oldText: 'missing_text', newText: 'x' },
+      ],
+    }),
+    /edits\[1\]: oldText not found/,
+  );
+
+  await call('workspace.write', { path: 'src/app.ts', content: 'export const NEEDLE = 1;\n' });
+  await call('workspace.write', { path: 'docs/guide.md', content: 'NEEDLE in markdown\n' });
+  await call('workspace.write', { path: '.venv/lib/ignored.ts', content: 'NEEDLE in venv\n' });
+  await call('workspace.write', { path: 'target/debug/ignored.rs', content: 'NEEDLE in target\n' });
+
+  const allHits = await call('workspace.search', { pattern: 'NEEDLE' }) as { matches: string; count: number };
+  assert.equal(allHits.count, 2, 'should skip .venv and target directories');
+  assert.doesNotMatch(allHits.matches, /\.venv|target/);
+
+  const tsOnly = await call('workspace.search', { pattern: 'NEEDLE', glob: '*.ts' }) as { matches: string; count: number };
+  assert.equal(tsOnly.count, 1);
+  assert.match(tsOnly.matches, /src\/app\.ts:1:/);
+  assert.doesNotMatch(tsOnly.matches, /guide\.md/);
+});

@@ -73,6 +73,8 @@ export class Runtime implements RuntimePort {
   private driving?: Promise<RuntimeResult>;
   private wakeup?: () => void;
   private persistence: Promise<void> = Promise.resolve();
+  private persistDirty = false;
+  private persistScheduled = false;
 
   constructor(private readonly options: RuntimeOptions) {
     this.registry = new CapabilityRegistry(options.capabilities);
@@ -178,9 +180,10 @@ export class Runtime implements RuntimePort {
     return this.view(actor);
   }
 
-  async spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean }): Promise<Minion> {
+  async spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean; gate?: AcceptanceGate | null }): Promise<Minion> {
     const parent = this.authorize(actorId, 'org.spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
+    if (options?.gate !== undefined) this.assertCanOwnGate(actorId, parent);
     const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
     this.validateSpec(expanded);
     this.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
@@ -208,6 +211,7 @@ export class Runtime implements RuntimePort {
       seenWait.add(target.minion.id);
       waitActors.push(target);
     }
+    if (options?.gate !== undefined) this.applyGate(actorId, options.gate);
     const { manager: _manager, start: _start, waitFor: _waitFor, waitMode: _waitMode, ...storedSpec } = expanded;
     if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
     if (storedSpec.brief !== undefined && !storedSpec.brief.trim()) delete storedSpec.brief;
@@ -235,6 +239,7 @@ export class Runtime implements RuntimePort {
   async spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]> {
     const caller = this.authorize(actorId, 'org.spawn_team');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
+    if (options?.gate !== undefined) this.assertCanOwnGate(actorId, caller);
     if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
     if (options?.brief !== undefined && typeof options.brief !== 'string') throw new Error('brief must be a string');
     if (options?.linkPeers !== undefined && typeof options.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
@@ -262,8 +267,9 @@ export class Runtime implements RuntimePort {
       if (batchNames.has(item.name)) throw new Error(`Duplicate minion name in team: "${item.name}"`);
       batchNames.add(item.name);
     }
-    // Validate external references & manager acyclicity before mutating runtime state.
+    // Validate external references & manager/waitFor acyclicity before mutating runtime state.
     const batchManagerByName = new Map<string, string | undefined>();
+    const batchWaitsByName = new Map<string, string[]>();
     for (const item of expandedList) {
       if (item.manager !== undefined) {
         if (item.manager === item.name) throw new Error(`Minion "${item.name}" cannot manage itself`);
@@ -276,10 +282,13 @@ export class Runtime implements RuntimePort {
       for (const contact of item.contacts ?? []) {
         if (!batchNames.has(contact)) this.liveActor(contact);
       }
+      const inBatchWaits: string[] = [];
       for (const ref of item.waitFor ?? []) {
         if (ref === item.name) throw new Error(`Minion "${item.name}" cannot waitFor itself`);
-        if (!batchNames.has(ref)) this.actor(ref);
+        if (batchNames.has(ref)) inBatchWaits.push(ref);
+        else this.actor(ref);
       }
+      if (inBatchWaits.length) batchWaitsByName.set(item.name, inBatchWaits);
     }
     for (const name of batchNames) {
       const seen = new Set<string>([name]);
@@ -290,6 +299,21 @@ export class Runtime implements RuntimePort {
         cur = batchManagerByName.get(cur);
       }
     }
+    const waitVisit = new Map<string, 1 | 2>();
+    const checkWaitCycle = (node: string): void => {
+      waitVisit.set(node, 1);
+      for (const dep of batchWaitsByName.get(node) ?? []) {
+        const state = waitVisit.get(dep);
+        if (state === 1) throw new Error(`Cyclic waitFor relationship involving "${dep}"`);
+        if (state === undefined) checkWaitCycle(dep);
+      }
+      waitVisit.set(node, 2);
+    };
+    for (const name of batchWaitsByName.keys()) {
+      if (waitVisit.get(name) === undefined) checkWaitCycle(name);
+    }
+
+    if (options?.gate !== undefined) this.applyGate(actorId, options.gate);
 
     // Phase 1: Create all actors and map batch names -> concrete IDs.
     const created: Array<{ actor: Actor; spec: MinionSpec }> = [];
@@ -371,8 +395,9 @@ export class Runtime implements RuntimePort {
     return created.map(({ actor }) => this.view(actor));
   }
 
-  async configure(actorId: string, targetId: string, patch: Partial<MinionSpec>): Promise<Minion> {
+  async configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion> {
     const actor = this.authorize(actorId, 'org.configure');
+    if (options?.gate !== undefined) this.assertCanOwnGate(actorId, actor);
     const target = this.managed(actorId, targetId);
     const resolvedId = target.minion.id;
     const expandedPatch: Partial<MinionSpec> = patch.capabilities
@@ -400,6 +425,22 @@ export class Runtime implements RuntimePort {
         seenWait.add(peer.minion.id);
         waitActors.push(peer);
       }
+      // Reject waitFor edges that would close a dependency cycle with existing active waiters.
+      const queue = waitActors.map(peer => peer.minion.id);
+      const visited = new Set<string>(queue);
+      while (queue.length) {
+        const curId = queue.shift()!;
+        const curActor = this.actors.get(curId);
+        for (const depId of curActor?.waitingFor ?? []) {
+          if (depId === resolvedId) {
+            throw new Error(`Cyclic waitFor relationship involving "${target.minion.name}"`);
+          }
+          if (!visited.has(depId)) {
+            visited.add(depId);
+            queue.push(depId);
+          }
+        }
+      }
     }
     const liveParent = target.minion.parentId && this.actors.get(target.minion.parentId)?.minion.status !== 'retired'
       ? [target.minion.parentId]
@@ -411,6 +452,7 @@ export class Runtime implements RuntimePort {
     const contactIds = expandedPatch.contacts
       ? [...new Set([...liveParent, ...liveWaitIds, ...expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id)].filter(id => id !== resolvedId))]
       : undefined;
+    if (options?.gate !== undefined) this.applyGate(actorId, options.gate);
     // Only declared specification fields may change; never spread untrusted ID/status/history.
     for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
       if (expandedPatch[key] !== undefined) Object.assign(target.minion, { [key]: structuredClone(expandedPatch[key]) });
@@ -597,14 +639,14 @@ export class Runtime implements RuntimePort {
     return this.acceptanceGate ? structuredClone(this.acceptanceGate) : undefined;
   }
 
-  setGate(actorId: string, gate: AcceptanceGate | null): void {
-    this.assertRunning();
-    const actor = this.liveActor(actorId);
-    actor.controller?.signal.throwIfAborted();
+  private assertCanOwnGate(actorId: string, actor: Actor): void {
     const canOwnGate = actorId === this.root || actor.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     if (!canOwnGate) {
       throw new Error('Only a delegating supervisor (delegable org.complete) may set or clear the acceptance gate');
     }
+  }
+
+  private applyGate(actorId: string, gate: AcceptanceGate | null): void {
     this.acceptanceGate = gate ? structuredClone(gate) : undefined;
     this.emit({
       type: 'gate.set',
@@ -618,6 +660,14 @@ export class Runtime implements RuntimePort {
           }
         : { cleared: true },
     });
+  }
+
+  setGate(actorId: string, gate: AcceptanceGate | null): void {
+    this.assertRunning();
+    const actor = this.liveActor(actorId);
+    actor.controller?.signal.throwIfAborted();
+    this.assertCanOwnGate(actorId, actor);
+    this.applyGate(actorId, gate);
     this.changed();
   }
 
@@ -842,10 +892,11 @@ export class Runtime implements RuntimePort {
       this.usage.outputTokens = 0;
       this.usage.totalTokens = 0;
       delete this.usage.cachedInputTokens;
+      delete this.usage.cacheWriteInputTokens;
       delete this.usage.reasoningTokens;
       for (const u of this.actorUsage.values()) {
         u.inputTokens = 0; u.outputTokens = 0; u.totalTokens = 0;
-        delete u.cachedInputTokens; delete u.reasoningTokens;
+        delete u.cachedInputTokens; delete u.cacheWriteInputTokens; delete u.reasoningTokens;
       }
       this.turns = 0;
       this.lastRequestTokens = 0;
@@ -952,7 +1003,13 @@ export class Runtime implements RuntimePort {
     while (this.phase === 'running') {
       // After the token budget is reached, running wakes drain (finish their current step) but nothing new starts.
       if (!this.tokensExhausted) {
-        const ready = [...this.actors.values()].filter(actor => this.schedulable(actor) && !this.active.has(actor.minion.id));
+        const ready = [...this.actors.values()]
+          .filter(actor => this.schedulable(actor) && !this.active.has(actor.minion.id))
+          .sort((a, b) => {
+            const ta = this.mail.oldestTimestamp(a.minion.id) ?? '';
+            const tb = this.mail.oldestTimestamp(b.minion.id) ?? '';
+            return ta < tb ? -1 : ta > tb ? 1 : 0;
+          });
         for (const actor of ready) {
           if (this.phase !== 'running' || this.tokensExhausted || this.active.size >= this.limits.maxConcurrent) break;
           if (this.turns >= this.limits.maxTurns) break;
@@ -1603,8 +1660,7 @@ export class Runtime implements RuntimePort {
     try { this.options.telemetry?.emit({ timestamp: new Date().toISOString(), ...event }); }
     catch { /* Observability must not crash or recursively emit into the scheduler. */ }
   }
-  private changed(): void {
-    if (!this.options.persistState) return;
+  private buildStateSnapshot(): JsonObject {
     const preview = (message: Message) => ({ id: message.id, from: message.from, to: message.to, content: clip(message.content, 300) });
     const queued = [...this.actors.keys()].flatMap(id => this.mail.peek(id)).slice(0, 100).map(preview);
     const mailboxes = Object.fromEntries(
@@ -1627,7 +1683,7 @@ export class Runtime implements RuntimePort {
         .map(id => [id, this.filesOf(id)] as const)
         .filter(([, files]) => files.length > 0),
     );
-    const state: JsonObject = {
+    return {
       rootId: this.root, status: this.phase, ...(this.goal ? { goal: this.goal } : {}), minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage,
       usage: { ...this.usage }, usageByMinion: Object.fromEntries([...this.actorUsage].map(([id, usage]) => [id, { ...usage }])),
@@ -1644,7 +1700,26 @@ export class Runtime implements RuntimePort {
       ...(this.interrupted.size ? { interrupted: [...this.interrupted] } : {}),
       output: this.output, question: this.question, reason: this.reason,
     };
-    this.persistence = this.persistence.then(() => this.options.persistState!(state)).catch(error => {
+  }
+  /** Coalesce bursts of synchronous/in-flight state mutations so only the latest snapshot is serialized & flushed. */
+  private changed(): void {
+    if (!this.options.persistState) return;
+    this.persistDirty = true;
+    if (this.persistScheduled) return;
+    this.persistScheduled = true;
+    this.persistence = this.persistence.then(async () => {
+      try {
+        while (this.persistDirty) {
+          this.persistDirty = false;
+          const state = this.buildStateSnapshot();
+          await this.options.persistState!(state);
+        }
+      } finally {
+        this.persistScheduled = false;
+      }
+    }).catch(error => {
+      this.persistDirty = false;
+      this.persistScheduled = false;
       this.emit({ type: 'runtime.persistence_error', data: { error: errorText(error) } });
       this.phase = 'stopped'; this.reason = `persistence error: ${errorText(error)}`;
       this.abortActive(this.reason);

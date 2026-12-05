@@ -29,6 +29,8 @@ export class Mailboxes {
     queue.push(structuredClone(message));
   }
   pending(id: string): number { return this.queues.get(id)?.length ?? 0; }
+  /** Earliest queued message timestamp (or undefined if empty), used for fair FIFO scheduling. */
+  oldestTimestamp(id: string): string | undefined { return this.queues.get(id)?.[0]?.timestamp; }
   drain(id: string): Message[] { return this.queues.get(id)?.splice(0) ?? []; }
   /** Hand messages back ahead of anything that arrived meanwhile, preserving original order. */
   requeue(id: string, messages: Message[]): void {

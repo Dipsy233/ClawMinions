@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
 
@@ -183,8 +183,21 @@ export class FileTelemetry implements Telemetry {
   persistState(state: JsonObject): void {
     const stamped = this.runId ? { runId: this.runId, ...state } : state;
     const target = join(this.directory, 'state.json');
-    writeFileSync(`${target}.tmp`, `${JSON.stringify(stamped, null, 2)}\n`, 'utf8');
-    renameSync(`${target}.tmp`, target);
+    const tmp = `${target}.tmp`;
+    const body = `${JSON.stringify(stamped, null, 2)}\n`;
+    writeFileSync(tmp, body, 'utf8');
+    try {
+      renameSync(tmp, target);
+    } catch (renameError) {
+      const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        writeFileSync(target, body, 'utf8');
+      } else {
+        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+        throw renameError;
+      }
+    }
     this.onPersistState?.(stamped);
   }
   summary(): LedgerSummary {
