@@ -202,7 +202,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
 
-每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的总包、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。
+每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的协调节点、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。
 
 Runtime 的 ask_user/complete 会取消活动 wake；runner 返回部分用量与协议有效历史。resetHistory 则清除目标历史/旧 inbox、增加 revision、取消目标 wake，再排入一条 lesson 唤醒；即使旧 runner 返回历史，Runtime 也依据 revision 丢弃旧历史，避免污染重试。runner 自身不做快照恢复或 revision 管理。
 
@@ -285,6 +285,6 @@ class OneWakeRunner implements Runner {
 | [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI 运行两次→配置→adapter→workspace.write→org.complete→各自 run 目录的 state/ledger；缺别名凭据变量时退出 1 且不创建 `.claw` |
 
 > [!IMPORTANT]
-> 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型黑盒回归在独立测试仓库执行（见 [README](../../README.md)），不同兼容网关与模型的行为仍以实际端点为准。
+> 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型黑盒回归在独立测试仓库执行（见 [实验与黑盒测试说明](../../experiments/README.md#4-真实黑盒回归测试床独立仓库-clawminionstest)），不同兼容网关与模型的行为仍以实际端点为准。
 
 当前刻意不引入：同成员同轮写工具乱序并发（保留写屏障以确保因果顺序）、重型 provider 官方 SDK、本地重型分词器依赖。schema/headers/功能支持取决于目标服务；最大步数、32k 截断、固定步长折叠与取消多工具路径均有实现保护，但不能把源码检查等同于穷举覆盖。

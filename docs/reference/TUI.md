@@ -106,7 +106,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 - **输入与状态行为**：
   - `idle`（零参数待命进入）：回车调用 `source.startGoal` 启动首轮任务（首帧前不创建 `.claw/runs/` 空目录）；
   - `waiting`（待回复澄清）：回车调用 `source.reply` 提交答复；
-  - `running`（运行中）：回车调用 `source.sendNote` 向总包（`rootId`）排队非打断插话；输入框为空时按 `Esc`（或 `/stop`）仅合作式中止当前轮次而不退出会话；
+  - `running`（运行中）：回车调用 `source.sendNote` 向初始成员（`rootId`）排队非打断插话；输入框为空时按 `Esc`（或 `/stop`）仅合作式中止当前轮次而不退出会话；
   - `completed` / `stopped`（已结束）：回车调用 `source.followUp`（即 `continueRun`）开启新一轮热团队追单；
   - `Ctrl+C`：待命或已结束时按一次即退出；运行中连续按两次（2 秒窗口）确认停止并退出。
 - **首次工作区提示**：若 `<workspace>/.claw/.style-tip` 不存在，首次打开打印一行当前风格与 `/style`、`/language` 提示并创建该标记文件（只读工作区下跳过写入）。
@@ -148,7 +148,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
   - `chat`：`↑`/`↓` 切换会话（`root` / `group` / 成员）、`PageUp`/`PageDown` 滚屏、`g`/`G` 跳顶/回底、`o` 切换侧栏排序（`tree` / `activity`）、`f` 折叠/展开连续动作；
   - `tree`：`↑`/`↓` 移动光标、`←`/`→` 折叠/展开子树、`Enter` 跳转对应成员对话、`t` 切换子树聚合统计、`f` 轮换筛选（`all`/`active`/`attention`/`retired`）；
   - `diff`：`↑`/`↓` 切换已改动文件、`PageUp`/`PageDown` 滚动 diff 预览。
-- **事实展示原则**：不在成员名旁根据授权猜测角色印章，仅在真正调用 `org.complete` 的 `deliveryActorId` 旁标记 `⚑`；`stepBack` 后总包状态显示为「掌舵 / at helm」。
+- **事实展示原则**：不在成员名旁根据授权猜测角色印章，仅在真正调用 `org.complete` 的 `deliveryActorId` 旁标记 `⚑`；`stepBack` 后初始成员状态显示为「掌舵 / at helm」。
 
 ## 5. 皮肤、主题、头像与多语言文案包
 

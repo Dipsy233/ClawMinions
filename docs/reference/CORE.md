@@ -43,7 +43,7 @@ new Runtime({
 
 只能 `start(spec)` 一次。它验证 spec（含可选 `validModels` 校验）、展开 `bundle:<name>` 授权，创建唯一初始 minion（没有 `parentId`），发出带 `{goal, limits}` 的 `runtime.start` 与根成员的 `minion.spawn`（`parentId: null`，含 `name`/`capabilities`/`instructionsPreview`），并投递一条 `user` 初始消息：`initialMessage` 或 `Begin the task described in your instructions.`。根与子使用同一种 Minion 类型和运行机制，可各自选择不同模型；差异仅来自根的初始状态。初始 spec 不能带 contacts，因为此时没有已知端点。
 
-`run()` 必须在 `start()` 后调用；无并行调用时创建一个 single-flight drive Promise，重复调用返回同一个 Promise。drive 只在有消息时唤醒 minion；一次 wake 结束后进入 `idle`，不会轮询空转。`resume(content)` 只接受 `waiting` 状态，发出带 `{answer, resumedPeers}` 的 `user.resume`，将答案投递给发起 `askUser` 的 minion 并重新调用 `run()`；不是固定发给 root。`sendFromUser(content, targetId = rootId)` 允许在运行中向存活成员（默认总包）非打断式注入一条 `user` 消息：若目标休眠则立即唤醒，若目标正在执行则在其当前 step 完成后经 `drainMessages()` 无损合入上下文，不中止在途请求、不破坏 KV 前缀缓存。`stop(reason?)` 设置 stopped、记录 reason，并对活跃 controller 发 abort。
+`run()` 必须在 `start()` 后调用；无并行调用时创建一个 single-flight drive Promise，重复调用返回同一个 Promise。drive 只在有消息时唤醒 minion；一次 wake 结束后进入 `idle`，不会轮询空转。`resume(content)` 只接受 `waiting` 状态，发出带 `{answer, resumedPeers}` 的 `user.resume`，将答案投递给发起 `askUser` 的 minion 并重新调用 `run()`；不是固定发给 root。`sendFromUser(content, targetId = rootId)` 允许在运行中向存活成员（默认初始成员）非打断式注入一条 `user` 消息：若目标休眠则立即唤醒，若目标正在执行则在其当前 step 完成后经 `drainMessages()` 无损合入上下文，不中止在途请求、不破坏 KV 前缀缓存。`stop(reason?)` 设置 stopped、记录 reason，并对活跃 controller 发 abort。
 
 ### 跨进程断点恢复与活体组织多轮续写
 
@@ -86,7 +86,7 @@ new Runtime({
 所有限制必须为整数；除 `maxDeadlockWakeups`、`warnTokens` 外至少为 1，这两项可为 0。
 
 - **KV Prefix Cache 加权预算**：账本 `usage.totalTokens` 保持 100% 原始精确统计；而 `warnTokens` / `maxTokens` 预算折算时，将服务商报告的 `cachedInputTokens` 按 `0.2x` 权重计入（未缓存输入与输出按 `1.0x` 计），避免多轮活体组织在热上下文缓存重放时被过早触发硬停。
-- **退居二线预警路由**：达到 `warnTokens` 时，若总包已下放 `org.complete` 并休眠，预警直达活跃/等待中的交付负责人而不误唤醒总包；若总包正在 `org.wait` 等待子成员，预警先直达运行中子成员并排队待总包落定后一并送达。
+- **退居二线预警路由**：达到 `warnTokens` 时，若初始成员已下放 `org.complete` 并休眠，预警直达活跃/等待中的交付负责人而不误唤醒初始成员；若初始成员正在 `org.wait` 等待子成员，预警先直达运行中子成员并排队待其落定后一并送达。
 - **预算与死锁停止**：超过 lifetime minion 配额时 spawn 抛出并发出 `budget.minions`。turn/token/deadlock 限额触发时停止 runtime（不作为 spawn/send 错误抛出）。无可调度消息且未完成时，drive 先投递系统 deadlock 消息给 root，消息附带非根、未退役成员（最多 20 个）的状态、排队数和最后回复或错误；额度用尽后以 `reason: 'deadlock'` 停止。`maxTokens` 是软边界：达到后发 `budget.tokens`，`yieldRequested()` 返回 `maxTokens`，进行中的 wake 不被 abort，已收到响应里的工具照常执行，所有 wake 结束后以 `reason: 'maxTokens'` 停止。超出量以当时在途请求为限。
 
 唤醒失败：Runner 返回 `error`（内置 LlmRunner 在重试耗尽后如此）时，Runtime 提交返回的部分历史，消息视为已消费；Runner 抛错时没有历史可提交，本次消息被放回队首，同一消息最多交还 3 次，第 3 次失败转为 dead letter。两种情况都发 `minion.error`、写 `lastError`、置为 `failed`：failed 成员不被调度，直到有人给它发新消息（任意 enqueue 都会解除）。系统通知发给最近的存活祖先（且不提前误唤醒无关下游 `waitFor` 成员）。root 失败仍停止 runtime。
