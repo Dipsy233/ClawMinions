@@ -171,26 +171,45 @@ copyFileSync(join(rootDir, 'CHANGELOG.md'), join(stageDir, 'CHANGELOG.md'));
 const examplesDir = join(stageDir, 'examples');
 mkdirSync(join(examplesDir, 'models'), { recursive: true });
 mkdirSync(join(examplesDir, 'skills', 'sample-review'), { recursive: true });
-writeFileSync(join(examplesDir, 'models', 'dual-tier.json'), JSON.stringify({
-  name: 'Dual-Tier Setup (Architect + Executor)',
-  description: 'Strong reasoning planner paired with a fast execution model (paste apiKey directly below, or set OPENAI_API_KEY for CI)',
-  baseUrl: 'https://api.openai.com/v1',
-  protocol: 'openai-chat',
-  apiKey: '',
-  apiKeyEnv: 'OPENAI_API_KEY',
-  defaultModel: 'architect',
-  models: {
-    architect: {
-      model: 'your-reasoning-model',
-      description: 'Requirement triage, architecture decomposition, and final verification',
-      thinkingLevel: 'high',
+writeFileSync(join(examplesDir, 'models', 'dual-tier.json'), `{
+  // 双档模型示例（支持 // 与 /* */ 注释；顶部为文件全局默认，下方单模型按需局部覆盖）
+  // Dual-tier profile example (supports // and /* */ comments; global defaults at top, per-model overrides below)
+  "name": "Dual-Tier Setup (Architect + Executor)",
+  "description": "Strong reasoning planner paired with a fast execution model",
+
+  // 全局请求协议 / Global request protocol: "openai-chat" | "openai-responses" | "anthropic-messages" | "google-gemini"
+  "protocol": "openai-chat",
+  // 全局接口基址（不写则按协议使用官方默认地址）/ Global API base URL (omit for official default)
+  "baseUrl": "https://api.openai.com/v1",
+  // 全局 API Key（明文直填；CI 可改用 "apiKeyEnv": "OPENAI_API_KEY"）/ Plaintext API key (or use apiKeyEnv for CI)
+  "apiKey": "",
+  // 全局默认模型 ID（下方未写 model 时自动继承）/ Global default model ID (inherited when omitted locally)
+  "model": "your-fast-model",
+  // 最大输入上下文 / 单次最大输出 / SSE 流式 | Context window / Max output tokens / SSE streaming
+  "contextWindowTokens": 128000,
+  "maxTokens": 16384,
+  "stream": true,
+  // 全局自定义请求头（取消注释生效，单模型可按 key 补充或覆盖）/ Global custom HTTP headers (merged per key)
+  // "headers": {
+  //   "X-Title": "ClawMinions"
+  // },
+
+  "defaultModel": "architect",
+  "models": {
+    "architect": {
+      "model": "your-reasoning-model",
+      "description": "Requirement triage, architecture decomposition, and final verification",
+      "thinkingLevel": "high",
+      "maxTokens": 16384
     },
-    executor: {
-      model: 'your-fast-model',
-      description: 'Parallel module implementation, file edits, and script execution',
-    },
-  },
-}, null, 2) + '\n', 'utf8');
+    "executor": {
+      // 未写 model / baseUrl / apiKey / protocol，自动继承文件顶部全局配置 / Inherits global defaults above
+      "description": "Parallel module implementation, file edits, and script execution",
+      "maxTokens": 8192
+    }
+  }
+}
+`, 'utf8');
 writeFileSync(join(examplesDir, 'skills', 'sample-review', 'SKILL.md'), `---
 name: sample-review
 description: Structured code & document review checklist. Use when asked to audit or review deliverables.

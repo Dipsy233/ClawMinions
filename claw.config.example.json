@@ -1,23 +1,31 @@
 {
   "defaultModel": "planner",
-  "baseUrl": "https://api.openai.com/v1",
   "protocol": "openai-chat",
+  "baseUrl": "https://api.openai.com/v1",
   "apiKey": "",
-  "apiKeyEnv": "OPENAI_API_KEY",
+  "contextWindowTokens": 128000,
+  "maxTokens": 16384,
+  "stream": true,
   "models": {
     "planner": {
       "model": "your-strong-model",
       "description": "Entry architect tier for requirement triage, system decomposition, and team planning",
-      "thinkingLevel": "high"
+      "thinkingLevel": "high",
+      "contextWindowTokens": 128000,
+      "maxTokens": 16384
     },
     "manager": {
       "model": "your-balanced-model",
       "description": "Coordination tier for sub-team management, cross-unit integration, and acceptance verification",
-      "thinkingLevel": "light"
+      "thinkingLevel": "low",
+      "contextWindowTokens": 128000,
+      "maxTokens": 12288
     },
     "worker": {
       "model": "your-fast-model",
-      "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing"
+      "description": "Fast execution tier for module implementation, data/script processing, unit fixes, and writing",
+      "contextWindowTokens": 128000,
+      "maxTokens": 8192
     }
   },
   "limits": {

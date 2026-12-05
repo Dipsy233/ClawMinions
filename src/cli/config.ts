@@ -29,14 +29,101 @@ export interface ClawLimitsConfig {
   snapshotExclude?: string[];
 }
 
-/** Shared connection/credential defaults declared at profile or config root and inherited by model aliases. */
+/**
+ * Parse JSON or JSONC (JSON with `//` line comments, `/* ... *\/` block comments, and trailing commas).
+ * String literals (including URLs like `https://...`) are preserved verbatim.
+ */
+export function parseJsonc(text: string): unknown {
+  const src = text.startsWith('\uFEFF') ? text.slice(1) : text;
+  let stripped = '';
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i]!;
+    const next = src[i + 1];
+    if (inString) {
+      stripped += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      stripped += ch;
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i++;
+      if (i < src.length) stripped += '\n';
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') stripped += '\n';
+        i++;
+      }
+      i++; // skip closing '/'
+      continue;
+    }
+    stripped += ch;
+  }
+
+  // Remove trailing commas before `}` or `]` outside strings
+  let out = '';
+  inString = false;
+  escaped = false;
+  for (let i = 0; i < stripped.length; i++) {
+    const ch = stripped[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ',') {
+      let j = i + 1;
+      while (j < stripped.length && /\s/.test(stripped[j]!)) j++;
+      if (stripped[j] === '}' || stripped[j] === ']') continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out);
+}
+
+/** Shared global model defaults declared at profile or config root and inherited by every alias in `models`. */
 export interface ModelDefaults {
+  model?: string;
   protocol?: string;
   baseUrl?: string;
   apiKey?: string;
   apiKeyEnv?: string;
   headers?: Record<string, string>;
+  contextWindowTokens?: number;
+  maxTokens?: number;
+  stream?: boolean;
+  thinkingLevel?: string;
+  thinkingField?: string;
+  requestOptions?: JsonObject;
+  inputCostPerMillion?: number;
+  cachedInputCostPerMillion?: number;
+  cacheWriteCostPerMillion?: number;
+  outputCostPerMillion?: number;
 }
+
+export const MODEL_DEFAULT_KEYS = [
+  'model', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'headers',
+  'contextWindowTokens', 'maxTokens', 'stream', 'thinkingLevel', 'thinkingField', 'requestOptions',
+  'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
+] as const;
 
 export interface ClawConfig extends ClawLimitsConfig, ModelDefaults {
   defaultModel: string;
@@ -51,7 +138,7 @@ export interface ClawConfig extends ClawLimitsConfig, ModelDefaults {
 }
 
 const CONFIG_KEYS = new Set([
-  'defaultModel', 'models', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'headers',
+  'defaultModel', 'models', ...MODEL_DEFAULT_KEYS,
   'limits', 'maxSteps', 'maxStalledSteps', 'maxOutputChars',
   'commandTimeoutMs', 'requestTimeoutMs', 'streamIdleTimeoutMs', 'maxRetries',
   'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'snapshotExclude',
@@ -83,17 +170,17 @@ export function assertStringMap(value: unknown, label: string): void {
 }
 
 /**
- * Validate optional top-level connection/credential defaults and inherit them into each alias in `models`.
- * Per-alias fields always win; an alias declaring either `apiKey` or `apiKeyEnv` overrides both parent credential fields.
+ * Validate optional top-level global model defaults and inherit them into each alias in `models`.
+ * Per-alias fields always win (local > global); `headers` and `requestOptions` shallow-merge with local keys winning;
+ * an alias declaring either `apiKey` or `apiKeyEnv` overrides both global credential fields.
  */
 export function applyModelDefaults(models: unknown, defaults?: Record<string, unknown>): unknown {
   if (!defaults) return models;
-  const hasDefaults = defaults.protocol !== undefined
-    || defaults.baseUrl !== undefined
-    || defaults.apiKey !== undefined
-    || defaults.apiKeyEnv !== undefined
-    || defaults.headers !== undefined;
+  const hasDefaults = MODEL_DEFAULT_KEYS.some(key => defaults[key] !== undefined);
   if (!hasDefaults) return models;
+  if (defaults.model !== undefined && (typeof defaults.model !== 'string' || !defaults.model.trim())) {
+    throw new Error('model must be a nonempty string');
+  }
   if (defaults.protocol !== undefined) {
     if (typeof defaults.protocol !== 'string' || !defaults.protocol.trim()) {
       throw new Error('protocol must be a nonempty string');
@@ -118,9 +205,39 @@ export function applyModelDefaults(models: unknown, defaults?: Record<string, un
     throw new Error('apiKeyEnv must be a nonempty string');
   }
   if (defaults.headers !== undefined) assertStringMap(defaults.headers, 'headers');
+  if (defaults.contextWindowTokens !== undefined && (typeof defaults.contextWindowTokens !== 'number' || !Number.isSafeInteger(defaults.contextWindowTokens) || defaults.contextWindowTokens < 1)) {
+    throw new Error('contextWindowTokens must be a positive integer');
+  }
+  if (defaults.maxTokens !== undefined && (typeof defaults.maxTokens !== 'number' || !Number.isSafeInteger(defaults.maxTokens) || defaults.maxTokens < 1)) {
+    throw new Error('maxTokens must be a positive integer');
+  }
+  if (defaults.stream !== undefined && typeof defaults.stream !== 'boolean') {
+    throw new Error('stream must be a boolean');
+  }
+  if (defaults.thinkingLevel !== undefined && (typeof defaults.thinkingLevel !== 'string' || !defaults.thinkingLevel.trim())) {
+    throw new Error('thinkingLevel must be a nonempty string');
+  }
+  if (defaults.thinkingField !== undefined && (typeof defaults.thinkingField !== 'string' || !defaults.thinkingField.trim())) {
+    throw new Error('thinkingField must be a nonempty string');
+  }
+  if (defaults.requestOptions !== undefined && (!defaults.requestOptions || typeof defaults.requestOptions !== 'object' || Array.isArray(defaults.requestOptions))) {
+    throw new Error('requestOptions must be a JSON object');
+  }
+  for (const field of ['inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion'] as const) {
+    if (defaults[field] !== undefined && (typeof defaults[field] !== 'number' || !Number.isFinite(defaults[field]) || defaults[field] < 0)) {
+      throw new Error(`${field} must be nonnegative`);
+    }
+  }
   if (!models || typeof models !== 'object' || Array.isArray(models)) return models;
 
   const sharedHeaders = defaults.headers as Record<string, string> | undefined;
+  const sharedReqOpts = defaults.requestOptions as Record<string, unknown> | undefined;
+  const scalarKeys = [
+    'model', 'protocol', 'baseUrl', 'contextWindowTokens', 'maxTokens', 'stream',
+    'thinkingLevel', 'thinkingField',
+    'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
+  ] as const;
+
   const out: Record<string, unknown> = {};
   for (const [alias, rawEntry] of Object.entries(models as Record<string, unknown>)) {
     if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) {
@@ -129,8 +246,9 @@ export function applyModelDefaults(models: unknown, defaults?: Record<string, un
     }
     const entry = rawEntry as Record<string, unknown>;
     const merged: Record<string, unknown> = { ...entry };
-    if (merged.protocol === undefined && defaults.protocol !== undefined) merged.protocol = defaults.protocol;
-    if (merged.baseUrl === undefined && defaults.baseUrl !== undefined) merged.baseUrl = defaults.baseUrl;
+    for (const key of scalarKeys) {
+      if (merged[key] === undefined && defaults[key] !== undefined) merged[key] = defaults[key];
+    }
     const aliasSetsCred = entry.apiKey !== undefined || entry.apiKeyEnv !== undefined;
     if (!aliasSetsCred) {
       if (defaults.apiKey !== undefined) merged.apiKey = defaults.apiKey;
@@ -141,6 +259,13 @@ export function applyModelDefaults(models: unknown, defaults?: Record<string, un
         merged.headers = { ...sharedHeaders };
       } else if (entry.headers && typeof entry.headers === 'object' && !Array.isArray(entry.headers)) {
         merged.headers = { ...sharedHeaders, ...(entry.headers as Record<string, unknown>) };
+      }
+    }
+    if (sharedReqOpts) {
+      if (entry.requestOptions === undefined) {
+        merged.requestOptions = { ...sharedReqOpts };
+      } else if (entry.requestOptions && typeof entry.requestOptions === 'object' && !Array.isArray(entry.requestOptions)) {
+        merged.requestOptions = { ...sharedReqOpts, ...(entry.requestOptions as Record<string, unknown>) };
       }
     }
     out[alias] = merged;
@@ -288,7 +413,7 @@ export function validateMcpServerEntry(name: string, srv: unknown): McpServerCon
 }
 
 export async function loadConfig(path: string): Promise<ClawConfig> {
-  const raw: unknown = JSON.parse(await readFile(resolve(path), 'utf8'));
+  const raw: unknown = parseJsonc(await readFile(resolve(path), 'utf8'));
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Configuration must be a JSON object');
   for (const key of Object.keys(raw)) {
     if (!CONFIG_KEYS.has(key)) throw new Error(`Unknown configuration key: ${key}`);

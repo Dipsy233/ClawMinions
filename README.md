@@ -41,7 +41,7 @@ flowchart TB
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 108 项单元测试
+npm run check    # 运行类型检查与 113 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
@@ -58,25 +58,26 @@ npm install -g .
 **构建免安装独立发行包（含 Windows `clawminions.exe`）：**
 
 ```powershell
-npm run build:release
-# 或一键安装到 ~/.clawminions/bin 并配置 PATH（macOS / Linux 使用 ./scripts/install.sh）：
-pwsh ./scripts/install.ps1
+# 一键全量构建：类型检查 + 单测 + 编译打包 + 独立发行包 + 冒烟测试 + SHA256SUMS
+npm run dist
+# 或构建并同步安装到 ~/.clawminions/bin（Windows 亦可用 pwsh ./scripts/build.ps1 -Install）：
+npm run dist:install
 ```
 
 ---
 
 ## 配置与扩展目录
 
-未传入 `--config` 时，ClawMinions 自动初始化并读取全局目录 `~/.clawminions/`（可通过 `CLAWMINIONS_DIR` 覆盖）与当前项目 `<workspace>/.clawminions/`（项目级配置覆盖全局同名项）：
+未传入 `--config` 时，ClawMinions 自动初始化并读取全局目录 `~/.clawminions/`（可通过 `CLAWMINIONS_DIR` 覆盖）与当前项目 `<workspace>/.clawminions/`（项目级配置覆盖全局同名项）；配置文件均支持 **JSONC**（`//`、`/* */` 注释与尾逗号）：
 
 ```text
 ~/.clawminions/ 或 <workspace>/.clawminions/
-├── .env              # API Key 等环境变量（不覆盖系统已存在环境变量）
-├── models/*.json     # 模型组配置（支持任意自定义别名、端点与价格，/model 一键切换）
+├── .env              # 可选环境变量（不覆盖系统已存在环境变量）
+├── models/*.json(c)  # 模型组配置（支持顶层全局默认 + 单模型局部覆盖、多协议混搭、自定义 headers，/model 一键切换）
 ├── limits.json       # 全局共享预算、并发、步数、超时与快照策略配置
 ├── settings.json     # 记录当前激活模型组与插件 / MCP / Skill 启停状态
 ├── plugins/          # 自定义插件（*.mjs/*.js 或子目录，支持工具、斜杠命令与钩子）
-├── mcp/              # MCP 服务配置（单服务 *.json 或 mcp.json，支持 ${ENV} 变量插值）
+├── mcp/              # MCP 服务配置（单服务 *.json(c) 或 mcp.json，支持 ${ENV} 变量插值）
 └── skills/           # 技能目录（skills/<name>/SKILL.md，按需由 skill.load 或 /skill:<name> 加载）
 ```
 

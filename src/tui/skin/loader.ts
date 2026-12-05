@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { parseJsonc } from '../../cli/config.js';
 import type {
   AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiLayout, UiSkin, UserSkinConfig,
 } from './types.js';
@@ -94,7 +95,7 @@ export function withWords(skin: UiSkin, patch: { language?: UserSkinConfig['lang
 
 async function readJsonOptional(filePath: string): Promise<Record<string, unknown> | undefined> {
   try {
-    const raw: unknown = JSON.parse(await readFile(filePath, 'utf8'));
+    const raw: unknown = parseJsonc(await readFile(filePath, 'utf8'));
     if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
   } catch {
     // Missing or malformed optional user skin file falls back cleanly.

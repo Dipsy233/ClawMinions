@@ -50,6 +50,7 @@ interface ModelConfig {
   outputCostPerMillion?: number;
   headers?: Record<string, string>;
   stream?: boolean;
+  contextWindowTokens?: number;  // 模型最大输入上下文窗口（用于自适应历史折叠参考）
   maxTokens?: number;            // 单次请求最大输出 Token（anthropic-messages 省略时默认 8192）
   thinkingLevel?: string;
   thinkingField?: string;
@@ -69,7 +70,7 @@ interface ModelRequest {
   signal?: AbortSignal;
   onRetry?(info: ModelRetryInfo): void;
 }
-interface ModelResponse { message: ChatMessage; usage: Usage; attempts?: number; requestBytes?: number }
+interface ModelResponse { message: ChatMessage; usage: Usage; attempts?: number; requestBytes?: number; ttftMs?: number }
 interface Usage {
   inputTokens: number;
   outputTokens: number;
@@ -109,9 +110,9 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; 
 - 别名可以任意命名，不预设 strong/cheap 或角色档位。`request.model` 必须是配置表的**自有属性**；否则抛出 `Unknown model alias`。
 - 构造时复制配置表、各模型配置及 `headers`，修改调用方原对象不会更新这个 adapter；环境变量则每次请求重新读取。
 - `config.model` 在调用时须为非空白字符串，作为请求体 `model` 原样发送（不做 trim 后替换）。
-- key 解析是 `config.apiKey ?? process.env[config.apiKeyEnv]`（未配置环境变量名时不读环境变量）。若设置了 `apiKeyEnv` 而解析结果为假值，抛出 `Missing model credential environment variable: <name>`；已有非空显式 key 可满足此检查。显式空字符串不会回退到环境变量。
-- 未设置 `apiKeyEnv` 且没有 key 时可以无认证请求本地/兼容网关服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名。
-- 先创建 `Headers(config.headers)`，再按别名 `protocol` 设置 `content-type: application/json`、`accept` 与默认鉴权头（若 `config.headers` 已显式指定同名鉴权头则保留用户覆盖）：
+- key 解析是 `config.apiKey || (config.apiKeyEnv ? process.env[config.apiKeyEnv] : undefined)`（未配置环境变量名时不读环境变量）。若设置了 `apiKeyEnv` 而解析结果为假值，抛出 `Missing model credential environment variable: <name>`；已有非空显式 `apiKey` 可满足此检查，显式空字符串 `""` 会回退到 `apiKeyEnv`（与 `preflight` 行为一致）。
+- 未设置 `apiKeyEnv` 且没有 key 时可以无认证请求本地/兼容网关服务；不会默认读取 `OPENAI_API_KEY`，必须配置环境变量名或直接填写 `apiKey`。
+- 先创建 `Headers(config.headers)`，再仅在未自定义时按别名 `protocol` 补齐 `content-type: application/json`、`accept` 与默认鉴权头（用户在 `config.headers` 中显式指定的同名头始终优先）：
   - `openai-chat` / `openai-responses`：`authorization: Bearer <key>`；
   - `anthropic-messages`：`anthropic-version: 2023-06-01`，普通密钥发 `x-api-key: <key>`（`sk-ant-oat*` OAuth 令牌自动发 `authorization: Bearer <key>`）；
   - `google-gemini`：`x-goog-api-key: <key>`。
