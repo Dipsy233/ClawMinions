@@ -84,10 +84,12 @@ export {
   type ResourceStatusSummary,
 } from './host/index.js';
 export {
+  applyModelDefaults,
   loadConfig,
   parseLimitsConfig,
   type ClawConfig,
   type ClawLimitsConfig,
+  type ModelDefaults,
 } from './cli/config.js';
 export {
   checkModelCredentials,

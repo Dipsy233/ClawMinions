@@ -84,7 +84,7 @@ ClawMinions 的 CLI / TUI 默认采用航海意象（`ship` 风格，见 [src/tu
 | CLI 参数/退出码、构建分发、`~/.clawminions` 与 `.clawminions` 配置默认值 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
 | 运行落盘事件、`LedgerSummary` 计数口径与 `trace` 诊断 | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | 插件宿主（`ClawPlugin`）、MCP 桥接、`SKILL.md` 与扩展边界 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
-| 112 项测试覆盖地图与验证证据分级 | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
+| 113 项测试覆盖地图与验证证据分级 | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
 | 确定性离线机制演示与真实模型黑盒测试床 | [experiments/README.md](experiments/README.md) |
 
 ---
@@ -94,7 +94,7 @@ ClawMinions 的 CLI / TUI 默认采用航海意象（`ship` 风格，见 [src/tu
 ### 本地代码与机制验证（无需 API Key）
 
 ```powershell
-npm run check                        # 类型检查（src/）+ 全部单元测试（112 项）
+npm run check                        # 类型检查（src/）+ 全部单元测试（113 项）
 npm run build                        # 编译 TypeScript、复制提示词并打包单文件 bundle
 npm run demo                         # 运行 single / dynamic / recursive 离线机制实验
 node dist/cli/index.js --help        # 核对 CLI 帮助输出

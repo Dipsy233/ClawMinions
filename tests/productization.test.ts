@@ -13,7 +13,10 @@ import {
   createSkillCapability,
   ensureClawHomeScaffold,
   loadClawEnvironment,
+  loadConfig,
   main,
+  OpenAIAdapter,
+  parseModelProfileObject,
   resolveSkin,
 } from '../src/index.js';
 import {
@@ -417,4 +420,82 @@ test('LineEditor preserves multi-line pastes via folded placeholders, navigates 
   assert.ok(mdLines.some(l => l.includes('Summary')));
   assert.ok(mdLines.some(l => l.includes('• Fixed `config.ts`')));
   assert.ok(mdLines.some(l => l.includes('│ const ok = true;')));
+});
+
+test('profile and single-file config inherit top-level apiKey/baseUrl/protocol/headers cleanly while allowing per-alias overrides and empty-apiKey env fallback', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-profile-defaults-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  // 1. Model profile with top-level plaintext apiKey, baseUrl, protocol, headers — zero env vars needed
+  const profile = parseModelProfileObject('deepseek', {
+    name: 'DeepSeek Plaintext',
+    baseUrl: 'https://api.deepseek.com/v1',
+    protocol: 'openai-chat',
+    apiKey: 'sk-top-secret',
+    headers: { 'X-Shared': '1', 'X-Override': 'base' },
+    defaultModel: 'planner',
+    models: {
+      planner: { model: 'deepseek-reasoner', thinkingLevel: 'high' },
+      worker: { model: 'deepseek-chat', headers: { 'X-Override': 'worker' } },
+      // Per-alias apiKeyEnv override must NOT be shadowed by parent plaintext apiKey
+      altEnv: { model: 'gpt-4.1-mini', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: 'ALT_KEY_ENV' },
+    },
+  }, join(dir, 'deepseek.json'), 'global', { ALT_KEY_ENV: 'sk-from-env' });
+
+  assert.equal(profile.ready, true);
+  assert.equal(profile.models.planner?.apiKey, 'sk-top-secret');
+  assert.equal(profile.models.planner?.baseUrl, 'https://api.deepseek.com/v1');
+  assert.equal(profile.models.planner?.protocol, 'openai-chat');
+  assert.deepEqual(profile.models.planner?.headers, { 'X-Shared': '1', 'X-Override': 'base' });
+  assert.deepEqual(profile.models.worker?.headers, { 'X-Shared': '1', 'X-Override': 'worker' });
+  assert.equal(profile.models.altEnv?.apiKey, undefined, 'explicit alias apiKeyEnv must not inherit parent apiKey');
+  assert.equal(profile.models.altEnv?.apiKeyEnv, 'ALT_KEY_ENV');
+  assert.equal(profile.models.altEnv?.baseUrl, 'https://api.openai.com/v1');
+
+  // 2. Single-file loadConfig inherits top-level defaults too, and empty apiKey:"" falls back to apiKeyEnv at runtime
+  let seenAuthHeader = '';
+  const server = createServer(async (req, res) => {
+    seenAuthHeader = String(req.headers.authorization ?? '');
+    for await (const _ of req) { /* drain */ }
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const { port } = server.address() as { port: number };
+
+  const cfgPath = join(dir, 'claw.json');
+  const envVar = `CLAW_EMPTY_KEY_FALLBACK_${process.pid}`;
+  process.env[envVar] = 'sk-env-fallback-token';
+  t.after(() => { delete process.env[envVar]; });
+  await writeFile(cfgPath, JSON.stringify({
+    defaultModel: 'fast',
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    protocol: 'openai-chat',
+    apiKey: '',
+    apiKeyEnv: envVar,
+    models: {
+      fast: { model: 'demo', stream: false },
+    },
+  }), 'utf8');
+  const loaded = await loadConfig(cfgPath);
+  assert.equal(loaded.models.fast?.baseUrl, `http://127.0.0.1:${port}/v1`);
+  const adapter = new OpenAIAdapter(loaded.models);
+  assert.deepEqual(adapter.preflight(), []);
+  await adapter.complete({ model: 'fast', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
+  assert.equal(seenAuthHeader, 'Bearer sk-env-fallback-token', 'empty string apiKey must fall back to apiKeyEnv');
+
+  // 3. Invalid top-level default URL is rejected
+  await assert.rejects(
+    async () => parseModelProfileObject('bad', {
+      baseUrl: 'ftp://invalid.example.com',
+      defaultModel: 'm',
+      models: { m: { model: 'x' } },
+    }, join(dir, 'bad.json'), 'global', {}),
+    /HTTP\(S\)/,
+  );
 });
