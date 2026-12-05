@@ -17,7 +17,7 @@
 
 ### 为什么叫 ClawMinions（虾兵蟹将）
 
-- **Claw**：呼应当前具备工具调用与动手执行能力的各类 Agent 生态（如 OpenClaw、Claude Code 等），代表“长着工具之钳、能直接操作环境”的执行单元。
+- **Claw**：呼应具备工具调用与动手执行能力的 Agent 范式，代表“长着工具之钳、能直接操作环境”的执行单元。
 - **Minions**：灵感来自神偷奶爸中的小黄人——用户只需给出目标与验收标准，就能拉出一群各有所长、热火朝天把事办成的小黄人。
 - **虾兵蟹将**：结合中文语境下西游记龙王率领一群虾兵蟹将-一群听命行事的小喽喽的画面。
 
@@ -85,7 +85,7 @@ ClawMinions 的 CLI / TUI 默认采用航海意象（`ship` 风格，见 [src/tu
 | 运行落盘事件、`LedgerSummary` 计数口径与 `trace` 诊断 | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | 插件宿主（`ClawPlugin`）、MCP 桥接、`SKILL.md` 与扩展边界 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
 | 113 项测试覆盖地图与验证证据分级 | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
-| 确定性离线机制演示与真实模型黑盒测试床 | [experiments/README.md](experiments/README.md) |
+| 确定性离线机制演示与外部黑盒回归指引 | [experiments/README.md](experiments/README.md) |
 
 ---
 
@@ -101,17 +101,13 @@ node dist/cli/index.js --help        # 核对 CLI 帮助输出
 node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
 ```
 
-### 真实模型黑盒测试环境（独立仓库 `clawminionstest`）
+### 真实模型黑盒测试（外部占位指引）
 
-仓库内的单测与 `npm run demo` 仅验证代码机制，**不代表真实模型在真实任务中的质量与性价比**。真实模型端到端回归在独立于本仓库的同级目录 `../clawminionstest` 中以子进程黑盒拉起编译后的 `ClawMinions` CLI 执行（声明式 YAML 用例、独立 Git 沙箱自动复原、按版本与分支统计耗时/并发/请求数/Token）：
+仓库内的单测与 `npm run demo` 仅验证代码机制，**不代表真实模型在真实任务中的质量与性价比**。外部真实模型黑盒测试目录暂未随本仓库一并公开；后续或本地如需开展端到端回归，可在外部独立 Git 沙箱中以子进程拉起编译后的 `clawminions` CLI（传入 `--config <path>` 与 `--workspace <sandbox-dir>`），并收集 `.claw/runs/<runId>/` 账本指标做横向对比：
 
 ```powershell
-cd ..\clawminionstest
-pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml
-# 指向当前开发分支或 worktree 做 A/B 回归对比：
-pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml -Project E:/0down/ClawMinions/tmp/<branch>
-# 汇总对比历史运行统计：
-node ./scripts/project/list-runs.mjs
+# 占位示例：在外部独立黑盒测试目录运行端到端回归（与本仓库源码零耦合）
+# <external-blackbox-harness> --project <path-to-repo-or-worktree>
 ```
 
 ### 变更后的文档同步要求

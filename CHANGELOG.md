@@ -5,7 +5,7 @@
 ## 0.1.0 (2026-12-05)
 
 - **双层配置中心（`~/.clawminions` + 项目 `.clawminions`）与四大扩展目录自动扫描**：
-  - **对标 `pi` 的全局/项目双层结构（`src/cli/home.ts`）**：默认扫描 `~/.clawminions/`（可通过 `CLAWMINIONS_DIR` 覆盖）并叠加当前工作区 `<workspace>/.clawminions/`；首次运行若 `models/` 为空且存在旧版 `claw.config.local.json`，自动无损迁移至 `models/default.json` 与 `limits.json`；显式传入 `--config <path>` 时保持原有确定性单文件模式（100% 兼容独立黑盒测试床）；
+  - **全局/项目双层配置结构（`src/cli/home.ts`）**：默认扫描 `~/.clawminions/`（可通过 `CLAWMINIONS_DIR` 覆盖）并叠加当前工作区 `<workspace>/.clawminions/`；首次运行若 `models/` 为空且存在旧版 `claw.config.local.json`，自动无损迁移至 `models/default.json` 与 `limits.json`；显式传入 `--config <path>` 时保持原有确定性单文件模式（适合脚本化或确定性运行）；
   - **`models/*.json` 模型组与独立 `limits.json` 解耦**：每个 `models/<id>.json` 代表一套模型组配置（支持 1 个、2 个、3 个或任意自定义命名与描述的模型角色及可选 `meta`），预算与运行参数独立存放于共享 `limits.json`，启动仅对当前激活模型组懒校验密钥，支持 `--model <id>` 或界面内 `/model` 一键切换并记住偏好；
   - **插件模型切换联动钩子与自定义斜杠命令（`src/host/index.ts`）**：`ClawPluginAPI` 新增 `onModelSwitch(({ profile, getLimits, setLimits, loadLimitsFile }) => ...)` 与 `addCommand(...)`；自动扫描 `plugins/` 下单文件或带 `package.json`/`index.mjs` 的子目录插件，允许需要“切换模型自动联动切换配套预算 JSON”的用户直接通过插件实现；
   - **`mcp/` 目录与 `skills/` 技能体系（`src/capabilities/skills/index.ts`）**：`mcp/` 支持单服务 JSON 与通用 `mcp.json`（含 `${ENV}` 环境变量插值与离线容错状态汇总）；新增零依赖 `SKILL.md` 技能扫描与按需只读能力 `skill.load`（启动仅在持有 `skill.load` 的成员静态提示词末尾列出技能名与简介，0 KV 缓存破坏、0 无关叶节点膨胀，支持 `/skill:<name> <task>` 直接点名调用）。
@@ -28,7 +28,7 @@
   - **新主推配色 `reef`（默认）**：蟹壳珊瑚主色 + 深海石板灰，等待为潟湖青、工作为阳光沙金、完成为海玻璃绿，头像底色取珊瑚 / 潟湖 / 沙 / 海带 / 水母 / 虾 / 深海七种；`pink` / `yellow` / `green` 保留；
   - **`--dump inline`**：离线打印 inline 布局下的完整对话与底部区域。
 - **TUI 航海风文案与顶栏精简（仅前端显示，不进入任何模型输入输出）**：
-  - **角色与界面用词**：用户称「船长」、初始成员称「大副」（`ui.behavior.labels` 可改），成员列表标题「虾兵蟹将」（新增 `labels.crewName`）；拉人显示「xx 被捞上船了 · @谁 撒的网」，裁撤显示「丢到海里了」，交付为「靠岸」，验收门禁为「验货」，快照为「抛锚点」，停止为「搁浅」；`stepBack` 显示为「掌舵」，大副思考时随机显示「钓鱼中 / 捞蟹中 / 给鱼缸换水…」；四页更名为「甲板 / 名单 / 统计 / 船舱」；去掉甲方 / 乙方 / 总包 / 锦囊 / 追单等说法，统计页与账单改为「用时 / 产出 / 花费」；移除 GTA 字样；
+  - **角色与界面用词**：用户称「船长」、初始成员称「大副」（`ui.behavior.labels` 可改），成员列表标题「虾兵蟹将」（新增 `labels.crewName`）；拉人显示「xx 被捞上船了 · @谁 撒的网」，裁撤显示「丢到海里了」，交付为「靠岸」，验收门禁为「验货」，快照为「抛锚点」，停止为「搁浅」；`stepBack` 显示为「掌舵」，大副思考时随机显示「钓鱼中 / 捞蟹中 / 给鱼缸换水…」；四页更名为「甲板 / 名单 / 统计 / 船舱」；去掉甲方 / 乙方 / 总包 / 锦囊 / 追单等说法，统计页与账单改为「用时 / 产出 / 花费」；精简主题与文案命名；
   - **错误分类**：429「风浪太大」、超时「等太久了」、连接「失联了」、额度「钱袋空了」、密钥「船票不对」、其他 4xx「漏水了」、5xx「模型逃跑了」，括号内保留原始原因与 HTTP 码；
   - **去掉按能力猜测的身份印章**（招人 / 交付 / 提问）：仅在真正调用 `org.complete` 的成员旁标 ⚑；
   - **顶栏**：标题换成工作区路径；运行时左侧小船 `\_▲_/` 在浪上漂动，空闲时静止（`GlyphSet.brandFrames` 可自定义）；去掉 spinner 与预算条；
@@ -37,7 +37,7 @@
 
 ## 0.0.18 (2026-12-04)
 
-- **零依赖差分全屏 TUI 前端接入与三款 GTA 分裂互补调色皮肤（`src/tui/`）**：
+- **零依赖差分全屏 TUI 前端接入与三款高对比分裂互补调色皮肤（`src/tui/`）**：
   - **零生产依赖差分渲染底座（`src/tui/term/`）**：基于 CSI 2026 同步帧输出、逐行 Diff 刷屏、CJK/ANSI 精确列宽折行、Grapheme 码点级行编辑器与 OSC 7501 终端状态协议实现全屏 TUI，交互式 TTY 默认自动挂载，非 TTY、`--plain` 与 `--verbose` 自动退化为静默纯文本模式；
   - **三款定制主题与解耦皮肤接口（`src/tui/skin/`）**：精调 `pink`（霓虹晚霞粉 + 海湾青互补）、`yellow`（落日流金黄 + 海岸蓝互补）、`green`（格罗夫翡翠绿 + 现金青柠互补）三款内置色板及默认等宽颜文字徽章（`kaomoji`），开放 `config.ui`、`.claw/ui.json`、`--skin`、`registerTheme` 与 `AvatarProvider` 自定义扩展接口，支持运行中 `T`/`a` 热键切换；
   - **四大招牌面板、同进程全闭环交互与 `watch` 命令**：内置甲方台（含班子脉搏条、连续动作折叠、澄清答复、运行中无损插话 `sendFromUser` 与交付后原班热缓存追单 `continueRun`）、分权契约沙盘（权力印章、领地围栏、具名阻塞链）、实时并发泳道与缓存省钱效能屏、改动文件 `git diff` 验货台及退出留痕回执；CLI 新增 `clawminions watch [runDir|latest|mock]` 旁路观察与离线演示子命令。

@@ -37,11 +37,16 @@ test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config,
   const workspace = join(root, 'project-ws');
   await mkdir(workspace, { recursive: true });
 
-  // Legacy claw.config.local.json in workspace migrates cleanly into globalDir on first scaffold
+  // Legacy claw.config.local.json in workspace migrates cleanly into globalDir on first scaffold (including top-level model defaults)
   await writeFile(join(workspace, 'claw.config.local.json'), JSON.stringify({
     defaultModel: 'planner',
+    protocol: 'openai-chat',
+    baseUrl: 'http://127.0.0.1:9999/v1',
+    apiKey: 'sk-migrated-top',
+    headers: { 'X-Migrated': '1' },
+    maxTokens: 4096,
     models: {
-      planner: { model: 'legacy-planner', baseUrl: 'http://127.0.0.1:9999/v1' },
+      planner: { model: 'legacy-planner' },
     },
     limits: { maxTokens: 320_000, maxConcurrent: 6 },
     maxSteps: 18,
@@ -103,6 +108,10 @@ test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config,
 
   const env = await loadClawEnvironment({ workspace, globalDir, scaffold: false, env: envObj });
   assert.equal(env.activeProfile?.id, 'default', 'migrated default profile selected');
+  assert.equal(env.activeProfile?.models.planner?.baseUrl, 'http://127.0.0.1:9999/v1', 'migrated top-level baseUrl inherited');
+  assert.equal(env.activeProfile?.models.planner?.apiKey, 'sk-migrated-top', 'migrated top-level apiKey inherited');
+  assert.deepEqual(env.activeProfile?.models.planner?.headers, { 'X-Migrated': '1' }, 'migrated top-level headers inherited');
+  assert.equal(env.activeProfile?.models.planner?.maxTokens, 4096, 'migrated top-level maxTokens inherited');
   assert.equal(env.limitsConfig.limits?.maxTokens, 320_000, 'migrated limits.json loaded');
   assert.equal(env.limitsConfig.maxSteps, 18);
 
@@ -328,9 +337,7 @@ Always include an Overview section.
 });
 
 test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
-  if (!existsSync(resolve('dist/bundle/clawminions.mjs'))) {
-    execFileSync(process.execPath, ['scripts/build-bundle.mjs'], { cwd: process.cwd() });
-  }
+  execFileSync(process.execPath, ['scripts/build-bundle.mjs'], { cwd: process.cwd() });
   const root = await mkdtemp(join(tmpdir(), 'claw-bundle-e2e-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const globalDir = join(root, 'clawhome');

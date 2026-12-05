@@ -65,7 +65,9 @@
 | [`package.json`](../package.json) | Node >=22、ESM、CLI bin（`clawminions`）、`files` 发布白名单、3 个 exports（`.`/`./cli`/`./tui`）与构建/发布 scripts；无运行时第三方依赖 |
 | [`package-lock.json`](../package-lock.json) | 精确依赖解析；依赖变更用 npm 更新，不手编锁文件 |
 | [`tsconfig.json`](../tsconfig.json) | ES2023 / NodeNext、`strict`/`noUncheckedIndexedAccess`、声明与 sourceMap；只 include `src/**/*.ts` |
-| [`.gitignore`](../.gitignore) | 忽略 `node_modules`/`dist`/`release`/`*.tgz`、私钥/本地配置/`.env`、`.claw/` 日志与 `tmp/`；不等同于秘密脱敏或访问隔离 |
+| [`.gitignore`](../.gitignore)、[`.gitattributes`](../.gitattributes) | 忽略 `node_modules`/`dist`/`release`/`*.tgz`、私钥/本地配置/`.env`、`.claw/`、`.clawminions/` 与 `tmp/`，并统一行尾换行策略 |
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | GitHub Actions 跨平台（Linux / Windows）自动校验与构建流水线 |
+| [`LICENSE`](../LICENSE) | MIT 开源协议文本 |
 | [`claw.config.example.json`](../claw.config.example.json) | 单文件模式可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui"` 示例）；模型为占位值，默认不预设价格 |
 | [`scripts/copy-assets.mjs`](../scripts/copy-assets.mjs) | 编译后递归复制 `src/prompts` 到 `dist/prompts` |
 | [`scripts/build-bundle.mjs`](../scripts/build-bundle.mjs) | 用 `esbuild` 生成零依赖单文件 ESM CLI 入口 `dist/bundle/clawminions.mjs` |
@@ -73,9 +75,9 @@
 | [`scripts/dist.mjs`](../scripts/dist.mjs)、[`scripts/build.ps1`](../scripts/build.ps1) | 一键自动编译与产出流水线（`npm run dist` / `pwsh ./scripts/build.ps1`）：串联校验、编译打包、独立发行包、烟测、生成 `SHA256SUMS.txt` 及可选 `--install` |
 | [`scripts/install.ps1`](../scripts/install.ps1)、[`scripts/install.sh`](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
-| [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与独立黑盒测试床 `clawminionstest` 说明 |
+| [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与外部黑盒回归占位指引 |
 | `tests/*.test.ts`（9 个文件，113 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
-| [`README.md`](../README.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 产品说明、Agent 开发规范、文档总导航与各模块 reference |
+| [`README.md`](../README.md)、[`README.en.md`](../README.en.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 中英文产品说明、Agent 开发规范、文档总导航与各模块 reference |
 
 ---
 
@@ -99,7 +101,7 @@
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 `WorkspaceTracker` CAS 属于进程内防踩踏机制；`workspace.shell` 直接运行在宿主机，网络与外部进程副作用不可通过快照回退。
 - **协议与持久化边界**：`OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议（其余私有协议可通过插件注册 `ModelAdapter`）；`resume` 依赖已落盘的 `state.json`，不提供分布式事务 outbox。
 - **快照与账本边界**：`git-shadow` 在 Git 根目录向对象库写入 blob/tree（不创建普通 commit、不改分支/index，但对象库不自动 `git gc`）；`.claw` 运行产物保持明文可读，计数不等价服务商最终账单。
-- **测试证据分级**：仓库内 113 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需通过独立黑盒仓库 `clawminionstest` 评估。
+- **测试证据分级**：仓库内 113 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需在外部真实端点环境中独立评估（见 [experiments/README.md](../experiments/README.md#4-外部真实模型黑盒回归占位指引)）。
 
 ---
 

@@ -118,7 +118,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     worker: { inputCostPerMillion: 0.3, cachedInputCostPerMillion: 0.03, outputCostPerMillion: 2.5 },
   });
 
-  const t0 = Date.parse('2026-12-04T12:00:00.000Z');
+  const t0 = Date.now() - 5_000;
   const ts = (offsetMs: number) => new Date(t0 + offsetMs).toISOString();
 
   store.apply({
@@ -256,7 +256,7 @@ test('wording packs: en/zh complete, phrases stay language-neutral, model errors
   for (const [key, value] of Object.entries(WORD_PACKS.en)) assert.ok(value.trim(), `empty English text for ${key}`);
 
   const store = new Store({}, 0);
-  const t0 = Date.parse('2026-12-04T12:00:00.000Z');
+  const t0 = Date.now() - 5_000;
   const ts = (ms: number) => new Date(t0 + ms).toISOString();
   store.apply({ type: 'minion.spawn', minionId: 'r', timestamp: ts(0), data: { parentId: null, name: 'initial' } });
   store.apply({ type: 'minion.spawn', minionId: 'w', timestamp: ts(1), model: 'worker', data: { parentId: 'r', name: 'coder', model: 'worker' } });
@@ -368,7 +368,7 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
     planner: { description: '规划层（未设价格）' },
     worker: { description: '执行层（未设价格）' },
   }, 0);
-  const t0 = Date.parse('2026-12-05T10:00:00.000Z');
+  const t0 = Date.now() - 2_000;
   const ts = (ms: number) => new Date(t0 + ms).toISOString();
 
   store.apply({

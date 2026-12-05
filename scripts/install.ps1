@@ -17,7 +17,7 @@ foreach ($sub in @("models", "plugins", "mcp", "skills")) {
 $ReleaseDir = if ($StageDir) { $StageDir } else { Join-Path $RepoRoot "release\clawminions-windows-x64" }
 $BundleFile = Join-Path $RepoRoot "dist\bundle\clawminions.mjs"
 
-if (Test-Path (Join-Path $ReleaseDir "clawminions.exe")) {
+if ((Test-Path (Join-Path $ReleaseDir "clawminions.exe")) -or (Test-Path (Join-Path $ReleaseDir "clawminions.cmd"))) {
   Copy-Item -Recurse -Force "$ReleaseDir\*" $BinDir
 } else {
   if (-not (Test-Path $BundleFile)) {

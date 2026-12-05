@@ -7,7 +7,7 @@
 ```powershell
 npm run demo
 # 可选：唯一的位置参数是输出根目录，相对进程 cwd 解析。
-npm run demo -- E:\disposable\claw-experiment
+npm run demo -- ./tmp/claw-experiment
 ```
 
 默认目录为 `.claw/experiments/<ISO时间戳（冒号/点替换为短横线）>/`，Git 忽略其中产物。三个 fixture 串行运行，每组有独立 workspace 和 FileTelemetry：
@@ -61,22 +61,17 @@ npm run demo -- E:\disposable\claw-experiment
 
 **证据规则：**只有确实执行并人工验收的真实服务商/模型任务才能标记 live pass；无凭据时写“未执行”。`npm run demo` 成功只单独记录为“确定性离线机制通过”。
 
-## 4. 真实黑盒回归测试床（独立仓库 `clawminionstest`）
+## 4. 外部真实模型黑盒回归（占位指引）
 
-日常真实模型端到端验证在独立于本仓库的配套黑盒测试项目（通常位于同级目录 `../clawminionstest`）中进行，不与本仓库源码耦合：
+> [!NOTE]
+> 外部真实模型黑盒测试目录暂未随本仓库公开，本节保留为本地/外部对接占位指引。
 
-- **声明式 YAML 驱动**：每个测试用例通过 YAML（如 `configs/cases/001-doc-repair.yaml`）声明 `case` 编号、`run` 轮次（支持 `auto` 递增）、`sandbox` 模拟环境与 `prompt` 提示词引用，并可继承 `configs/default.yaml`。
-- **外部黑盒拉起与自动复原**：测试脚本以子进程方式调用编译后的 `ClawMinions` CLI，在独立 Git 基线的 `sandbox/` 中运行真实模型；结束后自动收集 `.claw` 原生账本、生成 `diff.patch`、存档修改后的完整工作区至 `cases/<case>/results/<run-id>/workspace/`，并将原 `sandbox/` 字节级复原至基线。
-- **版本化复盘与横向对比**：每次运行自动读取被测 `ClawMinions` 的 `package.json` 版本号与 Git 分支/Commit/Tag，写入 `process.md`、`stats.json` 与 `run.yaml`，支持按版本对比耗时、成员数、模型请求数与 Token 消耗。
+如需在外部独立环境中对真实模型做端到端回归评估，推荐保持与本仓库源码零耦合的黑盒契约：
+
+- **独立隔离沙箱**：在外部目录中准备可复原的 Git 基线工作区，以子进程拉起编译后的 `clawminions` CLI（显式传入 `--config <path>` 与 `--workspace <sandbox-dir>`，避免依赖全局目录）。
+- **版本化指标对比**：读取被测仓库的 `package.json` 版本或 Git 分支/Commit，并从沙箱 `.claw/runs/<runId>/` 提取 `summary.json`、`events.jsonl` 与 `git diff`，统计耗时、成员数、模型请求数与 Token 消耗。
 
 ```powershell
-# 在独立黑盒测试仓库中运行单个用例
-cd ..\clawminionstest
-pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml
-
-# 临时指向某 worktree 或分支做 A/B 回归对比（无需修改 YAML）
-pwsh ./scripts/run.ps1 configs/cases/001-doc-repair.yaml -Project E:/0down/ClawMinions/tmp/<branch>
-
-# 按版本汇总对比所有历史测试轮次
-node ./scripts/project/list-runs.mjs
+# 占位示例：在外部黑盒测试目录针对当前仓库或 worktree 开展回归
+# <external-blackbox-harness> --project <path-to-repo-or-worktree>
 ```

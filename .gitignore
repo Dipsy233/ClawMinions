@@ -22,9 +22,11 @@ venv/
 *.pem
 *.key
 claw.config.local.json
+claw.config.local.jsonc
 
 # Runtime state, snapshots, logs, and OS files
 .claw/
+.clawminions/
 *.log
 .DS_Store
 Thumbs.db

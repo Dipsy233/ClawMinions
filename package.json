@@ -4,6 +4,16 @@
   "type": "module",
   "license": "MIT",
   "description": "Thin, dynamically delegated multi-agent runtime and CLI harness",
+  "keywords": [
+    "ai",
+    "agents",
+    "multi-agent",
+    "llm",
+    "cli",
+    "tui",
+    "typescript",
+    "mcp"
+  ],
   "engines": {
     "node": ">=22"
   },
@@ -28,7 +38,9 @@
   },
   "files": [
     "dist",
+    "LICENSE",
     "README.md",
+    "README.en.md",
     "CHANGELOG.md",
     "claw.config.example.json"
   ],
@@ -48,6 +60,7 @@
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "esbuild": "^0.28.2",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0"
   }
