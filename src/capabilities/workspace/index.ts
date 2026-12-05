@@ -474,7 +474,11 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'Read UTF-8 lines with 1-based numbers ("N| text"). Narrow startLine/endLine if truncated.', { path: string, startLine: positive, endLine: positive }, ['path'], async (args, ctx) => {
+    make('read', 'Read UTF-8 file lines with 1-based line numbers ("N| text"). Use startLine/endLine on large files to keep context lean.', {
+      path: string,
+      startLine: { ...positive, description: '1-based start line (inclusive).' },
+      endLine: { ...positive, description: '1-based end line (inclusive).' },
+    }, ['path'], async (args, ctx) => {
       const slice = await readWorkspaceSlice(ctx.workspace, {
         path: textArg(args, 'path'),
         startLine: args.startLine as number | undefined,
@@ -484,7 +488,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const { resolvedPath: _resolved, ...result } = slice;
       return result;
     }, true),
-    make('write', 'Write UTF-8 file (creates parent dirs, replaces content). Relative path only.', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
+    make('write', 'Write UTF-8 file using a relative workspace path (creates parent dirs, replaces content; respects writablePaths).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
@@ -501,13 +505,14 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
-    make('edit', 'Exact local edit (CRLF-safe). Pass {oldText,newText,replaceAll?} or batch {edits:[...]}. Max 16 MiB.', {
+    make('edit', 'Apply exact CRLF-safe string replacement(s) to a file (max 16 MiB). Pass {oldText, newText, replaceAll?} or atomic batch {edits:[...]}.', {
       path: string,
       oldText: string,
       newText: string,
-      replaceAll: { type: 'boolean' },
+      replaceAll: { type: 'boolean', description: 'Replace every occurrence instead of requiring a unique match.' },
       edits: {
         type: 'array',
+        description: 'Atomic sequence of {oldText, newText, replaceAll?} edits applied in order.',
         items: {
           type: 'object',
           properties: { oldText: string, newText: string, replaceAll: { type: 'boolean' } },
@@ -581,7 +586,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
-    make('list', 'List directory entries (skips .git/.claw; recursive skips node_modules/dist/build/coverage).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
+    make('list', 'List directory entries (skips .git/.claw and common build/cache dirs like node_modules, dist, .venv, target).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
       const rawPath = typeof args.path === 'string' ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
@@ -603,8 +608,13 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
     }, true),
-    make('search', 'Search UTF-8 text files (literal or regex, optional glob filter like "*.ts", case-insensitive default). Returns "path:line: text".', {
-      pattern: string, path: string, glob: string, regex: { type: 'boolean' }, caseSensitive: { type: 'boolean' }, maxMatches: positive,
+    make('search', 'Search UTF-8 workspace files (literal or regex, case-insensitive default; optional glob like "*.ts"). Returns "path:line: text".', {
+      pattern: string,
+      path: string,
+      glob: { type: 'string', description: 'Optional file path glob filter (e.g. "*.ts" or "src/**/*.md").' },
+      regex: { type: 'boolean' },
+      caseSensitive: { type: 'boolean' },
+      maxMatches: positive,
     }, ['pattern'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const pattern = textArg(args, 'pattern');

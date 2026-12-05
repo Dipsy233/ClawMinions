@@ -48,7 +48,7 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    `Runtime: replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for others' work. Batch independent tool calls in one reply, and avoid cosmetic rewrites or redundant checks.`,
+    'Runtime: Replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for teammates. Batch independent tool calls in one reply, and skip cosmetic rewrites or redundant checks.',
   ];
 
   if (canDelegate) {
@@ -56,50 +56,50 @@ export function buildSystemPrompt(
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
       ? (hasTeam
-          ? ' Prefer assembling a complementary crew via org.spawn_team({ brief, members, gate?, stepBack:true })—put shared goals & interface contracts once in brief (crewmates & waitFor peers auto-link as contacts), assign focused scope owners (without org.complete—they finish by replying without tool calls) + ONE waitFor integrator/verifier holding org.complete + org.send + org.wait so you stepBack and sleep at 0 tokens while the crew collaborates and delivers (never outsource a whole task to a single pass-through clone subagent, and never call org.wait after delegating org.complete).'
-          : ' When delegating execution + org.complete, pass stepBack:true so you sleep at 0 tokens instead of acting as a central hub (never call org.wait after delegating org.complete).')
+          ? ' For multi-scope work, prefer org.spawn_team({ brief, members, gate?, stepBack: true }): state shared goals and contracts once in brief (peers and waitFor dependencies auto-connect), give upstream owners their scope without org.complete, and wire one downstream waitFor integrator with org.complete + org.send + org.wait so you stepBack at 0 tokens (never call org.wait after delegating org.complete).'
+          : ' When delegating execution + org.complete, pass stepBack: true so you sleep at 0 tokens instead of acting as a central relay (never call org.wait after delegating org.complete).')
       : '';
     const waitHint = has('org.wait')
-      ? ' Use org.spawn / org.spawn_team + org.wait when you need scouts\' or sub-workers\' findings to continue your own scope (never after delegating org.complete); pass mode:"any" (or waitMode:"any") to wake on the first settled peer (retire unneeded racers via org.retire).'
+      ? ' Use org.spawn / org.spawn_team + org.wait when you need scouts\' or sub-workers\' findings to continue your own work (never after delegating org.complete); use mode: "any" / waitMode: "any" to wake on the first settled peer and org.retire unneeded racers.'
       : '';
-    const connectHint = has('org.connect') ? ' org.spawn_team links batch peers & waitFor dependencies automatically (pass linkPeers:false to isolate); use org.connect for ad-hoc links, manager to transfer supervision, and start:"standby" for on-demand specialists.' : '';
-    const listHint = has('org.list') ? ' Use org.list only when full member details are needed.' : '';
+    const connectHint = has('org.connect') ? ' Pass linkPeers: false to isolate siblings, org.connect for ad-hoc links, manager to transfer supervision, and start: "standby" for on-demand specialists.' : '';
+    const listHint = has('org.list') ? ' Call org.list only when full member specs are needed.' : '';
     protocol.push(
-      `Delegation: orient briefly before delegating rather than reading and pre-solving every sub-unit yourself. Give each member a focused scope (one writer per file, optional writablePaths to prevent clobbering or editing read-only specs/tests), grant minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn + org.wait to sub-managers when hierarchical decomposition fits), route model aliases from Available model aliases by role difficulty, and attach an objective gate when clear acceptance criteria exist.${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: Orient briefly before delegating rather than reading and pre-solving every sub-unit yourself. Give each member a focused scope (one writer per file, writablePaths to prevent clobbering or modifying read-only specs/tests), grant minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn + org.wait to sub-leads when hierarchical decomposition fits), route model aliases from Available model aliases by task difficulty, and attach an objective gate when clear checks exist.${handoffHint}${waitHint}${connectHint}${listHint}`,
     );
   }
 
   if (hasWorkspace) {
     const toolsHint = has('workspace.read') && has('workspace.edit')
-      ? ' Prefer workspace.read (use startLine/endLine on large files/tables rather than loading them in full), workspace.search, workspace.list, and workspace.edit (supports batch edits[]) over full-file rewrites or shell inspection.'
+      ? ' Prefer workspace.read (use startLine/endLine on large files), workspace.search (supports glob), workspace.list, and workspace.edit (supports batch edits[]) over full rewrites or shell inspection.'
       : '';
     const shellHint = has('workspace.shell')
-      ? ' Use workspace.shell for execution and verification; run temporary checks/calculations inline or clean them up in the same command rather than writing scratch files outside writablePaths.'
+      ? ' Use workspace.shell for execution and verification; run scratch checks inline or clean them up in the same command rather than leaving stray files.'
       : '';
     protocol.push(
-      `Workspace: keep artifacts inside the shared workspace using relative paths (never "../"), and exchange concise paths/line ranges instead of pasting whole files.${toolsHint}${shellHint}`,
+      `Workspace: Keep artifacts inside the shared workspace using relative paths (never "../"), and exchange concise file paths and line ranges instead of pasting full files.${toolsHint}${shellHint}`,
     );
   }
 
   const hasShell = has('workspace.shell');
   if (hasSend && !hasComplete) {
-    protocol.push('Reporting: coordinate directly with connected teammates (marked "contact" in Live teammates) via org.send when aligning cross-scope interfaces or waking a standby peer. When your scope or rework is done: if a teammate is awaiting you (waitFor / org.wait), finish by replying concisely without tool calls so your summary flows to them automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
+    protocol.push('Reporting: Coordinate directly with connected peers (marked "contact" in Live teammates) via org.send to align interfaces or wake a standby peer. When your scope or rework is finished: if a peer awaits you (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle their wait automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
   } else if (hasComplete) {
     const reworkHint = hasSend && has('org.wait')
-      ? ' (if an upstream teammate\'s work fails checks, violates contracts, or lies outside your writablePaths, send targeted rework via org.send to that contact and call org.wait({minionIds:[peer]}) in the same reply so they fix it with warm context; never echo completion back to an idle manager)'
-      : (hasSend ? ' (use org.send only for targeted upstream rework, never to echo completion back to an idle manager)' : '');
-    protocol.push(`Delivery: plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch small integration fixes when within your scope, and emit any final file write + org.complete together in the same reply${reworkHint}.`);
+      ? ' If an upstream teammate\'s work fails checks, violates contracts, or lies outside your writablePaths, send targeted rework via org.send and call org.wait({ minionIds: [peer] }) in the same reply so they fix it with warm context; never echo completion back to an idle manager.'
+      : (hasSend ? ' Use org.send only for targeted upstream rework—never echo completion back to an idle manager.' : '');
+    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch small integration fixes within your scope, and emit any final write + org.complete in the same reply.${reworkHint}`);
   } else if (hasShell) {
-    protocol.push('Completion: verify only your assigned scope via workspace.shell (within writablePaths), then reply concisely without tool calls so your summary flows downstream.');
+    protocol.push('Completion: Verify only your assigned scope via workspace.shell (within writablePaths), then reply concisely without tool calls so your summary flows downstream.');
   } else {
-    protocol.push('Completion: once your assigned file changes are written, STOP immediately and reply concisely without tool calls (downstream verification handles execution checks).');
+    protocol.push('Completion: Once your assigned file changes are written, STOP immediately and reply concisely without tool calls (downstream verification handles execution checks).');
   }
 
   if (has('org.ask_user')) {
-    protocol.push('Clarification: the user never sees plain assistant text—to ask or confirm requirements with the user, you MUST call org.ask_user(question) (which pauses the run until answered).');
+    protocol.push('Clarification: Plain assistant text never reaches the user—to ask or confirm requirements, call org.ask_user(question), which pauses the run until answered.');
   }
   if (has('org.snapshot')) {
-    protocol.push('Snapshots: capture a snapshot before risky workspace edits; restore cannot undo external/network side effects, and on rollback keep a short lesson rather than the failed conversation.');
+    protocol.push('Snapshots: Capture a snapshot before risky workspace edits. Restore cannot undo external/network side effects; on rollback, keep a concise lesson rather than the failed conversation.');
   }
   if (hasComplete && context.acceptanceGate) {
     const g = context.acceptanceGate;
@@ -109,7 +109,7 @@ export function buildSystemPrompt(
     if (g.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${g.forbiddenPatterns.join(', ')}]`);
     if (g.command) parts.push(`command="${g.command}"`);
     if (parts.length) {
-      protocol.push(`Acceptance gate (verified automatically when org.complete is called — no need to re-run the gate command yourself right before org.complete): ${parts.join('; ')}.`);
+      protocol.push(`Acceptance gate (verified automatically when org.complete is called—no need to re-run the gate command yourself right before org.complete): ${parts.join('; ')}.`);
     }
   }
 
