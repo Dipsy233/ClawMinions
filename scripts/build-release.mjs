@@ -6,7 +6,7 @@
  *   so end users can unzip and run `clawminions` directly without installing Node.js or npm.
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,7 @@ const version = pkg.version ?? '0.1.0';
 const args = process.argv.slice(2);
 const skipArchive = args.includes('--no-archive');
 const compilerFlag = args.find(a => a.startsWith('--compiler='))?.slice('--compiler='.length);
+const outFlag = args.find(a => a.startsWith('--out='))?.slice('--out='.length);
 
 const platformName = process.platform === 'win32'
   ? 'windows'
@@ -26,7 +27,7 @@ const platformName = process.platform === 'win32'
 const archName = process.arch === 'arm64' ? 'arm64' : 'x64';
 const targetTag = `${platformName}-${archName}`;
 
-const releaseRoot = resolve(rootDir, 'release');
+const releaseRoot = outFlag ? resolve(rootDir, outFlag) : resolve(rootDir, 'release');
 const stageDir = join(releaseRoot, `clawminions-${targetTag}`);
 const bundlePath = resolve(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 
@@ -34,7 +35,31 @@ if (!existsSync(bundlePath)) {
   execFileSync(process.execPath, [resolve(rootDir, 'scripts', 'build-bundle.mjs')], { cwd: rootDir, stdio: 'inherit' });
 }
 
-rmSync(stageDir, { recursive: true, force: true });
+try {
+  rmSync(stageDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+} catch (err) {
+  const code = err && typeof err === 'object' ? err.code : '';
+  if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES') && existsSync(stageDir)) {
+    // Folder itself may be open in Explorer or a shell cwd; clean children in-place instead.
+    try {
+      for (const name of readdirSync(stageDir)) {
+        rmSync(join(stageDir, name), { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+      }
+    } catch (childErr) {
+      const childCode = childErr && typeof childErr === 'object' ? childErr.code : '';
+      if (childCode === 'EPERM' || childCode === 'EBUSY' || childCode === 'EACCES') {
+        process.stderr.write(
+          `Error: Cannot overwrite "${stageDir}" because a file inside it is locked by a running process (e.g. clawminions.exe).\n` +
+          `Close the running clawminions.exe instance, or pass --out=<dir> to write to another directory.\n`,
+        );
+        process.exit(1);
+      }
+      throw childErr;
+    }
+  } else {
+    throw err;
+  }
+}
 mkdirSync(stageDir, { recursive: true });
 
 function hasCommand(cmd) {
@@ -148,21 +173,21 @@ mkdirSync(join(examplesDir, 'models'), { recursive: true });
 mkdirSync(join(examplesDir, 'skills', 'sample-review'), { recursive: true });
 writeFileSync(join(examplesDir, 'models', 'dual-tier.json'), JSON.stringify({
   name: 'Dual-Tier Setup (Architect + Executor)',
-  description: 'Strong reasoning planner paired with a fast execution model',
+  description: 'Strong reasoning planner paired with a fast execution model (paste apiKey directly below, or set OPENAI_API_KEY for CI)',
+  baseUrl: 'https://api.openai.com/v1',
+  protocol: 'openai-chat',
+  apiKey: '',
+  apiKeyEnv: 'OPENAI_API_KEY',
   defaultModel: 'architect',
   models: {
     architect: {
       model: 'your-reasoning-model',
       description: 'Requirement triage, architecture decomposition, and final verification',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKeyEnv: 'OPENAI_API_KEY',
       thinkingLevel: 'high',
     },
     executor: {
       model: 'your-fast-model',
       description: 'Parallel module implementation, file edits, and script execution',
-      baseUrl: 'https://api.openai.com/v1',
-      apiKeyEnv: 'OPENAI_API_KEY',
     },
   },
 }, null, 2) + '\n', 'utf8');

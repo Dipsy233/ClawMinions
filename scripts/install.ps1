@@ -1,6 +1,7 @@
 # Install ClawMinions (`clawminions`) into ~/.clawminions/bin and initialize ~/.clawminions directories
 param(
-  [switch]$NoPathUpdate
+  [switch]$NoPathUpdate,
+  [string]$StageDir = ""
 )
 $ErrorActionPreference = "Stop"
 
@@ -13,7 +14,7 @@ foreach ($sub in @("models", "plugins", "mcp", "skills")) {
   New-Item -ItemType Directory -Force -Path (Join-Path $ClawHome $sub) | Out-Null
 }
 
-$ReleaseDir = Join-Path $RepoRoot "release\clawminions-windows-x64"
+$ReleaseDir = if ($StageDir) { $StageDir } else { Join-Path $RepoRoot "release\clawminions-windows-x64" }
 $BundleFile = Join-Path $RepoRoot "dist\bundle\clawminions.mjs"
 
 if (Test-Path (Join-Path $ReleaseDir "clawminions.exe")) {
