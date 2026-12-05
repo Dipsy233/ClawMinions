@@ -25,7 +25,7 @@ import {
   renderInlineItem,
   type AvatarProvider,
 } from '../src/tui/index.js';
-import { runInlineApp } from '../src/tui/ui/inline.js';
+import { renderInlineTranscript, runInlineApp } from '../src/tui/ui/inline.js';
 import { MockSource } from '../src/tui/source/mock-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../src/tui/model/tree.js';
 import { renderTopBar } from '../src/tui/ui/top-bar.js';
@@ -405,12 +405,16 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   assert.match(topPlain, /00:0\d\s+-\s+预算/, 'top bar shows - when pricing is unset');
 
   const statsPlain = renderStatsPanel(view, skin, st, 108, 20).map(stripAnsi).join('\n');
+  assert.match(statsPlain, /速率 333 t\/s/, 'stats panel displays latest request output token throughput');
   assert.match(statsPlain, /缓存命中 -/);
   assert.match(statsPlain, /费用 未设置/);
   assert.match(statsPlain, /缓存省下 未设置/);
   assert.match(statsPlain, /planner 1req\/2\.3k\/-/);
   assert.match(statsPlain, /云端未上报缓存/);
   assert.doesNotMatch(statsPlain, /\$0\.00/);
+
+  const inlinePlain = renderInlineTranscript(view, skin, st, 120, process.cwd()).map(stripAnsi).join('\n');
+  assert.match(inlinePlain, /333 t\/s/, 'inline CLI footer displays latest request t/s rate');
 
   const rows = flattenForest(buildForest(view), new Set(), skin.glyphs, 'all');
   const treePlain = renderTreePanel(view, rows, 0, new Set(), false, 'all', skin, st, 0, 108, 20).map(stripAnsi).join('\n');
