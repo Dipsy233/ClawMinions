@@ -4,7 +4,7 @@
 
 ## 1. 当前实现与阅读路线
 
-当前是 TypeScript / Node.js >=22、零第三方运行时依赖的务实实现（当前基线 `v0.0.19`）。它提供统一 Minion 实体、动态递归转授与自治团队编排（含可选递归 `org.retire` 与非打断式用户插话 `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动调度、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 预发信号、只读并发、多模态 `contentParts`、凭据掩码、`ModelErrorKind` 错误分类、截断自愈、KV 前缀缓存保活与固定步长折叠、JSON 参数修复）、按需延迟激活的零依赖 MCP 桥接、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、零依赖交互式终端界面（默认 `inline` 对话流 + `/` 命令、`--dashboard` 全屏四面板看板、`zh`/`en` × `ship`/`plain` 纯展示文案包、`reef`/`pink`/`yellow`/`green` 主题皮肤及 `watch` 旁路观察与 `mock` 演示）、用户自定义模型分级别名、CLI（支持 `.env`、`--opt=value`、`--`、`--plain`、`--plugin`、`resume` 跨进程续跑、`watch` 实时观察与 `trace` 轨迹分析）、根 SDK barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。业务角色与组织策略不写在 core 内。
+当前是 TypeScript / Node.js >=22、零第三方运行时依赖的务实实现（当前基线 `v0.1.0`）。它提供统一 Minion 实体、动态递归转授与自治团队编排（含可选递归 `org.retire` 与非打断式用户插话 `sendFromUser`）、零拷贝 `writablePaths` 写边界与客观 `AcceptanceGate` 验收门禁、事件驱动调度、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 预发信号、只读并发、多模态 `contentParts`、凭据掩码、`ModelErrorKind` 错误分类、截断自愈、KV 前缀缓存保活与固定步长折叠、JSON 参数修复）、`~/.clawminions` 全局 + 项目 `.clawminions` 双层资源发现、按需延迟激活的零依赖 MCP 桥接、按需只读加载的 `SKILL.md` 技能体系（`skill.load` / `/skill:<name>`）、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`，含 `addCommand` 与 `onModelSwitch` 联动钩子）、零依赖交互式终端界面（支持零参数待命进入、默认 `inline` 对话流 + 全套控制 `/` 命令、多行粘贴折叠/`@文件`/`!命令`/Markdown 排版、`--dashboard` 全屏四面板看板、`zh`/`en` × `ship`/`plain` 纯展示文案包、`reef`/`pink`/`yellow`/`green` 主题皮肤及 `watch` 旁路观察与 `mock` 演示）、用户自定义模型组 JSON 与独立 `limits.json` 预算解耦、CLI（支持 `--model`、`--config`、`resume` 跨进程续跑、`watch` 实时观察与 `trace` 轨迹分析）、独立可执行发行包（`clawminions.exe`）与标准 npm 包、根 SDK barrel、共享工作区原子写、零重复拷贝 Git 快照和透明文件账本。业务角色与组织策略不写在 core 内。
 
 建议先按第 2 节打开文件，再跟第 3 节追踪一次调用。修改调度查[核心参考](reference/CORE.md)，修改 HTTP/工具协议查[模型参考](reference/MODELS.md)，修改文件/Shell/恢复查[工作区与快照参考](reference/WORKSPACE_SNAPSHOTS.md)，修改终端界面与交互前端查[终端界面参考](reference/TUI.md)。跨模块不变量见[实现契约](IMPLEMENTATION_CONTRACT.md)。
 
@@ -36,20 +36,20 @@
 | [src/cli/index.ts](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持零参数交互待命、`--model`、`--config`、`resume`、`watch`、`trace` 与完整同进程热切换桥接） |
 | [src/prompts/prime.txt](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始总包身份定位（同时内置编译兜底以支持单文件二进制独立运行） |
 
-终端界面前端 `src/tui/`（**29 个 TypeScript 文件**，详见[终端界面参考](reference/TUI.md)）：
+终端界面前端 `src/tui/`（**30 个 TypeScript 文件**，详见[终端界面参考](reference/TUI.md)）：
 
 | 文件 | 导出 / 入口 | 职责与直接关系 |
 | --- | --- | --- |
 | [src/tui/index.ts](../src/tui/index.ts) | `launchCliTui`、`watchRunTui`、`createTuiPlugin` 等 | TUI 公共 barrel（`exports["./tui"]`），串联默认布局运行与 `watch --dump` 静态输出 |
-| [src/tui/term/ansi.ts](../src/tui/term/ansi.ts)、[width.ts](../src/tui/term/width.ts)、[keys.ts](../src/tui/term/keys.ts) | `detectColorDepth`、`Styler`、`visWidth`、`wrapAnsi`、`KeyParser`、`LineEditor` | 零依赖终端底座：颜色深度探测、CJK/Emoji/ANSI 精确列宽、Bracketed Paste 与字素级行编辑 |
+| [src/tui/term/ansi.ts](../src/tui/term/ansi.ts)、[width.ts](../src/tui/term/width.ts)、[keys.ts](../src/tui/term/keys.ts) | `detectColorDepth`、`Styler`、`visWidth`、`wrapAnsi`、`KeyParser`、`LineEditor` | 零依赖终端底座：颜色深度探测、CJK/Emoji/ANSI 精确列宽、多行粘贴折叠、输入历史、`@文件` 补全与字素级行编辑 |
 | [src/tui/term/inline-screen.ts](../src/tui/term/inline-screen.ts)、[screen.ts](../src/tui/term/screen.ts) | `InlineScreen`、`DifferentialScreen`、`encodeOsc7501` | 默认滚动区 + 底部原地重绘（IME 光标定位）与备用屏逐行 Diff 刷屏（CSI 2026 / OSC 7501） |
-| [src/tui/skin/types.ts](../src/tui/skin/types.ts)、[presets.ts](../src/tui/skin/presets.ts)、[loader.ts](../src/tui/skin/loader.ts) | `BUILTIN_THEMES`、`registerTheme`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference` | `reef`/`pink`/`yellow`/`green` 调色板、小船动画、4 种头像预设、`~/.clawminions/ui.json` 与多层皮肤合并 |
+| [src/tui/skin/types.ts](../src/tui/skin/types.ts)、[presets.ts](../src/tui/skin/presets.ts)、[loader.ts](../src/tui/skin/loader.ts) | `BUILTIN_THEMES`、`registerTheme`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference` | `reef`/`pink`/`yellow`/`green` 调色板、小船动画、4 种头像预设、`~/.clawminions/ui.json` + `.clawminions/ui.json` 层叠合并 |
 | [src/tui/i18n/words.ts](../src/tui/i18n/words.ts) | `WORD_PACKS`、`buildWords`、`tr`、`parseLanguage`、`parseStyle` | `zh`/`en` × `ship`/`plain` 四套纯展示文案包（不进入模型输入输出） |
 | [src/tui/model/view-model.ts](../src/tui/model/view-model.ts)、[tree.ts](../src/tui/model/tree.ts) | `RunView`、`Phrase`、`buildForest`、`flattenForest`、`traceWaitChain` | 视图状态模型、语言无关短语 `Phrase`、成员树筛选与 `waitFor` 环路检测 |
 | [src/tui/adapter/raw-event.ts](../src/tui/adapter/raw-event.ts)、[reduce.ts](../src/tui/adapter/reduce.ts)、[state.ts](../src/tui/adapter/state.ts) | `reduce`、`summarizeToolArgs`、`classifyError`、`hydrateFromState` | 事件归约、模型错误原意保留分类、KV 缓存省钱估算与 `state.json` 补全 |
-| [src/tui/state/store.ts](../src/tui/state/store.ts) | `Store` | 节流订阅容器（`apply`/`hydrate`/`flush`） |
-| [src/tui/source/types.ts](../src/tui/source/types.ts)、[bridge-source.ts](../src/tui/source/bridge-source.ts)、[telemetry-source.ts](../src/tui/source/telemetry-source.ts)、[mock-source.ts](../src/tui/source/mock-source.ts) | `RunSource`、`BridgeSource`、`TelemetrySource`、`MockSource` | 同进程桥接、200ms 只读 `.claw` 轮询与免 API Key 双轮演示剧本 |
-| [src/tui/ui/inline.ts](../src/tui/ui/inline.ts)、[controller.ts](../src/tui/ui/controller.ts)、[top-bar.ts](../src/tui/ui/top-bar.ts)、[format.ts](../src/tui/ui/format.ts) | `runInlineApp`、`SLASH_COMMANDS`、`suggestCommands`、`runTuiApp`、`renderTopBar`、`renderSquadStrip` | 默认 inline 对话 + `/` 命令选择器、全屏看板主控、路径优先顶栏与班子脉搏条 |
+| [src/tui/state/store.ts](../src/tui/state/store.ts) | `Store` | 节流订阅容器（`apply`/`hydrate`/`reset`/`setPrices`/`flush`） |
+| [src/tui/source/types.ts](../src/tui/source/types.ts)、[bridge-source.ts](../src/tui/source/bridge-source.ts)、[telemetry-source.ts](../src/tui/source/telemetry-source.ts)、[mock-source.ts](../src/tui/source/mock-source.ts) | `RunSource`、`BridgeSource`、`TelemetrySource`、`MockSource` | 同进程会话/资源热控桥接、200ms 只读 `.claw` 轮询与免 API Key 双轮演示剧本 |
+| [src/tui/ui/inline.ts](../src/tui/ui/inline.ts)、[markdown.ts](../src/tui/ui/markdown.ts)、[controller.ts](../src/tui/ui/controller.ts)、[top-bar.ts](../src/tui/ui/top-bar.ts)、[format.ts](../src/tui/ui/format.ts) | `runInlineApp`、`SLASH_COMMANDS`、`suggestCommands`、`renderMarkdownLines`、`runTuiApp`、`renderTopBar`、`renderSquadStrip` | 默认 inline 对话 + 全套控制 `/` 命令选择器、零依赖终端 Markdown 渲染、全屏看板主控、顶栏与实时脉搏条 |
 | [src/tui/ui/chat-panel.ts](../src/tui/ui/chat-panel.ts)、[tree-panel.ts](../src/tui/ui/tree-panel.ts)、[stats-panel.ts](../src/tui/ui/stats-panel.ts)、[diff-panel.ts](../src/tui/ui/diff-panel.ts)、[receipt.ts](../src/tui/ui/receipt.ts) | `renderChatPanel`、`renderTreePanel`、`renderStatsPanel`、`renderDiffPanel`、`renderExitReceipt` | 四大看板面板（甲板/名单/统计/船舱）与退出账单回执 |
 
 共享类型按用途分组，所有名称都导出：
@@ -65,31 +65,36 @@
 
 | 文件 | 用途 / 修改时注意 |
 | --- | --- |
-| [package.json](../package.json) | private 包、Node >=22、ESM、CLI bin、3 个 exports（`.`/`./cli`/`./tui`）和 6 个 npm scripts；只有开发依赖 |
+| [package.json](../package.json) | Node >=22、ESM、CLI bin（`clawminions`）、`files` 发布白名单、3 个 exports（`.`/`./cli`/`./tui`）与构建/发布 scripts；只有开发依赖 |
 | [package-lock.json](../package-lock.json) | 精确依赖解析；依赖变更用 npm 更新，不手编锁文件 |
 | [tsconfig.json](../tsconfig.json) | ES2023 / NodeNext、strict/noUncheckedIndexedAccess、声明与 sourceMap；只 include `src/**/*.ts` |
-| [.gitignore](../.gitignore) | 忽略 node_modules/dist、私钥/本地配置/.env、.claw/日志及可选 Python 缓存；不是秘密脱敏或权限隔离 |
-| [claw.config.example.json](../claw.config.example.json) | 可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui": { "theme": "pink", "avatar": "kaomoji" }` 示例）；模型是占位值，价格 0，不是有效凭据或实际报价 |
-| [scripts/copy-assets.mjs](../scripts/copy-assets.mjs) | 编译后递归复制 src/prompts 到 dist/prompts；不复制配置 |
+| [.gitignore](../.gitignore) | 忽略 node_modules/dist/release/*.tgz、私钥/本地配置/.env、.claw/日志及可选 Python 缓存；不是秘密脱敏或权限隔离 |
+| [claw.config.example.json](../claw.config.example.json) | 单文件模式可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui"` 示例）；模型是占位值，价格 0 |
+| [scripts/copy-assets.mjs](../scripts/copy-assets.mjs) | 编译后递归复制 src/prompts 到 dist/prompts |
+| [scripts/build-bundle.mjs](../scripts/build-bundle.mjs) | 用 esbuild 生成零依赖单文件 ESM CLI 入口 `dist/bundle/clawminions.mjs` |
+| [scripts/build-release.mjs](../scripts/build-release.mjs) | 生成跨平台免安装发行包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz`（含 `clawminions.exe` 及示例模板） |
+| [scripts/install.ps1](../scripts/install.ps1)、[scripts/install.sh](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [experiments/offline-demo.ts](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 Runtime/工具/账本，不调 LLM |
 | [experiments/README.md](../experiments/README.md) | 实验运行、产物解释与尚未执行的真实模型任务卡 |
 | [tests/runtime.test.ts](../tests/runtime.test.ts) | 13 个纯运行时/自定义 Runner 测试 |
 | [tests/recovery.test.ts](../tests/recovery.test.ts) | 25 个失败恢复、预算折算、wait/spawn_team/standby/manager、跨进程 hydrate/continueRun、waitMode:any、热重配、递归 retire 与实时事件/用户插话测试 |
 | [tests/model.test.ts](../tests/model.test.ts) | 23 个适配器/runner 协议、SSE 流式与空闲超时重试、思考别名封装、`tool.start` 预发与 `ModelErrorKind` 分类、只读并发、缓存/推理 Token、折叠、JSON 修复、凭据掩码、截断自愈与多模态测试 |
 | [tests/workspace.test.ts](../tests/workspace.test.ts) | 7 个真实文件原子写/CRLF 区间读取/Shell/零重复拷贝 Git 快照（含保留配额与排除项）/noop 与 WorkspaceTracker CAS 冲突检测测试 |
-| [tests/composition.test.ts](../tests/composition.test.ts) | 13 个账本（含缓存折扣估价与 `onPersistState`）、严格配置校验、根 barrel、MCP stdio/HTTP 延迟激活、`workspace.denied`/`workspace.conflict`、`ClawPlugin` 扩展与 AcceptanceGate 测试 |
+| [tests/composition.test.ts](../tests/composition.test.ts) | 14 个账本（含缓存折扣估价与 `onPersistState`）、严格配置校验、根 barrel、MCP stdio/HTTP 延迟激活、`workspace.denied`/`workspace.conflict`、`ClawPlugin` 扩展、`org.spawn(stepBack)` 与 AcceptanceGate 测试 |
 | [tests/cli.test.ts](../tests/cli.test.ts) | 4 个编译 CLI + 本地 HTTP 端到端、`--opt=value`/`--`/`.env` 加载、`CliRuntimeBridge` 交互会话（含 `--plain`/`--plugin`）与启动前凭据检查测试 |
 | [tests/tui.test.ts](../tests/tui.test.ts) | 5 个 TUI 主题/头像/皮肤层叠、Store/Reducer/四面板 CJK 宽度对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性及 inline `/` 命令交互测试 |
-| [README.md](../README.md)、[docs/README.md](README.md) | 项目入口和文档导航；本手册、实现契约、3 个 reference 与原始设计组成完整文档集 |
+| [tests/productization.test.ts](../tests/productization.test.ts) | 4 个双层目录自动发现与旧配置迁移、零参数交互待命 + `/model` 联动 `onModelSwitch` 切换配套预算 + `/skill:<name>` + `/trace`、单文件 bundle 独立运行及多行粘贴折叠/历史/`@文件`/Markdown 测试 |
+| [README.md](../README.md)、[docs/README.md](README.md) | 项目入口和文档导航；本手册、实现契约、4 个 reference 与原始设计组成完整文档集 |
 
-`dist/`、`node_modules/`、`.claw/` 是生成物，不是额外源码。仓库提供根 API barrel [`src/index.ts`](../src/index.ts) 与按配置显式挂载的 MCP 桥接，没有隐式扫盘插件自动发现器或内置服务端/Web 包。
+`dist/`、`release/`、`node_modules/`、`.claw/` 是生成物，不是额外源码。仓库提供根 API barrel [`src/index.ts`](../src/index.ts)、双层配置与扩展自动发现（`~/.clawminions` + `<workspace>/.clawminions`），不包含内置服务端或 Web 包。
 
 ## 3. 从命令行到交付的调用链
 
-1. `main()` 解析参数并判定模式（`run` / `resume` / `watch` / `trace`）。`trace` 直接读取 `.claw/runs/<runId>/events.jsonl` 输出终端报告（及可选 `--html`）并退出 0；`watch` 调用 `watchRunTui()` 旁路轮询 `.claw/runs/<runId>` 或运行内置 `mock` 演示（传入 `--dump` 时渲染单视图并退出 0），不强制加载完整模型配置、不做 `preflight()`；`run`/`resume` 由 `loadConfig()` 从当前进程目录解析配置。
-2. 创建 `OpenAIAdapter(config.models, 重试/超时选项)` 并对**全部**别名调用 `preflight()`；有问题则抛错退出（码 1），此时尚未建任何运行文件。
-3. 生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`（并挂载 `run.log` 观察器，默认静默终端、`--verbose` 同步 `stderr`），写 `.claw/latest.json`。创建 `WorkspaceTracker`（`resume` 时从旧 `state.json` 恢复 `touchedByMinion`），组合 6 个 workspace 能力和 10 个 org 能力，snapshot 模式（CLI → config → noop）不是 noop 时再加 3 个快照能力；若存在 `bundle` 能力再追加 `cap.activate`。构造 `LlmRunner` 与 `Runtime`（`resume` 模式走 `Runtime.hydrate`）。
-4. 判定交互式前端：`useTui = Boolean((mainOptions.isTTY ?? (stdin.isTTY && stdout.isTTY)) && !plain && !verbose)`。启用时构建 `CliRuntimeBridge`（含帧 0 `earlyTuiEvents` 缓存与 `onPersistState` 推送），在 `runtime.start()` 前拉起 TUI 宿主（`mainOptions.tui` → 插件 `tuiHost` → 默认 `launchCliTui`）。默认进入 `inline` 对话流（历史写滚动区 + 底部输入/状态 + `/` 命令，支持 `--dashboard` 进入全屏四面板）。正常 `run` 读取 `prime.txt`（或自定义 `promptFile`），以 `name:'initial'`、`defaultModel`、全部已注册能力且 `delegable:true` 调 `start()`；`goal` 作为初始消息，由 `buildModelHints` 透传的别名提示与 `validModels` 自动提供给各级委派者。`resume` 模式直接调 `runtime.continueRun(input, options)`（交互 TUI 下若处于 `waiting`/`completed` 且未传追问文本，则先等待用户在界面中输入）。
+1. `main()` 解析参数并判定模式（`run` / `resume` / `watch` / `trace`）。`--help` / `--version` 直接打印并退出 0；`trace` 直接读取 `.claw/runs/<runId>/events.jsonl` 输出终端报告（及可选 `--html`）并退出 0；`watch` 调用 `watchRunTui()` 旁路轮询 `.claw/runs/<runId>` 或运行内置 `mock` 演示（传入 `--dump` 时渲染单视图并退出 0），不做 `preflight()`。
+2. `run`/`resume` 先加载 `<workspace>/.env`、进程 cwd `.env`（及未传 `--config` 时的 `~/.clawminions/.env`）。若未传 `--config`，`loadClawEnvironment()` 自动初始化并扫描 `~/.clawminions/` 与 `<workspace>/.clawminions/` 下的 `models/*.json`、`limits.json`、`settings.json`、`plugins/`、`mcp/` 与 `skills/`，应用已启用插件并触发 `onModelSwitch` 钩子；若显式传入 `--config <path>`，则严格只按该单文件配置与 `--plugin` 装配。
+3. 创建 `OpenAIAdapter(config.models, 重试/超时选项)`。非待命运行前对当前激活模型组全部别名调用 `preflight()`，缺凭据则直接报错退出（码 1）且不建运行目录；若在交互式 TTY 下零参数进入待命界面（`clawminions` 无目标文本），则先挂载 TUI 供用户执行 `/model`、`/budget`、`/reload` 等操作，待首次提交目标时再执行 `preflight()` 与初始化 `.claw/runs/<runId>/`。
+4. 实际启动运行时生成 runId，创建 `<workspace>/.claw/runs/<runId>/` 的 `FileTelemetry`（挂载 `run.log` 观察器，`--verbose` 同步 `stderr`），写 `.claw/latest.json`。创建 `WorkspaceTracker`（`resume` 时从旧 `state.json` 恢复 `touchedByMinion`），组合 6 个 workspace 能力、10 个 org 能力、可选 3 个快照能力、已启用技能存在时的 `skill.load`、MCP/插件能力及存在 `bundle` 时的 `cap.activate`，构造 `LlmRunner` 与 `Runtime`（`resume` 模式走 `Runtime.hydrate`）。
+5. 判定交互式前端：`useTui = Boolean((mainOptions.isTTY ?? (stdin.isTTY && stdout.isTTY)) && !plain && !verbose)`。启用时构建 `CliRuntimeBridge`（支持首帧事件回放、待命首轮启动、同窗口 `/new`、`/resume`、`/model`、`/budget`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace` 及插件自定义命令），默认挂载 `launchCliTui`。正常带目标 `run` 读取 `prime.txt`（单文件二进制内置兜底），以 `name:'initial'`、`defaultModel`、全部已注册能力且 `delegable:true` 调 `start()`。
 5. Runtime 从邮箱取出一批消息，在全局并发与 turn 预算内唤醒 Runner。同一成员一次最多一个 turn；无消息时睡眠，不定时调用模型。
 6. LlmRunner 将信箱消息转为 user 历史，每一步通过 `buildSystemPrompt` 生成静态 `messages[0]` 系统前缀（不随步数抖动以保活 KV Cache），通过 `buildStepContext` / `attachStepContext` 在 wire 尾部临时注入易变状态（`Live teammates`、`awaitedBy`、`budgetStatus`、`Final step`），并在超长历史时按固定步长折叠旧工具输出。Adapter 以默认 SSE 流式请求发送到兼容端点。
 7. 同一 assistant 回复中连续的 `readOnly: true` 工具调用并发执行，写或组织变更调用自然作为顺序屏障并保持原始 `toolCallId` 顺序；参数原生 `JSON.parse` 失败时先由 `repairJsonArguments` 兜底。Runtime 经 `context.invoke()` 检查当前授权，结果/错误写回历史；每步完成后调 `checkpoint()` 持久化 `state.json`。
@@ -118,27 +123,30 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `npm run typecheck` | `tsc --noEmit -p tsconfig.json`；检查 src，不包含 tests/experiments |
 | `npm test` | `tsx --test tests/*.test.ts`；测试/实验由 tsx 执行，不等于经过本项目 tsc include |
 | `npm run check` | typecheck 成功后运行 test |
-| `npm run build` | tsc 生成 dist 的 JS/声明/map，然后 copy-assets 复制提示词 |
+| `npm run build` | 清空 dist 后由 tsc 生成 JS/声明/map，复制提示词，并由 esbuild 生成单文件 `dist/bundle/clawminions.mjs` |
+| `npm run build:release` | 执行 `build` 并打包免安装发行目录与压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
 | `npm start -- ...` | tsx 执行 src/cli/index.ts，开发模式无需先 build |
 | `npm run demo -- [path]` | tsx 执行离线实验；可传一个输出目录位置参数 |
 
-编译后入口为 `node dist/cli/index.js ...`；package bin 名为 `clawminions`，包尚未发布，不应假设系统已全局安装该命令。
+编译后入口为 `node dist/cli/index.js ...` 或单文件 `node dist/bundle/clawminions.mjs ...`；可通过 `pwsh ./scripts/install.ps1`（或 `./scripts/install.sh` / `npm install -g .`）全局安装 `clawminions` 命令。
 
 ### 参数、路径与退出码
 
 支持四种子命令模式：
 
-- 主运行：`clawminions [options] [--] "goal"`
-- 断点续跑：`clawminions resume <runDir|state.json|latest> [options] [--] ["answer or follow-up"]`
+- 主运行（交互式 TTY 下省略 `"goal"` 即进入待命会话）：`clawminions [options] [--] ["goal"]`
+- 断点续跑：`clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]`
 - 终端观察/演示：`clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--no-bell] [--speed N] [--dump view]`
 - 轨迹诊断：`clawminions trace [runDir|latest] [--workspace path] [--html report.html]`
 
 | 参数 | 默认 / 语义 |
 | --- | --- |
-| `--help` / `-h` | 出现在任何位置即打印帮助并返回 0，不读取配置、不访问模型 |
-| `--config path` | `claw.config.local.json`；相对**进程 cwd**，不是 workspace |
+| `--help` / `-h` | 出现在 `--` 前任何位置即打印帮助并返回 0，不读取配置、不访问模型 |
+| `--version` / `-v` | 出现在 `--` 前任何位置即打印版本号并返回 0 |
+| `--model profile` | 指定使用 `~/.clawminions/models` 或 `<workspace>/.clawminions/models` 下的 `<profile>.json` 模型组 |
+| `--config path` | 显式指定单个 JSON 配置文件（相对**进程 cwd**）；传入时跳过 `~/.clawminions` 目录自动扫描，保持确定性单文件行为 |
 | `--workspace path` | 进程 cwd；相对路径用 resolve 变绝对路径，作为共享文件目录 |
-| `--snapshot noop\|git-shadow\|<plugin-mode>` | 覆盖 config.snapshot；否则配置，再否则 noop（支持插件注册的自定义快照模式） |
+| `--snapshot noop\|git-shadow\|<plugin-mode>` | 覆盖 `limits.json` / `config.snapshot`；缺省 `noop`（支持插件注册的自定义快照模式） |
 | `--max-tokens N` | 覆盖 `limits.maxTokens`（并按 80% 重算 `warnTokens`；`resume` 模式下也会传递为续跑预算上限） |
 | `--skin theme\|path` | 覆盖 TUI 主题（`reef` \| `pink` \| `yellow` \| `green` 或主题别名）或加载自定义皮肤 JSON 文件（`resolveSkin` 默认 `reef`） |
 | `--avatar preset` | 覆盖 TUI 头像预设（`kaomoji` \| `claw` \| `minimal` \| `none`，默认 `kaomoji`） |
@@ -147,14 +155,14 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--no-bell` | 禁用 `org.ask_user` 暂停时的终端响铃（`\x07`） |
 | `--speed N` | 仅 `watch mock` 模式：回放倍速（`Math.max(0.1, Number(value) || 1)`） |
 | `--dump inline\|chat\|tree\|stats\|diff\|receipt` | 仅 `watch` 模式：跑完数据流后向 stdout 打印单次静态渲染并退出 0 |
-| `--plugin path` | 可重复指定；动态加载扩展插件模块（在 `config.plugins` 之后按顺序执行） |
+| `--plugin path` | 可重复指定；动态加载扩展插件模块（在自动扫描插件与 `config.plugins` 之后按顺序执行） |
 | `--log path` | 额外将带时间戳的可读事件日志写入指定路径（默认始终写入 `.claw/runs/<runId>/run.log`） |
 | `--html path` | 仅 `trace` 模式：输出离线单文件 HTML 并发泳道与甘特报告 |
 | `--plain` | 即使处于交互式 TTY 且已注册 TUI 宿主，也强制禁用 TUI，保持纯文本静默输出（亦支持 `--plain=true\|false\|1\|0`） |
 | `--verbose` | 显式将实时事件流镜像输出到 stderr 并禁用 TUI（亦支持 `--verbose=true\|false\|1\|0`） |
 | 其他非选项参数 | 主运行用空格连接为 goal；`resume` 首项为 `<runDir\|state.json\|latest>`，其余连接为答复或新一轮目标；`watch`/`trace` 首项为可选目标 |
 
-支持 `--opt value` 与 `--opt=value` 两种写法，以及 `--` 结束选项解析（`--` 之后的 `--help` / `--verbose` 等均原样进入目标文本）；选项缺值报错，未知 `--*` 报错。除了 `-h`，单短横线文本并非统一短选项。主运行无目标时打印帮助、返回 1。
+支持 `--opt value` 与 `--opt=value` 两种写法，以及 `--` 结束选项解析（`--` 之后的 `--help` / `--verbose` 等均原样进入目标文本）；选项缺值报错，未知 `--*` 报错。非交互或 `--plain`/`--verbose` 下主运行无目标时打印帮助并返回 1；交互式 TTY 下无目标进入待命 TUI（未启动运行直接退出返回 0）。
 
 | 退出码 | 实际路径 |
 | --- | --- |
@@ -164,9 +172,18 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 
 SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式停止而非强杀。非交互澄清会明确提示续跑命令（`clawminions resume "<stateDirectory>" "<answer>"`）并退出 2；跨进程可通过 `clawminions resume` 恢复 `waiting` 澄清、`stopped` 提预算续跑或 `completed` 多轮续写。进入 start/run 的 try/finally 后会 finish 账本并输出 3 行精简摘要（`Summary` / `Log` / `State`）；在读配置、构造适配器或读 prompt 时提前失败，不保证产生完整 summary。
 
-## 5. 配置：类型、优先级与真实默认值
+## 5. 配置：双层目录中心、单文件模式与真实默认值
 
-定义见 [ClawConfig/loadConfig](../src/cli/config.ts)、[ModelConfig](../src/core/types/index.ts)，可复制[示例](../claw.config.example.json)。JSON 不是 YAML；CLI 启动时若进程 cwd 下存在 `.env`，会用 `node:util` `parseEnv` 自动加载（不覆盖已有环境变量）。
+支持两种配置入口（类型与解析见 [config.ts](../src/cli/config.ts)、[home.ts](../src/cli/home.ts)、[ModelConfig](../src/core/types/index.ts)）：
+
+1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）：
+   - `models/*.json`：每份 JSON 代表一套模型组（含 `defaultModel`、`models`、可选展示名 `name`/`description` 与插件可读元数据 `meta`；单别名时 `defaultModel` 可省略）；
+   - `limits.json`：独立共享的预算与运行上限（`limits`、`maxSteps`、超时/重试、`snapshot` 等，亦支持顶层扁平书写 `maxTokens` 等字段）；
+   - `settings.json`：持久化 `activeModelProfile`、`disabledPlugins`、`disabledMcp`、`disabledSkills`、`promptFile`；
+   - `plugins/`：扫描单文件 `*.{mjs,js,cjs,ts}` 或含 `package.json`/`index.*`/`plugin.*` 的一级子目录；
+   - `mcp/`：扫描 `mcp.json` 与 `mcp/*.json`（兼容单服务对象或 `{ mcpServers }`，支持 `${ENV}` 插值）；
+   - `skills/`：扫描 `skills/<name>/SKILL.md`（或 `<name>.md`），提取 YAML frontmatter 的 `name` 与必填 `description`。
+2. **显式单文件模式（传入 `--config <path>`）**：仅读取指定 JSON 文件（见[示例](../claw.config.example.json)），不扫描 `~/.clawminions/`，用于独立黑盒回归与脚本化确定性运行。
 
 | 字段 | 缺省行为 / 校验 |
 | --- | --- |
@@ -193,7 +210,7 @@ SIGINT 与 SIGTERM 均调 `runtime.stop('Interrupted by user')`，是合作式�
 | `snapshot` / `snapshotMaxCount` / `snapshotExclude` | `snapshot` 默认 `noop`（可选 `git-shadow`，CLI 参数优先）；`snapshotMaxCount` 控制保留快照目录数（默认 20，0 关闭自动 GC）；`snapshotExclude` 追加排除路径段名 |
 | `promptFile` | 可选自定义初始指令文件（非空字符串）；相对**进程 cwd**，不是配置所在目录或 workspace；默认按模块位置读 src/dist/prompts/prime.txt |
 | `mcpServers` | 可选对象；按服务键配置 `stdio`（`command`/`args?`/`env?`/`cwd?`）或 HTTP（`url`/`headers?`）MCP 服务端，默认作为 `deferred: true` 能力包挂载 |
-| `plugins` | 可选非空字符串数组；按顺序加载自定义 `ClawPlugin` 模块（相对/绝对路径或包名），显式声明而非隐式扫盘 |
+| `plugins` | 可选非空字符串数组；在单文件配置模式下按顺序显式加载自定义 `ClawPlugin` 模块（相对/绝对路径或包名；默认双层目录模式则自动扫描 `plugins/`） |
 | `ui` | 可选非数组 JSON 对象；`loadConfig` 原样透传给 `bridge.uiConfig`，由内置 TUI 按 `UserSkinConfig` 解析（`language`/`style`/`layout`/`theme`/`colors`/`avatar`/`charset`/`seals`/`behavior.labels`，优先级高于 `.claw/ui.json` 与 `~/.clawminions/ui.json`、低于 `--skin` 等 CLI 参数）。**`resolveSkin` 代码默认 `theme:'reef'`、`language:'zh'`、`style:'ship'`、`layout:'inline'`、`avatar:'kaomoji'`；`claw.config.example.json` 中显式配置 `"theme":"pink"` 作为定制示例** |
 
 Runtime limits 缺省是 `maxMinions:32`、`maxConcurrent:4`、`maxTurns:100`、`maxTokens:250000`、`warnTokens:floor(maxTokens*0.8)`、`maxDeadlockWakeups:1`。`loadConfig` 会拒绝顶层、`models[alias]`、`limits` 与 `mcpServers[name]` 中的未知配置键，防止拼写错误静默失效。maxMinions 含根与已退役成员，额度不因 retire 回补。maxTurns 在启动 turn 前计数，最后一个允许 turn 可以运行完。预算消耗将服务商已命中的 KV 缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确统计）。`warnTokens`（0 关闭）首次达到时发一次收尾提醒（总包已下放 `org.complete` 并休眠时直达活跃/等待中的交付负责人），并在 wire 尾部动态展示实时剩余额度（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`）。`maxTokens` 在 usage 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止；它不是调用前的费用硬限额，在途请求可能超出。
@@ -286,7 +303,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 ## 8. 测试与验收地图
 
-当前 7 个测试文件共 **90 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
+当前 8 个测试文件共 **95 个测试**；测试名是检索精确行为的入口，不代表穷举了所有输入或实际供应商兼容性。
 
 | 文件 / 数量 | 目标与主要边界 |
 | --- | --- |
@@ -294,9 +311,10 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 | [recovery.test.ts](../tests/recovery.test.ts) / 25 | 失败挂起/交还/dead letter、裁撤返还与 `recursive:true` 递归子树退役、预算收尾、暂停续跑、死锁名单；唤醒内实时预警与中途 checkpoint；`org.wait` 批量汇入/多级递归与叶子自动交付；`org.spawn_team`、`waitFor`/`waitMode:"any"`、`start:"standby"`、`manager` 移交与退居二线预算路由；`Runtime.hydrate` + `continueRun`；KV 缓存 `0.2x` 预算加权；`org.configure` 保留 `parentId` 与 `reconcileIdleWaiters`；`runtime.start`/根 `minion.spawn`/`user.question.interrupted`/`user.resume.answer`/`wait.settled`/`budget.tokens` 与运行中非打断式 `sendFromUser` |
 | [model.test.ts](../tests/model.test.ts) / 23 | 本地假 HTTP 往返、可读 wire 工具名与别名路由；用户自定义分级别名封装思考等级与 `requestOptions`；`tool.start` 预发信号与 `ModelErrorKind` 错误分类；坏 JSON/未知工具反馈与 `repairJsonArguments` 修复；未知 alias/HTTP 诊断、HTML 错误页精简与 API Key/Bearer 凭据掩码；`finish_reason=length` 截断用量记账与分块自愈；多模态 `contentParts` 往返；524/单次超时/`streamIdleTimeoutMs` 流空闲假死重试与退避中断；preflight；部分历史/停滞/语义 `error_loop` 暂停；SSE 流式重组与 `reasoning_content` 同轮回传；固定步长 `compactWireHistory`；静态 `buildSystemPrompt` + wire 尾态；`cachedInputTokens`/`reasoningTokens` 解析；连续只读工具并发 + 写屏障 |
 | [workspace.test.ts](../tests/workspace.test.ts) / 7 | 真实临时文件原子写/精确编辑/区间读取/CRLF 归一化与无换行末行/头尾截断；shell 输出/超时/abort；脏 tracked/staged/untracked 零重复拷贝 Git 快照（含 CRLF 字节保真、`maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）保持 HEAD/branch/index；unborn Git、非 Git fallback、noop；`WorkspaceTracker` 跨成员 CAS 乐观冲突检测与改动文件追踪 |
-| [composition.test.ts](../tests/composition.test.ts) / 13 | 账本 usage 单计、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`）；根 SDK barrel 导出；零依赖 MCP stdio/HTTP 桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`、`writablePaths` 与 `AcceptanceGate` |
+| [composition.test.ts](../tests/composition.test.ts) / 14 | 账本 usage 单计、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`）；根 SDK barrel 导出；零依赖 MCP stdio/HTTP 桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`org.spawn(stepBack)`、`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`、`writablePaths` 与 `AcceptanceGate` |
 | [cli.test.ts](../tests/cli.test.ts) / 4 | before hook 编译 dist 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、latest.json、state/events/summary 与 16 个默认工具；`--opt=value`、`--` 结束选项与 `.env` 自动加载；`CliRuntimeBridge` 异步首帧事件回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级；缺凭据变量时退出 1 且不建 .claw |
 | [tui.test.ts](../tests/tui.test.ts) / 5 | `reef`/`pink`/`yellow`/`green` 主题、同 `runId` 确定性 `kaomoji` 头像与自定义皮肤覆盖；Store/Reducer/状态水合/阻塞链检测及四面板 CJK/ANSI 列宽对齐；编译 CLI `watch mock --dump stats` 全内置主题验证；`zh`/`en` × `ship`/`plain` 文案包完整性与 `Phrase` 语言无关渲染（错误括号保留原文）；`inline` 布局滚动区写入、`/` 模糊命令提示、选项选择器、dashboard 浮层及 `.claw/.style-tip` 首次提示 |
+| [productization.test.ts](../tests/productization.test.ts) / 4 | `~/.clawminions` + `.clawminions` 双层自动发现、旧本地配置平滑迁移、`skill.load` 与静态提示词隔离、MCP `${ENV}` 插值；零参数交互待命 TUI、`/model` 触发插件 `onModelSwitch` 联动切换配套预算 JSON、插件自定义斜杠命令、`/skill:<name>` 点名执行与 `/trace` 导出；单文件 bundle `clawminions.mjs` 独立端到端交付；`LineEditor` 多行粘贴折叠/输入历史/`@文件`补全与零依赖 Markdown 渲染 |
 
 建议改动后运行 `npm run check && npm run build`，再跑 `npm run demo`；改 CLI 或 TUI 还查 `node dist/cli/index.js --help` 与 `node dist/cli/index.js watch mock --dump inline`。测试会建临时文件/运行 shell/Git，但不需要真实密钥。CLI 测试本身也运行 tsc，不改变“项目 typecheck 只 include src”的事实。
 
@@ -308,7 +326,7 @@ Runtime 自己的总预算与 FileTelemetry 不应混淆：Runtime 先从 model 
 
 1. 在 `src/capabilities/<name>/index.ts` 返回 `Capability`（或数组），只导入共享类型；用 `execute(args, context)` 访问 workspace/signal/runtime/emit。
 2. 为模型写清 JSON schema，也在 execute 中显式校验实际输入。不要假设 schema 自动执行；IO 要有输出/超时/取消边界。
-3. 在 CLI 的 capabilities 数组显式装配；目前没有插件自动发现。CLI 会给根全部注册能力，若希望更少授权需改装配策略并测试。
+3. 可在 CLI 内置数组中装配，或封装为 `ClawPlugin` 放入 `~/.clawminions/plugins/`（或 `<workspace>/.clawminions/plugins/`）自动加载。CLI 会给根全部注册能力，若希望更少授权需改装配策略并测试。
 4. 为子成员安排 `{name,delegable}`；只有上游可转授时才能赋予下游，注册不代表全员可用。
 5. 在对应 tests 添加成功/坏参数/未授权/取消用例；若发新事件，同时核对账本是否识别。
 
@@ -348,14 +366,14 @@ export const echoCapability: Capability = {
 
 ### 9.3 添加模型供应商 / 快照 / 遥测 / 统一插件（`ClawPlugin`）
 
-- **统一插件与前端宿主（[`src/host/index.ts`](../src/host/index.ts) 与 [`src/tui/index.ts`](../src/tui/index.ts)）：**通过 `config.plugins`、`--plugin <path>` 或 `main(args, { plugins, tui })` 显式挂载 `ClawPlugin`（`setup(api)` 函数或 `{ name, setup }` 对象，可选返回清理回调）。`ClawPluginAPI` 暴露 `addCapability`（带 `bundle` 时默认 `deferred`，可设 `{ immediate: true }`）、`setModelAdapter`、`setRunner`、`addSnapshotMode`、`onEvent`、`onState` 与 `setTuiHost(bridge => ...)`。未注册自定义 `tuiHost` 时，交互式 TTY 默认挂载内置 `launchCliTui`；可通过 `createTuiPlugin(skinOverrides)`、`registerTheme(palette)`、`AvatarProvider`、`~/.clawminions/ui.json`、`<workspace>/.claw/ui.json`、`config.ui` 或 `--skin` 定制界面（详见[终端界面参考](reference/TUI.md)）；非 TTY、`--plain` 或 `--verbose` 下自动退回静默纯文本 CLI。
+- **统一插件与前端宿主（[`src/host/index.ts`](../src/host/index.ts) 与 [`src/tui/index.ts`](../src/tui/index.ts)）：**支持放入 `~/.clawminions/plugins/`、`<workspace>/.clawminions/plugins/` 自动发现，或经 `config.plugins`、`--plugin <path>`、`main(args, { plugins, tui })` 挂载 `ClawPlugin`（`setup(api)` 函数或 `{ name, setup }` 对象，可选返回清理回调）。`ClawPluginAPI` 暴露 `addCapability`（带 `bundle` 时默认 `deferred`，可设 `{ immediate: true }`）、`addCommand`（向 TUI 注册自定义斜杠命令）、`onModelSwitch`（在启动激活或执行 `/model` 切换时回调 `{ profile, getLimits, setLimits, loadLimitsFile }`，支持按模型组 `meta` 联动切换自定义预算 JSON）、`setModelAdapter`、`setRunner`、`addSnapshotMode`、`onEvent`、`onState` 与 `setTuiHost(bridge => ...)`。未注册自定义 `tuiHost` 时，交互式 TTY 默认挂载内置 `launchCliTui`；非 TTY、`--plain` 或 `--verbose` 下自动退回静默纯文本 CLI。
 - **模型：**实现 `ModelAdapter.complete(ModelRequest):Promise<ModelResponse>`，输入是内部别名、ChatMessage、CapabilityDefinition、可选 signal；输出必须是 assistant 消息和完整 Usage。供应商格式/工具名转换留在 adapter，signal/响应大小/错误诊断也由实现负责。把新 adapter 传给 LlmRunner（或经 `api.setModelAdapter` 注入）；不要为多模型引入固定角色档位。
 - **快照：**实现 `SnapshotAdapter.capture/diff/restore` 后传给 createOrgCapabilities（或经 `api.addSnapshotMode` 注册自定义模式名）。该接口本身不负责 history，org.restore 完成文件恢复后才调用 Runtime.resetHistory。说明真实恢复范围、排除项、持久化与外部副作用边界，并测试恢复前的权限校验。
 - **遥测：**实现 `Telemetry.emit(event)` 可换日志接收器；`persistState` 是 RuntimeOptions 的独立可选回调（`FileTelemetry` 支持 `onPersistState` 同步转发内存快照），不是 Telemetry 接口方法。不要把异步持久化失败误认为普通遥测可忽略错误。
 
 ## 10. 已知限制与证据边界
 
-- 内置实时 Web UI 未实现（已有 `clawminions trace --html` 离线甘特报告与内置零依赖终端 TUI）；刻意不做远程调度、多租户或隐式扫盘插件自动发现（MCP 通过 `mcpServers` 显式挂载并默认延迟激活）。
+- 内置实时 Web UI 未实现（已有 `clawminions trace --html` / `/trace` 离线甘特报告与内置零依赖终端 TUI）；刻意不做远程调度或多租户。显式传入 `--config <path>` 时跳过 `~/.clawminions/` 自动扫描，以保证自动化回归环境的纯净确定性。
 - `clawminions watch <runDir>` 为只读轮询（200ms 间隔），不支持直接回复澄清或继续追单（需通过 `clawminions resume`）；`watch mock` 为内置离线脚本剧本；`inline` 中执行 `/style`、`/language`、`/theme` 会写入 `~/.clawminions/ui.json`，且首次打开某工作区会在 `.claw/.style-tip` 写入提示标记。
 - `OpenAIAdapter` 默认 SSE 流式（含 `streamIdleTimeoutMs` 空闲超时重试、多模态 `contentParts`、错误凭据掩码与 `finish_reason=length` 用量记账），但不引入重型官方 SDK 或本地分词器；取消依赖 `AbortSignal`。兼容性以端点实际行为为准。
 - `clawminions resume`（`Runtime.hydrate` + `continueRun`）可跨进程恢复 `state.json` 中的成员历史、`waitStates`、`acceptanceGate` 与 `touchedByMinion`，但不保证恢复崩溃瞬间尚未落盘的在途请求或进程外副作用；没有分布式/事务型 outbox。

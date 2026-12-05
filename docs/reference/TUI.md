@@ -1,6 +1,6 @@
 # 终端界面与 CLI 交互前端参考
 
-本文以当前源码（`v0.0.19`）为准，描述零运行时依赖的终端界面（`src/tui/`）、CLI `watch` 子命令及交互式 TTY 宿主接入边界。**本模块全部文案、主题、头像与布局均为纯前端展示，不进入模型请求/响应历史，也不写入 `.claw` 运行账本。**
+本文以当前源码（`v0.1.0`）为准，描述零运行时依赖的终端界面（`src/tui/`）、CLI `watch` 子命令及交互式 TTY 宿主接入边界。**本模块全部文案、主题、头像与布局均为纯前端展示，不进入模型请求/响应历史，也不写入 `.claw` 运行账本。**
 
 ## 1. 设计边界与公开入口
 
@@ -33,31 +33,32 @@ saveUserPreference(patch: Pick<UserSkinConfig, 'language' | 'style' | 'theme'>, 
 registerTheme(palette: ThemePalette): void
 ```
 
-## 2. 模块分层（`src/tui/` 共 29 个文件）
+## 2. 模块分层（`src/tui/` 共 30 个文件）
 
 | 分层 | 文件 | 核心职责 |
 | --- | --- | --- |
 | 入口 | [`index.ts`](../../src/tui/index.ts) | 公共导出、默认宿主 `launchCliTui`、`watchRunTui` 离线/旁路观察与 `--dump` 静态渲染 |
 | 终端底座 | [`term/ansi.ts`](../../src/tui/term/ansi.ts) | `detectColorDepth`（`truecolor`/`256`/`16`/`none`，支持 `NO_COLOR`/`FORCE_COLOR`/`COLORTERM`/`WT_SESSION`）与 `Styler` |
 |  | [`term/width.ts`](../../src/tui/term/width.ts) | 基于 `Intl.Segmenter('zh-CN', { granularity: 'grapheme' })` 的 CJK/Emoji/ANSI 精确列宽计算、`truncateAnsi`/`wrapAnsi`/`joinColumns` |
-|  | [`term/keys.ts`](../../src/tui/term/keys.ts) | `KeyParser`（方向键/功能键/Ctrl 组合/Bracketed Paste `\x1b[200~`）与字素级 `LineEditor` |
+|  | [`term/keys.ts`](../../src/tui/term/keys.ts) | `KeyParser`（方向键/功能键/Ctrl 组合/`Alt+Enter` 换行/保留换行的 Bracketed Paste）与字素级 `LineEditor`（长粘贴折叠、输入历史、`@文件` 替换） |
 |  | [`term/inline-screen.ts`](../../src/tui/term/inline-screen.ts) | 默认 `inline` 屏驱动：将历史条目追加至终端普通滚动区，原地重绘底部交互/状态行并将硬件光标停在输入位（适配中文 IME），使用 CSI 2026 同步帧 |
 |  | [`term/screen.ts`](../../src/tui/term/screen.ts) | 全屏 `DifferentialScreen`（备用缓冲区 `\x1b[?1049h`、逐行 Diff 刷屏、CSI 2026、`encodeOsc7501` 与窗口标题） |
 | 皮肤与文案 | [`skin/types.ts`](../../src/tui/skin/types.ts) | `UiSkin`、`UserSkinConfig`、`ThemePalette`、`AvatarProvider`、`GlyphSet`、`AuthoritySeals`、`UiBehaviorConfig`、`UiLayout` |
 |  | [`skin/presets.ts`](../../src/tui/skin/presets.ts) | `BUILTIN_THEMES`（`reef`/`pink`/`yellow`/`green`）、`registerTheme`、漂浮小船动画 `brandFrames`、Unicode/ASCII 字形与 4 种头像预设 |
-|  | [`skin/loader.ts`](../../src/tui/skin/loader.ts) | `loadUserSkinConfig`、`mergeSkinLayers`、`resolveSkin`、`withWords`、`detectCharset`、`saveUserPreference` |
+|  | [`skin/loader.ts`](../../src/tui/skin/loader.ts) | `loadUserSkinConfig`、`mergeSkinLayers`、`resolveSkin`、`withWords`、`detectCharset`、`saveUserPreference`（支持 `CLAWMINIONS_DIR` 与 `.clawminions/ui.json`） |
 |  | [`i18n/words.ts`](../../src/tui/i18n/words.ts) | `zh`/`en` × `ship`/`plain` 四套展示文案包、`WORD_PACKS`、`buildWords`、`tr`、`parseLanguage`/`parseStyle` |
 | 模型与状态 | [`model/view-model.ts`](../../src/tui/model/view-model.ts) | `RunView`、`Member`、`ConvItem`、`Phrase`（语言无关展示短语）、`GateView`、`SpanView` |
 |  | [`model/tree.ts`](../../src/tui/model/tree.ts) | `buildForest`、`flattenForest`（支持 `all`/`active`/`attention`/`retired` 筛选）、`traceWaitChain`（阻塞链与环检测） |
 |  | [`adapter/raw-event.ts`](../../src/tui/adapter/raw-event.ts) | 事件与模型单价输入契约（`RawEvent`、`Prices`） |
 |  | [`adapter/reduce.ts`](../../src/tui/adapter/reduce.ts) | `reduce(view, event, prices)` 将所有 `RuntimeEvent` 归约为 `RunView`、费用/缓存节省额与语言无关的 `Phrase` |
 |  | [`adapter/state.ts`](../../src/tui/adapter/state.ts) | `hydrateFromState(view, state)` 从 `state.json` 或 `onPersistState` 快照补全组织、`waitStates`、`touchedByMinion` 与门禁 |
-|  | [`state/store.ts`](../../src/tui/state/store.ts) | 带节流（实时 60ms / `launchCliTui` 50ms / `--dump` 10ms）与 `flush()` 的单向状态容器 |
-| 数据源 | [`source/types.ts`](../../src/tui/source/types.ts) | `RunSource` 统一接口（`start`/`stop` 及可选 `reply`/`followUp`/`sendNote`） |
+|  | [`state/store.ts`](../../src/tui/state/store.ts) | 带节流（实时 60ms / `launchCliTui` 50ms / `--dump` 10ms）、`reset`、`setPrices` 与 `flush` 的单向状态容器 |
+| 数据源 | [`source/types.ts`](../../src/tui/source/types.ts) | `RunSource` 统一接口（`start`/`stop` 及待命/回复/追单/插话/模型与预算切换/扩展启停/热重载钩子） |
 |  | [`source/bridge-source.ts`](../../src/tui/source/bridge-source.ts) | `BridgeSource`（`hosted: true`），对接同进程 `CliRuntimeBridge` |
 |  | [`source/telemetry-source.ts`](../../src/tui/source/telemetry-source.ts) | `TelemetrySource`（`hosted: false`），200ms 只读轮询 `.claw/runs/<runId>/events.jsonl` 与 `state.json`，含 `resolveWatchRunDir`/`loadOptionalPrices` |
 |  | [`source/mock-source.ts`](../../src/tui/source/mock-source.ts) | `MockSource` 内置双轮演示剧本（含 `spawn_team`、门禁、写入越界与澄清提问，免 API Key） |
-| 视图与控制器 | [`ui/inline.ts`](../../src/tui/ui/inline.ts) | 默认 `inline` 布局、`SLASH_COMMANDS`、模糊匹配与选项选择器、`renderInlineTranscript`、`.claw/.style-tip` |
+| 视图与控制器 | [`ui/inline.ts`](../../src/tui/ui/inline.ts) | 默认 `inline` 布局、全套控制 `SLASH_COMMANDS`、`@文件` 补全、`!命令` 执行、`renderInlineTranscript`、`.claw/.style-tip` |
+|  | [`ui/markdown.ts`](../../src/tui/ui/markdown.ts) | 零依赖终端 Markdown 排版器（标题、代码块边框、引用、列表、行内代码与加粗） |
 |  | [`ui/controller.ts`](../../src/tui/ui/controller.ts) | 全屏 `dashboard` 主控制器（`runTuiApp`，支持独立运行与从 `inline` 以 `embedded: true` 浮层打开） |
 |  | [`ui/top-bar.ts`](../../src/tui/ui/top-bar.ts) | 路径优先顶栏（工作区路径、小船图标、轮次 `R2`、运行状态、耗时/费用/预算% 与四页签） |
 |  | [`ui/format.ts`](../../src/tui/ui/format.ts) | 成员状态/头像/事实交付印章 `⚑`、大副活动态与单行班子脉搏条 `renderSquadStrip` |
@@ -155,8 +156,8 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 
 `loadUserSkinConfig` 按以下顺序合并（后者覆盖前者）：
 
-1. `~/.clawminions/ui.json`（用户全局偏好；`inline` 中执行 `/style`、`/language`、`/theme` 时由 `saveUserPreference` 自动写入，保留其他字段）
-2. `<workspace>/.claw/ui.json`（工作区局部覆盖）
+1. `~/.clawminions/ui.json`（用户全局偏好，受 `CLAWMINIONS_DIR` 覆盖；`inline` 中执行 `/style`、`/language`、`/theme` 时由 `saveUserPreference` 自动写入，保留其他字段）
+2. `<workspace>/.claw/ui.json` 与 `<workspace>/.clawminions/ui.json`（工作区局部覆盖，后者优先）
 3. `claw.config.json` 中的 `"ui"` 字段（`cli/config.ts` 允许任意非数组 JSON 对象透传）
 4. CLI 显式选项：`--skin <theme|path>`、`--avatar <preset>`、`--ascii`/`--unicode`、`--no-bell`、`--dashboard`
 

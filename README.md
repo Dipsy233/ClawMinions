@@ -2,7 +2,7 @@
 
 > **你只管给目标，剩下的交给总包去招兵买马、分权放权——拉起一群“小喽喽”把活干完。**
 
-**ClawMinions（虾兵蟹将）** 是一个已有 **TypeScript / Node.js 22+ 可运行 MVP** 的动态多智能体（Multi-Agent）编排框架。当前实现覆盖薄内核、动态递归分权、邮箱调度、OpenAI 兼容工具循环、按需延迟加载的零依赖 MCP 桥接、统一插件宿主（`ClawPlugin` / `CliRuntimeBridge`）、CLI 与零依赖交互式终端界面（TUI）、工作区、零拷贝 Git 快照与文件账本；不包含内置 Web UI。
+**ClawMinions（虾兵蟹将）** 是一个已有 **TypeScript / Node.js 22+ 可运行发行版（`v0.1.0`）** 的动态多智能体（Multi-Agent）编排框架。当前实现覆盖薄内核、动态递归分权、邮箱调度、OpenAI 兼容工具循环、按需延迟加载的零依赖 MCP 桥接、按需加载的 `SKILL.md` 技能体系、统一插件宿主（`ClawPlugin` / `CliRuntimeBridge`）、双层配置与扩展自动发现（`~/.clawminions` + 项目 `.clawminions`）、CLI 与零依赖交互式终端界面（TUI）、工作区、零拷贝 Git 快照、文件账本以及独立可执行包 / npm 分发体系；不包含内置 Web UI。
 
 下文的理念与例子说明项目方向，不意味着所有远期设想均已落地。先运行可从 [MVP 快速开始](#mvp-quickstart) 入手；查源码从[开发指南](docs/DEVELOPER_GUIDE.md)和[文档导航](docs/README.md)入手。
 
@@ -202,7 +202,7 @@ clawminions watch mock --dashboard  # 全屏多面板看板
 clawminions trace latest --html report.html
 ```
 
-配置中的 `apiKeyEnv` 指定读取哪个环境变量（自动加载当前目录 `.env`，不覆盖已有环境变量；本地无认证兼容服务可省略）。CLI 支持 `--opt=value`、`--` 结束选项模式、`--plugin <path>` 显式加载扩展模块、`--skin <reef|pink|yellow|green|path>` / `--avatar <kaomoji|claw|minimal|none>` / `--ascii` / `--unicode` / `--no-bell` / `config.ui` / `.claw/ui.json` / `~/.clawminions/ui.json` 个性化皮肤（含 `language: zh|en`、`style: ship|plain`、`layout: inline|dashboard`，仅影响界面显示，不进入模型输入输出）、`--dashboard` 全屏看板、`watch --speed N` / `--dump <view>` 与 `--plain` 强制纯文本静默模式，启动时会先静态校验配置字段并检查**所有**模型别名引用的环境变量，缺任何一个都直接退出（退出码 1），不建运行目录、不访问模型；这只是存在性检查，不验证密钥是否有效。Git 默认忽略 `claw.config.local.json`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"`（或插件注册的自定义模式）或传 `--snapshot git-shadow`。若在配置中声明 `mcpServers`（支持 `stdio` 与 Streamable HTTP），工具默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销。交互式 TTY 默认启用零依赖终端界面（详见[终端界面参考](docs/reference/TUI.md)）：对话直接写入终端滚动区，底部一行输入与状态，其他视图走 `/` 命令（支持同进程澄清答复、运行中无损插话、交付后原班热缓存追单；`/style`、`/language`、`/theme` 即时切换并记住偏好）；`--dashboard` 保留全屏多面板看板（`Tab` 切页）；传入 `--plain`、`--verbose` 或在非 TTY 子进程环境下自动退化为静默纯文本输出（仅输出澄清提问、最终交付正文和 3 行摘要），带时间戳的可读事件流始终落盘至 `.claw/runs/<runId>/run.log`（可用 `--log <path>` 额外同步）；`--help` 不访问模型。
+配置中的 `apiKeyEnv` 指定读取哪个环境变量（自动加载当前工作区 `.env` 与 `~/.clawminions/.env`，不覆盖已有环境变量；本地无认证兼容服务可省略）。未传 `--config` 时，CLI 自动扫描 `~/.clawminions/` 与当前项目 `.clawminions/` 下的 `models/*.json`、`limits.json`、`settings.json`、`plugins/`、`mcp/` 与 `skills/`，仅对**当前选中的模型组**做凭据存在性检查（其他未激活 JSON 缺环境变量不阻断启动；零参数交互待命进入时更允许先用 `/model` 切换或 `/reload` 刷新后再发任务）；显式传入 `--config <path>` 时走确定性单文件模式，启动前检查该文件内全部模型别名的环境变量。Git 默认忽略 `claw.config.local.json`、`release/`、`*.tgz`、`.env` / `.env.*`（`.env.example` 例外）和 `.claw/`，勿把凭据写入公开示例。默认 `snapshot: "noop"`，此时不向模型提供快照工具；需要工作区回退时显式选择 `"git-shadow"`（或插件注册的自定义模式）或传 `--snapshot git-shadow`。MCP 工具默认以 `deferred: true` 能力包挂载，未激活前零 Schema Token 开销；`skills/` 下的 `SKILL.md` 仅向持有 `skill.load` 的成员展示名称与简介，正文按需读取。交互式 TTY 默认启用零依赖终端界面（详见[终端界面参考](docs/reference/TUI.md)）：支持无参数直接进入待命会话、多行粘贴折叠、`@文件` 补全、`!命令` 执行、运行期小队实时脉搏条、Markdown 排版以及 `/model`、`/budget`、`/stop`、`/new`、`/resume`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace`、`/style`、`/language`、`/theme` 等完整斜杠命令；`--dashboard` 保留全屏多面板看板（`Tab` 切页）；传入 `--plain`、`--verbose` 或在非 TTY 子进程环境下自动退化为静默纯文本输出（仅输出澄清提问、最终交付正文和 3 行摘要），带时间戳的可读事件流始终落盘至 `.claw/runs/<runId>/run.log`（可用 `--log <path>` 额外同步）；`--help` / `--version` 不访问模型。
 
 ### 真实黑盒测试环境（独立仓库 `clawminionstest`）
 

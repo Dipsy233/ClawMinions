@@ -1,6 +1,6 @@
 # Core Runtime 开发参考
 
-本文以当前源码（`v0.0.19`）为准，描述无 provider SDK、文件系统或进程依赖的核心调度层。实现入口：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)；边界类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。核心行为由 [`tests/runtime.test.ts`](../../tests/runtime.test.ts)、[`tests/recovery.test.ts`](../../tests/recovery.test.ts) 与 [`tests/composition.test.ts`](../../tests/composition.test.ts) 覆盖。
+本文以当前源码（`v0.1.0`）为准，描述无 provider SDK、文件系统或进程依赖的核心调度层。实现入口：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)；边界类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。核心行为由 [`tests/runtime.test.ts`](../../tests/runtime.test.ts)、[`tests/recovery.test.ts`](../../tests/recovery.test.ts) 与 [`tests/composition.test.ts`](../../tests/composition.test.ts) 覆盖。
 
 ## 边界类型
 
@@ -18,7 +18,7 @@
 - `teamSummary?()`：存在其他存活成员时返回单行同伴状态摘要（含 `contact` 标记与多轮恢复后的文件归属）；
 - `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
 - `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`，未超预警线前返回 `undefined`）；
-- `availableModels?`、`modelHints?`、`deferredBundles?`、`acceptanceGate?`。
+- `availableModels?`、`modelHints?`、`deferredBundles?`、`availableSkills?`、`acceptanceGate?`。
 
 `RunnerResult` 可返回 `text`、完整 `history`、`usage`，以及 `error`（本次 wake 失败，但返回的 history/usage 有效）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
 
@@ -33,12 +33,13 @@ new Runtime({
   limits?: RuntimeLimits,
   validModels?: string[],
   modelHints?: Record<string, string>,
+  availableSkills?: Array<{ name: string; description: string }>,
   touchedFiles?: (minionId: string) => string[],
   persistState?: (state: JsonObject) => void | Promise<void>,
 })
 ```
 
-`Runtime` 实现 `RuntimePort`：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
+`Runtime` 实现 `RuntimePort`（另提供宿主级 `getLimits()` 与交互轮次间热更新 `updateConfig({ defaultModel?, validModels?, modelHints?, availableSkills?, limits? })`）：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
 
 只能 `start(spec)` 一次。它验证 spec（含可选 `validModels` 校验）、展开 `bundle:<name>` 授权，创建唯一初始 minion（没有 `parentId`），发出带 `{goal, limits}` 的 `runtime.start` 与根成员的 `minion.spawn`（`parentId: null`，含 `name`/`capabilities`/`instructionsPreview`），并投递一条 `user` 初始消息：`initialMessage` 或 `Begin the task described in your instructions.`。根与子使用同一种 Minion 类型和运行机制，可各自选择不同模型；差异仅来自根的初始状态。初始 spec 不能带 contacts，因为此时没有已知端点。
 
