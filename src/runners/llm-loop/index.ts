@@ -56,14 +56,14 @@ export function buildSystemPrompt(
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
       ? (hasTeam
-          ? ' Use org.spawn_team({ brief, members, gate?, stepBack: true }) for multi-member crews; when a downstream member owns org.complete, pass stepBack: true instead of calling org.wait.'
-          : ' When delegating org.complete, pass stepBack: true instead of calling org.wait.')
+          ? ' Prefer org.spawn_team({ brief, members, gate?, stepBack: true }) so peers auto-connect and coordinate directly via waitFor / org.send; when a teammate owns org.complete, pass stepBack: true instead of acting as a central org.wait relay (never call org.wait after delegating org.complete).'
+          : ' When delegating org.complete via org.spawn, pass stepBack: true instead of calling org.wait.')
       : '';
     const waitHint = has('org.wait')
-      ? ` Pair ${hasTeam ? 'org.spawn_team / org.spawn' : 'org.spawn'} with org.wait (mode: "all" | "any") when you need sub-results before continuing.`
+      ? ` Pair ${hasTeam ? 'org.spawn / org.spawn_team' : 'org.spawn'} with org.wait (mode: "all" | "any") only when awaiting scout or rework findings needed for your own next step.`
       : '';
     protocol.push(
-      `Delegation: Give each member a clear scope, minimal capabilities (delegable defaults false), writablePaths to isolate concurrent file writers, and a suitable alias from Available model aliases.${handoffHint}${waitHint}`,
+      `Delegation: Orient briefly rather than pre-reading every sub-unit yourself. Give each member a focused scope, minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn to sub-leads when multi-domain hierarchy fits), writablePaths to isolate concurrent file writers, and a suitable alias from Available model aliases.${handoffHint}${waitHint}`,
     );
   }
 
@@ -282,16 +282,19 @@ function argumentsObject(call: ToolCall, onRepaired?: () => void): JsonObject {
   try {
     args = JSON.parse(call.arguments);
   } catch (error) {
+    const truncHint = call.arguments.length > 2_000 && !/[}\]]\s*$/.test(call.arguments)
+      ? ' Tool arguments appear truncated mid-stream (likely output token limit); write a more concise payload or split into smaller workspace.edit steps.'
+      : ' Retry with a JSON object matching the tool schema.';
     const repaired = repairJsonArguments(call.arguments);
     if (repaired !== undefined) {
       try {
         args = JSON.parse(repaired);
         onRepaired?.();
       } catch {
-        throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}. Retry with a JSON object matching the tool schema.`);
+        throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}.${truncHint}`);
       }
     } else {
-      throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}. Retry with a JSON object matching the tool schema.`);
+      throw new Error(`Invalid JSON arguments for ${call.name}: ${errorText(error)}.${truncHint}`);
     }
   }
   if (typeof args !== 'object' || args === null || Array.isArray(args)) {
