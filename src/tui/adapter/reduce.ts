@@ -699,19 +699,17 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
 
     case 'budget.warning':
       v.budget.warned = true;
-      v.budget.warn = Number(d.warnTokens) || v.budget.warn;
-      v.budget.max = Number(d.maxTokens) || v.budget.max;
-      if (Number(d.used)) v.budget.used = Number(d.used);
+      if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
+      if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
+      if (typeof d.used === 'number') v.budget.used = d.used;
       say('warn', phrase('evt.budgetWarn', { used: str(d.used), max: str(d.maxTokens) }));
       break;
 
     case 'budget.tokens':
-      v.budget.max = Number(d.maxTokens) || v.budget.max;
+      if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
       if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
       if (typeof d.used === 'number') v.budget.used = d.used;
-      if (d.exhausted === true || (v.budget.max && v.budget.used >= v.budget.max)) {
-        v.budget.exhausted = true;
-      }
+      v.budget.exhausted = d.exhausted === true || (Boolean(v.budget.max && v.budget.max > 0) && v.budget.used >= v.budget.max!);
       break;
 
     case 'snapshot.created':

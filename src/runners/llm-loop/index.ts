@@ -443,28 +443,50 @@ export function compactWireHistory(
 }
 
 export interface LlmRunnerOptions {
-  /** Model requests per wake. Default 25. */
+  /** Model requests per wake. Default 0 (unlimited; >= 1 caps steps per wake). */
   maxSteps?: number;
-  /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3. */
+  /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3 (0 disables). */
   maxStalledSteps?: number;
-  /** Consecutive steps where every executed tool call errored before the wake pauses. Default max(maxStalledSteps + 1, 4). */
+  /** Consecutive steps where every executed tool call errored before the wake pauses. Default max(maxStalledSteps + 1, 4) (0 disables). */
   maxConsecutiveErrorSteps?: number;
+  /** Max concurrent executions within a contiguous read-only tool batch. Default 8. */
+  maxReadConcurrency?: number;
 }
 
-/** One wake = a bounded tool loop; the runtime, not this runner, owns actor histories. */
+async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (items.length <= concurrency) return Promise.all(items.map(fn));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await fn(items[idx]!);
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return results;
+}
+
+/** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
   private readonly maxSteps: number;
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
+  private readonly maxReadConcurrency: number;
 
-  constructor(private readonly adapter: ModelAdapter, { maxSteps = 25, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
-    if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error('maxSteps must be a positive integer');
-    if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 1) throw new Error('maxStalledSteps must be a positive integer');
-    const errorLimit = maxConsecutiveErrorSteps ?? Math.max(maxStalledSteps + 1, 4);
-    if (!Number.isSafeInteger(errorLimit) || errorLimit < 1) throw new Error('maxConsecutiveErrorSteps must be a positive integer');
+  constructor(
+    private readonly adapter: ModelAdapter,
+    { maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps, maxReadConcurrency = 8 }: LlmRunnerOptions = {},
+  ) {
+    if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
+    if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 0) throw new Error('maxStalledSteps must be a nonnegative integer');
+    const errorLimit = maxConsecutiveErrorSteps ?? (maxStalledSteps > 0 ? Math.max(maxStalledSteps + 1, 4) : 4);
+    if (!Number.isSafeInteger(errorLimit) || errorLimit < 0) throw new Error('maxConsecutiveErrorSteps must be a nonnegative integer');
+    if (!Number.isSafeInteger(maxReadConcurrency) || maxReadConcurrency < 1) throw new Error('maxReadConcurrency must be a positive integer');
     this.maxSteps = maxSteps;
     this.maxStalledSteps = maxStalledSteps;
     this.maxConsecutiveErrorSteps = errorLimit;
+    this.maxReadConcurrency = maxReadConcurrency;
   }
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
@@ -475,8 +497,12 @@ export class LlmRunner implements Runner {
       minionId: context.minion.id, model: context.minion.model, ...event,
     });
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
-    const result = (error?: string): RunnerResult => ({
-      history, usage, ...(text === undefined ? {} : { text }), ...(error === undefined ? {} : { error }),
+    const result = (error?: string, yieldReason?: string): RunnerResult => ({
+      history,
+      usage,
+      ...(text === undefined ? {} : { text }),
+      ...(error === undefined ? {} : { error }),
+      ...(yieldReason === undefined ? {} : { yieldReason }),
     });
     if (context.signal.aborted) return result();
     const appendMessages = (incoming: typeof context.messages): void => {
@@ -512,7 +538,7 @@ export class LlmRunner implements Runner {
     let consecutiveTruncations = 0;
     let contextOverflowRetries = 0;
     let forceAggressiveFold = false;
-    for (let step = 0; step < this.maxSteps; step++) {
+    for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
       const pause = context.yieldRequested?.();
       if (pause) {
@@ -569,7 +595,8 @@ export class LlmRunner implements Runner {
         ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
         : compactWireHistory(history, foldThreshold);
       const messages = [system, ...wireHistory];
-      const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${context.minion.brief ?? context.minion.id}`);
+      const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
+      const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
       let response;
       try {
@@ -615,14 +642,15 @@ export class LlmRunner implements Runner {
           },
         });
         if (context.signal.aborted) return result();
-        if (inferredKind === 'context_length' && contextOverflowRetries === 0 && step + 1 < this.maxSteps) {
+        const hasMoreSteps = this.maxSteps === 0 || step + 1 < this.maxSteps;
+        if (inferredKind === 'context_length' && contextOverflowRetries === 0 && hasMoreSteps) {
           contextOverflowRetries++;
           forceAggressiveFold = true;
           consecutiveErrorSteps++;
           continue;
         }
         const isLengthTruncated = inferredKind === 'length';
-        if (isLengthTruncated && consecutiveTruncations === 0 && step + 1 < this.maxSteps) {
+        if (isLengthTruncated && consecutiveTruncations === 0 && hasMoreSteps) {
           consecutiveTruncations++;
           consecutiveErrorSteps++;
           history.push({
@@ -750,7 +778,7 @@ export class LlmRunner implements Runner {
           let j = i + 1;
           while (j < calls.length && readOnlyCaps.has(calls[j]!.name)) j++;
           if (j - i > 1) {
-            const outcomes = await Promise.all(calls.slice(i, j).map(executeCall));
+            const outcomes = await runBounded(calls.slice(i, j), this.maxReadConcurrency, executeCall);
             for (const outcome of outcomes) recordOutcome(outcome);
             i = j;
             continue;
@@ -762,20 +790,20 @@ export class LlmRunner implements Runner {
       context.checkpoint?.(history, text);
       if (context.signal.aborted) return result();
       stalled = progressed ? 0 : stalled + 1;
-      if (stalled >= this.maxStalledSteps) {
+      if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });
         history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
-        return result();
+        return result(undefined, 'stalled');
       }
       consecutiveErrorSteps = stepExecuted > 0 && !stepSucceeded ? consecutiveErrorSteps + 1 : 0;
-      if (consecutiveErrorSteps >= this.maxConsecutiveErrorSteps) {
+      if (this.maxConsecutiveErrorSteps > 0 && consecutiveErrorSteps >= this.maxConsecutiveErrorSteps) {
         emit({ type: 'runner.yield', data: { reason: 'error_loop', steps: step + 1 } });
         history.push({ role: 'user', content: `[Runtime: ${consecutiveErrorSteps} consecutive steps failed every tool call, so this wake paused. A new message will wake you; change approach or report what blocks you.]` });
-        return result();
+        return result(undefined, 'error_loop');
       }
     }
     emit({ type: 'runner.yield', data: { reason: 'max_steps', steps: this.maxSteps } });
     history.push({ role: 'user', content: `[Runtime: this wake reached its ${this.maxSteps}-step limit. Pause here; continue only on a new wake message.]` });
-    return result();
+    return result(undefined, 'max_steps');
   }
 }

@@ -12,7 +12,7 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | --- | --- |
 | `.claw/runs/<runId>/events.jsonl` | 每条 `emit` 同步追加一行 JSON（带 `runId`，缺 `timestamp` 时补 ISO 时间）；供 `clawminions trace` 分析 |
 | `.claw/runs/<runId>/run.log` | 带时间戳的人类可读事件流（模型步数、Token/缓存、工具调用/错误、组织变更、澄清提问） |
-| `.claw/runs/<runId>/state.json` | JSON 先写 `state.json.tmp` 再 `rename` 原子替换；Runtime 串行排持久化；含组织、历史、状态、`waitStates`、`acceptanceGate`、`touchedByMinion`、`queuedMessages`（前 100 条预览）、`deadLetters`、`budget`，支持 `clawminions resume` 跨进程恢复 |
+| `.claw/runs/<runId>/state.json` | JSON 先写 `state.json.tmp` 再 `rename` 原子替换（CLI/Runtime 经 `persistStateAsync` 异步非阻塞刷盘并立即触发 `onPersistState`，SDK 亦保留同步 `persistState`）；含组织、历史、状态、`waitStates`、`lastReplies`、`acceptanceGate`、`touchedByMinion`、`queuedMessages`（前 100 条预览）、`deadLetters`、`budget`，支持 `clawminions resume` 跨进程恢复 |
 | `.claw/runs/<runId>/summary.json` | `finish()` 写入当前 `FileTelemetry` 实例的汇总；`summary()` 只返回结构化克隆与当前 `elapsedMs` |
 | `.claw/latest.json` | `{ runId, directory }`，指向最近一次 CLI 运行 |
 
@@ -57,6 +57,7 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | `runId` | 构造时传入的 `runId`（CLI 始终传入） |
 | `completed` | 收到 `runtime.complete`（兼容 `runtime.completed`/`task.completed`）后为 `true` |
 | `usage` | 仅累加带 `usage` 的 `model.*` 事件；含 `inputTokens`、`outputTokens`、`totalTokens` 及云端按需返回的 `cachedInputTokens`、`cacheWriteInputTokens`、`reasoningTokens`（云端未返回时对应可选字段保持 `undefined`） |
+| `priorUsage` / `cumulativeUsage` | 跨进程 `resume` 未完成运行（`waiting` / `stopped`）时记录前置累计 `priorUsage` 及合并后的全任务 `cumulativeUsage` |
 | `lastRequestUsage` | 最近一次非错误且 `inputTokens > 0` 的模型请求 `Usage` 快照，供 CLI `Summary` 行与前端展示 `本轮%/整轮%`（最新单次请求命中率 / 整轮累计命中率，如 `98%/88%`） |
 | `byMinion` / `byModel` | 按事件成员 / 模型别名拆分上述 `usage`；缺相应键时不生成分组 |
 | `promptCharacters` | 累加 `event.data.promptCharacters`（每次成功响应对应请求中 `message.content` 长度之和） |

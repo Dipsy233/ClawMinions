@@ -113,12 +113,12 @@ function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionCont
   }
   if (cmdName === 'budget' && src?.getLimitsConfig) {
     const cfg = src.getLimitsConfig();
-    const curTokens = cfg.limits?.maxTokens ?? 250_000;
+    const curTokens = cfg.limits?.maxTokens ?? 0;
     const curConc = cfg.limits?.maxConcurrent ?? 4;
     const curSnap = cfg.snapshot ?? 'noop';
     return [
-      { value: '100000', label: '100k tokens', current: curTokens === 100_000 },
-      { value: '250000', label: '250k tokens (default)', current: curTokens === 250_000 },
+      { value: '0', label: skin.words.lang === 'zh' ? '不限 Token（默认）' : 'Unlimited tokens (default)', current: curTokens === 0 },
+      { value: '250000', label: '250k tokens', current: curTokens === 250_000 },
       { value: '500000', label: '500k tokens', current: curTokens === 500_000 },
       { value: '1000000', label: '1M tokens', current: curTokens === 1_000_000 },
       { value: 'concurrent:2', label: 'maxConcurrent = 2', current: curConc === 2 },
@@ -784,18 +784,19 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
           showToast(t(skin, 'inl.cannotSend'));
           return;
         }
+        const fmtCap = (n?: number) => !n ? 'unlimited' : n.toLocaleString('en-US');
         if (!arg) {
           const cfg = source.getLimitsConfig();
           const lim = cfg.limits ?? {};
           pushInfoLines([
-            `  ${st.bold(t(skin, 'what.budget'))}: maxTokens=${(lim.maxTokens ?? 250_000).toLocaleString('en-US')} · maxConcurrent=${lim.maxConcurrent ?? 4} · maxMinions=${lim.maxMinions ?? 32} · maxTurns=${lim.maxTurns ?? 100} · snapshot=${cfg.snapshot ?? 'noop'}`,
+            `  ${st.bold(t(skin, 'what.budget'))}: maxTokens=${fmtCap(lim.maxTokens)} · maxConcurrent=${lim.maxConcurrent ?? 4} · maxMinions=${fmtCap(lim.maxMinions)} · maxTurns=${fmtCap(lim.maxTurns)} · maxSteps=${fmtCap(cfg.maxSteps)} · snapshot=${cfg.snapshot ?? 'noop'}`,
           ]);
           return;
         }
         try {
           if (arg === 'save') {
             const saved = await source.updateLimitsConfig({}, { persist: true });
-            note('what.budget', `saved (${(saved.limits?.maxTokens ?? 250_000).toLocaleString('en-US')} tok)`);
+            note('what.budget', `saved (${fmtCap(saved.limits?.maxTokens)} tok)`);
             paint();
             return;
           }
@@ -809,7 +810,21 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
           if (arg.startsWith('minions:')) {
             const n = Number(arg.slice('minions:'.length));
             const updated = await source.updateLimitsConfig({ limits: { maxMinions: n } });
-            note('what.budget', `maxMinions = ${updated.limits?.maxMinions ?? n}`);
+            note('what.budget', `maxMinions = ${fmtCap(updated.limits?.maxMinions ?? n)}`);
+            paint();
+            return;
+          }
+          if (arg.startsWith('turns:')) {
+            const n = Number(arg.slice('turns:'.length));
+            const updated = await source.updateLimitsConfig({ limits: { maxTurns: n } });
+            note('what.budget', `maxTurns = ${fmtCap(updated.limits?.maxTurns ?? n)}`);
+            paint();
+            return;
+          }
+          if (arg.startsWith('steps:')) {
+            const n = Number(arg.slice('steps:'.length));
+            const updated = await source.updateLimitsConfig({ maxSteps: n });
+            note('what.budget', `maxSteps = ${fmtCap(updated.maxSteps ?? n)}`);
             paint();
             return;
           }
@@ -820,16 +835,19 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
             paint();
             return;
           }
-          const cleaned = arg.toLowerCase().endsWith('k')
-            ? Math.round(Number(arg.slice(0, -1)) * 1000)
-            : arg.toLowerCase().endsWith('m')
-              ? Math.round(Number(arg.slice(0, -1)) * 1_000_000)
-              : Number(arg);
-          if (!Number.isSafeInteger(cleaned) || cleaned < 1) {
-            throw new Error('Expected token integer (e.g. 500000 or 500k), concurrent:N, minions:N, snapshot:git-shadow, or save');
+          const lowerArg = arg.toLowerCase();
+          const cleaned = (lowerArg === 'unlimited' || lowerArg === 'off' || lowerArg === 'none')
+            ? 0
+            : lowerArg.endsWith('k')
+              ? Math.round(Number(arg.slice(0, -1)) * 1000)
+              : lowerArg.endsWith('m')
+                ? Math.round(Number(arg.slice(0, -1)) * 1_000_000)
+                : Number(arg);
+          if (!Number.isSafeInteger(cleaned) || cleaned < 0) {
+            throw new Error('Expected token integer (0/unlimited or e.g. 500k), concurrent:N, minions:N, turns:N, steps:N, snapshot:git-shadow, or save');
           }
-          const updated = await source.updateLimitsConfig({ limits: { maxTokens: cleaned } });
-          note('what.budget', `maxTokens = ${(updated.limits?.maxTokens ?? cleaned).toLocaleString('en-US')}`);
+          const updated = await source.updateLimitsConfig({ limits: { maxTokens: cleaned, warnTokens: cleaned > 0 ? Math.floor(cleaned * 0.8) : 0 } });
+          note('what.budget', `maxTokens = ${fmtCap(updated.limits?.maxTokens ?? cleaned)}`);
           paint();
         } catch (err) {
           pushInfoLines([`  ${st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);

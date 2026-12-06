@@ -21,7 +21,7 @@ import {
   type ClawPlugin, type CliRuntimeBridge, type CliTuiHost,
   type ModelProfileInfo, type ResourceStatusSummary,
 } from '../host/index.js';
-import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
+import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
 import { loadConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
 import {
   checkModelCredentials, getGlobalClawDir, listRecentRuns, loadClawEnvironment,
@@ -40,8 +40,8 @@ export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Your primary role
 Every capability you hold (\`workspace.*\`, \`org.*\`, etc.) is delegable: minions can inspect the workspace, unpack requirements, clarify with the user (\`org.ask_user\`), collaborate with peers (\`org.send\`, \`waitFor\`), spawn further minions (\`delegable: true\`), and deliver the final result (\`org.complete\`). Never ask the user how to organize minions, and produce only what was requested without inventing unrequested extra files or bloated prose.
 
 ## Direct Execution vs. Forming a Team
-- **Handle directly (no spawns)** only for simple Q&A or a small, self-contained single-unit change where coordinating minions adds pure overhead.
-- **Form a collaborative peer team, not hub-and-spoke subagents reporting back to you**: whenever work spans multiple files, deliverables, or angles, launch the team together via \`org.spawn_team\` so peers are mutually connected and sequenced via \`waitFor\`:
+- **Handle directly (or via one \`org.spawn\` with \`stepBack: true\`)** for simple Q&A or small, tightly coupled edits where splitting across multiple minions adds coordination overhead.
+- **Form a collaborative peer team, not hub-and-spoke subagents reporting back to you**: whenever work decomposes into independent modules, deliverables, or parallelizable angles, launch the team together via \`org.spawn_team\` so peers are mutually connected and sequenced via \`waitFor\`:
   - Do not read every file or pre-solve the task yourself before spawning—at most glance at the top-level layout, then keep \`brief\` and each minion's \`instructions\` concise, pointing minions to workspace docs/specs as the source of truth rather than guessing or copying spec details.
   - Isolate concurrent file writers with \`writablePaths\`, grant every capability a minion's \`instructions\` rely on (and nothing unnecessary), match \`model\` aliases to task difficulty, and grant \`org.complete\` to the concluding \`waitFor\` minion with \`stepBack: true\` so the team delivers directly while you sleep at 0 tokens.
 
@@ -137,7 +137,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --config path      Explicit single-file JSON config (bypasses ~/.clawminions directory scan)
   --workspace path   Shared artifact directory (default: current directory)
   --snapshot mode    Workspace rollback mode (default: limits.json or noop)
-  --max-tokens N     Override limits.maxTokens for this run (recomputes default 80% warnTokens)
+  --max-tokens N     Override limits.maxTokens for this run (0 = unlimited; >0 sets 80% warnTokens)
   --skin theme|path  TUI theme ('reef' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: reef)
   --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
@@ -237,7 +237,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
       if (optName === '--max-tokens') {
         const parsed = Number(value);
-        if (!Number.isSafeInteger(parsed) || parsed < 1) throw new Error('--max-tokens must be a positive integer');
+        if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('--max-tokens must be a nonnegative integer (0 = unlimited)');
         maxTokensOverride = parsed;
       }
       continue;
@@ -353,7 +353,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     if (maxTokensOverride !== undefined) {
       activeLimitsConfig = mergeLimitsConfigs([
         activeLimitsConfig,
-        { limits: { maxTokens: maxTokensOverride, warnTokens: Math.floor(maxTokensOverride * 0.8) } },
+        { limits: { maxTokens: maxTokensOverride, warnTokens: maxTokensOverride > 0 ? Math.floor(maxTokensOverride * 0.8) : 0 } },
       ]);
       config.limits = activeLimitsConfig.limits;
     }
@@ -569,7 +569,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           commandTimeoutMs: activeLimitsConfig.commandTimeoutMs ?? config.commandTimeoutMs,
           tracker: workspaceTracker,
         }),
-        ...createOrgCapabilities(snapshotAdapter, { tracker: workspaceTracker }),
+        ...createOrgCapabilities(snapshotAdapter, {
+          tracker: workspaceTracker,
+          commandTimeoutMs: activeLimitsConfig.commandTimeoutMs ?? config.commandTimeoutMs,
+        }),
         ...(enabledSkills.length ? [createSkillCapability(() => currentSkills)] : []),
         ...(mcpSession?.capabilities ?? []),
         ...pluginRegistry.capabilities,
@@ -591,8 +594,18 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
       stateDirectory = join(clawDirectory, 'runs', runId);
       runLogPath = join(stateDirectory, 'run.log');
+      const priorUsage = (
+        hydrateFrom
+        && hydrateFrom.status !== 'completed'
+        && hydrateFrom.usage
+        && typeof hydrateFrom.usage === 'object'
+        && !Array.isArray(hydrateFrom.usage)
+      )
+        ? hydrateFrom.usage as Usage
+        : undefined;
       const activeTelemetry = new FileTelemetry(stateDirectory, modelConfigs, logObserver, {
         runId,
+        ...(priorUsage ? { priorUsage } : {}),
         onPersistState: state => {
           latestPersistedState = state;
           for (const listener of pluginRegistry.stateListeners) {
@@ -626,7 +639,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         ...(modelHints ? { modelHints } : {}),
         ...(skillCatalog.length ? { availableSkills: skillCatalog } : {}),
         touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
-        persistState: (state: JsonObject) => activeTelemetry.persistState(state),
+        persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
       };
       runtime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
       return { runtime, capabilities };
@@ -1189,11 +1202,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               return ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')}${pair})`;
             })()
           : '';
+        const cumulativeTag = summary.cumulativeUsage
+          ? ` [cumulative ${summary.cumulativeUsage.totalTokens.toLocaleString('en-US')}]`
+          : '';
         const costText = summary.estimatedCost !== null ? `$${summary.estimatedCost.toFixed(4)}` : '-';
         const minionsCount = runtime.list().length;
         const sec = (summary.elapsedMs / 1000).toFixed(1);
         stdout.write(
-          `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached} | cost ${costText} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
+          `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached}${cumulativeTag} | cost ${costText} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
           + `Log: ${logPathOverride ?? runLogPath}\n`
           + `State: ${stateDirectory}\n`,
         );

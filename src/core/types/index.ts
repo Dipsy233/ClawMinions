@@ -138,6 +138,8 @@ export interface RunnerResult {
   usage?: Usage;
   /** Wake failed after the returned history/usage; the runtime commits both and reports the error. */
   error?: string;
+  /** Non-normal wake pause reason (e.g. 'stalled', 'error_loop', 'max_steps') so waiters/managers distinguish incomplete wakes. */
+  yieldReason?: string;
 }
 export interface Runner { run(context: RunnerContext): Promise<RunnerResult> }
 export interface RuntimeEvent {
@@ -151,12 +153,17 @@ export interface RuntimeEvent {
 }
 export interface Telemetry { emit(event: RuntimeEvent): void }
 export interface RuntimeLimits {
+  /** Lifetime minion cap; 0 (default) means unlimited. */
   maxMinions?: number;
+  /** Maximum concurrently executing minion wakes (default 4; must be >= 1). */
   maxConcurrent?: number;
+  /** Maximum total wakes across a run; 0 (default) means unlimited. */
   maxTurns?: number;
+  /** KV-weighted token budget cap; 0 (default) means unlimited. */
   maxTokens?: number;
+  /** Extra root wakeups when all minions go idle without completing (default 1; 0 disables). */
   maxDeadlockWakeups?: number;
-  /** One-time wrap-up notice to the initial minion at this many tokens; 0 disables. Default 80% of maxTokens. */
+  /** One-time wrap-up notice threshold in tokens; 0 disables. Defaults to 80% of maxTokens when maxTokens > 0, else 0. */
   warnTokens?: number;
 }
 export interface RuntimeResult {

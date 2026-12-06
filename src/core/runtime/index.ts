@@ -22,12 +22,13 @@ type Actor = {
   waitMode?: WaitMode;
   lastReply?: string;
   lastSentSummary?: string;
+  lastYieldReason?: string;
   replyDelivered?: boolean;
   sentInWake?: boolean;
 };
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
-  maxMinions: 32, maxConcurrent: 4, maxTurns: 100, maxTokens: 250_000, maxDeadlockWakeups: 1,
+  maxMinions: 0, maxConcurrent: 4, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
 };
 const ACTIVE_WAIT_STATUSES = new Set(['running', 'queued', 'waiting']);
 /** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
@@ -68,8 +69,9 @@ export class Runtime implements RuntimePort {
   private output?: string;
   private question?: string;
   private askingActor?: string;
+  private readonly askingActors: string[] = [];
   private reason?: string;
-  private acceptanceGate?: AcceptanceGate;
+  private readonly gatesByOwner = new Map<string, AcceptanceGate>();
   private driving?: Promise<RuntimeResult>;
   private wakeup?: () => void;
   private persistence: Promise<void> = Promise.resolve();
@@ -83,9 +85,10 @@ export class Runtime implements RuntimePort {
     if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
     const supplied = Object.fromEntries(Object.entries(options.limits ?? {}).filter(([, value]) => value !== undefined));
     const merged = { ...defaults, ...supplied } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
-    this.limits = { ...merged, warnTokens: merged.warnTokens ?? Math.floor(merged.maxTokens * 0.8) };
+    const defaultWarn = merged.maxTokens > 0 ? Math.floor(merged.maxTokens * 0.8) : 0;
+    this.limits = { ...merged, warnTokens: merged.warnTokens ?? defaultWarn };
     for (const [key, value] of Object.entries(this.limits)) {
-      const minimum = key === 'maxDeadlockWakeups' || key === 'warnTokens' ? 0 : 1;
+      const minimum = key === 'maxConcurrent' ? 1 : 0;
       if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
         throw new Error(`Invalid runtime limit ${key}: ${value}`);
       }
@@ -125,7 +128,7 @@ export class Runtime implements RuntimePort {
       const nextWarnTokens = patch.limits.warnTokens !== undefined
         ? patch.limits.warnTokens
         : patch.limits.maxTokens !== undefined
-          ? Math.floor(nextMaxTokens * 0.8)
+          ? (nextMaxTokens > 0 ? Math.floor(nextMaxTokens * 0.8) : 0)
           : this.limits.warnTokens;
       const candidate: Required<RuntimeLimits> = {
         maxMinions: patch.limits.maxMinions ?? this.limits.maxMinions,
@@ -136,14 +139,14 @@ export class Runtime implements RuntimePort {
         maxDeadlockWakeups: patch.limits.maxDeadlockWakeups ?? this.limits.maxDeadlockWakeups,
       };
       for (const [key, value] of Object.entries(candidate)) {
-        const minimum = key === 'maxDeadlockWakeups' || key === 'warnTokens' ? 0 : 1;
+        const minimum = key === 'maxConcurrent' ? 1 : 0;
         if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
           throw new Error(`Invalid runtime limit ${key}: ${value}`);
         }
       }
       Object.assign(this.limits, candidate);
       const used = this.budgetTokens();
-      this.tokensExhausted = used >= this.limits.maxTokens;
+      this.tokensExhausted = this.limits.maxTokens > 0 && used >= this.limits.maxTokens;
       this.tokenWarned = this.limits.warnTokens > 0 && used >= this.limits.warnTokens;
     }
   }
@@ -198,7 +201,7 @@ export class Runtime implements RuntimePort {
       throw new Error('initialMessage cannot be combined with start:"standby" without waitFor');
     }
     const managerId = expanded.manager !== undefined ? this.managed(actorId, expanded.manager).minion.id : actorId;
-    if (this.actors.size >= this.limits.maxMinions) {
+    if (this.limits.maxMinions > 0 && this.actors.size >= this.limits.maxMinions) {
       this.emit({ type: 'budget.minions', minionId: actorId });
       throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
     }
@@ -243,7 +246,7 @@ export class Runtime implements RuntimePort {
     if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
     if (options?.brief !== undefined && typeof options.brief !== 'string') throw new Error('brief must be a string');
     if (options?.linkPeers !== undefined && typeof options.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
-    if (this.actors.size + specs.length > this.limits.maxMinions) {
+    if (this.limits.maxMinions > 0 && this.actors.size + specs.length > this.limits.maxMinions) {
       this.emit({ type: 'budget.minions', minionId: actorId });
       throw new Error(`Minion budget exhausted (${this.limits.maxMinions})`);
     }
@@ -615,9 +618,11 @@ export class Runtime implements RuntimePort {
         const settled = earlySettled.map(target => {
           target.replyDelivered = true;
           const touched = this.filesOf(target.minion.id);
+          const rawReply = target.lastReply!;
+          const yieldTag = target.lastYieldReason ? ` [incomplete wake: paused at ${target.lastYieldReason}]` : '';
           return {
             id: target.minion.id, name: target.minion.name, status: target.minion.status,
-            reply: clip(target.lastReply!, 1500),
+            reply: `${clip(rawReply, 1500)}${yieldTag}`,
             ...(touched.length ? { touchedFiles: touched.slice(0, 16) } : {}),
           };
         });
@@ -635,8 +640,40 @@ export class Runtime implements RuntimePort {
     return { waiting: true, pending };
   }
 
+  private mergedGate(): AcceptanceGate | undefined {
+    if (this.gatesByOwner.size === 0) return undefined;
+    if (this.gatesByOwner.size === 1) {
+      const only = this.gatesByOwner.values().next().value!;
+      return structuredClone(only);
+    }
+    const requiredFiles: string[] = [];
+    const forbiddenPatterns: string[] = [];
+    const protectedPaths: string[] = [];
+    const protectedDigests: Record<string, string> = {};
+    const commands: string[] = [];
+    const ordered = this.gatesByOwner.has(this.root)
+      ? [this.gatesByOwner.get(this.root)!, ...[...this.gatesByOwner.entries()].filter(([k]) => k !== this.root).map(([, g]) => g)]
+      : [...this.gatesByOwner.values()];
+    for (const g of ordered) {
+      for (const f of g.requiredFiles ?? []) if (!requiredFiles.includes(f)) requiredFiles.push(f);
+      for (const p of g.forbiddenPatterns ?? []) if (!forbiddenPatterns.includes(p)) forbiddenPatterns.push(p);
+      for (const p of g.protectedPaths ?? []) if (!protectedPaths.includes(p)) protectedPaths.push(p);
+      for (const [rel, hash] of Object.entries(g.protectedDigests ?? {})) {
+        if (!(rel in protectedDigests)) protectedDigests[rel] = hash;
+      }
+      if (g.command && !commands.includes(g.command)) commands.push(g.command);
+    }
+    return {
+      ...(requiredFiles.length ? { requiredFiles } : {}),
+      ...(forbiddenPatterns.length ? { forbiddenPatterns } : {}),
+      ...(protectedPaths.length ? { protectedPaths } : {}),
+      ...(Object.keys(protectedDigests).length ? { protectedDigests } : {}),
+      ...(commands.length ? { command: commands.join(' && ') } : {}),
+    };
+  }
+
   getGate(): AcceptanceGate | undefined {
-    return this.acceptanceGate ? structuredClone(this.acceptanceGate) : undefined;
+    return this.mergedGate();
   }
 
   private assertCanOwnGate(actorId: string, actor: Actor): void {
@@ -647,16 +684,22 @@ export class Runtime implements RuntimePort {
   }
 
   private applyGate(actorId: string, gate: AcceptanceGate | null): void {
-    this.acceptanceGate = gate ? structuredClone(gate) : undefined;
+    if (gate === null) {
+      if (actorId === this.root) this.gatesByOwner.clear();
+      else this.gatesByOwner.delete(actorId);
+    } else {
+      this.gatesByOwner.set(actorId, structuredClone(gate));
+    }
+    const effective = this.mergedGate();
     this.emit({
       type: 'gate.set',
       minionId: actorId,
-      data: gate
+      data: effective
         ? {
-            ...(gate.requiredFiles?.length ? { requiredFiles: gate.requiredFiles } : {}),
-            ...(gate.forbiddenPatterns?.length ? { forbiddenPatterns: gate.forbiddenPatterns } : {}),
-            ...(gate.protectedPaths?.length ? { protectedPaths: gate.protectedPaths } : {}),
-            ...(gate.command ? { command: gate.command } : {}),
+            ...(effective.requiredFiles?.length ? { requiredFiles: effective.requiredFiles } : {}),
+            ...(effective.forbiddenPatterns?.length ? { forbiddenPatterns: effective.forbiddenPatterns } : {}),
+            ...(effective.protectedPaths?.length ? { protectedPaths: effective.protectedPaths } : {}),
+            ...(effective.command ? { command: effective.command } : {}),
           }
         : { cleared: true },
     });
@@ -672,9 +715,45 @@ export class Runtime implements RuntimePort {
   }
 
   askUser(actorId: string, question: string): void {
-    this.authorize(actorId, 'org.ask_user');
-    if (!question.trim()) throw new Error('Question must not be empty');
-    this.phase = 'waiting'; this.question = question; this.askingActor = actorId;
+    if (this.phase !== 'running' && this.phase !== 'waiting') throw new Error(`Runtime is ${this.phase}`);
+    const asker = this.liveActor(actorId);
+    asker.controller?.signal.throwIfAborted();
+    this.registry.require(asker.minion.capabilities, 'org.ask_user');
+    const trimmed = question.trim();
+    if (!trimmed) throw new Error('Question must not be empty');
+    if (this.phase === 'waiting' && this.askingActors.length > 0) {
+      this.interrupted.delete(actorId);
+      const isNewAsker = !this.askingActors.includes(actorId);
+      if (isNewAsker) {
+        if (this.askingActors.length === 1) {
+          const firstId = this.askingActors[0]!;
+          const firstName = this.actors.get(firstId)?.minion.name ?? firstId;
+          this.question = `[${firstName} (${firstId})]: ${this.question ?? ''}\n\n[${asker.minion.name} (${actorId})]: ${question}`;
+        } else {
+          this.question = `${this.question ?? ''}\n\n[${asker.minion.name} (${actorId})]: ${question}`;
+        }
+        this.askingActors.push(actorId);
+      } else {
+        this.question = `${this.question ?? ''}\n\n${question}`;
+      }
+      this.emit({
+        type: 'user.question',
+        minionId: actorId,
+        data: {
+          question,
+          mergedQuestion: this.question,
+          interrupted: [...this.interrupted],
+        },
+      });
+      asker.controller?.abort('waiting for user');
+      this.changed();
+      return;
+    }
+    this.phase = 'waiting';
+    this.question = question;
+    this.askingActor = actorId;
+    this.askingActors.length = 0;
+    this.askingActors.push(actorId);
     for (const actor of this.actors.values()) {
       if (actor.controller && actor.minion.id !== actorId && !this.isWaitingOnPeers(actor)) this.interrupted.add(actor.minion.id);
     }
@@ -686,7 +765,14 @@ export class Runtime implements RuntimePort {
         interrupted: [...this.interrupted],
       },
     });
-    this.abortActive('waiting for user');
+    asker.controller?.abort('waiting for user');
+    queueMicrotask(() => {
+      if (this.phase === 'waiting') {
+        for (const actor of this.actors.values()) {
+          if (!this.askingActors.includes(actor.minion.id)) actor.controller?.abort('waiting for user');
+        }
+      }
+    });
     this.changed();
   }
 
@@ -708,6 +794,8 @@ export class Runtime implements RuntimePort {
     target.waitReported = undefined;
     target.waitMode = undefined;
     target.lastReply = undefined;
+    target.lastSentSummary = undefined;
+    target.lastYieldReason = undefined;
     target.minion.history = [];
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
@@ -750,6 +838,9 @@ export class Runtime implements RuntimePort {
     runtime.root = snapshot.rootId;
     const minions = snapshot.minions as Minion[];
     let maxMinionNum = -1;
+    const savedReplies = (snapshot.lastReplies && typeof snapshot.lastReplies === 'object' && !Array.isArray(snapshot.lastReplies))
+      ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; yieldReason?: string }>
+      : undefined;
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
       if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
@@ -762,12 +853,15 @@ export class Runtime implements RuntimePort {
         status,
         history: structuredClone(raw.history ?? []),
       };
+      const savedReply = savedReplies?.[minion.id];
       const actor: Actor = {
         minion,
         revision: 0,
         suspended: status === 'failed',
-        lastReply: minion.note,
-        replyDelivered: true,
+        lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
+        ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
+        ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),
+        replyDelivered: typeof savedReply?.delivered === 'boolean' ? savedReply.delivered : true,
       };
       runtime.actors.set(minion.id, actor);
       if (status !== 'retired') runtime.mail.add(minion.id);
@@ -816,8 +910,14 @@ export class Runtime implements RuntimePort {
         actor.minion.status = 'waiting';
       }
     }
-    if (snapshot.acceptanceGate && typeof snapshot.acceptanceGate === 'object' && !Array.isArray(snapshot.acceptanceGate)) {
-      runtime.acceptanceGate = structuredClone(snapshot.acceptanceGate as AcceptanceGate);
+    if (snapshot.acceptanceGatesByOwner && typeof snapshot.acceptanceGatesByOwner === 'object' && !Array.isArray(snapshot.acceptanceGatesByOwner)) {
+      for (const [ownerId, g] of Object.entries(snapshot.acceptanceGatesByOwner as Record<string, unknown>)) {
+        if (g && typeof g === 'object' && !Array.isArray(g)) {
+          runtime.gatesByOwner.set(ownerId, structuredClone(g as AcceptanceGate));
+        }
+      }
+    } else if (snapshot.acceptanceGate && typeof snapshot.acceptanceGate === 'object' && !Array.isArray(snapshot.acceptanceGate)) {
+      runtime.gatesByOwner.set(runtime.root, structuredClone(snapshot.acceptanceGate as AcceptanceGate));
     }
     runtime.nextId = typeof snapshot.nextId === 'number' ? Math.max(snapshot.nextId, maxMinionNum + 1) : maxMinionNum + 1;
     runtime.nextMessage = typeof snapshot.nextMessage === 'number' ? Math.max(snapshot.nextMessage, maxMsgNum + 1) : maxMsgNum + 1;
@@ -846,11 +946,23 @@ export class Runtime implements RuntimePort {
     }
     const status = snapshot.status;
     runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
+    if (Array.isArray(snapshot.askingActors)) {
+      for (const id of snapshot.askingActors) {
+        if (typeof id === 'string' && runtime.actors.has(id) && !runtime.askingActors.includes(id)) {
+          runtime.askingActors.push(id);
+        }
+      }
+    }
     if (typeof snapshot.askingActor === 'string') {
       runtime.askingActor = snapshot.askingActor;
-      const asking = runtime.actors.get(snapshot.askingActor);
-      if (runtime.phase === 'waiting' && asking && asking.minion.status !== 'retired') {
-        asking.minion.status = 'waiting';
+      if (!runtime.askingActors.includes(snapshot.askingActor)) runtime.askingActors.unshift(snapshot.askingActor);
+    } else if (runtime.askingActors.length) {
+      runtime.askingActor = runtime.askingActors[0];
+    }
+    if (runtime.phase === 'waiting') {
+      for (const askerId of runtime.askingActors) {
+        const asking = runtime.actors.get(askerId);
+        if (asking && asking.minion.status !== 'retired') asking.minion.status = 'waiting';
       }
     }
     if (typeof snapshot.goal === 'string') runtime.goal = snapshot.goal;
@@ -861,7 +973,7 @@ export class Runtime implements RuntimePort {
       for (const id of snapshot.interrupted) if (typeof id === 'string') runtime.interrupted.add(id);
     }
     const usedBudget = runtime.budgetTokens();
-    runtime.tokensExhausted = usedBudget >= runtime.limits.maxTokens;
+    runtime.tokensExhausted = runtime.limits.maxTokens > 0 && usedBudget >= runtime.limits.maxTokens;
     runtime.tokenWarned = runtime.limits.warnTokens > 0 && usedBudget >= runtime.limits.warnTokens;
     return runtime;
   }
@@ -876,12 +988,12 @@ export class Runtime implements RuntimePort {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.driving) await this.driving;
     if (overrides.maxTokens !== undefined) {
-      if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 1) throw new Error('maxTokens must be a positive integer');
+      if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 0) throw new Error('maxTokens must be a nonnegative integer (0 = unlimited)');
       this.limits.maxTokens = overrides.maxTokens;
-      this.limits.warnTokens = Math.floor(overrides.maxTokens * 0.8);
+      this.limits.warnTokens = overrides.maxTokens > 0 ? Math.floor(overrides.maxTokens * 0.8) : 0;
     }
     if (overrides.maxTurns !== undefined) {
-      if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 1) throw new Error('maxTurns must be a positive integer');
+      if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 0) throw new Error('maxTurns must be a nonnegative integer (0 = unlimited)');
       this.limits.maxTurns = overrides.maxTurns;
     }
     const previousPhase = this.phase;
@@ -900,16 +1012,16 @@ export class Runtime implements RuntimePort {
       }
       this.turns = 0;
       this.lastRequestTokens = 0;
-      this.acceptanceGate = undefined;
+      this.gatesByOwner.clear();
     }
     const usedBudget = this.budgetTokens();
-    this.tokensExhausted = usedBudget >= this.limits.maxTokens;
+    this.tokensExhausted = this.limits.maxTokens > 0 && usedBudget >= this.limits.maxTokens;
     this.tokenWarned = this.limits.warnTokens > 0 && usedBudget >= this.limits.warnTokens;
     if (this.tokensExhausted) {
-      throw new Error(`Token budget already exhausted (${usedBudget}/${this.limits.maxTokens}); pass a higher --max-tokens to resume`);
+      throw new Error(`Token budget already exhausted (${usedBudget}/${this.limits.maxTokens}); pass a higher --max-tokens (or 0 for unlimited) to resume`);
     }
-    if (this.turns >= this.limits.maxTurns) {
-      throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns to resume`);
+    if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) {
+      throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns (or 0 for unlimited) to resume`);
     }
     if (previousPhase === 'waiting') {
       if (!input?.trim()) throw new Error('Resuming a waiting run requires a user answer');
@@ -962,28 +1074,42 @@ export class Runtime implements RuntimePort {
   }
 
   async resume(content: string): Promise<RuntimeResult> {
-    if (this.phase !== 'waiting' || !this.askingActor) throw new Error('Runtime is not waiting for user input');
+    if (this.phase !== 'waiting' || (!this.askingActor && !this.askingActors.length)) {
+      throw new Error('Runtime is not waiting for user input');
+    }
     // Finish cancelling old wakes before opening a new generation.
     if (this.driving) await this.driving;
-    const recipient = this.askingActor;
-    this.liveActor(recipient);
-    this.phase = 'running'; this.question = undefined; this.askingActor = undefined;
+    const rawRecipients = this.askingActors.length ? [...this.askingActors] : [this.askingActor!];
+    const recipients = rawRecipients.filter(id => {
+      const a = this.actors.get(id);
+      return Boolean(a && a.minion.status !== 'retired');
+    });
+    if (!recipients.length) this.liveActor(rawRecipients[0]!);
+    const primaryRecipient = recipients[0]!;
+    const recipientSet = new Set(recipients);
+    this.phase = 'running';
+    this.question = undefined;
+    this.askingActor = undefined;
+    this.askingActors.length = 0;
     this.deadlockWakeups = 0;
     const resumedPeers = [...this.interrupted];
-    this.enqueue('user', recipient, content);
+    for (const targetId of recipients) {
+      this.enqueue('user', targetId, content);
+    }
     // Minions cut off by the pause keep their history but would otherwise sleep forever.
     for (const id of this.interrupted) {
       const actor = this.actors.get(id);
-      if (id !== recipient && actor && actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && !this.mail.pending(id)) {
+      if (!recipientSet.has(id) && actor && actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && !this.mail.pending(id)) {
         this.enqueue('system', id, 'Your previous wake was interrupted while the user was asked a question. Continue your task from where it stopped.');
       }
     }
     this.interrupted.clear();
     this.emit({
       type: 'user.resume',
-      minionId: recipient,
+      minionId: primaryRecipient,
       data: {
         answer: content,
+        ...(recipients.length > 1 ? { recipients } : {}),
         resumedPeers,
       },
     });
@@ -1012,7 +1138,7 @@ export class Runtime implements RuntimePort {
           });
         for (const actor of ready) {
           if (this.phase !== 'running' || this.tokensExhausted || this.active.size >= this.limits.maxConcurrent) break;
-          if (this.turns >= this.limits.maxTurns) break;
+          if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) break;
           this.turns++;
           const id = actor.minion.id;
           // Defer execution until the active slot is registered (self-send remains nonreentrant).
@@ -1030,7 +1156,7 @@ export class Runtime implements RuntimePort {
       }
       if (this.phase !== 'running') break;
       if (this.tokensExhausted) { this.stop('maxTokens'); break; }
-      if (this.turns >= this.limits.maxTurns) { this.stop('maxTurns'); break; }
+      if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) { this.stop('maxTurns'); break; }
       if ([...this.actors.values()].some(actor => this.schedulable(actor))) continue;
       if (this.reconcileIdleWaiters()) continue;
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
@@ -1059,6 +1185,7 @@ export class Runtime implements RuntimePort {
     actor.waitMode = undefined;
     actor.sentInWake = false;
     actor.lastSentSummary = undefined;
+    actor.lastYieldReason = undefined;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -1145,6 +1272,9 @@ export class Runtime implements RuntimePort {
           if (!runtime.tokenWarned) return undefined;
           const used = runtime.budgetTokens();
           const max = runtime.limits.maxTokens;
+          if (max <= 0) {
+            return `Budget notice: ${used} tokens used (crossed soft warning threshold ${runtime.limits.warnTokens}; no hard token cap).`;
+          }
           const remaining = Math.max(0, max - used);
           const stepEst = Math.max(actorStepTokens, runtime.lastRequestTokens);
           const isFinalCall = stepEst > 0 && remaining <= Math.ceil(stepEst * 1.5);
@@ -1172,7 +1302,7 @@ export class Runtime implements RuntimePort {
         },
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
-          this.assertRunning();
+          if (name !== 'org.ask_user' || this.phase !== 'waiting') this.assertRunning();
           const capability = this.registry.require(this.liveActor(id).minion.capabilities, name);
           return capability.execute(args, {
             minionId: id, workspace: this.options.workspace, signal: controller.signal,
@@ -1189,6 +1319,7 @@ export class Runtime implements RuntimePort {
           ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}` })),
           ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
         ];
+        actor.lastYieldReason = result.yieldReason;
         if (result.text !== undefined) {
           actor.minion.note = clip(result.text, 240);
           actor.lastReply = result.text.trim() ? clip(result.text.trim(), 2000) : undefined;
@@ -1197,14 +1328,26 @@ export class Runtime implements RuntimePort {
           actor.lastReply = undefined;
           actor.replyDelivered = true;
         }
-        if (result.error !== undefined && !controller.signal.aborted) failure = { error: result.error, handBack: [] };
-        else if (result.error === undefined) delete actor.minion.lastError;
+        if (result.error !== undefined && !controller.signal.aborted) {
+          failure = { error: result.error, handBack: [] };
+        } else if (
+          !controller.signal.aborted
+          && id !== this.root
+          && (result.yieldReason === 'stalled' || result.yieldReason === 'error_loop')
+        ) {
+          failure = {
+            error: `Wake paused (${result.yieldReason}): minion failed to make progress across consecutive steps`,
+            handBack: [],
+          };
+        } else if (result.error === undefined) {
+          delete actor.minion.lastError;
+        }
       }
       this.emit({ type: 'minion.turn', minionId: id, model: actor.minion.model, durationMs: Date.now() - started, usage: result.usage });
     } catch (error) {
       // A throwing runner committed no history, so its messages are handed back rather than lost.
       if (!controller.signal.aborted) failure = { error: errorText(error), handBack: current() ? messages : [] };
-      else if (this.isWaiting() && id !== this.askingActor && current()) this.mail.requeue(id, messages);
+      else if (this.isWaiting() && id !== this.askingActor && !this.askingActors.includes(id) && current()) this.mail.requeue(id, messages);
     } finally {
       if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.wakeYield = undefined; }
       if (failure) this.fail(actor, failure.error, failure.handBack);
@@ -1213,7 +1356,7 @@ export class Runtime implements RuntimePort {
           const kept = this.mail.drain(id).filter(m => m.metadata?.transientNotice !== true);
           if (kept.length) this.mail.requeue(id, kept);
         }
-        const waitingOnUser = this.isWaiting() && this.askingActor === id;
+        const waitingOnUser = this.isWaiting() && (this.askingActor === id || this.askingActors.includes(id));
         actor.minion.status = actor.suspended
           ? 'failed'
           : (waitingOnUser || this.isWaitingOnPeers(actor))
@@ -1290,10 +1433,13 @@ export class Runtime implements RuntimePort {
         : (peer.lastSentSummary ?? peer.lastReply ?? peer.minion.note);
       const touched = this.formatTouched(peer.minion.id);
       const touchedTag = touched ? ` [files touched: ${touched}]` : '';
+      const yieldTag = peer.lastYieldReason
+        ? ` [incomplete wake: paused at ${peer.lastYieldReason} — verify workspace state or message ${peer.minion.id} to continue]`
+        : '';
       summaries.push(
         body
-          ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}: ${clip(body, 1500)}`
-          : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}: no final reply`,
+          ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
+          : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
       );
     }
     return summaries;
@@ -1426,10 +1572,12 @@ export class Runtime implements RuntimePort {
   private roster(): string {
     const members = [...this.actors.values()].filter(actor => actor.minion.id !== this.root && actor.minion.status !== 'retired');
     if (!members.length) return '';
-    const lines = members.slice(0, 20).map(({ minion, suspended, waitingFor }) => {
+    const lines = members.slice(0, 20).map(({ minion, suspended, waitingFor, lastYieldReason }) => {
       const pending = this.mail.pending(minion.id);
       const waitingInfo = waitingFor?.size ? `waiting on [${[...waitingFor].join(', ')}]` : '';
-      const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : waitingInfo || (minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet');
+      const yieldInfo = lastYieldReason ? `paused (${lastYieldReason})` : '';
+      const replyInfo = minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet';
+      const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
       return `- ${minion.id} "${clip(minion.name, 40)}" ${minion.status}${pending ? `, ${pending} queued` : ''}; ${detail}`;
     });
     if (members.length > 20) lines.push(`- ... ${members.length - 20} more (org.list)`);
@@ -1606,7 +1754,7 @@ export class Runtime implements RuntimePort {
   private checkBudget(): void {
     const used = this.budgetTokens();
     const { maxTokens, warnTokens } = this.limits;
-    const newlyExhausted = !this.tokensExhausted && used >= maxTokens;
+    const newlyExhausted = maxTokens > 0 && !this.tokensExhausted && used >= maxTokens;
     if (newlyExhausted) this.tokensExhausted = true;
     this.emit({
       type: 'budget.tokens',
@@ -1620,12 +1768,12 @@ export class Runtime implements RuntimePort {
     });
     if (newlyExhausted) {
       this.wakeup?.();
-    } else if (!this.tokenWarned && warnTokens > 0 && used >= warnTokens && used < maxTokens) {
+    } else if (!this.tokenWarned && warnTokens > 0 && used >= warnTokens && (maxTokens === 0 || used < maxTokens)) {
       this.tokenWarned = true;
       this.emit({ type: 'budget.warning', data: { used, warnTokens, maxTokens } });
       if (this.phase === 'running') {
-        const remaining = maxTokens - used;
-        const critical = this.lastRequestTokens > 0 && remaining <= Math.ceil(this.lastRequestTokens * 1.5);
+        const remaining = maxTokens > 0 ? maxTokens - used : 0;
+        const critical = maxTokens > 0 && this.lastRequestTokens > 0 && remaining <= Math.ceil(this.lastRequestTokens * 1.5);
         const rootActor = this.actors.get(this.root);
         // If root stepped back (idle) after delegating org.complete to active/waiting delivery owner(s),
         // warn those delivery owners directly instead of waking root out of standby.
@@ -1640,9 +1788,11 @@ export class Runtime implements RuntimePort {
           ? delegatedDeliverers
           : (rootActor && rootActor.minion.status !== 'retired' ? [rootActor] : []);
         const deliveryIds = new Set(deliveryTargets.map(actor => actor.minion.id));
-        const notice = critical
-          ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — call org.complete IN THIS SAME REPLY (you may batch a final workspace.write right before org.complete; tools execute in order).`
-          : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete (batch final write + org.complete in one reply when ready).`;
+        const notice = maxTokens <= 0
+          ? `Token budget notice: ${used} tokens used (crossed soft warning threshold ${warnTokens}; no hard token cap). Converge cleanly when ready.`
+          : critical
+            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — call org.complete IN THIS SAME REPLY (you may batch a final workspace.write right before org.complete; tools execute in order).`
+            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now: deliver the result, or an honest partial result, with org.complete (batch final write + org.complete in one reply when ready).`;
         for (const deliverer of deliveryTargets) {
           // If the deliverer is currently awaiting active peers, queue the notice without waking it prematurely;
           // active workers below are alerted immediately and the deliverer will see this notice the moment they settle.
@@ -1659,7 +1809,10 @@ export class Runtime implements RuntimePort {
             const action = isAwaited || !hasSend
               ? 'reply concisely without tool calls to finish this wake'
               : 'report your result via org.send with yield:true';
-            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`, { transientNotice: true });
+            const workerNotice = maxTokens > 0
+              ? `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`
+              : `Token budget notice: ${used} team tokens used (soft warning threshold ${warnTokens}). Converge cleanly and ${action}.`;
+            this.enqueue('system', actor.minion.id, workerNotice, { transientNotice: true });
           }
         }
       }
@@ -1692,6 +1845,18 @@ export class Runtime implements RuntimePort {
         .map(id => [id, this.filesOf(id)] as const)
         .filter(([, files]) => files.length > 0),
     );
+    const lastReplies = Object.fromEntries(
+      [...this.actors.entries()]
+        .filter(([, a]) => Boolean(a.lastReply || a.lastSentSummary || a.lastYieldReason))
+        .map(([id, a]) => [id, {
+          ...(a.lastReply ? { reply: a.lastReply } : {}),
+          ...(a.lastSentSummary ? { sentSummary: a.lastSentSummary } : {}),
+          ...(a.lastYieldReason ? { yieldReason: a.lastYieldReason } : {}),
+          delivered: Boolean(a.replyDelivered),
+        }]),
+    );
+    const effectiveGate = this.mergedGate();
+    const persistScopedGates = this.gatesByOwner.size > 1 || (this.gatesByOwner.size === 1 && !this.gatesByOwner.has(this.root));
     return {
       rootId: this.root, status: this.phase, ...(this.goal ? { goal: this.goal } : {}), minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage,
@@ -1701,11 +1866,14 @@ export class Runtime implements RuntimePort {
       ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
       ...(Object.keys(waitStates).length ? { waitStates } : {}),
       ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
-      ...(this.acceptanceGate ? { acceptanceGate: structuredClone(this.acceptanceGate) } : {}),
+      ...(Object.keys(lastReplies).length ? { lastReplies } : {}),
+      ...(effectiveGate ? { acceptanceGate: effectiveGate } : {}),
+      ...(persistScopedGates ? { acceptanceGatesByOwner: Object.fromEntries([...this.gatesByOwner.entries()].map(([k, g]) => [k, structuredClone(g)])) } : {}),
       deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
       limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted, budgetTokens: this.budgetTokens() },
       deadlockWakeups: this.deadlockWakeups,
       ...(this.askingActor ? { askingActor: this.askingActor } : {}),
+      ...(this.askingActors.length > 1 ? { askingActors: [...this.askingActors] } : {}),
       ...(this.interrupted.size ? { interrupted: [...this.interrupted] } : {}),
       output: this.output, question: this.question, reason: this.reason,
     };

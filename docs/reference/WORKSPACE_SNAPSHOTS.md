@@ -9,7 +9,7 @@
 | [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测与改动追踪）、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
-| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、CRLF 区间读取、shell、零重复拷贝快照与 CAS 回归测试（共 7 项） |
+| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、CRLF 区间读取、shell、零重复拷贝快照与磁盘摘要 CAS / shell 改动追踪回归测试（共 9 项） |
 
 `Capability.execute(args, context)` 接收 `Record<string, unknown>`，返回 `Promise<unknown>`；本模块实际返回下文所列普通对象。`CapabilityContext` 含 `minionId`、`workspace`、`signal: AbortSignal`、`runtime: RuntimePort` 与 `emit(event)`。工作区工具使用 `workspace` / `signal`，不直接操作组织或发送 telemetry；调用层的事件见 [模型执行参考](MODELS.md) 与 [核心参考](CORE.md)。
 
@@ -335,7 +335,7 @@ D removed.txt
 
 ## 4. 验证映射与未覆盖边界
 
-[workspace.test.ts](../../tests/workspace.test.ts) 当前有 **7 个**命名测试：
+[workspace.test.ts](../../tests/workspace.test.ts) 当前有 **9 个**命名测试：
 
 | 测试名 | 自动断言覆盖 |
 | --- | --- |

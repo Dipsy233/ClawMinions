@@ -65,17 +65,17 @@ export interface RecentRunSummary {
 
 const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
   limits: {
-    maxMinions: 32,
+    maxMinions: 0,
     maxConcurrent: 4,
-    maxTurns: 100,
-    maxTokens: 250_000,
-    warnTokens: 200_000,
+    maxTurns: 0,
+    maxTokens: 0,
+    warnTokens: 0,
     maxDeadlockWakeups: 1,
   },
-  maxSteps: 25,
+  maxSteps: 0,
   maxStalledSteps: 3,
-  maxOutputChars: 12_000,
-  commandTimeoutMs: 30_000,
+  maxOutputChars: 16_000,
+  commandTimeoutMs: 120_000,
   requestTimeoutMs: 300_000,
   streamIdleTimeoutMs: 90_000,
   maxRetries: 2,
@@ -83,6 +83,32 @@ const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
   maxRetryDelayMs: 30_000,
   snapshot: 'noop',
 };
+
+const EXAMPLE_LIMITS_TEXT = `{
+  // 规模与成本上限：0 表示不限制（默认），避免复杂任务中途被人为截断；测试或控费场景可按需设为正整数
+  // Scale & cost caps: 0 = unlimited (default) so large tasks never cut off mid-flight; set positive integers when needed
+  "limits": {
+    "maxMinions": 0,
+    "maxConcurrent": 4,
+    "maxTurns": 0,
+    "maxTokens": 0,
+    "warnTokens": 0,
+    "maxDeadlockWakeups": 1
+  },
+  // 单次唤醒步数上限（0 = 不限制；maxStalledSteps = 3 仍会自动拦截死循环重复调用）
+  // Steps per wake (0 = unlimited; maxStalledSteps = 3 still guards against stuck repeat loops)
+  "maxSteps": 0,
+  "maxStalledSteps": 3,
+  "maxOutputChars": 16000,
+  "commandTimeoutMs": 120000,
+  "requestTimeoutMs": 300000,
+  "streamIdleTimeoutMs": 90000,
+  "maxRetries": 2,
+  "retryBaseDelayMs": 1000,
+  "maxRetryDelayMs": 30000,
+  "snapshot": "noop"
+}
+`;
 
 const EXAMPLE_MODEL_PROFILE_TEXT = `{
   // 模型方案名称与简介（支持 // 与 /* */ 注释；注释掉即回退默认/全局值）
@@ -256,7 +282,7 @@ export async function ensureClawHomeScaffold(
   }
 
   if (!existsSync(limitsPath)) {
-    await writeFile(limitsPath, `${JSON.stringify(DEFAULT_LIMITS_TEMPLATE, null, 2)}\n`, 'utf8');
+    await writeFile(limitsPath, EXAMPLE_LIMITS_TEXT, 'utf8');
   }
   if (!importedFromLocal && existingModels.length === 0) {
     await writeFile(
@@ -380,7 +406,7 @@ export function mergeLimitsConfigs(layers: ReadonlyArray<ClawLimitsConfig | unde
     if (layer.limits) {
       const nextLimits = { ...merged.limits, ...layer.limits };
       if (layer.limits.maxTokens !== undefined && layer.limits.warnTokens === undefined) {
-        nextLimits.warnTokens = Math.floor(layer.limits.maxTokens * 0.8);
+        nextLimits.warnTokens = layer.limits.maxTokens > 0 ? Math.floor(layer.limits.maxTokens * 0.8) : 0;
       }
       merged.limits = nextLimits;
     }

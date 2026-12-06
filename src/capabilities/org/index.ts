@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import type { AcceptanceGate, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
 import {
-  localPath, readWorkspaceSlice, runShell, snapshotProtectedDigests,
+  computeFileDigest, listWorkspaceRelativeFiles, localPath, readWorkspaceSlice, runShell, snapshotProtectedDigests,
   type WorkspaceSliceRef, type WorkspaceTracker,
 } from '../workspace/index.js';
 
@@ -241,7 +241,12 @@ async function buildAcceptanceGate(workspace: string, raw: unknown, signal: Abor
   return gate;
 }
 
-async function verifyAcceptanceGate(gate: AcceptanceGate, ctx: CapabilityContext, tracker?: WorkspaceTracker): Promise<void> {
+async function verifyAcceptanceGate(
+  gate: AcceptanceGate,
+  ctx: CapabilityContext,
+  tracker?: WorkspaceTracker,
+  commandTimeoutMs = 120_000,
+): Promise<void> {
   const failures: string[] = [];
   for (const rel of gate.requiredFiles ?? []) {
     const resolved = await localPath(ctx.workspace, rel);
@@ -263,7 +268,10 @@ async function verifyAcceptanceGate(gate: AcceptanceGate, ctx: CapabilityContext
   }
   if (gate.forbiddenPatterns?.length) {
     const compiled = gate.forbiddenPatterns.map(pat => ({ pat, re: new RegExp(pat) }));
-    const targets = [...new Set([...(gate.requiredFiles ?? []), ...(tracker?.allTouchedFiles() ?? [])])];
+    const scannedFiles = tracker
+      ? tracker.allTouchedFiles()
+      : await listWorkspaceRelativeFiles(ctx.workspace, ctx.signal).catch(() => []);
+    const targets = [...new Set([...(gate.requiredFiles ?? []), ...scannedFiles])];
     let hits = 0;
     for (const rel of targets) {
       if (hits >= 10) break;
@@ -287,10 +295,10 @@ async function verifyAcceptanceGate(gate: AcceptanceGate, ctx: CapabilityContext
     }
   }
   if (gate.command) {
-    const run = await runShell(gate.command, ctx, 60_000, 8_000);
+    const run = await runShell(gate.command, ctx, commandTimeoutMs, 8_000);
     if (run.aborted) ctx.signal.throwIfAborted();
     if (run.timedOut) {
-      failures.push(`verification command "${gate.command}" timed out after 60s`);
+      failures.push(`verification command "${gate.command}" timed out after ${Math.round(commandTimeoutMs / 1000)}s`);
     } else if (run.exitCode !== 0) {
       const detail = [run.stdout.trim(), run.stderr.trim()].filter(Boolean).join('\n');
       failures.push(`verification command "${gate.command}" failed (exit ${String(run.exitCode)})${detail ? `:\n${clip(detail, 2500)}` : ''}`);
@@ -328,8 +336,12 @@ const undeliveredView = (message: Message): JsonObject => ({ id: message.id, fro
  * All organizational actions are ordinary registered capabilities. Snapshot tools are included
  * only when a snapshot adapter is supplied, so a no-rollback setup does not pay for their schemas.
  */
-export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tracker?: WorkspaceTracker } = {}): Capability[] {
+export function createOrgCapabilities(
+  snapshot?: SnapshotAdapter,
+  options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number } = {},
+): Capability[] {
   const tracker = options.tracker;
+  const gateTimeoutMs = options.commandTimeoutMs ?? 120_000;
   const tool = (name: string, description: string, parameters: JsonObject, execute: Capability['execute'], readOnly?: boolean): Capability => ({
     name, description, parameters, ...(readOnly ? { readOnly: true } : {}), execute,
   });
@@ -367,7 +379,10 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         : undefined;
       const spawned = await ctx.runtime.spawn(ctx.minionId, spec, spawnOpts);
       if (tracker && seededPaths.length) {
-        for (const resolvedPath of seededPaths) tracker.recordRead(resolvedPath, spawned.id);
+        for (const resolvedPath of seededPaths) {
+          const digest = await computeFileDigest(resolvedPath, ctx.signal);
+          tracker.recordRead(resolvedPath, spawned.id, digest);
+        }
       }
       const view = compactMember(spawned);
       if (parsedGate === undefined && !stepBack) return view;
@@ -418,7 +433,10 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       });
       if (tracker) {
         for (let i = 0; i < spawned.length; i++) {
-          for (const resolvedPath of seededByIndex[i] ?? []) tracker.recordRead(resolvedPath, spawned[i]!.id);
+          for (const resolvedPath of seededByIndex[i] ?? []) {
+            const digest = await computeFileDigest(resolvedPath, ctx.signal);
+            tracker.recordRead(resolvedPath, spawned[i]!.id, digest);
+          }
         }
       }
       return {
@@ -496,7 +514,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
     tool('org.complete', 'Deliver the final result to the user and complete the run (verifies active gate first).', schema({ output: text }, ['output']), async (args, ctx) => {
       const output = string(args, 'output');
       const gate = ctx.runtime.getGate();
-      if (gate) await verifyAcceptanceGate(gate, ctx, tracker);
+      if (gate) await verifyAcceptanceGate(gate, ctx, tracker, gateTimeoutMs);
       ctx.runtime.complete(ctx.minionId, output);
       return { delivered: true };
     }),

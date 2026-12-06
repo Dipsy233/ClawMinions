@@ -97,8 +97,8 @@ interface ChatMessage {
   reasoningContent?: string;
   providerData?: Record<string, unknown>; // 按协议标记的本轮跨步元数据（Anthropic thinking signature / Responses reasoning item / Gemini thoughtParts）
 }
-interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number }
-interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string }
+interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number; maxConsecutiveErrorSteps?: number; maxReadConcurrency?: number }
+interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string; yieldReason?: string }
 ```
 
 `RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`acceptanceGate`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
@@ -243,7 +243,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 ### 4.2 模型→工具→结果
 
-每个 step 代表**一次模型请求**，不代表一个工具。单次响应可能要求多个工具，采用**只读并发 + 写操作屏障**执行：同一回复中连续的 `readOnly: true` 工具调用（如多个 `workspace.read`/`search`/`list`、`org.list`/`diff`）并发执行，遇到写或组织变更调用自然作为顺序屏障，最终结果仍按原始 `toolCallId` 顺序写回历史。每步完成后调用 `context.checkpoint?.(history, text)` 持久化中间进度：
+每个 step 代表**一次模型请求**，不代表一个工具。单次响应可能要求多个工具，采用**有界只读并发 + 写操作屏障**执行：同一回复中连续的 `readOnly: true` 工具调用（如多个 `workspace.read`/`search`/`list`、`org.list`/`diff`）在 `maxReadConcurrency`（默认 `8`）上限内并发执行，遇到写或组织变更调用自然作为顺序屏障，最终结果仍按原始 `toolCallId` 顺序写回历史。每步完成后调用 `context.checkpoint?.(history, text)` 持久化中间进度：
 
 1. 调用 adapter，累加 response usage，并发出 `model.complete`。
 2. adapter 返回的 message 须为 assistant，否则抛错（自定义 adapter 应遵守完整类型/有效调用协议）。复制并追加 assistant message；非 null content 更新最终 `text`，后续 null 不清空已有 text。
@@ -258,8 +258,8 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 | 情形 | 精确行为 |
 | --- | --- |
-| `maxSteps` | 默认 **25**，构造时须为正安全整数；该 wake 最多请求模型 N 次（N 次里可调用多个工具） |
-| 达到上限 | 先完成最后一批工具结果，发 `runner.yield(reason='max_steps',steps=N)`，追加一条 Runtime user 提示，然后返回；不自动重试/自行再次唤醒 |
+| `maxSteps` | 默认 **`0`（不限制）**，构造时须为非负安全整数；设为正整数 N 时该 wake 最多请求模型 N 次 |
+| 达到上限 | 当 `maxSteps > 0` 且达到上限时，先完成最后一批工具结果，发 `runner.yield(reason='max_steps',steps=N)`，追加一条 Runtime user 提示并返回 `yieldReason: 'max_steps'` |
 | 非取消的模型异常 | 若为单步输出截断（`finish_reason=length`）且首次发生、未到末步：发带 `usage` 的 `model.error`，向历史追加一条分块重试自愈提示并继续下一步；其余不可重试或重试耗尽异常（含连续二次截断）：发 `model.error`，**不再抛出**，返回 `{history, usage, text?, error}`，Runtime 提交这份历史、把成员置为 failed 并通知上级 |
 | 停滞 | 同一 wake 内，工具调用的名称+参数（JSON 归一化）与结果都和之前某次相同，记为重复，并在该结果后附提示；若一步里的调用全部是重复，计一次停滞，连续 `maxStalledSteps`（默认 3）次后发 `runner.yield(reason='stalled')`、追加一条 Runtime user 提示并返回。任何新调用或新结果都会清零计数 |
 | 预算让出 | 每次请求前调用 `context.yieldRequested?.()`；返回原因（如 `maxTokens`）时发 `runner.yield(reason=原因)` 并直接返回，不发请求 |
@@ -346,7 +346,7 @@ class OneWakeRunner implements Runner {
 
 | 测试文件/场景 | 覆盖内容 |
 | --- | --- |
-| [tests/model.test.ts](../../tests/model.test.ts)（共 28 项） | 四大协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP 往返、协议归一化与混编团队运行、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、跨步签名/加密推理重放（`reasoning_content` / `thinking.signature` / `thoughtSignature`）、HTML 错误页精简与凭据掩码、各协议截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）用量记账与分块自愈、多模态 `contentParts` 往返、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`、只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
+| [tests/model.test.ts](../../tests/model.test.ts)（共 30 项） | 四大协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP 往返、协议归一化与混编团队运行、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、跨步签名/加密推理重放（`reasoning_content` / `thinking.signature` / `thoughtSignature`）、HTML 错误页精简与凭据掩码、各协议截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）用量记账与分块自愈、多模态 `contentParts` 往返、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`、默认 `maxSteps=0` 无步数上限与未设 `brief` 跨成员 `cacheKey` 共享、有界只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
 | [tests/recovery.test.ts](../../tests/recovery.test.ts) | Runner 返回 error 后成员 failed、只通知直接上级、收到消息后带原历史重试；唤醒内实时预警与中途 checkpoint；`waitFor`/`waitMode`/`spawn_team`/跨进程 `hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
 | [tests/composition.test.ts](../../tests/composition.test.ts) | 真实 LlmRunner + Runtime 澄清取消保留 tool ID 配对；账本 usage/缓存/推理 Token 聚合、`seedFiles`/`buildModelHints`、`bundle` 延迟激活、`trace` 分析、`writablePaths` 与 `AcceptanceGate` |
 | [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |

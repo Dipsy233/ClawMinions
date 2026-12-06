@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 113 unit tests
+npm run check    # Run TypeScript typecheck + 118 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
 ```
@@ -85,7 +85,7 @@ Without `--config`, ClawMinions automatically initializes and scans global `~/.c
 ~/.clawminions/ or <workspace>/.clawminions/
 ├── .env              # Optional environment variables (never overrides existing env vars)
 ├── models/*.json(c)  # Model profiles (top-level defaults + per-alias overrides, mixed protocols, /model switcher)
-├── limits.json       # Shared token/turn/concurrency limits, timeouts, and snapshot policy
+├── limits.json       # Optional token/turn/step caps (0 = unlimited by default), concurrency, timeouts, and snapshot policy
 ├── settings.json     # Active model profile and plugin / MCP / skill enablement state
 ├── plugins/          # Custom plugins (*.mjs/*.js or subdirectories with tools, commands, and hooks)
 ├── mcp/              # MCP server configs (*.json(c) or mcp.json, supports ${ENV} interpolation)
@@ -128,7 +128,7 @@ clawminions trace latest --html report.html
 | `--config <path>` | Explicit single-file config mode (bypasses `~/.clawminions/` scan) |
 | `--workspace <path>` | Set workspace root directory (defaults to current directory) |
 | `--snapshot noop\|git-shadow` | Snapshot mode (default `noop`; enable `git-shadow` for rollback support) |
-| `--max-tokens <N>` | Override cache-weighted token budget cap for this run |
+| `--max-tokens <N>` | Override cache-weighted token budget cap for this run (`0` = unlimited) |
 | `--dashboard` / `--plain` / `--verbose` | Switch to 4-panel dashboard, plain text output, or live event stream to `stderr` |
 | `--skin <theme\|path>` / `--avatar <preset>` | Select TUI theme (`reef` / `pink` / `yellow` / `green` / JSON path) and avatar preset |
 

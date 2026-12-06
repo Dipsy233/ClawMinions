@@ -1572,4 +1572,89 @@ test('compactWireHistory stabilizes short-history cutoff, LlmRunner recovers fro
   assert.equal(seenBodies[2]!.body.prompt_cache_key, undefined);
 });
 
+test('LlmRunner defaults to unbounded maxSteps (0), shares cacheKey across unbriefed co-workers with identical capabilities, and bounds read-only batch concurrency', async () => {
+  // 1. Default maxSteps=0 runs >28 steps without arbitrary cutoff, and co-workers without brief share cacheKey
+  let steps = 0;
+  const seenCacheKeys: string[] = [];
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      if (req.cacheKey) seenCacheKeys.push(req.cacheKey);
+      steps++;
+      if (steps <= 28) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: `s-${steps}`, name: 'workspace.read', arguments: JSON.stringify({ path: `file-${steps}.ts` }) }],
+          },
+          usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'finished-29' }, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
+    },
+  };
+  const readCap: Capability = {
+    name: 'workspace.read',
+    description: 'Read',
+    readOnly: true,
+    parameters: { type: 'object', properties: {} },
+    execute: async () => 'ok',
+  };
+  const runner = new LlmRunner(adapter);
+  const resA = await runner.run({
+    ...context(async (_name, args) => `content:${String(args.path)}`),
+    capabilities: [readCap],
+    minion: { id: 'minion-1', name: 'w1', model: 'm', instructions: 'a', capabilities: [], status: 'running', history: [] },
+  });
+  assert.equal(resA.text, 'finished-29');
+  assert.equal(resA.yieldReason, undefined);
+  assert.equal(steps, 29);
+
+  const keyWorker1 = seenCacheKeys[0]!;
+  seenCacheKeys.length = 0;
+  await runner.run({
+    ...context(async () => 'ok'),
+    capabilities: [readCap],
+    minion: { id: 'minion-2', name: 'w2', model: 'm', instructions: 'b', capabilities: [], status: 'running', history: [] },
+  });
+  assert.equal(seenCacheKeys[0], keyWorker1, 'co-workers sharing workspace, model, and capabilities must share cacheKey even without brief');
+
+  // 2. Contiguous read-only batch respects maxReadConcurrency while preserving original toolCallId order
+  let inFlight = 0;
+  let peakReads = 0;
+  const batchAdapter: ModelAdapter = {
+    async complete(req) {
+      if (!req.messages.some(m => m.role === 'tool')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: Array.from({ length: 10 }, (_, idx) => ({
+              id: `r-${idx}`,
+              name: 'workspace.read',
+              arguments: JSON.stringify({ idx }),
+            })),
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'batch-done' }, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
+    },
+  };
+  const boundedRunner = new LlmRunner(batchAdapter, { maxReadConcurrency: 3 });
+  const batchRes = await boundedRunner.run({
+    ...context(async (_name, args) => {
+      inFlight++;
+      peakReads = Math.max(peakReads, inFlight);
+      await new Promise(r => setTimeout(r, 12));
+      inFlight--;
+      return `val-${String(args.idx)}`;
+    }),
+    capabilities: [readCap],
+  });
+  assert.equal(peakReads, 3, 'contiguous read-only batch must cap concurrency at maxReadConcurrency');
+  const toolOutputs = batchRes.history?.filter(m => m.role === 'tool').map(m => `${m.toolCallId}:${m.content}`) ?? [];
+  assert.deepEqual(toolOutputs, Array.from({ length: 10 }, (_, idx) => `r-${idx}:val-${idx}`));
+});
+
 

@@ -1607,3 +1607,171 @@ test('org.spawn_team linkPeers:false isolates siblings while waitFor on spawn/sp
   assert.doesNotThrow(() => runtime.send(d.id, b!.id, 'active waitFor peer preserved across contacts reconfigure'));
   assert.doesNotThrow(() => runtime.send(d.id, a!.id, 'newly configured contact reachable'));
 });
+
+test('error_loop child suspends to wake manager without waking downstream waitFor deliverer, max_steps tags incomplete wake, concurrent ask_user coalesces, and hydrate keeps full lastReply', async () => {
+  // Part A: error_loop on worker-a wakes stepped-back orchestrator, NOT downstream deliverer!
+  let workerAttempts = 0;
+  let delivererWakes = 0;
+  let delivererSawIncompleteTag = false;
+  let runtimeA!: Runtime;
+  const adapterA: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.match(/Current actor: (\S+)/)?.[1] ?? '';
+      if (actor === 'orchestrator') {
+        const sawFailure = req.messages.some(m => m.role === 'user' && /worker-a.*failed: Wake paused \(error_loop\)/.test(m.content ?? ''));
+        if (!sawFailure) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [{
+                id: 'team-1',
+                name: 'org.spawn_team',
+                arguments: JSON.stringify({
+                  stepBack: true,
+                  members: [
+                    { name: 'worker-a', model: 'm', instructions: 'build part a', capabilities: ['org.send'] },
+                    { name: 'capped-b', model: 'm', instructions: 'build part b', capabilities: ['org.list'] },
+                    { name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['org.complete'], waitFor: ['worker-a', 'capped-b'] },
+                  ],
+                }),
+              }],
+            },
+            usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+          };
+        }
+        assert.equal(delivererWakes, 0, 'downstream deliverer must NOT wake prematurely when worker-a hits error_loop');
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'nudge-a',
+              name: 'org.send',
+              arguments: JSON.stringify({ toId: 'worker-a', content: 'Switch approach and finish cleanly', yield: true }),
+            }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      if (actor === 'worker-a') {
+        workerAttempts++;
+        if (workerAttempts <= 2) {
+          // Ungranted tool call fails every step -> triggers error_loop on step 2
+          return {
+            message: {
+              role: 'assistant',
+              content: 'partial broken attempt',
+              toolCalls: [{ id: `bad-${workerAttempts}`, name: 'org.complete', arguments: '{"output":"nope"}' }],
+            },
+            usage: { inputTokens: 3, outputTokens: 3, totalTokens: 6 },
+          };
+        }
+        return { message: { role: 'assistant', content: 'worker-a recovered cleanly' }, usage: { inputTokens: 3, outputTokens: 3, totalTokens: 6 } };
+      }
+      if (actor === 'capped-b') {
+        // Always emits read-only org.list with varying args so it hits maxSteps: 2
+        return {
+          message: {
+            role: 'assistant',
+            content: 'partial b progress',
+            toolCalls: [{ id: `list-${req.messages.length}`, name: 'org.list', arguments: JSON.stringify({ id: 'capped-b' }) }],
+          },
+          usage: { inputTokens: 3, outputTokens: 3, totalTokens: 6 },
+        };
+      }
+      if (actor === 'deliverer') {
+        delivererWakes++;
+        delivererSawIncompleteTag = req.messages.some(m =>
+          m.role === 'user' && /capped-b.*\[incomplete wake: paused at max_steps/.test(m.content ?? ''),
+        );
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'fin', name: 'org.complete', arguments: JSON.stringify({ output: 'safe delivery' }) }],
+          },
+          usage: { inputTokens: 4, outputTokens: 4, totalTokens: 8 },
+        };
+      }
+      throw new Error(`Unexpected actor ${actor}`);
+    },
+  };
+  runtimeA = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    runner: new LlmRunner(adapterA, { maxSteps: 2, maxConsecutiveErrorSteps: 2 }),
+  });
+  await runtimeA.start(spec('orchestrator'));
+  const resA = await runtimeA.run();
+  assert.equal(resA.status, 'completed');
+  assert.equal(resA.output, 'safe delivery');
+  assert.equal(delivererWakes, 1);
+  assert.equal(delivererSawIncompleteTag, true, 'waitFor settlement must flag max_steps incomplete wakes');
+
+  // Part B: Concurrent org.ask_user coalesces questions & hydrate preserves full >500-char lastReply + multi-askers
+  let savedWaiting: JsonObject = {};
+  const longSummary = 'LONG_DETAIL_'.repeat(60); // 720 chars (> 240-char note clip!)
+  let runtimeB!: Runtime;
+  runtimeB = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    persistState: s => { savedWaiting = s; },
+    runner: {
+      async run(ctx) {
+        if (ctx.minion.name === 'root') {
+          await runtimeB.spawnTeam(ctx.minion.id, [
+            spec('asker-1', { capabilities: only('org.ask_user') }),
+            spec('asker-2', { capabilities: only('org.ask_user') }),
+            spec('fast-peer', { capabilities: [] }),
+            spec('finisher', { capabilities: only('org.complete'), waitFor: ['asker-1', 'asker-2', 'fast-peer'] }),
+          ], { stepBack: true });
+          return {};
+        }
+        if (ctx.minion.name === 'fast-peer') {
+          return { text: longSummary };
+        }
+        if (ctx.minion.name === 'asker-1') {
+          await new Promise(r => setTimeout(r, 10));
+          runtimeB.askUser(ctx.minion.id, 'Question from asker-1?');
+          runtimeB.askUser(runtimeB.get('asker-2').id, 'Question from asker-2?');
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  await runtimeB.start(spec('root'));
+  const waitRes = await runtimeB.run();
+  assert.equal(waitRes.status, 'waiting');
+  assert.match(waitRes.question ?? '', /\[asker-1.*Question from asker-1\?[\s\S]*\[asker-2.*Question from asker-2\?/);
+
+  const seenAnswers = new Map<string, string>();
+  let finisherSawFullLongReply = false;
+  let hydratedB!: Runtime;
+  hydratedB = Runtime.hydrate(savedWaiting, {
+    workspace: process.cwd(),
+    capabilities,
+    runner: {
+      async run(ctx) {
+        if (ctx.minion.name === 'asker-1' || ctx.minion.name === 'asker-2') {
+          seenAnswers.set(ctx.minion.name, ctx.messages.map(m => m.content).join('\n'));
+          return { text: `${ctx.minion.name} resolved` };
+        }
+        if (ctx.minion.name === 'finisher') {
+          const joined = ctx.messages.map(m => m.content).join('\n');
+          finisherSawFullLongReply = joined.includes(longSummary);
+          hydratedB.complete(ctx.minion.id, 'coalesced-done');
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  const finalB = await hydratedB.continueRun('Use PostgreSQL and strict mode');
+  assert.equal(finalB.status, 'completed');
+  assert.match(seenAnswers.get('asker-1') ?? '', /Use PostgreSQL and strict mode/);
+  assert.match(seenAnswers.get('asker-2') ?? '', /Use PostgreSQL and strict mode/);
+  assert.equal(finisherSawFullLongReply, true, 'Runtime.hydrate must preserve full >500-char lastReply rather than 240-char note');
+});

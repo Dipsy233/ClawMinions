@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
 
@@ -50,6 +51,10 @@ export interface LedgerSummary {
   restores: number;
   completed: boolean;
   usage: Usage;
+  /** Prior accumulated usage carried over when resuming an unfinished (waiting/stopped) run across processes. */
+  priorUsage?: Usage;
+  /** Total cumulative usage across prior unfinished runs + this run (present when priorUsage is non-zero). */
+  cumulativeUsage?: Usage;
   /** Usage of the latest non-error model request (`inputTokens > 0`), used for instant vs cumulative cache rate display. */
   lastRequestUsage?: Usage;
   byMinion: Record<string, Usage>;
@@ -83,7 +88,9 @@ function count(target: Record<string, number>, key: string | undefined): void { 
 export interface FileTelemetryOptions {
   /** Stamped on every event, state and summary so mixed or copied files stay attributable. */
   runId?: string;
-  /** Optional in-memory listener invoked immediately after each state.json flush (avoids re-reading disk in TUI/plugins). */
+  /** Optional prior usage from a hydrated unfinished run so summary.json also reports cumulativeUsage. */
+  priorUsage?: Usage;
+  /** Optional in-memory listener invoked immediately on each state snapshot (avoids re-reading disk in TUI/plugins). */
   onPersistState?: (state: JsonObject) => void;
 }
 
@@ -93,7 +100,9 @@ export class FileTelemetry implements Telemetry {
   private active = new Set<string>();
   private prices: Record<string, PriceConfig>;
   private readonly runId?: string;
+  private readonly priorUsage?: Usage;
   private readonly onPersistState?: (state: JsonObject) => void;
+  private asyncPersistChain: Promise<void> = Promise.resolve();
   private costAcc = 0;
   private savedCacheAcc = 0;
   private pricedUsageEvents = 0;
@@ -109,6 +118,9 @@ export class FileTelemetry implements Telemetry {
   constructor(readonly directory: string, prices: Record<string, PriceConfig> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
     this.prices = { ...prices };
     this.runId = options.runId;
+    if (options.priorUsage && options.priorUsage.totalTokens > 0) {
+      this.priorUsage = structuredClone(options.priorUsage);
+    }
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
     mkdirSync(directory, { recursive: true });
@@ -200,6 +212,32 @@ export class FileTelemetry implements Telemetry {
     }
     this.onPersistState?.(stamped);
   }
+  /** Non-blocking async atomic state flush used by Runtime/CLI so large multi-minion histories never stall the event loop. */
+  persistStateAsync(state: JsonObject): Promise<void> {
+    const stamped = this.runId ? { runId: this.runId, ...state } : state;
+    this.onPersistState?.(stamped);
+    const target = join(this.directory, 'state.json');
+    const tmp = `${target}.tmp`;
+    const body = `${JSON.stringify(stamped, null, 2)}\n`;
+    const writeOp = async (): Promise<void> => {
+      await writeFile(tmp, body, 'utf8');
+      try {
+        await rename(tmp, target);
+      } catch (renameError) {
+        const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
+        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+          await rm(tmp, { force: true }).catch(() => {});
+          await writeFile(target, body, 'utf8');
+        } else {
+          await rm(tmp, { force: true }).catch(() => {});
+          throw renameError;
+        }
+      }
+    };
+    const next = this.asyncPersistChain.then(writeOp);
+    this.asyncPersistChain = next.catch(() => {});
+    return next;
+  }
   summary(): LedgerSummary {
     const totalEvents = this.pricedUsageEvents + this.unpricedUsageEvents;
     const configuredVals = Object.values(this.prices);
@@ -209,8 +247,14 @@ export class FileTelemetry implements Telemetry {
     const cachePricingConfigured = totalEvents > 0
       ? this.unpricedCacheEvents === 0
       : configuredVals.length > 0 && configuredVals.every(p => hasCachedPrice(p));
+    let cumulativeUsage: Usage | undefined;
+    if (this.priorUsage) {
+      cumulativeUsage = structuredClone(this.priorUsage);
+      add(cumulativeUsage, this.ledger.usage);
+    }
     return structuredClone({
       ...this.ledger,
+      ...(this.priorUsage ? { priorUsage: this.priorUsage, cumulativeUsage } : {}),
       elapsedMs: Date.now() - this.started,
       pricingConfigured,
       estimatedCost: pricingConfigured ? this.costAcc : null,

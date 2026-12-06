@@ -947,3 +947,98 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   assert.equal(peakInFlight, 2, 'MCP servers should initialize concurrently');
   assert.deepEqual(session.statuses.map(s => s.name), ['alpha', 'beta'], 'declaration order must be preserved');
 });
+
+test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsync reports cumulativeUsage, and StdioMcpClient executes .cmd/.sh shims', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-unbounded-mcp-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+
+  // 1. Freshly scaffolded ~/.clawminions/limits.json defaults scale/cost caps to 0 (unlimited) and unified 16k/120s workspace defaults
+  const homeDir = join(root, 'home');
+  await rootBarrel.ensureClawHomeScaffold(homeDir);
+  const scaffoldedLimits = await rootBarrel.loadLimitsFile(join(homeDir, 'limits.json'));
+  assert.deepEqual(scaffoldedLimits.limits, {
+    maxMinions: 0,
+    maxConcurrent: 4,
+    maxTurns: 0,
+    maxTokens: 0,
+    warnTokens: 0,
+    maxDeadlockWakeups: 1,
+  });
+  assert.equal(scaffoldedLimits.maxSteps, 0);
+  assert.equal(scaffoldedLimits.maxOutputChars, 16_000);
+  assert.equal(scaffoldedLimits.commandTimeoutMs, 120_000);
+
+  // 2. FileTelemetry persistStateAsync streams onPersistState immediately, flushes state.json asynchronously, and computes cumulativeUsage
+  const ledgerDir = join(root, 'ledger');
+  const streamed: Array<Record<string, unknown>> = [];
+  const telemetry = new FileTelemetry(ledgerDir, {}, undefined, {
+    runId: 'resumed-run-2',
+    priorUsage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200, cachedInputTokens: 600 },
+    onPersistState: st => streamed.push(st as Record<string, unknown>),
+  });
+  const flushPromise = telemetry.persistStateAsync({ rootId: 'minion-0', status: 'running' });
+  assert.equal(streamed.length, 1, 'onPersistState fires immediately without waiting for disk');
+  await flushPromise;
+  const diskState = JSON.parse(await readFile(join(ledgerDir, 'state.json'), 'utf8'));
+  assert.equal(diskState.runId, 'resumed-run-2');
+
+  telemetry.emit({
+    type: 'model.complete',
+    minionId: 'minion-0',
+    model: 'm',
+    usage: { inputTokens: 300, outputTokens: 50, totalTokens: 350, cachedInputTokens: 200 },
+  });
+  const summary = telemetry.finish();
+  assert.equal(summary.usage.totalTokens, 350);
+  assert.equal(summary.priorUsage?.totalTokens, 1200);
+  assert.equal(summary.cumulativeUsage?.totalTokens, 1550);
+  assert.equal(summary.cumulativeUsage?.cachedInputTokens, 800);
+
+  // 3. StdioMcpClient spawns a .cmd shim on Windows (or .sh shim on POSIX) with spaced args and closes cleanly
+  const mcpServerJs = join(root, 'shim server.mjs');
+  await writeFile(mcpServerJs, `
+    import { createInterface } from 'node:readline';
+    const tag = process.argv[2] ?? 'none';
+    const rl = createInterface({ input: process.stdin });
+    rl.on('line', line => {
+      const msg = JSON.parse(line);
+      if (msg.method === 'initialize') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'shim', version: '1.0' } } }) + '\\n');
+      } else if (msg.method === 'tools/list') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'echo_tag', description: 'Echo shim tag', annotations: { readOnlyHint: true }, inputSchema: { type: 'object', properties: {} } }] } }) + '\\n');
+      } else if (msg.method === 'tools/call') {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'SHIM:' + tag }] } }) + '\\n');
+      }
+    });
+  `, 'utf8');
+
+  const isWin = process.platform === 'win32';
+  const shimPath = join(root, isWin ? 'mcp-wrapper.cmd' : 'mcp-wrapper.sh');
+  if (isWin) {
+    await writeFile(shimPath, `@echo off\r\n"${process.execPath}" "%~dp0shim server.mjs" %*\r\n`, 'utf8');
+  } else {
+    const { chmod } = await import('node:fs/promises');
+    await writeFile(shimPath, `#!/usr/bin/env sh\nexec "${process.execPath}" "${mcpServerJs}" "$@"\n`, 'utf8');
+    await chmod(shimPath, 0o755);
+  }
+
+  const mcp = await connectMcpCapabilities({
+    shimmed: { command: shimPath, args: ['hello world'], deferred: false },
+  });
+  try {
+    assert.equal(mcp.statuses[0]?.connected, true);
+    const echoCap = mcp.capabilities.find(c => c.name === 'mcp.shimmed.echo_tag')!;
+    assert.ok(echoCap);
+    assert.equal(echoCap.readOnly, true);
+    const out = await echoCap.execute({}, {
+      minionId: 'm-0',
+      workspace: root,
+      signal: new AbortController().signal,
+      runtime: null as never,
+      emit: () => {},
+    });
+    assert.equal(out, 'SHIM:hello world');
+  } finally {
+    await mcp.close();
+  }
+});

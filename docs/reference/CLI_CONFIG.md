@@ -51,7 +51,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--config path` | 显式指定单个 JSON 配置文件（相对**进程 cwd**）；传入时跳过 `~/.clawminions` 目录自动扫描，保持确定性单文件行为 |
 | `--workspace path` | 进程 cwd；相对路径用 `resolve` 变绝对路径，作为共享文件目录 |
 | `--snapshot noop\|git-shadow\|<plugin-mode>` | 覆盖 `limits.json` / `config.snapshot`；缺省 `noop`（支持插件注册的自定义快照模式） |
-| `--max-tokens N` | 覆盖 `limits.maxTokens`（并按 80% 重算 `warnTokens`；`resume` 模式下也会传递为续跑预算上限） |
+| `--max-tokens N` | 覆盖 `limits.maxTokens`（`0` 表示不限制；`> 0` 时按 80% 重算 `warnTokens`；`resume` 模式下也会传递为续跑预算上限） |
 | `--skin theme\|path` | 覆盖 TUI 主题（`reef` \| `pink` \| `yellow` \| `green` 或主题别名）或加载自定义皮肤 JSON 文件（`resolveSkin` 默认 `reef`） |
 | `--avatar preset` | 覆盖 TUI 头像预设（`kaomoji` \| `claw` \| `minimal` \| `none`，默认 `kaomoji`） |
 | `--dashboard` | 使用全屏四面板看板（`layout: 'dashboard'`）替代默认的 `inline` 对话流 |
@@ -109,22 +109,22 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `.thinkingLevel` / `.thinkingField` | 可选非空字符串；底层思考等级统一绑定在模型别名配置中（Agent 侧不感知或选择 `thinkingLevel`）。非空且不为 `"none"` 时按协议默认结构（`reasoning_effort`、`reasoning.effort`、`thinking`、`thinkingConfig`）或显式 `thinkingField` 发送 |
 | `.requestOptions` | 可选 JSON 对象；provider 专有请求字段原样透传合并到对应协议请求体 |
 | `.inputCostPerMillion` / `.cachedInputCostPerMillion` / `.cacheWriteCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；**默认模板均不预设价格**，由用户在 `models` 配置文件中按需填写。同时配置 `inputCostPerMillion` 与 `outputCostPerMillion` 后启用费用估算；配置 `cachedInputCostPerMillion` 后按云端返回的 `cachedInputTokens` 计算缓存命中折扣与节省额（可选 `cacheWriteCostPerMillion` 用于云端缓存创建计价，省略回退 `inputCostPerMillion`）。未设置时账本 `estimatedCost` 为 `null`，紧凑栏显示 `-`，TUI 统计面板显示 `未设置` |
-| `limits` | 值须安全整数，除 `maxDeadlockWakeups`/`warnTokens` 可为 0 外均 `>= 1`；未知键会被 `loadConfig` 拒绝 |
-| `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 `25` |
-| `maxStalledSteps` | 连续多少步只重复本次 wake 中已出现过的相同调用且结果不变（或语义连续全报错步数达上限）时暂停 wake；正安全整数，默认 `3` |
+| `limits` | 值须安全整数，`maxConcurrent >= 1`，其余 `maxMinions`/`maxTurns`/`maxTokens`/`warnTokens`/`maxDeadlockWakeups` 均可为 `0`（不限制 / 关闭）；未知键会被 `loadConfig` 拒绝 |
+| `maxSteps` | 单次 wake 最多模型步骤；非负安全整数，默认 `0`（不限制；设为正整数时在末两步自动附收尾提示） |
+| `maxStalledSteps` | 连续多少步只重复本次 wake 中已出现过的相同调用且结果不变（或语义连续全报错步数达上限）时暂停 wake；非负安全整数，默认 `3`（`0` 关闭） |
 | `requestTimeoutMs` / `streamIdleTimeoutMs` | 单次模型 HTTP 尝试总超时（默认 `300000`）与 SSE 分片空闲假死超时（默认 `90000`）；均为正安全整数，超时可重试 |
 | `maxRetries` | 瞬时失败的重试次数；非负整数，默认 `2`，`0` 关闭 |
 | `retryBaseDelayMs` | 指数退避基数（`1×`、`2×`、`4×`…，减去最多 25% 抖动）；正安全整数，默认 `1000` |
 | `maxRetryDelayMs` | 可接受的最长等待（含服务端 `Retry-After`）；更长则直接失败；正安全整数，默认 `30000` |
-| `maxOutputChars` | 工作区文本输出保留字符基数；正安全整数，**库默认 `16000`，示例显式 `12000`**；截断提示另计 |
-| `commandTimeoutMs` | shell 缺省超时；正安全整数，**库默认 `120000`，示例显式 `30000`** |
+| `maxOutputChars` | 工作区文本输出保留字符基数；正安全整数，默认 `16000`；截断提示另计 |
+| `commandTimeoutMs` | shell 与验收门禁命令缺省超时；正安全整数，默认 `120000` |
 | `snapshot` / `snapshotMaxCount` / `snapshotExclude` | `snapshot` 默认 `noop`（可选 `git-shadow`，CLI 参数优先）；`snapshotMaxCount` 控制保留快照目录数（默认 `20`，`0` 关闭自动 GC）；`snapshotExclude` 追加排除路径段名 |
 | `promptFile` | 可选自定义初始指令文件（非空字符串）；相对**进程 cwd**，不是配置所在目录或 workspace；默认按模块位置读 `src/dist/prompts/prime.txt` |
 | `mcpServers` | 可选对象；按服务键配置 `stdio`（`command`/`args?`/`env?`/`cwd?`）或 HTTP（`url`/`headers?`）MCP 服务端，默认作为 `deferred: true` 能力包挂载 |
 | `plugins` | 可选非空字符串数组；在单文件配置模式下按顺序显式加载自定义 `ClawPlugin` 模块（相对/绝对路径或包名；默认双层目录模式则自动扫描 `plugins/`） |
 | `ui` | 可选非数组 JSON 对象；`loadConfig` 原样透传给 `bridge.uiConfig`，由内置 TUI 按 `UserSkinConfig` 解析（`resolveSkin` 默认 `theme:'reef'`、`language:'zh'`、`style:'ship'`、`layout:'inline'`、`avatar:'kaomoji'`；`claw.config.example.json` 示例显式为 `"theme":"pink"`） |
 
-Runtime `limits` 缺省是 `maxMinions: 32`、`maxConcurrent: 4`、`maxTurns: 100`、`maxTokens: 250000`、`warnTokens: floor(maxTokens * 0.8)`、`maxDeadlockWakeups: 1`。`loadConfig` 会拒绝顶层、`models[alias]`、`limits` 与 `mcpServers[name]` 中的未知配置键，防止拼写错误静默失效。
+Runtime `limits` 与首次生成的 `~/.clawminions/limits.json` 缺省均为 `maxMinions: 0`、`maxConcurrent: 4`、`maxTurns: 0`、`maxTokens: 0`、`warnTokens: 0`、`maxDeadlockWakeups: 1`、`maxSteps: 0`（规模与成本上限默认不限制，显式设为正整数时启用配额与 80% `warnTokens` 预警）。`loadConfig` 会拒绝顶层、`models[alias]`、`limits` 与 `mcpServers[name]` 中的未知配置键，防止拼写错误静默失效。
 
 预算消耗将服务商命中的 KV 缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确统计）。`maxTokens` 在 `usage` 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止，超出量以在途请求为限。
 

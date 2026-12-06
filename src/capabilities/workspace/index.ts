@@ -231,13 +231,25 @@ interface TrackedFile {
   version: number;
   lastWriter: string;
   relPath: string;
+  diskDigest?: string | null;
   seenBy: Map<string, number>;
+  seenDigest: Map<string, string | null>;
+}
+
+/** Compute a fast content digest (SHA-256 up to 16 MiB, stat fingerprint above, null when absent). */
+export async function computeFileDigest(filePath: string, signal?: AbortSignal): Promise<string | null> {
+  const info = await stat(filePath).catch(() => null);
+  if (!info || !info.isFile()) return null;
+  if (info.size > 16 * 1024 * 1024) return `stat:${info.size}:${info.mtimeMs}`;
+  const buf = await readFile(filePath, signal ? { signal } : undefined).catch(() => null);
+  if (!buf) return null;
+  return createHash('sha256').update(buf).digest('hex');
 }
 
 /**
  * Lightweight per-run workspace tracker providing:
- * 1. Optimistic conflict detection (CAS): blocks silent clobbering when another minion modified a file after you last read it.
- * 2. Objective touched-file records per minion for coordinator settlement & handoff summaries.
+ * 1. Optimistic conflict detection (CAS): blocks silent clobbering when another minion, workspace.shell, or external editor modified a file after you last read it.
+ * 2. Objective touched-file records per minion (including workspace.shell file creations/edits) for coordinator settlement & handoff summaries.
  */
 export class WorkspaceTracker {
   private readonly files = new Map<string, TrackedFile>();
@@ -247,9 +259,29 @@ export class WorkspaceTracker {
     return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
   }
 
-  recordRead(resolvedPath: string, minionId: string): void {
-    const entry = this.files.get(this.key(resolvedPath));
-    if (entry) entry.seenBy.set(minionId, entry.version);
+  getDiskDigest(resolvedPath: string): string | null | undefined {
+    return this.files.get(this.key(resolvedPath))?.diskDigest;
+  }
+
+  recordRead(resolvedPath: string, minionId: string, diskDigest?: string | null): void {
+    const k = this.key(resolvedPath);
+    const entry = this.files.get(k);
+    if (entry) {
+      entry.seenBy.set(minionId, entry.version);
+      if (diskDigest !== undefined) {
+        entry.diskDigest = diskDigest;
+        entry.seenDigest.set(minionId, diskDigest);
+      }
+    } else if (diskDigest !== undefined) {
+      this.files.set(k, {
+        version: 0,
+        lastWriter: '',
+        relPath: '',
+        diskDigest,
+        seenBy: new Map([[minionId, 0]]),
+        seenDigest: new Map([[minionId, diskDigest]]),
+      });
+    }
   }
 
   assertFreshForWrite(
@@ -257,33 +289,83 @@ export class WorkspaceTracker {
     rawPath: string,
     minionId: string,
     onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
+    currentDiskDigest?: string | null,
   ): void {
     const entry = this.files.get(this.key(resolvedPath));
-    if (!entry || entry.lastWriter === minionId) return;
-    const seen = entry.seenBy.get(minionId) ?? 0;
-    if (seen < entry.version) {
-      onConflict?.({
-        path: entry.relPath || rawPath,
-        lastWriter: entry.lastWriter,
-        expectedVersion: seen,
-        actualVersion: entry.version,
-      });
-      throw new Error(
-        `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
-      );
+    if (!entry) return;
+    if (entry.version > 0 && entry.lastWriter !== minionId) {
+      const seen = entry.seenBy.get(minionId) ?? 0;
+      if (seen < entry.version) {
+        onConflict?.({
+          path: entry.relPath || rawPath,
+          lastWriter: entry.lastWriter,
+          expectedVersion: seen,
+          actualVersion: entry.version,
+        });
+        throw new Error(
+          `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
+        );
+      }
+    }
+    if (currentDiskDigest !== undefined && entry.seenDigest.has(minionId)) {
+      const expectedDigest = entry.seenDigest.get(minionId);
+      if (expectedDigest !== currentDiskDigest) {
+        const writer = entry.lastWriter && entry.lastWriter !== minionId && entry.diskDigest === currentDiskDigest
+          ? entry.lastWriter
+          : 'workspace.shell or external process';
+        const expectedVer = entry.seenBy.get(minionId) ?? entry.version;
+        const actualVer = Math.max(entry.version, expectedVer + 1);
+        onConflict?.({
+          path: entry.relPath || rawPath,
+          lastWriter: writer,
+          expectedVersion: expectedVer,
+          actualVersion: actualVer,
+        });
+        throw new Error(
+          `Conflict: "${rawPath}" was modified by ${writer} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
+        );
+      }
     }
   }
 
-  recordWrite(resolvedPath: string, relPath: string, minionId: string): void {
+  recordWrite(resolvedPath: string, relPath: string, minionId: string, diskDigest?: string | null): void {
     const k = this.key(resolvedPath);
     const prev = this.files.get(k);
     const nextVersion = (prev?.version ?? 0) + 1;
     const seenBy = prev?.seenBy ?? new Map<string, number>();
+    const seenDigest = prev?.seenDigest ?? new Map<string, string | null>();
     seenBy.set(minionId, nextVersion);
-    this.files.set(k, { version: nextVersion, lastWriter: minionId, relPath, seenBy });
-    let set = this.touched.get(minionId);
-    if (!set) { set = new Set<string>(); this.touched.set(minionId, set); }
-    set.add(relPath);
+    if (diskDigest !== undefined) seenDigest.set(minionId, diskDigest);
+    this.files.set(k, {
+      version: nextVersion,
+      lastWriter: minionId,
+      relPath: relPath || prev?.relPath || '',
+      ...(diskDigest !== undefined ? { diskDigest } : (prev?.diskDigest !== undefined ? { diskDigest: prev.diskDigest } : {})),
+      seenBy,
+      seenDigest,
+    });
+    if (relPath) {
+      let set = this.touched.get(minionId);
+      if (!set) { set = new Set<string>(); this.touched.set(minionId, set); }
+      set.add(relPath);
+    }
+  }
+
+  recordDelete(resolvedPath: string, relPath: string, minionId: string): void {
+    const k = this.key(resolvedPath);
+    const prev = this.files.get(k);
+    if (!prev) return;
+    const nextVersion = prev.version + 1;
+    prev.seenBy.set(minionId, nextVersion);
+    prev.seenDigest.set(minionId, null);
+    this.files.set(k, {
+      version: nextVersion,
+      lastWriter: minionId,
+      relPath: relPath || prev.relPath,
+      diskDigest: null,
+      seenBy: prev.seenBy,
+      seenDigest: prev.seenDigest,
+    });
   }
 
   /** Return sorted relative POSIX paths written/edited by a minion. */
@@ -389,6 +471,41 @@ export async function snapshotProtectedDigests(
   return digests;
 }
 
+/** Bounded workspace file stat snapshot used to attribute files created or modified inside workspace.shell. */
+async function snapshotWorkspaceStats(
+  workspace: string,
+  signal: AbortSignal,
+  maxFiles = 5000,
+): Promise<{ files: Map<string, { full: string; size: number; mtimeMs: number }>; capped: boolean }> {
+  const files = new Map<string, { full: string; size: number; mtimeMs: number }>();
+  let capped = false;
+  const root = await realpath(workspace);
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    if (capped) return;
+    for await (const entry of await opendir(dir)) {
+      checkAbort(signal);
+      const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+      if (RESERVED_DIRS.has(comparableName) || isTempArtifact(entry.name) || entry.isSymbolicLink()) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (!IGNORED_TREE_DIRS.has(comparableName)) await walk(full, rel);
+      } else if (entry.isFile()) {
+        if (files.size >= maxFiles) { capped = true; return; }
+        const info = await stat(full).catch(() => null);
+        if (info?.isFile()) files.set(rel, { full, size: info.size, mtimeMs: info.mtimeMs });
+      }
+    }
+  };
+  await walk(root, '');
+  return { files, capped };
+}
+
+export async function listWorkspaceRelativeFiles(workspace: string, signal: AbortSignal, maxFiles = 2000): Promise<string[]> {
+  const snap = await snapshotWorkspaceStats(workspace, signal, maxFiles);
+  return [...snap.files.keys()];
+}
+
 function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void {
   const scope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
   if (scope?.length && !isPathAllowedByScope(relPosixPath, scope)) {
@@ -484,7 +601,8 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         startLine: args.startLine as number | undefined,
         endLine: args.endLine as number | undefined,
       }, { limit, signal: ctx.signal });
-      tracker.recordRead(slice.resolvedPath, ctx.minionId);
+      const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
+      tracker.recordRead(slice.resolvedPath, ctx.minionId, digest);
       const { resolvedPath: _resolved, ...result } = slice;
       return result;
     }, true),
@@ -496,12 +614,14 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
+        const currentDigest = await computeFileDigest(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
           ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
-        });
+        }, currentDigest);
         await mkdir(path.dirname(file), { recursive: true });
         await atomicWriteUtf8(file, content, ctx.signal);
-        tracker.recordWrite(file, rel, ctx.minionId);
+        const nextDigest = createHash('sha256').update(content, 'utf8').digest('hex');
+        tracker.recordWrite(file, rel, ctx.minionId, nextDigest);
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
@@ -538,9 +658,10 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
+        const currentDigest = await computeFileDigest(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
           ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
-        });
+        }, currentDigest);
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
@@ -582,7 +703,8 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
-        tracker.recordWrite(file, rel, ctx.minionId);
+        const nextDigest = createHash('sha256').update(current, 'utf8').digest('hex');
+        tracker.recordWrite(file, rel, ctx.minionId, nextDigest);
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
@@ -688,7 +810,33 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         truncated: output.truncated || limitHit,
       };
     }, true),
-    make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
+    make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
+      const cmd = textArg(args, 'command');
+      const effTimeout = integer(args.timeoutMs, timeout, 'timeoutMs');
+      const beforeSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
+      const res = await runShell(cmd, ctx, effTimeout, limit);
+      if (beforeSnap && !beforeSnap.capped && !res.aborted && !ctx.signal.aborted) {
+        const afterSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
+        if (afterSnap && !afterSnap.capped) {
+          for (const [rel, cur] of afterSnap.files) {
+            const prev = beforeSnap.files.get(rel);
+            if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
+              const newDigest = await computeFileDigest(cur.full).catch(() => null);
+              const knownDigest = tracker.getDiskDigest(cur.full);
+              if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
+                tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
+              }
+            }
+          }
+          for (const [rel, prev] of beforeSnap.files) {
+            if (!afterSnap.files.has(rel)) {
+              tracker.recordDelete(prev.full, rel, ctx.minionId);
+            }
+          }
+        }
+      }
+      return res;
+    }),
   ];
 }
 
