@@ -20,7 +20,7 @@
 - `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`，未超预警线前返回 `undefined`）；
 - `availableModels?`、`modelHints?`、`deferredBundles?`、`availableSkills?`、`acceptanceGate?`。
 
-`RunnerResult` 可返回 `text`、完整 `history`、`usage`，以及 `error`（本次 wake 失败，但返回的 history/usage 有效）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
+`RunnerResult` 可返回 `text`、完整 `history`、`usage`、`error`（本次 wake 失败，但返回的 history/usage 有效）以及可选 `yieldReason`（如 `'stalled'` / `'error_loop'` / `'max_steps'`）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
 
 ## Runtime 构造与生命周期
 
@@ -56,7 +56,7 @@ new Runtime({
 
 `Mailboxes` 为每个 minion 保存 FIFO 队列和双向连接集合。组织操作中的成员引用均支持按 ID 或唯一存活 `name` 解析。`connect` 建立双向边；`send` 只有发送者持有 `org.send` 且两端已连接才成功（`yield: true` 可令发送者在当前步结束后直接休眠，并自动附带 `touchedFiles` 变更摘要）。连接端点必须存在且 actor 至少管理一端（自己或后代）。收到本轮执行中的消息只入队，绝不重入同一 minion；wake 结束后下一轮消费。新增消息会唤醒 drive，使其他 minion 在并发槽空闲时立即运行。
 
-`maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。`maxTurns` 默认 100，启动新 wake 前检查；已启动的 wake 会完成。
+`maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
 
 - **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
 - **聚合等待、点对点返工与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `org.send` 发起返工并在同轮调用 `org.wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
@@ -68,28 +68,28 @@ new Runtime({
 
 `spawn` / `spawnTeam` 要求 actor 持有相应能力，并要求子 spec 的每一项 grant 都由 actor 以 `delegable: true` 持有；不可转授或未注册能力会拒绝，不能通过把自身 `delegable` 改写为 true 放大权限。`configure` 同理（若 `patch.capabilities` 存在，按新集合检查），且只能操作自己或祖先链上的后代。`retire` 要求 `org.retire`，只能操作自己或自己管理的后代；默认只裁撤目标本人，传 `{ recursive: true }` 时一并递归裁撤其所有存活后代（含跨已退役中间节点的后代），状态改为 `retired`，abort 活跃执行，删除 mailbox 和连接，返回汇总的 `undelivered`、`inProgress` 与 `retiredIds` 并记为 dead letter。根被裁撤会停止 runtime。退休 minion 不会被复活，但仍保留在 `list()` 和 `get(id)` 中。
 
-`setGate(actorId, gate)` 仅允许持有可转授 `org.complete` 的管理者设置或清除 `AcceptanceGate`（非可转授叶节点无法清除门禁）。`connect` 需要 `org.connect`；`send` 需要 `org.send`；`askUser`、`complete`、`resetHistory` 分别需要 `org.ask_user`、`org.complete`、`org.restore`。管理边界是祖先链，不是名称或固定角色。直接调用 RuntimePort 也经过同样授权，不存在 root 隐式万能旁路。
+`setGate(actorId, gate)` 仅允许持有可转授 `org.complete` 的管理者设置或清除 `AcceptanceGate`（非可转授叶节点无法清除门禁；二级管理者设置的门禁与根管理者门禁按拥有者合并叠加，二级管理者传 `null` 仅清除自身子门禁而不覆盖根门禁）。`connect` 需要 `org.connect`；`send` 需要 `org.send`；`askUser`、`complete`、`resetHistory` 分别需要 `org.ask_user`、`org.complete`、`org.restore`。管理边界是祖先链，不是名称或固定角色。直接调用 RuntimePort 也经过同样授权，不存在 root 隐式万能旁路。
 
 ## 预算、KV 缓存加权、死锁与停止
 
-默认限制定义在 runtime 源码：
+默认限制定义在 runtime 源码（规模与成本类配额默认 `0` 表示不限制，测试或控费场景可显式配置正整数）：
 
 | 限制 | 默认值 | 触发时机 |
 |---|---:|---|
-| `maxMinions` | 32 | lifetime 创建总数（root 计入）；退休后再创建仍消耗额度 |
-| `maxConcurrent` | 4 | 同时 active wake 上限；额外就绪消息留在队列，不拒绝 minion |
-| `maxTurns` | 100 | 启动新 wake 前；额度耗尽时停止 runtime，不抛预算异常 |
-| `maxTokens` | 250000 | 全局加权预算达到后进入收尾：不启动新 wake、新模型请求或 spawn，进行中的步骤做完后停止 |
-| `warnTokens` | floor(maxTokens×0.8) | 首次达到时发一次收尾提醒并启用 wire 尾部实时剩额提示；0 关闭 |
+| `maxMinions` | 0（不限） | `> 0` 时限制 lifetime 创建总数（root 计入）；退休后再创建仍消耗额度 |
+| `maxConcurrent` | 4 | 同时 active wake 上限（须 `>= 1`）；额外就绪消息留在队列，不拒绝 minion |
+| `maxTurns` | 0（不限） | `> 0` 时在启动新 wake 前检查；额度耗尽时停止 runtime，不抛预算异常 |
+| `maxTokens` | 0（不限） | `> 0` 时全局加权预算达到后进入收尾：不启动新 wake、新模型请求或 spawn，进行中的步骤做完后停止 |
+| `warnTokens` | maxTokens>0 时 floor(maxTokens×0.8)，否则 0 | `> 0` 首次达到时发一次收尾提醒并启用 wire 尾部实时剩额提示；0 关闭 |
 | `maxDeadlockWakeups` | 1 | 全员 idle、无待投递消息且未完成时，最多额外唤醒 root 次数 |
 
-所有限制必须为整数；除 `maxDeadlockWakeups`、`warnTokens` 外至少为 1，这两项可为 0。
+所有限制必须为整数；`maxConcurrent` 至少为 1，其余各项均可为 `0`（不限制 / 关闭）。
 
 - **KV Prefix Cache 加权预算**：账本 `usage.totalTokens` 保持 100% 原始精确统计；而 `warnTokens` / `maxTokens` 预算折算时，将服务商报告的 `cachedInputTokens` 按 `0.2x` 权重计入（未缓存输入与输出按 `1.0x` 计），避免多轮活体组织在热上下文缓存重放时被过早触发硬停。
 - **退居二线预警路由**：达到 `warnTokens` 时，若初始成员已下放 `org.complete` 并休眠，预警直达活跃/等待中的交付负责人而不误唤醒初始成员；若初始成员正在 `org.wait` 等待子成员，预警先直达运行中子成员并排队待其落定后一并送达。
 - **预算与死锁停止**：超过 lifetime minion 配额时 spawn 抛出并发出 `budget.minions`。turn/token/deadlock 限额触发时停止 runtime（不作为 spawn/send 错误抛出）。无可调度消息且未完成时，drive 先投递系统 deadlock 消息给 root，消息附带非根、未退役成员（最多 20 个）的状态、排队数和最后回复或错误；额度用尽后以 `reason: 'deadlock'` 停止。`maxTokens` 是软边界：达到后发 `budget.tokens`，`yieldRequested()` 返回 `maxTokens`，进行中的 wake 不被 abort，已收到响应里的工具照常执行，所有 wake 结束后以 `reason: 'maxTokens'` 停止。超出量以当时在途请求为限。
 
-唤醒失败：Runner 返回 `error`（内置 LlmRunner 在重试耗尽后如此）时，Runtime 提交返回的部分历史，消息视为已消费；Runner 抛错时没有历史可提交，本次消息被放回队首，同一消息最多交还 3 次，第 3 次失败转为 dead letter。两种情况都发 `minion.error`、写 `lastError`、置为 `failed`：failed 成员不被调度，直到有人给它发新消息（任意 enqueue 都会解除）。系统通知发给最近的存活祖先（且不提前误唤醒无关下游 `waitFor` 成员）。root 失败仍停止 runtime。
+唤醒失败与停滞让出：Runner 返回 `error`（内置 LlmRunner 在重试耗尽后如此）或非根成员因 `yieldReason: 'stalled' | 'error_loop'` 被迫停步时，Runtime 提交返回的部分历史，把成员置为 `failed` 并通知最近的存活上级（不提前误唤醒无关下游 `waitFor` 交付成员）；若设置了 `maxSteps > 0` 且成员返回 `yieldReason: 'max_steps'`，下游 `waitFor` / `org.wait` 结算消息会显式附带 `[incomplete wake: paused at max_steps ...]` 标记。Runner 抛错时没有历史可提交，本次消息被放回队首，同一消息最多交还 3 次，第 3 次失败转为 dead letter。root 失败仍停止 runtime。
 
 ## 历史、usage 与取消协议
 

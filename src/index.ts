@@ -36,8 +36,10 @@ export {
 export {
   BoundedText,
   WorkspaceTracker,
+  computeFileDigest,
   createWorkspaceCapabilities,
   isPathAllowedByScope,
+  listWorkspaceRelativeFiles,
   localPath,
   matchesPathPattern,
   readWorkspaceSlice,

@@ -160,7 +160,10 @@ const LIMITS_FILE_KEYS = new Set([
 export const MCP_KEYS = new Set([
   'command', 'args', 'env', 'cwd', 'url', 'headers', 'timeoutMs', 'bundle', 'deferred', 'description', 'enabled',
 ]);
-const ZERO_ALLOWED = new Set(['maxDeadlockWakeups', 'warnTokens', 'maxRetries', 'snapshotMaxCount']);
+const ZERO_ALLOWED = new Set([
+  'maxMinions', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens',
+  'maxSteps', 'maxStalledSteps', 'maxRetries', 'snapshotMaxCount',
+]);
 
 export function assertStringMap(value: unknown, label: string): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object of string values`);
@@ -332,7 +335,7 @@ export function validateLimitsObject(limits: unknown): RuntimeLimits {
   for (const [name, value] of Object.entries(limits)) {
     if (!LIMIT_KEYS.has(name)) throw new Error(`Unknown limit: limits.${name}`);
     if (!Number.isSafeInteger(value) || Number(value) < (ZERO_ALLOWED.has(name) ? 0 : 1)) {
-      throw new Error(`limits.${name} must be a positive integer (maxDeadlockWakeups/warnTokens may be zero)`);
+      throw new Error(`limits.${name} must be a ${ZERO_ALLOWED.has(name) ? 'nonnegative' : 'positive'} integer (0 = unlimited/disabled, maxConcurrent >= 1)`);
     }
   }
   return limits as RuntimeLimits;

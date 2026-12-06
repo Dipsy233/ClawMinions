@@ -285,3 +285,76 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
   assert.equal(r2.status, 'completed');
   assert.equal(r2.usage.cacheWriteInputTokens, undefined, 'continueRun must reset cacheWriteInputTokens');
 });
+
+test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate composes root and sub-manager gates without overwrite', async () => {
+  let step = 0;
+  let runtime!: Runtime;
+  runtime = new Runtime(opts({
+    async run(ctx) {
+      if (ctx.minion.id === runtime.rootId && step === 0) {
+        step = 1;
+        ctx.emit({ type: 'model.complete', usage: { inputTokens: 400_000, outputTokens: 50_000, totalTokens: 450_000 } });
+        runtime.setGate(ctx.minion.id, {
+          requiredFiles: ['root-spec.md'],
+          protectedPaths: ['locked.json'],
+          protectedDigests: { 'locked.json': 'sha-root-1' },
+          command: 'npm run check:root',
+        });
+        const sub = await runtime.spawn(ctx.minion.id, spec('sub-lead', {
+          capabilities: [
+            { name: 'org.spawn', delegable: true },
+            { name: 'org.complete', delegable: true },
+          ],
+        }));
+        // Spawn 35 standby leaves to prove default maxMinions=0 does not cut off at 32
+        for (let i = 0; i < 35; i++) {
+          await runtime.spawn(ctx.minion.id, spec(`leaf-${i}`, { start: 'standby', initialMessage: undefined, capabilities: [] }));
+        }
+        assert.ok(runtime.list().length >= 37);
+        assert.equal(sub.name, 'sub-lead');
+        return {};
+      }
+      if (ctx.minion.name === 'sub-lead') {
+        await runtime.spawn(ctx.minion.id, spec('sub-worker', {
+          start: 'standby',
+          initialMessage: undefined,
+          capabilities: [],
+        }), {
+          gate: {
+            requiredFiles: ['sub-out.md'],
+            protectedDigests: { 'locked.json': 'sha-tampered-later', 'sub-lock.json': 'sha-sub-1' },
+            command: 'npm run check:sub',
+          },
+        });
+        const merged = runtime.getGate();
+        assert.deepEqual(merged?.requiredFiles, ['root-spec.md', 'sub-out.md'], 'sub-manager gate must compose with root gate');
+        assert.equal(merged?.command, 'npm run check:root && npm run check:sub');
+        assert.equal(merged?.protectedDigests?.['locked.json'], 'sha-root-1', 'root baseline digest must not be overwritten');
+        assert.equal(merged?.protectedDigests?.['sub-lock.json'], 'sha-sub-1');
+
+        // Sub-lead clearing its own gate leaves root gate intact
+        runtime.setGate(ctx.minion.id, null);
+        const afterSubClear = runtime.getGate();
+        assert.deepEqual(afterSubClear?.requiredFiles, ['root-spec.md']);
+        assert.equal(afterSubClear?.command, 'npm run check:root');
+
+        runtime.complete(ctx.minion.id, 'composed-ok');
+        return {};
+      }
+      return {};
+    },
+  }));
+  assert.deepEqual(runtime.getLimits(), {
+    maxMinions: 0,
+    maxConcurrent: 4,
+    maxTurns: 0,
+    maxTokens: 0,
+    warnTokens: 0,
+    maxDeadlockWakeups: 1,
+  });
+  await runtime.start(spec());
+  const res = await runtime.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'composed-ok');
+  assert.equal(res.usage.totalTokens, 450_000, 'default maxTokens=0 must not stop large runs');
+});

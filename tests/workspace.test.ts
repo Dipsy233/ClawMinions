@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
+import { createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
 import type { CapabilityContext } from '../src/core/types/index.js';
 
@@ -238,4 +239,66 @@ test('workspace.edit reports batch index and ambiguous match line numbers; works
   assert.equal(tsOnly.count, 1);
   assert.match(tsOnly.matches, /src\/app\.ts:1:/);
   assert.doesNotMatch(tsOnly.matches, /guide\.md/);
+});
+
+test('WorkspaceTracker detects shell/external file edits via disk digest CAS and attributes workspace.shell touchedFiles for AcceptanceGate', async t => {
+  const dir = await fixture(t);
+  const tracker = new WorkspaceTracker();
+  const wsTools = createWorkspaceCapabilities({ tracker });
+  const orgTools = createOrgCapabilities(undefined, { tracker });
+  const conflicts: Array<Record<string, unknown>> = [];
+
+  let gateState: any = { forbiddenPatterns: ['SECRET_FORBIDDEN_MARKER'] };
+  const asMinion = (minionId: string) => ({
+    ...ctx(dir),
+    minionId,
+    emit: (ev: any) => { if (ev.type === 'workspace.conflict') conflicts.push(ev.data); },
+    runtime: {
+      get: () => ({ id: minionId, name: minionId, model: 'm', instructions: '', capabilities: [], status: 'running', history: [] }),
+      getGate: () => gateState,
+      complete: () => {},
+    } as any,
+  });
+
+  const runWs = (minionId: string, name: string, args: Record<string, unknown>) =>
+    wsTools.find(c => c.name === name)!.execute(args, asMinion(minionId));
+
+  // Initial file written on disk before anyone reads it
+  await writeFile(join(dir, 'config.txt'), 'v1\n', 'utf8');
+
+  // Minion A reads config.txt (records SHA-256 digest of "v1\n")
+  await runWs('minion-a', 'workspace.read', { path: 'config.txt' });
+
+  // Minion B modifies config.txt AND generates shell-gen.txt via workspace.shell!
+  await runWs('minion-b', 'workspace.shell', {
+    command: `${JSON.stringify(process.execPath)} -e "const fs=require('fs'); fs.writeFileSync('config.txt','v2-from-shell\\n'); fs.writeFileSync('shell-gen.txt','SECRET_FORBIDDEN_MARKER\\n');"`,
+  });
+
+  assert.deepEqual(tracker.touchedFiles('minion-b'), ['config.txt', 'shell-gen.txt'], 'workspace.shell must attribute created/modified files in tracker');
+
+  // Minion A attempting stale overwrite on config.txt is blocked by CAS!
+  await assert.rejects(
+    () => runWs('minion-a', 'workspace.write', { path: 'config.txt', content: 'stale-a\n' }),
+    /Conflict: "config\.txt" was modified by minion-b/,
+  );
+  assert.equal(conflicts.length, 1);
+
+  // Even an external process/editor modification (outside workspace.shell) is caught by disk digest CAS!
+  await runWs('minion-a', 'workspace.read', { path: 'config.txt' });
+  await writeFile(join(dir, 'config.txt'), 'v3-external-ide\n', 'utf8');
+  await assert.rejects(
+    () => runWs('minion-a', 'workspace.edit', { path: 'config.txt', oldText: 'v3-external-ide', newText: 'nope' }),
+    /Conflict: "config\.txt" was modified by workspace\.shell or external process/,
+  );
+
+  // Re-reading clears stale digest and allows clean edit
+  await runWs('minion-a', 'workspace.read', { path: 'config.txt' });
+  await runWs('minion-a', 'workspace.edit', { path: 'config.txt', oldText: 'v3-external-ide', newText: 'v4-clean' });
+
+  // AcceptanceGate forbiddenPatterns catches shell-generated file!
+  const completeTool = orgTools.find(c => c.name === 'org.complete')!;
+  await assert.rejects(
+    () => completeTool.execute({ output: 'try deliver' }, asMinion('minion-b')),
+    /forbidden pattern \/SECRET_FORBIDDEN_MARKER\/ matched in shell-gen\.txt:1/,
+  );
 });

@@ -1,6 +1,45 @@
-import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import type { Capability, JsonObject } from '../../core/types/index.js';
+
+function quoteWindowsCmdArg(arg: string): string {
+  if (!arg.length) return '""';
+  if (!/[\s"&|<>^()%!]/.test(arg)) return arg;
+  return `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')}"`;
+}
+
+function resolveStdioSpawnTarget(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): { executable: string; args: string[]; verbatim?: boolean } {
+  if (process.platform !== 'win32') return { executable: command, args };
+  let resolved = command;
+  if (!/[\\/]/.test(command) && !/\.(?:exe|com|cmd|bat)$/i.test(command)) {
+    try {
+      const matches = execFileSync('where.exe', [command], {
+        encoding: 'utf8',
+        timeout: 3000,
+        windowsHide: true,
+        env,
+      }).trim().split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      const exeMatch = matches.find(m => /\.(?:exe|com)$/i.test(m));
+      const cmdMatch = matches.find(m => /\.(?:cmd|bat)$/i.test(m));
+      if (exeMatch) resolved = exeMatch;
+      else if (cmdMatch) resolved = cmdMatch;
+    } catch { /* fallback to supplied command */ }
+  }
+  if (/\.(?:cmd|bat)$/i.test(resolved)) {
+    const comspec = env.ComSpec || process.env.ComSpec || 'cmd.exe';
+    const commandLine = [quoteWindowsCmdArg(resolved), ...args.map(quoteWindowsCmdArg)].join(' ');
+    return {
+      executable: comspec,
+      args: ['/d', '/s', '/c', `"${commandLine}"`],
+      verbatim: true,
+    };
+  }
+  return { executable: resolved, args };
+}
 
 export interface McpServerConfig {
   /** Executable for stdio JSON-RPC transport (mutually exclusive with url). */
@@ -86,10 +125,13 @@ class StdioMcpClient implements McpClient {
 
   constructor(private readonly name: string, config: McpServerConfig, defaultCwd?: string) {
     this.timeoutMs = config.timeoutMs ?? 30_000;
-    this.child = spawn(config.command!, config.args ?? [], {
+    const mergedEnv: NodeJS.ProcessEnv = { ...process.env, ...(config.env ?? {}) };
+    const target = resolveStdioSpawnTarget(config.command!, config.args ?? [], mergedEnv);
+    this.child = spawn(target.executable, target.args, {
       cwd: config.cwd ?? defaultCwd,
-      env: { ...process.env, ...(config.env ?? {}) },
+      env: mergedEnv,
       windowsHide: true,
+      ...(target.verbatim ? { windowsVerbatimArguments: true } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
@@ -188,13 +230,25 @@ class StdioMcpClient implements McpClient {
     try { this.child.stdin.destroy(); } catch { /* ignore */ }
     if (this.child.exitCode === null) {
       await new Promise<void>(resolve => {
+        const forceKill = (): void => {
+          if (process.platform === 'win32' && this.child.pid) {
+            const killer = spawn('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+            killer.on('error', () => { try { this.child.kill('SIGKILL'); } catch { /* ignore */ } });
+          } else {
+            try { this.child.kill('SIGKILL'); } catch { /* ignore */ }
+          }
+        };
         const killer = setTimeout(() => {
-          try { this.child.kill('SIGKILL'); } catch { /* ignore */ }
+          forceKill();
           resolve();
         }, 300);
         killer.unref();
         this.child.once('close', () => { clearTimeout(killer); resolve(); });
-        try { this.child.kill(); } catch { clearTimeout(killer); resolve(); }
+        if (process.platform === 'win32' && this.child.pid) {
+          forceKill();
+        } else {
+          try { this.child.kill(); } catch { clearTimeout(killer); resolve(); }
+        }
       });
     }
     try { this.child.stdout.destroy(); this.child.stderr.destroy(); this.child.unref(); } catch { /* ignore */ }
