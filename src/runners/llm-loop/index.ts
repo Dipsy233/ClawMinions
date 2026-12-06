@@ -283,7 +283,7 @@ function argumentsObject(call: ToolCall, onRepaired?: () => void): JsonObject {
     args = JSON.parse(call.arguments);
   } catch (error) {
     const truncHint = call.arguments.length > 2_000 && !/[}\]]\s*$/.test(call.arguments)
-      ? ' Tool arguments appear truncated mid-stream (likely output token limit); write a more concise payload or split into smaller workspace.edit steps.'
+      ? ' Tool arguments appear truncated mid-stream (likely output token limit); write a more concise payload or split into smaller edit steps.'
       : ' Retry with a JSON object matching the tool schema.';
     const repaired = repairJsonArguments(call.arguments);
     if (repaired !== undefined) {

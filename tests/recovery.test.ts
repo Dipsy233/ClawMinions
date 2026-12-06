@@ -360,6 +360,53 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
   assert.equal(rootWakes, 2, 'coordinator must only wake once after worker finishes, not prematurely on budget.warning');
   assert.equal(workerSawWarning, true);
   assert.equal(rootSawWarning, true);
+
+  // Part 2: If a worker finishes its wake (0 tool calls) on the exact step warnTokens fires,
+  // its unread transientNotice must be dropped so it goes idle and settles downstream waitFor immediately.
+  let finisherCalls = 0;
+  const finishAdapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: root2')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'team-1',
+              name: 'org.spawn_team',
+              arguments: JSON.stringify({
+                stepBack: true,
+                members: [
+                  { name: 'writer', model: 'm', instructions: 'write', capabilities: ['org.send'] },
+                  { name: 'verifier', model: 'm', instructions: 'verify', waitFor: ['writer'], capabilities: ['org.complete'] },
+                ],
+              }),
+            }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: writer')) {
+        finisherCalls++;
+        // Crosses warnTokens (80) while finishing wake with NO tool calls!
+        return {
+          message: { role: 'assistant', content: 'draft ready' },
+          usage: { inputTokens: 60, outputTokens: 10, totalTokens: 70 },
+        };
+      }
+      return {
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 'ok', name: 'org.complete', arguments: JSON.stringify({ output: 'settled cleanly' }) }] },
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      };
+    },
+  };
+  const rt2 = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(finishAdapter), capabilities, limits: { maxTokens: 120, warnTokens: 80 } });
+  await rt2.start(spec('root2'));
+  const res2 = await rt2.run();
+  assert.equal(res2.status, 'completed');
+  assert.equal(res2.output, 'settled cleanly');
+  assert.equal(finisherCalls, 1, 'finished worker must go idle instead of re-waking on transient budget notice');
 });
 
 test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on leaf workers, and propagates availableModels', async () => {
