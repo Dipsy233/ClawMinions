@@ -48,31 +48,32 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply, and stop once requirements pass rather than doing cosmetic polish loops.',
+    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply.',
   ];
 
   if (canDelegate) {
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const hasTeam = has('org.spawn_team');
+    const spawnMechanics = hasTeam
+      ? 'Use org.spawn_team({ brief, members, gate?, stepBack? }) to spawn connected peers sharing brief and coordinating via waitFor / org.send, or org.spawn for a single minion.'
+      : 'Use org.spawn to create a minion.';
     const handoffHint = canHandoffDelivery
-      ? (hasTeam
-          ? ' Prefer org.spawn_team({ brief, members, gate?, stepBack: true }) so peers auto-connect and coordinate directly via waitFor / org.send; when a teammate owns org.complete, pass stepBack: true instead of acting as a central org.wait relay (never call org.wait after delegating org.complete).'
-          : ' When delegating org.complete via org.spawn, pass stepBack: true instead of calling org.wait.')
+      ? ' When another minion holds org.complete, pass stepBack: true so you sleep immediately instead of calling org.wait.'
       : '';
     const waitHint = has('org.wait')
-      ? ` Pair ${hasTeam ? 'org.spawn / org.spawn_team' : 'org.spawn'} with org.wait (mode: "all" | "any") only when awaiting scout or rework findings needed for your own next step.`
+      ? ' Use org.wait (mode: "all" | "any") only when you need a minion\'s reply before your own next action.'
       : '';
     protocol.push(
-      `Delegation: Orient briefly rather than pre-reading every sub-unit yourself. Give each member a focused scope, minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn to sub-leads when multi-domain hierarchy fits), writablePaths to isolate concurrent file writers, and a suitable alias from Available model aliases.${handoffHint}${waitHint}`,
+      `Delegation: ${spawnMechanics} Grant minimal capabilities (delegable defaults false; set delegable: true when a minion may spawn further minions), set writablePaths to isolate concurrent file edits, and choose model aliases from Available model aliases.${handoffHint}${waitHint}`,
     );
   }
 
   if (hasWorkspace) {
     const shellHint = has('workspace.shell')
-      ? ' Reserve workspace.shell for execution/tests and combine checks into one command rather than repeated shell probes.'
+      ? ' Use workspace.shell for execution and verification.'
       : '';
     protocol.push(
-      `Workspace: Use relative paths inside the shared workspace (never "../"), and pass concise file paths and line ranges to peers instead of pasting full files.${shellHint}`,
+      `Workspace: Use relative paths inside the shared workspace (never "../"), and reference file paths/line ranges when messaging peers instead of pasting large contents.${shellHint}`,
     );
   }
 
@@ -81,7 +82,7 @@ export function buildSystemPrompt(
     protocol.push('Reporting: Coordinate with connected peers via org.send. When finished: if awaited (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle their wait automatically; use org.send with yield:true only when messaging a specific contact.');
   } else if (hasComplete) {
     const reworkHint = hasSend && has('org.wait')
-      ? ' For upstream issues outside your scope, send targeted rework via org.send and call org.wait({ minionIds: [peer] }).'
+      ? ' To request peer changes outside your writablePaths, message them via org.send and call org.wait({ minionIds: [peer] }).'
       : '';
     protocol.push(`Delivery: Plain assistant text never reaches the user—deliver final output via org.complete (batch any final small fix + org.complete in one reply).${reworkHint}`);
   } else if (hasShell) {

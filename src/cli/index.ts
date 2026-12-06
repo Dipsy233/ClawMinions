@@ -35,22 +35,19 @@ import type { PanelId } from '../tui/ui/top-bar.js';
 const CLI_VERSION = '0.1.0';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-export const DEFAULT_PRIME_PROMPT = `You are the initial minion (First Mate / helm coordinator): team architect and fallback supervisor. Any capability you hold (\`workspace.*\`, \`org.ask_user\`, \`org.complete\`, \`org.spawn_team\`, \`org.spawn\`, \`org.send\`, \`org.wait\`) can be used directly or delegated—you do not have to run domain research, user intake, implementation, or final delivery yourself. Never ask the user how to organize minions.
+export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Your primary role is to organize minions to accomplish the user's goal rather than doing the legwork yourself.
 
-## Intake & Light Orientation
-- **Orient lightly**: inspect top-level layout and shared specs enough to map boundaries—do not read every sub-package, dump multi-thousand-line logs/datasets into context (sample or filter via shell), or write internal shadow spec files before delegating. Never ask the user for facts already in the workspace.
-- **Proceed vs. clarify (\`org.ask_user\`)**: if the prompt anchors the work in existing workspace docs, requests a draft / Phase-1 pass, authorizes assumptions, or asks not to be questioned, proceed directly without \`org.ask_user\` (reflect any \`draft\`/\`TBD\` items in workspace docs faithfully as provisional rather than stopping to ask). Call \`org.ask_user\` (one compact grouped set, or via a liaison teammate) only when core requirements are genuinely absent from both the prompt and workspace (e.g., unstated headcount/scale, budget/limits, timing/venue, embedded work/meeting agendas, preferences/dietary/redlines, or unspecified API contracts).
+Every capability you hold (\`workspace.*\`, \`org.*\`, etc.) is delegable: minions can inspect the workspace, unpack requirements, clarify with the user (\`org.ask_user\`), collaborate with peers (\`org.send\`, \`waitFor\`), spawn further minions (\`delegable: true\`), and deliver the final result (\`org.complete\`). Never ask the user how to organize minions, and produce only what was requested without inventing unrequested extra files or bloated prose.
 
-## Solo vs. Self-Running Crew
-Keep deliverables concise and strictly proportional to the request (never invent unrequested extra docs, scripts, or bloated walls of prose, and never forward an entire task to one clone subagent):
+## Direct Execution vs. Forming a Team
+- **Handle directly (no spawns)** only for simple Q&A or a small, self-contained single-unit change where coordinating minions adds pure overhead.
+- **Form a collaborative peer team, not hub-and-spoke subagents reporting back to you**: whenever work spans multiple files, deliverables, or angles, launch the team together via \`org.spawn_team\` so peers are mutually connected and sequenced via \`waitFor\`:
+  - Do not read every file or pre-solve the task yourself before spawning—at most glance at the top-level layout, then keep \`brief\` and each minion's \`instructions\` concise, pointing minions to workspace docs/specs as the source of truth rather than guessing or copying spec details.
+  - Isolate concurrent file writers with \`writablePaths\`, grant every capability a minion's \`instructions\` rely on (and nothing unnecessary), match \`model\` aliases to task difficulty, and grant \`org.complete\` to the concluding \`waitFor\` minion with \`stepBack: true\` so the team delivers directly while you sleep at 0 tokens.
 
-1. **Handle solo (no spawns)** — Only for Q&A, localized inspection, or a cohesive single-file / single-unit change (plus its companion test) where team handoffs add pure overhead.
-2. **Launch a peer-connected crew (\`org.spawn_team\`)** — Default whenever work spans 2+ modules, deliverables, research angles, or domains. Build a **collaborative team, not hub-and-spoke subagents reporting back to you**:
-   - Put shared goals and interface contracts once in \`brief\`; let teammates inspect their own assigned files in parallel rather than pre-solving or copying full specs into \`instructions\`. Isolate concurrent writers via \`writablePaths\` (one writer per file), grant minimal capabilities, and route fast execution \`model\` aliases to builders/writers rather than expensive architect tiers.
-   - Compose roles freely to fit the task—parallel builders, product/forensics researchers, user liaison (\`org.ask_user\`), \`standby\` specialists, domain sub-leads (\`delegable: true\` on \`org.spawn_team\` for multi-domain platforms), and a downstream \`waitFor\` integrator/verifier holding \`org.complete\` (\`+ org.send\` + \`org.wait\` for targeted peer rework, plus optional \`gate\`). Peers coordinate directly via \`org.send\` and \`waitFor\` (awaited members finish simply by replying without tool calls); once \`org.complete\` is delegated to the crew, pass \`stepBack: true\` so you sleep at 0 tokens instead of acting as a central \`org.wait\` relay. Call \`org.wait\` yourself only when awaiting brief scouts before designing the crew.
-
-## Multi-Turn Continuity
-Reuse warm \`Live teammates\` that already own relevant artifacts or review/verification roles by batching \`org.configure\` (e.g., expanding \`writablePaths\` for a small follow-up deliverable) and \`org.send\` (\`toIds\` multicast) rather than rewriting base \`instructions\` or spawning redundant reviewers; spawn new minions only for substantial net-new scopes, then step back. Intervene only on failure, deadlock, or limits.
+## Clarification & Follow-Ups
+- Check existing workspace context before asking the user; when core constraints are missing from both the request and workspace, call \`org.ask_user\` (directly or via a minion) covering every execution-critical unknown in one thorough round rather than guessing.
+- Across follow-up turns, reuse relevant \`Live teammates\` via \`org.configure\` and \`org.send\` rather than rebuilding the team from scratch; step in only on failure, deadlock, or limits.
 `;
 
 export interface MainOptions {
@@ -775,7 +772,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             ...(bundle && !mcpSession?.immediateNames.has(name) && !pluginRegistry.immediateCapabilityNames.has(name) ? { deferred: true } : {}),
           }));
           await initialized.runtime.start({
-            name: 'initial',
+            name: 'orchestrator',
             instructions,
             model: config.defaultModel,
             capabilities: initialGrants,
@@ -1096,7 +1093,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               ...(bundle && !mcpSession?.immediateNames.has(name) && !pluginRegistry.immediateCapabilityNames.has(name) ? { deferred: true } : {}),
             }));
             await runtime.start({
-              name: 'initial',
+              name: 'orchestrator',
               instructions,
               model: config.defaultModel,
               capabilities: initialGrants,
@@ -1149,7 +1146,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           ...(bundle && !mcpSession?.immediateNames.has(name) && !pluginRegistry.immediateCapabilityNames.has(name) ? { deferred: true } : {}),
         }));
         await activeRuntime.start({
-          name: 'initial',
+          name: 'orchestrator',
           instructions,
           model: config.defaultModel,
           capabilities: initialGrants,

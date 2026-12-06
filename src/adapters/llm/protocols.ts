@@ -108,6 +108,20 @@ export class ModelRequestError extends Error {
   }
 }
 
+function emptyResponseError(attempts: number, requestBytes?: number, usage?: Usage): ModelRequestError {
+  return new ModelRequestError(
+    'Model response has neither assistant content nor tool calls',
+    undefined,
+    true,
+    attempts,
+    undefined,
+    usage,
+    requestBytes,
+    'empty_response',
+    'upstream',
+  );
+}
+
 // Account/quota exhaustion is not transient even when sent as HTTP 429.
 export const NON_RETRYABLE_BODY = /insufficient_quota|quota.?exceeded|out of budget|billing|usage.?limit.?(?:reached|exceeded)|account.?(?:suspended|deactivated)/i;
 export const CONTEXT_LENGTH_BODY = /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|exceeds the maximum number of tokens|input is too long|context window/i;
@@ -594,8 +608,9 @@ function parseOpenAIResponsesPayload(
     throw new Error(`Model output blocked by provider refusal: ${refusalText}`);
   }
   const content = hasText ? textParts.join('') : null;
+  const usage = parseOpenAIResponsesUsage(payload.usage);
   if (content === null && !toolCalls.length) {
-    throw new Error('Model response has neither assistant content nor tool calls');
+    throw emptyResponseError(attempts, requestBytes, usage);
   }
   const reasoningContent = reasoningParts.join('') || undefined;
   return {
@@ -606,7 +621,7 @@ function parseOpenAIResponsesPayload(
       ...(reasoningContent ? { reasoningContent } : {}),
       ...(reasoningItems.length ? { providerData: { protocol: 'openai-responses', reasoningItems } } : {}),
     },
-    usage: parseOpenAIResponsesUsage(payload.usage),
+    usage,
   };
 }
 
@@ -1020,8 +1035,9 @@ function parseAnthropicPayload(
   }
 
   const content = hasText ? textParts.join('') : null;
+  const usage = parseAnthropicUsage(payload.usage);
   if (content === null && !toolCalls.length) {
-    throw new Error('Model response has neither assistant content nor tool calls');
+    throw emptyResponseError(attempts, requestBytes, usage);
   }
   const reasoningContent = thinkingTexts.join('') || undefined;
   return {
@@ -1032,7 +1048,7 @@ function parseAnthropicPayload(
       ...(reasoningContent ? { reasoningContent } : {}),
       ...(thinkingBlocks.length ? { providerData: { protocol: 'anthropic-messages', thinkingBlocks } } : {}),
     },
-    usage: parseAnthropicUsage(payload.usage),
+    usage,
   };
 }
 
@@ -1438,8 +1454,9 @@ function parseGoogleGeminiPayload(
   }
 
   const content = hasText ? textParts.join('') : null;
+  const usage = parseGeminiUsage(payload.usageMetadata);
   if (content === null && !toolCalls.length) {
-    throw new Error('Model response has neither assistant content nor tool calls');
+    throw emptyResponseError(attempts, requestBytes, usage);
   }
   const reasoningContent = thoughtTexts.join('') || undefined;
   const hasProviderMeta = thoughtParts.length > 0 || textSignature !== undefined;
@@ -1726,7 +1743,8 @@ function parseOpenAIChatPayload(
   const reasoningContent = typeof message.reasoning_content === 'string' && message.reasoning_content
     ? message.reasoning_content
     : (typeof message.reasoning === 'string' && message.reasoning ? message.reasoning : undefined);
-  if (content === null && !toolCalls.length) throw new Error('Model response has neither assistant content nor tool calls');
+  const usage = parseOpenAIChatUsage(payload.usage);
+  if (content === null && !toolCalls.length) throw emptyResponseError(attempts, requestBytes, usage);
   return {
     message: {
       role: 'assistant',
@@ -1734,7 +1752,7 @@ function parseOpenAIChatPayload(
       ...(toolCalls.length ? { toolCalls } : {}),
       ...(reasoningContent ? { reasoningContent } : {}),
     },
-    usage: parseOpenAIChatUsage(payload.usage),
+    usage,
   };
 }
 

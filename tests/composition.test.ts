@@ -889,6 +889,8 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   const primeFile = await readFile(join(process.cwd(), 'src', 'prompts', 'prime.txt'), 'utf8');
   assert.equal(DEFAULT_PRIME_PROMPT.replace(/\r\n/g, '\n').trim(), primeFile.replace(/\r\n/g, '\n').trim());
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /sample 15–25 lines/i, 'prime prompt must not impose arbitrary line-sampling caps on models');
+  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /First Mate|helm coordinator|initial minion|headcount|dietary|verifier|liaison/i, 'prime prompt must stay free of UI skin metaphors, domain overfitting, and prescribed role templates');
+  assert.match(DEFAULT_PRIME_PROMPT, /^You are the orchestrator\./, 'prime prompt must frame root actor cleanly as orchestrator');
   assert.match(DEFAULT_PRIME_PROMPT, /not hub-and-spoke subagents.*org\.spawn_team/s, 'prime prompt must guide collaborative crews over hub-and-spoke subagents');
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
