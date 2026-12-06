@@ -1156,8 +1156,8 @@ export class Runtime implements RuntimePort {
             return `Budget critical (FINAL CALL BEFORE HARD STOP — ${used}/${max} tokens used, ${remaining} left; NO MORE MODEL CALLS WILL START AFTER THIS REPLY): ${urgent}.`;
           }
           const action = canComplete
-            ? 'wrap up immediately and call org.complete (batch final write + org.complete in one reply)'
-            : 'wrap up immediately and return your final summary without extra checks';
+            ? 'converge now and call org.complete (batch final write + org.complete in one reply)'
+            : 'converge now and return your final summary';
           return `Budget critical: ${used}/${max} tokens used (${remaining} left) — ${action}.`;
         },
         ...(this.validModels ? { availableModels: [...this.validModels] } : {}),
@@ -1650,7 +1650,7 @@ export class Runtime implements RuntimePort {
           if (!deliveryIds.has(actor.minion.id) && actor.minion.status === 'running') {
             const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
             const action = hasSend ? 'report your result via org.send with yield:true' : 'reply concisely without tool calls to finish this wake';
-            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Wrap up now and ${action} without extra checks.`);
+            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`);
           }
         }
       }

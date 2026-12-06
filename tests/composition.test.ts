@@ -888,6 +888,8 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   // 1. Guard against prompt drift between src/prompts/prime.txt and CLI embedded fallback
   const primeFile = await readFile(join(process.cwd(), 'src', 'prompts', 'prime.txt'), 'utf8');
   assert.equal(DEFAULT_PRIME_PROMPT.replace(/\r\n/g, '\n').trim(), primeFile.replace(/\r\n/g, '\n').trim());
+  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /sample 15–25 lines/i, 'prime prompt must not impose arbitrary line-sampling caps on models');
+  assert.match(DEFAULT_PRIME_PROMPT, /do not default to solo execution.*org\.spawn_team/s, 'prime prompt must preserve team-orchestration guidance against solo inertia');
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
   const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));

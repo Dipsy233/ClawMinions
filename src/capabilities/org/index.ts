@@ -334,14 +334,14 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
     name, description, parameters, ...(readOnly ? { readOnly: true } : {}), execute,
   });
   const org = [
-    tool('org.list', 'Inspect live team roster (compact summary by default; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
+    tool('org.list', 'List team members (compact summary; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
       if (typeof args.id === 'string' && args.id.trim()) {
         const { history: _history, ...member } = ctx.runtime.get(args.id);
         return member;
       }
       return ctx.runtime.list().map(compactMember);
     }, true),
-    tool('org.spawn', 'Spawn a single specialist, scout, or incremental crewmate (auto-links manager and waitFor peers). Use org.spawn_team for multi-role crews.', spawnSchema, async (args, ctx) => {
+    tool('org.spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
       const { seedFiles, gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
@@ -377,7 +377,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.spawn_team', 'Atomically spawn a collaborative crew with shared brief and auto-linked peer contacts (unless linkPeers:false). Pass gate to verify org.complete and stepBack:true when delegating delivery.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically spawn multiple minions with optional shared brief, peer links (linkPeers default true), gate, and stepBack.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
       if (args.linkPeers !== undefined && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
@@ -429,7 +429,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Update a managed minion (by ID or unique name), optionally re-arming waitFor or updating/clearing the acceptance gate.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Update a managed minion spec, waitFor dependencies, or acceptance gate.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;
@@ -440,7 +440,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       const configureOpts = parsedGate !== undefined ? { gate: parsedGate } : undefined;
       return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch, configureOpts));
     }),
-    tool('org.retire', 'Retire a managed minion (and descendants when recursive:true), returning any queued or in-progress messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
+    tool('org.retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
       const recursive = args.recursive === true;
       const { undelivered, inProgress, retiredIds } = await ctx.runtime.retire(
         ctx.minionId,
@@ -454,8 +454,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
         ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
       };
     }),
-    tool('org.connect', 'Create a bidirectional mailbox link between two live minions (by ID or unique name).', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send a concise message to connected peer(s) via toId or toIds. Share file paths rather than full text; set yield:true to sleep immediately.', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' } }, ['content']), async (args, ctx) => {
+    tool('org.connect', 'Connect two live minions with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
+    tool('org.send', 'Send a message to connected peer(s) via toId or toIds (set yield:true to sleep immediately).', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' } }, ['content']), async (args, ctx) => {
       const content = string(args, 'content');
       const targets: string[] = [];
       if (typeof args.toId === 'string' && args.toId.trim()) targets.push(args.toId);
@@ -481,7 +481,7 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       }
       return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('org.wait', 'Sleep at 0 tokens until minionIds (default: active direct children) settle. Use mode:"all" (default) or "any".', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
+    tool('org.wait', 'Sleep until minionIds (default: active direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       if (args.minionIds !== undefined) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
@@ -492,8 +492,8 @@ export function createOrgCapabilities(snapshot?: SnapshotAdapter, options: { tra
       const mode: WaitMode = args.mode === 'any' ? 'any' : (args.mode === undefined || args.mode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());
       return ctx.runtime.wait(ctx.minionId, ids, mode);
     }),
-    tool('org.ask_user', 'Ask the user a necessary clarification and pause until answered. Plain assistant text is never shown to the user.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
-    tool('org.complete', 'Deliver the final result to the user and finish the task. Automatically verifies any active acceptance gate first.', schema({ output: text }, ['output']), async (args, ctx) => {
+    tool('org.ask_user', 'Ask the user a necessary clarification and pause until answered.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
+    tool('org.complete', 'Deliver the final result to the user and complete the run (verifies active gate first).', schema({ output: text }, ['output']), async (args, ctx) => {
       const output = string(args, 'output');
       const gate = ctx.runtime.getGate();
       if (gate) await verifyAcceptanceGate(gate, ctx, tracker);

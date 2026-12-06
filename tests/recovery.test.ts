@@ -346,6 +346,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
         };
       }
       workerSawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice/.test(m.content ?? ''));
+      assert.ok(req.messages.every(m => !/without extra checks/i.test(m.content ?? '')), 'budget notices must not nudge models to skip verification');
       return {
         message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: 'done', yield: true }) }] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
