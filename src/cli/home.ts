@@ -72,7 +72,7 @@ const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
     warnTokens: 200_000,
     maxDeadlockWakeups: 1,
   },
-  maxSteps: 40,
+  maxSteps: 25,
   maxStalledSteps: 3,
   maxOutputChars: 12_000,
   commandTimeoutMs: 30_000,

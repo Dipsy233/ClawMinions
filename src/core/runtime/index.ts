@@ -1209,6 +1209,10 @@ export class Runtime implements RuntimePort {
       if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.wakeYield = undefined; }
       if (failure) this.fail(actor, failure.error, failure.handBack);
       if (actor.minion.status !== 'retired') {
+        if (!failure && !controller.signal.aborted && !actor.suspended && this.mail.pending(id) > 0) {
+          const kept = this.mail.drain(id).filter(m => m.metadata?.transientNotice !== true);
+          if (kept.length) this.mail.requeue(id, kept);
+        }
         const waitingOnUser = this.isWaiting() && this.askingActor === id;
         actor.minion.status = actor.suspended
           ? 'failed'
@@ -1648,9 +1652,14 @@ export class Runtime implements RuntimePort {
         // Also alert active non-delivery workers so they stop extra polish loops and report back before the shared budget runs out.
         for (const actor of this.actors.values()) {
           if (!deliveryIds.has(actor.minion.id) && actor.minion.status === 'running') {
+            const isAwaited = [...this.actors.values()].some(other =>
+              other.minion.id !== actor.minion.id && other.minion.status !== 'retired' && other.waitingFor?.has(actor.minion.id),
+            );
             const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
-            const action = hasSend ? 'report your result via org.send with yield:true' : 'reply concisely without tool calls to finish this wake';
-            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`);
+            const action = isAwaited || !hasSend
+              ? 'reply concisely without tool calls to finish this wake'
+              : 'report your result via org.send with yield:true';
+            this.enqueue('system', actor.minion.id, `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`, { transientNotice: true });
           }
         }
       }
