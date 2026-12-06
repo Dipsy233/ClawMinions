@@ -36,7 +36,7 @@
     "warnTokens": 200000,
     "maxDeadlockWakeups": 1
   },
-  "maxSteps": 20,
+  "maxSteps": 40,
   "maxStalledSteps": 3,
   "maxOutputChars": 12000,
   "commandTimeoutMs": 30000,

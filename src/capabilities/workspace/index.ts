@@ -474,7 +474,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'Read UTF-8 file lines with 1-based line numbers ("N| text"). Use startLine/endLine on large files to keep context lean.', {
+    make('read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
@@ -488,7 +488,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const { resolvedPath: _resolved, ...result } = slice;
       return result;
     }, true),
-    make('write', 'Write UTF-8 file using a relative workspace path (creates parent dirs, replaces content; respects writablePaths).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
+    make('write', 'Write UTF-8 file at a relative workspace path (creates parent dirs, replaces content).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
@@ -505,7 +505,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
-    make('edit', 'Apply exact CRLF-safe string replacement(s) to a file (max 16 MiB). Pass {oldText, newText, replaceAll?} or atomic batch {edits:[...]}.', {
+    make('edit', 'Replace exact text in a UTF-8 file via {oldText, newText, replaceAll?} or atomic {edits:[...]}.', {
       path: string,
       oldText: string,
       newText: string,
@@ -586,7 +586,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
-    make('list', 'List directory entries (skips .git/.claw and common build/cache dirs like node_modules, dist, .venv, target).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
+    make('list', 'List workspace directory entries (skips .git/.claw and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
       const rawPath = typeof args.path === 'string' ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
@@ -608,7 +608,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
     }, true),
-    make('search', 'Search UTF-8 workspace files (literal or regex, case-insensitive default; optional glob like "*.ts"). Returns "path:line: text".', {
+    make('search', 'Search UTF-8 workspace files (literal or regex; optional path/glob filter). Returns "path:line: text".', {
       pattern: string,
       path: string,
       glob: { type: 'string', description: 'Optional file path glob filter (e.g. "*.ts" or "src/**/*.md").' },
@@ -688,7 +688,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         truncated: output.truncated || limitHit,
       };
     }, true),
-    make('shell', `Run shell command in workspace (${shellLabel}; host access, not sandboxed). Prefer workspace.read/search/list for file inspection.`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
+    make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => runShell(textArg(args, 'command'), ctx, integer(args.timeoutMs, timeout, 'timeoutMs'), limit)),
   ];
 }
 

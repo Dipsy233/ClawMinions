@@ -110,7 +110,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `.requestOptions` | 可选 JSON 对象；provider 专有请求字段原样透传合并到对应协议请求体 |
 | `.inputCostPerMillion` / `.cachedInputCostPerMillion` / `.cacheWriteCostPerMillion` / `.outputCostPerMillion` | 可选、有限非负数；**默认模板均不预设价格**，由用户在 `models` 配置文件中按需填写。同时配置 `inputCostPerMillion` 与 `outputCostPerMillion` 后启用费用估算；配置 `cachedInputCostPerMillion` 后按云端返回的 `cachedInputTokens` 计算缓存命中折扣与节省额（可选 `cacheWriteCostPerMillion` 用于云端缓存创建计价，省略回退 `inputCostPerMillion`）。未设置时账本 `estimatedCost` 为 `null`，紧凑栏显示 `-`，TUI 统计面板显示 `未设置` |
 | `limits` | 值须安全整数，除 `maxDeadlockWakeups`/`warnTokens` 可为 0 外均 `>= 1`；未知键会被 `loadConfig` 拒绝 |
-| `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 `20` |
+| `maxSteps` | 单次 wake 最多模型步骤；正安全整数，默认 `40` |
 | `maxStalledSteps` | 连续多少步只重复本次 wake 中已出现过的相同调用且结果不变（或语义连续全报错步数达上限）时暂停 wake；正安全整数，默认 `3` |
 | `requestTimeoutMs` / `streamIdleTimeoutMs` | 单次模型 HTTP 尝试总超时（默认 `300000`）与 SSE 分片空闲假死超时（默认 `90000`）；均为正安全整数，超时可重试 |
 | `maxRetries` | 瞬时失败的重试次数；非负整数，默认 `2`，`0` 关闭 |

@@ -440,6 +440,7 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(leaf.split('Current actor:')[0]!, /Team brief \(shared mission & contracts\):\nShared Contract v2/);
   assert.match(leaf, /Workspace:/);
   assert.match(leaf, /Reporting:.*org\.send with yield:true/);
+  assert.doesNotMatch(leaf, /Prefer workspace\.read|redundant checks/);
   assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:|Live teammates:/);
 
   const lead = buildSystemPrompt({

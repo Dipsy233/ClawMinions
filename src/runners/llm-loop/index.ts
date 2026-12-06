@@ -48,7 +48,7 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Replying without tool calls ends this wake and puts you to sleep at 0 tokens until woken—never poll for teammates. Batch independent tool calls in one reply, and skip cosmetic rewrites or redundant checks.',
+    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply.',
   ];
 
   if (canDelegate) {
@@ -56,50 +56,42 @@ export function buildSystemPrompt(
     const hasTeam = has('org.spawn_team');
     const handoffHint = canHandoffDelivery
       ? (hasTeam
-          ? ' For multi-scope work, prefer org.spawn_team({ brief, members, gate?, stepBack: true }): state shared goals and contracts once in brief (peers and waitFor dependencies auto-connect), give upstream owners their scope without org.complete, and wire one downstream waitFor integrator with org.complete + org.send + org.wait so you stepBack at 0 tokens (never call org.wait after delegating org.complete).'
-          : ' When delegating execution + org.complete, pass stepBack: true so you sleep at 0 tokens instead of acting as a central relay (never call org.wait after delegating org.complete).')
+          ? ' Use org.spawn_team({ brief, members, gate?, stepBack: true }) for multi-member crews; when a downstream member owns org.complete, pass stepBack: true instead of calling org.wait.'
+          : ' When delegating org.complete, pass stepBack: true instead of calling org.wait.')
       : '';
     const waitHint = has('org.wait')
-      ? ' Use org.spawn / org.spawn_team + org.wait when you need scouts\' or sub-workers\' findings to continue your own work (never after delegating org.complete); use mode: "any" / waitMode: "any" to wake on the first settled peer and org.retire unneeded racers.'
+      ? ` Pair ${hasTeam ? 'org.spawn_team / org.spawn' : 'org.spawn'} with org.wait (mode: "all" | "any") when you need sub-results before continuing.`
       : '';
-    const connectHint = has('org.connect') ? ' Pass linkPeers: false to isolate siblings, org.connect for ad-hoc links, manager to transfer supervision, and start: "standby" for on-demand specialists.' : '';
-    const listHint = has('org.list') ? ' Call org.list only when full member specs are needed.' : '';
     protocol.push(
-      `Delegation: Orient briefly before delegating rather than reading and pre-solving every sub-unit yourself. Give each member a focused scope (one writer per file, writablePaths to prevent clobbering or modifying read-only specs/tests), grant minimal capabilities (delegable defaults false; grant delegable org.spawn_team/org.spawn + org.wait to sub-leads when hierarchical decomposition fits), route model aliases from Available model aliases by task difficulty, and attach an objective gate when clear checks exist.${handoffHint}${waitHint}${connectHint}${listHint}`,
+      `Delegation: Give each member a clear scope, minimal capabilities (delegable defaults false), writablePaths to isolate concurrent file writers, and a suitable alias from Available model aliases.${handoffHint}${waitHint}`,
     );
   }
 
   if (hasWorkspace) {
-    const toolsHint = has('workspace.read') && has('workspace.edit')
-      ? ' Prefer workspace.read (use startLine/endLine on large files), workspace.search (supports glob), workspace.list, and workspace.edit (supports batch edits[]) over full rewrites or shell inspection.'
-      : '';
-    const shellHint = has('workspace.shell')
-      ? ' Use workspace.shell for execution and verification; run scratch checks inline or clean them up in the same command rather than leaving stray files.'
-      : '';
     protocol.push(
-      `Workspace: Keep artifacts inside the shared workspace using relative paths (never "../"), and exchange concise file paths and line ranges instead of pasting full files.${toolsHint}${shellHint}`,
+      'Workspace: Use relative paths inside the shared workspace (never "../"), and pass concise file paths and line ranges to peers instead of pasting full files.',
     );
   }
 
   const hasShell = has('workspace.shell');
   if (hasSend && !hasComplete) {
-    protocol.push('Reporting: Coordinate directly with connected peers (marked "contact" in Live teammates) via org.send to align interfaces or wake a standby peer. When your scope or rework is finished: if a peer awaits you (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle their wait automatically; otherwise report via org.send with yield:true only when messaging a specific contact.');
+    protocol.push('Reporting: Coordinate with connected peers via org.send. When finished: if awaited (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle their wait automatically; use org.send with yield:true only when messaging a specific contact.');
   } else if (hasComplete) {
     const reworkHint = hasSend && has('org.wait')
-      ? ' If an upstream teammate\'s work fails checks, violates contracts, or lies outside your writablePaths, send targeted rework via org.send and call org.wait({ minionIds: [peer] }) in the same reply so they fix it with warm context; never echo completion back to an idle manager.'
-      : (hasSend ? ' Use org.send only for targeted upstream rework—never echo completion back to an idle manager.' : '');
-    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver via org.complete. Rely on passing checks and upstream summaries rather than re-reading everything, batch small integration fixes within your scope, and emit any final write + org.complete in the same reply.${reworkHint}`);
+      ? ' For upstream issues outside your scope, send targeted rework via org.send and call org.wait({ minionIds: [peer] }).'
+      : '';
+    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver final output via org.complete.${reworkHint}`);
   } else if (hasShell) {
-    protocol.push('Completion: Verify only your assigned scope via workspace.shell (within writablePaths), then reply concisely without tool calls so your summary flows downstream.');
+    protocol.push('Completion: Verify your assigned scope via workspace.shell, then reply concisely without tool calls so your summary flows downstream.');
   } else {
-    protocol.push('Completion: Once your assigned file changes are written, STOP immediately and reply concisely without tool calls (downstream verification handles execution checks).');
+    protocol.push('Completion: Once your assigned file changes are written, STOP immediately and reply concisely without tool calls.');
   }
 
   if (has('org.ask_user')) {
-    protocol.push('Clarification: Plain assistant text never reaches the user—to ask or confirm requirements, call org.ask_user(question), which pauses the run until answered.');
+    protocol.push('Clarification: Plain assistant text never reaches the user—call org.ask_user(question) when user input is needed, pausing the run until answered.');
   }
   if (has('org.snapshot')) {
-    protocol.push('Snapshots: Capture a snapshot before risky workspace edits. Restore cannot undo external/network side effects; on rollback, keep a concise lesson rather than the failed conversation.');
+    protocol.push('Snapshots: org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
   }
   if (hasComplete && context.acceptanceGate) {
     const g = context.acceptanceGate;
@@ -109,7 +101,7 @@ export function buildSystemPrompt(
     if (g.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${g.forbiddenPatterns.join(', ')}]`);
     if (g.command) parts.push(`command="${g.command}"`);
     if (parts.length) {
-      protocol.push(`Acceptance gate (verified automatically when org.complete is called—no need to re-run the gate command yourself right before org.complete): ${parts.join('; ')}.`);
+      protocol.push(`Acceptance gate (verified automatically on org.complete): ${parts.join('; ')}.`);
     }
   }
 
@@ -444,7 +436,7 @@ export function compactWireHistory(
 }
 
 export interface LlmRunnerOptions {
-  /** Model requests per wake. Default 20. */
+  /** Model requests per wake. Default 40. */
   maxSteps?: number;
   /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3. */
   maxStalledSteps?: number;
@@ -458,7 +450,7 @@ export class LlmRunner implements Runner {
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
 
-  constructor(private readonly adapter: ModelAdapter, { maxSteps = 20, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
+  constructor(private readonly adapter: ModelAdapter, { maxSteps = 40, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error('maxSteps must be a positive integer');
     if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 1) throw new Error('maxStalledSteps must be a positive integer');
     const errorLimit = maxConsecutiveErrorSteps ?? Math.max(maxStalledSteps + 1, 4);

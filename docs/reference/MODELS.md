@@ -258,7 +258,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 | 情形 | 精确行为 |
 | --- | --- |
-| `maxSteps` | 默认 **20**，构造时须为正安全整数；该 wake 最多请求模型 N 次（N 次里可调用多个工具） |
+| `maxSteps` | 默认 **40**，构造时须为正安全整数；该 wake 最多请求模型 N 次（N 次里可调用多个工具） |
 | 达到上限 | 先完成最后一批工具结果，发 `runner.yield(reason='max_steps',steps=N)`，追加一条 Runtime user 提示，然后返回；不自动重试/自行再次唤醒 |
 | 非取消的模型异常 | 若为单步输出截断（`finish_reason=length`）且首次发生、未到末步：发带 `usage` 的 `model.error`，向历史追加一条分块重试自愈提示并继续下一步；其余不可重试或重试耗尽异常（含连续二次截断）：发 `model.error`，**不再抛出**，返回 `{history, usage, text?, error}`，Runtime 提交这份历史、把成员置为 failed 并通知上级 |
 | 停滞 | 同一 wake 内，工具调用的名称+参数（JSON 归一化）与结果都和之前某次相同，记为重复，并在该结果后附提示；若一步里的调用全部是重复，计一次停滞，连续 `maxStalledSteps`（默认 3）次后发 `runner.yield(reason='stalled')`、追加一条 Runtime user 提示并返回。任何新调用或新结果都会清零计数 |
