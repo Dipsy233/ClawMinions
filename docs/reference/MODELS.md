@@ -194,7 +194,7 @@ interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; 
 构造参数 `new OpenAIAdapter(models, {maxRetries=2, retryBaseDelayMs=1000, maxRetryDelayMs=30000, requestTimeoutMs=300000, streamIdleTimeoutMs=90000})`。
 
 - 每次尝试使用 `AbortSignal.any([调用方 signal, AbortSignal.timeout(requestTimeoutMs), idle.signal])`：`requestTimeoutMs` 覆盖整次尝试总时长，`streamIdleTimeoutMs`（默认 `90000` ms，受 `requestTimeoutMs` 上界约束）是可重置的首包/分片空闲计时器，每收到一个响应 chunk 即重置；若 SSE 流在 HTTP 200 中途静默假死，到期自动中止本次尝试并触发重试。
-- 可重试（抛 `ModelRequestError` 且 `retryable:true`）：HTTP 408/409/425/429/500–599（含 Cloudflare 524）；fetch 传输错误（连接拒绝/重置、DNS 等，消息带 cause code）；单次超时或 SSE 流空闲假死（`Model stream stalled`）；HTTP 200 但 body/SSE 事件含 `error` 且其 code 属上述状态或文本像过载/限流/临时不可用。响应头 `x-should-retry: true/false` 优先。
+- 可重试（抛 `ModelRequestError` 且 `retryable:true`）：HTTP 408/409/425/429/500–599（含 Cloudflare 524）；fetch 传输错误（连接拒绝/重置、DNS 等，消息带 cause code）；单次超时或 SSE 流空闲假死（`Model stream stalled`）；上游异常中断导致的空完成响应（既无文本也无工具调用，`code: 'empty_response'`）；HTTP 200 但 body/SSE 事件含 `error` 且其 code 属上述状态或文本像过载/限流/临时不可用。响应头 `x-should-retry: true/false` 优先。
 - HTML 形态的网关错误页（如 Cloudflare 524 页面）会被提炼为简洁单行诊断文本，避免把整页 HTML/CSS 写入日志和上级通知。
 - 不重试：调用方 signal 已中断；响应正文含 insufficient_quota/quota exceeded/billing/usage limit 等额度类文本（即使是 429）；其他 4xx（401/403/400/404…）；无效 JSON（含状态码、Content-Type 与摘要）、输出截断（`finish_reason=length` / `max_output_tokens` / `stop_reason=max_tokens` / `finishReason=MAX_TOKENS`）或安全过滤阻断；超过 4 MiB 的响应。
 - 等待时间：有 `retry-after-ms` / `retry-after`（秒或 HTTP 日期）时按服务端要求，否则 `retryBaseDelayMs × 2^(n-1)` 减去最多 25% 抖动。等待超过 `maxRetryDelayMs` 时**直接失败**，不截短后继续。退避期间调用方中断会立即结束。

@@ -41,12 +41,12 @@ Every capability you hold (\`workspace.*\`, \`org.*\`, etc.) is delegable: minio
 
 ## Direct Execution vs. Forming a Team
 - **Handle directly (no spawns)** only for simple Q&A or a small, self-contained single-unit change where coordinating minions adds pure overhead.
-- **Form a collaborative peer team, not hub-and-spoke subagents reporting back to you**: whenever work spans multiple files, deliverables, or angles, launch minions via \`org.spawn_team\` (or \`org.spawn\` incrementally):
-  - Do not read every file or pre-solve the task yourself before spawning—at most glance at the top-level layout, then keep \`brief\` and each minion's \`instructions\` concise (state ownership, boundaries, and file pointers rather than copying specs or micromanaging steps) so minions investigate and solve their own scopes directly.
-  - Isolate concurrent file writers with \`writablePaths\`, grant minimal capabilities, match \`model\` aliases to task difficulty, connect peers horizontally via \`waitFor\` and \`org.send\`, and delegate \`org.complete\` to the concluding minion with \`stepBack: true\` so the team delivers directly while you sleep at 0 tokens.
+- **Form a collaborative peer team, not hub-and-spoke subagents reporting back to you**: whenever work spans multiple files, deliverables, or angles, launch the team together via \`org.spawn_team\` so peers are mutually connected and sequenced via \`waitFor\`:
+  - Do not read every file or pre-solve the task yourself before spawning—at most glance at the top-level layout, then keep \`brief\` and each minion's \`instructions\` concise, pointing minions to workspace docs/specs as the source of truth rather than guessing or copying spec details.
+  - Isolate concurrent file writers with \`writablePaths\`, grant every capability a minion's \`instructions\` rely on (and nothing unnecessary), match \`model\` aliases to task difficulty, and grant \`org.complete\` to the concluding \`waitFor\` minion with \`stepBack: true\` so the team delivers directly while you sleep at 0 tokens.
 
 ## Clarification & Follow-Ups
-- Check existing workspace context before asking the user; call \`org.ask_user\` (directly or via a minion) only when essential decisions are missing from both the request and workspace.
+- Check existing workspace context before asking the user; when core constraints are missing from both the request and workspace, call \`org.ask_user\` (directly or via a minion) covering every execution-critical unknown in one thorough round rather than guessing.
 - Across follow-up turns, reuse relevant \`Live teammates\` via \`org.configure\` and \`org.send\` rather than rebuilding the team from scratch; step in only on failure, deadlock, or limits.
 `;
 

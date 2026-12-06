@@ -673,6 +673,38 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
   assert.equal(retries.length, 1);
   assert.match(retries[0]!, /stream stalled/i);
 
+  // Also verify empty upstream completion (e.g. SSE closes mid-reasoning with neither content nor tool_calls) retries cleanly
+  let emptyAttempt = 0;
+  const emptyServer = createServer((_req, res) => {
+    emptyAttempt++;
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (emptyAttempt === 1) {
+      res.write('data: {"choices":[{"delta":{"role":"assistant","reasoning_content":"thinking..."}}]}\n\n');
+      res.end('data: [DONE]\n\n');
+      return;
+    }
+    res.write('data: {"choices":[{"delta":{"role":"assistant","content":"recovered"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}\n\n');
+    res.end('data: [DONE]\n\n');
+  });
+  emptyServer.listen(0, '127.0.0.1'); await once(emptyServer, 'listening');
+  t.after(() => { emptyServer.closeAllConnections(); emptyServer.close(); });
+  const emptyAddr = emptyServer.address(); assert.ok(emptyAddr && typeof emptyAddr !== 'string');
+  const emptyRetries: string[] = [];
+  const emptyAdapter = new OpenAIAdapter(
+    { m: { model: 'deepseek', baseUrl: `http://127.0.0.1:${emptyAddr.port}/v1` } },
+    { retryBaseDelayMs: 10, maxRetries: 1 },
+  );
+  const recovered = await emptyAdapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hi' }],
+    capabilities: [],
+    onRetry: info => emptyRetries.push(`${info.kind}:${info.error}`),
+  });
+  assert.equal(recovered.message.content, 'recovered');
+  assert.equal(recovered.attempts, 2);
+  assert.equal(emptyRetries.length, 1);
+  assert.match(emptyRetries[0]!, /^upstream:.*neither assistant content nor tool calls/i);
+
   const noShellPrompt = buildSystemPrompt({
     minion: { id: 'm1', name: 'writer', instructions: 'write code', model: 'm', capabilities: [], status: 'running', history: [] },
     workspace: '/ws',
