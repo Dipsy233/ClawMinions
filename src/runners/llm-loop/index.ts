@@ -68,8 +68,11 @@ export function buildSystemPrompt(
   }
 
   if (hasWorkspace) {
+    const shellHint = has('workspace.shell')
+      ? ' Reserve workspace.shell for execution/tests and combine checks into one command rather than repeated shell probes.'
+      : '';
     protocol.push(
-      'Workspace: Use relative paths inside the shared workspace (never "../"), and pass concise file paths and line ranges to peers instead of pasting full files.',
+      `Workspace: Use relative paths inside the shared workspace (never "../"), and pass concise file paths and line ranges to peers instead of pasting full files.${shellHint}`,
     );
   }
 

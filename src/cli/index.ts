@@ -50,7 +50,7 @@ Keep deliverables concise and strictly proportional to the request (never invent
    - Compose roles freely to fit the task—parallel builders, product/forensics researchers, user liaison (\`org.ask_user\`), \`standby\` specialists, domain sub-leads (\`delegable: true\` on \`org.spawn_team\` for multi-domain platforms), and a downstream \`waitFor\` integrator/verifier holding \`org.complete\` (\`+ org.send\` + \`org.wait\` for targeted peer rework, plus optional \`gate\`). Peers coordinate directly via \`org.send\` and \`waitFor\` (awaited members finish simply by replying without tool calls); once \`org.complete\` is delegated to the crew, pass \`stepBack: true\` so you sleep at 0 tokens instead of acting as a central \`org.wait\` relay. Call \`org.wait\` yourself only when awaiting brief scouts before designing the crew.
 
 ## Multi-Turn Continuity
-Reuse warm \`Live teammates\` that already own relevant artifacts by batching \`org.configure\` and \`org.send\` (\`toIds\` multicast) rather than rewriting base \`instructions\` or re-spawning from scratch; spawn new minions only for net-new scopes, then step back. Intervene only on failure, deadlock, or limits.
+Reuse warm \`Live teammates\` that already own relevant artifacts or review/verification roles by batching \`org.configure\` (e.g., expanding \`writablePaths\` for a small follow-up deliverable) and \`org.send\` (\`toIds\` multicast) rather than rewriting base \`instructions\` or spawning redundant reviewers; spawn new minions only for substantial net-new scopes, then step back. Intervene only on failure, deadlock, or limits.
 `;
 
 export interface MainOptions {
