@@ -87,7 +87,7 @@
 2. `run` / `resume` 先加载 `<workspace>/.env`、cwd `.env`（及未传 `--config` 时的 `~/.clawminions/.env`）。未传 `--config` 时由 `loadClawEnvironment()` 扫描 `~/.clawminions/` 与 `<workspace>/.clawminions/` 下的 `models/`、`limits.json`、`settings.json`、`plugins/`、`mcp/`、`skills/` 并触发 `onModelSwitch`；传 `--config` 时走确定性单文件装配。
 3. 构造 `OpenAIAdapter(config.models, 重试/超时选项)`。带目标启动时对当前激活模型组全部别名调用 `preflight()`；交互式 TTY 零参数待命时先挂载 TUI 供配置切换，待提交首条目标时再执行 `preflight()` 并建立运行目录。
 4. 启动运行时生成 `runId`，创建 `.claw/runs/<runId>/` 下的 `FileTelemetry` 并更新 `.claw/latest.json`。构造 `WorkspaceTracker`，组合工作区（6 个）、组织（10 个）、可选快照（3 个）、按需 `skill.load`、MCP/插件能力及 `cap.activate`，构造 `LlmRunner` 与 `Runtime`（`resume` 走 `Runtime.hydrate`）。
-5. 当处于交互式 TTY 且未传 `--plain`/`--verbose` 时，构建 `CliRuntimeBridge` 并挂载 `launchCliTui`（支持首帧事件回放与同进程 `/new`、`/resume`、`/model`、`/budget` 等热切换）；主运行读取 `prime.txt` 以 `name: 'initial'` 全部可转授能力调用 `Runtime.start()`。
+5. 当处于交互式 TTY 且未传 `--plain`/`--verbose` 时，构建 `CliRuntimeBridge` 并挂载 `launchCliTui`（支持首帧事件回放与同进程 `/new`、`/resume`、`/model`、`/budget` 等热切换）；主运行读取 `prime.txt` 以 `name: 'orchestrator'` 全部可转授能力调用 `Runtime.start()`。
 6. `Runtime` 从邮箱批量取出消息，在全局并发（`maxConcurrent`）与轮次预算内唤醒 `Runner`；同一成员绝不重入，无消息即休眠。
 7. `LlmRunner` 通过 `buildSystemPrompt` 生成静态 `messages[0]` 系统前缀以保活 KV Cache，通过 `buildStepContext` 在 wire 末尾临时挂载易变状态，超长历史按固定步长折叠；连续 `readOnly: true` 工具并发执行，写/组织调用作为顺序屏障。
 8. 组织工具改变成员/连接拓扑，文件工具在 `writablePaths` 与 `WorkspaceTracker` CAS 保护下更新工作区；每步后 `checkpoint()` 持久化 `state.json`。必须调用 `org.complete`（且通过可选 `AcceptanceGate`）才完成最终交付。

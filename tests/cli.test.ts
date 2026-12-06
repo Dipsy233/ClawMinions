@@ -278,7 +278,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
   assert.equal(capturedCachedPrice, 0.05);
   assert.equal(seenEvents[0]?.type, 'runtime.start', 'frame-0 runtime.start must be replayed even after async skin load');
   assert.equal(seenEvents[1]?.type, 'minion.spawn', 'frame-0 root minion.spawn must follow runtime.start');
-  assert.equal(seenEvents[1]?.data?.name, 'initial');
+  assert.equal(seenEvents[1]?.data?.name, 'orchestrator');
   assert.ok(seenEvents.some(e => e.type === 'tool.start' && e.data?.name === 'badge.stamp'));
   assert.ok(seenStates.length >= 2);
   const deliveries = seenEvents.filter(e => e.type === 'runtime.complete').map(e => e.data?.output);
