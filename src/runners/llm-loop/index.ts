@@ -439,7 +439,7 @@ export function compactWireHistory(
 }
 
 export interface LlmRunnerOptions {
-  /** Model requests per wake. Default 40. */
+  /** Model requests per wake. Default 25. */
   maxSteps?: number;
   /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3. */
   maxStalledSteps?: number;
@@ -453,7 +453,7 @@ export class LlmRunner implements Runner {
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
 
-  constructor(private readonly adapter: ModelAdapter, { maxSteps = 40, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
+  constructor(private readonly adapter: ModelAdapter, { maxSteps = 25, maxStalledSteps = 3, maxConsecutiveErrorSteps }: LlmRunnerOptions = {}) {
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) throw new Error('maxSteps must be a positive integer');
     if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 1) throw new Error('maxStalledSteps must be a positive integer');
     const errorLimit = maxConsecutiveErrorSteps ?? Math.max(maxStalledSteps + 1, 4);
