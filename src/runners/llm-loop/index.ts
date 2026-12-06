@@ -48,7 +48,7 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply.',
+    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply, and stop once requirements pass rather than doing cosmetic polish loops.',
   ];
 
   if (canDelegate) {
@@ -80,7 +80,7 @@ export function buildSystemPrompt(
     const reworkHint = hasSend && has('org.wait')
       ? ' For upstream issues outside your scope, send targeted rework via org.send and call org.wait({ minionIds: [peer] }).'
       : '';
-    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver final output via org.complete.${reworkHint}`);
+    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver final output via org.complete (batch any final small fix + org.complete in one reply).${reworkHint}`);
   } else if (hasShell) {
     protocol.push('Completion: Verify your assigned scope via workspace.shell, then reply concisely without tool calls so your summary flows downstream.');
   } else {
