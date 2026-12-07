@@ -6,10 +6,10 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测与改动追踪）、`readWorkspaceSlice`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
+| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测、Delta Read 去重与改动追踪）、`readWorkspaceSlice`、`buildWorkspaceOverview`、`cleanShellOutput`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
-| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、CRLF 区间读取、shell、零重复拷贝快照与磁盘摘要 CAS / shell 改动追踪回归测试（共 9 项） |
+| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、零复抄行范围编辑、Delta Read 去重读、CRLF 区间读取、ANSI/进度条清洗与 Git 快速 shell 追踪、并发搜索、零重复拷贝快照与磁盘摘要 CAS 回归测试（共 12 项） |
 
 `Capability.execute(args, context)` 接收 `Record<string, unknown>`，返回 `Promise<unknown>`；本模块实际返回下文所列普通对象。`CapabilityContext` 含 `minionId`、`workspace`、`signal: AbortSignal`、`runtime: RuntimePort` 与 `emit(event)`。工作区工具使用 `workspace` / `signal`，不直接操作组织或发送 telemetry；调用层的事件见 [模型执行参考](MODELS.md) 与 [核心参考](CORE.md)。
 
@@ -67,6 +67,7 @@ createWorkspaceCapabilities(options?: {
 | `path: string` | 是 | UTF-8 文件路径 |
 | `startLine: integer >= 1` | 否 | `1`，行号从 1 开始 |
 | `endLine: integer >= 1` | 否 | `Number.MAX_SAFE_INTEGER`，含末行 |
+| `force: boolean` | 否 | 默认 `false`；同一成员在文件摘要未变化时重复读取同一或子范围会返回精简去重提示（`unchanged: true`），传 `true` 强制返回完整行文 |
 
 拒绝 `endLine < startLine`。读取使用 UTF-8 流，不先把全文件读入内存；正确处理跨 chunk 拆分的 CRLF 与无尾随换行符的末行，并为每行附加 **1-based 行号前缀**（`N| text`）。超过 `endLine` 后结束流；读取完成后向 `WorkspaceTracker` 登记当前成员的已读版本（`recordRead`）。
 
@@ -102,10 +103,12 @@ createWorkspaceCapabilities(options?: {
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
 | `path: string` | 是 | 待编辑 UTF-8 文件 |
-| `oldText: string` | 单处编辑时必需 | 非空精确匹配，不是正则表达式 |
-| `newText: string` | 单处编辑时必需 | 替换正文；允许空字符串 |
-| `replaceAll: boolean` | 否 | 默认只允许一个非重叠匹配；严格 `true` 时替换所有非重叠匹配 |
-| `edits: Array<{oldText, newText, replaceAll?}>` | 批量编辑时必需 | 同一文件的多处局部替换数组，按顺序在内存中原子应用（任一项失败不写入残缺文件），可替代顶层 `oldText`/`newText` |
+| `startLine: integer >= 1` | 行范围编辑时必需 | 1-based 起始行（含），直接引用 `workspace.read` 行号而无需复抄 `oldText` |
+| `endLine: integer >= 0` | 否 | 1-based 结束行（含，默认等于 `startLine`；传 `startLine - 1` 表示在 `startLine` 前插入） |
+| `oldText: string` | 精确文本编辑时必需 | 非空精确匹配，不是正则表达式（与 `startLine` 二选一） |
+| `newText: string` | 单处编辑时必需 | 替换正文；允许空字符串（行范围模式下表示删除该范围） |
+| `replaceAll: boolean` | 否 | 仅精确文本模式生效；默认只允许一个非重叠匹配，严格 `true` 时替换所有非重叠匹配 |
+| `edits: Array<{oldText?, startLine?, endLine?, newText, replaceAll?}>` | 批量编辑时必需 | 同一文件的多处局部替换数组（原子应用）；纯行范围批处理会自动校验无重叠并按行号倒序应用，避免多 hunk 行号偏移 |
 
 流程：校验 `writablePaths` → 同路径串行队列 → `WorkspaceTracker` CAS 新鲜度检查 → 检查文件大小（≤ 16 MiB）→ 读完整文件 → 依次验证并应用全部替换（精确匹配失败时自动容忍 CRLF/LF 差异并保留原文件换行风格）→ 覆盖写入 → 登记新版本与 `touchedFiles`。
 
@@ -143,7 +146,7 @@ createWorkspaceCapabilities(options?: {
 | `caseSensitive: boolean` | 否 | 默认 `false`（不区分大小写） |
 | `maxMatches: integer >= 1` | 否 | 默认 `100` |
 
-零依赖递归扫描 UTF-8 文本文件：自动跳过 `.git`/`.claw`/`.clawminions`、符号链接、`node_modules`/`dist`/`build`/`coverage`、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
+零依赖 16 路有界并发扫描 UTF-8 文本文件（保持确定性顺序并在命中 `maxMatches` 时提前停止）：自动跳过 `.git`/`.claw`/`.clawminions`、符号链接、`node_modules`/`dist`/`build`/`coverage`/`.venv`/`target` 等、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
 
 ### 2.7 `workspace.shell`
 
@@ -178,7 +181,8 @@ createWorkspaceCapabilities(options?: {
 - Windows 尝试 `taskkill /PID <pid> /T /F`；启动 taskkill 失败时退回对直接子进程 `SIGKILL`。
 - 非 Windows 创建 detached 进程组，尝试对负 PID 发送 `SIGKILL`，失败则杀直接子进程。
 - 首次停止请求后最多再等约 2 秒，销毁 stdout/stderr 管道并以 `exitCode: null` 收口；这是 best-effort 清理，不保证所有逃逸进程已消失。
-- stdout/stderr 各自独立保留至 `maxOutputChars` 的头尾正文；不会因为输出量大而自动杀命令，只丢弃中间已收集文本，命令仍可占用 CPU、I/O、磁盘直至退出或被停止。
+- stdout/stderr 经流式 `CleanShellBuffer` 剥离 ANSI 转义序列并折叠 `\r` 进度条覆盖帧后，各自独立保留至 `maxOutputChars` 的头尾正文；不会因为输出量大而自动杀命令，只丢弃中间已收集文本，命令仍可占用 CPU、I/O、磁盘直至退出或被停止。
+- 在 Git 仓库根目录中，`workspace.shell` 优先通过 `git status --porcelain=v1 -z -uall` 仅对脏/未跟踪文件做 `stat` 对比并更新 `WorkspaceTracker`，避免每次命令前后全盘扫描；非 Git 目录自动回退全工作区有界扫描。
 
 ### 2.8 `BoundedText` 导出
 
@@ -216,7 +220,7 @@ createSnapshotAdapter(
 
 interface SnapshotAdapter {
   capture(label?: string, signal?: AbortSignal): Promise<string>;
-  restore(id: string, signal?: AbortSignal): Promise<void>;
+  restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void>;
   diff(id: string, signal?: AbortSignal): Promise<string>;
 }
 ```
@@ -335,7 +339,7 @@ D removed.txt
 
 ## 4. 验证映射与未覆盖边界
 
-[workspace.test.ts](../../tests/workspace.test.ts) 当前有 **9 个**命名测试：
+[workspace.test.ts](../../tests/workspace.test.ts) 当前有 **12 个**命名测试：
 
 | 测试名 | 自动断言覆盖 |
 | --- | --- |

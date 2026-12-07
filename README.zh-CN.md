@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 118 项单元测试
+npm run check    # 运行类型检查与 124 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```

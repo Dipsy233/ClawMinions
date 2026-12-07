@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, access, symlink } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
+import { buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
 import { createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
 import type { CapabilityContext } from '../src/core/types/index.js';
@@ -302,3 +302,134 @@ test('WorkspaceTracker detects shell/external file edits via disk digest CAS and
     /forbidden pattern \/SECRET_FORBIDDEN_MARKER\/ matched in shell-gen\.txt:1/,
   );
 });
+
+test('workspace.edit supports zero-re-copy line-range edits, non-overlapping batches, insert/delete, and CRLF preservation', async t => {
+  const dir = await fixture(t);
+  const tools = createWorkspaceCapabilities();
+  const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
+
+  await call('workspace.write', { path: 'code.ts', content: 'line1\nline2\nline3\nline4\nline5\n' });
+  // Replace lines 2..3 without repeating oldText
+  const r1 = await call('workspace.edit', { path: 'code.ts', startLine: 2, endLine: 3, newText: 'TWO\nTHREE' }) as { replacements: number; lines: number };
+  assert.equal(r1.replacements, 1);
+  assert.equal(r1.lines, 5);
+  assert.equal(await readFile(join(dir, 'code.ts'), 'utf8'), 'line1\nTWO\nTHREE\nline4\nline5\n');
+
+  // Pure insertion (endLine = startLine - 1) and deletion (newText = "")
+  await call('workspace.edit', { path: 'code.ts', startLine: 2, endLine: 1, newText: 'INSERTED' });
+  assert.equal(await readFile(join(dir, 'code.ts'), 'utf8'), 'line1\nINSERTED\nTWO\nTHREE\nline4\nline5\n');
+  await call('workspace.edit', { path: 'code.ts', startLine: 2, endLine: 2, newText: '' });
+  assert.equal(await readFile(join(dir, 'code.ts'), 'utf8'), 'line1\nTWO\nTHREE\nline4\nline5\n');
+
+  // Batch pure line-range edits apply bottom-to-top using original line numbers (no manual offset math!)
+  const batch = await call('workspace.edit', {
+    path: 'code.ts',
+    edits: [
+      { startLine: 1, endLine: 1, newText: 'HEADER_A\nHEADER_B' },
+      { startLine: 5, endLine: 5, newText: 'FOOTER' },
+    ],
+  }) as { replacements: number; lines: number };
+  assert.equal(batch.replacements, 2);
+  assert.equal(batch.lines, 6);
+  assert.equal(await readFile(join(dir, 'code.ts'), 'utf8'), 'HEADER_A\nHEADER_B\nTWO\nTHREE\nline4\nFOOTER\n');
+
+  // Reject overlapping ranges, out-of-bounds, and ambiguous oldText+startLine
+  await assert.rejects(
+    () => call('workspace.edit', { path: 'code.ts', edits: [{ startLine: 1, endLine: 3, newText: 'x' }, { startLine: 3, endLine: 4, newText: 'y' }] }),
+    /overlaps/,
+  );
+  await assert.rejects(() => call('workspace.edit', { path: 'code.ts', startLine: 99, endLine: 99, newText: 'x' }), /past end of file/);
+  await assert.rejects(() => call('workspace.edit', { path: 'code.ts', oldText: 'TWO', startLine: 3, newText: 'x' }), /not both/);
+
+  // CRLF preserved on line-range edit
+  await writeFile(join(dir, 'win.ts'), 'a\r\nb\r\nc\r\n');
+  await call('workspace.edit', { path: 'win.ts', startLine: 2, endLine: 2, newText: 'B1\nB2' });
+  assert.equal(await readFile(join(dir, 'win.ts'), 'utf8'), 'a\r\nB1\r\nB2\r\nc\r\n');
+});
+
+test('WorkspaceTracker Delta Read deduplicates unchanged repeated reads per minion, honours force:true, and invalidates on edits', async t => {
+  const dir = await fixture(t);
+  const bigBody = Array.from({ length: 40 }, (_, i) => `row-${i + 1}: ${'x'.repeat(60)}`).join('\n') + '\n';
+  await writeFile(join(dir, 'doc.txt'), bigBody, 'utf8');
+  const tracker = new WorkspaceTracker();
+  const tools = createWorkspaceCapabilities({ tracker });
+  const as = (minionId: string) => (name: string, args: Record<string, unknown>) =>
+    tools.find(c => c.name === name)!.execute(args, { workspace: dir, signal: new AbortController().signal, minionId, runtime: {} as any, emit: () => {} });
+
+  const first = await as('minion-a')('workspace.read', { path: 'doc.txt', startLine: 1, endLine: 40 }) as { content: string; unchanged?: boolean };
+  assert.equal(first.unchanged, undefined);
+  assert.ok(first.content.length > 2000);
+
+  // Same minion re-reading same range or sub-range while unchanged gets compact dedup notice
+  const dup = await as('minion-a')('workspace.read', { path: 'doc.txt', startLine: 10, endLine: 20 }) as { content: string; unchanged?: boolean };
+  assert.equal(dup.unchanged, true);
+  assert.ok(dup.content.length < 120, 'unchanged repeated read must save >95% chars');
+
+  // Explicit force:true returns full text
+  const forced = await as('minion-a')('workspace.read', { path: 'doc.txt', startLine: 10, endLine: 12, force: true }) as { content: string; unchanged?: boolean };
+  assert.equal(forced.unchanged, undefined);
+  assert.match(forced.content, /10\| row-10:/);
+
+  // Different minion is isolated and receives full text
+  const peerRead = await as('minion-b')('workspace.read', { path: 'doc.txt', startLine: 1, endLine: 5 }) as { content: string; unchanged?: boolean };
+  assert.equal(peerRead.unchanged, undefined);
+  assert.match(peerRead.content, /1\| row-1:/);
+
+  // After file mutation, minion-a receives fresh full text (no stale dedup)
+  await as('minion-b')('workspace.edit', { path: 'doc.txt', startLine: 1, endLine: 1, newText: 'UPDATED-ROW-1' });
+  const afterEdit = await as('minion-a')('workspace.read', { path: 'doc.txt', startLine: 1, endLine: 5 }) as { content: string; unchanged?: boolean };
+  assert.equal(afterEdit.unchanged, undefined);
+  assert.match(afterEdit.content, /1\| UPDATED-ROW-1/);
+});
+
+test('shell strips ANSI/progress noise, uses fast Git tracking in Git repos, search runs concurrently, and buildWorkspaceOverview summarizes layout', async t => {
+  const dir = await fixture(t);
+  git(dir, 'init', '-b', 'opt-branch');
+  await writeFile(join(dir, 'base.txt'), 'v0\n', 'utf8');
+  git(dir, 'add', 'base.txt');
+  git(dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-m', 'init');
+
+  const tracker = new WorkspaceTracker();
+  const tools = createWorkspaceCapabilities({ tracker });
+  const as = (minionId: string) => (name: string, args: Record<string, unknown>) =>
+    tools.find(c => c.name === name)!.execute(args, { workspace: dir, signal: new AbortController().signal, minionId, runtime: {} as any, emit: () => {} });
+
+  // 1. ANSI escape & CR progress bar denoising
+  assert.equal(cleanShellOutput('\x1b[32mPASS\x1b[0m\nLoad 10%\rLoad 50%\rLoad 100%\n'), 'PASS\nLoad 100%\n');
+  const noisy = await as('m1')('workspace.shell', {
+    command: `${JSON.stringify(process.execPath)} -e "for(let i=1;i<=100;i++) process.stdout.write('\\r\\x1b[33mProgress '+i+'%\\x1b[0m'); process.stdout.write('\\n\\x1b[32mALL DONE\\x1b[0m\\n');"`,
+  }) as { stdout: string; exitCode: number };
+  assert.equal(noisy.exitCode, 0);
+  assert.doesNotMatch(noisy.stdout, /\x1b\[/);
+  assert.doesNotMatch(noisy.stdout, /Progress 1%/);
+  assert.match(noisy.stdout, /Progress 100%\nALL DONE/);
+
+  // 2. Fast Git-backed workspace.shell tracking catches create + modify + delete and enforces CAS
+  await as('m-reader')('workspace.read', { path: 'base.txt' });
+  await as('m-shell')('workspace.shell', {
+    command: `${JSON.stringify(process.execPath)} -e "const fs=require('fs'); fs.writeFileSync('base.txt','v1-git-shell\\n'); fs.writeFileSync('created.txt','hello\\n');"`,
+  });
+  assert.deepEqual(tracker.touchedFiles('m-shell'), ['base.txt', 'created.txt']);
+  await assert.rejects(
+    () => as('m-reader')('workspace.write', { path: 'base.txt', content: 'stale\n' }),
+    /Conflict: "base\.txt" was modified by m-shell/,
+  );
+
+  // 3. Concurrent workspace.search across many files
+  await mkdir(join(dir, 'pkg'), { recursive: true });
+  await Promise.all(Array.from({ length: 40 }, (_, i) =>
+    writeFile(join(dir, 'pkg', `f${String(i).padStart(2, '0')}.ts`), i % 5 === 0 ? `export const HIT_${i} = true;\n` : 'export const miss = 0;\n', 'utf8'),
+  ));
+  const found = await as('m1')('workspace.search', { pattern: 'HIT_', glob: '*.ts' }) as { count: number; matches: string };
+  assert.equal(found.count, 8);
+  assert.match(found.matches, /pkg\/f00\.ts:1:/);
+  assert.match(found.matches, /pkg\/f35\.ts:1:/);
+
+  // 4. Concise Zero-Turn buildWorkspaceOverview
+  const overview = await buildWorkspaceOverview(dir);
+  assert.ok(overview);
+  assert.match(overview, /Workspace layout:.*base\.txt.*pkg\//);
+  assert.match(overview, /Git branch: opt-branch/);
+  assert.doesNotMatch(overview, /\.git/);
+});
+

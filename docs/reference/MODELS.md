@@ -101,7 +101,7 @@ interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number; maxCon
 interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string; yieldReason?: string }
 ```
 
-`RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`acceptanceGate`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
+`RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`availableSkills`、`acceptanceGate`、`initialAcceptanceGate`、`workspaceOverview`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
 
 ## 2. OpenAIAdapter 配置解析
 
@@ -235,7 +235,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 <content>
 ```
 
-这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态共享优先**的 `messages[0]`（跨步骤字节级稳定，且同队同能力成员在首步共享最长公共前缀以最大化云端 KV Prefix Cache 命中）：公共能力协议段（`Runtime`、`Delegation`、`Workspace`、`Reporting`/`Delivery`/`Completion`、`Clarification`、`Snapshots`、`Acceptance gate`）→ `Workspace` 路径 → 委派元数据 / 延迟能力包 / 已启用技能索引 → 可选团队公共航令 `Team brief`（`minion.brief`）→ 最末尾才是成员专属的 `Current actor` / `Assigned writable scope` / 个人 `instructions`。单步运行状态（`Live teammates` 仅对持有 `org.*` 能力的成员按增量变化发出，连同 `Awaited by`、`Budget`、`Final step`）一旦附加到尾部消息即以只追加（Append-Only）方式保留，绝不在下一步撕除改写已发送过的消息正文。
+这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态共享优先**的 `messages[0]`（跨步骤且跨多轮 wake 字节级稳定：门禁快照由 `Runtime` 在成员历史起点冻结为 `initialAcceptanceGate`，中途或跨 wake 变更的门禁与一次性深度 2 `workspaceOverview` 均经 `buildStepContext` 以 Append-Only 方式附于尾态，绝不改写 `messages[0]`；同时 `OpenAIAdapter` 在计算本轮思维链重放边界时跳过紧跟 `role:'tool'` 的中途 `drainMessages` 注入消息，防止中途预警/来信剥离同 wake 已缓存的推理块而击穿云端 KV Prefix Cache）。
 
 当单成员历史总字符数超过 **200,000 字符（约 55k+ Tokens）**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
 
@@ -346,7 +346,7 @@ class OneWakeRunner implements Runner {
 
 | 测试文件/场景 | 覆盖内容 |
 | --- | --- |
-| [tests/model.test.ts](../../tests/model.test.ts)（共 30 项） | 四大协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP 往返、协议归一化与混编团队运行、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、跨步签名/加密推理重放（`reasoning_content` / `thinking.signature` / `thoughtSignature`）、HTML 错误页精简与凭据掩码、各协议截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）用量记账与分块自愈、多模态 `contentParts` 往返、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`、默认 `maxSteps=0` 无步数上限与未设 `brief` 跨成员 `cacheKey` 共享、有界只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
+| [tests/model.test.ts](../../tests/model.test.ts)（共 31 项） | 四大协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP 往返、协议归一化与混编团队运行、别名与分档思考参数封装、可读 wire 名与碰撞回退、`tool.start` 预发信号与 `ModelErrorKind` 错误分类、SSE 流式重组与 `streamIdleTimeoutMs` 空闲假死重试、跨步签名/加密推理重放（`reasoning_content` / `thinking.signature` / `thoughtSignature`，含中途 `drainMessages` 保持同 wake 推理前缀）、HTML 错误页精简与凭据掩码、各协议截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）用量记账与分块自愈、多模态 `contentParts` 往返、云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、固定步长 `compactWireHistory`、静态 `buildSystemPrompt` + `buildStepContext`（含跨 wake/中途门禁保活与一次性 `workspaceOverview`）、默认 `maxSteps=0` 无步数上限与未设 `brief` 跨成员 `cacheKey` 共享、有界只读工具并发 + 写屏障、`repairJsonArguments`、坏 JSON/未知工具/语义 `error_loop`/重复停滞/preflight/预算让出 |
 | [tests/recovery.test.ts](../../tests/recovery.test.ts) | Runner 返回 error 后成员 failed、只通知直接上级、收到消息后带原历史重试；唤醒内实时预警与中途 checkpoint；`waitFor`/`waitMode`/`spawn_team`/跨进程 `hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
 | [tests/composition.test.ts](../../tests/composition.test.ts) | 真实 LlmRunner + Runtime 澄清取消保留 tool ID 配对；账本 usage/缓存/推理 Token 聚合、`seedFiles`/`buildModelHints`、`bundle` 延迟激活、`trace` 分析、`writablePaths` 与 `AcceptanceGate` |
 | [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |

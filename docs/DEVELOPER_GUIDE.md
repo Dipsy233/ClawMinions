@@ -16,7 +16,7 @@
 | CLI、构建与配置 | [reference/CLI_CONFIG.md](reference/CLI_CONFIG.md) | npm scripts、独立发行包、CLI 参数与退出码、`~/.clawminions` + `.clawminions` 配置默认值 |
 | 事件、账本与轨迹 | [reference/TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) | `.claw/runs/<runId>/` 产物、`RuntimeEvent` 全目录、`LedgerSummary` 计算规则与 `trace` |
 | 插件、MCP 与扩展 | [reference/PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) | 添加能力、替换 `Runner`/`ModelAdapter`、`ClawPlugin`、`CliRuntimeBridge`、MCP 与 `SKILL.md` |
-| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 9 个测试文件（118 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
+| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 9 个测试文件（124 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
 | 跨模块不变契约 | [IMPLEMENTATION_CONTRACT.md](IMPLEMENTATION_CONTRACT.md) | 依赖倒置红线、公开导出与运行时不变量 |
 
 ---
@@ -76,7 +76,7 @@
 | [`scripts/install.ps1`](../scripts/install.ps1)、[`scripts/install.sh`](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
 | [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与外部黑盒回归占位指引 |
-| `tests/*.test.ts`（9 个文件，118 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
+| `tests/*.test.ts`（9 个文件，124 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
 | [`README.md`](../README.md)、[`README.zh-CN.md`](../README.zh-CN.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 英文主 README、中文 README、Agent 开发规范、文档总导航与各模块 reference |
 
 ---
@@ -101,7 +101,7 @@
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 `WorkspaceTracker` CAS 属于进程内防踩踏机制；`workspace.shell` 直接运行在宿主机，网络与外部进程副作用不可通过快照回退。
 - **协议与持久化边界**：`OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议（其余私有协议可通过插件注册 `ModelAdapter`）；`resume` 依赖已落盘的 `state.json`，不提供分布式事务 outbox。
 - **快照与账本边界**：`git-shadow` 在 Git 根目录向对象库写入 blob/tree（不创建普通 commit、不改分支/index，但对象库不自动 `git gc`）；`.claw` 运行产物保持明文可读，计数不等价服务商最终账单。
-- **测试证据分级**：仓库内 118 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需在外部真实端点环境中独立评估（见 [experiments/README.md](../experiments/README.md#4-外部真实模型黑盒回归占位指引)）。
+- **测试证据分级**：仓库内 124 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需在外部真实端点环境中独立评估（见 [experiments/README.md](../experiments/README.md#4-外部真实模型黑盒回归占位指引)）。
 
 ---
 

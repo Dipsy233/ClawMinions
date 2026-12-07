@@ -36,6 +36,8 @@ export {
 export {
   BoundedText,
   WorkspaceTracker,
+  buildWorkspaceOverview,
+  cleanShellOutput,
   computeFileDigest,
   createWorkspaceCapabilities,
   isPathAllowedByScope,

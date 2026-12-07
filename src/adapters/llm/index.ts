@@ -209,10 +209,17 @@ export class OpenAIAdapter implements ModelAdapter {
     for (const message of request.messages) for (const call of message.toolCalls ?? []) domainNames.push(call.name);
     const { toWire, fromWire: names } = buildWireMaps(domainNames);
 
-    // Preserve reasoning/thinking replay metadata only for assistant steps within the current turn (after the latest user message).
+    // Preserve reasoning/thinking replay metadata for assistant steps within the active wake turn.
+    // Skip mid-wake user notices injected immediately after a tool result (e.g. drainMessages) so previously
+    // sent reasoning/thinking blocks stay byte-identical and do not invalidate cloud KV prefix caches mid-wake.
     let lastUserIndex = -1;
     for (let i = request.messages.length - 1; i >= 0; i--) {
-      if (request.messages[i]!.role === 'user') { lastUserIndex = i; break; }
+      if (request.messages[i]!.role !== 'user') continue;
+      let prev = i - 1;
+      while (prev >= 0 && request.messages[prev]!.role === 'user') prev--;
+      if (prev >= 0 && request.messages[prev]!.role === 'tool') continue;
+      lastUserIndex = i;
+      break;
     }
 
     const body = buildProtocolRequestBody(protocol, config, request, toWire, lastUserIndex, useStream);

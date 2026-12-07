@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 118 unit tests
+npm run check    # Run TypeScript typecheck + 124 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
 ```

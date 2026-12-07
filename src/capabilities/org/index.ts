@@ -121,12 +121,20 @@ function normalizeSeedRefs(raw: unknown): WorkspaceSliceRef[] {
   });
 }
 
-async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSignal): Promise<{ text: string; resolvedPaths: string[] }> {
+interface SeededSliceInfo {
+  resolvedPath: string;
+  startLine: number;
+  endLine: number;
+  actualEndLine: number;
+  truncated: boolean;
+}
+
+async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSignal): Promise<{ text: string; slices: SeededSliceInfo[] }> {
   const refs = normalizeSeedRefs(raw);
-  if (!refs.length) return { text: '', resolvedPaths: [] };
+  if (!refs.length) return { text: '', slices: [] };
   let remaining = MAX_SEED_TOTAL_CHARS;
   const blocks: string[] = [];
-  const resolvedPaths: string[] = [];
+  const slices: SeededSliceInfo[] = [];
   for (const ref of refs) {
     if (remaining <= 0) {
       blocks.push(`[Remaining seedFiles omitted: ${MAX_SEED_TOTAL_CHARS}-char preload limit reached]`);
@@ -135,10 +143,16 @@ async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSig
     const perFileLimit = Math.min(MAX_SEED_FILE_CHARS, remaining);
     const slice = await readWorkspaceSlice(workspace, ref, { limit: perFileLimit, signal });
     remaining -= slice.content.length;
-    resolvedPaths.push(slice.resolvedPath);
+    slices.push({
+      resolvedPath: slice.resolvedPath,
+      startLine: ref.startLine ?? 1,
+      endLine: ref.endLine ?? Number.MAX_SAFE_INTEGER,
+      actualEndLine: slice.endLine,
+      truncated: slice.truncated,
+    });
     blocks.push(`--- ${slice.path} (lines ${slice.startLine}-${slice.endLine}) ---\n${slice.content}`);
   }
-  return { text: `[Seeded workspace files]\n${blocks.join('\n\n')}`, resolvedPaths };
+  return { text: `[Seeded workspace files]\n${blocks.join('\n\n')}`, slices };
 }
 
 /** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
@@ -359,10 +373,10 @@ export function createOrgCapabilities(
       const { seedFiles, gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
       const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
       let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
-      let seededPaths: string[] = [];
+      let seededSlices: SeededSliceInfo[] = [];
       if (seedFiles !== undefined) {
         const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
-        seededPaths = seeded.resolvedPaths;
+        seededSlices = seeded.slices;
         if (seeded.text) {
           const base = initialMessage ?? 'Begin the task described in your instructions.';
           initialMessage = `${base}\n\n${seeded.text}`;
@@ -378,10 +392,11 @@ export function createOrgCapabilities(
         ? { ...(stepBack ? { stepBack: true } : {}), ...(parsedGate !== undefined ? { gate: parsedGate } : {}) }
         : undefined;
       const spawned = await ctx.runtime.spawn(ctx.minionId, spec, spawnOpts);
-      if (tracker && seededPaths.length) {
-        for (const resolvedPath of seededPaths) {
-          const digest = await computeFileDigest(resolvedPath, ctx.signal);
-          tracker.recordRead(resolvedPath, spawned.id, digest);
+      if (tracker && seededSlices.length) {
+        for (const slice of seededSlices) {
+          const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
+          tracker.recordRead(slice.resolvedPath, spawned.id, digest);
+          tracker.recordReadSlice(slice.resolvedPath, spawned.id, slice.startLine, slice.endLine, slice.actualEndLine, digest, slice.truncated);
         }
       }
       const view = compactMember(spawned);
@@ -400,7 +415,7 @@ export function createOrgCapabilities(
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
-      const seededByIndex: string[][] = [];
+      const seededByIndex: SeededSliceInfo[][] = [];
       for (const raw of args.members) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each team member must be an object');
         const entry = raw as JsonObject;
@@ -408,10 +423,10 @@ export function createOrgCapabilities(
         if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
         const { seedFiles, ...rawSpec } = entry;
         let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
-        let seededPaths: string[] = [];
+        let seededSlices: SeededSliceInfo[] = [];
         if (seedFiles !== undefined) {
           const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
-          seededPaths = seeded.resolvedPaths;
+          seededSlices = seeded.slices;
           if (seeded.text) {
             const base = initialMessage ?? 'Begin the task described in your instructions.';
             initialMessage = `${base}\n\n${seeded.text}`;
@@ -422,7 +437,7 @@ export function createOrgCapabilities(
           ...(initialMessage === undefined ? {} : { initialMessage }),
           capabilities: normalizeGrants(entry.capabilities),
         });
-        seededByIndex.push(seededPaths);
+        seededByIndex.push(seededSlices);
       }
       const stepBack = args.stepBack === true;
       const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, {
@@ -433,9 +448,10 @@ export function createOrgCapabilities(
       });
       if (tracker) {
         for (let i = 0; i < spawned.length; i++) {
-          for (const resolvedPath of seededByIndex[i] ?? []) {
-            const digest = await computeFileDigest(resolvedPath, ctx.signal);
-            tracker.recordRead(resolvedPath, spawned[i]!.id, digest);
+          for (const slice of seededByIndex[i] ?? []) {
+            const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
+            tracker.recordRead(slice.resolvedPath, spawned[i]!.id, digest);
+            tracker.recordReadSlice(slice.resolvedPath, spawned[i]!.id, slice.startLine, slice.endLine, slice.actualEndLine, digest, slice.truncated);
           }
         }
       }
@@ -484,14 +500,18 @@ export function createOrgCapabilities(
         for (const id of args.toIds as string[]) if (!targets.includes(id)) targets.push(id);
       }
       if (!targets.length) throw new Error('Provide toId or toIds');
-      const shouldYield = args.yield === true;
+      const explicitYield = typeof args.yield === 'boolean' ? args.yield : undefined;
+      const shouldYield = explicitYield === true;
       const statuses: Record<string, string> = {};
       for (let i = 0; i < targets.length; i++) {
         const toId = targets[i]!;
         let before: string | undefined;
         try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
-        const yieldNow = shouldYield && i === targets.length - 1;
-        ctx.runtime.send(ctx.minionId, toId, content, undefined, yieldNow ? { yield: true } : undefined);
+        const isLast = i === targets.length - 1;
+        const sendOpts = explicitYield === false
+          ? { yield: false }
+          : (shouldYield && isLast ? { yield: true } : undefined);
+        ctx.runtime.send(ctx.minionId, toId, content, undefined, sendOpts);
         statuses[toId] = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
       }
       if (targets.length === 1) {
@@ -524,21 +544,53 @@ export function createOrgCapabilities(
     ...org,
     tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' ? args.label : undefined, ctx.signal) })),
     tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
-    tool('org.restore', 'Restore a workspace snapshot and discard failed conversation history, retaining only a short lesson. External shell/network side effects cannot be undone.', schema({ snapshotId: text, lesson: text, targetId: text }, ['snapshotId', 'lesson']), async (args, ctx) => {
+    tool('org.restore', 'Restore a workspace snapshot (full, or scoped via paths / scope:"target" to avoid clobbering teammates) and reset target history with a short lesson. External shell/network side effects cannot be undone.', schema({
+      snapshotId: text,
+      lesson: text,
+      targetId: text,
+      scope: { type: 'string', enum: ['all', 'target'], description: '"all" (default) restores full workspace; "target" restores only files touched by targetId.' },
+      paths: { type: 'array', items: text, description: 'Optional relative workspace paths to restore instead of the entire workspace.' },
+    }, ['snapshotId', 'lesson']), async (args, ctx) => {
       const snapshotId = string(args, 'snapshotId');
       const lesson = string(args, 'lesson');
       const target = typeof args.targetId === 'string' ? args.targetId : ctx.minionId;
+      const scope = args.scope === undefined ? 'all' : args.scope;
+      if (scope !== 'all' && scope !== 'target') throw new Error('scope must be "all" or "target"');
+      let restorePaths: string[] | undefined;
+      if (args.paths !== undefined) {
+        restorePaths = stringList(args.paths, 'paths');
+        if (!restorePaths.length) throw new Error('paths must be a nonempty array');
+        for (const p of restorePaths) await localPath(ctx.workspace, p);
+      }
       // Validate every argument and the management boundary before changing the workspace.
       const member = ctx.runtime.get(target);
       let ancestor = member;
       const visited = new Set<string>();
       while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId); }
       if (ancestor.id !== ctx.minionId) throw new Error('Cannot reset unrelated minion history');
-      await snapshot.restore(snapshotId, ctx.signal);
-      tracker?.resetConflicts();
+      if (!restorePaths && scope === 'target') {
+        restorePaths = tracker?.touchedFiles(member.id) ?? [];
+      }
+      if (restorePaths !== undefined) {
+        if (restorePaths.length > 0) {
+          await snapshot.restore(snapshotId, ctx.signal, restorePaths);
+          if (tracker) {
+            const resolved = await Promise.all(restorePaths.map(p => localPath(ctx.workspace, p)));
+            tracker.resetPaths(resolved);
+          }
+        }
+        tracker?.clearMinionReads(member.id);
+      } else {
+        await snapshot.restore(snapshotId, ctx.signal);
+        tracker?.resetConflicts();
+      }
       ctx.runtime.resetHistory(ctx.minionId, member.id, lesson);
-      ctx.emit({ type: 'snapshot.restored', minionId: ctx.minionId, data: { snapshotId, targetId: member.id } });
-      return { restored: true, historyReset: true };
+      ctx.emit({
+        type: 'snapshot.restored',
+        minionId: ctx.minionId,
+        data: { snapshotId, targetId: member.id, ...(restorePaths !== undefined ? { paths: restorePaths } : {}) },
+      });
+      return { restored: true, historyReset: true, ...(restorePaths !== undefined ? { restoredPaths: restorePaths } : {}) };
     }),
   ];
 }

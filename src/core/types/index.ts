@@ -131,6 +131,10 @@ export interface RunnerContext {
   availableSkills?: Array<{ name: string; description: string }>;
   /** Active objective acceptance contract verified before org.complete succeeds, if configured. */
   acceptanceGate?: Readonly<AcceptanceGate>;
+  /** Gate snapshot frozen at the start of this minion's history so messages[0] never mutates across wakes. */
+  initialAcceptanceGate?: Readonly<AcceptanceGate> | null;
+  /** Optional concise top-level workspace overview attached once on root's initial step. */
+  workspaceOverview?: string;
 }
 export interface RunnerResult {
   text?: string;
@@ -237,12 +241,14 @@ export interface RuntimeOptions {
   availableSkills?: Array<{ name: string; description: string }>;
   /** Optional objective workspace-change provider: returns relative paths written/edited by a minion. */
   touchedFiles?: (minionId: string) => string[];
+  /** Optional concise top-level workspace overview injected once on root's first wake step. */
+  workspaceOverview?: string;
   /** If supplied, runtime persists transparent org snapshot after state changes. */
   persistState?: (state: JsonObject) => void | Promise<void>;
 }
 export interface SnapshotAdapter {
   capture(label?: string, signal?: AbortSignal): Promise<string>;
-  restore(id: string, signal?: AbortSignal): Promise<void>;
+  restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void>;
   diff(id: string, signal?: AbortSignal): Promise<string>;
 }
 export type ModelProtocol =

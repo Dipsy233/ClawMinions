@@ -50,8 +50,88 @@ const IGNORED_TREE_DIRS = new Set([
   '.next', '.turbo', '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'target',
 ]);
 const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SEARCH_CONCURRENCY = 16;
+const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
 const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
 const isTempArtifact = (name: string): boolean => (process.platform === 'win32' ? name.toLowerCase() : name).startsWith('.claw-tmp-');
+
+/** Strip ANSI escape codes and collapse bare-CR progress-bar overwrites so noisy terminal output stays token-lean. */
+export function cleanShellOutput(text: string): string {
+  if (!text.includes('\x1b') && !text.includes('\r')) return text;
+  const noAnsi = text.replace(ANSI_ESCAPE, '');
+  if (!noAnsi.includes('\r')) return noAnsi;
+  return noAnsi
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(line => {
+      const lastCr = line.lastIndexOf('\r');
+      return lastCr >= 0 ? line.slice(lastCr + 1) : line;
+    })
+    .join('\n');
+}
+
+/** Stream-safe line/chunk wrapper that strips ANSI codes and collapses progress-bar \r frames before BoundedText. */
+class CleanShellBuffer {
+  private readonly bounded: BoundedText;
+  private pendingLine = '';
+  private pendingAnsi = '';
+  constructor(limit: number) {
+    this.bounded = new BoundedText(limit);
+  }
+  add(chunk: string): void {
+    const raw = this.pendingAnsi + chunk;
+    this.pendingAnsi = '';
+    // Hold an incomplete ESC sequence at the tail of a chunk until the next chunk completes it.
+    const lastEsc = raw.lastIndexOf('\x1b');
+    let safe = raw;
+    if (lastEsc >= 0 && lastEsc >= raw.length - 32) {
+      const tail = raw.slice(lastEsc);
+      if (!ANSI_ESCAPE.test(tail)) {
+        safe = raw.slice(0, lastEsc);
+        this.pendingAnsi = tail;
+      }
+      ANSI_ESCAPE.lastIndex = 0;
+    }
+    const stripped = safe.includes('\x1b') ? safe.replace(ANSI_ESCAPE, '') : safe;
+    if (!stripped) return;
+    const combined = this.pendingLine + stripped.replace(/\r\n/g, '\n');
+    const nlIdx = combined.lastIndexOf('\n');
+    if (nlIdx < 0) {
+      // No newline yet: collapse bare \r frames in-place so a long progress bar never fills RAM/buffer.
+      const lastCr = combined.lastIndexOf('\r');
+      this.pendingLine = lastCr >= 0 ? combined.slice(lastCr + 1) : combined;
+      return;
+    }
+    const completed = combined.slice(0, nlIdx + 1);
+    this.pendingLine = combined.slice(nlIdx + 1);
+    if (!completed.includes('\r')) {
+      this.bounded.add(completed);
+      return;
+    }
+    const cleaned = completed
+      .split('\n')
+      .map(line => {
+        const lastCr = line.lastIndexOf('\r');
+        return lastCr >= 0 ? line.slice(lastCr + 1) : line;
+      })
+      .join('\n');
+    this.bounded.add(cleaned);
+  }
+  flush(): void {
+    const tail = this.pendingLine + (this.pendingAnsi ? this.pendingAnsi.replace(ANSI_ESCAPE, '') : '');
+    this.pendingLine = '';
+    this.pendingAnsi = '';
+    if (tail) {
+      const lastCr = tail.lastIndexOf('\r');
+      this.bounded.add(lastCr >= 0 ? tail.slice(lastCr + 1) : tail);
+    }
+  }
+  get truncated(): boolean { return this.bounded.truncated; }
+  text(guidance?: string): string {
+    this.flush();
+    return this.bounded.text(guidance);
+  }
+}
 
 let atomicWriteSeq = 0;
 /** Write via a sibling temp file + rename so concurrent readers never observe half-written files; preserves symlinks and Windows locks. */
@@ -236,6 +316,14 @@ interface TrackedFile {
   seenDigest: Map<string, string | null>;
 }
 
+interface ReadSliceRecord {
+  startLine: number;
+  endLine: number;
+  actualEndLine: number;
+  digest: string;
+  truncated: boolean;
+}
+
 /** Compute a fast content digest (SHA-256 up to 16 MiB, stat fingerprint above, null when absent). */
 export async function computeFileDigest(filePath: string, signal?: AbortSignal): Promise<string | null> {
   const info = await stat(filePath).catch(() => null);
@@ -250,17 +338,75 @@ export async function computeFileDigest(filePath: string, signal?: AbortSignal):
  * Lightweight per-run workspace tracker providing:
  * 1. Optimistic conflict detection (CAS): blocks silent clobbering when another minion, workspace.shell, or external editor modified a file after you last read it.
  * 2. Objective touched-file records per minion (including workspace.shell file creations/edits) for coordinator settlement & handoff summaries.
+ * 3. Per-minion unchanged read-slice deduplication (Delta Read) so re-reading an untouched range does not re-inject bulky text into append-only history.
  */
 export class WorkspaceTracker {
   private readonly files = new Map<string, TrackedFile>();
   private readonly touched = new Map<string, Set<string>>();
+  private readonly seenSlices = new Map<string, ReadSliceRecord[]>();
 
   private key(resolvedPath: string): string {
     return process.platform === 'win32' ? resolvedPath.toLowerCase() : resolvedPath;
   }
 
+  private sliceKey(minionId: string, resolvedPath: string): string {
+    return `${minionId}\0${this.key(resolvedPath)}`;
+  }
+
   getDiskDigest(resolvedPath: string): string | null | undefined {
     return this.files.get(this.key(resolvedPath))?.diskDigest;
+  }
+
+  recordReadSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    actualEndLine: number,
+    digest: string | null,
+    truncated: boolean,
+  ): void {
+    if (!digest) return;
+    const sk = this.sliceKey(minionId, resolvedPath);
+    const prev = this.seenSlices.get(sk)?.filter(s => s.digest === digest) ?? [];
+    prev.push({ startLine, endLine, actualEndLine, digest, truncated });
+    // Keep bounded per-file slice entries.
+    this.seenSlices.set(sk, prev.slice(-8));
+  }
+
+  findUnchangedSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    currentDigest: string | null,
+  ): { actualEndLine: number } | undefined {
+    if (!currentDigest) return undefined;
+    const records = this.seenSlices.get(this.sliceKey(minionId, resolvedPath));
+    if (!records?.length) return undefined;
+    for (const s of records) {
+      if (s.digest === currentDigest && !s.truncated && s.startLine <= startLine && s.endLine >= endLine) {
+        return { actualEndLine: s.actualEndLine };
+      }
+    }
+    return undefined;
+  }
+
+  clearMinionReads(minionId: string): void {
+    const prefix = `${minionId}\0`;
+    for (const k of this.seenSlices.keys()) {
+      if (k.startsWith(prefix)) this.seenSlices.delete(k);
+    }
+  }
+
+  /** Clear version/conflict and read-slice state only for specific resolved paths (used by scoped org.restore). */
+  resetPaths(resolvedPaths: string[]): void {
+    const keys = new Set(resolvedPaths.map(p => this.key(p)));
+    for (const k of keys) this.files.delete(k);
+    for (const sk of this.seenSlices.keys()) {
+      const sep = sk.indexOf('\0');
+      if (sep >= 0 && keys.has(sk.slice(sep + 1))) this.seenSlices.delete(sk);
+    }
   }
 
   recordRead(resolvedPath: string, minionId: string, diskDigest?: string | null): void {
@@ -395,6 +541,7 @@ export class WorkspaceTracker {
   /** Clear version/writer state after a workspace snapshot restore so post-rollback edits do not hit stale conflicts. */
   resetConflicts(): void {
     this.files.clear();
+    this.seenSlices.clear();
   }
 }
 
@@ -469,6 +616,143 @@ export async function snapshotProtectedDigests(
   };
   await walk(root, '');
   return digests;
+}
+
+const gitRootCache = new Map<string, string | null>();
+
+async function execGitQuick(workspace: string, args: string[], signal?: AbortSignal, timeoutMs = 10_000): Promise<string | null> {
+  if (signal?.aborted) return null;
+  return new Promise(resolve => {
+    const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
+    for (const k of ['GIT_DIR', 'GIT_COMMON_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE']) delete env[k];
+    const child = spawn('git', args, { cwd: workspace, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    let out = '';
+    let settled = false;
+    const finish = (val: string | null): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(val);
+    };
+    const onAbort = (): void => { child.kill('SIGKILL'); finish(null); };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); finish(null); }, timeoutMs);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (out.length < 4 * 1024 * 1024) out += chunk;
+    });
+    child.on('error', () => finish(null));
+    child.on('close', code => finish(code === 0 ? out : null));
+  });
+}
+
+async function resolveGitRoot(workspace: string, signal?: AbortSignal): Promise<string | null> {
+  const root = await realpath(workspace).catch(() => path.resolve(workspace));
+  const cached = gitRootCache.get(root);
+  if (cached !== undefined) return cached;
+  const top = await execGitQuick(root, ['rev-parse', '--show-toplevel'], signal, 3_000);
+  if (!top?.trim()) {
+    gitRootCache.set(root, null);
+    return null;
+  }
+  const resolvedTop = await realpath(path.resolve(root, top.trim())).catch(() => null);
+  const match = resolvedTop === root ? resolvedTop : null;
+  gitRootCache.set(root, match);
+  return match;
+}
+
+/**
+ * Fast Git-backed dirty-path snapshot used by workspace.shell in Git repositories:
+ * queries `git status --porcelain=v1 -z -uall` and stats ONLY dirty/untracked files instead of walking 5,000+ files.
+ */
+async function snapshotGitDirtyStats(
+  workspace: string,
+  signal: AbortSignal,
+): Promise<Map<string, { full: string; size: number; mtimeMs: number } | null> | null> {
+  const gitRoot = await resolveGitRoot(workspace, signal);
+  if (!gitRoot) return null;
+  const raw = await execGitQuick(gitRoot, ['status', '--porcelain=v1', '-z', '-uall'], signal);
+  if (raw === null) return null;
+  const entries = raw.split('\0');
+  const relPaths = new Set<string>();
+  for (let i = 0; i < entries.length; i++) {
+    const rec = entries[i]!;
+    if (rec.length < 4) continue;
+    const status = rec.slice(0, 2);
+    const rel = rec.slice(3).replace(/\\/g, '/');
+    if (rel && !rel.split('/').some(p => isReservedPart(p) || isTempArtifact(p))) {
+      relPaths.add(rel);
+    }
+    // Renames/copies emit an extra NUL-terminated original path right after the new path.
+    if (status.includes('R') || status.includes('C')) {
+      const orig = entries[++i]?.replace(/\\/g, '/');
+      if (orig && !orig.split('/').some(p => isReservedPart(p) || isTempArtifact(p))) {
+        relPaths.add(orig);
+      }
+    }
+  }
+  const result = new Map<string, { full: string; size: number; mtimeMs: number } | null>();
+  const pathList = [...relPaths];
+  await Promise.all(pathList.map(async rel => {
+    const full = path.join(gitRoot, rel);
+    const info = await stat(full).catch(() => null);
+    if (info?.isFile()) result.set(rel, { full, size: info.size, mtimeMs: info.mtimeMs });
+    else result.set(rel, null);
+  }));
+  return result;
+}
+
+/**
+ * Build a concise, domain-neutral workspace overview (up to depth 2, <=40 entries, <900 chars, ~20ms)
+ * injected once on root's initial step so orchestrators see the repo structure immediately without a cold workspace.list turn.
+ */
+export async function buildWorkspaceOverview(workspace: string, signal?: AbortSignal): Promise<string | undefined> {
+  const root = await realpath(workspace).catch(() => null);
+  if (!root) return undefined;
+  const entries: string[] = [];
+  let total = 0;
+  const maxShown = 40;
+  const listDir = async (dir: string, prefix: string, depth: number): Promise<void> => {
+    const items: Array<{ name: string; isDir: boolean }> = [];
+    for await (const entry of await opendir(dir)) {
+      if (signal?.aborted) return;
+      const comparable = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
+      if (RESERVED_DIRS.has(comparable) || IGNORED_TREE_DIRS.has(comparable) || isTempArtifact(entry.name)) continue;
+      items.push({ name: entry.name, isDir: entry.isDirectory() });
+    }
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    for (const item of items) {
+      const rel = prefix ? `${prefix}/${item.name}` : item.name;
+      if (item.isDir && depth < 2) {
+        const before = entries.length;
+        const beforeTotal = total;
+        await listDir(path.join(dir, item.name), rel, depth + 1);
+        // Empty directory: still list the directory itself.
+        if (total === beforeTotal && entries.length === before) {
+          total++;
+          if (entries.length < maxShown) entries.push(`${rel}/`);
+        }
+      } else {
+        total++;
+        if (entries.length < maxShown) entries.push(item.isDir ? `${rel}/` : rel);
+      }
+    }
+  };
+  try {
+    await listDir(root, '', 1);
+  } catch {
+    return undefined;
+  }
+  const more = total > entries.length ? ` (+${total - entries.length} more)` : '';
+  const layout = entries.length ? entries.join(', ') + more : '(empty)';
+  const parts = [`Workspace layout: ${layout}`];
+  const gitRoot = await resolveGitRoot(root, signal);
+  if (gitRoot) {
+    const branch = (await execGitQuick(gitRoot, ['branch', '--show-current'], signal, 2_000))?.trim();
+    if (branch) parts.push(`Git branch: ${branch}`);
+  }
+  return parts.join('\n').slice(0, 900);
 }
 
 /** Bounded workspace file stat snapshot used to attribute files created or modified inside workspace.shell. */
@@ -591,18 +875,40 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine.', {
+    make('read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
+      force: { type: 'boolean', description: 'Return full lines even if unchanged since your earlier read.' },
     }, ['path'], async (args, ctx) => {
+      const rawPath = textArg(args, 'path');
+      const start = integer(args.startLine, 1, 'startLine');
+      const end = integer(args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+      if (end < start) throw new Error('endLine must be >= startLine');
+      const resolvedFile = await localPath(ctx.workspace, rawPath);
+      const currentDigest = await computeFileDigest(resolvedFile, ctx.signal);
+      if (args.force !== true) {
+        const cached = tracker.findUnchangedSlice(resolvedFile, ctx.minionId, start, end, currentDigest);
+        if (cached) {
+          tracker.recordRead(resolvedFile, ctx.minionId, currentDigest);
+          return {
+            path: rawPath,
+            startLine: start,
+            endLine: Math.min(end, cached.actualEndLine),
+            content: '[Unchanged since your earlier read; pass force:true to re-read full text.]',
+            truncated: false,
+            unchanged: true,
+          };
+        }
+      }
       const slice = await readWorkspaceSlice(ctx.workspace, {
-        path: textArg(args, 'path'),
+        path: rawPath,
         startLine: args.startLine as number | undefined,
         endLine: args.endLine as number | undefined,
       }, { limit, signal: ctx.signal });
-      const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
+      const digest = currentDigest ?? await computeFileDigest(slice.resolvedPath, ctx.signal);
       tracker.recordRead(slice.resolvedPath, ctx.minionId, digest);
+      tracker.recordReadSlice(slice.resolvedPath, ctx.minionId, start, end, slice.endLine, digest, slice.truncated);
       const { resolvedPath: _resolved, ...result } = slice;
       return result;
     }, true),
@@ -625,18 +931,26 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
-    make('edit', 'Replace exact text in a UTF-8 file via {oldText, newText, replaceAll?} or atomic {edits:[...]}.', {
+    make('edit', 'Edit a UTF-8 file by line range ({startLine, endLine?, newText} using 1-based line numbers from workspace.read — concise without repeating oldText), exact text ({oldText, newText, replaceAll?}), or atomic {edits:[...]}.', {
       path: string,
       oldText: string,
       newText: string,
       replaceAll: { type: 'boolean', description: 'Replace every occurrence instead of requiring a unique match.' },
+      startLine: { ...positive, description: '1-based start line (inclusive) for line-range edit without repeating oldText.' },
+      endLine: { type: 'integer', minimum: 0, description: '1-based end line (inclusive, defaults to startLine; set startLine-1 to insert before startLine).' },
       edits: {
         type: 'array',
-        description: 'Atomic sequence of {oldText, newText, replaceAll?} edits applied in order.',
+        description: 'Atomic sequence of {oldText, newText, replaceAll?} or {startLine, endLine?, newText} edits.',
         items: {
           type: 'object',
-          properties: { oldText: string, newText: string, replaceAll: { type: 'boolean' } },
-          required: ['oldText', 'newText'],
+          properties: {
+            oldText: string,
+            newText: string,
+            replaceAll: { type: 'boolean' },
+            startLine: positive,
+            endLine: { type: 'integer', minimum: 0 },
+          },
+          required: ['newText'],
           additionalProperties: false,
         },
       },
@@ -644,16 +958,36 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
-      const ops: Array<{ oldText: string; newText: string; replaceAll: boolean }> = [];
+      type EditOp =
+        | { kind: 'text'; oldText: string; newText: string; replaceAll: boolean }
+        | { kind: 'lines'; startLine: number; endLine: number; newText: string };
+      const parseOp = (entry: JsonObject, prefix: string): EditOp => {
+        const newText = textArg(entry, 'newText');
+        const hasOld = entry.oldText !== undefined;
+        const hasLine = entry.startLine !== undefined;
+        if (hasOld && hasLine) throw new Error(`${prefix}specify either oldText or startLine/endLine, not both`);
+        if (hasLine) {
+          const startLine = integer(entry.startLine, 1, `${prefix}startLine`);
+          const endLine = entry.endLine === undefined
+            ? startLine
+            : (typeof entry.endLine === 'number' && Number.isSafeInteger(entry.endLine) && entry.endLine >= 0
+                ? entry.endLine
+                : (() => { throw new Error(`${prefix}endLine must be a nonnegative integer`); })());
+          if (endLine < startLine - 1) throw new Error(`${prefix}endLine must be >= startLine - 1`);
+          return { kind: 'lines', startLine, endLine, newText };
+        }
+        return { kind: 'text', oldText: textArg(entry, 'oldText'), newText, replaceAll: entry.replaceAll === true };
+      };
+      const ops: EditOp[] = [];
       if (args.edits !== undefined) {
         if (!Array.isArray(args.edits) || args.edits.length === 0) throw new Error('edits must be a nonempty array');
-        for (const item of args.edits) {
+        for (let idx = 0; idx < args.edits.length; idx++) {
+          const item = args.edits[idx];
           if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Each edit must be an object');
-          const entry = item as JsonObject;
-          ops.push({ oldText: textArg(entry, 'oldText'), newText: textArg(entry, 'newText'), replaceAll: entry.replaceAll === true });
+          ops.push(parseOp(item as JsonObject, args.edits.length > 1 ? `edits[${idx}]: ` : ''));
         }
       } else {
-        ops.push({ oldText: textArg(args, 'oldText'), newText: textArg(args, 'newText'), replaceAll: args.replaceAll === true });
+        ops.push(parseOp(args, ''));
       }
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
@@ -668,38 +1002,85 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         let current = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
         let totalReplacements = 0;
         const batch = ops.length > 1;
-        for (let idx = 0; idx < ops.length; idx++) {
-          const { oldText: old, newText: replacement, replaceAll } = ops[idx]!;
-          const prefix = batch ? `edits[${idx}]: ` : '';
-          if (!old) throw new Error(`${prefix}oldText must not be empty`);
-          const first = current.indexOf(old);
-          if (first >= 0) {
-            if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
-              const info = findMatchLines(current, old);
-              const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
-              throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+        const applyLineOp = (src: string, startLine: number, endLine: number, newText: string, prefix: string): string => {
+          const usesCrlf = src.includes('\r\n');
+          const norm = usesCrlf ? src.replace(/\r\n/g, '\n') : src;
+          const hadTrailingNl = norm.endsWith('\n');
+          const lines = norm === '' ? [] : (hadTrailingNl ? norm.slice(0, -1) : norm).split('\n');
+          if (startLine > lines.length + 1) {
+            throw new Error(`${prefix}startLine ${startLine} is past end of file (${lines.length} lines)`);
+          }
+          if (endLine > lines.length) {
+            throw new Error(`${prefix}endLine ${endLine} is past end of file (${lines.length} lines)`);
+          }
+          const normNew = newText.replace(/\r\n/g, '\n');
+          const replacementLines = normNew === ''
+            ? []
+            : (normNew.endsWith('\n') ? normNew.slice(0, -1) : normNew).split('\n');
+          lines.splice(startLine - 1, endLine - startLine + 1, ...replacementLines);
+          const trailingNl = lines.length > 0 && (hadTrailingNl || normNew.endsWith('\n'));
+          const joined = lines.length === 0 ? '' : `${lines.join('\n')}${trailingNl ? '\n' : ''}`;
+          return usesCrlf ? joined.replace(/\n/g, '\r\n') : joined;
+        };
+        // For pure line-range batches, validate non-overlap against original line numbers and apply bottom-to-top
+        // so models can quote original workspace.read line numbers without manual offset arithmetic.
+        const allLineOps = batch && ops.every((op): op is Extract<EditOp, { kind: 'lines' }> => op.kind === 'lines');
+        if (allLineOps) {
+          const indexed = ops.map((op, idx) => ({ op: op as Extract<EditOp, { kind: 'lines' }>, idx }));
+          const asc = [...indexed].sort((a, b) => a.op.startLine - b.op.startLine || a.op.endLine - b.op.endLine);
+          for (let k = 1; k < asc.length; k++) {
+            const prev = asc[k - 1]!;
+            const cur = asc[k]!;
+            const prevEnd = Math.max(prev.op.startLine, prev.op.endLine);
+            if (prev.op.endLine >= prev.op.startLine && cur.op.startLine <= prevEnd) {
+              throw new Error(`edits[${cur.idx}]: line range ${cur.op.startLine}-${cur.op.endLine} overlaps edits[${prev.idx}] (${prev.op.startLine}-${prev.op.endLine})`);
             }
-            const parts = current.split(old);
-            current = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
-            totalReplacements += replaceAll ? parts.length - 1 : 1;
-          } else if (current.includes('\r\n') || old.includes('\r\n')) {
-            const usesCrlf = current.includes('\r\n');
-            const normContent = current.replace(/\r\n/g, '\n');
-            const normOld = old.replace(/\r\n/g, '\n');
-            const normNew = replacement.replace(/\r\n/g, '\n');
-            const normFirst = normContent.indexOf(normOld);
-            if (normFirst < 0) throw new Error(`${prefix}oldText not found; read the local range first`);
-            if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) {
-              const info = findMatchLines(normContent, normOld);
-              const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
-              throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+          }
+          for (let k = asc.length - 1; k >= 0; k--) {
+            const { op, idx } = asc[k]!;
+            current = applyLineOp(current, op.startLine, op.endLine, op.newText, `edits[${idx}]: `);
+            totalReplacements++;
+          }
+        } else {
+          for (let idx = 0; idx < ops.length; idx++) {
+            const op = ops[idx]!;
+            const prefix = batch ? `edits[${idx}]: ` : '';
+            if (op.kind === 'lines') {
+              current = applyLineOp(current, op.startLine, op.endLine, op.newText, prefix);
+              totalReplacements++;
+              continue;
             }
-            const parts = normContent.split(normOld);
-            const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
-            current = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
-            totalReplacements += replaceAll ? parts.length - 1 : 1;
-          } else {
-            throw new Error(`${prefix}oldText not found; read the local range first`);
+            const { oldText: old, newText: replacement, replaceAll } = op;
+            if (!old) throw new Error(`${prefix}oldText must not be empty`);
+            const first = current.indexOf(old);
+            if (first >= 0) {
+              if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
+                const info = findMatchLines(current, old);
+                const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+                throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+              }
+              const parts = current.split(old);
+              current = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
+              totalReplacements += replaceAll ? parts.length - 1 : 1;
+            } else if (current.includes('\r\n') || old.includes('\r\n')) {
+              const usesCrlf = current.includes('\r\n');
+              const normContent = current.replace(/\r\n/g, '\n');
+              const normOld = old.replace(/\r\n/g, '\n');
+              const normNew = replacement.replace(/\r\n/g, '\n');
+              const normFirst = normContent.indexOf(normOld);
+              if (normFirst < 0) throw new Error(`${prefix}oldText not found; read the local range first`);
+              if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) {
+                const info = findMatchLines(normContent, normOld);
+                const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+                throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+              }
+              const parts = normContent.split(normOld);
+              const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
+              current = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
+              totalReplacements += replaceAll ? parts.length - 1 : 1;
+            } else {
+              throw new Error(`${prefix}oldText not found; read the local range first`);
+            }
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
@@ -765,45 +1146,67 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const output = new BoundedText(limit);
       let count = 0;
       let limitHit = false;
-      const scanFile = async (filePath: string): Promise<void> => {
-        if (limitHit) return;
+      const scanFileLines = async (filePath: string, rel: string): Promise<string[]> => {
         checkAbort(ctx.signal);
-        const rel = path.relative(workspaceRoot, filePath).split(path.sep).join('/');
-        if (globFilter && !matchesPathPattern(rel, globFilter)) return;
         const info = await stat(filePath).catch(() => null);
-        if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return;
+        if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return [];
         const buf = await readFile(filePath, { signal: ctx.signal }).catch(() => null);
-        if (!buf) return;
-        // Skip likely binary files (NUL byte in leading 4 KiB).
-        if (buf.subarray(0, 4096).includes(0)) return;
+        if (!buf || buf.subarray(0, 4096).includes(0)) return [];
         const lines = buf.toString('utf8').split('\n');
+        const hits: string[] = [];
         for (let i = 0; i < lines.length; i++) {
           const text = lines[i]!.replace(/\r$/, '');
           if (!matcher(text)) continue;
           const clipped = text.length > 300 ? `${text.slice(0, 300)}…` : text;
-          output.add(`${rel}:${i + 1}: ${clipped}\n`);
-          count++;
-          if (count >= maxMatches) { limitHit = true; return; }
+          hits.push(`${rel}:${i + 1}: ${clipped}\n`);
+          if (hits.length >= maxMatches) break;
         }
+        return hits;
       };
-      const walk = async (directory: string): Promise<void> => {
-        if (limitHit) return;
+      const collectFiles = async (directory: string, out: Array<{ full: string; rel: string }>): Promise<void> => {
+        const subdirs: string[] = [];
         for await (const entry of await opendir(directory)) {
-          if (limitHit) return;
           checkAbort(ctx.signal);
           const comparableName = process.platform === 'win32' ? entry.name.toLowerCase() : entry.name;
           if (RESERVED_DIRS.has(comparableName) || isTempArtifact(entry.name) || entry.isSymbolicLink()) continue;
           const full = path.join(directory, entry.name);
           if (entry.isDirectory()) {
-            if (!IGNORED_TREE_DIRS.has(comparableName)) await walk(full);
+            if (!IGNORED_TREE_DIRS.has(comparableName)) subdirs.push(full);
           } else if (entry.isFile()) {
-            await scanFile(full);
+            const rel = path.relative(workspaceRoot, full).split(path.sep).join('/');
+            if (!globFilter || matchesPathPattern(rel, globFilter)) out.push({ full, rel });
           }
         }
+        for (const sub of subdirs) await collectFiles(sub, out);
       };
       const targetInfo = await stat(root).catch(error => notFound(error, rawPath));
-      if (targetInfo.isFile()) await scanFile(root);
-      else if (targetInfo.isDirectory()) await walk(root);
+      if (targetInfo.isFile()) {
+        const rel = path.relative(workspaceRoot, root).split(path.sep).join('/');
+        if (!globFilter || matchesPathPattern(rel, globFilter)) {
+          for (const line of await scanFileLines(root, rel)) {
+            output.add(line);
+            count++;
+            if (count >= maxMatches) { limitHit = true; break; }
+          }
+        }
+      } else if (targetInfo.isDirectory()) {
+        const candidates: Array<{ full: string; rel: string }> = [];
+        await collectFiles(root, candidates);
+        // Process in bounded concurrent chunks so results stay deterministic and stop early on maxMatches.
+        for (let offset = 0; offset < candidates.length && !limitHit; offset += MAX_SEARCH_CONCURRENCY) {
+          checkAbort(ctx.signal);
+          const chunk = candidates.slice(offset, offset + MAX_SEARCH_CONCURRENCY);
+          const batchHits = await Promise.all(chunk.map(item => scanFileLines(item.full, item.rel)));
+          for (const hits of batchHits) {
+            for (const line of hits) {
+              output.add(line);
+              count++;
+              if (count >= maxMatches) { limitHit = true; break; }
+            }
+            if (limitHit) break;
+          }
+        }
+      }
       return {
         matches: output.text('Narrow path or pattern to see fewer matches.'),
         count,
@@ -813,24 +1216,61 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
     make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
       const cmd = textArg(args, 'command');
       const effTimeout = integer(args.timeoutMs, timeout, 'timeoutMs');
-      const beforeSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
+      // Fast path in Git repos: query `git status --porcelain` and stat only dirty/untracked files instead of walking 5,000+ files twice.
+      const beforeGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
+      const beforeSnap = beforeGit ? null : await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
       const res = await runShell(cmd, ctx, effTimeout, limit);
-      if (beforeSnap && !beforeSnap.capped && !res.aborted && !ctx.signal.aborted) {
-        const afterSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
-        if (afterSnap && !afterSnap.capped) {
-          for (const [rel, cur] of afterSnap.files) {
-            const prev = beforeSnap.files.get(rel);
-            if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
-              const newDigest = await computeFileDigest(cur.full).catch(() => null);
-              const knownDigest = tracker.getDiskDigest(cur.full);
-              if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
-                tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
+      if (!res.aborted && !ctx.signal.aborted) {
+        if (beforeGit) {
+          const afterGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
+          if (afterGit) {
+            for (const [rel, cur] of afterGit) {
+              const prev = beforeGit.get(rel);
+              if (cur === null) {
+                if (prev) tracker.recordDelete(prev.full, rel, ctx.minionId);
+                else {
+                  const full = path.join(await realpath(ctx.workspace), rel);
+                  tracker.recordDelete(full, rel, ctx.minionId);
+                }
+                continue;
+              }
+              if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
+                const newDigest = await computeFileDigest(cur.full).catch(() => null);
+                const knownDigest = tracker.getDiskDigest(cur.full);
+                if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
+                  tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
+                }
+              }
+            }
+            for (const [rel, prev] of beforeGit) {
+              if (!afterGit.has(rel) && prev) {
+                const curInfo = await stat(prev.full).catch(() => null);
+                if (!curInfo?.isFile()) {
+                  tracker.recordDelete(prev.full, rel, ctx.minionId);
+                } else if (curInfo.size !== prev.size || curInfo.mtimeMs !== prev.mtimeMs) {
+                  const newDigest = await computeFileDigest(prev.full).catch(() => null);
+                  tracker.recordWrite(prev.full, rel, ctx.minionId, newDigest);
+                }
               }
             }
           }
-          for (const [rel, prev] of beforeSnap.files) {
-            if (!afterSnap.files.has(rel)) {
-              tracker.recordDelete(prev.full, rel, ctx.minionId);
+        } else if (beforeSnap && !beforeSnap.capped) {
+          const afterSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
+          if (afterSnap && !afterSnap.capped) {
+            for (const [rel, cur] of afterSnap.files) {
+              const prev = beforeSnap.files.get(rel);
+              if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
+                const newDigest = await computeFileDigest(cur.full).catch(() => null);
+                const knownDigest = tracker.getDiskDigest(cur.full);
+                if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
+                  tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
+                }
+              }
+            }
+            for (const [rel, prev] of beforeSnap.files) {
+              if (!afterSnap.files.has(rel)) {
+                tracker.recordDelete(prev.full, rel, ctx.minionId);
+              }
             }
           }
         }
@@ -871,8 +1311,8 @@ export async function runShell(command: string, ctx: CapabilityContext, timeoutM
         detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
       });
     }
-    const stdout = new BoundedText(limit);
-    const stderr = new BoundedText(limit);
+    const stdout = new CleanShellBuffer(limit);
+    const stderr = new CleanShellBuffer(limit);
     let timedOut = false;
     let aborted = false;
     let settled = false;

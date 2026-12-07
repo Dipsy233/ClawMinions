@@ -37,7 +37,23 @@ const DEFAULT_EXCLUDED_DIRS = [
 const idPattern = /^snapshot-[a-f0-9-]+$/;
 const oidPattern = /^[a-f0-9]{40,64}$/;
 const MAX_GIT_STDOUT_CHARS = 16 * 1024 * 1024;
+const HASH_CONCURRENCY = 16;
 let restoreTmpSeq = 0;
+
+async function runPool<T>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<void>): Promise<void> {
+  if (items.length <= 1) {
+    for (const item of items) await fn(item);
+    return;
+  }
+  let idx = 0;
+  const worker = async (): Promise<void> => {
+    while (idx < items.length) {
+      const current = idx++;
+      await fn(items[current]!);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+}
 
 function normalizeSegment(name: string): string {
   return process.platform === 'win32' ? name.toLowerCase() : name;
@@ -325,26 +341,29 @@ class LocalSnapshot implements SnapshotAdapter {
       const entries = await walk(root, this.isExcluded, signal);
       const manifest: Manifest = { version: 1, id, ...(label === undefined ? {} : { label }), kind: isGit ? 'git-shadow' : 'backup', entries };
       if (isGit) {
-        // Zero-copy Git shadow: hash workspace files directly into Git object store via batched stdin-paths
+        // Zero-copy Git shadow: hash workspace files concurrently in JS while batch-hashing into Git object store
         // without duplicating every file under .claw/snapshots/, keeping real HEAD/branch/index untouched.
-        for (const entry of entries) {
-          if (entry.kind === 'file') entry.hash = await hashFile(path.join(root, entry.path), signal);
-        }
         const index = path.join(directory, 'index');
-        await git(root, ['read-tree', '--empty'], { index, signal });
         const fileEntries = entries.filter(e => e.kind === 'file');
-        if (fileEntries.length > 0) {
-          const rawOids = await git(root, ['hash-object', '--no-filters', '-w', '--stdin-paths'], {
-            index,
-            input: `${fileEntries.map(e => e.path).join('\n')}\n`,
-            signal,
-          });
-          const oids = rawOids ? rawOids.split(/\r?\n/) : [];
-          if (oids.length !== fileEntries.length || oids.some(oid => !oidPattern.test(oid))) {
-            throw new Error('git hash-object returned unexpected blob count');
+        const hashTask = runPool(fileEntries, HASH_CONCURRENCY, async entry => {
+          entry.hash = await hashFile(path.join(root, entry.path), signal);
+        });
+        const gitTask = (async () => {
+          await git(root, ['read-tree', '--empty'], { index, signal });
+          if (fileEntries.length > 0) {
+            const rawOids = await git(root, ['hash-object', '--no-filters', '-w', '--stdin-paths'], {
+              index,
+              input: `${fileEntries.map(e => e.path).join('\n')}\n`,
+              signal,
+            });
+            const oids = rawOids ? rawOids.split(/\r?\n/) : [];
+            if (oids.length !== fileEntries.length || oids.some(oid => !oidPattern.test(oid))) {
+              throw new Error('git hash-object returned unexpected blob count');
+            }
+            for (let i = 0; i < fileEntries.length; i++) fileEntries[i]!.blob = oids[i]!;
           }
-          for (let i = 0; i < fileEntries.length; i++) fileEntries[i]!.blob = oids[i]!;
-        }
+        })();
+        await Promise.all([hashTask, gitTask]);
         for (const entry of entries) {
           if (entry.kind === 'symlink') {
             entry.blob = await git(root, ['hash-object', '--no-filters', '-w', '--stdin'], {
@@ -384,12 +403,19 @@ class LocalSnapshot implements SnapshotAdapter {
       throw error;
     }
   }); }
-  restore(id: string, signal?: AbortSignal): Promise<void> { return this.exclusive(async () => {
+  restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void> { return this.exclusive(async () => {
     const { root, directory, manifest } = await this.load(id, signal);
-    // Verify all backups or Git blobs exist before touching workspace. Never follow a backup symlink.
+    const scopePaths = paths !== undefined
+      ? new Set(paths.map(raw => {
+          const norm = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+          return normalizeSegment(safeRelative(norm, this.isExcluded));
+        }))
+      : undefined;
+    const inScope = (relPath: string): boolean => !scopePaths || scopePaths.has(normalizeSegment(relPath));
+    // Verify all in-scope backups or Git blobs exist before touching workspace. Never follow a backup symlink.
     const blobsToCheck = new Set<string>();
     for (const entry of manifest.entries) {
-      if (entry.kind !== 'file') continue;
+      if (entry.kind !== 'file' || !inScope(entry.path)) continue;
       if (entry.backup) {
         const backup = path.join(directory, entry.backup);
         const info = await lstat(backup);
@@ -411,6 +437,39 @@ class LocalSnapshot implements SnapshotAdapter {
       }
     }
     const desired = new Map(manifest.entries.map(entry => [entry.path, entry]));
+    if (scopePaths) {
+      // Scoped restore: touch ONLY the explicitly requested relative paths so concurrent teammates' edits stay intact.
+      for (const rawRel of paths!) {
+        signal?.throwIfAborted();
+        const rel = safeRelative(rawRel.trim().replace(/\\/g, '/').replace(/^\.\//, ''), this.isExcluded);
+        const want = desired.get(rel);
+        const full = path.join(root, rel);
+        if (!want) {
+          await rm(full, { force: true }).catch(() => {});
+          continue;
+        }
+        if (want.kind === 'directory') {
+          await mkdir(full, { recursive: true });
+          continue;
+        }
+        await mkdir(path.dirname(full), { recursive: true });
+        if (want.kind === 'symlink') {
+          await rm(full, { force: true }).catch(() => {});
+          await symlink(want.target!, full);
+        } else if (want.backup) {
+          await copyFile(path.join(directory, want.backup), full);
+          if (process.platform !== 'win32') await chmod(full, want.mode & 0o777);
+        } else {
+          const cur = await lstat(full).catch(() => null);
+          const unchanged = cur?.isFile() && !cur.isSymbolicLink() && (await hashFile(full, signal)) === want.hash;
+          if (!unchanged) {
+            await writeGitBlobToFile(root, want.blob!, full, want.hash!, signal);
+          }
+          if (process.platform !== 'win32') await chmod(full, want.mode & 0o777);
+        }
+      }
+      return;
+    }
     const current = await walk(root, this.isExcluded, signal);
     // Deleting files added since capture is intentional; ignored runtime/secrets survive.
     for (const entry of current.filter(entry => entry.kind !== 'directory')) {
@@ -472,7 +531,7 @@ class LocalSnapshot implements SnapshotAdapter {
 class NoopSnapshot implements SnapshotAdapter {
   private readonly ids = new Set<string>();
   async capture(_label?: string, signal?: AbortSignal): Promise<string> { signal?.throwIfAborted(); const id = `noop-${randomUUID()}`; this.ids.add(id); return id; }
-  async restore(id: string, signal?: AbortSignal): Promise<void> { signal?.throwIfAborted(); if (!this.ids.has(id)) throw new Error('Unknown noop snapshot'); }
+  async restore(id: string, signal?: AbortSignal, _paths?: string[]): Promise<void> { signal?.throwIfAborted(); if (!this.ids.has(id)) throw new Error('Unknown noop snapshot'); }
   async diff(id: string, signal?: AbortSignal): Promise<string> { signal?.throwIfAborted(); if (!this.ids.has(id)) throw new Error('Unknown noop snapshot'); return 'Noop snapshot: workspace changes are not captured or restored.'; }
 }
 

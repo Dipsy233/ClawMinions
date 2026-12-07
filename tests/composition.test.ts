@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import * as rootBarrel from '../src/index.js';
 import { FileTelemetry } from '../src/adapters/telemetry/index.js';
+import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
 import { connectMcpCapabilities } from '../src/capabilities/mcp/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
@@ -1041,4 +1042,131 @@ test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsyn
   } finally {
     await mcp.close();
   }
+});
+
+test('scoped org.restore (scope:"target") reverts only target minion files without clobbering concurrent teammates', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-scoped-restore-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'a.txt'), 'a0\n', 'utf8');
+  await writeFile(join(dir, 'b.txt'), 'b0\n', 'utf8');
+
+  const snapshot = createSnapshotAdapter(dir, 'git-shadow');
+  const tracker = new WorkspaceTracker();
+  const wsTools = createWorkspaceCapabilities({ tracker });
+  const orgTools = createOrgCapabilities(snapshot, { tracker });
+  const capabilities = [...wsTools, ...orgTools];
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: { run: async () => ({}) }, touchedFiles: id => tracker.touchedFiles(id) });
+  const root = await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
+  const workerA = await runtime.spawn(root.id, { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'workspace.write', delegable: false }], start: 'standby' });
+  const workerB = await runtime.spawn(root.id, { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'workspace.write', delegable: false }], start: 'standby' });
+
+  const callAs = (minionId: string, name: string, args: Record<string, unknown>) =>
+    capabilities.find(c => c.name === name)!.execute(args, { minionId, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} });
+
+  // Capture baseline snapshot s0
+  const { id: s0 } = await callAs(root.id, 'org.snapshot', { label: 'base' }) as { id: string };
+
+  // Worker A reads & corrupts a.txt + creates a-junk.txt; Worker B concurrently produces valid b.txt + b-new.txt
+  await callAs(workerA.id, 'workspace.read', { path: 'a.txt' });
+  await callAs(workerA.id, 'workspace.write', { path: 'a.txt', content: 'a-broken\n' });
+  await callAs(workerA.id, 'workspace.write', { path: 'a-junk.txt', content: 'temp\n' });
+  await callAs(workerB.id, 'workspace.write', { path: 'b.txt', content: 'b-good\n' });
+  await callAs(workerB.id, 'workspace.write', { path: 'b-new.txt', content: 'kept\n' });
+
+  // Scoped restore on worker-a reverts ONLY a.txt & removes a-junk.txt; worker-b's files stay untouched!
+  const res = await callAs(root.id, 'org.restore', {
+    snapshotId: s0,
+    targetId: workerA.id,
+    scope: 'target',
+    lesson: 'Fix a.txt cleanly without touching b.txt',
+  }) as { restored: boolean; restoredPaths?: string[] };
+  assert.equal(res.restored, true);
+  assert.deepEqual(res.restoredPaths, ['a-junk.txt', 'a.txt']);
+  assert.equal(await readFile(join(dir, 'a.txt'), 'utf8'), 'a0\n', 'target file must be restored');
+  await assert.rejects(readFile(join(dir, 'a-junk.txt'), 'utf8'), /ENOENT/, 'target-created file must be removed');
+  assert.equal(await readFile(join(dir, 'b.txt'), 'utf8'), 'b-good\n', 'teammate file must remain untouched');
+  assert.equal(await readFile(join(dir, 'b-new.txt'), 'utf8'), 'kept\n', 'teammate new file must remain untouched');
+
+  // After scoped restore, worker-a's Delta Read cache is cleared so reading a.txt returns full text, not stale dedup!
+  const freshRead = await callAs(workerA.id, 'workspace.read', { path: 'a.txt' }) as { content: string; unchanged?: boolean };
+  assert.equal(freshRead.unchanged, undefined);
+  assert.equal(freshRead.content, '1| a0\n');
+});
+
+test('org.send to a peer awaiting the sender auto-yields without a redundant goodbye model step unless yield:false', async () => {
+  const capabilities = createOrgCapabilities();
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+  let worker1Calls = 0;
+  let worker2Calls = 0;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: root')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'sp',
+              name: 'org.spawn_team',
+              arguments: JSON.stringify({
+                stepBack: true,
+                members: [
+                  { name: 'w1', model: 'm', instructions: 'send to verifier', capabilities: ['org.send'] },
+                  { name: 'w2', model: 'm', instructions: 'send with yield:false then finish', capabilities: ['org.send'] },
+                  { name: 'verifier', model: 'm', instructions: 'complete', waitFor: ['w1', 'w2'], capabilities: ['org.complete'] },
+                ],
+              }),
+            }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (sys.includes('Current actor: w1')) {
+        worker1Calls++;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'verifier', content: 'w1 done' }) }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      if (sys.includes('Current actor: w2')) {
+        worker2Calls++;
+        if (worker2Calls === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [{ id: 's2', name: 'org.send', arguments: JSON.stringify({ toId: 'verifier', content: 'w2 done', yield: false }) }],
+            },
+            usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+          };
+        }
+        return { message: { role: 'assistant', content: 'w2 extra step ok' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+      }
+      if (sys.includes('Current actor: verifier')) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'all settled' }) }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
+    },
+  };
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
+  await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(worker1Calls, 1, 'w1 must auto-yield immediately after settling awaiting verifier (no redundant goodbye step)');
+  assert.equal(worker2Calls, 2, 'w2 with explicit yield:false must be allowed to continue');
 });

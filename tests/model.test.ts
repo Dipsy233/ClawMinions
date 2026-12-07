@@ -1657,4 +1657,137 @@ test('LlmRunner defaults to unbounded maxSteps (0), shares cacheKey across unbri
   assert.deepEqual(toolOutputs, Array.from({ length: 10 }, (_, idx) => `r-${idx}:val-${idx}`));
 });
 
+test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainMessages reasoning replay, and one-shot workspaceOverview', async t => {
+  // 1. Mid-wake acceptanceGate changes must NOT mutate messages[0]; gate delta and one-shot workspaceOverview attach at wire tail.
+  const systems: string[] = [];
+  const tails: string[] = [];
+  let activeGate: { command?: string } | undefined;
+  let step = 0;
+  const gateAdapter: ModelAdapter = {
+    async complete(req) {
+      step++;
+      systems.push(req.messages[0]?.content ?? '');
+      tails.push(req.messages[req.messages.length - 1]?.content ?? '');
+      if (step === 1) {
+        activeGate = { command: 'npm test' };
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c1', name: 'workspace.read', arguments: '{"path":"a.ts"}' }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (step === 2) {
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c2', name: 'workspace.read', arguments: '{"path":"b.ts"}' }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+    },
+  };
+  const gateCtx: RunnerContext = {
+    ...context(async () => ({ ok: true })),
+    capabilities: [
+      { name: 'workspace.read', description: 'read', parameters: { type: 'object' }, readOnly: true },
+      { name: 'org.complete', description: 'complete', parameters: { type: 'object' } },
+    ],
+    workspaceOverview: 'Workspace layout: src/, tests/, package.json\nGit branch: main',
+    get acceptanceGate() { return activeGate; },
+  };
+  const gateRes = await new LlmRunner(gateAdapter).run(gateCtx);
+  assert.equal(gateRes.text, 'done');
+  assert.equal(systems.length, 3);
+  assert.equal(systems[1], systems[0], 'mid-wake gate update must never mutate messages[0]');
+  assert.equal(systems[2], systems[0], 'messages[0] must remain byte-identical across all steps');
+  assert.doesNotMatch(systems[0]!, /Workspace layout:/, 'workspaceOverview must not pollute messages[0]');
+  assert.match(tails[0]!, /Workspace layout: src\/, tests\/, package\.json/, 'step 0 tail receives one-shot workspaceOverview');
+  assert.doesNotMatch(tails[1]!, /Workspace layout:/, 'workspaceOverview must not repeat on step 1');
+  assert.match(tails[1]!, /Acceptance gate \(verified automatically on org\.complete\): command="npm test"/, 'mid-wake gate change attaches append-only at tail');
+  assert.doesNotMatch(tails[2]!, /Acceptance gate/, 'unchanged gate must not repeat on step 2');
+
+  // 2. Mid-wake user notice immediately after a tool message must NOT strip earlier in-wake reasoning_content.
+  const wireBodies: any[] = [];
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    wireBodies.push(JSON.parse(raw));
+    res.setHeader('content-type', 'application/json');
+    res.end(okBody);
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({ m: { model: 'deepseek', baseUrl: `http://127.0.0.1:${address.port}/v1`, stream: false } });
+  await adapter.complete({
+    model: 'm',
+    messages: [
+      { role: 'user', content: 'old finished wake' },
+      { role: 'assistant', content: 'old wake final reply', reasoningContent: 'old-wake-thought' },
+      { role: 'user', content: 'current wake start' },
+      { role: 'assistant', content: null, reasoningContent: 'step-1-thought', toolCalls: [{ id: 'tc1', name: 'workspace.read', arguments: '{}' }] },
+      { role: 'tool', content: '{"ok":true}', toolCallId: 'tc1' },
+      { role: 'user', content: '[Message m2 from system] mid-wake notice' },
+      { role: 'assistant', content: null, reasoningContent: 'step-2-thought', toolCalls: [{ id: 'tc2', name: 'workspace.read', arguments: '{}' }] },
+      { role: 'tool', content: '{"ok":true}', toolCallId: 'tc2' },
+    ],
+    capabilities: [{ name: 'workspace.read', description: 'read', parameters: { type: 'object' } }],
+  });
+  const sentMsgs = wireBodies[0].messages;
+  assert.equal(sentMsgs[1].reasoning_content, undefined, 'completed previous wake reasoning must still be stripped');
+  assert.equal(sentMsgs[3].reasoning_content, 'step-1-thought', 'in-wake reasoning before mid-wake tool-adjacent user notice must stay intact for KV cache');
+  assert.equal(sentMsgs[6].reasoning_content, 'step-2-thought', 'latest in-wake reasoning must stay intact');
+
+  // 3. Across separate wakes of the same minion in Runtime, setting an acceptanceGate in Wake #1 must NOT mutate messages[0] in Wake #2!
+  const wakeSystems: string[] = [];
+  const wakeTails: string[] = [];
+  const orgCaps = createOrgCapabilities();
+  const orgGrants = orgCaps.map(c => ({ name: c.name, delegable: true }));
+  let rootWake = 0;
+  const crossWakeAdapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      if (sys.includes('Current actor: root')) {
+        wakeSystems.push(sys);
+        wakeTails.push(req.messages[req.messages.length - 1]?.content ?? '');
+        rootWake++;
+        if (rootWake === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [{
+                id: 'sp1',
+                name: 'org.spawn',
+                arguments: JSON.stringify({
+                  name: 'child',
+                  model: 'm',
+                  instructions: 'ping root',
+                  capabilities: ['org.send'],
+                  gate: { requiredFiles: ['package.json'] },
+                  stepBack: true,
+                }),
+              }],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return {
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'root', content: 'finished', yield: true }) }] },
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      };
+    },
+  };
+  const crossRt = new Runtime({ workspace: process.cwd(), capabilities: orgCaps, runner: new LlmRunner(crossWakeAdapter) });
+  await crossRt.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: orgGrants });
+  const crossRes = await crossRt.run();
+  assert.equal(crossRes.status, 'completed');
+  assert.equal(wakeSystems.length, 2);
+  assert.equal(wakeSystems[1], wakeSystems[0], 'Wake #2 messages[0] must stay byte-identical to Wake #1 even after Wake #1 set acceptanceGate');
+  assert.match(wakeTails[1]!, /Acceptance gate \(verified automatically on org\.complete\): requiredFiles=\[package\.json\]/);
+});
+
+
 

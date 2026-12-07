@@ -45,7 +45,7 @@
 | `org.configure` | `targetId, patch`（支持 `name/brief/instructions/model/writablePaths/capabilities/contacts/waitFor/waitMode/initialMessage`）`, gate?` | 返回紧凑成员视图；仅限自己或后代；授权仍按**操作方**可转授子集校验；`contacts` 替换非上级关系并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持 `waitFor`/`waitMode` 热重配（自动连通新 `waitFor` 目标，含已提前 `idle` 目标自动结算）；`initialMessage` 改值不自动投递 |
 | `org.retire` | `targetId, recursive?` | 返回 `{retired:true, retiredIds?, inProgress?, undelivered?}`：返回被裁撤成员正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；仅限自己或后代；中断目标并清理邮箱/联系人；默认只裁撤目标本人，`recursive:true` 时递归裁撤其全部存活后代（跨已退役中间节点仍可达）；裁撤根会停止任务 |
 | `org.connect` | `leftId, rightId` | 返回 `{connected:true}`；两端须存活（支持 ID 或唯一名），操作方须管理至少一个端点；添加双向连接 |
-| `org.send` | `toId?, toIds?, content, yield?` | 单目标 `{queued:true, recipientStatus, yielding?}`，多播 `{queued:true, recipients, yielding?}`；支持 `toIds` 群发与 `yield:true` 立即休眠，自动附带发件人客观 `touchedFiles`；目标须存活且已连通，允许自发消息 |
+| `org.send` | `toId?, toIds?, content, yield?` | 单目标 `{queued:true, recipientStatus, yielding?}`，多播 `{queued:true, recipients, yielding?}`；支持 `toIds` 群发与 `yield:true` 立即休眠，自动附带发件人客观 `touchedFiles`；若发信恰好结单了正在等待自己的对方（`waitFor` / `org.wait`），默认自动 `yield` 休眠避免多余告别步（显式传 `yield:false` 可继续执行）；目标须存活且已连通，允许自发消息 |
 | `org.wait` | `minionIds?, mode?` | 返回 `{waiting, pending, settled?}`；等待指定成员（缺省为所有运行/排队/等待中的直接子成员）落定；`mode:"all"`（默认）全部落定后批量唤醒，`mode:"any"` 首个落定即唤醒并附 `[Still active: ...]`；自动透传未发 `org.send` 的叶子末轮回复与 `touchedFiles` |
 | `org.ask_user` | `question` | 返回 `{waitingForUser:true}`；任何持有者均可发起，不限根成员；保持提问者 `waiting` 状态、暂停运行并合作式中断活动 turn |
 | `org.complete` | `output` | 返回 `{delivered:true}`；任何持有者均可交付，不限根成员；若配置了 `AcceptanceGate`（`requiredFiles`/`forbiddenPatterns`/`protectedPaths`/`command`），先自动全量校验，未通过则抛出违规项列表打回修补 |
@@ -53,7 +53,7 @@
 | `org.notify_user` | `message` | 可选非阻塞通知能力（`createNotifyUserCapability`）；发出 `user.notify` 事件而不中断或等待回复 |
 | `org.snapshot` | `label?` | 返回 `{id}`；捕获共享工作区快照；无目标成员参数 |
 | `org.diff` | `snapshotId` | `readOnly`；返回 `{diff}`（A/M/D 摘要，不是完整 patch） |
-| `org.restore` | `snapshotId, lesson, targetId?` | 返回 `{restored:true, historyReset:true}`；`targetId` 默认操作方；先校验非空 `snapshotId`/`lesson` 和自己/后代管理关系，再恢复共享文件并重置 `WorkspaceTracker` CAS 状态，随后重置目标历史/邮箱并投递 `lesson` |
+| `org.restore` | `snapshotId, lesson, targetId?, scope?, paths?` | 返回 `{restored:true, historyReset:true, restoredPaths?}`；`targetId` 默认操作方；默认 `scope:"all"` 恢复整个工作区并重置 CAS，传 `scope:"target"`（按 `targetId` 的 `touchedFiles`）或显式 `paths` 时仅局部恢复指定路径并只清理相关 CAS 与目标读缓存，避免误伤并行队友产物；随后重置目标历史/邮箱并投递 `lesson` |
 
 字符串辅助检查要求非空/非空白，但保留原文本。`org.spawn` 要求 `capabilities` 为数组；`org.configure` 要求 `patch` 为非数组对象。所有调用均须经过 `context.invoke()`，直接持有 `RuntimePort` 不代表具备绕过能力校验的特权。
 
@@ -61,6 +61,6 @@
 
 ## 4. 快照恢复作用域边界
 
-**不要混淆共享工作区与历史恢复范围**：`org.snapshot` / `org.restore` 对同一共享工作区目录生效，`targetId` 仅用于选择重置哪位成员的会话历史；其他成员的文件不会被隔离或按成员回退，其他并发成员的写入也不会被恢复过程全局加锁。
+**注意默认全局恢复与局部恢复的区别**：`org.snapshot` 对整个共享工作区目录抓拍；`org.restore` 默认（`scope:"all"`）会恢复整个共享工作区，**在并行团队中建议传 `scope:"target"` 或显式 `paths`**，仅回滚目标成员触碰的文件而不覆盖并行队友产物。其他并发成员的写入仍无全局 OS 文件锁。
 
 `noop` 模式的 `restore` 不修改任何文件，但经 `org.restore` 调用时仍会重置目标历史、发送 `lesson` 并触发 `snapshot.restored` 事件。`git-shadow` 的排除项、保留配额、Git 对象写入与非原子边界详见 [工作区与快照参考](WORKSPACE_SNAPSHOTS.md)。

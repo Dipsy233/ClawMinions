@@ -25,6 +25,8 @@ type Actor = {
   lastYieldReason?: string;
   replyDelivered?: boolean;
   sentInWake?: boolean;
+  /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
+  systemGate?: AcceptanceGate | null;
 };
 const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
@@ -567,8 +569,10 @@ export class Runtime implements RuntimePort {
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
     const sender = this.authorize(fromId, 'org.send');
-    const resolvedTo = this.liveActor(toId).minion.id;
+    const recipient = this.liveActor(toId);
+    const resolvedTo = recipient.minion.id;
     if (!this.mail.connected(fromId, resolvedTo)) throw new Error(`Minions are not connected: ${fromId}, ${resolvedTo}`);
+    const settledWaiter = Boolean(recipient.waitingFor?.has(fromId));
     sender.sentInWake = true;
     const touched = this.formatTouched(fromId);
     let delivered = content;
@@ -580,7 +584,9 @@ export class Runtime implements RuntimePort {
       }
     }
     this.enqueue(fromId, resolvedTo, delivered, metadata);
-    if (options?.yield === true) {
+    // Auto-yield when this message settles a peer explicitly awaiting us (unless caller opted out with yield:false),
+    // preventing a wasted follow-up model step just to echo "Done".
+    if (options?.yield === true || (settledWaiter && options?.yield !== false)) {
       sender.lastSentSummary = clip(content, 2000);
       sender.wakeYield = 'sent_and_yielded';
     }
@@ -796,6 +802,7 @@ export class Runtime implements RuntimePort {
     target.lastReply = undefined;
     target.lastSentSummary = undefined;
     target.lastYieldReason = undefined;
+    target.systemGate = undefined;
     target.minion.history = [];
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
@@ -1186,6 +1193,9 @@ export class Runtime implements RuntimePort {
     actor.sentInWake = false;
     actor.lastSentSummary = undefined;
     actor.lastYieldReason = undefined;
+    if (actor.minion.history.length === 0 && actor.systemGate === undefined) {
+      actor.systemGate = this.mergedGate() ?? null;
+    }
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -1300,6 +1310,8 @@ export class Runtime implements RuntimePort {
         get acceptanceGate() {
           return runtime.getGate();
         },
+        ...(actor.systemGate !== undefined ? { initialAcceptanceGate: actor.systemGate } : {}),
+        ...(id === this.root && this.options.workspaceOverview ? { workspaceOverview: this.options.workspaceOverview } : {}),
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
           if (name !== 'org.ask_user' || this.phase !== 'waiting') this.assertRunning();

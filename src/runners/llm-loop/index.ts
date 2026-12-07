@@ -1,5 +1,5 @@
 import type {
-  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  AcceptanceGate, ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
@@ -24,6 +24,16 @@ function shortCacheKey(input: string): string {
   return `claw-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
 }
 const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
+
+function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | undefined {
+  if (!gate) return undefined;
+  const parts: string[] = [];
+  if (gate.requiredFiles?.length) parts.push(`requiredFiles=[${gate.requiredFiles.join(', ')}]`);
+  if (gate.protectedPaths?.length) parts.push(`protectedPaths=[${gate.protectedPaths.join(', ')}]`);
+  if (gate.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${gate.forbiddenPatterns.join(', ')}]`);
+  if (gate.command) parts.push(`command="${gate.command}"`);
+  return parts.length ? `Acceptance gate (verified automatically on org.complete): ${parts.join('; ')}.` : undefined;
+}
 
 /**
  * Assemble a capability-gated, domain-agnostic system prompt for any minion at any depth.
@@ -98,15 +108,8 @@ export function buildSystemPrompt(
     protocol.push('Snapshots: org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
   }
   if (hasComplete && context.acceptanceGate) {
-    const g = context.acceptanceGate;
-    const parts: string[] = [];
-    if (g.requiredFiles?.length) parts.push(`requiredFiles=[${g.requiredFiles.join(', ')}]`);
-    if (g.protectedPaths?.length) parts.push(`protectedPaths=[${g.protectedPaths.join(', ')}]`);
-    if (g.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${g.forbiddenPatterns.join(', ')}]`);
-    if (g.command) parts.push(`command="${g.command}"`);
-    if (parts.length) {
-      protocol.push(`Acceptance gate (verified automatically on org.complete): ${parts.join('; ')}.`);
-    }
+    const gateLine = formatAcceptanceGate(context.acceptanceGate);
+    if (gateLine) protocol.push(gateLine);
   }
 
   // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
@@ -160,13 +163,15 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'budgetStatus'>,
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
   options: { step: number; maxSteps: number },
 ): string | undefined {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const hasSend = capNames.has('org.send');
   const hasComplete = capNames.has('org.complete');
   const dynamic: string[] = [];
+  if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
+  if (context.gateUpdate) dynamic.push(context.gateUpdate);
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
   const waiters = context.awaitedBy?.();
@@ -513,6 +518,12 @@ export class LlmRunner implements Runner {
         });
       }
     };
+    const isFreshHistory = history.length === 0;
+    const pinnedGate = context.initialAcceptanceGate !== undefined
+      ? (context.initialAcceptanceGate ?? undefined)
+      : (isFreshHistory ? context.acceptanceGate : undefined);
+    let lastGateLine = formatAcceptanceGate(pinnedGate) ?? '';
+    let overviewSent = !isFreshHistory || !context.workspaceOverview?.trim();
     appendMessages(context.messages);
 
     const accumulateUsage = (delta: Usage): void => {
@@ -549,20 +560,41 @@ export class LlmRunner implements Runner {
         const extra = context.drainMessages?.() ?? [];
         if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; contextOverflowRetries = 0; toolErrorStreak.clear(); }
       }
-      // Rebuild instructions on each request so self-reconfiguration takes effect immediately.
-      // Emit step status deltas ONLY when changed, and commit them append-only onto the tail message so previously
-      // sent messages are NEVER stripped or mutated on subsequent steps (preserving 100% cloud KV prefix cache).
+      // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
+      // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
       const capabilities = context.capabilities;
       const isCoordinator = capabilities.some(c =>
         c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
       );
+      const hasComplete = capabilities.some(c => c.name === 'org.complete');
       const system: ChatMessage = {
         role: 'system',
-        content: buildSystemPrompt(context),
+        content: buildSystemPrompt({
+          minion: context.minion,
+          workspace: context.workspace,
+          capabilities,
+          availableModels: context.availableModels,
+          modelHints: context.modelHints,
+          deferredBundles: context.deferredBundles,
+          availableSkills: context.availableSkills,
+          acceptanceGate: pinnedGate,
+        }),
       };
+      let gateUpdate: string | undefined;
+      if (hasComplete) {
+        const currentGateLine = formatAcceptanceGate(context.acceptanceGate) ?? '';
+        if (currentGateLine !== lastGateLine) {
+          lastGateLine = currentGateLine;
+          gateUpdate = currentGateLine || 'Acceptance gate cleared.';
+        }
+      }
+      const workspaceOverview = !overviewSent ? context.workspaceOverview : undefined;
+      if (workspaceOverview) overviewSent = true;
       const stepContext = buildStepContext(
         {
           capabilities,
+          workspaceOverview,
+          gateUpdate,
           teamSummary: () => {
             const raw = context.teamSummary?.();
             if (!raw) return undefined;
