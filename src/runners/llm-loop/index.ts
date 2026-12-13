@@ -72,6 +72,7 @@ export function buildSystemPrompt(
     const handoffHint = canHandoffDelivery && (has('org.spawn') || has('org.spawn_team'))
       ? ' stepBack:true only sleeps. To hand off the entire user goal, include org.complete in that member’s capabilities, not just instructions.'
       : '';
+    if (has('org.spawn') || has('org.spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
     protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${handoffHint}`);
   }
   if (has('org.wait')) {
@@ -166,7 +167,7 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
   options: { step: number; maxSteps: number },
 ): string | undefined {
   const capNames = new Set(context.capabilities.map(c => c.name));
@@ -181,6 +182,8 @@ export function buildStepContext(
   if (waiters?.length) {
     dynamic.push(`Awaited by: ${waiters.join(', ')} (reply without tool calls when done—your summary and touchedFiles settle their wait automatically; do not call org.send just to report completion).`);
   }
+  const capacity = context.capacityStatus?.();
+  if (capacity) dynamic.push(capacity);
   const budget = context.budgetStatus?.();
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
@@ -574,6 +577,7 @@ export class LlmRunner implements Runner {
     const toolErrorStreak = new Map<string, number>();
     let lastTeamKey = '';
     let lastWaitersKey = '';
+    let lastCapacity: string | undefined;
     let stalled = 0;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
@@ -640,6 +644,12 @@ export class LlmRunner implements Runner {
             if (!waiters?.length || key === lastWaitersKey) return undefined;
             lastWaitersKey = key;
             return waiters;
+          },
+          capacityStatus: () => {
+            const current = context.capacityStatus?.();
+            if (current === lastCapacity) return undefined;
+            lastCapacity = current;
+            return current;
           },
           budgetStatus: context.budgetStatus,
         },

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -175,6 +176,75 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     manager: 'coordination & integration; ~2x cost',
     planner: 'deep reasoning; ~9x cost',
   });
+});
+
+test('shared seeds are bounded, deduplicated and tracked at read time before any peer can wake', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-team-seed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'shared.txt'), 'old\n');
+  await writeFile(join(dir, 'private.txt'), 'extra\n');
+  await writeFile(join(dir, 'large.txt'), 'x'.repeat(9000));
+  const tracker = new WorkspaceTracker();
+  const capabilities = [...createWorkspaceCapabilities({ tracker }), ...createOrgCapabilities(undefined, { tracker })];
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: { run: async () => ({}) }, telemetry: { emit(e) {
+    if (e.type === 'minion.spawn' && e.data?.parentId) writeFileSync(join(dir, 'shared.txt'), 'new\n');
+  } } });
+  const root = await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const call = (name: string, args: Record<string, unknown>, minionId = root.id) => capabilities.find(c => c.name === name)!.execute(args, {
+    runtime, minionId, workspace: dir, signal: new AbortController().signal, emit: () => {},
+  });
+  const member = { model: 'm', instructions: 'work' };
+  const team = { sharedCapabilities: ['workspace.read', 'workspace.write'], members: [
+    { ...member, name: 'a', initialMessage: 'start', seedFiles: [{ path: 'shared.txt' }, 'private.txt'] },
+    { ...member, name: 'b', waitFor: ['a'] },
+    { ...member, name: 'c', start: 'standby' },
+  ] };
+  await assert.rejects(call('org.spawn_team', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
+  assert.equal(runtime.list().length, 1);
+  await call('org.spawn_team', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
+  const [a, b, c] = ['a', 'b', 'c'].map(name => runtime.get(name));
+  assert.match(a.initialMessage!, /^start[\s\S]*1\| old[\s\S]*1\| extra/);
+  assert.equal(a.initialMessage!.split('--- shared.txt').length, 2);
+  assert.ok(a.initialMessage!.length < 5000);
+  assert.match(b.initialMessage!, /1\| old/);
+  assert.doesNotMatch(b.initialMessage!, /extra/);
+  assert.equal(c.initialMessage, undefined);
+  assert.equal(c.status, 'idle');
+  for (const peer of [a, b]) {
+    await assert.rejects(call('workspace.write', { path: 'shared.txt', content: 'stale' }, peer.id), /Conflict/);
+    const fresh = await call('workspace.read', { path: 'shared.txt' }, peer.id) as any;
+    assert.match(fresh.content, /1\| new/);
+    assert.equal((await call('workspace.read', { path: 'large.txt' }, peer.id) as any).unchanged, undefined);
+  }
+  assert.equal((await call('workspace.read', { path: 'private.txt' }, a.id) as any).unchanged, true);
+  assert.equal((await call('workspace.read', { path: 'private.txt' }, b.id) as any).unchanged, undefined);
+  await call('org.spawn_team', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
+  assert.match(runtime.get('later').initialMessage!, /1\| new/);
+});
+
+test('launch capacity uses weighted usage, updates on change and never triggers a premature warning', async () => {
+  const capabilities = createOrgCapabilities();
+  const tails: string[] = [];
+  const systems = new Set<string>();
+  const adapter: ModelAdapter = { complete: async request => {
+    tails.push(request.messages.at(-1)!.content!);
+    systems.add(request.messages[0]!.content!);
+    const i = tails.length;
+    const [name, args] = i === 1 ? ['org.list', {}] : i === 2
+      ? ['org.spawn', { name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }]
+      : ['org.complete', { output: 'done' }];
+    return { message: { role: 'assistant', content: null, toolCalls: [{ id: `c${i}`, name, arguments: JSON.stringify(args) }] },
+      usage: { inputTokens: 70, cachedInputTokens: 70, outputTokens: 1, totalTokens: 71 } };
+  } };
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter),
+    limits: { maxConcurrent: 2, maxTurns: 3, maxMinions: 2, maxTokens: 100 } });
+  await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.match(tails[0]!, /1\/2 concurrent.*remaining member creations: 1.*remaining wakes: 2.*0–25% of 100/);
+  assert.doesNotMatch(tails[1]!, /Team capacity/);
+  assert.match(tails[2]!, /remaining member creations: 0.*25–50% of 100/);
+  assert.doesNotMatch(tails.join(''), /Budget critical/);
+  assert.equal(systems.size, 1);
 });
 
 test('telemetry aggregates cachedInputTokens and reasoningTokens across summary, byMinion, and byModel', async t => {

@@ -1,7 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import type { AcceptanceGate, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
 import {
-  computeFileDigest, listWorkspaceRelativeFiles, localPath, readWorkspaceSlice, runShell, snapshotProtectedDigests,
+  listWorkspaceRelativeFiles, localPath, prepareTrackedRead, readWorkspaceSlice, runShell, snapshotProtectedDigests,
   type WorkspaceSliceRef, type WorkspaceTracker,
 } from '../workspace/index.js';
 
@@ -101,6 +101,7 @@ const memberProperties = (() => {
 const spawnTeamSchema = schema({
   brief: { type: 'string', description: 'Shared mission and interface contracts injected once across all team members.' },
   sharedCapabilities: { type: 'array', items: text, description: 'Non-delegable tool names granted to every member; individual capabilities add to these.' },
+  seedFiles: { ...seedFilesSchema, description: 'Preload common workspace slices before member seedFiles, except standby members without waitFor.' },
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
   linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
   gate: gateSchema,
@@ -126,38 +127,52 @@ function normalizeSeedRefs(raw: unknown): WorkspaceSliceRef[] {
   });
 }
 
-interface SeededSliceInfo {
-  resolvedPath: string;
-  startLine: number;
-  endLine: number;
-  actualEndLine: number;
-  truncated: boolean;
+type SeedSlice = Awaited<ReturnType<typeof readWorkspaceSlice>> & { digest: string | null; requestedEnd: number };
+
+/** One launch only: cache bounded text and its read-time fingerprint, never whole files or live tracker state. */
+function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTracker) {
+  const cache = new Map<string, SeedSlice>();
+  return async (raw: JsonObject, common: WorkspaceSliceRef[] = []) => {
+    const refs = raw.seedFiles === undefined ? common : [...common, ...normalizeSeedRefs(raw.seedFiles)];
+    const seen = new Set<string>();
+    const slices: SeedSlice[] = [];
+    const blocks: string[] = [];
+    let remaining = MAX_SEED_TOTAL_CHARS;
+    for (const ref of refs) {
+      const range = JSON.stringify(ref);
+      if (seen.has(range)) continue;
+      seen.add(range);
+      if (remaining <= 0) {
+        blocks.push(`[Remaining seedFiles omitted: ${MAX_SEED_TOTAL_CHARS}-char preload limit reached]`);
+        break;
+      }
+      const limit = Math.min(MAX_SEED_FILE_CHARS, remaining);
+      const key = `${limit}:${range}`;
+      let slice = cache.get(key);
+      if (!slice) {
+        const prepared = tracker && await prepareTrackedRead(ctx.workspace, ref, ctx.signal);
+        const data = prepared ? await prepared.read(limit) : await readWorkspaceSlice(ctx.workspace, ref, { limit, signal: ctx.signal });
+        slice = { ...data, digest: prepared?.digest ?? null, requestedEnd: ref.endLine ?? Number.MAX_SAFE_INTEGER };
+        cache.set(key, slice);
+      }
+      slices.push(slice);
+      remaining -= slice.content.length;
+      blocks.push(`--- ${slice.path} (lines ${slice.startLine}-${slice.endLine}) ---\n${slice.content}`);
+    }
+    const { seedFiles: _refs, ...spec } = raw;
+    if (blocks.length) {
+      const base = typeof spec.initialMessage === 'string' ? spec.initialMessage : 'Begin the task described in your instructions.';
+      spec.initialMessage = `${base}\n\n[Seeded workspace files]\n${blocks.join('\n\n')}`;
+    }
+    return { spec: spec as unknown as MinionSpec, slices };
+  };
 }
 
-async function formatSeedFiles(workspace: string, raw: unknown, signal: AbortSignal): Promise<{ text: string; slices: SeededSliceInfo[] }> {
-  const refs = normalizeSeedRefs(raw);
-  if (!refs.length) return { text: '', slices: [] };
-  let remaining = MAX_SEED_TOTAL_CHARS;
-  const blocks: string[] = [];
-  const slices: SeededSliceInfo[] = [];
-  for (const ref of refs) {
-    if (remaining <= 0) {
-      blocks.push(`[Remaining seedFiles omitted: ${MAX_SEED_TOTAL_CHARS}-char preload limit reached]`);
-      break;
-    }
-    const perFileLimit = Math.min(MAX_SEED_FILE_CHARS, remaining);
-    const slice = await readWorkspaceSlice(workspace, ref, { limit: perFileLimit, signal });
-    remaining -= slice.content.length;
-    slices.push({
-      resolvedPath: slice.resolvedPath,
-      startLine: ref.startLine ?? 1,
-      endLine: ref.endLine ?? Number.MAX_SAFE_INTEGER,
-      actualEndLine: slice.endLine,
-      truncated: slice.truncated,
-    });
-    blocks.push(`--- ${slice.path} (lines ${slice.startLine}-${slice.endLine}) ---\n${slice.content}`);
+function recordSeeds(tracker: WorkspaceTracker, id: string, slices: SeedSlice[]): void {
+  for (const s of slices) {
+    tracker.recordRead(s.resolvedPath, id, s.digest);
+    tracker.recordReadSlice(s.resolvedPath, id, s.startLine, s.requestedEnd, s.endLine, s.digest, s.truncated);
   }
-  return { text: `[Seeded workspace files]\n${blocks.join('\n\n')}`, slices };
 }
 
 /** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
@@ -375,35 +390,16 @@ export function createOrgCapabilities(
     tool('org.spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
-      const { seedFiles, gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
+      const { gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
       const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
-      let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
-      let seededSlices: SeededSliceInfo[] = [];
-      if (seedFiles !== undefined) {
-        const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
-        seededSlices = seeded.slices;
-        if (seeded.text) {
-          const base = initialMessage ?? 'Begin the task described in your instructions.';
-          initialMessage = `${base}\n\n${seeded.text}`;
-        }
-      }
-      const spec: MinionSpec = {
-        ...(rawSpec as unknown as MinionSpec),
-        ...(initialMessage === undefined ? {} : { initialMessage }),
-        capabilities: normalizeGrants(args.capabilities),
-      };
+      const { spec, slices } = await seedBatch(ctx, tracker)(rawSpec);
+      spec.capabilities = normalizeGrants(args.capabilities);
       const stepBack = rawStepBack === true;
-      const spawnOpts = (stepBack || parsedGate !== undefined)
-        ? { ...(stepBack ? { stepBack: true } : {}), ...(parsedGate !== undefined ? { gate: parsedGate } : {}) }
-        : undefined;
-      const spawned = await ctx.runtime.spawn(ctx.minionId, spec, spawnOpts);
-      if (tracker && seededSlices.length) {
-        for (const slice of seededSlices) {
-          const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
-          tracker.recordRead(slice.resolvedPath, spawned.id, digest);
-          tracker.recordReadSlice(slice.resolvedPath, spawned.id, slice.startLine, slice.endLine, slice.actualEndLine, digest, slice.truncated);
-        }
-      }
+      const spawned = await ctx.runtime.spawn(ctx.minionId, spec, {
+        ...(stepBack ? { stepBack: true } : {}),
+        ...(parsedGate !== undefined ? { gate: parsedGate } : {}),
+        ...(tracker && slices.length ? { onCreated: (id: string) => recordSeeds(tracker, id, slices) } : {}),
+      });
       const view = compactMember(spawned);
       if (parsedGate === undefined && !stepBack) return view;
       return {
@@ -426,33 +422,22 @@ export function createOrgCapabilities(
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
-      const seededByIndex: SeededSliceInfo[][] = [];
+      const seed = seedBatch(ctx, tracker);
+      const sharedRefs = args.seedFiles === undefined ? [] : normalizeSeedRefs(args.seedFiles);
+      const seededByIndex: SeedSlice[][] = [];
       for (const raw of args.members) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each team member must be an object');
         const entry = raw as JsonObject;
         string(entry, 'name'); string(entry, 'instructions'); string(entry, 'model');
         if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
-        const { seedFiles, ...rawSpec } = entry;
-        let initialMessage = typeof rawSpec.initialMessage === 'string' ? rawSpec.initialMessage : undefined;
-        let seededSlices: SeededSliceInfo[] = [];
-        if (seedFiles !== undefined) {
-          const seeded = await formatSeedFiles(ctx.workspace, seedFiles, ctx.signal);
-          seededSlices = seeded.slices;
-          if (seeded.text) {
-            const base = initialMessage ?? 'Begin the task described in your instructions.';
-            initialMessage = `${base}\n\n${seeded.text}`;
-          }
-        }
+        const dormant = entry.start === 'standby' && !(Array.isArray(entry.waitFor) && entry.waitFor.length);
+        const { spec, slices } = await seed(entry, dormant ? [] : sharedRefs);
         const individual = entry.capabilities === undefined && common.length ? [] : normalizeGrants(entry.capabilities);
         // A member may repeat the common list. Collapse only identical grants across layers;
         // duplicate entries within a list and conflicting grant flags still fail validation.
         const inherited = common.filter(g => !individual.some(item => item?.name === g.name && item.delegable === false && !item.deferred));
-        specs.push({
-          ...(rawSpec as unknown as MinionSpec),
-          ...(initialMessage === undefined ? {} : { initialMessage }),
-          capabilities: [...inherited, ...individual],
-        });
-        seededByIndex.push(seededSlices);
+        specs.push({ ...spec, capabilities: [...inherited, ...individual] });
+        seededByIndex.push(slices);
       }
       const stepBack = args.stepBack === true;
       const spawned = await ctx.runtime.spawnTeam(ctx.minionId, specs, {
@@ -460,16 +445,8 @@ export function createOrgCapabilities(
         linkPeers,
         ...(teamBrief ? { brief: teamBrief } : {}),
         ...(parsedGate !== undefined ? { gate: parsedGate } : {}),
+        ...(tracker ? { onCreated: (id: string, i: number) => recordSeeds(tracker, id, seededByIndex[i]!) } : {}),
       });
-      if (tracker) {
-        for (let i = 0; i < spawned.length; i++) {
-          for (const slice of seededByIndex[i] ?? []) {
-            const digest = await computeFileDigest(slice.resolvedPath, ctx.signal);
-            tracker.recordRead(slice.resolvedPath, spawned[i]!.id, digest);
-            tracker.recordReadSlice(slice.resolvedPath, spawned[i]!.id, slice.startLine, slice.endLine, slice.actualEndLine, digest, slice.truncated);
-          }
-        }
-      }
       return {
         members: spawned.map(compactMember),
         peersLinked: linkPeers && spawned.length > 1,

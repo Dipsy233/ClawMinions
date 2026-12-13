@@ -119,6 +119,8 @@ export interface RunnerContext {
   teamSummary?(): string | undefined;
   /** Live peers currently awaiting this minion's settlement via waitFor or org.wait, if any. */
   awaitedBy?(): string[] | undefined;
+  /** Current team-wide scheduling limits for actors that can launch members, separate from token warnings. */
+  capacityStatus?(): string | undefined;
   /** Live remaining token budget notice once warnTokens has been crossed (undefined before warning). */
   budgetStatus?(): string | undefined;
   /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */
@@ -186,22 +188,26 @@ export interface RetireResult {
   /** IDs of all minions retired by this call (target first, followed by live descendants when recursive:true). */
   retiredIds?: string[];
 }
-export interface SpawnTeamOptions {
-  /** Sleep caller immediately after spawning the team. */
+export interface SpawnOptions {
+  /** Sleep caller immediately after spawning. */
   stepBack?: boolean;
+  /** Optional acceptance gate applied atomically only after validation succeeds. */
+  gate?: AcceptanceGate | null;
+  /** Internal synchronous, non-throwing registration of prepared state before any member can wake. */
+  onCreated?: (id: string, index: number) => void;
+}
+export interface SpawnTeamOptions extends SpawnOptions {
   /** Automatically connect all spawned batch members as mutual mailbox contacts (default true). */
   linkPeers?: boolean;
   /** Shared team mission & contracts stamped onto every member in this team. */
   brief?: string;
-  /** Optional acceptance gate applied atomically only after team validation succeeds. */
-  gate?: AcceptanceGate | null;
 }
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
   readonly rootId: string;
   list(): Minion[];
   get(id: string): Minion;
-  spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean; gate?: AcceptanceGate | null }): Promise<Minion>;
+  spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion>;
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;

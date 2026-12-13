@@ -2,7 +2,7 @@ import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
-  RuntimeOptions, RuntimePort, RuntimeResult, SpawnTeamOptions, Usage, WaitMode,
+  RuntimeOptions, RuntimePort, RuntimeResult, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
 /**
@@ -186,7 +186,7 @@ export class Runtime implements RuntimePort {
     return this.view(actor);
   }
 
-  async spawn(actorId: string, spec: MinionSpec, options?: { stepBack?: boolean; gate?: AcceptanceGate | null }): Promise<Minion> {
+  async spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion> {
     const parent = this.authorize(actorId, 'org.spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, parent);
@@ -229,6 +229,7 @@ export class Runtime implements RuntimePort {
         this.mail.connect(child.minion.id, waitActor.minion.id);
       }
     }
+    options?.onCreated?.(child.minion.id, 0);
     const spawnData = this.buildSpawnData(child, managerId, actorId, expanded, waitActors.map(t => t.minion.id));
     this.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: spawnData });
     if (waitActors.length) {
@@ -379,6 +380,8 @@ export class Runtime implements RuntimePort {
       else if (spec.start !== 'standby') actor.minion.status = 'queued';
     }
 
+    // Register all prepared state before enqueueing: a wake may begin before spawnTeam's persistence settles.
+    created.forEach(({ actor }, index) => options?.onCreated?.(actor.minion.id, index));
     // Phase 3: Emit spawn events and activate immediate & waitFor members.
     for (const { actor, spec } of created) {
       const managerId = resolvedManagers.get(actor.minion.id)!;
@@ -1301,6 +1304,19 @@ export class Runtime implements RuntimePort {
             .map(({ minion }) => `${minion.id} "${clip(minion.name, 30)}"`);
           return waiters.length ? waiters : undefined;
         },
+        capacityStatus: (): string | undefined => {
+          if (!actor.minion.capabilities.some(g => !g.deferred && (g.name === 'org.spawn' || g.name === 'org.spawn_team'))) return undefined;
+          const { maxConcurrent, maxMinions, maxTurns, maxTokens } = runtime.limits;
+          const limits = [`${runtime.active.size}/${maxConcurrent} concurrent slots in use (including you)`];
+          if (maxMinions) limits.push(`remaining member creations: ${Math.max(0, maxMinions - runtime.actors.size)}`);
+          if (maxTurns) limits.push(`remaining wakes: ${Math.max(0, maxTurns - runtime.turns)}`);
+          if (maxTokens && !runtime.tokenWarned) {
+            // Stable bands avoid adding an updated status to every request. Exact warnings are separate.
+            const band = Math.min(3, Math.floor(runtime.budgetTokens() * 4 / maxTokens));
+            limits.push(`${band * 25}–${(band + 1) * 25}% of ${maxTokens} weighted tokens used`);
+          }
+          return `Team capacity: ${limits.join('; ')}.`;
+        },
         budgetStatus: (): string | undefined => {
           if (!runtime.tokenWarned) return undefined;
           const used = runtime.budgetTokens();
@@ -1314,12 +1330,12 @@ export class Runtime implements RuntimePort {
           const canComplete = actor.minion.capabilities.some(g => g.name === 'org.complete');
           if (isFinalCall) {
             const urgent = canComplete
-              ? 'you MUST call org.complete IN THIS SAME REPLY right now (batch any final write/cleanup immediately before org.complete)'
+              ? 'if delivering the full goal, call org.complete now with an accurate status; for a subtask, return your summary to waiters'
               : 'return your final summary immediately without tool calls';
-            return `Budget critical (FINAL CALL BEFORE HARD STOP — ${used}/${max} tokens used, ${remaining} left; NO MORE MODEL CALLS WILL START AFTER THIS REPLY): ${urgent}.`;
+            return `Budget critical (${used}/${max} tokens used, ${remaining} left; this may be the last request): ${urgent}.`;
           }
           const action = canComplete
-            ? 'converge now and call org.complete (batch final write + org.complete in one reply)'
+            ? 'converge now; use org.complete for the full goal only, not subtask results'
             : 'converge now and return your final summary';
           return `Budget critical: ${used}/${max} tokens used (${remaining} left) — ${action}.`;
         },

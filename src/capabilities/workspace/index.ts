@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { accessSync, constants, createReadStream } from 'node:fs';
 import { lstat, mkdir, opendir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import type { Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
 
 /** Retains only head + tail, even when a command produces unbounded output. */
@@ -331,14 +332,18 @@ interface ReadSliceRecord {
   truncated: boolean;
 }
 
+async function fingerprint(filePath: string, signal?: AbortSignal): Promise<{ digest: string | null; bytes?: Buffer }> {
+  const info = await stat(filePath).catch(() => null);
+  if (!info || !info.isFile()) return { digest: null };
+  if (info.size > 16 * 1024 * 1024) return { digest: `stat:${info.size}:${info.mtimeMs}` };
+  const bytes = await readFile(filePath, signal ? { signal } : undefined).catch(() => null);
+  if (!bytes) return { digest: null };
+  return { digest: createHash('sha256').update(bytes).digest('hex'), bytes };
+}
+
 /** Compute a fast content digest (SHA-256 up to 16 MiB, stat fingerprint above, null when absent). */
 export async function computeFileDigest(filePath: string, signal?: AbortSignal): Promise<string | null> {
-  const info = await stat(filePath).catch(() => null);
-  if (!info || !info.isFile()) return null;
-  if (info.size > 16 * 1024 * 1024) return `stat:${info.size}:${info.mtimeMs}`;
-  const buf = await readFile(filePath, signal ? { signal } : undefined).catch(() => null);
-  if (!buf) return null;
-  return createHash('sha256').update(buf).digest('hex');
+  return (await fingerprint(filePath, signal)).digest;
 }
 
 /**
@@ -832,7 +837,33 @@ export async function readWorkspaceSlice(
   options: { limit?: number; signal: AbortSignal },
 ): Promise<{ path: string; resolvedPath: string; startLine: number; endLine: number; content: string; truncated: boolean }> {
   checkAbort(options.signal);
-  const file = await localPath(workspace, ref.path);
+  return renderSlice(await localPath(workspace, ref.path), ref, options);
+}
+
+// Decode the exact bytes hashed for CAS, without splitting UTF-8 characters or building a giant line array.
+async function* decodeChunks(bytes: Buffer, signal: AbortSignal): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8');
+  for (let i = 0; i < bytes.length; i += 65536) {
+    checkAbort(signal);
+    yield decoder.write(bytes.subarray(i, i + 65536));
+  }
+  yield decoder.end();
+}
+
+/** Resolve and fingerprint once. Callers can skip decoding altogether on an unchanged slice. */
+export async function prepareTrackedRead(workspace: string, ref: WorkspaceSliceRef, signal: AbortSignal) {
+  checkAbort(signal);
+  const resolvedPath = await localPath(workspace, ref.path);
+  const { digest, bytes } = await fingerprint(resolvedPath, signal);
+  checkAbort(signal);
+  return {
+    resolvedPath, digest,
+    read: (limit: number) => renderSlice(resolvedPath, ref, { limit, signal }, bytes),
+  };
+}
+
+async function renderSlice(file: string, ref: WorkspaceSliceRef, options: { limit?: number; signal: AbortSignal }, bytes?: Buffer) {
+  checkAbort(options.signal);
   const start = integer(ref.startLine, 1, 'startLine');
   const end = integer(ref.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
   if (end < start) throw new Error('endLine must be >= startLine');
@@ -841,7 +872,7 @@ export async function readWorkspaceSlice(
   let line = 1;
   let atLineStart = true;
   let lastEmitted = 0;
-  const stream = createReadStream(file, { encoding: 'utf8', signal: options.signal });
+  const stream = bytes ? decodeChunks(bytes, options.signal) : createReadStream(file, { encoding: 'utf8', signal: options.signal });
   try {
     for await (const chunk of lineChunks(stream)) {
       const parts = chunk.split('\n');
@@ -895,8 +926,8 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const start = integer(args.startLine, 1, 'startLine');
       const end = integer(args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
       if (end < start) throw new Error('endLine must be >= startLine');
-      const resolvedFile = await localPath(ctx.workspace, rawPath);
-      const currentDigest = await computeFileDigest(resolvedFile, ctx.signal);
+      const prepared = await prepareTrackedRead(ctx.workspace, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
+      const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
       if (args.force !== true) {
         const cached = tracker.findUnchangedSlice(resolvedFile, ctx.minionId, start, end, currentDigest);
         if (cached) {
@@ -911,12 +942,8 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           };
         }
       }
-      const slice = await readWorkspaceSlice(ctx.workspace, {
-        path: rawPath,
-        startLine: args.startLine as number | undefined,
-        endLine: args.endLine as number | undefined,
-      }, { limit, signal: ctx.signal });
-      const digest = currentDigest ?? await computeFileDigest(slice.resolvedPath, ctx.signal);
+      const slice = await prepared.read(limit);
+      const digest = currentDigest;
       tracker.recordRead(slice.resolvedPath, ctx.minionId, digest);
       tracker.recordReadSlice(slice.resolvedPath, ctx.minionId, start, end, slice.endLine, digest, slice.truncated);
       const { resolvedPath: _resolved, ...result } = slice;

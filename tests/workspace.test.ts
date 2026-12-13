@@ -91,6 +91,10 @@ test('ranged reads normalize split CRLF and count an unterminated last line', as
   const past = await read.execute({ path: file, startLine: 3 }, ctx(dir)) as { content: string; endLine: number };
   assert.equal(past.content, '');
   assert.equal(past.endLine, 2);
+  await writeFile(join(dir, file), 'x'.repeat(65535) + '船🌊\r\nlast');
+  const split = await read.execute({ path: file }, ctx(dir)) as { content: string };
+  assert.match(split.content, /船🌊\n2\| last\n\[Output truncated/);
+  assert.doesNotMatch(split.content, /�/);
 });
 
 test('shell truncates stdout/stderr, enforces timeout and accepts abort', async t => {
