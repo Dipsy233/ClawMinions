@@ -75,6 +75,10 @@ const configurePatchProperties = {
   waitFor: { type: 'array', items: text, description: 'Peer IDs or unique names to await at 0 tokens before waking.' },
   waitMode: waitModeEnum,
 };
+const stepBackSchema = {
+  type: 'boolean',
+  description: 'Sleep after launch. This grants nothing: for direct final delivery include org.complete in the chosen member’s capabilities.',
+};
 const spawnProperties = {
   ...specProperties,
   manager: text,
@@ -87,7 +91,7 @@ const spawnProperties = {
   waitMode: waitModeEnum,
   seedFiles: seedFilesSchema,
   gate: gateSchema,
-  stepBack: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after spawning.' },
+  stepBack: stepBackSchema,
 };
 const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']);
 const memberProperties = (() => {
@@ -100,7 +104,7 @@ const spawnTeamSchema = schema({
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
   linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
   gate: gateSchema,
-  stepBack: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after launching the team.' },
+  stepBack: stepBackSchema,
 }, ['members']);
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
 const MAX_SEED_TOTAL_CHARS = 12_000;
@@ -408,7 +412,7 @@ export function createOrgCapabilities(
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once or capabilities per member, or both without duplicates.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
       if (args.linkPeers !== undefined && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
@@ -416,7 +420,8 @@ export function createOrgCapabilities(
       if (shared !== undefined && (!Array.isArray(shared) || shared.some(name => typeof name !== 'string' || !name.trim()))) {
         throw new Error('sharedCapabilities must be an array of tool names');
       }
-      const common = (shared ?? []).map((name: string) => ({ name, delegable: false }));
+      const common: CapabilityGrant[] = (shared ?? []).map((name: string) => ({ name, delegable: false }));
+      if (new Set(common.map(g => g.name)).size !== common.length) throw new Error('Duplicate capability grant in sharedCapabilities');
       const teamBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief.trim() : undefined;
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
@@ -438,11 +443,14 @@ export function createOrgCapabilities(
             initialMessage = `${base}\n\n${seeded.text}`;
           }
         }
+        const individual = entry.capabilities === undefined && common.length ? [] : normalizeGrants(entry.capabilities);
+        // A member may repeat the common list. Collapse only identical grants across layers;
+        // duplicate entries within a list and conflicting grant flags still fail validation.
+        const inherited = common.filter(g => !individual.some(item => item?.name === g.name && item.delegable === false && !item.deferred));
         specs.push({
           ...(rawSpec as unknown as MinionSpec),
           ...(initialMessage === undefined ? {} : { initialMessage }),
-          capabilities: entry.capabilities === undefined && common.length
-            ? common : [...common, ...normalizeGrants(entry.capabilities)],
+          capabilities: [...inherited, ...individual],
         });
         seededByIndex.push(seededSlices);
       }
@@ -526,7 +534,7 @@ export function createOrgCapabilities(
       }
       return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('org.wait', 'Sleep until minionIds (default: active direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
+    tool('org.wait', 'Collect unread final replies and sleep until minionIds (default: direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       if (args.minionIds !== undefined) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {

@@ -393,6 +393,7 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   const teamEvents = [
     { type: 'minion.spawn', minionId: 'minion-0', data: { parentId: null } },
     events[2],
+    { type: 'tool.complete', minionId: 'minion-0', data: { name: 'workspace.shell' } },
     ...['a', 'a', 'b'].map(target => ({ type: 'tool.complete', minionId: 'minion-0', data: { name: 'workspace.read', target } })),
     ...['one', 'two'].map(minionId => ({ type: 'minion.spawn', minionId, data: { parentId: 'minion-0' } })),
     { ...events[2], minionId: 'one' },
@@ -404,7 +405,7 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   ];
   await writeFile(join(dir, 'events.jsonl'), teamEvents.map(e => JSON.stringify({ timestamp: iso(0), ...e })).join('\n'));
   const collaborative = await analyzeRun(dir);
-  assert.deepEqual(collaborative.team, { rootTokenSharePct: 50, readsBeforeFirstSpawn: 3, sharedReadTargets: 1,
+  assert.deepEqual(collaborative.team, { rootTokenSharePct: 50, readsBeforeFirstSpawn: 3, workspaceCallsBeforeFirstSpawn: 4, sharedReadTargets: 1,
     peerMessages: 1, waitsSettled: 1, deliveredBy: 'two' });
   assert.match(renderTraceText(collaborative), /readsBeforeSpawn=3/);
   assert.match(renderTraceHtml(collaborative), /peerMessages=1.*delivery=two/);

@@ -70,7 +70,7 @@ export function buildSystemPrompt(
     if (has('org.spawn')) mechanisms.push('org.spawn creates one member.');
     if (has('org.configure')) mechanisms.push('org.configure adjusts existing members.');
     const handoffHint = canHandoffDelivery && (has('org.spawn') || has('org.spawn_team'))
-      ? ' Delegating org.complete grants final delivery of the entire user goal, not a subtask report. Use stepBack: true to hand off delivery without waiting.'
+      ? ' stepBack:true only sleeps. To hand off the entire user goal, include org.complete in that member’s capabilities, not just instructions.'
       : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${handoffHint}`);
   }

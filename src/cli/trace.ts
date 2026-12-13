@@ -69,6 +69,7 @@ export interface TraceReport {
   team?: {
     rootTokenSharePct: number | null;
     readsBeforeFirstSpawn: number | null;
+    workspaceCallsBeforeFirstSpawn: number | null;
     sharedReadTargets: number;
     peerMessages: number;
     waitsSettled: number;
@@ -172,7 +173,9 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let rootId = state?.rootId;
   let deliveredBy: string | undefined;
   let rootReads = 0;
+  let rootWorkspaceCalls = 0;
   let readsBeforeFirstSpawn: number | null = null;
+  let workspaceCallsBeforeFirstSpawn: number | null = null;
   let peerMessages = 0;
   let waitsSettled = 0;
   const firstReader = new Map<string, string>();
@@ -242,7 +245,10 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     if (type === 'minion.spawn' && event.data?.parentId === null) rootId = id;
     if (type === 'minion.spawn' && typeof event.data?.parentId === 'string') {
       m.parentId = event.data.parentId;
-      if (rootId) readsBeforeFirstSpawn ??= rootReads;
+      if (rootId && readsBeforeFirstSpawn === null) {
+        readsBeforeFirstSpawn = rootReads;
+        workspaceCallsBeforeFirstSpawn = rootWorkspaceCalls;
+      }
     }
     if (type === 'wait.settled') waitsSettled++;
     if (type === 'mailbox.send' && typeof event.data?.to === 'string') {
@@ -348,6 +354,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       const failed = type === 'tool.error';
       if (failed) m.errors++;
       const toolName = String(event.data?.name ?? 'tool');
+      if (!failed && id === rootId && toolName.startsWith('workspace.')) rootWorkspaceCalls++;
       if (!failed && toolName === 'workspace.read') {
         if (id === rootId) rootReads++;
         const target = event.data?.target;
@@ -410,7 +417,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     speedup: wallMs > 0 ? Number((modelMs / wallMs).toFixed(2)) : 0,
     maxConcurrent: Math.max(1, maxConcurrent),
     ...(minions.length > 1 ? { team: {
-      rootTokenSharePct, readsBeforeFirstSpawn, sharedReadTargets: sharedReadTargets.size,
+      rootTokenSharePct, readsBeforeFirstSpawn, workspaceCallsBeforeFirstSpawn, sharedReadTargets: sharedReadTargets.size,
       peerMessages, waitsSettled, deliveredBy,
     } } : {}),
     totals: {
@@ -447,7 +454,7 @@ const usd = (amount?: number): string => amount === undefined ? '-' : `$${amount
 
 function teamLine(t: NonNullable<TraceReport['team']>): string {
   const share = t.rootTokenSharePct === null ? '-' : `${t.rootTokenSharePct}%`;
-  return `Team : rootTokens=${share} | readsBeforeSpawn=${t.readsBeforeFirstSpawn ?? '-'} | sharedReadTargets=${t.sharedReadTargets} | peerMessages=${t.peerMessages} | waitsSettled=${t.waitsSettled} | delivery=${t.deliveredBy ?? '-'}`;
+  return `Team : rootTokens=${share} | workspaceCallsBeforeSpawn=${t.workspaceCallsBeforeFirstSpawn ?? '-'} | readsBeforeSpawn=${t.readsBeforeFirstSpawn ?? '-'} | sharedReadTargets=${t.sharedReadTargets} | peerMessages=${t.peerMessages} | waitsSettled=${t.waitsSettled} | delivery=${t.deliveredBy ?? '-'}`;
 }
 
 export function renderTraceText(report: TraceReport): string {

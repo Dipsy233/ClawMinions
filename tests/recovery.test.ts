@@ -584,6 +584,9 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
       }));
       await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.retire'] }), /not delegable/);
       await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.wait'] }), /Duplicate capability/);
+      await assert.rejects(ctx.invoke('org.spawn_team', {
+        members: [{ ...members[0], capabilities: only('org.wait') }], sharedCapabilities: ['org.wait'],
+      }), /Duplicate capability/);
       assert.equal(team.list().length, 1);
       await ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.send'] });
       assert.ok(team.list().slice(1).every(m => m.capabilities.length === 2 && m.capabilities.every(c => !c.delegable)));
@@ -1466,6 +1469,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
               name: 'org.spawn_team',
               arguments: JSON.stringify({
                 brief: 'Shared Contract: parseItem(raw: string) returns { id: string } | null on blank input.',
+                sharedCapabilities: ['org.send'],
                 stepBack: true,
                 members: [
                   {
@@ -1473,7 +1477,6 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
                     model: 'm',
                     writablePaths: ['src/api/**'],
                     instructions: 'Implement src/api/parser.ts.',
-                    capabilities: ['org.send'],
                     initialMessage: 'Build API parser.',
                   },
                   {
