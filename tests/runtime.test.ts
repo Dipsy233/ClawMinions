@@ -56,6 +56,7 @@ test('mail during active turn queues without self reentry; other minions run con
   let active = 0, maxActive = 0;
   const ids = new Set<string>(), turns = new Map<string, number>();
   const seen: string[] = [];
+  const released: boolean[] = [];
   runtime = new Runtime({ ...opts({ run: async ctx => {
     assert.ok(!ids.has(ctx.minion.id), 'same minion reentered');
     ids.add(ctx.minion.id); active++; maxActive = Math.max(maxActive, active);
@@ -63,6 +64,13 @@ test('mail during active turn queues without self reentry; other minions run con
       const n = (turns.get(ctx.minion.id) ?? 0) + 1; turns.set(ctx.minion.id, n);
       seen.push(...ctx.messages.map(m => m.content));
       if (ctx.minion.name === 'root' && n === 1) {
+        // Both slots were selected together. Defer the other slot before its wake begins.
+        await runtime.configure(ctx.minion.id, 'c', { waitFor: [ctx.minion.id] });
+        await new Promise(resolve => setImmediate(resolve));
+        released.push(seen.includes('held'));
+        await runtime.configure(ctx.minion.id, 'c', { waitFor: [] });
+        await new Promise(resolve => setImmediate(resolve));
+        released.push(seen.includes('held'));
         await runtime.spawn(ctx.minion.id, spec('a'));
         await runtime.spawn(ctx.minion.id, spec('b'));
       } else if (ctx.minion.name === 'a' && n === 1) {
@@ -73,8 +81,12 @@ test('mail during active turn queues without self reentry; other minions run con
       return {};
     } finally { active--; ids.delete(ctx.minion.id); }
   } }), limits: { maxConcurrent: 2, maxTurns: 12 } });
-  await runtime.start(spec());
-  assert.equal((await runtime.run()).status, 'completed');
+  const root = await runtime.start(spec());
+  await runtime.spawn(root.id, spec('c', { initialMessage: 'held' }));
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(released, [false, true], 'cancelled waits should use a free slot before the current wake finishes');
+  assert.equal(result.turns, 5, 'a deferred slot must not consume an extra turn');
   assert.equal(maxActive, 2);
   assert.ok(seen.includes('queued-during'));
 });
@@ -178,8 +190,64 @@ test('contact reconfiguration replaces links and lifetime minion budget survives
   await runtime.configure(root.id, a.id, { contacts: [root.id] });
   assert.deepEqual(runtime.get(a.id).contacts, [root.id]);
   assert.throws(() => runtime.send(a.id, b.id, 'after narrowing'), /connect/i);
+  await runtime.configure(root.id, a.id, { waitFor: [b.id] });
+  await runtime.configure(root.id, b.id, { contacts: [] });
+  await runtime.configure(root.id, root.id, { contacts: [] });
+  runtime.send(a.id, root.id, 'manager link survives narrowing from either side');
+  runtime.send(b.id, a.id, 'active dependency link also survives');
+  assert.equal(runtime.get(a.id).status, 'queued');
+  await runtime.configure(root.id, b.id, { contacts: [] });
+  assert.throws(() => runtime.send(b.id, a.id, 'dependency is no longer active'), /connect/i);
   await runtime.retire(root.id, b.id);
+  await runtime.configure(root.id, a.id, { waitFor: [b.id] });
+  assert.equal(runtime.get(a.id).status, 'queued', 'retired peers cannot produce a future wake');
   await assert.rejects(runtime.spawn(root.id, spec('replacement')), /budget|minion/i);
+});
+
+test('changing only waitMode preserves partial reports, releases immediately and never replays the initial message', async () => {
+  const events: import('../src/core/types/index.js').RuntimeEvent[] = [];
+  const runtime = new Runtime({ ...opts({ run: async () => ({}) }), telemetry: { emit: e => events.push(e) } });
+  const root = await runtime.start(spec());
+  const a = await runtime.spawn(root.id, spec('a'));
+  const b = await runtime.spawn(root.id, spec('b'));
+  const c = await runtime.spawn(root.id, spec('c', { waitFor: [a.id, b.id], waitMode: 'any' }));
+  await runtime.configure(root.id, c.id, { waitMode: 'all' });
+  runtime.send(a.id, c.id, 'partial result');
+  assert.equal(runtime.get(c.id).status, 'waiting');
+  await runtime.configure(root.id, c.id, { waitMode: 'any' });
+  assert.equal(runtime.get(c.id).status, 'queued');
+  const settled = events.filter(e => e.type === 'wait.settled');
+  assert.deepEqual(settled.map(e => e.data), [{ settledBy: [a.id], mode: 'any', stillActive: [b.id] }]);
+  await assert.rejects(runtime.configure(root.id, c.id, { waitMode: 'all' }), /active wait/);
+  const { undelivered } = await runtime.retire(root.id, c.id);
+  assert.deepEqual(undelivered.slice(0, 2).map(m => m.content), ['begin', 'partial result']);
+  assert.equal(undelivered.length, 3);
+  assert.match(undelivered[2]!.content, /Still active:/);
+
+  const d = await runtime.spawn(root.id, spec('d', { waitFor: [root.id] }));
+  await runtime.configure(root.id, d.id, { waitFor: [b.id], initialMessage: 'new assignment' });
+  assert.equal(events.filter(e => e.type === 'wait.settled').length, 1, 'new prompt must not settle the replaced wait');
+});
+
+test('batch and live waits admit races with an exit but reject closing the last exit atomically', async () => {
+  const order: string[] = [];
+  const runtime = new Runtime({ ...opts({ run: async ctx => {
+    order.push(ctx.minion.name);
+    if (ctx.minion.name === 'b') await ctx.invoke('org.complete', { output: 'done' });
+    return { text: ctx.minion.name };
+  } }), limits: { maxConcurrent: 1, maxDeadlockWakeups: 0 } });
+  const root = await runtime.start(spec());
+  const a = spec('a', { waitFor: ['b', 'exit'], waitMode: 'any' });
+  const b = spec('b', { waitFor: ['a'] });
+  await assert.rejects(runtime.spawnTeam(root.id, [a, b, spec('exit', { waitFor: ['b'] })]), /Cyclic waitFor/);
+  assert.equal(runtime.list().length, 1);
+  await runtime.spawnTeam(root.id, [a, b, spec('exit')], { linkPeers: false });
+  await assert.rejects(runtime.configure(root.id, 'a', { waitMode: 'all', name: 'changed' }, {
+    gate: { requiredFiles: ['should-not-stick'] },
+  }), /Cyclic waitFor/);
+  assert.equal(runtime.getGate(), undefined);
+  assert.equal((await runtime.run()).output, 'done');
+  assert.deepEqual(order, ['root', 'exit', 'a', 'b']);
 });
 
 test('request-time model alias remains attributed after mid-request configuration', async () => {

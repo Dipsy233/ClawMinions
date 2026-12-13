@@ -22,6 +22,18 @@ async function measure(label, run) {
   console.log(`${label}: ${samples.sort((a, b) => a - b)[2].toFixed(2)} ms (median of 5)`);
 }
 try {
+  const { Runtime } = await load('core/runtime/index.js');
+  const { createOrgCapabilities } = await load('capabilities/org/index.js');
+  const runtime = new Runtime({ workspace, capabilities: createOrgCapabilities(), runner: { run: async () => ({}) } });
+  const base = { model: 'offline', instructions: '', capabilities: [] };
+  const entry = await runtime.start({ ...base, name: 'entry', capabilities: ['org.spawn_team', 'org.wait'].map(name => ({ name, delegable: false })) });
+  const count = 3000;
+  const [first] = await runtime.spawnTeam(entry.id, Array.from({ length: count }, (_, i) => ({
+    ...base, name: `p${i}`, waitFor: i + 1 < count ? [`p${i + 1}`] : [],
+  })), { linkPeers: false });
+  await measure(`org.wait, ${count}-member dependency chain`, () => {
+    assert.deepEqual(runtime.wait(entry.id, [first.id]).pending, [first.id]);
+  });
   const line = 'row 数据 123456789\n';
   const body = line.repeat(100_000);
   await writeFile(join(workspace, 'rows.txt'), body);

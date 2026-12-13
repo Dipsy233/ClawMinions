@@ -73,7 +73,7 @@ const specProperties = {
 const configurePatchProperties = {
   ...specProperties,
   waitFor: { type: 'array', items: text, description: 'Peer IDs or unique names to await at 0 tokens before waking.' },
-  waitMode: waitModeEnum,
+  waitMode: { ...waitModeEnum, description: 'Wait for all (default) or any. Without waitFor, switch an active wait in place, keeping progress.' },
 };
 const stepBackSchema = {
   type: 'boolean',

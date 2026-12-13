@@ -19,7 +19,7 @@ export class Mailboxes {
     if (!this.links.has(id) || contacts.some(contact => !this.links.has(contact))) {
       throw new Error('Unknown mailbox endpoint');
     }
-    for (const peers of this.links.values()) peers.delete(id);
+    this.unlink(id);
     this.links.set(id, new Set());
     for (const contact of contacts) this.connect(id, contact);
   }
@@ -39,8 +39,11 @@ export class Mailboxes {
     queue.unshift(...messages.map(message => structuredClone(message)));
   }
   peek(id: string): Message[] { return structuredClone(this.queues.get(id) ?? []); }
+  private unlink(id: string): void {
+    for (const peer of this.links.get(id) ?? []) this.links.get(peer)?.delete(id);
+  }
   remove(id: string): void {
+    this.unlink(id);
     this.queues.delete(id); this.links.delete(id);
-    for (const peers of this.links.values()) peers.delete(id);
   }
 }

@@ -39,6 +39,48 @@ const MAX_DELIVERY_ATTEMPTS = 3;
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const clip = (text: string, size: number): string => text.length > size ? `${text.slice(0, size)}…` : text;
 
+function clearWait(actor: Actor): void {
+  actor.waitingFor = undefined;
+  actor.waitTargets = undefined;
+  actor.waitReported = undefined;
+  actor.waitMode = undefined;
+}
+
+type WaitGraph = Map<string, { deps: string[]; mode?: WaitMode }>;
+
+/** Propagate reachable exits once per edge. An any-wait needs one exit; all needs every exit. */
+function assertResolvable(waits: WaitGraph): void {
+  const dependents = new Map<string, string[]>();
+  const remaining = new Map<string, number>();
+  const ready: string[] = [];
+  for (const [id, { deps, mode }] of waits) {
+    let needed = mode === 'any' ? 1 : deps.length;
+    for (const dep of deps) {
+      if (!waits.has(dep)) {
+        needed--;
+        continue;
+      }
+      const peers = dependents.get(dep);
+      if (peers) peers.push(id);
+      else dependents.set(dep, [id]);
+    }
+    if (needed > 0) remaining.set(id, needed);
+    else ready.push(id);
+  }
+  for (const id of ready) {
+    for (const peer of dependents.get(id) ?? []) {
+      const needed = remaining.get(peer);
+      if (needed === undefined) continue;
+      if (needed > 1) remaining.set(peer, needed - 1);
+      else {
+        remaining.delete(peer);
+        ready.push(peer);
+      }
+    }
+  }
+  if (remaining.size) throw new Error(`Cyclic waitFor relationship involving "${remaining.keys().next().value}"`);
+}
+
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
 export class Runtime implements RuntimePort {
   private readonly registry: CapabilityRegistry;
@@ -276,7 +318,7 @@ export class Runtime implements RuntimePort {
     }
     // Validate external references & manager/waitFor acyclicity before mutating runtime state.
     const batchManagerByName = new Map<string, string | undefined>();
-    const batchWaitsByName = new Map<string, string[]>();
+    const batchWaitsByName: WaitGraph = new Map();
     for (const item of expandedList) {
       if (item.manager !== undefined) {
         if (item.manager === item.name) throw new Error(`Minion "${item.name}" cannot manage itself`);
@@ -289,13 +331,12 @@ export class Runtime implements RuntimePort {
       for (const contact of item.contacts ?? []) {
         if (!batchNames.has(contact)) this.liveActor(contact);
       }
-      const inBatchWaits: string[] = [];
       for (const ref of item.waitFor ?? []) {
         if (ref === item.name) throw new Error(`Minion "${item.name}" cannot waitFor itself`);
-        if (batchNames.has(ref)) inBatchWaits.push(ref);
-        else this.actor(ref);
+        if (!batchNames.has(ref)) this.actor(ref);
       }
-      if (inBatchWaits.length) batchWaitsByName.set(item.name, inBatchWaits);
+      // Existing members cannot depend on this uncreated batch and are independent exits.
+      if (item.waitFor?.length) batchWaitsByName.set(item.name, { deps: item.waitFor, mode: item.waitMode });
     }
     for (const name of batchNames) {
       const seen = new Set<string>([name]);
@@ -306,19 +347,7 @@ export class Runtime implements RuntimePort {
         cur = batchManagerByName.get(cur);
       }
     }
-    const waitVisit = new Map<string, 1 | 2>();
-    const checkWaitCycle = (node: string): void => {
-      waitVisit.set(node, 1);
-      for (const dep of batchWaitsByName.get(node) ?? []) {
-        const state = waitVisit.get(dep);
-        if (state === 1) throw new Error(`Cyclic waitFor relationship involving "${dep}"`);
-        if (state === undefined) checkWaitCycle(dep);
-      }
-      waitVisit.set(node, 2);
-    };
-    for (const name of batchWaitsByName.keys()) {
-      if (waitVisit.get(name) === undefined) checkWaitCycle(name);
-    }
+    assertResolvable(batchWaitsByName);
 
     if (options?.gate !== undefined) this.applyGate(actorId, options.gate);
 
@@ -435,17 +464,27 @@ export class Runtime implements RuntimePort {
         waitActors.push(peer);
       }
       this.checkWaitEdges(target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
+    } else if (expandedPatch.waitMode !== undefined) {
+      if (!target.waitingFor?.size) throw new Error('Changing waitMode requires an active wait or a new waitFor');
+      this.checkWaitEdges(target, [...target.waitingFor], expandedPatch.waitMode);
     }
-    const liveParent = target.minion.parentId && this.actors.get(target.minion.parentId)?.minion.status !== 'retired'
-      ? [target.minion.parentId]
-      : [];
-    const liveWaitIds = (waitActors
-      ? waitActors.map(peer => peer.minion.id)
-      : [...(target.waitingFor ?? [])]
-    ).filter(id => this.actors.get(id)?.minion.status !== 'retired' && id !== resolvedId);
-    const contactIds = expandedPatch.contacts
-      ? [...new Set([...liveParent, ...liveWaitIds, ...expandedPatch.contacts.map(contact => this.liveActor(contact).minion.id)].filter(id => id !== resolvedId))]
-      : undefined;
+    let contactIds: string[] | undefined;
+    if (expandedPatch.contacts) {
+      const contacts = new Set<string>();
+      const parent = target.minion.parentId;
+      if (parent && this.actors.get(parent)?.minion.status !== 'retired') contacts.add(parent);
+      for (const id of waitActors?.map(peer => peer.minion.id) ?? target.waitingFor ?? []) {
+        if (this.actors.get(id)?.minion.status !== 'retired') contacts.add(id);
+      }
+      for (const ref of expandedPatch.contacts) contacts.add(this.liveActor(ref).minion.id);
+      // Links are symmetric: the opposite endpoint may still require this connection.
+      for (const id of this.mail.contacts(resolvedId)) {
+        const peer = this.actors.get(id)!;
+        if (peer.minion.parentId === resolvedId || peer.waitingFor?.has(resolvedId)) contacts.add(id);
+      }
+      contacts.delete(resolvedId);
+      contactIds = [...contacts];
+    }
     if (options?.gate !== undefined) this.applyGate(actorId, options.gate);
     // Only declared specification fields may change; never spread untrusted ID/status/history.
     for (const key of ['name', 'instructions', 'model', 'capabilities', 'initialMessage', 'metadata'] as const) {
@@ -460,22 +499,28 @@ export class Runtime implements RuntimePort {
       else delete target.minion.writablePaths;
     }
     if (contactIds) this.mail.replaceContacts(resolvedId, contactIds);
-    if (waitActors) {
+    else if (waitActors) {
       for (const peer of waitActors) {
-        if (peer.minion.status !== 'retired' && peer.minion.id !== resolvedId) {
-          this.mail.connect(resolvedId, peer.minion.id);
-        }
+        if (peer.minion.status !== 'retired') this.mail.connect(resolvedId, peer.minion.id);
       }
+    }
+    if (waitActors) {
       if (waitActors.length) {
         const prompt = expandedPatch.initialMessage ?? (this.mail.pending(resolvedId) === 0 ? 'Continue with your updated instructions.' : undefined);
         this.armWaitFor(target, waitActors, expandedPatch.waitMode, prompt, actorId, true);
       } else {
-        target.waitingFor = undefined;
-        target.waitTargets = undefined;
-        target.waitReported = undefined;
-        target.waitMode = undefined;
-        if (target.minion.status === 'waiting') target.minion.status = this.mail.pending(resolvedId) > 0 ? 'queued' : 'idle';
+        clearWait(target);
+        if (target.minion.status === 'waiting') {
+          target.minion.status = this.mail.pending(resolvedId) > 0 ? 'queued' : 'idle';
+          if (target.minion.status === 'queued') this.wakeup?.();
+        }
       }
+    } else if (expandedPatch.waitMode !== undefined) {
+      target.waitMode = expandedPatch.waitMode === 'any' ? 'any' : undefined;
+      // Preserve queued reports and the original cohort, including already settled peers.
+      const pending = target.waitingFor!;
+      if (target.waitMode === 'any' && target.waitTargets?.some(id => !pending.has(id))) this.settleWaiter(target);
+      else this.emitWait(target, [...pending]);
     }
     this.emit({ type: 'minion.configure', minionId: resolvedId, data: { actorId, fields: Object.keys(patch) } });
     this.changed();
@@ -505,10 +550,7 @@ export class Runtime implements RuntimePort {
     for (const item of targets) {
       item.minion.status = 'retired';
       item.suspended = false;
-      item.waitingFor = undefined;
-      item.waitTargets = undefined;
-      item.waitReported = undefined;
-      item.waitMode = undefined;
+      clearWait(item);
       item.revision++;
     }
     // Queued and in-progress work is returned to the retiring manager (and recorded) instead of vanishing.
@@ -584,8 +626,7 @@ export class Runtime implements RuntimePort {
 
   private checkWaitEdges(target: Actor, edges: string[], mode: WaitMode = 'all'): void {
     if (!edges.length) return;
-    // Resolve from runnable leaves inward. A race only needs one path out of a cycle.
-    const pending = new Map<string, { deps: string[]; mode?: WaitMode }>();
+    const pending: WaitGraph = new Map();
     pending.set(target.minion.id, { deps: edges, mode });
     for (const { deps } of pending.values()) {
       for (const id of deps) {
@@ -595,14 +636,7 @@ export class Runtime implements RuntimePort {
         }
       }
     }
-    const ready = (id: string) => !pending.has(id);
-    while (pending.has(target.minion.id)) {
-      const before = pending.size;
-      for (const [id, wait] of pending) {
-        if (wait.mode === 'any' ? wait.deps.some(ready) : wait.deps.every(ready)) pending.delete(id);
-      }
-      if (pending.size === before) throw new Error(`Cyclic waitFor relationship involving "${target.minion.name}"`);
-    }
+    assertResolvable(pending);
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all'): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
@@ -629,10 +663,7 @@ export class Runtime implements RuntimePort {
       }
     }
     if (!pending.length || (mode === 'any' && earlySettled.length > 0)) {
-      actor.waitingFor = undefined;
-      actor.waitTargets = undefined;
-      actor.waitReported = undefined;
-      actor.waitMode = undefined;
+      clearWait(actor);
       if (earlySettled.length) {
         const settled = earlySettled.map(target => {
           target.replyRecipients!.add(actorId);
@@ -656,7 +687,7 @@ export class Runtime implements RuntimePort {
     actor.waitReported = new Set();
     actor.waitMode = mode === 'any' ? 'any' : undefined;
     actor.wakeYield = 'waiting_for_peers';
-    this.emit({ type: 'minion.wait', minionId: actorId, data: { pending, ...(mode === 'any' ? { mode: 'any' } : {}) } });
+    this.emitWait(actor, pending);
     this.changed();
     return { waiting: true, pending };
   }
@@ -810,10 +841,7 @@ export class Runtime implements RuntimePort {
     const target = this.managed(actorId, targetId);
     const resolvedId = target.minion.id;
     target.revision++;
-    target.waitingFor = undefined;
-    target.waitTargets = undefined;
-    target.waitReported = undefined;
-    target.waitMode = undefined;
+    clearWait(target);
     target.lastReply = undefined;
     target.replyRecipients = undefined;
     target.lastSentSummary = undefined;
@@ -1196,7 +1224,11 @@ export class Runtime implements RuntimePort {
   }
 
   private async execute(actor: Actor): Promise<void> {
-    if (this.phase !== 'running' || actor.minion.status === 'retired') return;
+    // An earlier slot can reconfigure a peer between reservation and this microtask.
+    if (this.phase !== 'running' || !this.schedulable(actor)) {
+      this.turns--;
+      return;
+    }
     const id = actor.minion.id;
     const messages = this.mail.drain(id);
     const revision = actor.revision;
@@ -1204,10 +1236,7 @@ export class Runtime implements RuntimePort {
     actor.controller = controller;
     actor.claimed = messages;
     actor.wakeYield = undefined;
-    actor.waitingFor = undefined;
-    actor.waitTargets = undefined;
-    actor.waitReported = undefined;
-    actor.waitMode = undefined;
+    clearWait(actor);
     actor.sentInWake = undefined;
     actor.lastSentSummary = undefined;
     actor.lastYieldReason = undefined;
@@ -1503,28 +1532,28 @@ export class Runtime implements RuntimePort {
     });
     return `\n[Still active: ${labels.join(', ')} — call org.wait to await more or org.retire to cancel]`;
   }
+  private emitWait(actor: Actor, pending: string[]): void {
+    this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending, ...(actor.waitMode ? { mode: actor.waitMode } : {}) } });
+  }
   private armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
     const pendingWait: string[] = [];
     const earlySettled: Actor[] = [];
     for (const target of waitActors) {
-      if (forceAwaitNext || ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
+      if ((forceAwaitNext && target.minion.status !== 'retired') || ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
       else earlySettled.push(target);
     }
+    // A replacement prompt is not a report from a peer in the previous wait.
+    clearWait(actor);
+    if (prompt !== undefined && senderId !== undefined) this.enqueue(senderId, actor.minion.id, prompt);
     if (pendingWait.length && !(waitMode === 'any' && earlySettled.length > 0)) {
-      if (prompt !== undefined && senderId !== undefined) this.enqueue(senderId, actor.minion.id, prompt);
       actor.waitingFor = new Set(pendingWait);
       actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pendingWait];
       actor.waitReported = new Set();
       actor.waitMode = waitMode === 'any' ? 'any' : undefined;
       actor.minion.status = 'waiting';
-      this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending: pendingWait, ...(waitMode === 'any' ? { mode: 'any' } : {}) } });
+      this.emitWait(actor, pendingWait);
       return;
     }
-    actor.waitingFor = undefined;
-    actor.waitTargets = undefined;
-    actor.waitReported = undefined;
-    actor.waitMode = undefined;
-    if (prompt !== undefined && senderId !== undefined) this.enqueue(senderId, actor.minion.id, prompt);
     const summaries = this.formatSettledReplies(earlySettled, actor.minion.id);
     const activeTag = this.formatStillActive(pendingWait);
     if (summaries.length) {
@@ -1548,10 +1577,7 @@ export class Runtime implements RuntimePort {
       return Boolean(peer && ACTIVE_WAIT_STATUSES.has(peer.minion.status));
     });
     const settledBy = [...new Set([...reported, ...settledPeers.map(peer => peer.minion.id)])];
-    waiter.waitingFor = undefined;
-    waiter.waitTargets = undefined;
-    waiter.waitReported = undefined;
-    waiter.waitMode = undefined;
+    clearWait(waiter);
     if (waiter.minion.status === 'retired' || waiter.suspended) return;
     this.emit({
       type: 'wait.settled',
@@ -1588,10 +1614,7 @@ export class Runtime implements RuntimePort {
         // Only wake the failed member's manager immediately; downstream waitFor peers stay asleep
         // while the manager retries, reconfigures, or retires the failed member.
         if (targetManagerId && waiter.minion.id !== targetManagerId) continue;
-        waiter.waitingFor = undefined;
-        waiter.waitTargets = undefined;
-        waiter.waitReported = undefined;
-        waiter.waitMode = undefined;
+        clearWait(waiter);
         if (waiter.minion.status !== 'retired' && !waiter.suspended) {
           if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
             this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
@@ -1747,10 +1770,7 @@ export class Runtime implements RuntimePort {
       // Keep org.wait intact for non-urgent system notices (like budget.warning while workers are still wrapping up)
       // so the coordinator doesn't wake prematurely before its awaited workers finish.
       if (from === 'user' || (from === 'system' && metadata?.keepWait !== true)) {
-        actor.waitingFor = undefined;
-        actor.waitTargets = undefined;
-        actor.waitReported = undefined;
-        actor.waitMode = undefined;
+        clearWait(actor);
       } else if (actor.waitingFor.delete(from)) {
         actor.waitReported?.add(from);
         if (actor.waitMode === 'any' || actor.waitingFor.size === 0) {

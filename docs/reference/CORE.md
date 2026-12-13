@@ -57,14 +57,15 @@ new Runtime({
 
 `Mailboxes` 为每个 minion 保存 FIFO 队列和双向连接集合。组织操作中的成员引用均支持按 ID 或唯一存活 `name` 解析。`connect` 建立双向边；`send` 只有发送者持有 `org.send` 且两端已连接才成功（`yield: true` 可令发送者在当前步结束后直接休眠，并自动附带 `touchedFiles` 变更摘要）。连接端点必须存在且 actor 至少管理一端（自己或后代）。收到本轮执行中的消息只入队，绝不重入同一 minion；wake 结束后下一轮消费。新增消息会唤醒 drive，使其他 minion 在并发槽空闲时立即运行。
 
-`maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
+`maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。预留并发槽后、取信前复核可调度状态；同批成员若已被改为等待则保留邮件、退回预占的 turn。取消等待且邮箱有消息时立即通知调度器使用空闲槽。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
 
 - **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief?, gate?, onCreated? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
 - **聚合等待、点对点返工与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `org.send` 发起返工并在同轮调用 `org.wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
 - **预载登记**：`SpawnOptions` 和继承它的 `SpawnTeamOptions` 支持宿主内部 `onCreated(id, index)`。所有校验通过后、发送首次消息前按输入次序同步登记，单人成员索引为 0。此回调只登记已经准备的状态，不做 I/O、不得抛错。不能在等待持久化的 `spawn` / `spawnTeam` 返回后才登记，因为成员可能已唤醒。
 - **按接收人结算**：每个成员只保留最新一轮文本回复及其接收人集合。同轮已收过该成员直接消息的接收人、已收到聚合回复的等待者和通过 `org.wait` 取走闲置成员回复的调用者，均不再重复领取该轮闲置回复；其他调用者仍能读取。新一轮替换回复，`resetHistory` 清除。快照 `lastReplies[id].recipients` 保存非空接收人集合；旧快照仅有 `delivered` 时保守沿用全局已读状态。
-- **等待环**：`org.wait` 与 `configure` 修改等待关系前，从可结束的依赖向内消解，`all` 要求所有分支可结束，`any` 只需一条出口。封闭环在改变等待状态前拒绝；批量创建仍有独立的前向引用和环检查。
-- **热重配与自动结算**：`configure(..., { contacts })` 替换非上级双向边并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持热重配 `brief`/`waitFor`/`waitMode`（自动连通新 `waitFor` 目标），并通过 `reconcileIdleWaiters` 自动结算已提前完工回到 `idle` 的目标，防止跨轮次永久等待死锁。
+- **等待环**：`spawnTeam`、`org.wait` 和 `configure` 共用等待图检查。沿反向依赖传播可结束状态，`all` 要求所有分支可结束，`any` 只需一条独立出口。封闭环在创建成员或修改门禁、等待状态之前拒绝。解析引用后，等待图校验耗时和空间均为 O(成员数 + 依赖边数)。管理关系仍禁止成环。
+- **热重配**：`configure(..., { contacts })` 替换可选双向边，保留直属上下级及任一端仍在依赖另一端的已有连接。重设 `waitFor` 自动连通新目标，按新一轮等待处理（默认 `all`）；已退役目标立即算作落定，提前完工的 `idle` 目标由 `reconcileIdleWaiters` 在调度空闲时结算。`waitFor: []` 取消等待，不丢弃邮箱内容。
+- **原地切换**：只传 `waitMode` 不重建等待，保留已收消息、已落定目标及未完成依赖，不重发启动消息。切为 `any` 且已有目标汇报或落定时立即结算；切为 `all` 需通过等待环检查。无活跃等待时单独传 `waitMode` 报错。
 
 ## 组织能力、延迟包与验收门禁
 

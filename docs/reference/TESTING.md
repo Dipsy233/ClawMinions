@@ -8,13 +8,13 @@
 
 `npm run build` 后运行 `node scripts/bench-scale.mjs`。可传入另一份已编译的 `dist` 路径作同机对照。脚本在临时目录生成数据并自动清理；每项耗时先预热一次，再取五轮中位数。覆盖 10 万小片段、10 万行读取、根目录命中且可跳过 1,056 个目录的搜索、2,100 字符输入重绘及 20 万事件分析。另用模拟适配器报告第二次相同搜索结果的请求字符数（不是计费 Token）。不设跨机器耗时断言，提前命中场景不代表全树扫描或端到端加速。
 
-## 1. 自动化测试清单（共 9 个文件 / 126 项测试）
+## 1. 自动化测试清单（共 9 个文件 / 128 项测试）
 
 测试通过 `npm run check`（`tsc --noEmit -p tsconfig.json` + `tsx --test tests/*.test.ts`）执行，全部用例基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**不需要真实 API Key**。测试名是检索精确行为的入口，不代表穷举所有外部服务商兼容性。
 
 | 测试文件 / 用例数 | 目标与主要覆盖边界 |
 | --- | --- |
-| [`tests/runtime.test.ts`](../../tests/runtime.test.ts) / 15 | 任意名称/别名递归团队；默认 `limits = 0`（不限规模/预算）与多级 `AcceptanceGate` 合并叠加；`spawn`/`configure` 拒绝未持有/不可转授权限放大；未连通发送与无关管理拒绝；活动期邮件留待下 turn 且跨成员并发；空闲不轮询与有限死锁唤醒；澄清续跑；显式成员/turn/token 预算；未授权 `invoke` 与透明状态；`resetHistory` `revision` 抵挡过期返回；live 配置与失败前 usage；事件与 aggregate 不双计；`contacts` 替换与 lifetime 退役额度；请求时别名记账；`waitFor` 环检测、失败建队门禁原子性、工具定义确定性排序、状态持久化合并与 `continueRun` 清理 `cacheWriteInputTokens` |
+| [`tests/runtime.test.ts`](../../tests/runtime.test.ts) / 17 | 任意名称/别名递归团队；默认 `limits = 0`（不限规模/预算）与多级 `AcceptanceGate` 合并叠加；`spawn`/`configure` 拒绝未持有/不可转授权限放大；未连通发送与无关管理拒绝；活动期邮件留待下 turn 且跨成员并发；空闲不轮询与有限死锁唤醒；澄清续跑；显式成员/turn/token 预算；未授权 `invoke` 与透明状态；`resetHistory` `revision` 抵挡过期返回；live 配置与失败前 usage；事件与 aggregate 不双计；`contacts` 双向必需连接保留与 lifetime 退役额度；保留进度的 `waitMode` 切换与批量建队竞速出口；请求时别名记账；`waitFor` 环检测、失败建队门禁原子性、工具定义确定性排序、状态持久化合并与 `continueRun` 清理 `cacheWriteInputTokens` |
 | [`tests/recovery.test.ts`](../../tests/recovery.test.ts) / 28 | 失败挂起/交还/`dead_letter`、子成员 `stalled`/`error_loop` 挂起唤醒上级而不误唤醒下游 `waitFor` 交付者、`max_steps` 未完结标记、并发多成员 `org.ask_user` 聚合与完整长回复 `lastReply` 跨进程水合、裁撤返还与 `recursive:true` 递归子树退役、预算收尾、暂停续跑、死锁名单；唤醒内实时预警与中途 `checkpoint`；`org.wait` 批量汇入/多级递归与叶子自动交付；`org.spawn_team` 默认小队互通（`linkPeers`）、公共航令 `brief` 静态前缀共享、点对点返工闭环（`org.send` + `org.wait`）、`waitFor` 自动建联与 `waitMode:"any"`、`start:"standby"`、`manager` 移交与退居二线预算路由；`Runtime.hydrate` + `continueRun`；KV 缓存 `0.2x` 预算加权；`org.configure` 保留 `parentId`/活跃 `waitFor` 与 `reconcileIdleWaiters`；`runtime.start`/根 `minion.spawn`/`user.question.interrupted`/`user.resume.answer`/`wait.settled`/`budget.tokens` 与非打断式 `sendFromUser` |
 | [`tests/model.test.ts`](../../tests/model.test.ts) / 31 | 四大原生协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP/SSE 往返、协议归一化、混编团队运行与跨步签名/推理重放；可读 wire 工具名与碰撞回退；用户自定义分级别名封装思考等级与 `requestOptions`；`tool.start` 预发信号与 `ModelErrorKind` 错误分类（含 `context_length` 超窗激进折叠自愈）；坏 JSON/未知工具反馈与 `repairJsonArguments` 修复；未知 alias/HTTP 诊断、HTML 错误页精简与凭据掩码；各协议长度截断用量记账与分块自愈；多模态 `contentParts` 往返；524/单次超时/`streamIdleTimeoutMs` 空闲假死重试与退避中断；`preflight`；部分历史/停滞/语义 `error_loop` 暂停；默认 `maxSteps=0` 不限步数、无 `brief` 同能力队友共享 `cacheKey` 与有界只读并发（`maxReadConcurrency`）+ 写屏障；固定步长/短历史稳定 `compactWireHistory` 与 `contextWindowTokens` 自适应阈值；静态 `buildSystemPrompt` + `buildStepContext`（含跨 wake/中途门禁变更保活 `messages[0]`、中途 `drainMessages` 保留同 wake 思维链前缀与一次性 `workspaceOverview`）；云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、SSE `ttftMs` 与 `prompt_cache_key` |
 | [`tests/workspace.test.ts`](../../tests/workspace.test.ts) / 12 | 临时文件原子写/精确与零复抄行范围编辑（含多 hunk 原始行号倒序批处理、插入/删除、批量索引与歧义行号定位）/区间读取与 `WorkspaceTracker` Delta Read 去重读（`force:true` 与改后失效）/CRLF 归一化与无换行末行/头尾截断；`workspace.search` 并发扫描、`glob` 筛选与扩展忽略目录（`.venv`/`target` 等）；shell ANSI/进度条输出清洗、超时/abort 与 Git 快速改动追踪；`buildWorkspaceOverview` 深度 2 布局概览；脏 tracked/staged/untracked 零重复拷贝 `git-shadow` 并发快照（含 CRLF 字节保真、`maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）保持 HEAD/branch/index；unborn Git、非 Git fallback、`noop`；`WorkspaceTracker` 跨成员与外部/shell 磁盘摘要 CAS 冲突拦截及 `workspace.shell` 改动文件门禁追踪 |
@@ -33,8 +33,9 @@
 每次修改代码后建议依次执行：
 
 ```powershell
-npm run check                                    # tsc 类型检查 + 126 项测试
+npm run check                                    # tsc 类型检查 + 128 项测试
 npm run build                                    # 编译 dist、复制提示词与打包单文件 bundle
+node scripts/bench-scale.mjs                     # 含 3,000 人链式 org.wait 校验，5 次取中位数；可传另一份 dist 路径对照
 npm run demo                                     # 确定性离线机制实验（single / dynamic / recursive）
 node dist/cli/index.js --help                    # 核对 CLI 帮助输出
 node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
