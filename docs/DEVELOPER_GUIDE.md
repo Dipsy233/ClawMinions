@@ -69,6 +69,7 @@
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)、[`.github/workflows/publish.yml`](../.github/workflows/publish.yml) | GitHub Actions 跨平台 CI 校验与带 Provenance 溯源的 npm 发布流水线 |
 | [`LICENSE`](../LICENSE) | MIT 开源协议文本 |
 | [`claw.config.example.json`](../claw.config.example.json) | 单文件模式可复制的配置模板（含 `planner`/`manager`/`worker` 别名及显式 `"ui"` 示例）；模型为占位值，默认不预设价格 |
+| [`scripts/bench-scale.mjs`](../scripts/bench-scale.mjs) | 构建后运行的离线性能基准，覆盖输出缓冲、大文件、提前命中搜索、输入重绘、重复工具结果及长日志分析 |
 | [`scripts/copy-assets.mjs`](../scripts/copy-assets.mjs) | 编译后递归复制 `src/prompts` 到 `dist/prompts` |
 | [`scripts/build-bundle.mjs`](../scripts/build-bundle.mjs) | 用 `esbuild` 生成零依赖单文件 ESM CLI 入口 `dist/bundle/clawminions.mjs` |
 | [`scripts/build-release.mjs`](../scripts/build-release.mjs) | 生成跨平台免安装发行包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz`（含 `clawminions.exe` 及示例模板） |

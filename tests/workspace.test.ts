@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, access, symlink } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
+import { BoundedText, buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
 import { createOrgCapabilities } from '../src/capabilities/org/index.js';
 import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
 import type { CapabilityContext } from '../src/core/types/index.js';
@@ -41,6 +41,18 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   await call('workspace.edit', { path: 'crlf.txt', oldText: 'alpha\nbeta', newText: 'alpha\nBETA' });
   assert.equal(await readFile(join(dir, 'crlf.txt'), 'utf8'), 'alpha\r\nBETA\r\ngamma\r\n');
   await writeFile(join(dir, 'large.txt'), 'HEAD-' + 'x'.repeat(10000) + '-TAIL');
+  for (const limit of [1, 2, 7, 32]) {
+    const bounded = new BoundedText(limit);
+    let full = '';
+    for (const part of ['abcdef', ...'0123456789'.repeat(10), 'x'.repeat(77), 'end']) {
+      full += part;
+      bounded.add(part);
+      const expected = full.length <= limit ? full : full.slice(0, Math.ceil(limit / 2))
+        + `\n\n[... ${full.length - limit} characters omitted ...]\n` + full.slice(full.length - Math.floor(limit / 2))
+        + '\n[Output truncated. hint]';
+      assert.equal(bounded.text('hint'), expected);
+    }
+  }
   const output = text(await call('workspace.read', { path: 'large.txt' }));
   assert.ok(output.length < 1500); assert.match(output, /HEAD/); assert.match(output, /TAIL/); assert.match(output, /truncat/i);
   const listed = await call('workspace.list', {}) as Record<string, unknown>;
@@ -422,6 +434,8 @@ test('shell strips ANSI/progress noise, uses fast Git tracking in Git repos, sea
   ));
   const found = await as('m1')('workspace.search', { pattern: 'HIT_', glob: '*.ts' }) as { count: number; matches: string };
   assert.equal(found.count, 8);
+  const first = await as('m1')('workspace.search', { pattern: 'HIT_', glob: '*.ts', maxMatches: 2 });
+  assert.deepEqual(first, { matches: found.matches.split('\n').slice(0, 2).join('\n') + '\n', count: 2, truncated: true });
   assert.match(found.matches, /pkg\/f00\.ts:1:/);
   assert.match(found.matches, /pkg\/f35\.ts:1:/);
 

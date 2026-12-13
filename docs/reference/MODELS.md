@@ -237,7 +237,9 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 这里只使用 id/from/timestamp/content，不注入 metadata/to。每次模型请求通过 `buildSystemPrompt` 在历史前临时组装**静态共享优先**的 `messages[0]`（跨步骤且跨多轮 wake 字节级稳定：门禁快照由 `Runtime` 在成员历史起点冻结为 `initialAcceptanceGate`，中途或跨 wake 变更的门禁与一次性深度 2 `workspaceOverview` 均经 `buildStepContext` 以 Append-Only 方式附于尾态，绝不改写 `messages[0]`；同时 `OpenAIAdapter` 在计算本轮思维链重放边界时跳过紧跟 `role:'tool'` 的中途 `drainMessages` 注入消息，防止中途预警/来信剥离同 wake 已缓存的推理块而击穿云端 KV Prefix Cache）。
 
-当单成员历史总字符数超过 **200,000 字符（约 55k+ Tokens）**时，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
+单成员历史默认折叠阈值为 **200,000 字符**；适配器提供 `contextWindowTokens` 时使用 `max(16000, floor(contextWindowTokens × 2.2))`。超过阈值后，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
+
+在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`workspace.read` 保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时，仅在激进折叠（保留最近两条）能进一步减少请求历史字符且仍有步骤额度时重试一次。
 
 每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
 

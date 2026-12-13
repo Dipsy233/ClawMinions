@@ -1,0 +1,82 @@
+// Run after npm run build. Optional argument: a second checkout's dist/ directory.
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const dist = resolve(process.argv[2] ?? 'dist');
+const load = file => import(pathToFileURL(join(dist, file)).href);
+const { BoundedText, createWorkspaceCapabilities, readWorkspaceSlice } = await load('capabilities/workspace/index.js');
+const { analyzeRun } = await load('cli/trace.js');
+const workspace = await mkdtemp(join(tmpdir(), 'claw-scale-'));
+const signal = new AbortController().signal;
+async function measure(label, run) {
+  await run();
+  const samples = [];
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    await run();
+    samples.push(performance.now() - start);
+  }
+  console.log(`${label}: ${samples.sort((a, b) => a - b)[2].toFixed(2)} ms (median of 5)`);
+}
+try {
+  const line = 'row 数据 123456789\n';
+  const body = line.repeat(100_000);
+  await writeFile(join(workspace, 'rows.txt'), body);
+  await measure('bounded output, 100k fragments', () => {
+    const output = new BoundedText(16000);
+    for (let i = 0; i < 100_000; i++) output.add(line);
+    assert.ok(output.text().startsWith(body.slice(0, 8000)) && output.text().includes(body.slice(-8000)));
+    assert.equal(output.totalChars, body.length);
+  });
+  await measure('readWorkspaceSlice, 100k lines', async () => {
+    const slice = await readWorkspaceSlice(workspace, { path: 'rows.txt' }, { signal });
+    assert.equal(slice.endLine, 100_000);
+    assert.ok(slice.content.includes('100000| row 数据'));
+  });
+  const root = join(workspace, 'tree');
+  await mkdir(root);
+  await writeFile(join(root, 'index.txt'), 'needle\n');
+  for (let i = 0; i < 32; i++) {
+    await Promise.all(Array.from({ length: 32 }, (_, j) => mkdir(join(root, `group-${i}`, `leaf-${j}`), { recursive: true })));
+  }
+  const search = createWorkspaceCapabilities().find(c => c.name === 'workspace.search');
+  await measure('search, root hit before 1056 directories, maxMatches=1', async () => {
+    const result = await search.execute({ pattern: 'needle', path: 'tree', maxMatches: 1 }, { workspace, signal });
+    assert.equal(result.matches, 'tree/index.txt:1: needle\n');
+  });
+  const { createStyler, resolveSkin } = await load('tui/index.js');
+  const { LineEditor } = await load('tui/term/keys.js');
+  const { initialView } = await load('tui/model/view-model.js');
+  const { renderLiveRegion } = await load('tui/ui/inline.js');
+  const skin = resolveSkin({}, { NO_COLOR: '1' });
+  const styler = createStyler(skin, { NO_COLOR: '1' });
+  const editor = new LineEditor();
+  editor.set('任务 abc '.repeat(300));
+  const view = initialView();
+  await measure('inline redraw, 2100-character input', () => {
+    const region = renderLiveRegion(view, skin, styler, 100, { editor, frame: 0, toast: '', ctrlCArmed: false, canStart: true });
+    assert.ok(region.lines[region.cursor.row].endsWith('任务 abc '));
+  });
+  const { LlmRunner } = await load('runners/llm-loop/index.js');
+  let requests = 0;
+  const runner = new LlmRunner({ complete: async ({ messages }) => {
+    requests++;
+    if (requests === 3) console.log(`repeated search, second result on wire: ${messages.at(-1).content.length} chars`);
+    const toolCalls = requests < 3 ? [{ name: 'workspace.search', id: `s${requests}`, arguments: '{"pattern":"row"}' }] : [];
+    return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
+  } });
+  const result = await runner.run({ workspace, signal, history: [], messages: [], capabilities: [search],
+    minion: { id: 'm', model: 'offline', name: 'm', instructions: '', capabilities: [] },
+    emit() {}, invoke: async () => body.slice(0, 16000),
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(requests, 3);
+  const event = JSON.stringify({ type: 'model.retry', timestamp: '2026-01-01T00:00:00Z' }) + '\n';
+  await writeFile(join(workspace, 'events.jsonl'), event.repeat(200_000));
+  await measure('trace, 200k events', async () => assert.equal((await analyzeRun(workspace)).totals.retries, 200_000));
+} finally {
+  await rm(workspace, { recursive: true, force: true });
+}

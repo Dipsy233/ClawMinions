@@ -17,12 +17,19 @@ export class BoundedText {
     const need = half - this.head.length;
     if (need > 0) { this.head += text.slice(0, need); text = text.slice(need); }
     const tailSize = Math.floor(this.limit / 2);
-    this.tail = tailSize > 0 ? (this.tail + text).slice(-tailSize) : '';
+    if (!tailSize || !text) return;
+    // Trim in blocks: slicing every tiny append repeatedly flattens the entire tail.
+    if (text.length >= tailSize) this.tail = text.slice(-tailSize);
+    else {
+      this.tail += text;
+      if (this.tail.length >= 2 * tailSize) this.tail = this.tail.slice(-tailSize);
+    }
   }
   get truncated(): boolean { return this.totalChars > this.limit; }
   text(guidance = 'Narrow the requested range, filter output, or redirect to a file and read selected lines.'): string {
     if (!this.truncated) return this.head + this.tail;
-    return `${this.head}\n\n[... ${this.totalChars - this.limit} characters omitted ...]\n${this.tail}\n[Output truncated. ${guidance}]`;
+    const tail = this.tail.slice(-Math.floor(this.limit / 2));
+    return `${this.head}\n\n[... ${this.totalChars - this.limit} characters omitted ...]\n${tail}\n[Output truncated. ${guidance}]`;
   }
 }
 
@@ -546,17 +553,19 @@ export class WorkspaceTracker {
 }
 
 export function matchesPathPattern(relPosixPath: string, rawPattern: string): boolean {
-  const rel = relPosixPath.replace(/\\/g, '/').replace(/^\.\//, '');
+  return compilePathPattern(rawPattern)(relPosixPath.replace(/\\/g, '/').replace(/^\.\//, ''));
+}
+
+function compilePathPattern(rawPattern: string): (rel: string) => boolean {
   const pat = rawPattern.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '').replace(/\/+$/, '');
-  if (!pat || pat === '.' || pat === '**') return true;
+  if (!pat || pat === '.' || pat === '**') return () => true;
   const flags = process.platform === 'win32' ? 'i' : '';
   if (!pat.includes('*') && !pat.includes('?')) {
-    if (flags) {
-      const lowerRel = rel.toLowerCase();
-      const lowerPat = pat.toLowerCase();
-      return lowerRel === lowerPat || lowerRel.startsWith(`${lowerPat}/`);
-    }
-    return rel === pat || rel.startsWith(`${pat}/`);
+    const prefix = flags ? pat.toLowerCase() : pat;
+    return rel => {
+      const name = flags ? rel.toLowerCase() : rel;
+      return name === prefix || name.startsWith(`${prefix}/`);
+    };
   }
   const regexBody = pat
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
@@ -570,7 +579,8 @@ export function matchesPathPattern(relPosixPath: string, rawPattern: string): bo
     .replace(/__GLOBSTAR_LEAD__/g, '(?:.+/)?')
     .replace(/__GLOBSTAR_TAIL__/g, '(?:/.*)?')
     .replace(/__GLOBSTAR_ANY__/g, '.*');
-  return new RegExp(`^${regexBody}$`, flags).test(rel);
+  const re = new RegExp(`^${regexBody}$`, flags);
+  return rel => re.test(rel);
 }
 
 export function isPathAllowedByScope(relPosixPath: string, writablePaths: string[]): boolean {
@@ -1151,19 +1161,37 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         const info = await stat(filePath).catch(() => null);
         if (!info || !info.isFile() || info.size > MAX_SEARCH_FILE_BYTES) return [];
         const buf = await readFile(filePath, { signal: ctx.signal }).catch(() => null);
+        checkAbort(ctx.signal);
         if (!buf || buf.subarray(0, 4096).includes(0)) return [];
-        const lines = buf.toString('utf8').split('\n');
+        const body = buf.toString('utf8');
+        if (args.regex !== true && !matcher(body)) return [];
+        const lines = body.split('\n');
         const hits: string[] = [];
         for (let i = 0; i < lines.length; i++) {
           const text = lines[i]!.replace(/\r$/, '');
           if (!matcher(text)) continue;
           const clipped = text.length > 300 ? `${text.slice(0, 300)}…` : text;
           hits.push(`${rel}:${i + 1}: ${clipped}\n`);
-          if (hits.length >= maxMatches) break;
+          if (hits.length >= maxMatches - count) break;
         }
         return hits;
       };
-      const collectFiles = async (directory: string, out: Array<{ full: string; rel: string }>): Promise<void> => {
+      const matchesGlob = globFilter && compilePathPattern(globFilter);
+      const pending: Array<{ full: string; rel: string }> = [];
+      const flush = async (): Promise<void> => {
+        if (!pending.length) return;
+        checkAbort(ctx.signal);
+        const batch = await Promise.all(pending.map(({ full, rel }) => scanFileLines(full, rel)));
+        pending.length = 0;
+        // Commit in traversal order regardless of read completion order.
+        for (const hits of batch) {
+          for (const line of hits) {
+            output.add(line);
+            if (++count >= maxMatches) { limitHit = true; return; }
+          }
+        }
+      };
+      const walk = async (directory: string): Promise<void> => {
         const subdirs: string[] = [];
         for await (const entry of await opendir(directory)) {
           checkAbort(ctx.signal);
@@ -1174,39 +1202,28 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
             if (!IGNORED_TREE_DIRS.has(comparableName)) subdirs.push(full);
           } else if (entry.isFile()) {
             const rel = path.relative(workspaceRoot, full).split(path.sep).join('/');
-            if (!globFilter || matchesPathPattern(rel, globFilter)) out.push({ full, rel });
+            if (matchesGlob && !matchesGlob(rel)) continue;
+            pending.push({ full, rel });
+            if (pending.length >= MAX_SEARCH_CONCURRENCY) await flush();
+            if (limitHit) return;
           }
         }
-        for (const sub of subdirs) await collectFiles(sub, out);
+        // Check this directory before descending; batch small sibling leaves together.
+        if (subdirs.length) await flush();
+        for (const sub of subdirs) {
+          if (limitHit) return;
+          await walk(sub);
+        }
       };
       const targetInfo = await stat(root).catch(error => notFound(error, rawPath));
       if (targetInfo.isFile()) {
         const rel = path.relative(workspaceRoot, root).split(path.sep).join('/');
-        if (!globFilter || matchesPathPattern(rel, globFilter)) {
-          for (const line of await scanFileLines(root, rel)) {
-            output.add(line);
-            count++;
-            if (count >= maxMatches) { limitHit = true; break; }
-          }
-        }
+        if (!matchesGlob || matchesGlob(rel)) pending.push({ full: root, rel });
       } else if (targetInfo.isDirectory()) {
-        const candidates: Array<{ full: string; rel: string }> = [];
-        await collectFiles(root, candidates);
-        // Process in bounded concurrent chunks so results stay deterministic and stop early on maxMatches.
-        for (let offset = 0; offset < candidates.length && !limitHit; offset += MAX_SEARCH_CONCURRENCY) {
-          checkAbort(ctx.signal);
-          const chunk = candidates.slice(offset, offset + MAX_SEARCH_CONCURRENCY);
-          const batchHits = await Promise.all(chunk.map(item => scanFileLines(item.full, item.rel)));
-          for (const hits of batchHits) {
-            for (const line of hits) {
-              output.add(line);
-              count++;
-              if (count >= maxMatches) { limitHit = true; break; }
-            }
-            if (limitHit) break;
-          }
-        }
+        await walk(root);
       }
+      await flush();
+      checkAbort(ctx.signal);
       return {
         matches: output.text('Narrow path or pattern to see fewer matches.'),
         count,

@@ -17,6 +17,7 @@ export class TelemetrySource implements RunSource {
   private readonly decoder = new StringDecoder('utf8');
   private stateMtime = 0;
   private timer?: NodeJS.Timeout;
+  private generation = 0;
 
   constructor(
     runDir: string,
@@ -31,46 +32,68 @@ export class TelemetrySource implements RunSource {
   }
 
   async start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void> {
+    this.stop();
+    const generation = this.generation;
     const tick = async () => {
-      await this.readEvents(onEvent);
-      if (onState) await this.readState(onState);
+      await this.readEvents(onEvent, generation);
+      if (onState && generation === this.generation) await this.readState(onState, generation);
+    };
+    // Schedule only after the preceding read finishes, even on slow disks.
+    const schedule = () => {
+      if (generation !== this.generation) return;
+      this.timer = setTimeout(() => { void tick().then(schedule, schedule); }, this.pollMs);
     };
     await tick();
-    this.timer = setInterval(() => { void tick().catch(() => undefined); }, this.pollMs);
+    schedule();
   }
 
   stop(): void {
-    clearInterval(this.timer);
+    this.generation++;
+    clearTimeout(this.timer);
   }
 
-  private async readEvents(onEvent: (e: RawEvent) => void): Promise<void> {
+  private async readEvents(onEvent: (e: RawEvent) => void, generation: number): Promise<void> {
     const file = join(this.runDir, 'events.jsonl');
     const info = await stat(file).catch(() => undefined);
-    if (!info || info.size <= this.offset) return;
+    if (!info || generation !== this.generation) return;
+    if (info.size < this.offset) {
+      this.offset = 0;
+      this.buffer = '';
+      this.decoder.end();
+    }
+    if (info.size === this.offset) return;
     const handle = await open(file, 'r');
     try {
-      const length = info.size - this.offset;
-      const chunk = Buffer.alloc(length);
-      await handle.read(chunk, 0, length, this.offset);
-      this.offset = info.size;
-      this.buffer += this.decoder.write(chunk);
+      const chunk = Buffer.allocUnsafe(Math.min(64 * 1024, info.size - this.offset));
+      while (this.offset < info.size && generation === this.generation) {
+        const length = Math.min(chunk.length, info.size - this.offset);
+        const { bytesRead } = await handle.read(chunk, 0, length, this.offset);
+        if (!bytesRead || generation !== this.generation) break;
+        this.offset += bytesRead;
+        const lines = this.decoder.write(chunk.subarray(0, bytesRead)).split('\n');
+        lines[0] = this.buffer + lines[0]!;
+        this.buffer = lines.pop()!;
+        for (const line of lines) {
+          if (generation !== this.generation) return;
+          if (!line.trim()) continue;
+          try { onEvent(JSON.parse(line) as RawEvent); } catch { /* skip malformed line */ }
+        }
+      }
     } finally {
       await handle.close();
     }
-    const lines = this.buffer.split('\n');
-    this.buffer = lines.pop() ?? '';
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      try { onEvent(JSON.parse(line) as RawEvent); } catch { /* skip partial line */ }
-    }
   }
 
-  private async readState(onState: (state: unknown) => void): Promise<void> {
+  private async readState(onState: (state: unknown) => void, generation: number): Promise<void> {
     const file = join(this.runDir, 'state.json');
     const info = await stat(file).catch(() => undefined);
     if (!info || info.mtimeMs === this.stateMtime) return;
-    this.stateMtime = info.mtimeMs;
-    try { onState(JSON.parse(await readFile(file, 'utf8'))); } catch { /* mid-rename */ }
+    try {
+      const state = JSON.parse(await readFile(file, 'utf8'));
+      if (generation !== this.generation) return;
+      onState(state);
+      this.stateMtime = info.mtimeMs;
+    } catch { /* retry incomplete snapshots on the next poll */ }
   }
 }
 

@@ -197,6 +197,28 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
   assert.deepEqual(events, ['stalled']);
   assert.match(result.history?.filter(m => m.role === 'tool')[1]?.content ?? '', /same call and same result/);
   assert.match(result.history?.at(-1)?.content ?? '', /paused/);
+
+  // A wire-only reference must not suppress execution or lose the last visible copy after folding.
+  const large = 'payload'.repeat(1500);
+  let invoked = 0;
+  const repeatedCtx = context(async () => ++invoked === 3 ? 'changed' : large);
+  repeatedCtx.capabilities = [{ ...repeatedCtx.capabilities[0]!, name: 'workspace.search', readOnly: true }];
+  const wires: string[][] = [];
+  const repeatRunner = new LlmRunner({
+    contextWindowTokens: () => 6000,
+    complete: async ({ messages }) => {
+      wires.push(messages.filter(m => m.role === 'tool').map(m => m.content!));
+      const toolCalls = wires.length <= 5 ? [{ name: 'workspace.search', arguments: '{}', id: `s${wires.length}` }] : [];
+      return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
+  });
+  const full = await repeatRunner.run(repeatedCtx);
+  assert.equal(invoked, 5);
+  assert.match(wires[2]![1]!, /Identical result to s1/);
+  assert.equal(wires[3]![2], 'changed');
+  assert.match(wires[4]![0]!, /folded/);
+  assert.ok(wires[4]![1]!.includes(large));
+  assert.ok(full.history!.filter(m => m.role === 'tool')[1]!.content!.includes(large));
 });
 
 test('runner starts no model request once the runtime asks it to yield', async () => {
@@ -1558,6 +1580,11 @@ test('compactWireHistory stabilizes short-history cutoff, LlmRunner recovers fro
   const firstWireSize = JSON.stringify(seenBodies[0]!.body.input).length;
   const retryWireSize = JSON.stringify(seenBodies[1]!.body.input).length;
   assert.ok(retryWireSize < firstWireSize, 'retry after context_length error must send aggressively compacted wire history');
+  let attempts = 0;
+  const tooSmall = new LlmRunner({ complete: async () => { attempts++; throw new Error('context_length_exceeded'); } });
+  const failed = await tooSmall.run(context(async () => ({})));
+  assert.match(failed.error ?? '', /context_length_exceeded/);
+  assert.equal(attempts, 1, 'no identical retry if nothing can be folded');
   const completeEvent = events.find(e => e.type === 'model.complete');
   assert.equal(typeof completeEvent?.data?.ttftMs, 'number', 'model.complete should record ttftMs from SSE');
   assert.ok((completeEvent?.data?.ttftMs as number) >= 10);

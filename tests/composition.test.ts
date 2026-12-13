@@ -369,7 +369,13 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   ];
   await writeFile(join(dir, 'events.jsonl'), `${events.map(e => JSON.stringify(e)).join('\n')}\n`, 'utf8');
   await writeFile(join(dir, 'state.json'), JSON.stringify({ runId: 'run-t1', status: 'completed', minions: [{ id: 'minion-0', name: 'initial', model: 'm' }] }), 'utf8');
+  const summary = { runId: 'run-t1', modelRequests: 2, usage: { totalTokens: 7700 }, estimatedCost: 0.015, savedCacheCost: 0 };
+  await writeFile(join(dir, 'summary.json'), JSON.stringify(summary));
   const report = await analyzeRun(dir);
+  assert.match(renderTraceText(report), /Estimated cost: \$0\.015000/);
+  assert.match(renderTraceHtml(report), /cache savings \$0\.000000/);
+  await writeFile(join(dir, 'summary.json'), JSON.stringify({ ...summary, runId: 'other' }));
+  assert.equal((await analyzeRun(dir)).totals.estimatedCost, undefined);
   assert.equal(report.status, 'completed');
   assert.equal(report.bottlenecks[0]?.step, 2);
   assert.equal(report.cacheDrops.length, 1, 'drop from 2500 -> 500 must be flagged');
@@ -399,6 +405,21 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   assert.equal(ncReport.totals.cacheHitRate, null);
   assert.match(renderTraceText(ncReport), /cached=- \| uncachedIn=1,500/);
   assert.match(renderTraceText(ncReport), /cloud provider did not report cache usage/);
+
+  // Out-of-order timestamps, stable ties and no final newline; no state.json needed.
+  const steps = [9, 10, 10, 5, 20, 1, 30].map((durationMs, i) => JSON.stringify({
+    type: 'model.complete', timestamp: iso(100 - i), durationMs, minionId: 'm',
+    usage: { inputTokens: 2000, outputTokens: 1, totalTokens: 2001, cachedInputTokens: i === 0 ? 1500 : 0 },
+  }));
+  const file = join(dirNoCache, 'events.jsonl');
+  await writeFile(file, steps.join('\r\n'));
+  const outOfOrder = await analyzeRun(dirNoCache);
+  assert.equal(outOfOrder.wallMs, 6);
+  assert.equal(outOfOrder.cacheDrops.length, 1, 'sustained zero cache is one drop');
+  assert.equal(outOfOrder.minions[0]!.spans[0]!.startMs, 0);
+  assert.deepEqual(outOfOrder.bottlenecks.map(b => b.step), [7, 5, 2, 3, 1]);
+  await writeFile(file, '\nnot JSON\n');
+  await assert.rejects(analyzeRun(dirNoCache), /events\.jsonl:2/);
 });
 
 test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifies requiredFiles, forbiddenPatterns, protectedPaths, and command on org.complete', async t => {

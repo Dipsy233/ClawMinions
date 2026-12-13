@@ -96,12 +96,15 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 | `--dashboard` | 以全屏四面板看板启动（替代默认的 `inline` 对话流） |
 | `--dump <view>` | 跑完/加载后向 stdout 输出单次静态渲染并退出 0；支持 `inline`、`chat`、`tree`、`stats`、`diff`、`receipt` |
 
+`TelemetrySource` 串行轮询，按实际读取字节推进偏移，每块最多 64 KiB，跨块保留未完成的 UTF-8 字符和 JSON 行；文件缩短后从头读，已展示的事件不会自动清空。状态解析失败将在下轮重试。
+
 `TelemetrySource` 为只读观察器，不提供 `reply`/`followUp`/`sendNote` 接口；处于 `waiting` 或 `completed` 的历史运行在提示栏给出对应的 `clawminions resume ...` 命令，而非在 `watch` 内直接输入。
 
 ## 4. 双布局与交互操作
 
 ### 4.1 默认 `inline` 布局（`src/tui/ui/inline.ts`）
 
+- **输入与历史**：光标前的可见区域按字素逆向计算，不会在左侧省略号处拆开 emoji。历史记录保存提交正文而非粘贴占位符；调回历史时重新折叠长内容，返回草稿时恢复草稿自己的粘贴内容。
 - **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏（显示状态、耗时、费用、预算%、最近一次请求输出速率 `t/s` 与云端缓存命中率）。
 - **输入与状态行为**：
   - `idle`（零参数待命进入）：回车调用 `source.startGoal` 启动首轮任务（首帧前不创建 `.claw/runs/` 空目录）；

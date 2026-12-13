@@ -1,5 +1,8 @@
+import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
+import { createInterface } from 'node:readline';
 import { dirname, join, resolve } from 'node:path';
+import type { LedgerSummary } from '../adapters/telemetry/index.js';
 import type { JsonObject, Minion, RuntimeEvent } from '../core/types/index.js';
 
 export interface TraceSpan {
@@ -63,6 +66,8 @@ export interface TraceReport {
   speedup: number;
   maxConcurrent: number;
   totals: {
+    estimatedCost?: number;
+    savedCacheCost?: number;
     requests: number;
     failedRequests: number;
     retries: number;
@@ -109,32 +114,20 @@ const tsMs = (value: string | undefined): number => {
 };
 
 export async function analyzeRun(runDir: string): Promise<TraceReport> {
-  const raw = await readFile(join(runDir, 'events.jsonl'), 'utf8');
-  const events: Array<RuntimeEvent & { runId?: string }> = raw
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-    .map(line => JSON.parse(line) as RuntimeEvent & { runId?: string });
-  if (!events.length) throw new Error(`No events found in ${join(runDir, 'events.jsonl')}`);
+  const file = join(runDir, 'events.jsonl');
+  let firstEvent: (RuntimeEvent & { runId?: string }) | undefined;
+  let t0 = Infinity;
+  let tEnd = 0;
 
   const state = await readOptionalJson<{ status?: string; minions?: Minion[]; runId?: string }>(join(runDir, 'state.json'));
   const stateMinions = new Map<string, Minion>();
   for (const m of state?.minions ?? []) stateMinions.set(m.id, m);
 
-  const timestamps = events.map(e => tsMs(e.timestamp)).filter(t => t > 0);
-  const t0 = timestamps.length ? Math.min(...timestamps) : 0;
-  const tEnd = timestamps.length ? Math.max(...timestamps) : t0;
-  const rel = (t?: string): number => {
-    const ms = tsMs(t);
-    return ms > 0 ? Math.max(0, ms - t0) : 0;
-  };
-
   const byId = new Map<string, MinionTrace>();
-  const ensure = (id: string, event: RuntimeEvent): MinionTrace => {
+  const ensure = (id: string, event: RuntimeEvent, now: number): MinionTrace => {
     let entry = byId.get(id);
     if (!entry) {
       const meta = stateMinions.get(id);
-      const now = rel(event.timestamp);
       entry = {
         id,
         name: meta?.name ?? id,
@@ -159,7 +152,6 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       };
       byId.set(id, entry);
     } else {
-      const now = rel(event.timestamp);
       entry.firstMs = Math.min(entry.firstMs, now);
       entry.lastMs = Math.max(entry.lastMs, now);
       if (!entry.model && event.model) entry.model = event.model;
@@ -192,10 +184,30 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let reasoningTokens = 0;
   let ttftSumMs = 0;
   let ttftCount = 0;
-  let wallMs = Math.max(1, tEnd - t0);
+  let lineNumber = 0;
+  const input = createReadStream(file, { encoding: 'utf8' });
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      lineNumber++;
+      if (!line.trim()) continue;
+      let event: RuntimeEvent & { runId?: string };
+      try { event = JSON.parse(line); }
+      catch { throw new Error(`Invalid JSON at ${file}:${lineNumber}`); }
+      firstEvent ??= event;
+      observe(event);
+    }
+  } finally {
+    input.destroy();
+  }
+  if (!firstEvent) throw new Error(`No events found in ${file}`);
 
-  for (const event of events) {
-    const endMs = rel(event.timestamp);
+  function observe(event: RuntimeEvent): void {
+    const endMs = Math.max(0, tsMs(event.timestamp));
+    if (endMs) {
+      t0 = Math.min(t0, endMs);
+      tEnd = Math.max(tEnd, endMs);
+    }
     const id = event.minionId;
     const type = event.type;
     if (type === 'runtime.complete') status = 'completed';
@@ -204,8 +216,12 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     if (type.includes('error') || type.includes('failed')) errors++;
     if (type === 'model.retry') retries++;
 
-    if (!id || id === 'user' || id === 'system') continue;
-    const m = ensure(id, event);
+    if (!id || id === 'user' || id === 'system') return;
+    const m = ensure(id, event, endMs);
+    if (type === 'minion.spawn' && !stateMinions.has(id)) {
+      if (typeof event.data?.name === 'string') m.name = event.data.name;
+      if (typeof event.data?.model === 'string') m.model = event.data.model;
+    }
     if (type === 'minion.spawn' && typeof event.data?.parentId === 'string') {
       m.parentId = event.data.parentId;
     }
@@ -218,7 +234,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       active.delete(id);
       const startMs = wakeStarts.get(id) ?? Math.max(0, endMs - (event.durationMs ?? 0));
       wakeStarts.delete(id);
-      m.spans.push({ kind: 'wake', startMs, endMs, label: 'wake', detail: `${((endMs - startMs) / 1000).toFixed(1)}s` });
+      m.spans.push({ kind: 'wake', startMs, endMs, label: 'wake', detail: '' });
     }
     if (type === 'model.complete' || type === 'model.error') {
       const dur = event.durationMs ?? 0;
@@ -271,18 +287,22 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         if (prev !== undefined && prev >= 1000 && cachedTok < prev * 0.8) {
           cacheDrops.push({ minionId: id, minionName: m.name, step, prevCached: prev, currCached: cachedTok });
         }
-        if (cachedTok > 0) prevCachedByMinion.set(id, cachedTok);
+        prevCachedByMinion.set(id, cachedTok);
       }
-      bottlenecks.push({
-        minionId: id,
-        minionName: m.name,
-        step,
-        durationMs: dur,
-        ...(ttftMs === undefined ? {} : { ttftMs }),
-        sharePct: 0,
-        tokens: totTok,
-        cachedInputTokens: cachedTok,
-      });
+      if (bottlenecks.length < 5 || dur > bottlenecks[4]!.durationMs) {
+        bottlenecks.push({
+          minionId: id,
+          minionName: m.name,
+          step,
+          durationMs: dur,
+          ...(ttftMs === undefined ? {} : { ttftMs }),
+          sharePct: 0,
+          tokens: totTok,
+          cachedInputTokens: cachedTok,
+        });
+        bottlenecks.sort((a, b) => b.durationMs - a.durationMs);
+        if (bottlenecks.length > 5) bottlenecks.pop();
+      }
       m.spans.push({
         kind: 'model',
         startMs,
@@ -291,7 +311,6 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
         detail: `${(dur / 1000).toFixed(1)}s${ttftMs !== undefined ? ` (ttft ${fmtSec(ttftMs)})` : ''} | tok=${totTok}${cachedTok ? ` cached=${cachedTok}` : ''}`,
         failed,
       });
-      wallMs = Math.max(wallMs, endMs);
     }
     if (type === 'tool.complete' || type === 'tool.error') {
       const dur = event.durationMs ?? 0;
@@ -314,9 +333,25 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     }
   }
 
-  for (const b of bottlenecks) b.sharePct = wallMs > 0 ? Number(((b.durationMs / wallMs) * 100).toFixed(1)) : 0;
-  bottlenecks.sort((a, b) => b.durationMs - a.durationMs);
+  // Normalize once after EOF: timestamps need not be monotonically increasing.
+  const wallMs = Math.max(1, tEnd - t0);
+  const relative = (ms: number) => Math.max(0, ms - t0);
+  for (const m of byId.values()) {
+    m.firstMs = relative(m.firstMs);
+    m.lastMs = relative(m.lastMs);
+    for (const span of m.spans) {
+      span.startMs = relative(span.startMs);
+      span.endMs = relative(span.endMs);
+      if (span.kind === 'wake') span.detail = `${((span.endMs - span.startMs) / 1000).toFixed(1)}s`;
+    }
+  }
+  for (const b of bottlenecks) b.sharePct = Number(((b.durationMs / wallMs) * 100).toFixed(1));
 
+  const runId = state?.runId ?? firstEvent.runId;
+  // Use the original per-request pricing, never today's profile prices.
+  const ledger = await readOptionalJson<LedgerSummary>(join(runDir, 'summary.json'));
+  const matches = ledger && ledger.runId === runId && (!firstEvent.runId || firstEvent.runId === runId)
+    && ledger.modelRequests === requests && ledger.usage?.totalTokens === totalTokens;
   const minions = [...byId.values()].sort((a, b) => a.firstMs - b.firstMs || a.id.localeCompare(b.id));
   const uncachedInputTokens = Math.max(0, inputTokens - cachedInputTokens - cacheWriteInputTokens);
   const cacheHitRate = cacheReported && inputTokens > 0
@@ -327,7 +362,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     : null;
   const avgTtftMs = ttftCount > 0 ? Math.round(ttftSumMs / ttftCount) : null;
   return {
-    runId: state?.runId ?? events[0]!.runId ?? 'unknown',
+    runId: runId ?? 'unknown',
     directory: runDir,
     status,
     wallMs,
@@ -336,12 +371,14 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     speedup: wallMs > 0 ? Number((modelMs / wallMs).toFixed(2)) : 0,
     maxConcurrent: Math.max(1, maxConcurrent),
     totals: {
+      ...(matches && typeof ledger.estimatedCost === 'number' && Number.isFinite(ledger.estimatedCost) ? { estimatedCost: ledger.estimatedCost } : {}),
+      ...(matches && typeof ledger.savedCacheCost === 'number' && Number.isFinite(ledger.savedCacheCost) ? { savedCacheCost: ledger.savedCacheCost } : {}),
       requests, failedRequests, retries, tools, errors,
       inputTokens, outputTokens, totalTokens, cachedInputTokens, cacheWriteInputTokens,
       uncachedInputTokens, reasoningTokens, cacheReported, cacheHitRate, lastCacheHitRate, avgTtftMs,
     },
     minions,
-    bottlenecks: bottlenecks.slice(0, 5),
+    bottlenecks,
     cacheDrops,
   };
 }
@@ -363,6 +400,8 @@ function asciiLane(spans: TraceSpan[], wallMs: number, width = 56): string {
   return cells.join('');
 }
 
+const usd = (amount?: number): string => amount === undefined ? '-' : `$${amount.toFixed(6)}`;
+
 export function renderTraceText(report: TraceReport): string {
   const t = report.totals;
   const hitPair = t.cacheHitRate !== null
@@ -377,6 +416,7 @@ export function renderTraceText(report: TraceReport): string {
     `Acc  : reqs=${t.requests} (failed=${t.failedRequests}, retries=${t.retries}) | tools=${t.tools} | errors=${t.errors}`,
     `Cheap: total=${t.totalTokens.toLocaleString()} (in=${t.inputTokens.toLocaleString()}, out=${t.outputTokens.toLocaleString()}) | cached=${cachedSummary} | uncachedIn=${t.uncachedInputTokens.toLocaleString()}${t.reasoningTokens ? ` | reasoning=${t.reasoningTokens.toLocaleString()}` : ''}`,
     '',
+    `Estimated cost: ${usd(t.estimatedCost)} | cache savings: ${usd(t.savedCacheCost)}`,
     'Swimlanes (█ model, ▓ tool, ░ active/wait, · idle, X/! error):',
   ];
   for (const m of report.minions) {
@@ -384,7 +424,7 @@ export function renderTraceText(report: TraceReport): string {
       ? `${m.lastInputTokens > 0 ? `${((m.lastCachedInputTokens / m.lastInputTokens) * 100).toFixed(0)}%` : '-'}/${((m.cachedInputTokens / m.inputTokens) * 100).toFixed(0)}%`
       : '-';
     const label = `${m.id} (${m.name})`.slice(0, 22).padEnd(22);
-    lines.push(`  ${label} |${asciiLane(m.spans, report.wallMs)}| ${fmtSec(m.modelMs)} reqs=${m.requests} cache=${hit}`);
+    lines.push(`  ${label} |${asciiLane(m.spans, report.wallMs)}| ${fmtSec(m.modelMs)} reqs=${m.requests} cache=${hit} tok=${(m.inputTokens + m.outputTokens).toLocaleString()}`);
   }
   if (report.bottlenecks.length) {
     lines.push('', 'Top Bottleneck Model Steps:');
@@ -461,9 +501,9 @@ export function renderTraceHtml(report: TraceReport): string {
   .lane{position:relative;height:20px;background:#0b1220;border-radius:4px;overflow:hidden}
   .bar{position:absolute;top:2px;height:16px;border-radius:3px}
   .bar-wake{background:var(--wake);opacity:.45;top:5px;height:10px}
-  .bar-tool{background:var(--tool);opacity:.9;top:4px;height:12px}
-  .bar-model{background:var(--model);opacity:.95}
-  .bar-err{background:var(--err)!important}
+  .bar-tool{background:var(--tool);opacity:.9;top:4px;height:12px;z-index:1}
+  .bar-model{background:var(--model);opacity:.95;z-index:2}
+  .bar-err{background:var(--err)!important;z-index:3}
   .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-bottom:8px}
   .swatch{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:middle}
 </style></head><body>
@@ -473,6 +513,7 @@ export function renderTraceHtml(report: TraceReport): string {
     <div class="card"><div class="k">Wall / Speedup</div><div class="v">${fmtSec(report.wallMs)} · ${report.speedup}x</div><div class="sub">model ${fmtSec(report.modelMs)} · tool ${fmtSec(report.toolMs)}</div></div>
     <div class="card"><div class="k">Concurrency</div><div class="v">${report.minions.length} / ${report.maxConcurrent}</div><div class="sub">minions / peak active</div></div>
     <div class="card"><div class="k">Requests / Tools</div><div class="v">${t.requests} / ${t.tools}</div><div class="sub">errors ${t.errors} · retries ${t.retries}</div></div>
+    <div class="card"><div class="k">Estimated Cost</div><div class="v">${usd(t.estimatedCost)}</div><div class="sub">cache savings ${usd(t.savedCacheCost)}</div></div>
     <div class="card"><div class="k">KV Cache Hit</div><div class="v">${hitCardValue}</div><div class="sub">${hitCardSub}</div></div>
     <div class="card"><div class="k">Total Tokens</div><div class="v">${t.totalTokens.toLocaleString()}</div><div class="sub">uncached in ${t.uncachedInputTokens.toLocaleString()} · out ${t.outputTokens.toLocaleString()}</div></div>
   </div>

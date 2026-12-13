@@ -540,14 +540,29 @@ export class LlmRunner implements Runner {
         usage.reasoningTokens = (usage.reasoningTokens ?? 0) + delta.reasoningTokens;
       }
     };
-    const seen = new Map<string, string>();
+    const seen = new Map<string, { content: string; index: number }>();
+    const duplicates = new Map<number, { original: number; length: number }>();
+    const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
+      const wire = aggressive
+        ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
+        : compactWireHistory(history, threshold);
+      if (!duplicates.size) return wire;
+      const projected = wire.slice();
+      for (const [index, { original, length }] of duplicates) {
+        // Never refer to a folded result. Keep any appended runtime status intact.
+        if (wire[original] !== history[original] || wire[index] !== history[index]) continue;
+        const message = wire[index]!;
+        const id = wire[original]!.toolCallId;
+        projected[index] = { ...message, content: `[Identical result to ${id}]${message.content!.slice(length)}` };
+      }
+      return projected;
+    };
     const toolErrorStreak = new Map<string, number>();
     let lastTeamKey = '';
     let lastWaitersKey = '';
     let stalled = 0;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
-    let contextOverflowRetries = 0;
     let forceAggressiveFold = false;
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
@@ -558,7 +573,7 @@ export class LlmRunner implements Runner {
       }
       if (step > 0) {
         const extra = context.drainMessages?.() ?? [];
-        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; contextOverflowRetries = 0; toolErrorStreak.clear(); }
+        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; toolErrorStreak.clear(); }
       }
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
@@ -623,9 +638,7 @@ export class LlmRunner implements Runner {
       const model = context.minion.model;
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
-      const wireHistory = forceAggressiveFold
-        ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
-        : compactWireHistory(history, foldThreshold);
+      const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
       const messages = [system, ...wireHistory];
       const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
@@ -675,8 +688,11 @@ export class LlmRunner implements Runner {
         });
         if (context.signal.aborted) return result();
         const hasMoreSteps = this.maxSteps === 0 || step + 1 < this.maxSteps;
-        if (inferredKind === 'context_length' && contextOverflowRetries === 0 && hasMoreSteps) {
-          contextOverflowRetries++;
+        if (inferredKind === 'context_length' && !forceAggressiveFold && hasMoreSteps) {
+          // Retrying an identical oversized request only consumes another step.
+          const compact = projectHistory(true, foldThreshold);
+          const chars = (items: ChatMessage[]) => items.reduce((sum, item) => sum + messageWireChars(item), 0);
+          if (chars(compact) >= chars(wireHistory)) return result(msg);
           forceAggressiveFold = true;
           consecutiveErrorSteps++;
           continue;
@@ -695,7 +711,6 @@ export class LlmRunner implements Runner {
         return result(msg);
       }
       consecutiveTruncations = 0;
-      contextOverflowRetries = 0;
       accumulateUsage(response.usage);
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
@@ -789,8 +804,15 @@ export class LlmRunner implements Runner {
         }
         stepExecuted++;
         const key = callKey(outcome.call);
-        const repeated = seen.get(key) === outcome.content;
-        seen.set(key, outcome.content);
+        const previous = seen.get(key);
+        const repeated = previous?.content === outcome.content;
+        if (!repeated) {
+          seen.set(key, { content: outcome.content, index: history.length });
+        } else if (!outcome.failed && readOnlyCaps.has(outcome.call.name)
+          && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
+          // All calls still execute. Only omit identical large read results on the wire.
+          duplicates.set(history.length, { original: previous.index, length: outcome.content.length });
+        }
         if (!repeated) progressed = true;
         let note = repeated ? REPEAT_NOTE : '';
         if (outcome.failed) {

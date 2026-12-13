@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -26,6 +26,7 @@ import {
   type AvatarProvider,
 } from '../src/tui/index.js';
 import { renderInlineTranscript, runInlineApp } from '../src/tui/ui/inline.js';
+import { TelemetrySource } from '../src/tui/source/telemetry-source.js';
 import { MockSource } from '../src/tui/source/mock-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../src/tui/model/tree.js';
 import { renderTopBar } from '../src/tui/ui/top-bar.js';
@@ -234,7 +235,28 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   assert.ok(visWidth(joined[0]!) <= 25);
 });
 
-test('CLI `watch mock --dump` works out of the box with every built-in theme without API keys', { timeout: 30000 }, async () => {
+test('watch handles split UTF-8, partial lines and truncation; mock dumps work with all themes without API keys', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-watch-'));
+  const source = new TelemetrySource(dir, dir);
+  t.after(async () => { source.stop(); await rm(dir, { recursive: true, force: true }); });
+  const file = join(dir, 'events.jsonl');
+  const prefix = '{"type":"';
+  const bytes = Buffer.from(prefix + 'a'.repeat(65535 - prefix.length) + '中文"}\n{"type":"last"}\n');
+  const received: string[] = [];
+  const poll = async () => {
+    await source.start(e => received.push(e.type));
+    source.stop();
+  };
+  await writeFile(file, bytes.subarray(0, 65536));
+  await poll();
+  assert.deepEqual(received, []);
+  await appendFile(file, bytes.subarray(65536));
+  await poll();
+  await poll();
+  assert.ok(received[0]!.endsWith('中文'));
+  await writeFile(file, '{"type":"new"}\n');
+  await poll();
+  assert.deepEqual(received.slice(1), ['last', 'new']);
   const cliEntry = resolve('src/cli/index.ts');
   for (const theme of ['reef', 'pink', 'yellow', 'green']) {
     const { stdout } = await execFileAsync(

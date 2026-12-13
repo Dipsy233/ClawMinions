@@ -450,7 +450,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
           if (m.prevCached >= 1000 && cloudCached < m.prevCached * 0.8) {
             v.cacheDrops.push({ minionId: m.id, step, prevCached: m.prevCached, currCached: cloudCached });
           }
-          if (cloudCached > 0) m.prevCached = cloudCached;
+          m.prevCached = cloudCached;
         }
         v.bottlenecks.push({
           minionId: m.id,

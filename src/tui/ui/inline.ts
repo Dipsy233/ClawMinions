@@ -379,10 +379,7 @@ export function renderLiveRegion(
   const promptW = visWidth(prompt);
   const avail = Math.max(4, width - 2 - promptW);
 
-  let before = ctx.editor.beforeCursor;
-  while (visWidth(before) > avail - 1 && before.length > 0) before = before.slice(1);
-  const trimmedLeft = before.length < ctx.editor.beforeCursor.length;
-  if (trimmedLeft && before.length > 0) before = '…' + before.slice(1);
+  const before = ctx.editor.visibleBeforeCursor(avail - 1);
   const after = truncateAnsi(ctx.editor.afterCursor, Math.max(0, avail - visWidth(before)));
   const inputText = ctx.editor.isEmpty ? st.dim(truncateAnsi(placeholder, avail)) : `${before}${after}`;
   const cursorRow = lines.length;
@@ -1031,7 +1028,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   const submit = () => {
     const text = editor.submitValue().trim();
     if (!text) return;
-    editor.recordHistory(editor.value);
+    editor.recordHistory(text);
     editor.clear();
     if (text.startsWith('!')) { void runBangCommand(text); return; }
     if (text.startsWith('/')) { void handleAsyncCommand(text); return; }

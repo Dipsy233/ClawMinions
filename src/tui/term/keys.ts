@@ -1,4 +1,4 @@
-import { splitGraphemes } from './width.js';
+import { graphemeWidth, splitGraphemes } from './width.js';
 
 export type KeyEvent =
   | { kind: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end' | 'tab' | 'shiftTab' | 'enter' | 'newline' | 'backspace' | 'delete' | 'escape' }
@@ -120,6 +120,7 @@ export class LineEditor {
   private history: string[] = [];
   private historyIdx = -1;
   private draft = '';
+  private draftPastes?: Map<string, string>;
 
   /** Raw visual text in the input bar (large pastes folded as `[paste #N +M lines]`, newlines shown as `↵`). */
   get value(): string {
@@ -141,6 +142,22 @@ export class LineEditor {
 
   get beforeCursor(): string {
     return this.clusters.slice(0, this.cursor).join('');
+  }
+
+  /** Walk backwards by display cells, never slicing a grapheme or rescanning the hidden prefix. */
+  visibleBeforeCursor(columns: number): string {
+    if (columns <= 0) return '';
+    let start = this.cursor;
+    let used = 0;
+    while (start > 0) {
+      const width = graphemeWidth(this.clusters[start - 1]!);
+      if (used + width > columns) break;
+      used += width;
+      start--;
+    }
+    if (!start) return this.beforeCursor;
+    while (used >= columns) used -= graphemeWidth(this.clusters[start++]!);
+    return '…' + this.clusters.slice(start, this.cursor).join('');
   }
 
   get afterCursor(): string {
@@ -199,23 +216,33 @@ export class LineEditor {
     if (!this.history.length) return false;
     if (this.historyIdx < 0) {
       this.draft = this.value;
+      this.draftPastes = this.pastes;
       this.historyIdx = this.history.length - 1;
     } else if (this.historyIdx > 0) {
       this.historyIdx--;
     } else {
       return false;
     }
-    this.set(this.history[this.historyIdx]!);
+    this.recallHistory();
     return true;
+  }
+
+  private recallHistory(): void {
+    const text = this.history[this.historyIdx]!;
+    this.pastes = new Map();
+    this.set('');
+    this.insertText(text, true);
   }
 
   historyNext(): boolean {
     if (this.historyIdx < 0) return false;
     if (this.historyIdx < this.history.length - 1) {
       this.historyIdx++;
-      this.set(this.history[this.historyIdx]!);
+      this.recallHistory();
     } else {
       this.historyIdx = -1;
+      this.pastes = this.draftPastes!;
+      this.draftPastes = undefined;
       this.set(this.draft);
     }
     return true;
@@ -225,6 +252,7 @@ export class LineEditor {
     this.clusters = [];
     this.cursor = 0;
     this.pastes.clear();
+    this.draftPastes = undefined;
     this.historyIdx = -1;
     this.draft = '';
   }
@@ -266,12 +294,10 @@ export class LineEditor {
         if (ev.key === 'u') { this.clusters.splice(0, this.cursor); this.cursor = 0; return true; }
         if (ev.key === 'k') { this.clusters.splice(this.cursor); return true; }
         if (ev.key === 'w') {
-          while (this.cursor > 0 && this.clusters[this.cursor - 1] === ' ') {
-            this.clusters.splice(--this.cursor, 1);
-          }
-          while (this.cursor > 0 && this.clusters[this.cursor - 1] !== ' ') {
-            this.clusters.splice(--this.cursor, 1);
-          }
+          const end = this.cursor;
+          while (this.cursor > 0 && this.clusters[this.cursor - 1] === ' ') this.cursor--;
+          while (this.cursor > 0 && this.clusters[this.cursor - 1] !== ' ') this.cursor--;
+          this.clusters.splice(this.cursor, end - this.cursor);
           return true;
         }
         return false;

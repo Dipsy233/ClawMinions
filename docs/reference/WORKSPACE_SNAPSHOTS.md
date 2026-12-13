@@ -146,7 +146,7 @@ createWorkspaceCapabilities(options?: {
 | `caseSensitive: boolean` | 否 | 默认 `false`（不区分大小写） |
 | `maxMatches: integer >= 1` | 否 | 默认 `100` |
 
-零依赖 16 路有界并发扫描 UTF-8 文本文件（保持确定性顺序并在命中 `maxMatches` 时提前停止）：自动跳过 `.git`/`.claw`/`.clawminions`、符号链接、`node_modules`/`dist`/`build`/`coverage`/`.venv`/`target` 等、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
+按目录遍历顺序分批扫描 UTF-8 文本文件（最多 16 路并发，按枚举顺序合并，达到 `maxMatches` 后停止后续遍历，无需预先收集整棵目录树；每次搜索仅编译一次 glob）：自动跳过 `.git`/`.claw`/`.clawminions`、符号链接、`node_modules`/`dist`/`build`/`coverage`/`.venv`/`target` 等、超过 2 MiB 的文件及前 4 KiB 含 NUL 字节的疑似二进制文件。每条命中格式化为 `relPath:line: text`（单行截断至 300 字符），返回 `{ matches: string, count: number, truncated: boolean }`。
 
 ### 2.7 `workspace.shell`
 
@@ -194,7 +194,7 @@ collector.truncated: boolean
 collector.text(guidance?: string): string
 ```
 
-工厂会验证正整数，但直接构造 `BoundedText` 不额外校验。正文保留前 `ceil(limit / 2)` 与后 `floor(limit / 2)` 个字符；未超限时按原顺序还原，超限时插入省略字符数和下一步提示。标记文本在预算之外，因此返回字符串不保证 `length <= limit`。limit 为 1 时只能保留头部一个字符。
+工厂会验证正整数，但直接构造 `BoundedText` 不额外校验。内部尾缓冲按块裁剪，避免每个小片段都复制整个尾部。正文保留前 `ceil(limit / 2)` 与后 `floor(limit / 2)` 个字符；未超限时按原顺序还原，超限时插入省略字符数和下一步提示。标记文本在预算之外，因此返回字符串不保证 `length <= limit`。limit 为 1 时只能保留头部一个字符。
 
 文件读取、目录列表、文本搜索和每个 shell 输出流均使用该机制；stdout 与 stderr 合计正文预算可达两倍 `maxOutputChars`。收集器不累积全部历史输出，但单次流 chunk 和字符串拼接仍有临时内存；不能把该选项理解为完整 JSON 返回值或模型 token 的硬上限。
 

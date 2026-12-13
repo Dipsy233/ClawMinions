@@ -406,6 +406,19 @@ test('LineEditor preserves multi-line pastes via folded placeholders, navigates 
   }
   assert.match(editor.value, /^\[paste #1 \+5 lines\]$/);
   assert.equal(editor.submitValue(), multiLine);
+  editor.recordHistory(editor.submitValue());
+  editor.clear();
+  editor.insertText('draft'.repeat(100), true);
+  assert.ok(editor.historyPrev());
+  assert.equal(editor.submitValue(), multiLine);
+  assert.ok(editor.historyNext());
+  assert.equal(editor.submitValue(), 'draft'.repeat(100));
+  editor.clear();
+  editor.set('abc'.repeat(1000) + '👩‍💻中文');
+  assert.equal(editor.visibleBeforeCursor(7), '…👩‍💻中文');
+  assert.equal(editor.visibleBeforeCursor(6), '…中文');
+  assert.equal(editor.visibleBeforeCursor(1), '…');
+  editor.clear();
 
   editor.recordHistory('first task');
   editor.recordHistory('second task');
