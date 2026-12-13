@@ -29,7 +29,9 @@
 - `initialMessage: string`
 - `sharedCapabilities?: string[]`（仅 `org.spawn_team` 顶层）：统一授予不可转授的工具名，非空时可省略成员 `capabilities`；成员可另列额外授权。跨两层完全相同的显式工具授权取并集；同一列表内重复、同名不同授权标记或调用者无权转授都会拒绝整批。仅 `stepBack` 不会授予交付能力，需在选定成员的 `capabilities` 中显式授予 `org.complete`。信箱连通也不授予 `org.send`。
 - `linkPeers: boolean`（仅 `org.spawn_team`，默认 `true`：同批创建的船员自动两两建立双向信箱连通；传 `false` 仅保留上级、显式 `contacts` 与 `waitFor` 连接）
-- `seedFiles` 与顶层 `gate`（仅 `org.spawn` / `org.spawn_team` 支持，后者在 `org.configure` 亦可配置）
+- `seedFiles?: (string | { path, startLine?, endLine? })[]`：`org.spawn`、`org.spawn_team` 顶层与成员项皆支持。共同片段在前、个人片段在后，路径和显式行范围相同的项只注入一次。无 `waitFor` 的纯 `standby` 不接收公共片段，仍禁止携带启动消息。其余成员收到建队时的内容而非唤醒时的最新版本，变化中的资料应按需重读。
+- 每名成员独立限额：单片段正文 4,000、合计 12,000 字符（标题、截断标记另计）。同次建队中仅相同路径、范围和截断限额复用读取结果。文件进入初始消息而非系统提示词，每名接收者仍需支付上下文成本。关联 `WorkspaceTracker` 时，按成员分别登记读取时的摘要与有效范围，截断片段不能替代后续完整读取。
+- 顶层 `gate` 可在 `org.spawn`、`org.spawn_team` 或 `org.configure` 配置。
 
 > [!NOTE]
 > TypeScript `MinionSpec` 类型另外支持 `metadata`，但 `org.spawn` / `org.configure` 暴露给模型的 JSON Schema 未列出该字段。
@@ -42,7 +44,7 @@
 | --- | --- | --- |
 | `org.list` | `id?` | `readOnly`；无 `id`：返回紧凑名单（`id`/`name`/`model`/`hasBrief?`/`writablePaths?`/`status`/`parentId`、能力名、可转授能力名、`contacts`、截断的 `note` 与 `lastError`），不含 `instructions`/`history`；有 `id`（支持唯一存活名）：该成员完整 spec（含完整 `brief`/`instructions`，去掉 `history`）。不做局部联系人可见性过滤 |
 | `org.spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, gate?, stepBack?` | 返回紧凑成员视图（不回显 `instructions`）；预算耗尽后拒绝；操作方须持有 `org.spawn`，每项子授权须可转授，联系人须存活，受 lifetime `maxMinions` 额度限制；默认连向 `manager`（缺省为操作方）并自动连通 `waitFor` 目标；支持 `start:"standby"` 0-Token 待命、`waitFor`/`waitMode` 自动唤醒、`gate` 门禁及 `stepBack:true` |
-| `org.spawn_team` | `brief?, sharedCapabilities?, members[], linkPeers?, gate?, stepBack?` | 返回 `{members, peersLinked, briefShared?, gateActive?, steppingBack?}`；单次原子批量建队，默认自动将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 可隔离）并自动连通 `waitFor` 上下游；顶层 `brief` 一次声明全队共享目标与接口契约（注入每位船员静态系统提示词最前部以最大化跨成员 KV 前缀缓存命中）；批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；可选顶层 `gate`；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
+| `org.spawn_team` | `brief?, sharedCapabilities?, seedFiles?, members[], linkPeers?, gate?, stepBack?` | 返回 `{members, peersLinked, briefShared?, gateActive?, steppingBack?}`；单次原子批量建队，默认自动将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 可隔离）并自动连通 `waitFor` 上下游；顶层 `brief` 一次声明全队共享目标与接口契约（注入每位船员静态系统提示词最前部以最大化跨成员 KV 前缀缓存命中）；批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；可选顶层 `gate`；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
 | `org.configure` | `targetId, patch`（支持 `name/brief/instructions/model/writablePaths/capabilities/contacts/waitFor/waitMode/initialMessage`）`, gate?` | 返回紧凑成员视图；仅限自己或后代；授权仍按**操作方**可转授子集校验；`contacts` 替换非上级关系并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持 `waitFor`/`waitMode` 热重配（自动连通新 `waitFor` 目标，含已提前 `idle` 目标自动结算）；`initialMessage` 改值不自动投递 |
 | `org.retire` | `targetId, recursive?` | 返回 `{retired:true, retiredIds?, inProgress?, undelivered?}`：返回被裁撤成员正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；仅限自己或后代；中断目标并清理邮箱/联系人；默认只裁撤目标本人，`recursive:true` 时递归裁撤其全部存活后代（跨已退役中间节点仍可达）；裁撤根会停止任务 |
 | `org.connect` | `leftId, rightId` | 返回 `{connected:true}`；两端须存活（支持 ID 或唯一名），操作方须管理至少一个端点；添加双向连接 |

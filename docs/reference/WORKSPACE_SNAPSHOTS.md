@@ -69,7 +69,7 @@ createWorkspaceCapabilities(options?: {
 | `endLine: integer >= 1` | 否 | `Number.MAX_SAFE_INTEGER`，含末行 |
 | `force: boolean` | 否 | 默认 `false`；同一成员在文件摘要未变化时重复读取同一或子范围会返回精简去重提示（`unchanged: true`），传 `true` 强制返回完整行文 |
 
-拒绝 `endLine < startLine`。读取使用 UTF-8 流，不先把全文件读入内存；正确处理跨 chunk 拆分的 CRLF 与无尾随换行符的末行，并为每行附加 **1-based 行号前缀**（`N| text`）。超过 `endLine` 后结束流；读取完成后向 `WorkspaceTracker` 登记当前成员的已读版本（`recordRead`）。
+拒绝 `endLine < startLine`。`workspace.read` 及带追踪器的 `seedFiles` 通过 `prepareTrackedRead` 复用计算摘要所读的字节（≤16 MiB 的普通文件），按 64 KiB 分块解码，避免再次打开文件导致正文与摘要错配。超过 16 MiB 仍用大小与修改时间指纹并流式读取，不保证原子快照。直接调用 SDK 的 `readWorkspaceSlice` 仍走 UTF-8 流。均正确处理跨 chunk 拆分的 UTF-8 字符、CRLF 与无尾随换行符的末行，并为每行附加 **1-based 行号前缀**（`N| text`）。超过 `endLine` 后结束流；读取完成后向 `WorkspaceTracker` 登记当前成员的已读版本（`recordRead`）。
 
 ```json
 { "path": "notes/task.txt", "startLine": 2, "endLine": 4 }

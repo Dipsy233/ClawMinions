@@ -101,7 +101,7 @@ interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number; maxCon
 interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string; yieldReason?: string }
 ```
 
-`RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`availableSkills`、`acceptanceGate`、`initialAcceptanceGate`、`workspaceOverview`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
+`RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`capacityStatus`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`availableSkills`、`acceptanceGate`、`initialAcceptanceGate`、`workspaceOverview`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
 
 ## 2. OpenAIAdapter 配置解析
 
@@ -274,7 +274,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
 
-默认入口提示词要求限定变更范围；交接会造成重复劳动时可直接处理，发现独立工作时可按需组队并随依赖调整。共享约束放入 `brief`，个人指令描述预期结果并引用原始资料。成员共享工作区而非模型上下文。`org.complete` 是整个目标的最终交付，子任务可用无工具回复解除同伴等待。
+默认入口提示词要求限定变更范围，依据剩余工作权衡并行收益与新上下文和交接成本。共享约束放入 `brief`，稳定资料可用团队级或个人 `seedFiles` 预载，个人指令简述预期结果。可建队的成员收到去重的容量快照；快照独立于低预算预警，不会提前触发 Shell 结果缩短。成员共享工作区而非模型上下文。`org.complete` 是整个目标的最终交付，子任务可用无工具回复解除同伴等待。
 
 每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的协调节点、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。单人成员创建、批量组队、重配、等待、快照与恢复等说明分别按可用工具生成。仅有 `org.wait` 也能看到未读回复规则；不再假定没有 Shell 的成员一定需要写文件。`stepBack` 只让调用者休眠，不能代替成员的显式交付授权。
 

@@ -75,6 +75,20 @@ node dist/cli/index.js trace latest --workspace tmp/peer-probe
 
 [脚本](peer-handoff.mjs)生成两张库存表，**明确要求**一次组建两名同伴、入口休眠、成员直接交接和交付。验收会检查最终 JSON、工作区文件、成功建队次数、共享授权参数、同伴发给交付者的消息、交付身份，以及入口建队后是否又完成了模型调用。它不解析 Shell 的实际读范围，也不能证明模型会自发选择组队。作为对照，数值正确但由入口代交的运行应被拒绝。
 
+### 2.3 团队预载专项
+
+将 2.2 的 `prepare`、`verify` 换成 `prepare-seeded`、`verify-seeded`，并使用新的空路径。变体缩小两张表、增加仅在 `scope.txt` 中给出的统计范围，要求入口在团队级 `seedFiles` 提供共同口径、各成员分别预载一张表。验收额外检查实际收到的资料和**入口在内**的所有成员都没有调用 `workspace.*`。脚本不把运行时内部预载算作模型工具调用。与 2.2 数据及要求不同，不能直接对比耗时和用量。
+
+单独比较预载建队本身可用[离线微基准](seed-bench.mjs)：
+
+```powershell
+npm run build
+node experiments/seed-bench.mjs                 # 仅当前构建
+node experiments/seed-bench.mjs <已构建的对照项目目录>
+```
+
+每名成员均通过原有个人 `seedFiles` 接收相同的三份文件，两个版本可用相同参数。交替运行、预热两次后取 21 次中位数。只计 `org.spawn_team` 执行，不包含模型、成员执行、落盘或真实任务，不能用作整体提速倍数。
+
 ## 3. 真实模型任务卡（需要凭据，当前不据此宣称通过）
 
 先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[CLI 与配置参考](../docs/reference/CLI_CONFIG.md)。

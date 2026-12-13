@@ -17,7 +17,8 @@
 - `checkpoint?(history, text?)`：每步完成后实时持久化历史到 `state.json`；
 - `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`deliverer` 交付权标记、`contact` 连通标记（对方未持有 `org.send` 时为 `contact:no-send`；超过 12 人时优先展示正在等待自己的人及联系人）、`scope:` 可写领地及已改 `files:`）；
 - `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
-- `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（临近硬停线升级为 `FINAL CALL BEFORE HARD STOP`，未超预警线前返回 `undefined`）；
+- `capacityStatus?()`：仅向当前可建队的成员提供全队并发占用（含自己）、有限的剩余创建和唤醒配额，以及预警前加权 Token 消耗区间（每 25% 一档）。不预留配额、不触发预警；`LlmRunner` 在每次唤醒时仅首次和内容变化时追加到消息尾部；
+- `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（接近上限时按近期消耗提示可能是最后一次请求，而非承诺必停；未超预警线前返回 `undefined`）；
 - `availableModels?`、`modelHints?`、`deferredBundles?`、`availableSkills?`、`acceptanceGate?`。
 
 `RunnerResult` 可返回 `text`、完整 `history`、`usage`、`error`（本次 wake 失败，但返回的 history/usage 有效）以及可选 `yieldReason`（如 `'stalled'` / `'error_loop'` / `'max_steps'`）。`RuntimeResult` 为 `{status: 'completed'|'waiting'|'stopped', output?, question?, reason?, turns, usage}`。
@@ -39,7 +40,7 @@ new Runtime({
 })
 ```
 
-`Runtime` 实现 `RuntimePort`（另提供宿主级 `getLimits()` 与交互轮次间热更新 `updateConfig({ defaultModel?, validModels?, modelHints?, availableSkills?, limits? })`）：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
+`Runtime` 实现 `RuntimePort`（另提供宿主级 `getLimits()` 与交互轮次间热更新 `updateConfig({ defaultModel?, validModels?, modelHints?, availableSkills?, limits? })`）：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec, options?)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
 
 只能 `start(spec)` 一次。它验证 spec（含可选 `validModels` 校验）、展开 `bundle:<name>` 授权，创建唯一初始 minion（没有 `parentId`），发出带 `{goal, limits}` 的 `runtime.start` 与根成员的 `minion.spawn`（`parentId: null`，含 `name`/`capabilities`/`instructionsPreview`），并投递一条 `user` 初始消息：`initialMessage` 或 `Begin the task described in your instructions.`。根与子使用同一种 Minion 类型和运行机制，可各自选择不同模型；差异仅来自根的初始状态。初始 spec 不能带 contacts，因为此时没有已知端点。
 
@@ -58,8 +59,9 @@ new Runtime({
 
 `maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
 
-- **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
+- **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief?, gate?, onCreated? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
 - **聚合等待、点对点返工与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `org.send` 发起返工并在同轮调用 `org.wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
+- **预载登记**：`SpawnOptions` 和继承它的 `SpawnTeamOptions` 支持宿主内部 `onCreated(id, index)`。所有校验通过后、发送首次消息前按输入次序同步登记，单人成员索引为 0。此回调只登记已经准备的状态，不做 I/O、不得抛错。不能在等待持久化的 `spawn` / `spawnTeam` 返回后才登记，因为成员可能已唤醒。
 - **按接收人结算**：每个成员只保留最新一轮文本回复及其接收人集合。同轮已收过该成员直接消息的接收人、已收到聚合回复的等待者和通过 `org.wait` 取走闲置成员回复的调用者，均不再重复领取该轮闲置回复；其他调用者仍能读取。新一轮替换回复，`resetHistory` 清除。快照 `lastReplies[id].recipients` 保存非空接收人集合；旧快照仅有 `delivered` 时保守沿用全局已读状态。
 - **等待环**：`org.wait` 与 `configure` 修改等待关系前，从可结束的依赖向内消解，`all` 要求所有分支可结束，`any` 只需一条出口。封闭环在改变等待状态前拒绝；批量创建仍有独立的前向引用和环检查。
 - **热重配与自动结算**：`configure(..., { contacts })` 替换非上级双向边并自动保留与 `parentId` 及当前活跃 `waitingFor` 依赖的连接；支持热重配 `brief`/`waitFor`/`waitMode`（自动连通新 `waitFor` 目标），并通过 `reconcileIdleWaiters` 自动结算已提前完工回到 `idle` 的目标，防止跨轮次永久等待死锁。

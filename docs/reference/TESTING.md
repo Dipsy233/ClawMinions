@@ -8,7 +8,7 @@
 
 `npm run build` 后运行 `node scripts/bench-scale.mjs`。可传入另一份已编译的 `dist` 路径作同机对照。脚本在临时目录生成数据并自动清理；每项耗时先预热一次，再取五轮中位数。覆盖 10 万小片段、10 万行读取、根目录命中且可跳过 1,056 个目录的搜索、2,100 字符输入重绘及 20 万事件分析。另用模拟适配器报告第二次相同搜索结果的请求字符数（不是计费 Token）。不设跨机器耗时断言，提前命中场景不代表全树扫描或端到端加速。
 
-## 1. 自动化测试清单（共 9 个文件 / 124 项测试）
+## 1. 自动化测试清单（共 9 个文件 / 126 项测试）
 
 测试通过 `npm run check`（`tsc --noEmit -p tsconfig.json` + `tsx --test tests/*.test.ts`）执行，全部用例基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**不需要真实 API Key**。测试名是检索精确行为的入口，不代表穷举所有外部服务商兼容性。
 
@@ -18,7 +18,7 @@
 | [`tests/recovery.test.ts`](../../tests/recovery.test.ts) / 28 | 失败挂起/交还/`dead_letter`、子成员 `stalled`/`error_loop` 挂起唤醒上级而不误唤醒下游 `waitFor` 交付者、`max_steps` 未完结标记、并发多成员 `org.ask_user` 聚合与完整长回复 `lastReply` 跨进程水合、裁撤返还与 `recursive:true` 递归子树退役、预算收尾、暂停续跑、死锁名单；唤醒内实时预警与中途 `checkpoint`；`org.wait` 批量汇入/多级递归与叶子自动交付；`org.spawn_team` 默认小队互通（`linkPeers`）、公共航令 `brief` 静态前缀共享、点对点返工闭环（`org.send` + `org.wait`）、`waitFor` 自动建联与 `waitMode:"any"`、`start:"standby"`、`manager` 移交与退居二线预算路由；`Runtime.hydrate` + `continueRun`；KV 缓存 `0.2x` 预算加权；`org.configure` 保留 `parentId`/活跃 `waitFor` 与 `reconcileIdleWaiters`；`runtime.start`/根 `minion.spawn`/`user.question.interrupted`/`user.resume.answer`/`wait.settled`/`budget.tokens` 与非打断式 `sendFromUser` |
 | [`tests/model.test.ts`](../../tests/model.test.ts) / 31 | 四大原生协议（`openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`）本地假 HTTP/SSE 往返、协议归一化、混编团队运行与跨步签名/推理重放；可读 wire 工具名与碰撞回退；用户自定义分级别名封装思考等级与 `requestOptions`；`tool.start` 预发信号与 `ModelErrorKind` 错误分类（含 `context_length` 超窗激进折叠自愈）；坏 JSON/未知工具反馈与 `repairJsonArguments` 修复；未知 alias/HTTP 诊断、HTML 错误页精简与凭据掩码；各协议长度截断用量记账与分块自愈；多模态 `contentParts` 往返；524/单次超时/`streamIdleTimeoutMs` 空闲假死重试与退避中断；`preflight`；部分历史/停滞/语义 `error_loop` 暂停；默认 `maxSteps=0` 不限步数、无 `brief` 同能力队友共享 `cacheKey` 与有界只读并发（`maxReadConcurrency`）+ 写屏障；固定步长/短历史稳定 `compactWireHistory` 与 `contextWindowTokens` 自适应阈值；静态 `buildSystemPrompt` + `buildStepContext`（含跨 wake/中途门禁变更保活 `messages[0]`、中途 `drainMessages` 保留同 wake 思维链前缀与一次性 `workspaceOverview`）；云端 `cachedInputTokens`/`cacheWriteInputTokens`/`reasoningTokens` 解析、SSE `ttftMs` 与 `prompt_cache_key` |
 | [`tests/workspace.test.ts`](../../tests/workspace.test.ts) / 12 | 临时文件原子写/精确与零复抄行范围编辑（含多 hunk 原始行号倒序批处理、插入/删除、批量索引与歧义行号定位）/区间读取与 `WorkspaceTracker` Delta Read 去重读（`force:true` 与改后失效）/CRLF 归一化与无换行末行/头尾截断；`workspace.search` 并发扫描、`glob` 筛选与扩展忽略目录（`.venv`/`target` 等）；shell ANSI/进度条输出清洗、超时/abort 与 Git 快速改动追踪；`buildWorkspaceOverview` 深度 2 布局概览；脏 tracked/staged/untracked 零重复拷贝 `git-shadow` 并发快照（含 CRLF 字节保真、`maxSnapshots` 自动 GC、`exclude` 与 `AbortSignal`）保持 HEAD/branch/index；unborn Git、非 Git fallback、`noop`；`WorkspaceTracker` 跨成员与外部/shell 磁盘摘要 CAS 冲突拦截及 `workspace.shell` 改动文件门禁追踪 |
-| [`tests/composition.test.ts`](../../tests/composition.test.ts) / 18 | 账本 usage 单计、非阻塞 `persistStateAsync` 与续跑 `cumulativeUsage`、首次初始化 `limits.json` 默认 `0`（不限）校验、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`/`contextWindowTokens`）；根 SDK barrel 导出；零依赖 MCP `stdio`（含 Windows `.cmd` shim 解析）/HTTP 并发桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`org.spawn(stepBack)`、`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`（含 `avgTtftMs`）、`writablePaths`、`AcceptanceGate`、局部 `org.restore(scope:"target")`、`org.send` 结单等待方自动 `yield`（`yield:false` 可豁免）与 `DEFAULT_PRIME_PROMPT`/`prime.txt` 一致性校验 |
+| [`tests/composition.test.ts`](../../tests/composition.test.ts) / 20 | 账本 usage 单计、非阻塞 `persistStateAsync` 与续跑 `cumulativeUsage`、首次初始化 `limits.json` 默认 `0`（不限）校验、并发/耗时/价格（含 `cachedInputCostPerMillion` 与 `onPersistState`）/字符/缓存与推理 Token 聚合；`loadConfig` 未知配置键拦截（支持 `ui`/`plugins`/`contextWindowTokens`）；根 SDK barrel 导出；零依赖 MCP `stdio`（含 Windows `.cmd` shim 解析）/HTTP 并发桥接与延迟能力包激活；`workspace.denied`/`workspace.conflict` 结构化事件；可选 `org.notify_user`；`ClawPlugin` / `PluginRegistry` / `loadPluginModule` 生命周期；`org.spawn(stepBack)`、`seedFiles`/`buildModelHints`、`touchedFiles`、`trace`（含 `avgTtftMs`）、`writablePaths`、`AcceptanceGate`、局部 `org.restore(scope:"target")`、`org.send` 结单等待方自动 `yield`（`yield:false` 可豁免）与 `DEFAULT_PRIME_PROMPT`/`prime.txt` 一致性校验 |
 | [`tests/cli.test.ts`](../../tests/cli.test.ts) / 4 | `before` hook 编译 `dist` 并复制提示词；子进程执行编译 CLI 两次，经本地假 HTTP 调文件工具、最终交付，核对两个独立 run 目录、`latest.json`、`state`/`events`/`summary` 与默认工具装配；`--opt=value`、`--` 结束选项与 `.env` 自动加载；`CliRuntimeBridge` 异步首帧事件回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级；缺凭据变量时退出 `1` 且不建 `.claw` |
 | [`tests/tui.test.ts`](../../tests/tui.test.ts) / 6 | `reef`/`pink`/`yellow`/`green` 主题、同 `runId` 确定性 `kaomoji` 头像与自定义皮肤覆盖；Store/Reducer/状态水合/阻塞链检测及四面板 CJK/ANSI 列宽对齐；编译 CLI `watch mock --dump stats` 全内置主题验证；`zh`/`en` × `ship`/`plain` 文案包完整性与 `Phrase` 语言无关渲染（错误括号保留原文）；`inline` 布局滚动区写入、`/` 模糊命令提示、选项选择器、dashboard 浮层及 `.claw/.style-tip` 首次提示；未设置模型/缓存单价显示 `未设置`/`-` 及云端未上报缓存提示 |
 | [`tests/plugins.test.ts`](../../tests/plugins.test.ts) / 5 | `loadPluginModule` 与 `PluginRegistry` 全导出形态、子目录 `package.json` `clawminions.plugin` 清单、同名覆盖、LIFO `dispose`/`reset` 与清理异常隔离；`setModelAdapter` + `addSnapshotMode` + `--plugin <dir>` CLI 端到端及未设价格 `cost -`；多插件 `setRunner` 中间件链与 `onEvent`/`onState` 抛错隔离；`createTuiPlugin` 与自定义 `setTuiHost` 斜杠命令桥接；交互式 `/plugins` 与 `/reload` 动态热重载及旧插件资源销毁 |
@@ -26,14 +26,14 @@
 
 ---
 
-组队相关的回归断言覆盖共用与个人授权的合并、冲突整批失败、多人先后领取同一回复及跨进程去重、`any` 有出口与封闭等待环、按持有能力生成提示，以及团队轨迹的统计和展示。另见[同伴交接实测](../../experiments/README.md#22-同伴交接实测)，独立验证产物和交付路径，不计入离线单测数。
+组队相关的回归断言覆盖共用与个人预载合并、唤醒前版本登记、并发配额与加权预算提示去重、共用与个人授权的合并、冲突整批失败、多人先后领取同一回复及跨进程去重、`any` 有出口与封闭等待环、按持有能力生成提示，以及团队轨迹的统计和展示。另见[同伴交接实测](../../experiments/README.md#22-同伴交接实测)，独立验证产物和交付路径，不计入离线单测数。
 
 ## 2. 本地验证命令清单
 
 每次修改代码后建议依次执行：
 
 ```powershell
-npm run check                                    # tsc 类型检查 + 124 项测试
+npm run check                                    # tsc 类型检查 + 126 项测试
 npm run build                                    # 编译 dist、复制提示词与打包单文件 bundle
 npm run demo                                     # 确定性离线机制实验（single / dynamic / recursive）
 node dist/cli/index.js --help                    # 核对 CLI 帮助输出
