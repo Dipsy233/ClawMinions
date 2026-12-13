@@ -238,6 +238,12 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
             () => runtime.configure(ctx.minion.id, wb!.id, { waitFor: [wa!.id] }),
             /Cyclic waitFor/,
           );
+          assert.throws(() => runtime.wait(wb!.id, [wa!.id]), /Cyclic waitFor/);
+          assert.throws(() => runtime.wait(wb!.id, [wa!.id, ctx.minion.id], 'all'), /Cyclic waitFor/);
+          // The root can still settle independently, so this race is not a deadlock.
+          assert.equal(runtime.wait(wb!.id, [wa!.id, ctx.minion.id], 'any').waiting, true);
+          assert.throws(() => runtime.wait(ctx.minion.id, [wa!.id, wb!.id], 'any'), /Cyclic waitFor/);
+          await runtime.configure(ctx.minion.id, wb!.id, { waitFor: [] });
           await runtime.configure(ctx.minion.id, wa!.id, { waitFor: [] });
 
           // 4. Emit cacheWriteInputTokens on turn 1 so we verify continueRun resets it

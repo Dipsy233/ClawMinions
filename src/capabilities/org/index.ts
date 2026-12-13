@@ -96,8 +96,9 @@ const memberProperties = (() => {
 })();
 const spawnTeamSchema = schema({
   brief: { type: 'string', description: 'Shared mission and interface contracts injected once across all team members.' },
-  members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model', 'capabilities']) },
-  linkPeers: { type: 'boolean', description: 'Auto-connect all batch members as mutual contacts (default true).' },
+  sharedCapabilities: { type: 'array', items: text, description: 'Non-delegable tool names granted to every member; individual capabilities add to these.' },
+  members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
+  linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
   gate: gateSchema,
   stepBack: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after launching the team.' },
 }, ['members']);
@@ -407,10 +408,15 @@ export function createOrgCapabilities(
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.spawn_team', 'Atomically spawn multiple minions with optional shared brief, peer links (linkPeers default true), gate, and stepBack.', spawnTeamSchema, async (args, ctx) => {
+    tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once or capabilities per member, or both without duplicates.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
       if (args.linkPeers !== undefined && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
+      const shared = args.sharedCapabilities;
+      if (shared !== undefined && (!Array.isArray(shared) || shared.some(name => typeof name !== 'string' || !name.trim()))) {
+        throw new Error('sharedCapabilities must be an array of tool names');
+      }
+      const common = (shared ?? []).map((name: string) => ({ name, delegable: false }));
       const teamBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief.trim() : undefined;
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
@@ -435,7 +441,8 @@ export function createOrgCapabilities(
         specs.push({
           ...(rawSpec as unknown as MinionSpec),
           ...(initialMessage === undefined ? {} : { initialMessage }),
-          capabilities: normalizeGrants(entry.capabilities),
+          capabilities: entry.capabilities === undefined && common.length
+            ? common : [...common, ...normalizeGrants(entry.capabilities)],
         });
         seededByIndex.push(seededSlices);
       }

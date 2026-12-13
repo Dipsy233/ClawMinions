@@ -389,6 +389,25 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   assert.match(html, /<!doctype html>/i);
   assert.match(html, /Concurrent Swimlanes/);
   assert.match(html, /2,500 → 500/);
+  assert.equal(report.team, undefined);
+  const teamEvents = [
+    { type: 'minion.spawn', minionId: 'minion-0', data: { parentId: null } },
+    events[2],
+    ...['a', 'a', 'b'].map(target => ({ type: 'tool.complete', minionId: 'minion-0', data: { name: 'workspace.read', target } })),
+    ...['one', 'two'].map(minionId => ({ type: 'minion.spawn', minionId, data: { parentId: 'minion-0' } })),
+    { ...events[2], minionId: 'one' },
+    { type: 'tool.complete', minionId: 'one', data: { name: 'workspace.read', target: 'a' } },
+    { type: 'mailbox.send', minionId: 'minion-0', data: { to: 'one' } },
+    { type: 'mailbox.send', minionId: 'one', data: { to: 'two' } },
+    { type: 'wait.settled', minionId: 'two' },
+    { type: 'runtime.complete', minionId: 'two' },
+  ];
+  await writeFile(join(dir, 'events.jsonl'), teamEvents.map(e => JSON.stringify({ timestamp: iso(0), ...e })).join('\n'));
+  const collaborative = await analyzeRun(dir);
+  assert.deepEqual(collaborative.team, { rootTokenSharePct: 50, readsBeforeFirstSpawn: 3, sharedReadTargets: 1,
+    peerMessages: 1, waitsSettled: 1, deliveredBy: 'two' });
+  assert.match(renderTraceText(collaborative), /readsBeforeSpawn=3/);
+  assert.match(renderTraceHtml(collaborative), /peerMessages=1.*delivery=two/);
 
   // Provider without cloud cache telemetry reports "-" instead of 0% / steady
   const dirNoCache = await mkdtemp(join(tmpdir(), 'claw-trace-nocache-'));

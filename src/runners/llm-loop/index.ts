@@ -63,19 +63,19 @@ export function buildSystemPrompt(
 
   if (canDelegate) {
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
-    const hasTeam = has('org.spawn_team');
-    const spawnMechanics = hasTeam
-      ? 'Use org.spawn_team({ brief, members, gate?, stepBack? }) to spawn connected peers sharing brief and coordinating via waitFor / org.send, or org.spawn for a single minion.'
-      : 'Use org.spawn to create a minion.';
-    const handoffHint = canHandoffDelivery
+    const mechanisms: string[] = [];
+    if (has('org.spawn_team')) {
+      mechanisms.push('org.spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant org.send. waitFor collects final replies without sending.');
+    }
+    if (has('org.spawn')) mechanisms.push('org.spawn creates one member.');
+    if (has('org.configure')) mechanisms.push('org.configure adjusts existing members.');
+    const handoffHint = canHandoffDelivery && (has('org.spawn') || has('org.spawn_team'))
       ? ' Delegating org.complete grants final delivery of the entire user goal, not a subtask report. Use stepBack: true to hand off delivery without waiting.'
       : '';
-    const waitHint = has('org.wait')
-      ? ' Use org.wait (mode: "all" | "any") only when you need a minion\'s reply before your own next action.'
-      : '';
-    protocol.push(
-      `Delegation: ${spawnMechanics} Grant minimal capabilities (delegable defaults false; set delegable: true when a minion may spawn further minions), set writablePaths to isolate concurrent file edits, and choose model aliases from Available model aliases.${handoffHint}${waitHint}`,
-    );
+    protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${handoffHint}`);
+  }
+  if (has('org.wait')) {
+    protocol.push('Use org.wait (all/any) for dependencies. It also returns unread final replies from idle members.');
   }
 
   if (hasWorkspace) {
@@ -98,14 +98,17 @@ export function buildSystemPrompt(
   } else if (hasShell) {
     protocol.push('Completion: Verify your assigned scope via workspace.shell, then reply concisely without tool calls so your summary flows downstream.');
   } else {
-    protocol.push('Completion: Once your assigned file changes are written, STOP immediately and reply concisely without tool calls.');
+    protocol.push('Completion: When your assignment is finished, reply concisely without tool calls to settle waiters.');
   }
 
   if (has('org.ask_user')) {
     protocol.push('Clarification: Plain assistant text never reaches the user—call org.ask_user(question) when user input is needed, pausing the run until answered.');
   }
   if (has('org.snapshot')) {
-    protocol.push('Snapshots: org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
+    protocol.push('Snapshots: org.snapshot captures workspace state.');
+  }
+  if (has('org.restore')) {
+    protocol.push('org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
   }
   if (hasComplete && context.acceptanceGate) {
     const gateLine = formatAcceptanceGate(context.acceptanceGate);
@@ -626,7 +629,7 @@ export class LlmRunner implements Runner {
             if (!raw) return undefined;
             const key = isCoordinator
               ? raw.replace(/, \d+ queued/g, '')
-              : raw.replace(/\((?:running|queued)(?:, [^)]*)?\)/g, '(active)');
+              : raw.replace(/\((?:running|queued)(?=[,)])/g, '(active');
             if (key === lastTeamKey) return undefined;
             lastTeamKey = key;
             return raw;

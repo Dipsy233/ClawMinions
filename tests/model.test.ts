@@ -506,8 +506,18 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   });
   assert.match(deliverer, /org\.complete.*ends the entire run/);
   assert.match(deliverer, /reply without tool calls to settle waiters/);
-  assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/);
+  assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/s);
   assert.match(lead, /Snapshots:/);
+  assert.doesNotMatch(lead, /org\.spawn_team|org\.restore/);
+  const limitedPrompt = (name: string) => buildSystemPrompt({
+    minion: { id: 'm5', name: 'member', model: 'm', instructions: 'task', status: 'running', history: [],
+      capabilities: [{ name, delegable: false }] },
+    workspace: '/repo', capabilities: [cap(name)],
+  });
+  assert.doesNotMatch(limitedPrompt('org.configure'), /org\.spawn|stepBack/);
+  assert.match(limitedPrompt('org.spawn_team'), /sharedCapabilities.*links alone do not grant org\.send/);
+  assert.doesNotMatch(limitedPrompt('org.spawn_team'), /\borg\.spawn\b/);
+  assert.match(limitedPrompt('org.wait'), /unread final replies/);
   assert.match(lead, /Delegable capabilities: org\.spawn/);
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
@@ -762,7 +772,8 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
     workspace: '/ws',
     capabilities: [{ name: 'workspace.write', description: 'w', parameters: {} }],
   });
-  assert.match(noShellPrompt, /STOP immediately and reply concisely without tool calls/);
+  assert.match(noShellPrompt, /reply concisely without tool calls to settle waiters/);
+  assert.doesNotMatch(noShellPrompt, /assigned file changes/);
   assert.doesNotMatch(noShellPrompt, /run at most ONE focused check via workspace\.shell/);
 });
 

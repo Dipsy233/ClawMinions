@@ -63,8 +63,17 @@ export interface TraceReport {
   wallMs: number;
   modelMs: number;
   toolMs: number;
+  /** Historical name: summed model time divided by elapsed time, not a measured speedup. */
   speedup: number;
   maxConcurrent: number;
+  team?: {
+    rootTokenSharePct: number | null;
+    readsBeforeFirstSpawn: number | null;
+    sharedReadTargets: number;
+    peerMessages: number;
+    waitsSettled: number;
+    deliveredBy?: string;
+  };
   totals: {
     estimatedCost?: number;
     savedCacheCost?: number;
@@ -119,7 +128,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   let t0 = Infinity;
   let tEnd = 0;
 
-  const state = await readOptionalJson<{ status?: string; minions?: Minion[]; runId?: string }>(join(runDir, 'state.json'));
+  const state = await readOptionalJson<{ status?: string; minions?: Minion[]; runId?: string; rootId?: string }>(join(runDir, 'state.json'));
   const stateMinions = new Map<string, Minion>();
   for (const m of state?.minions ?? []) stateMinions.set(m.id, m);
 
@@ -160,6 +169,14 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
   };
 
   let status = state?.status ?? 'unknown';
+  let rootId = state?.rootId;
+  let deliveredBy: string | undefined;
+  let rootReads = 0;
+  let readsBeforeFirstSpawn: number | null = null;
+  let peerMessages = 0;
+  let waitsSettled = 0;
+  const firstReader = new Map<string, string>();
+  const sharedReadTargets = new Set<string>();
   let maxConcurrent = 0;
   const active = new Set<string>();
   const wakeStarts = new Map<string, number>();
@@ -210,7 +227,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     }
     const id = event.minionId;
     const type = event.type;
-    if (type === 'runtime.complete') status = 'completed';
+    if (type === 'runtime.complete') { status = 'completed'; deliveredBy = id; }
     else if (type === 'runtime.stop') status = 'stopped';
     else if (type === 'user.question') status = 'waiting';
     if (type.includes('error') || type.includes('failed')) errors++;
@@ -222,8 +239,17 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       if (typeof event.data?.name === 'string') m.name = event.data.name;
       if (typeof event.data?.model === 'string') m.model = event.data.model;
     }
+    if (type === 'minion.spawn' && event.data?.parentId === null) rootId = id;
     if (type === 'minion.spawn' && typeof event.data?.parentId === 'string') {
       m.parentId = event.data.parentId;
+      if (rootId) readsBeforeFirstSpawn ??= rootReads;
+    }
+    if (type === 'wait.settled') waitsSettled++;
+    if (type === 'mailbox.send' && typeof event.data?.to === 'string') {
+      const to = event.data.to;
+      const parent = byId.get(to)?.parentId ?? stateMinions.get(to)?.parentId;
+      // Exclude startup instructions and direct reporting along management links.
+      if (m.parentId && parent && id !== to && id !== parent && to !== m.parentId) peerMessages++;
     }
     if (type === 'minion.wake') {
       active.add(id);
@@ -322,6 +348,16 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       const failed = type === 'tool.error';
       if (failed) m.errors++;
       const toolName = String(event.data?.name ?? 'tool');
+      if (!failed && toolName === 'workspace.read') {
+        if (id === rootId) rootReads++;
+        const target = event.data?.target;
+        // At the preview limit two unrelated paths could have the same prefix.
+        if (typeof target === 'string' && target.length && target.length < 120) {
+          const first = firstReader.get(target);
+          if (!first) firstReader.set(target, id);
+          else if (first !== id) sharedReadTargets.add(target);
+        }
+      }
       m.spans.push({
         kind: 'tool',
         startMs,
@@ -361,6 +397,9 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     ? Number(((lastCachedInputTokens / lastInputTokens) * 100).toFixed(1))
     : null;
   const avgTtftMs = ttftCount > 0 ? Math.round(ttftSumMs / ttftCount) : null;
+  const root = rootId ? byId.get(rootId) : undefined;
+  const rootTokenSharePct = root && inputTokens + outputTokens > 0
+    ? Number((100 * (root.inputTokens + root.outputTokens) / (inputTokens + outputTokens)).toFixed(1)) : null;
   return {
     runId: runId ?? 'unknown',
     directory: runDir,
@@ -370,6 +409,10 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     toolMs,
     speedup: wallMs > 0 ? Number((modelMs / wallMs).toFixed(2)) : 0,
     maxConcurrent: Math.max(1, maxConcurrent),
+    ...(minions.length > 1 ? { team: {
+      rootTokenSharePct, readsBeforeFirstSpawn, sharedReadTargets: sharedReadTargets.size,
+      peerMessages, waitsSettled, deliveredBy,
+    } } : {}),
     totals: {
       ...(matches && typeof ledger.estimatedCost === 'number' && Number.isFinite(ledger.estimatedCost) ? { estimatedCost: ledger.estimatedCost } : {}),
       ...(matches && typeof ledger.savedCacheCost === 'number' && Number.isFinite(ledger.savedCacheCost) ? { savedCacheCost: ledger.savedCacheCost } : {}),
@@ -402,6 +445,11 @@ function asciiLane(spans: TraceSpan[], wallMs: number, width = 56): string {
 
 const usd = (amount?: number): string => amount === undefined ? '-' : `$${amount.toFixed(6)}`;
 
+function teamLine(t: NonNullable<TraceReport['team']>): string {
+  const share = t.rootTokenSharePct === null ? '-' : `${t.rootTokenSharePct}%`;
+  return `Team : rootTokens=${share} | readsBeforeSpawn=${t.readsBeforeFirstSpawn ?? '-'} | sharedReadTargets=${t.sharedReadTargets} | peerMessages=${t.peerMessages} | waitsSettled=${t.waitsSettled} | delivery=${t.deliveredBy ?? '-'}`;
+}
+
 export function renderTraceText(report: TraceReport): string {
   const t = report.totals;
   const hitPair = t.cacheHitRate !== null
@@ -412,10 +460,11 @@ export function renderTraceText(report: TraceReport): string {
     : '-';
   const lines: string[] = [
     `=== ClawMinions Trace: ${report.runId} (${report.status}) ===`,
-    `Fast : wall=${fmtSec(report.wallMs)} | model=${fmtSec(report.modelMs)} | tool=${fmtSec(report.toolMs)} | speedup=${report.speedup}x | maxConcurrent=${report.maxConcurrent}${t.avgTtftMs !== null ? ` | avgTtft=${fmtSec(t.avgTtftMs)}` : ''}`,
+    `Fast : wall=${fmtSec(report.wallMs)} | model=${fmtSec(report.modelMs)} | tool=${fmtSec(report.toolMs)} | model/wall=${report.speedup}x | maxConcurrent=${report.maxConcurrent}${t.avgTtftMs !== null ? ` | avgTtft=${fmtSec(t.avgTtftMs)}` : ''}`,
     `Acc  : reqs=${t.requests} (failed=${t.failedRequests}, retries=${t.retries}) | tools=${t.tools} | errors=${t.errors}`,
     `Cheap: total=${t.totalTokens.toLocaleString()} (in=${t.inputTokens.toLocaleString()}, out=${t.outputTokens.toLocaleString()}) | cached=${cachedSummary} | uncachedIn=${t.uncachedInputTokens.toLocaleString()}${t.reasoningTokens ? ` | reasoning=${t.reasoningTokens.toLocaleString()}` : ''}`,
     '',
+    ...(report.team ? [teamLine(report.team)] : []),
     `Estimated cost: ${usd(t.estimatedCost)} | cache savings: ${usd(t.savedCacheCost)}`,
     'Swimlanes (█ model, ▓ tool, ░ active/wait, · idle, X/! error):',
   ];
@@ -509,8 +558,9 @@ export function renderTraceHtml(report: TraceReport): string {
 </style></head><body>
   <h1>ClawMinions Trace — ${esc(report.runId)} <span class="muted">(${esc(report.status)})</span></h1>
   <div class="muted">${esc(report.directory)}</div>
+  ${report.team ? `<p>${esc(teamLine(report.team))}</p>` : ''}
   <div class="cards">
-    <div class="card"><div class="k">Wall / Speedup</div><div class="v">${fmtSec(report.wallMs)} · ${report.speedup}x</div><div class="sub">model ${fmtSec(report.modelMs)} · tool ${fmtSec(report.toolMs)}</div></div>
+    <div class="card"><div class="k">Wall / Model-to-wall ratio</div><div class="v">${fmtSec(report.wallMs)} · ${report.speedup}x</div><div class="sub">model ${fmtSec(report.modelMs)} · tool ${fmtSec(report.toolMs)}</div></div>
     <div class="card"><div class="k">Concurrency</div><div class="v">${report.minions.length} / ${report.maxConcurrent}</div><div class="sub">minions / peak active</div></div>
     <div class="card"><div class="k">Requests / Tools</div><div class="v">${t.requests} / ${t.tools}</div><div class="sub">errors ${t.errors} · retries ${t.retries}</div></div>
     <div class="card"><div class="k">Estimated Cost</div><div class="v">${usd(t.estimatedCost)}</div><div class="sub">cache savings ${usd(t.savedCacheCost)}</div></div>

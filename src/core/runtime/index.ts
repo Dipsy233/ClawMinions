@@ -23,8 +23,9 @@ type Actor = {
   lastReply?: string;
   lastSentSummary?: string;
   lastYieldReason?: string;
-  replyDelivered?: boolean;
-  sentInWake?: boolean;
+  /** Per-consumer receipts for the latest plain reply. Undefined means no replayable reply. */
+  replyRecipients?: Set<string>;
+  sentInWake?: Set<string>;
   /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
   systemGate?: AcceptanceGate | null;
 };
@@ -430,22 +431,7 @@ export class Runtime implements RuntimePort {
         seenWait.add(peer.minion.id);
         waitActors.push(peer);
       }
-      // Reject waitFor edges that would close a dependency cycle with existing active waiters.
-      const queue = waitActors.map(peer => peer.minion.id);
-      const visited = new Set<string>(queue);
-      while (queue.length) {
-        const curId = queue.shift()!;
-        const curActor = this.actors.get(curId);
-        for (const depId of curActor?.waitingFor ?? []) {
-          if (depId === resolvedId) {
-            throw new Error(`Cyclic waitFor relationship involving "${target.minion.name}"`);
-          }
-          if (!visited.has(depId)) {
-            visited.add(depId);
-            queue.push(depId);
-          }
-        }
-      }
+      this.checkWaitEdges(target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
     }
     const liveParent = target.minion.parentId && this.actors.get(target.minion.parentId)?.minion.status !== 'retired'
       ? [target.minion.parentId]
@@ -573,7 +559,7 @@ export class Runtime implements RuntimePort {
     const resolvedTo = recipient.minion.id;
     if (!this.mail.connected(fromId, resolvedTo)) throw new Error(`Minions are not connected: ${fromId}, ${resolvedTo}`);
     const settledWaiter = Boolean(recipient.waitingFor?.has(fromId));
-    sender.sentInWake = true;
+    (sender.sentInWake ??= new Set()).add(resolvedTo);
     const touched = this.formatTouched(fromId);
     let delivered = content;
     if (touched) {
@@ -593,13 +579,37 @@ export class Runtime implements RuntimePort {
     this.changed();
   }
 
+  private checkWaitEdges(target: Actor, edges: string[], mode: WaitMode = 'all'): void {
+    if (!edges.length) return;
+    // Resolve from runnable leaves inward. A race only needs one path out of a cycle.
+    const pending = new Map<string, { deps: string[]; mode?: WaitMode }>();
+    pending.set(target.minion.id, { deps: edges, mode });
+    for (const { deps } of pending.values()) {
+      for (const id of deps) {
+        const peer = this.actors.get(id);
+        if (!pending.has(id) && peer?.waitingFor?.size) {
+          pending.set(id, { deps: [...peer.waitingFor], mode: peer.waitMode });
+        }
+      }
+    }
+    const ready = (id: string) => !pending.has(id);
+    while (pending.has(target.minion.id)) {
+      const before = pending.size;
+      for (const [id, wait] of pending) {
+        if (wait.mode === 'any' ? wait.deps.some(ready) : wait.deps.every(ready)) pending.delete(id);
+      }
+      if (pending.size === before) throw new Error(`Cyclic waitFor relationship involving "${target.minion.name}"`);
+    }
+  }
+
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all'): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
     const actor = this.authorize(actorId, 'org.wait');
     if (mode !== 'all' && mode !== 'any') throw new Error(`Invalid wait mode "${String(mode)}"; expected "all" or "any"`);
+    const unread = (peer: Actor) => peer.lastReply && peer.replyRecipients && !peer.replyRecipients.has(actorId);
     const targets = minionIds !== undefined
       ? minionIds
       : [...this.actors.values()]
-          .filter(other => other.minion.parentId === actorId && (ACTIVE_WAIT_STATUSES.has(other.minion.status) || (!other.replyDelivered && Boolean(other.lastReply))))
+          .filter(other => other.minion.parentId === actorId && (ACTIVE_WAIT_STATUSES.has(other.minion.status) || unread(other)))
           .map(other => other.minion.id);
     const pending: string[] = [];
     const earlySettled: Actor[] = [];
@@ -611,7 +621,7 @@ export class Runtime implements RuntimePort {
       seen.add(targetId);
       if (ACTIVE_WAIT_STATUSES.has(target.minion.status)) {
         pending.push(targetId);
-      } else if (!target.replyDelivered && target.lastReply) {
+      } else if (unread(target)) {
         earlySettled.push(target);
       }
     }
@@ -622,7 +632,7 @@ export class Runtime implements RuntimePort {
       actor.waitMode = undefined;
       if (earlySettled.length) {
         const settled = earlySettled.map(target => {
-          target.replyDelivered = true;
+          target.replyRecipients!.add(actorId);
           const touched = this.filesOf(target.minion.id);
           const rawReply = target.lastReply!;
           const yieldTag = target.lastYieldReason ? ` [incomplete wake: paused at ${target.lastYieldReason}]` : '';
@@ -632,10 +642,12 @@ export class Runtime implements RuntimePort {
             ...(touched.length ? { touchedFiles: touched.slice(0, 16) } : {}),
           };
         });
+        this.changed();
         return { waiting: false, pending, settled };
       }
       return { waiting: false, pending: [] };
     }
+    this.checkWaitEdges(actor, pending, mode);
     actor.waitingFor = new Set(pending);
     actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pending];
     actor.waitReported = new Set();
@@ -800,6 +812,7 @@ export class Runtime implements RuntimePort {
     target.waitReported = undefined;
     target.waitMode = undefined;
     target.lastReply = undefined;
+    target.replyRecipients = undefined;
     target.lastSentSummary = undefined;
     target.lastYieldReason = undefined;
     target.systemGate = undefined;
@@ -846,7 +859,7 @@ export class Runtime implements RuntimePort {
     const minions = snapshot.minions as Minion[];
     let maxMinionNum = -1;
     const savedReplies = (snapshot.lastReplies && typeof snapshot.lastReplies === 'object' && !Array.isArray(snapshot.lastReplies))
-      ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; yieldReason?: string }>
+      ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; recipients?: string[]; yieldReason?: string }>
       : undefined;
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
@@ -868,7 +881,9 @@ export class Runtime implements RuntimePort {
         lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
         ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
         ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),
-        replyDelivered: typeof savedReply?.delivered === 'boolean' ? savedReply.delivered : true,
+        // Old snapshots only recorded a global delivered bit; don't replay consumed replies.
+        replyRecipients: Array.isArray(savedReply?.recipients) ? new Set(savedReply.recipients)
+          : savedReply?.delivered === false ? new Set() : undefined,
       };
       runtime.actors.set(minion.id, actor);
       if (status !== 'retired') runtime.mail.add(minion.id);
@@ -1190,7 +1205,7 @@ export class Runtime implements RuntimePort {
     actor.waitTargets = undefined;
     actor.waitReported = undefined;
     actor.waitMode = undefined;
-    actor.sentInWake = false;
+    actor.sentInWake = undefined;
     actor.lastSentSummary = undefined;
     actor.lastYieldReason = undefined;
     if (actor.minion.history.length === 0 && actor.systemGate === undefined) {
@@ -1247,7 +1262,13 @@ export class Runtime implements RuntimePort {
           if (!actor.minion.capabilities.some(g => g.name.startsWith('org.'))) return undefined;
           const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
           if (!peers.length) return undefined;
-          const items = peers.slice(0, 12).map(other => {
+          // Keep local dependencies visible even when a later team joins a large run.
+          const visible = peers.length <= 12 ? peers : [
+            ...peers.filter(p => p.waitingFor?.has(id)),
+            ...peers.filter(p => !p.waitingFor?.has(id) && runtime.mail.connected(id, p.minion.id)),
+            ...peers.filter(p => !p.waitingFor?.has(id) && !runtime.mail.connected(id, p.minion.id)),
+          ].slice(0, 12);
+          const items = visible.map(other => {
             const { minion } = other;
             const pending = runtime.mail.pending(minion.id);
             const parts: string[] = [minion.status];
@@ -1261,7 +1282,9 @@ export class Runtime implements RuntimePort {
             if (minion.id !== runtime.root && minion.capabilities.some(g => g.name === 'org.complete')) {
               parts.push('deliverer');
             }
-            if (runtime.mail.connected(id, minion.id)) parts.push('contact');
+            if (runtime.mail.connected(id, minion.id)) {
+              parts.push(minion.capabilities.some(g => g.name === 'org.send') ? 'contact' : 'contact:no-send');
+            }
             if (minion.writablePaths?.length) {
               parts.push(`scope: ${minion.writablePaths.slice(0, 2).join(', ')}${minion.writablePaths.length > 2 ? ` +${minion.writablePaths.length - 2}` : ''}`);
             }
@@ -1335,10 +1358,10 @@ export class Runtime implements RuntimePort {
         if (result.text !== undefined) {
           actor.minion.note = clip(result.text, 240);
           actor.lastReply = result.text.trim() ? clip(result.text.trim(), 2000) : undefined;
-          actor.replyDelivered = Boolean(actor.sentInWake) || !actor.lastReply;
+          actor.replyRecipients = actor.lastReply ? actor.sentInWake ?? new Set() : undefined;
         } else {
           actor.lastReply = undefined;
-          actor.replyDelivered = true;
+          actor.replyRecipients = undefined;
         }
         if (result.error !== undefined && !controller.signal.aborted) {
           failure = { error: result.error, handBack: [] };
@@ -1436,10 +1459,10 @@ export class Runtime implements RuntimePort {
     if (!files?.length) return undefined;
     return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
   }
-  private formatSettledReplies(peers: Actor[]): string[] {
+  private formatSettledReplies(peers: Actor[], recipientId: string): string[] {
     const summaries: string[] = [];
     for (const peer of peers) {
-      peer.replyDelivered = true;
+      peer.replyRecipients?.add(recipientId);
       const body = peer.lastReply && (!peer.lastSentSummary || peer.lastReply.length >= peer.lastSentSummary.length)
         ? peer.lastReply
         : (peer.lastSentSummary ?? peer.lastReply ?? peer.minion.note);
@@ -1486,7 +1509,7 @@ export class Runtime implements RuntimePort {
     actor.waitReported = undefined;
     actor.waitMode = undefined;
     if (prompt !== undefined && senderId !== undefined) this.enqueue(senderId, actor.minion.id, prompt);
-    const summaries = this.formatSettledReplies(earlySettled);
+    const summaries = this.formatSettledReplies(earlySettled, actor.minion.id);
     const activeTag = this.formatStillActive(pendingWait);
     if (summaries.length) {
       this.enqueue('system', actor.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}${activeTag}`);
@@ -1523,7 +1546,7 @@ export class Runtime implements RuntimePort {
         ...(stillActiveIds.length ? { stillActive: stillActiveIds } : {}),
       },
     });
-    const summaries = this.formatSettledReplies(settledPeers);
+    const summaries = this.formatSettledReplies(settledPeers, waiter.minion.id);
     const activeTag = this.formatStillActive(stillActiveIds);
     if (summaries.length) {
       this.enqueue('system', waiter.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}${activeTag}`);
@@ -1864,7 +1887,8 @@ export class Runtime implements RuntimePort {
           ...(a.lastReply ? { reply: a.lastReply } : {}),
           ...(a.lastSentSummary ? { sentSummary: a.lastSentSummary } : {}),
           ...(a.lastYieldReason ? { yieldReason: a.lastYieldReason } : {}),
-          delivered: Boolean(a.replyDelivered),
+          delivered: !a.replyRecipients || a.replyRecipients.size > 0,
+          ...(a.replyRecipients?.size ? { recipients: [...a.replyRecipients] } : {}),
         }]),
     );
     const effectiveGate = this.mergedGate();

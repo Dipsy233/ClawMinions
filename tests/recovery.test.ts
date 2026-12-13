@@ -573,6 +573,44 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
   assert.match(joined, /Detailed leaf findings:.*END_MARKER/, 'org.wait must include full (>240 char) final reply of leaf without org.send');
   assert.match(joined, /peer-b got from-peer-a/, 'direct org.send message from peer-b must also be present');
   assert.doesNotMatch(joined, /peer-b.*no final reply/, 'peer-b already sent via org.send and must not be duplicated');
+
+  // One producer, one active waiter, and two later consumers separated by a restart.
+  let saved: JsonObject = {};
+  const team = make(async ctx => {
+    if (ctx.minion.name === 'source') return { text: 'single result' };
+    if (team.list().length === 1) {
+      const members = ['source', 'early', 'late'].map(name => ({
+        name, model: 'm', instructions: name, ...(name === 'source' ? {} : { start: 'standby' }),
+      }));
+      await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.retire'] }), /not delegable/);
+      await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.wait'] }), /Duplicate capability/);
+      assert.equal(team.list().length, 1);
+      await ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.send'] });
+      assert.ok(team.list().slice(1).every(m => m.capabilities.length === 2 && m.capabilities.every(c => !c.delegable)));
+      await ctx.invoke('org.wait', { minionIds: ['source'] });
+    } else {
+      assert.ok(said(ctx, /single result/));
+      assert.equal(team.wait(ctx.minion.id, ['source']).settled, undefined);
+      const early = team.list().find(m => m.name === 'early')!;
+      assert.equal(team.wait(early.id, ['source']).settled?.[0]?.reply, 'single result');
+      team.askUser(ctx.minion.id, 'continue?');
+    }
+    return {};
+  }, { persistState: state => { saved = state; } });
+  await team.start(spec('root', { capabilities: only('org.spawn_team', 'org.wait', 'org.send', 'org.ask_user', 'org.complete') }));
+  assert.equal((await team.run()).status, 'waiting');
+  const resumed = Runtime.hydrate(JSON.parse(JSON.stringify(saved)), {
+    workspace: process.cwd(), capabilities, runner: { async run(ctx) {
+      const consume = (name: string) => resumed.wait(resumed.list().find(m => m.name === name)!.id, ['source']).settled;
+      assert.equal(consume('root'), undefined);
+      assert.equal(consume('early'), undefined);
+      assert.equal(consume('late')?.[0]?.reply, 'single result');
+      assert.equal(consume('late'), undefined);
+      resumed.complete(ctx.minion.id, 'replayed once');
+      return {};
+    } },
+  });
+  assert.equal((await resumed.continueRun('yes')).output, 'replayed once');
 });
 
 test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token-budget, and completed multi-turn follow-up', async () => {

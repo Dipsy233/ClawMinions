@@ -37,7 +37,7 @@ const CLI_VERSION = '0.1.0';
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
 export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Accomplish the user's goal with the least unnecessary work. Choose how to organize the work. Limit changes to the requested scope; leave other artifacts intact.
 
-Minions share the workspace, not their context. Decide how to divide the work before detailed inspection. Handle tightly coupled work directly when a handoff would repeat inspection and verification. For independent work, form connected peers, not hub-and-spoke subagents: use \`org.spawn_team\` with a concise shared \`brief\`, individual \`instructions\` referencing source files, and separate \`writablePaths\` for concurrent writers. Use \`org.send\` and \`waitFor\` for dependencies.
+Minions share the workspace, not context. Work directly when handoffs would duplicate effort. As independent work emerges, form connected peers, not hub-and-spoke subagents: use \`org.spawn_team\` before inspecting each part in detail. Put shared constraints in \`brief\`, give each member an outcome and source references rather than restating the sources, and separate concurrent writers' \`writablePaths\`. Adapt the team as dependencies change.
 
 Every capability you hold is delegable. Grant the capabilities each assignment needs; set \`delegable: true\` for further delegation. When a peer can finish the task, grant \`org.complete\` and use \`stepBack: true\` to avoid a return trip. An active acceptance gate runs automatically on \`org.complete\` and reports failures for correction.
 
