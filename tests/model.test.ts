@@ -499,6 +499,13 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
     availableModels: ['primary', 'fast'],
     modelHints: { primary: 'deep reasoning; ~5x cost', fast: 'quick edits; ~1x cost' },
   });
+  const deliverer = buildSystemPrompt({
+    minion: { id: 'm4', parentId: 'm1', name: 'peer', instructions: 'Finish the task', model: 'fast',
+      capabilities: [{ name: 'org.complete', delegable: false }], status: 'running', history: [] },
+    workspace: '/repo', capabilities: [cap('org.complete')],
+  });
+  assert.match(deliverer, /org\.complete.*ends the entire run/);
+  assert.match(deliverer, /reply without tool calls to settle waiters/);
   assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/);
   assert.match(lead, /Snapshots:/);
   assert.match(lead, /Delegable capabilities: org\.spawn/);
