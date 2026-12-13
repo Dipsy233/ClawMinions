@@ -68,7 +68,7 @@ export function buildSystemPrompt(
       ? 'Use org.spawn_team({ brief, members, gate?, stepBack? }) to spawn connected peers sharing brief and coordinating via waitFor / org.send, or org.spawn for a single minion.'
       : 'Use org.spawn to create a minion.';
     const handoffHint = canHandoffDelivery
-      ? ' When another minion holds org.complete, pass stepBack: true so you sleep immediately instead of calling org.wait.'
+      ? ' Delegating org.complete grants final delivery of the entire user goal, not a subtask report. Use stepBack: true to hand off delivery without waiting.'
       : '';
     const waitHint = has('org.wait')
       ? ' Use org.wait (mode: "all" | "any") only when you need a minion\'s reply before your own next action.'
@@ -80,7 +80,7 @@ export function buildSystemPrompt(
 
   if (hasWorkspace) {
     const shellHint = has('workspace.shell')
-      ? ' Use workspace.shell for execution and verification.'
+      ? ' Use workspace.shell for execution and verification; its working directory is the workspace. Filter verbose output at the source.'
       : '';
     protocol.push(
       `Workspace: Use relative paths inside the shared workspace (never "../"), and reference file paths/line ranges when messaging peers instead of pasting large contents.${shellHint}`,
@@ -94,7 +94,7 @@ export function buildSystemPrompt(
     const reworkHint = hasSend && has('org.wait')
       ? ' To request peer changes outside your writablePaths, message them via org.send and call org.wait({ minionIds: [peer] }).'
       : '';
-    protocol.push(`Delivery: Plain assistant text never reaches the user—deliver final output via org.complete (batch any final small fix + org.complete in one reply).${reworkHint}`);
+    protocol.push(`Delivery: org.complete sends the final answer to the user and ends the entire run, cancelling all active peers. For a subtask report, reply without tool calls to settle waiters instead.${reworkHint}`);
   } else if (hasShell) {
     protocol.push('Completion: Verify your assigned scope via workspace.shell, then reply concisely without tool calls so your summary flows downstream.');
   } else {

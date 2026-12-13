@@ -531,7 +531,7 @@ export function createOrgCapabilities(
       return ctx.runtime.wait(ctx.minionId, ids, mode);
     }),
     tool('org.ask_user', 'Ask the user a necessary clarification and pause until answered.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
-    tool('org.complete', 'Deliver the final result to the user and complete the run (verifies active gate first).', schema({ output: text }, ['output']), async (args, ctx) => {
+    tool('org.complete', 'Deliver the final result for the entire user goal. After gate checks, ends the run and cancels active peers. Not a subtask report.', schema({ output: text }, ['output']), async (args, ctx) => {
       const output = string(args, 'output');
       const gate = ctx.runtime.getGate();
       if (gate) await verifyAcceptanceGate(gate, ctx, tracker, gateTimeoutMs);
