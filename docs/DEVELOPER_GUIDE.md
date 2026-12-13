@@ -46,7 +46,7 @@
 | [`src/adapters/telemetry/index.ts`](../src/adapters/telemetry/index.ts) | `FileTelemetry`、`LedgerSummary` | JSONL 事件、非阻塞 `persistStateAsync` / 同步 `persistState` 状态替换、汇总计数（含续跑 `cumulativeUsage`）与估算价格（支持 `setPrices` 热更新） |
 | [`src/cli/config.ts`](../src/cli/config.ts) | `ClawConfig`、`ClawLimitsConfig`、`loadConfig(path)`、`parseLimitsConfig` | 严格校验单文件配置与独立 `limits.json` 预算配置 |
 | [`src/cli/home.ts`](../src/cli/home.ts) | `loadClawEnvironment`、`ensureClawHomeScaffold`、`discoverModelProfiles`、`discoverPlugins`、`discoverMcpServers`、`listRecentRuns` | `~/.clawminions` 全局 + `<workspace>/.clawminions` 项目双层目录初始化、自动发现、旧本地配置平滑迁移与持久化 |
-| [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`、`renderTraceText`、`renderTraceHtml`、`resolveRunDirectory` | 零依赖 `events.jsonl` 并发泳道、瓶颈步、KV 缓存骤降分析与离线 HTML 甘特报告 |
+| [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`、`renderTraceText`、`renderTraceHtml`、`resolveRunDirectory` | 零依赖 `events.jsonl` 并发泳道、组队前工作量、跨成员读取与交接诊断、瓶颈步、KV 缓存骤降分析与离线 HTML 甘特报告 |
 | [`src/cli/index.ts`](../src/cli/index.ts) | `main(args?, mainOptions?): Promise<number>`、`buildModelHints`、`loadDotEnvFile` | 唯一 CLI 装配入口（支持零参数交互待命、`--model`、`--config`、`resume`、`watch`、`trace` 与同进程热切换桥接） |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 英文初始指令资产 | 极简初始协调节点身份定位（同时内置编译兜底以支持单文件二进制独立运行） |
 | [`src/tui/index.ts`](../src/tui/index.ts) 等 30 个文件 | `launchCliTui`、`watchRunTui`、`createTuiPlugin` 等 | 终端交互前端（`exports["./tui"]`），涵盖 `term/`、`skin/`、`i18n/`、`model/`、`adapter/`、`state/`、`source/`、`ui/` |
@@ -76,6 +76,7 @@
 | [`scripts/dist.mjs`](../scripts/dist.mjs)、[`scripts/build.ps1`](../scripts/build.ps1) | 一键自动编译与产出流水线（`npm run dist` / `pwsh ./scripts/build.ps1`）：串联校验、编译打包、独立发行包、烟测、生成 `SHA256SUMS.txt` 及可选 `--install` |
 | [`scripts/install.ps1`](../scripts/install.ps1)、[`scripts/install.sh`](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
+| [`experiments/peer-handoff.mjs`](../experiments/peer-handoff.mjs) | 准备双表库存任务，独立验收同伴交接路径与最终结果，不自行请求模型 |
 | [`experiments/replay.mjs`](../experiments/replay.mjs) | 复用外部单成员轨迹，执行生产运行时、文件工具、澄清恢复和独立验收 |
 | [`experiments/README.md`](../experiments/README.md) | 离线实验说明、归档回放、真实模型任务卡与[黑盒回归记录](../experiments/2026-12-13-live.md) |
 | `tests/*.test.ts`（9 个文件，124 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |

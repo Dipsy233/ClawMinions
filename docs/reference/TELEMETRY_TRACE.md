@@ -80,7 +80,11 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 
 `clawminions trace [runDir|latest] [--html report.html]` 读取 `events.jsonl`（由 `analyzeRun` / `renderTraceText` / `renderTraceHtml` 处理，零第三方依赖），输出：
 
-- 并发成员泳道时间线与峰值并发统计
+- 并发成员泳道时间线与峰值并发统计。文本的 `model/wall` 是模型耗时总和除以墙钟时间（保留原 `speedup` 字段兼容性），不是相对串行运行实测的提速倍数。
+- 多成员报告新增 `team`（文本及 HTML 的 `Team` 行），按事件流先后分析，不要求升级已有归档：
+  - `rootTokenSharePct`：入口在所有成员输入与输出 Token 总和中占比，不做缓存折价。`workspaceCallsBeforeFirstSpawn` / `readsBeforeFirstSpawn`：首次创建非入口成员前，入口成功的 `workspace.*` 调用数及其中的 `workspace.read` 次数。入口或建队事件缺失时相关指标可为空。
+  - `sharedReadTargets`：被不同成员成功读取的不同 `workspace.read` 目标标签数，含范围，忽略缺失或达到 120 字符截断上限的标签。不解析 Shell，不判断内容是否变化，也不等同于浪费。
+  - `peerMessages`：非入口成员间、排除自发及直接上下级关系的 `mailbox.send` 事件数；`waitsSettled`：`wait.settled` 事件数（不含立即返回的 `settled`）；`deliveredBy`：`runtime.complete` 成员 ID。无横向消息不代表没有协作。
 - 耗时 Top 5 瓶颈步骤排行；流式逐行读取事件，在线保留前五名，在文件末尾统一按最早有效时间戳校准。报告仍保存泳道区间及缓存告警；非法 JSON 报告文件和行号。
 - 模型 KV 前缀缓存命中量骤降告警（同成员上次上报 ≥ 1,000 且本次低于上次的 80%；连续报零不重复告警）
 - `totals.estimatedCost` 和 `totals.savedCacheCost` 来自同目录 `summary.json` 的原始计价，核对运行标识、请求数与总 Token；无可用估算时省略对应字段，文本及 HTML 显示 `-`，不使用当前模型配置倒推价格。

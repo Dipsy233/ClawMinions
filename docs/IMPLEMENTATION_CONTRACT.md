@@ -42,6 +42,9 @@
 9. 唤醒失败：Runner 返回 `error` 时提交其返回的部分历史（消息视为已消费）；Runner 抛错时把本次取出的消息放回队首，同一消息最多交还 3 次，之后转为 dead letter。两种情况都会把成员置为 `failed`，并向最近的存活上级发系统通知（不提前误唤醒无关下游 `waitFor` 成员）；初始成员失败则停止运行。retire（可选 `recursive: true` 递归覆盖全部存活后代）返回队列中和处理中的消息，并记为 dead letter。
 10. ask_user 暂停时被中断的成员，在 resume 时（若无待处理消息）会收到一条继续工作的系统消息。
 
+- `org.spawn_team.sharedCapabilities` 只在组织工具层合并为各成员的普通授权，不改变 `Runtime.spawnTeam` 签名、可转授权校验或无人隐式提权的规则。`org.wait` 领取末轮回复按接收人去重并随快照恢复，`all`/`any` 拒绝无出口的等待环。
+- `TraceReport.team?` 是基于既有事件推导的协作诊断，不修改运行时决策或账本计价。字段见 [轨迹分析](reference/TELEMETRY_TRACE.md)。
+
 ## 模型、工具、观测边界
 
 - ModelAdapter 输入内部工具名、别名、中断信号和可选 `onRetry`，输出 assistant ChatMessage（支持 `contentParts` 多模态部件发送与数组响应归一化）、Usage（含可选 `cachedInputTokens`/`reasoningTokens`）及可选 attempts/requestBytes；OpenAIAdapter 默认启用 SSE 流式并带可重置的分片空闲超时（`streamIdleTimeoutMs`，默认 90s），支持交互式会话间 `setModels` 热切换模型组，对错误消息中的 API Key / Bearer 凭据做自动掩码，并在 `finish_reason=length` 时将已产生的 `usage` 随 `ModelRequestError` 返回。

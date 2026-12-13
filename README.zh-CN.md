@@ -14,7 +14,7 @@
 
 ## 核心特性
 
-- **船队协同编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `org.spawn_team` 原子建队（全队共享公共航令 `brief`、同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、下游点对点返工闭环（`org.send` + `org.wait`）与 `stepBack` 掌舵退居二线。
+- **船队协同编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `org.spawn_team` 原子建队（用 `brief` 共享目标、`sharedCapabilities` 批量授予共用工具，再按成员追加能力；同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、下游点对点返工闭环（`org.send` + `org.wait`）与 `stepBack` 休眠。入口无需中转结果：持有 `org.complete` 的成员可直接向用户交付。
 - **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；本地通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
 - **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写、可选 `git-shadow` 零重复拷贝快照回退，以及绑定在 `org.complete` 上的 `AcceptanceGate` 客观验收门禁。
 - **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openaichat`、`openairesponses`、`anthropicmessages`、`google-gemini` 四种原生协议，支持可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。

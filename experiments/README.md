@@ -59,6 +59,22 @@ node experiments/replay.mjs ../clawminionstest/cases/011-en-ambiguous-api-intake
 
 回放在临时副本执行生产 `Runtime`、`LlmRunner` 和文件工具，逐步复用模型回复与用量，提问后从落盘状态恢复。**不执行历史 shell 命令**，只注入其历史返回值，不能重现依赖 shell 写文件的任务。校验完成状态、调用数、用量、最终回答和产物逐字节一致性（忽略 `.git`、`.claw`）后再跑当前验收器。输出 JSON 中 `verifierSha` 标识本次验收器，`archivedTokens` 是历史值，`serializedChatBytes` 是缩减工具集下本地序列化的请求体总字节数，不代表原网络流量或新模型质量。
 
+### 2.2 同伴交接实测
+
+从仓库根目录运行。需配置可用模型，只有执行任务的 CLI 命令会请求模型、产生费用。每次选择一个**不存在**的工作区，保留之前的证据。
+
+```powershell
+npm run build
+New-Item -ItemType Directory -Force tmp | Out-Null
+$goal = node experiments/peer-handoff.mjs prepare tmp/peer-probe
+if ($LASTEXITCODE -ne 0) { throw 'prepare failed' }
+node dist/cli/index.js --workspace tmp/peer-probe --config claw.config.local.json --plain --max-tokens 60000 -- "$goal"
+node experiments/peer-handoff.mjs verify tmp/peer-probe
+node dist/cli/index.js trace latest --workspace tmp/peer-probe
+```
+
+[脚本](peer-handoff.mjs)生成两张库存表，**明确要求**一次组建两名同伴、入口休眠、成员直接交接和交付。验收会检查最终 JSON、工作区文件、成功建队次数、共享授权参数、同伴发给交付者的消息、交付身份，以及入口建队后是否又完成了模型调用。它不解析 Shell 的实际读范围，也不能证明模型会自发选择组队。作为对照，数值正确但由入口代交的运行应被拒绝。
+
 ## 3. 真实模型任务卡（需要凭据，当前不据此宣称通过）
 
 先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[CLI 与配置参考](../docs/reference/CLI_CONFIG.md)。
