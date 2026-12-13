@@ -219,6 +219,29 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
   assert.match(wires[4]![0]!, /folded/);
   assert.ok(wires[4]![1]!.includes(large));
   assert.ok(full.history!.filter(m => m.role === 'tool')[1]!.content!.includes(large));
+
+  // Budget-sensitive output projection stays stable, keeps both streams and does not change checkpoints.
+  for (const [warned, truncated] of [[false, true], [true, false], [true, true]]) {
+    const output = { exitCode: 1, stdout: 'head' + large + 'tail', stderr: 'diagnostic', truncated };
+    const ctx = context(async () => output);
+    ctx.capabilities = [{ ...ctx.capabilities[0]!, name: 'workspace.shell' }];
+    ctx.budgetStatus = () => warned ? 'low budget' : undefined;
+    const requests: ChatMessage[][] = [];
+    const shellResult = await new LlmRunner({ complete: async ({ messages }) => {
+      requests.push(messages);
+      const toolCalls = requests.length < 3 ? [{ id: `c${requests.length}`, name: 'workspace.shell', arguments: '{}' }] : [];
+      return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    } }).run(ctx);
+    const first = requests[1]!.find(m => m.toolCallId === 'c1')!.content!;
+    assert.equal(first, requests[2]!.find(m => m.toolCallId === 'c1')!.content);
+    assert.equal(first.includes(large), !(warned && truncated));
+    assert.equal(first.includes('low budget'), warned);
+    const projected = JSON.parse(first.split('\n\n[Runtime status]')[0]!);
+    assert.equal(projected.exitCode, 1);
+    assert.equal(projected.stderr, 'diagnostic');
+    assert.ok(projected.stdout.startsWith('head') && projected.stdout.endsWith('tail'));
+    assert.ok(shellResult.history!.find(m => m.toolCallId === 'c1')!.content!.includes(large));
+  }
 });
 
 test('runner starts no model request once the runtime asks it to yield', async () => {

@@ -205,6 +205,17 @@ export function attachStepContext(messages: ChatMessage[], stepContext?: string)
   return [...messages.slice(0, -1), { ...last, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
 }
 
+/** After the budget warning, shrink only already-incomplete shell output, not successful full results. */
+function shellPreview(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const result = value as JsonObject;
+  if (result.truncated !== true || typeof result.stdout !== 'string' || typeof result.stderr !== 'string') return undefined;
+  const clip = (s: string) => s.length > 3200
+    ? `${s.slice(0, 1500)}\n[... output truncated for budget; narrow the command output ...]\n${s.slice(-1500)}`
+    : s;
+  return toolText({ ...result, stdout: clip(result.stdout), stderr: clip(result.stderr) });
+}
+
 function toolText(value: unknown): string {
   const text = typeof value === 'string' ? value : JSON.stringify(value) ?? 'null';
   if (text.length <= MAX_TOOL_RESULT_CHARACTERS) return text;
@@ -541,19 +552,19 @@ export class LlmRunner implements Runner {
       }
     };
     const seen = new Map<string, { content: string; index: number }>();
-    const duplicates = new Map<number, { original: number; length: number }>();
+    const previews = new Map<number, { original?: number; length: number; text: string }>();
     const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
       const wire = aggressive
         ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
         : compactWireHistory(history, threshold);
-      if (!duplicates.size) return wire;
+      if (!previews.size) return wire;
       const projected = wire.slice();
-      for (const [index, { original, length }] of duplicates) {
+      for (const [index, { original, length, text }] of previews) {
         // Never refer to a folded result. Keep any appended runtime status intact.
-        if (wire[original] !== history[original] || wire[index] !== history[index]) continue;
+        if (original !== undefined && wire[original] !== history[original]) continue;
+        if (wire[index] !== history[index]) continue;
         const message = wire[index]!;
-        const id = wire[original]!.toolCallId;
-        projected[index] = { ...message, content: `[Identical result to ${id}]${message.content!.slice(length)}` };
+        projected[index] = { ...message, content: text + message.content!.slice(length) };
       }
       return projected;
     };
@@ -739,7 +750,8 @@ export class LlmRunner implements Runner {
       let progressed = false;
       let stepExecuted = 0;
       let stepSucceeded = false;
-      const executeCall = async (call: ToolCall): Promise<{ call: ToolCall; content: string; skipped: boolean; failed: boolean }> => {
+      type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string };
+      const executeCall = async (call: ToolCall): Promise<Outcome> => {
         if (context.signal.aborted) {
           emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
           return {
@@ -790,14 +802,15 @@ export class LlmRunner implements Runner {
               ...(jsonRepaired ? { jsonRepaired: true } : {}),
             },
           });
-          return { call, content, skipped: false, failed: false };
+          const preview = call.name === 'workspace.shell' && context.budgetStatus?.() ? shellPreview(value) : undefined;
+          return { call, content, skipped: false, failed: false, preview };
         } catch (error) {
           const content = toolText({ error: errorText(error), tool: call.name });
           emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
           return { call, content, skipped: false, failed: true };
         }
       };
-      const recordOutcome = (outcome: { call: ToolCall; content: string; skipped: boolean; failed: boolean }): void => {
+      const recordOutcome = (outcome: Outcome): void => {
         if (outcome.skipped) {
           history.push({ role: 'tool', content: outcome.content, toolCallId: outcome.call.id });
           return;
@@ -811,7 +824,11 @@ export class LlmRunner implements Runner {
         } else if (!outcome.failed && readOnlyCaps.has(outcome.call.name)
           && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
           // All calls still execute. Only omit identical large read results on the wire.
-          duplicates.set(history.length, { original: previous.index, length: outcome.content.length });
+          const text = `[Identical result to ${history[previous.index]!.toolCallId}]`;
+          previews.set(history.length, { original: previous.index, length: outcome.content.length, text });
+        }
+        if (outcome.preview && outcome.preview.length < outcome.content.length) {
+          previews.set(history.length, { length: outcome.content.length, text: outcome.preview });
         }
         if (!repeated) progressed = true;
         let note = repeated ? REPEAT_NOTE : '';
