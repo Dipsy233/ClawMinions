@@ -45,6 +45,8 @@ node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
 
 ## 3. 证据边界说明
 
+[单成员归档回放](../../experiments/README.md#21-真实归档离线回放)可低成本复查真实任务中的文件工具、澄清恢复与交付；模型回复与 shell 输出均为记录值，不能验证新提示词或计算新增 token 节省。真实评估需同时核对运行状态、独立验收和最终交付内容，见[实测与失败对照](../../experiments/2026-12-13-live.md)。
+
 1. **单元测试与本地假 HTTP 测试**：验证类型契约、协议格式、错误处理与装配正确性，不代表真实远程模型服务商兼容性。
 2. **离线实验（`experiments/offline-demo.ts`）**：使用脚本化 Runner 驱动生产 `Runtime`、工作区与组织能力，不调 `LlmRunner` 与 `OpenAIAdapter`（账本 `usage`/`modelMs`/`promptCharacters` 为 `0` 属正常行为），用于验证机制闭环而非模型质量。
 3. **真实模型黑盒回归**：需在外部独立环境（见 [实验与黑盒测试说明](../../experiments/README.md#4-外部真实模型黑盒回归占位指引)）配置真实模型端点并做人工验收；更大团队规模不保证对所有任务都更快或更省。

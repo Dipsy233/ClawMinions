@@ -46,6 +46,19 @@ npm run demo -- ./tmp/claw-experiment
 
 离线通过证明“这些确定性策略在当前机制下能运行”，不证明模型会自主选对组织、结果质量更高，或多人成本/速度优于单兵。本地假 HTTP 测试是另一类协议证据，也不是 live 模型实验。
 
+### 2.1 真实归档离线回放
+
+[真实模型回归记录](2026-12-13-live.md)包含成功、失败和变体对照。要复查单成员执行链路，可使用 [replay.mjs](replay.mjs)，不需要 API Key。仅使用可信的本地测试床和归档：脚本**会执行当前 `spec/verify.mjs` 和生成项目的测试**，临时目录不是沙箱。
+
+```sh
+npm run build
+node experiments/replay.mjs ../clawminionstest/cases/011-en-ambiguous-api-intake/results/run-005
+```
+
+可一次传入多个 `run-*` 目录。用例目录须保留 `sandbox/`（干净 Git 基线，HEAD 对应归档）、`spec/verify.mjs`、`results/run-*/{stats.json,workspace/,artifacts/claw/}`。仅支持已完成、单目标、单成员、无模型错误且历史完整的归档；支持工作区工具、`org.ask_user` 和 `org.complete`。
+
+回放在临时副本执行生产 `Runtime`、`LlmRunner` 和文件工具，逐步复用模型回复与用量，提问后从落盘状态恢复。**不执行历史 shell 命令**，只注入其历史返回值，不能重现依赖 shell 写文件的任务。校验完成状态、调用数、用量、最终回答和产物逐字节一致性（忽略 `.git`、`.claw`）后再跑当前验收器。输出 JSON 中 `verifierSha` 标识本次验收器，`archivedTokens` 是历史值，`serializedChatBytes` 是缩减工具集下本地序列化的请求体总字节数，不代表原网络流量或新模型质量。
+
 ## 3. 真实模型任务卡（需要凭据，当前不据此宣称通过）
 
 先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[CLI 与配置参考](../docs/reference/CLI_CONFIG.md)。

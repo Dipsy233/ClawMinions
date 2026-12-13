@@ -48,7 +48,7 @@
 | `org.send` | `toId?, toIds?, content, yield?` | 单目标 `{queued:true, recipientStatus, yielding?}`，多播 `{queued:true, recipients, yielding?}`；支持 `toIds` 群发与 `yield:true` 立即休眠，自动附带发件人客观 `touchedFiles`；若发信恰好结单了正在等待自己的对方（`waitFor` / `org.wait`），默认自动 `yield` 休眠避免多余告别步（显式传 `yield:false` 可继续执行）；目标须存活且已连通，允许自发消息 |
 | `org.wait` | `minionIds?, mode?` | 返回 `{waiting, pending, settled?}`；等待指定成员（缺省为所有运行/排队/等待中的直接子成员）落定；`mode:"all"`（默认）全部落定后批量唤醒，`mode:"any"` 首个落定即唤醒并附 `[Still active: ...]`；自动透传未发 `org.send` 的叶子末轮回复与 `touchedFiles` |
 | `org.ask_user` | `question` | 返回 `{waitingForUser:true}`；任何持有者均可发起，不限根成员；保持提问者 `waiting` 状态、暂停运行并合作式中断活动 turn |
-| `org.complete` | `output` | 返回 `{delivered:true}`；任何持有者均可交付，不限根成员；若配置了 `AcceptanceGate`（`requiredFiles`/`forbiddenPatterns`/`protectedPaths`/`command`），先自动全量校验，未通过则抛出违规项列表打回修补 |
+| `org.complete` | `output` | 返回 `{delivered:true}`；任何持有者均可交付，不限根成员；成功即结束整个任务并取消其他进行中的执行，向等待中的同伴报告子任务结果应用不带工具调用的普通回复；若配置了 `AcceptanceGate`（`requiredFiles`/`forbiddenPatterns`/`protectedPaths`/`command`），先自动全量校验，未通过则抛出违规项列表打回修补 |
 | `cap.activate` | `bundle?, names?` | 可选（仅存在 `bundle` 能力时注册）；将已持有但标记 `deferred:true` 的能力包或工具名激活，使下一步加载其完整 schema |
 | `org.notify_user` | `message` | 可选非阻塞通知能力（`createNotifyUserCapability`）；发出 `user.notify` 事件而不中断或等待回复 |
 | `org.snapshot` | `label?` | 返回 `{id}`；捕获共享工作区快照；无目标成员参数 |

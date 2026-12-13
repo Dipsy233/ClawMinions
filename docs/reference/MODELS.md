@@ -254,6 +254,8 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 5. 调用 `context.invoke(name,args)`；将结果追加为 `role:'tool'`、匹配原 `toolCallId` 的消息，再进入下一次模型请求。
 6. 未授权、非法 JSON、非 object 参数、invoke 异常、结果 JSON 序列化异常均转成工具反馈 `{error,tool}`，发 `tool.error`，不直接中止循环。同一工具连续报错 2 次自动附纠偏提示；连续全报错步数达到上限触发 `runner.yield(reason='error_loop')` 暂停 wake。任意 invoke 异常只保留其错误文本，错误并不代表副作用必然没有发生。
 
+预算告警生效后，新返回且已标明 `truncated: true` 的 `workspace.shell` 结果在本次唤醒的请求中使用短预览：`stdout`、`stderr` 各自超过 3200 字符时保留首尾各 1500 字符和省略标记。仅在更短时替换，保留元数据和运行时追加状态，不追溯修改告警前的结果、未截断的输出或落盘历史。
+
 字符串结果原样使用，其他值 `JSON.stringify`，undefined 等无序列化结果转 `'null'`。超 **32000 字符**保留前后各 16000 字符并插入截断说明，实际返回长度会略大于 32000；错误反馈也走同一截断。此措施只约束进入对话的结果长度，不是通用序列化内存上限；workspace 工具另有收集侧限额。
 
 ### 4.3 上限、错误、取消与 reset
@@ -271,6 +273,8 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 | 已取消但 adapter 成功返回 | 仍处理成功 response 与 usage；工具全部按取消反馈配齐，然后返回 |
 
 adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
+
+默认入口提示词要求限定变更范围，在深入检查前判断如何分工：紧耦合任务可直接处理，独立工作可通过共享 `brief` 与各自 `instructions` 分配。成员共享工作区而非模型上下文。`org.complete` 是整个目标的最终交付，子任务可用无工具回复解除同伴等待。
 
 每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的协调节点、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。
 
@@ -293,7 +297,7 @@ runner 发出的事件都含 `minionId`、`model`；耗时来自 `performance.no
 
 `runner.yield(reason='aborted')` 只出现在已返回无工具 assistant 且此时 signal 已取消的分支；多数取消路径直接返回，**不保证每次 wake 都有 runner.yield**。工具事件用发事件时当前 alias，不保证等于此前模型请求 alias。
 
-`promptCharacters` 只是所有请求消息 content 字符数之和，排除 toolCalls 的 arguments 等结构；`toolDescriptionCharacters` 是 `JSON.stringify(context.capabilities).length`，包含完整工具定义而非仅 description。二者都是字符量代理指标，**不是 token 数**；实际请求体大小看 `requestBytes`。
+`promptCharacters` 统计请求消息的文本字符（有 `contentParts` 时仅取文本部分，否则取 `content`），加上 `toolCalls` 的 `arguments` 字符数；`toolDescriptionCharacters` 是 `JSON.stringify(context.capabilities).length`，包含完整工具定义而非仅 description。二者都是字符量代理指标，**不是 token 数**；实际请求体大小看 `requestBytes`。
 
 实际 Runtime 每个 `model.complete` 立即累计 usage；即使后续模型失败也保留全局预算消耗。只要该 wake 已有带 usage 的 model.complete，Runtime 不再把 RunnerResult.usage 重复计入；无模型事件的自定义/scripted Runner 可只返回 aggregate usage。若自定义 runner 选择发事件，应为每次真实模型调用完整报告，不能只报一部分再指望返回总数补齐。FileTelemetry 按模型事件计算 token/费用，不把 minion.turn 聚合重复计算；仅返回 usage 的 scripted runner 不会凭空产生真实模型 token 事件。
 

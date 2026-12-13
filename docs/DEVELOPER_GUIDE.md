@@ -76,7 +76,8 @@
 | [`scripts/dist.mjs`](../scripts/dist.mjs)、[`scripts/build.ps1`](../scripts/build.ps1) | 一键自动编译与产出流水线（`npm run dist` / `pwsh ./scripts/build.ps1`）：串联校验、编译打包、独立发行包、烟测、生成 `SHA256SUMS.txt` 及可选 `--install` |
 | [`scripts/install.ps1`](../scripts/install.ps1)、[`scripts/install.sh`](../scripts/install.sh) | 将 `clawminions` 一键安装至 `~/.clawminions/bin` 并初始化四大扩展目录 |
 | [`experiments/offline-demo.ts`](../experiments/offline-demo.ts) | 三种确定性 Runner fixture；使用生产 `Runtime`/工具/账本，不调 LLM |
-| [`experiments/README.md`](../experiments/README.md) | 离线实验说明、产物解释、真实模型任务卡与外部黑盒回归占位指引 |
+| [`experiments/replay.mjs`](../experiments/replay.mjs) | 复用外部单成员轨迹，执行生产运行时、文件工具、澄清恢复和独立验收 |
+| [`experiments/README.md`](../experiments/README.md) | 离线实验说明、归档回放、真实模型任务卡与[黑盒回归记录](../experiments/2026-12-13-live.md) |
 | `tests/*.test.ts`（9 个文件，124 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
 | [`README.md`](../README.md)、[`README.zh-CN.md`](../README.zh-CN.md)、[`AGENTS.md`](../AGENTS.md)、[`docs/README.md`](README.md) | 英文主 README、中文 README、Agent 开发规范、文档总导航与各模块 reference |
 
