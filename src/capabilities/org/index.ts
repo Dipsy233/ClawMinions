@@ -14,7 +14,7 @@ const text = { type: 'string' };
 const positive = { type: 'integer', minimum: 1 };
 const grants = {
   type: 'array',
-  description: 'Tool names (e.g. ["workspace.read"]) or {name, delegable?, deferred?} objects.',
+  description: 'Tool names (e.g. ["read", "edit"]) or {name, delegable?, deferred?} objects.',
   items: {
     anyOf: [
       text,
@@ -110,7 +110,7 @@ const spawnTeamSchema = schema({
   sharedCapabilities: { type: 'array', items: text, description: 'Common tool names (delegable:false) granted to every member; per-member capabilities add extra tools (including delegable:true or "bundle:<name>").' },
   seedFiles: { ...seedFilesSchema, description: 'Preload common workspace slices before member seedFiles, except standby members without waitFor.' },
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
-  linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
+  linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires send.' },
   stepBack: stepBackSchema,
 }, ['members']);
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
@@ -195,10 +195,13 @@ function recordSeeds(tracker: WorkspaceTracker, id: string, slices: SeedSlice[])
 
 /** Allow omitted delegable (defaults to false) or bare capability name strings for ergonomic spawning. */
 function normalizeGrants(raw: unknown): CapabilityGrant[] {
-  if (typeof raw === 'string' && raw.trim()) {
-    return raw.split(/[\s,]+/).filter(Boolean).map(name => ({ name, delegable: false }));
+  if (raw === undefined || raw === null) return [];
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    return trimmed.split(/[\s,]+/).filter(Boolean).map(name => ({ name, delegable: false }));
   }
-  if (!Array.isArray(raw)) throw new Error('capabilities must be an array of tool names (e.g. ["workspace.read", "workspace.write"])');
+  if (!Array.isArray(raw)) throw new Error('capabilities must be an array of tool names (e.g. ["read", "write"])');
   return raw.map(item => {
     if (typeof item === 'string') return { name: item, delegable: false };
     if (item && typeof item === 'object' && !Array.isArray(item)) {
@@ -213,10 +216,29 @@ function normalizeGrants(raw: unknown): CapabilityGrant[] {
   });
 }
 
+function mergeTeamGrants(common: CapabilityGrant[], individual: CapabilityGrant[]): CapabilityGrant[] {
+  const merged = new Map<string, CapabilityGrant>();
+  for (const g of common) merged.set(g.name, { ...g });
+  for (const g of individual) {
+    const prev = merged.get(g.name);
+    if (!prev) {
+      merged.set(g.name, { ...g });
+    } else {
+      merged.set(g.name, {
+        name: g.name,
+        delegable: prev.delegable || g.delegable,
+        ...(prev.deferred && g.deferred === true ? { deferred: true } : {}),
+      });
+    }
+  }
+  return [...merged.values()];
+}
+
 /** Optional capability enabling minions to lazily load deferred capability bundles into their active tool schemas. */
 export function createDiscoveryCapability(): Capability {
   return {
-    name: 'cap.activate',
+    name: 'activate_tools',
+    aliases: ['cap.activate', 'cap__activate'],
     description: 'Load deferred capability bundle(s) or tool names you already hold so their schemas appear on the next step.',
     parameters: schema({
       bundle: text,
@@ -240,7 +262,8 @@ export function createDiscoveryCapability(): Capability {
 /** Optional capability enabling minions to emit non-blocking stage progress updates to the user UI without pausing the run. */
 export function createNotifyUserCapability(): Capability {
   return {
-    name: 'org.notify_user',
+    name: 'notify_user',
+    aliases: ['org.notify_user', 'org__notify_user'],
     description: 'Send a brief non-blocking progress note to the user without pausing the team.',
     parameters: schema({ message: text }, ['message']),
     readOnly: true,
@@ -289,18 +312,30 @@ export function createOrgCapabilities(
   options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number } = {},
 ): Capability[] {
   const tracker = options.tracker;
-  const tool = (name: string, description: string, parameters: JsonObject, execute: Capability['execute'], readOnly?: boolean): Capability => ({
-    name, description, parameters, ...(readOnly ? { readOnly: true } : {}), execute,
+  const tool = (
+    name: string,
+    legacySuffix: string,
+    description: string,
+    parameters: JsonObject,
+    execute: Capability['execute'],
+    readOnly?: boolean,
+  ): Capability => ({
+    name,
+    aliases: [`org.${legacySuffix}`, `org__${legacySuffix}`],
+    description,
+    parameters,
+    ...(readOnly ? { readOnly: true } : {}),
+    execute,
   });
   const org = [
-    tool('org.list', 'List team members (compact summary; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
+    tool('members', 'list', 'List team members (compact summary; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
       if (typeof args.id === 'string' && args.id.trim()) {
         const { history: _history, compact: _compact, ...member } = ctx.runtime.get(args.id);
         return member;
       }
       return ctx.runtime.list().map(compactMember);
     }, true),
-    tool('org.spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
+    tool('spawn', 'spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
       const { stepBack: rawStepBack, ...rawSpec } = args;
@@ -314,16 +349,21 @@ export function createOrgCapabilities(
       const view = compactMember(spawned);
       return stepBack ? { ...view, steppingBack: true } : view;
     }),
-    tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
+    tool('spawn_team', 'spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
       if (args.linkPeers !== undefined && args.linkPeers !== null && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
-      const shared = args.sharedCapabilities === null ? undefined : args.sharedCapabilities;
-      if (shared !== undefined && (!Array.isArray(shared) || shared.some(name => typeof name !== 'string' || !name.trim()))) {
-        throw new Error('sharedCapabilities must be an array of tool names');
+      const rawShared = args.sharedCapabilities === null ? undefined : args.sharedCapabilities;
+      let sharedNames: string[] = [];
+      if (typeof rawShared === 'string') {
+        sharedNames = rawShared.trim().split(/[\s,]+/).filter(Boolean);
+      } else if (rawShared !== undefined) {
+        if (!Array.isArray(rawShared) || rawShared.some(name => typeof name !== 'string' || !name.trim())) {
+          throw new Error('sharedCapabilities must be an array of tool names');
+        }
+        sharedNames = rawShared.map(name => name.trim());
       }
-      const common: CapabilityGrant[] = (shared ?? []).map((name: string) => ({ name, delegable: false }));
-      if (new Set(common.map(g => g.name)).size !== common.length) throw new Error('Duplicate capability grant in sharedCapabilities');
+      const common: CapabilityGrant[] = [...new Set(sharedNames)].map(name => ({ name, delegable: false }));
       const teamBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief.trim() : undefined;
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
       const specs: MinionSpec[] = [];
@@ -337,9 +377,8 @@ export function createOrgCapabilities(
         if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
         const dormant = entry.start === 'standby' && !(Array.isArray(entry.waitFor) && entry.waitFor.length);
         const { spec, slices } = await seed(entry, dormant ? [] : sharedRefs);
-        const individual = entry.capabilities === undefined && common.length ? [] : normalizeGrants(entry.capabilities);
-        const inherited = common.filter(g => !individual.some(item => item?.name === g.name && item.delegable === false && !item.deferred));
-        specs.push({ ...spec, capabilities: [...inherited, ...individual] });
+        const individual = normalizeGrants(entry.capabilities);
+        specs.push({ ...spec, capabilities: mergeTeamGrants(common, individual) });
         seededByIndex.push(slices);
       }
       const stepBack = args.stepBack === true;
@@ -356,7 +395,7 @@ export function createOrgCapabilities(
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Update a managed minion spec or waitFor dependencies. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('configure', 'configure', 'Update a managed minion spec or waitFor dependencies. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const targetId = string(args, 'targetId');
       const rawPatch = args.patch as Record<string, unknown>;
@@ -417,7 +456,7 @@ export function createOrgCapabilities(
       };
       return compactMember(await ctx.runtime.configure(ctx.minionId, targetId, patch));
     }),
-    tool('org.retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
+    tool('retire', 'retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
       const recursive = args.recursive === true;
       const { undelivered, inProgress, retiredIds } = await ctx.runtime.retire(
         ctx.minionId,
@@ -431,18 +470,36 @@ export function createOrgCapabilities(
         ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
       };
     }),
-    tool('org.connect', 'Connect two live minions (or a managed minion and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send a message to connected peer(s) or "user" via toId or toIds (set yield:true to sleep immediately).', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' } }, ['content']), async (args, ctx) => {
+    tool('connect', 'connect', 'Connect two live minions (or a managed minion and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
+    tool('send', 'send', 'Send a message to connected peer(s) or "user" (set yield:true to sleep immediately).', schema({
+      to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
+      content: text,
+      yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' },
+    }, ['to', 'content']), async (args, ctx) => {
       const content = string(args, 'content');
       const targets: string[] = [];
-      if (typeof args.toId === 'string' && args.toId.trim()) targets.push(args.toId);
-      if (args.toIds !== undefined && args.toIds !== null) {
-        if (!Array.isArray(args.toIds) || args.toIds.some(id => typeof id !== 'string' || !id.trim())) {
-          throw new Error('toIds must be an array of nonempty strings');
+      const addTarget = (raw: unknown, label: string): void => {
+        if (raw === undefined || raw === null) return;
+        if (typeof raw === 'string') {
+          if (raw.trim() && !targets.includes(raw.trim())) targets.push(raw.trim());
+          return;
         }
-        for (const id of args.toIds as string[]) if (!targets.includes(id)) targets.push(id);
-      }
-      if (!targets.length) throw new Error('Provide toId or toIds');
+        if (Array.isArray(raw)) {
+          if (raw.some(id => typeof id !== 'string' || !id.trim())) {
+            throw new Error(`${label} must be a nonempty string or array of nonempty strings`);
+          }
+          for (const id of raw as string[]) {
+            const trimmed = id.trim();
+            if (!targets.includes(trimmed)) targets.push(trimmed);
+          }
+          return;
+        }
+        throw new Error(`${label} must be a nonempty string or array of nonempty strings`);
+      };
+      addTarget(args.to, 'to');
+      addTarget(args.toId, 'toId');
+      addTarget(args.toIds, 'toIds');
+      if (!targets.length) throw new Error('Provide recipient in "to" (peer ID/name, array, or "user")');
       const explicitYield = typeof args.yield === 'boolean' ? args.yield : undefined;
       const shouldYield = explicitYield === true;
       const statuses: Record<string, string> = {};
@@ -466,9 +523,11 @@ export function createOrgCapabilities(
       }
       return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('org.wait', 'Collect unread final replies and sleep until minionIds (default: direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
+    tool('wait', 'wait', 'Collect unread final replies and sleep until minionIds (default: direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
-      if (args.minionIds !== undefined && args.minionIds !== null) {
+      if (typeof args.minionIds === 'string' && args.minionIds.trim()) {
+        ids = [args.minionIds.trim()];
+      } else if (args.minionIds !== undefined && args.minionIds !== null) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
           throw new Error('minionIds must be an array of nonempty strings');
         }
@@ -482,9 +541,9 @@ export function createOrgCapabilities(
   if (!snapshot) return org;
   return [
     ...org,
-    tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' && args.label.trim() ? args.label : undefined, ctx.signal) })),
-    tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
-    tool('org.restore', 'Restore a workspace snapshot (full, or scoped via paths / scope:"target" to avoid clobbering teammates) and reset target history with a short lesson. External shell/network side effects cannot be undone.', schema({
+    tool('snapshot', 'snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' && args.label.trim() ? args.label : undefined, ctx.signal) })),
+    tool('diff', 'diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
+    tool('restore', 'restore', 'Restore a workspace snapshot (full, or scoped via paths / scope:"target" to avoid clobbering teammates) and reset target history with a short lesson. External shell/network side effects cannot be undone.', schema({
       snapshotId: text,
       lesson: text,
       targetId: text,

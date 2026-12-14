@@ -6,6 +6,7 @@ const asciiCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 :
 /** Registry and delegation checks are provider- and transport-independent. */
 export class CapabilityRegistry {
   private readonly entries = new Map<string, Capability>();
+  private readonly aliases = new Map<string, string>();
   private readonly definitionCache = new Map<string, CapabilityDefinition>();
   private readonly bundles = new Map<string, string[]>();
 
@@ -28,9 +29,20 @@ export class CapabilityRegistry {
         list.push(capability.name);
       }
     }
+    for (const capability of capabilities) {
+      for (const alias of capability.aliases ?? []) {
+        if (!alias || this.entries.has(alias) || this.aliases.has(alias)) continue;
+        this.aliases.set(alias, capability.name);
+      }
+    }
   }
 
-  /** Expand shorthand "bundle:<name>" grants into concrete capabilities, deduplicating while preserving flags. */
+  /** Resolve a canonical or legacy/alternate capability name to its registered canonical name. */
+  resolveName(name: string): string {
+    return this.entries.has(name) ? name : (this.aliases.get(name) ?? name);
+  }
+
+  /** Expand shorthand "bundle:<name>" grants into concrete capabilities, normalizing aliases and deduplicating while preserving flags. */
   expandGrants(grants: CapabilityGrant[]): CapabilityGrant[] {
     if (!Array.isArray(grants)) throw new Error('capabilities must be an array');
     const expanded: CapabilityGrant[] = [];
@@ -63,10 +75,11 @@ export class CapabilityRegistry {
         }
         continue;
       }
-      if (seen.has(grant.name)) throw new Error(`Duplicate capability grant: ${grant.name}`);
-      seen.set(grant.name, expanded.length);
+      const canonical = this.resolveName(grant.name);
+      if (seen.has(canonical)) throw new Error(`Duplicate capability grant: ${canonical}`);
+      seen.set(canonical, expanded.length);
       expanded.push({
-        name: grant.name,
+        name: canonical,
         delegable: grant.delegable,
         ...(grant.deferred === true ? { deferred: true } : {}),
       });
@@ -77,29 +90,36 @@ export class CapabilityRegistry {
   validate(grants: CapabilityGrant[]): void {
     const names = new Set<string>();
     for (const grant of grants) {
-      if (!this.entries.has(grant.name)) throw new Error(`Unknown capability: ${grant.name}`);
-      if (names.has(grant.name)) throw new Error(`Duplicate capability grant: ${grant.name}`);
+      const canonical = this.resolveName(grant.name);
+      if (!this.entries.has(canonical)) {
+        throw new Error(`Unknown capability: ${grant.name}. Known: ${[...this.entries.keys()].sort(asciiCompare).join(', ')}`);
+      }
+      if (names.has(canonical)) throw new Error(`Duplicate capability grant: ${canonical}`);
       if (typeof grant.delegable !== 'boolean') throw new Error(`Invalid delegation flag: ${grant.name}`);
       if (grant.deferred !== undefined && typeof grant.deferred !== 'boolean') {
         throw new Error(`Invalid deferred flag: ${grant.name}`);
       }
-      names.add(grant.name);
+      names.add(canonical);
     }
   }
 
   assertDelegable(actor: CapabilityGrant[], requested: CapabilityGrant[]): void {
     this.validate(requested);
     for (const grant of requested) {
-      if (!actor.some(held => held.name === grant.name && held.delegable)) {
-        throw new Error(`Capability is not delegable by actor: ${grant.name}`);
+      const canonical = this.resolveName(grant.name);
+      if (!actor.some(held => this.resolveName(held.name) === canonical && held.delegable)) {
+        const delegable = actor.filter(h => h.delegable && h.deferred !== true).map(h => this.resolveName(h.name)).sort(asciiCompare);
+        throw new Error(`Capability is not delegable by actor: ${grant.name}${delegable.length ? `. Delegable: ${delegable.join(', ')}` : ''}`);
       }
     }
   }
 
   require(grants: CapabilityGrant[], name: string): Capability {
-    const capability = this.entries.get(name);
-    if (!capability || !grants.some(grant => grant.name === name)) {
-      throw new Error(`Capability not held: ${name}`);
+    const canonical = this.resolveName(name);
+    const capability = this.entries.get(canonical);
+    if (!capability || !grants.some(grant => this.resolveName(grant.name) === canonical)) {
+      const held = grants.filter(g => g.deferred !== true).map(g => this.resolveName(g.name)).sort(asciiCompare);
+      throw new Error(`Capability not held: ${name}${held.length ? `. Held: ${held.join(', ')}` : ''}`);
     }
     return capability;
   }
@@ -109,8 +129,9 @@ export class CapabilityRegistry {
     return grants
       .filter(grant => grant.deferred !== true)
       .map(grant => {
-        this.require(grants, grant.name);
-        return this.definitionCache.get(grant.name)!;
+        const canonical = this.resolveName(grant.name);
+        this.require(grants, canonical);
+        return this.definitionCache.get(canonical)!;
       })
       .sort((a, b) => asciiCompare(a.name, b.name));
   }
@@ -120,7 +141,8 @@ export class CapabilityRegistry {
     const grouped = new Map<string, string[]>();
     for (const grant of grants) {
       if (grant.deferred !== true) continue;
-      const cap = this.entries.get(grant.name);
+      const canonical = this.resolveName(grant.name);
+      const cap = this.entries.get(canonical);
       if (!cap) continue;
       const bundle = cap.bundle ?? 'other';
       let tools = grouped.get(bundle);
@@ -133,6 +155,6 @@ export class CapabilityRegistry {
   }
 
   bundleOf(name: string): string | undefined {
-    return this.entries.get(name)?.bundle;
+    return this.entries.get(this.resolveName(name))?.bundle;
   }
 }

@@ -400,7 +400,9 @@ export async function connectMcpCapabilities(
         for (const rawTool of tools) {
           if (!isObject(rawTool) || typeof rawTool.name !== 'string' || !rawTool.name.trim()) continue;
           const remoteName = rawTool.name.trim();
-          const capName = `mcp.${serverName}.${remoteName}`;
+          const safeRemote = remoteName.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const capName = `mcp__${serverName}__${safeRemote}`;
+          const legacyName = `mcp.${serverName}.${remoteName}`;
           const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
             ? `[MCP ${serverName}] ${rawTool.description.trim()}`
             : `[MCP ${serverName}] ${remoteName}`;
@@ -412,6 +414,7 @@ export async function connectMcpCapabilities(
           const activeClient = client;
           serverCaps.push({
             name: capName,
+            aliases: legacyName !== capName ? [legacyName] : undefined,
             description: desc,
             parameters,
             bundle,

@@ -35,11 +35,11 @@ import type { PanelId } from '../tui/ui/top-bar.js';
 const CLI_VERSION = '0.1.0';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. First get a brief overview of the goal and workspace structure—do not read all project details yourself. Handle only simple tasks directly; otherwise design and launch a complete team to accomplish the goal.
+export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. First get a brief overview of the goal and workspace structure—do not read all project details yourself. Then either handle simple work directly, or design and launch a team to do it.
 
-You design the team's full structure, hierarchy, and workflow—not hub-and-spoke subagents whose results all route back to you. Every capability you hold is yours to allocate freely, including org tools, deferred bundles (\`bundle:<name>\`), and the \`"user"\` contact (\`contacts: ["user"]\` or \`org.connect\`, used with \`org.send\`). Give each member the tools and \`writablePaths\` its role needs, launch with \`org.spawn_team\` (or \`org.spawn\`), and pass \`stepBack: true\` so the team runs and replies to \`"user"\` without coming back through you.
+When you organize a team, build a team that can run and reply to "user" on its own—not hub-and-spoke subagents routed through you. Every capability you hold is yours to allocate freely, including team tools, deferred bundles (\`bundle:<name>\`), and the \`"user"\` contact (\`contacts: ["user"]\` or \`connect\`, used with \`send\`). Give each member the tools and \`writablePaths\` its role needs, launch with \`spawn_team\` (or \`spawn\`), and pass \`stepBack: true\` to step out once launched.
 
-Limit changes to the requested scope. If essential information is missing, ask \`"user"\` via \`org.send\`. On follow-ups, reuse or adjust existing teammates via \`org.configure\` and \`org.send\`.
+Limit changes to the requested scope. If essential information is missing, ask \`"user"\` via \`send\`. On follow-ups, reuse or adjust existing teammates via \`configure\` and \`send\`.
 `;
 
 export interface MainOptions {

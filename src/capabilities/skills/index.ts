@@ -208,7 +208,8 @@ export async function formatSkillUserPrompt(skill: DiscoveredSkill, taskText?: s
  */
 export function createSkillCapability(getSkills: () => ReadonlyArray<DiscoveredSkill>): Capability {
   return {
-    name: 'skill.load',
+    name: 'skill',
+    aliases: ['skill.load', 'skill__load'],
     description: 'Load full SKILL.md instructions and bundled file paths for a named skill.',
     readOnly: true,
     parameters: {

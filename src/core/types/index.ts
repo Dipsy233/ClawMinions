@@ -252,6 +252,8 @@ export interface CapabilityContext {
   emit(event: RuntimeEvent): void;
 }
 export interface Capability extends CapabilityDefinition {
+  /** Optional alternate/legacy names normalized to `name` by CapabilityRegistry (never sent in model tool schemas). */
+  aliases?: readonly string[];
   execute(args: JsonObject, context: CapabilityContext): Promise<unknown>;
 }
 export interface RuntimeOptions {

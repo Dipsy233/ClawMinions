@@ -123,12 +123,16 @@ export function memberAuthorityFlags(m: Member): {
       deferredCount++;
       continue;
     }
-    if (g.name === 'org.spawn' || g.name === 'org.spawn_team') {
+    if (g.name === 'spawn' || g.name === 'spawn_team' || g.name === 'org.spawn' || g.name === 'org.spawn_team') {
       canDelegate = true;
       if (g.delegable) delegableSpawn = true;
     }
     if (g.name === 'org.complete') canDeliver = true;
     if (g.name === 'org.ask_user') canAskUser = true;
+  }
+  if (m.contacts.includes('user') && m.capabilities.some(g => !g.deferred && (g.name === 'send' || g.name === 'org.send'))) {
+    canDeliver = true;
+    canAskUser = true;
   }
 
   return { canDelegate, delegableSpawn, canDeliver, canAskUser, deferredCount };

@@ -354,8 +354,9 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       const failed = type === 'tool.error';
       if (failed) m.errors++;
       const toolName = String(event.data?.name ?? 'tool');
-      if (!failed && id === rootId && toolName.startsWith('workspace.')) rootWorkspaceCalls++;
-      if (!failed && toolName === 'workspace.read') {
+      const isWsTool = toolName === 'read' || toolName === 'write' || toolName === 'edit' || toolName === 'ls' || toolName === 'search' || toolName === 'shell' || toolName.startsWith('workspace.');
+      if (!failed && id === rootId && isWsTool) rootWorkspaceCalls++;
+      if (!failed && (toolName === 'read' || toolName === 'workspace.read')) {
         if (id === rootId) rootReads++;
         const target = event.data?.target;
         // At the preview limit two unrelated paths could have the same prefix.

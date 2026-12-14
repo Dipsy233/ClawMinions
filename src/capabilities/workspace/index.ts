@@ -49,7 +49,7 @@ const WAIT_HINT = 'If another minion is expected to create it, end this turn (re
 function notFound(error: unknown, input: string): never {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
-  if (code === 'EISDIR') throw new Error(`Cannot read directory "${input}"; pass a file path or use workspace.list.`);
+  if (code === 'EISDIR') throw new Error(`Cannot read directory "${input}"; pass a file path or use ls.`);
   throw error;
 }
 
@@ -463,7 +463,7 @@ export class WorkspaceTracker {
           actualVersion: entry.version,
         });
         throw new Error(
-          `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
+          `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with read before editing or overwriting.`,
         );
       }
     }
@@ -472,7 +472,7 @@ export class WorkspaceTracker {
       if (expectedDigest !== currentDiskDigest) {
         const writer = entry.lastWriter && entry.lastWriter !== minionId && entry.diskDigest === currentDiskDigest
           ? entry.lastWriter
-          : 'workspace.shell or external process';
+          : 'shell or external process';
         const expectedVer = entry.seenBy.get(minionId) ?? entry.version;
         const actualVer = Math.max(entry.version, expectedVer + 1);
         onConflict?.({
@@ -482,7 +482,7 @@ export class WorkspaceTracker {
           actualVersion: actualVer,
         });
         throw new Error(
-          `Conflict: "${rawPath}" was modified by ${writer} since you last read it. Re-read it with workspace.read before editing or overwriting.`,
+          `Conflict: "${rawPath}" was modified by ${writer} since you last read it. Re-read it with read before editing or overwriting.`,
         );
       }
     }
@@ -905,20 +905,192 @@ async function renderSlice(file: string, ref: WorkspaceSliceRef, options: { limi
   };
 }
 
+function normalizeLineForFuzzy(line: string): string {
+  return line
+    .trimEnd()
+    .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+    .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+    .replace(/[\u2010\u2011\u2012\u2013\u2014\u2015\u2212]/g, '-')
+    .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, ' ');
+}
+
+function lineSpans(text: string): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = [];
+  let start = 0;
+  for (let i = 0; i <= text.length; i++) {
+    if (i === text.length || text.charCodeAt(i) === 10) {
+      spans.push({ start, end: i });
+      start = i + 1;
+    }
+  }
+  return spans;
+}
+
+function findSpanIndex(spans: ReadonlyArray<{ start: number; end: number }>, offset: number): number {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (spans[mid]!.end < offset) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function findClosestLines(normContent: string, normOld: string, limit = 3): Array<{ line: number; text: string }> {
+  const anchor = normOld
+    .split('\n')
+    .map(l => normalizeLineForFuzzy(l).trim())
+    .filter(l => l.length >= 4)
+    .sort((a, b) => b.length - a.length)[0];
+  if (!anchor) return [];
+  const anchorLower = anchor.toLowerCase();
+  const tokens = anchorLower.split(/[^a-z0-9_\u4e00-\u9fff]+/i).filter(t => t.length >= 2);
+  const lines = normContent.split('\n');
+  const scored: Array<{ line: number; text: string; score: number }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!;
+    const norm = normalizeLineForFuzzy(raw).trim().toLowerCase();
+    if (!norm) continue;
+    let score = 0;
+    if (norm === anchorLower) score = 100;
+    else if (norm.includes(anchorLower) || anchorLower.includes(norm)) score = 80;
+    else if (tokens.length) {
+      let hits = 0;
+      for (const tok of tokens) if (norm.includes(tok)) hits++;
+      if (hits > 0) score = Math.round((hits / tokens.length) * 60);
+    }
+    if (score >= 30) scored.push({ line: i + 1, text: raw.trim().slice(0, 100), score });
+  }
+  scored.sort((a, b) => b.score - a.score || a.line - b.line);
+  return scored.slice(0, limit).map(({ line, text }) => ({ line, text }));
+}
+
+function applyTextEdit(
+  current: string,
+  old: string,
+  replacement: string,
+  replaceAll: boolean,
+  prefix: string,
+): { next: string; replacements: number } {
+  if (!old) throw new Error(`${prefix}oldText must not be empty`);
+  // Fast path: exact match on original bytes.
+  const first = current.indexOf(old);
+  if (first >= 0) {
+    if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
+      const info = findMatchLines(current, old);
+      const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+      throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+    }
+    const parts = current.split(old);
+    const next = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
+    return { next, replacements: replaceAll ? parts.length - 1 : 1 };
+  }
+  // LF-normalized exact match (preserves original CRLF).
+  const usesCrlf = current.includes('\r\n');
+  const normContent = usesCrlf ? current.replace(/\r\n/g, '\n') : current;
+  const normOld = old.replace(/\r\n/g, '\n');
+  const normNew = replacement.replace(/\r\n/g, '\n');
+  const normFirst = normContent.indexOf(normOld);
+  if (normFirst >= 0) {
+    if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) {
+      const info = findMatchLines(normContent, normOld);
+      const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+      throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+    }
+    const parts = normContent.split(normOld);
+    const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
+    return { next: usesCrlf ? edited.replace(/\n/g, '\r\n') : edited, replacements: replaceAll ? parts.length - 1 : 1 };
+  }
+  // Safe fuzzy fallback: trailing whitespace + smart quotes + Unicode dashes/spaces, modifying only matched lines.
+  const origLines = normContent.split('\n');
+  const fuzzyContent = origLines.map(normalizeLineForFuzzy).join('\n');
+  const fuzzyOld = normOld.split('\n').map(normalizeLineForFuzzy).join('\n');
+  const fuzzyFirst = fuzzyOld ? fuzzyContent.indexOf(fuzzyOld) : -1;
+  if (fuzzyFirst >= 0) {
+    const matches: Array<{ start: number; end: number }> = [];
+    let pos = fuzzyFirst;
+    while (pos >= 0) {
+      matches.push({ start: pos, end: pos + fuzzyOld.length });
+      if (!replaceAll && matches.length > 1) {
+        const info = findMatchLines(fuzzyContent, fuzzyOld);
+        const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
+        throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
+      }
+      pos = fuzzyContent.indexOf(fuzzyOld, pos + fuzzyOld.length);
+    }
+    const origSpans = lineSpans(normContent);
+    const fuzzySpans = lineSpans(fuzzyContent);
+    const groups: Array<{ sIdx: number; eIdx: number; hits: Array<{ start: number; end: number }> }> = [];
+    for (const hit of matches) {
+      const sIdx = findSpanIndex(fuzzySpans, hit.start);
+      const eIdx = findSpanIndex(fuzzySpans, hit.end);
+      const prev = groups[groups.length - 1];
+      if (prev && sIdx <= prev.eIdx) {
+        prev.eIdx = Math.max(prev.eIdx, eIdx);
+        prev.hits.push(hit);
+      } else {
+        groups.push({ sIdx, eIdx, hits: [hit] });
+      }
+    }
+    let edited = normContent;
+    for (let g = groups.length - 1; g >= 0; g--) {
+      const group = groups[g]!;
+      const fStart = fuzzySpans[group.sIdx]!.start;
+      const fEnd = fuzzySpans[group.eIdx]!.end;
+      let block = fuzzyContent.slice(fStart, fEnd);
+      for (let h = group.hits.length - 1; h >= 0; h--) {
+        const hit = group.hits[h]!;
+        block = block.slice(0, hit.start - fStart) + normNew + block.slice(hit.end - fStart);
+      }
+      const oStart = origSpans[group.sIdx]!.start;
+      const oEnd = origSpans[group.eIdx]!.end;
+      edited = edited.slice(0, oStart) + block + edited.slice(oEnd);
+    }
+    return { next: usesCrlf ? edited.replace(/\n/g, '\r\n') : edited, replacements: matches.length };
+  }
+  // Actionable failure diagnostics: detect pasted "N| " prefixes from read, or suggest closest lines.
+  if (/^\s*\d+\|\s/m.test(normOld)) {
+    const stripped = normOld.split('\n').map(l => l.replace(/^\s*\d+\| ?/, '')).map(normalizeLineForFuzzy).join('\n');
+    if (stripped && fuzzyContent.includes(stripped)) {
+      throw new Error(`${prefix}oldText not found because it includes "N| " line-number prefixes from read; pass raw file text without line numbers.`);
+    }
+  }
+  const closest = findClosestLines(normContent, normOld);
+  if (closest.length) {
+    const hint = closest.map(c => `${c.line}: ${JSON.stringify(c.text)}`).join('; ');
+    throw new Error(`${prefix}oldText not found. Closest lines: ${hint}. Use read around those lines or line-range edit.`);
+  }
+  throw new Error(`${prefix}oldText not found; read the local range first`);
+}
+
 export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number; tracker?: WorkspaceTracker } = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
   const tracker = options.tracker ?? new WorkspaceTracker();
   const shellLabel = resolveShell().label;
-  const make = (name: string, description: string, properties: JsonObject, required: string[], execute: Capability['execute'], readOnly?: boolean): Capability => ({
-    name: `workspace.${name}`, description, parameters: { type: 'object', properties, required, additionalProperties: false }, ...(readOnly ? { readOnly: true } : {}), execute,
+  const make = (
+    name: string,
+    legacySuffix: string,
+    description: string,
+    properties: JsonObject,
+    required: string[],
+    execute: Capability['execute'],
+    readOnly?: boolean,
+  ): Capability => ({
+    name,
+    aliases: [`workspace.${legacySuffix}`, `workspace__${legacySuffix}`, `workspace_${legacySuffix}`],
+    description,
+    parameters: { type: 'object', properties, required, additionalProperties: false },
+    ...(readOnly ? { readOnly: true } : {}),
+    execute,
   });
   const string = { type: 'string' };
   const positive = { type: 'integer', minimum: 1 };
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine. Unchanged repeated reads return a compact notice unless force:true.', {
+    make('read', 'read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
@@ -951,7 +1123,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const { resolvedPath: _resolved, ...result } = slice;
       return result;
     }, true),
-    make('write', 'Write UTF-8 file at a relative workspace path (creates parent dirs, replaces content).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
+    make('write', 'write', 'Write UTF-8 file at a relative workspace path (creates parent dirs, replaces content).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
       const file = await localPath(ctx.workspace, rawPath);
@@ -970,7 +1142,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
       });
     }),
-    make('edit', 'Edit a UTF-8 file by line range ({startLine, endLine?, newText} using 1-based line numbers from workspace.read — concise without repeating oldText), exact text ({oldText, newText, replaceAll?}), or atomic {edits:[...]}.', {
+    make('edit', 'edit', 'Edit a UTF-8 file by line range ({startLine, endLine?, newText} using 1-based line numbers from read), exact text ({oldText, newText, replaceAll?}), or atomic {edits:[...]}.', {
       path: string,
       oldText: string,
       newText: string,
@@ -1026,7 +1198,17 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { kind: 'text', oldText: textArg({ oldText: rawOld }, 'oldText'), newText, replaceAll: entry.replaceAll === true };
       };
       const ops: EditOp[] = [];
-      const rawEdits = args.edits === null ? undefined : args.edits;
+      let rawEdits: unknown = args.edits === null ? undefined : args.edits;
+      // Coerce models that stringify edits[] or pass a single edit object instead of a 1-element array.
+      if (typeof rawEdits === 'string') {
+        try {
+          const parsed = JSON.parse(rawEdits);
+          if (Array.isArray(parsed) || (parsed && typeof parsed === 'object')) rawEdits = parsed;
+        } catch { /* let validation report error */ }
+      }
+      if (rawEdits && typeof rawEdits === 'object' && !Array.isArray(rawEdits)) {
+        rawEdits = [rawEdits];
+      }
       const hasTopLevelEdit = (typeof args.oldText === 'string' && args.oldText.length > 0)
         || (typeof args.startLine === 'number' && args.startLine >= 1 && typeof args.newText === 'string'
           && !(args.startLine === 1 && args.endLine === 0 && args.newText === ''));
@@ -1074,7 +1256,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           return usesCrlf ? joined.replace(/\n/g, '\r\n') : joined;
         };
         // For pure line-range batches, validate non-overlap against original line numbers and apply bottom-to-top
-        // so models can quote original workspace.read line numbers without manual offset arithmetic.
+        // so models can quote original read line numbers without manual offset arithmetic.
         const allLineOps = batch && ops.every((op): op is Extract<EditOp, { kind: 'lines' }> => op.kind === 'lines');
         if (allLineOps) {
           const indexed = ops.map((op, idx) => ({ op: op as Extract<EditOp, { kind: 'lines' }>, idx }));
@@ -1101,37 +1283,9 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
               totalReplacements++;
               continue;
             }
-            const { oldText: old, newText: replacement, replaceAll } = op;
-            if (!old) throw new Error(`${prefix}oldText must not be empty`);
-            const first = current.indexOf(old);
-            if (first >= 0) {
-              if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
-                const info = findMatchLines(current, old);
-                const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
-                throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
-              }
-              const parts = current.split(old);
-              current = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
-              totalReplacements += replaceAll ? parts.length - 1 : 1;
-            } else if (current.includes('\r\n') || old.includes('\r\n')) {
-              const usesCrlf = current.includes('\r\n');
-              const normContent = current.replace(/\r\n/g, '\n');
-              const normOld = old.replace(/\r\n/g, '\n');
-              const normNew = replacement.replace(/\r\n/g, '\n');
-              const normFirst = normContent.indexOf(normOld);
-              if (normFirst < 0) throw new Error(`${prefix}oldText not found; read the local range first`);
-              if (!replaceAll && normContent.indexOf(normOld, normFirst + normOld.length) >= 0) {
-                const info = findMatchLines(normContent, normOld);
-                const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
-                throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
-              }
-              const parts = normContent.split(normOld);
-              const edited = replaceAll ? parts.join(normNew) : normContent.slice(0, normFirst) + normNew + normContent.slice(normFirst + normOld.length);
-              current = usesCrlf ? edited.replace(/\n/g, '\r\n') : edited;
-              totalReplacements += replaceAll ? parts.length - 1 : 1;
-            } else {
-              throw new Error(`${prefix}oldText not found; read the local range first`);
-            }
+            const applied = applyTextEdit(current, op.oldText, op.newText, op.replaceAll, prefix);
+            current = applied.next;
+            totalReplacements += applied.replacements;
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
@@ -1140,7 +1294,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
-    make('list', 'List workspace directory entries (skips .git/.claw and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
+    make('ls', 'list', 'List workspace directory entries (skips .git/.claw and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
       const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
@@ -1162,7 +1316,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const entries = output.text('List a narrower path or disable recursive traversal.');
       return { entries, count, truncated: output.truncated };
     }, true),
-    make('search', 'Search UTF-8 workspace files (literal or regex; optional path/glob filter). Returns "path:line: text".', {
+    make('search', 'search', 'Search UTF-8 workspace files (literal or regex; optional path/glob filter). Returns "path:line: text".', {
       pattern: string,
       path: string,
       glob: { type: 'string', description: 'Optional file path glob filter (e.g. "*.ts" or "src/**/*.md").' },
@@ -1270,7 +1424,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         truncated: output.truncated || limitHit,
       };
     }, true),
-    make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
+    make('shell', 'shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
       const cmd = textArg(args, 'command');
       const effTimeout = integer(args.timeoutMs === 0 ? undefined : args.timeoutMs, timeout, 'timeoutMs');
       // Fast path in Git repos: query `git status --porcelain` and stat only dirty/untracked files instead of walking 5,000+ files twice.

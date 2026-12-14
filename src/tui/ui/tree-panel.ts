@@ -67,7 +67,10 @@ function renderMemberDetail(
 
   lines.push(` ${st.dim(t(skin, 'sec.scope'))}`);
   const hasWriteCap = m.capabilities.some(
-    c => !c.deferred && (c.name === 'workspace.write' || c.name === 'workspace.edit' || c.name === 'workspace.shell'),
+    c => !c.deferred && (
+      c.name === 'write' || c.name === 'edit' || c.name === 'shell'
+      || c.name === 'workspace.write' || c.name === 'workspace.edit' || c.name === 'workspace.shell'
+    ),
   );
   if (m.writablePaths.length) {
     const scopes = m.writablePaths.map(p =>

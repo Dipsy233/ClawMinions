@@ -66,14 +66,14 @@ export function summarizeToolArgs(toolName: string, data: Record<string, unknown
 const raw = (text: string): Phrase => phrase('act.raw', { text });
 
 export function friendlyActivity(toolName: string, summary: string): Phrase {
-  if (toolName === 'workspace.write' || toolName === 'workspace.edit') {
+  if (toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit') {
     return summary ? phrase('act.edit', { s: summary }) : phrase('act.editFile');
   }
-  if (toolName === 'workspace.read' || toolName === 'workspace.list' || toolName === 'workspace.search') {
+  if (toolName === 'read' || toolName === 'ls' || toolName === 'search' || toolName === 'workspace.read' || toolName === 'workspace.list' || toolName === 'workspace.search') {
     return raw(`⌕ ${summary || toolName.replace('workspace.', '')}`);
   }
-  if (toolName === 'workspace.shell') return raw(`⚙ ${summary || 'shell'}`);
-  if (toolName === 'org.spawn_team' || toolName === 'org.spawn') return phrase('act.spawn', { s: summary });
+  if (toolName === 'shell' || toolName === 'workspace.shell') return raw(`⚙ ${summary || 'shell'}`);
+  if (toolName === 'spawn_team' || toolName === 'spawn' || toolName === 'org.spawn_team' || toolName === 'org.spawn') return phrase('act.spawn', { s: summary });
   return raw(summary ? `${toolName} ${summary}` : toolName);
 }
 
@@ -529,11 +529,11 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         }
       } else {
         m.activity = friendlyActivity(toolName, summary);
-        if ((toolName === 'workspace.write' || toolName === 'workspace.edit') && summary && !summary.includes(' ')) {
+        if ((toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit') && summary && !summary.includes(' ')) {
           const cleanPath = summary.split(':')[0]!;
           if (cleanPath && !m.touchedFiles.includes(cleanPath)) m.touchedFiles.push(cleanPath);
         }
-        if (toolName === 'org.spawn_team' && /stepBack/.test(summary)) {
+        if ((toolName === 'spawn_team' || toolName === 'org.spawn_team') && /stepBack/.test(summary)) {
           m.stepBack = true;
         }
         push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
@@ -670,6 +670,16 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       break;
     }
 
+    case 'user.message': {
+      const content = str(d.content);
+      if (content) {
+        v.deliveryActorId = id;
+        v.deliveryOutput = content;
+        push('deliver', content, { from: id });
+      }
+      break;
+    }
+
     case 'runtime.complete':
       v.status = 'completed';
       v.question = undefined;
@@ -682,7 +692,9 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         }
       }
       if (m) m.status = 'done';
-      push('deliver', v.deliveryOutput, { from: id });
+      if (!v.items.some(it => it.kind === 'deliver' && it.from === id && it.text === v.deliveryOutput)) {
+        push('deliver', v.deliveryOutput, { from: id });
+      }
       break;
 
     case 'runtime.stop':

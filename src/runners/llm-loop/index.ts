@@ -47,10 +47,11 @@ export function buildSystemPrompt(
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
-  const canDelegate = has('org.spawn') || has('org.spawn_team') || has('org.configure');
-  const hasSend = has('org.send');
+  const canDelegate = has('spawn') || has('spawn_team') || has('configure');
+  const hasSend = has('send');
   const hasUserContact = Boolean(context.minion.contacts?.includes('user'));
-  const hasWorkspace = [...capNames].some(name => name.startsWith('workspace.'));
+  const hasWorkspace = has('read') || has('write') || has('edit') || has('ls') || has('search') || has('shell')
+    || [...capNames].some(name => name.startsWith('workspace.'));
 
   const actorLine = context.minion.parentId
     ? `Current actor: ${context.minion.name} (${context.minion.id}) | Manager: ${context.minion.parentId}`
@@ -65,23 +66,23 @@ export function buildSystemPrompt(
 
   if (canDelegate) {
     const mechanisms: string[] = [];
-    if (has('org.spawn_team')) {
-      mechanisms.push('org.spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant org.send. waitFor collects final replies at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
+    if (has('spawn_team')) {
+      mechanisms.push('spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant send. waitFor collects final replies at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
     }
-    if (has('org.spawn')) mechanisms.push('org.spawn creates one member.');
-    if (has('org.configure')) mechanisms.push('org.configure adjusts existing members.');
-    if (has('org.spawn') || has('org.spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    const userShareHint = hasUserContact ? ' Share "user" via contacts: ["user"] or org.connect so a member can message the user directly.' : '';
-    const stepBackHint = (has('org.spawn') || has('org.spawn_team')) ? ' stepBack:true sleeps after launch.' : '';
+    if (has('spawn')) mechanisms.push('spawn creates one member.');
+    if (has('configure')) mechanisms.push('configure adjusts existing members.');
+    if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
+    const userShareHint = hasUserContact ? ' Share "user" via contacts: ["user"] or connect so a member can message the user directly.' : '';
+    const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true sleeps after launch.' : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${userShareHint}${stepBackHint}`);
   }
-  if (has('org.wait')) {
-    protocol.push('Use org.wait (all/any) for dependencies. It also returns unread final replies from idle members.');
+  if (has('wait')) {
+    protocol.push('Use wait (all/any) for dependencies. It also returns unread final replies from idle members.');
   }
 
   if (hasWorkspace) {
-    const shellHint = has('workspace.shell')
-      ? ' Use workspace.shell for execution and verification; its working directory is the workspace. Filter verbose output at the source.'
+    const shellHint = has('shell')
+      ? ' Use shell for execution and verification; its working directory is the workspace. Filter verbose output at the source.'
       : '';
     protocol.push(
       `Workspace: Use relative paths inside the shared workspace (never "../"), and reference file paths/line ranges when messaging peers instead of pasting large contents.${shellHint}`,
@@ -89,19 +90,19 @@ export function buildSystemPrompt(
   }
 
   if (hasUserContact && hasSend) {
-    protocol.push('User contact: "user" is in your contacts. Use org.send({ toId: "user", content }) to ask questions, share updates, or reply to the user (plain text replies never reach the user).');
+    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user (plain text replies never reach the user).');
   }
   if (hasSend) {
-    protocol.push('Messaging: Coordinate with connected peers via org.send. When awaited (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle waiters automatically.');
+    protocol.push('Messaging: Coordinate with connected peers via send. When awaited (waitFor / wait), reply concisely without tool calls so your summary and touchedFiles settle waiters automatically.');
   } else {
     protocol.push('Completion: When your assignment is finished, reply concisely without tool calls so your summary flows downstream.');
   }
 
-  if (has('org.snapshot')) {
-    protocol.push('Snapshots: org.snapshot captures workspace state.');
+  if (has('snapshot')) {
+    protocol.push('Snapshots: snapshot captures workspace state.');
   }
-  if (has('org.restore')) {
-    protocol.push('org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
+  if (has('restore')) {
+    protocol.push('restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
   }
 
   // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
@@ -130,17 +131,17 @@ export function buildSystemPrompt(
 
   if (context.deferredBundles?.length) {
     const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
-    const action = has('cap.activate')
-      ? canDelegate ? 'delegate "bundle:<name>" to members who need them (or with deferred:true + cap.activate), or call cap.activate for yourself' : 'call cap.activate to load when needed'
+    const action = has('activate_tools')
+      ? canDelegate ? 'delegate "bundle:<name>" to members who need them (or with deferred:true + activate_tools), or call activate_tools for yourself' : 'call activate_tools to load when needed'
       : 'delegate with "bundle:<name>"';
     sections.push(`Deferred capability bundles (${action}): ${list}`);
   }
 
-  if (context.availableSkills?.length && has('skill.load')) {
+  if (context.availableSkills?.length && has('skill')) {
     const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
     const action = canDelegate
-      ? 'call skill.load(name) to read full instructions, or delegate skill.load to specialists'
-      : 'call skill.load(name) to read full instructions when relevant';
+      ? 'call skill(name) to read full instructions, or delegate skill to specialists'
+      : 'call skill(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
 
@@ -159,8 +160,7 @@ export function buildStepContext(
   options: { step: number; maxSteps: number },
 ): string | undefined {
   const capNames = new Set(context.capabilities.map(c => c.name));
-  const hasSend = capNames.has('org.send');
-  const hasComplete = capNames.has('org.complete');
+  const hasSend = capNames.has('send') || capNames.has('org.send');
   const dynamic: string[] = [];
   if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
   if (context.gateUpdate) dynamic.push(context.gateUpdate);
@@ -168,7 +168,7 @@ export function buildStepContext(
   if (team) dynamic.push(`Live teammates: ${team}`);
   const waiters = context.awaitedBy?.();
   if (waiters?.length) {
-    dynamic.push(`Awaited by: ${waiters.join(', ')} (reply without tool calls when done—your summary and touchedFiles settle their wait automatically; do not call org.send just to report completion).`);
+    dynamic.push(`Awaited by: ${waiters.join(', ')} (reply without tool calls when done—your summary and touchedFiles settle their wait automatically; do not call send just to report completion).`);
   }
   const capacity = context.capacityStatus?.();
   if (capacity) dynamic.push(capacity);
@@ -176,11 +176,11 @@ export function buildStepContext(
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
     dynamic.push(
-      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasSend ? 'reply via org.send(yield:true) or without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
+      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasSend ? 'reply via send(yield:true) or without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
     );
   } else if (options.maxSteps > 2 && options.step === options.maxSteps - 2) {
     dynamic.push(
-      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasSend ? ' (send your reply via org.send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
+      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasSend ? ' (send your reply via send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
     );
   }
   return dynamic.length ? dynamic.join('\n') : undefined;
@@ -357,26 +357,26 @@ function foldToolCallArguments(call: ToolCall): ToolCall {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return call;
   const obj = parsed as Record<string, unknown>;
   let folded: Record<string, unknown> | undefined;
-  if (call.name === 'workspace.write' && typeof obj.path === 'string' && typeof obj.content === 'string') {
+  if ((call.name === 'write' || call.name === 'workspace.write') && typeof obj.path === 'string' && typeof obj.content === 'string') {
     folded = {
       path: obj.path,
-      content: `[earlier tool argument folded (${obj.content.length} chars written to ${obj.path}); use workspace.read if needed]`,
+      content: `[earlier tool argument folded (${obj.content.length} chars written to ${obj.path}); use read if needed]`,
     };
-  } else if (call.name === 'workspace.edit' && typeof obj.path === 'string') {
+  } else if ((call.name === 'edit' || call.name === 'workspace.edit') && typeof obj.path === 'string') {
     folded = {
       path: obj.path,
       oldText: '[folded]',
-      newText: `[earlier edit argument folded (${call.arguments.length} chars applied to ${obj.path}); use workspace.read if needed]`,
+      newText: `[earlier edit argument folded (${call.arguments.length} chars applied to ${obj.path}); use read if needed]`,
     };
-  } else if (call.name === 'org.spawn' && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
+  } else if ((call.name === 'spawn' || call.name === 'org.spawn') && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
     folded = {
       ...obj,
-      instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars; use org.list({id}) if needed]`,
+      instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars; use members({id}) if needed]`,
       ...(typeof obj.initialMessage === 'string' && obj.initialMessage.length > 350
         ? { initialMessage: `${obj.initialMessage.slice(0, 200)}… [folded ${obj.initialMessage.length} chars]` }
         : {}),
     };
-  } else if (call.name === 'org.spawn_team' && Array.isArray(obj.members)) {
+  } else if ((call.name === 'spawn_team' || call.name === 'org.spawn_team') && Array.isArray(obj.members)) {
     folded = {
       ...obj,
       ...(typeof obj.brief === 'string' && obj.brief.length > 500
@@ -609,7 +609,8 @@ export class LlmRunner implements Runner {
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
       const capabilities = context.capabilities;
       const isCoordinator = capabilities.some(c =>
-        c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
+        c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'wait' || c.name === 'configure' || c.name === 'retire'
+        || c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
       );
       const hasComplete = capabilities.some(c => c.name === 'org.complete');
       const system: ChatMessage = {
@@ -778,7 +779,7 @@ export class LlmRunner implements Runner {
           consecutiveErrorSteps++;
           history.push({
             role: 'user',
-            content: '[Runtime: your previous response hit the model output token limit (finish_reason=length) and was discarded because truncated tool calls cannot execute safely. Retry in smaller chunks: use targeted workspace.edit or ranged writes, avoid echoing large text, and emit fewer tool calls per reply.]',
+            content: '[Runtime: your previous response hit the model output token limit (finish_reason=length) and was discarded because truncated tool calls cannot execute safely. Retry in smaller chunks: use targeted edit or ranged writes, avoid echoing large text, and emit fewer tool calls per reply.]',
           });
           context.checkpoint?.(history, text, compactResult());
           continue;
@@ -832,18 +833,23 @@ export class LlmRunner implements Runner {
         const argPreview = call.arguments.slice(0, 300);
         try {
           if (!context.capabilities.some(capability => capability.name === call.name)) {
-            throw new Error(`Tool ${call.name} is not currently granted. Use only the listed capabilities.`);
+            const available = context.capabilities.map(c => c.name).join(', ');
+            throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
           }
           let jsonRepaired = false;
           const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
           let target: string | undefined;
-          for (const key of ['path', 'command', 'targetId', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
+          for (const key of ['path', 'command', 'targetId', 'to', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
             const val = parsedArgs[key];
             if (typeof val === 'string' && val.trim()) {
               const range = key === 'path' && typeof parsedArgs.startLine === 'number'
                 ? `:${parsedArgs.startLine}${typeof parsedArgs.endLine === 'number' ? `-${parsedArgs.endLine}` : ''}`
                 : '';
               target = `${val.trim()}${range}`.slice(0, 120);
+              break;
+            }
+            if (key === 'to' && Array.isArray(val) && val.length) {
+              target = val.map(v => String(v)).join(',').slice(0, 120);
               break;
             }
           }
@@ -869,7 +875,7 @@ export class LlmRunner implements Runner {
               ...(jsonRepaired ? { jsonRepaired: true } : {}),
             },
           });
-          const preview = call.name === 'workspace.shell' && context.budgetStatus?.() ? shellPreview(value) : undefined;
+          const preview = (call.name === 'shell' || call.name === 'workspace.shell') && context.budgetStatus?.() ? shellPreview(value) : undefined;
           return { call, content, skipped: false, failed: false, preview };
         } catch (error) {
           const content = toolText({ error: errorText(error), tool: call.name });
@@ -889,7 +895,7 @@ export class LlmRunner implements Runner {
         if (!repeated) {
           seen.set(key, { content: outcome.content, index: history.length });
         } else if (!outcome.failed && readOnlyCaps.has(outcome.call.name)
-          && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
+          && outcome.call.name !== 'read' && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
           // All calls still execute. Only omit identical large read results on the wire.
           const text = `[Identical result to ${history[previous.index]!.toolCallId}]`;
           previews.set(history.length, { original: previous.index, length: outcome.content.length, text });

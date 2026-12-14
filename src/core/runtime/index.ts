@@ -5,6 +5,12 @@ import type {
   RuntimeOptions, RuntimePort, RuntimeResult, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
+const ORG_CAP_NAMES = new Set([
+  'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait',
+  'snapshot', 'diff', 'restore', 'notify_user',
+]);
+const isOrgCap = (name: string): boolean => ORG_CAP_NAMES.has(name) || name.startsWith('org.');
+
 export const USER_CONTACT_ID = 'user';
 
 /**
@@ -235,7 +241,7 @@ export class Runtime implements RuntimePort {
   }
 
   async spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion> {
-    const parent = this.authorize(actorId, 'org.spawn');
+    const parent = this.authorize(actorId, 'spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, parent);
     const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
@@ -292,7 +298,7 @@ export class Runtime implements RuntimePort {
   }
 
   async spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]> {
-    const caller = this.authorize(actorId, 'org.spawn_team');
+    const caller = this.authorize(actorId, 'spawn_team');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, caller);
     if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
@@ -445,7 +451,7 @@ export class Runtime implements RuntimePort {
   }
 
   async configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion> {
-    const actor = this.authorize(actorId, 'org.configure');
+    const actor = this.authorize(actorId, 'configure');
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, actor);
     const target = this.managed(actorId, targetId);
     const resolvedId = target.minion.id;
@@ -544,7 +550,7 @@ export class Runtime implements RuntimePort {
   }
 
   async retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult> {
-    this.authorize(actorId, 'org.retire');
+    this.authorize(actorId, 'retire');
     const target = this.managed(actorId, targetId);
     const targets: Actor[] = [target];
     if (options?.recursive === true) {
@@ -602,7 +608,7 @@ export class Runtime implements RuntimePort {
   }
 
   connect(actorId: string, leftId: string, rightId: string): void {
-    this.authorize(actorId, 'org.connect');
+    this.authorize(actorId, 'connect');
     if (leftId === USER_CONTACT_ID || rightId === USER_CONTACT_ID) {
       if (leftId === rightId) throw new Error('Cannot connect "user" to itself');
       const otherRef = leftId === USER_CONTACT_ID ? rightId : leftId;
@@ -624,10 +630,11 @@ export class Runtime implements RuntimePort {
   }
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
-    const sender = this.authorize(fromId, 'org.send');
+    const sender = this.authorize(fromId, 'send');
     if (toId === USER_CONTACT_ID) {
       if (!this.mail.connected(fromId, USER_CONTACT_ID)) {
-        throw new Error(`Minion ${fromId} is not connected to "${USER_CONTACT_ID}"`);
+        const contacts = this.formatContacts(fromId);
+        throw new Error(`Minion ${fromId} is not connected to "${USER_CONTACT_ID}".${contacts}`);
       }
       if (typeof content !== 'string' || !content.trim()) {
         throw new Error('Message content must not be empty');
@@ -656,7 +663,10 @@ export class Runtime implements RuntimePort {
     }
     const recipient = this.liveActor(toId);
     const resolvedTo = recipient.minion.id;
-    if (!this.mail.connected(fromId, resolvedTo)) throw new Error(`Minions are not connected: ${fromId}, ${resolvedTo}`);
+    if (!this.mail.connected(fromId, resolvedTo)) {
+      const contacts = this.formatContacts(fromId);
+      throw new Error(`Minions are not connected: ${fromId}, ${resolvedTo} (${recipient.minion.name}).${contacts}`);
+    }
     const settledWaiter = Boolean(recipient.waitingFor?.has(fromId));
     (sender.sentInWake ??= new Set()).add(resolvedTo);
     const touched = this.formatTouched(fromId);
@@ -694,7 +704,7 @@ export class Runtime implements RuntimePort {
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all'): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
-    const actor = this.authorize(actorId, 'org.wait');
+    const actor = this.authorize(actorId, 'wait');
     if (mode !== 'all' && mode !== 'any') throw new Error(`Invalid wait mode "${String(mode)}"; expected "all" or "any"`);
     const unread = (peer: Actor) => peer.lastReply && peer.replyRecipients && !peer.replyRecipients.has(actorId);
     const targets = minionIds !== undefined
@@ -891,7 +901,7 @@ export class Runtime implements RuntimePort {
   }
 
   resetHistory(actorId: string, targetId: string, lesson: string): void {
-    this.authorize(actorId, 'org.restore');
+    this.authorize(actorId, 'restore');
     const target = this.managed(actorId, targetId);
     const resolvedId = target.minion.id;
     target.revision++;
@@ -911,12 +921,13 @@ export class Runtime implements RuntimePort {
   }
 
   activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> } {
-    const actor = this.authorize(actorId, 'cap.activate');
-    const nameSet = selector.names ? new Set(selector.names) : undefined;
+    const actor = this.authorize(actorId, 'activate_tools');
+    const nameSet = selector.names ? new Set(selector.names.map(n => this.registry.resolveName(n))) : undefined;
     const activated: Array<{ name: string; description: string }> = [];
     for (const grant of actor.minion.capabilities) {
-      const matchBundle = selector.bundle !== undefined && this.registry.bundleOf(grant.name) === selector.bundle;
-      const matchName = nameSet?.has(grant.name) ?? false;
+      const canonical = this.registry.resolveName(grant.name);
+      const matchBundle = selector.bundle !== undefined && this.registry.bundleOf(canonical) === selector.bundle;
+      const matchName = nameSet?.has(canonical) ?? false;
       if (!matchBundle && !matchName) continue;
       if (grant.deferred) {
         delete grant.deferred;
@@ -1173,7 +1184,7 @@ export class Runtime implements RuntimePort {
     if (trimmedInput) {
       this.enqueue('user', replyTarget, trimmedInput);
     } else if (!hasPending) {
-      this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via org.send when ready.');
+      this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
     }
     this.emit({ type: 'runtime.resume', minionId: replyTarget, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
     this.changed();
@@ -1295,7 +1306,7 @@ export class Runtime implements RuntimePort {
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
       this.deadlockWakeups++;
       this.emit({ type: 'runtime.deadlock', minionId: this.root, data: { wakeup: this.deadlockWakeups } });
-      this.enqueue('system', this.root, `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via org.send({ toId: "user", content }).`);
+      this.enqueue('system', this.root, `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`);
       this.changed();
     }
     await Promise.all(this.active.values());
@@ -1373,7 +1384,7 @@ export class Runtime implements RuntimePort {
           runtime.changed();
         },
         teamSummary: (): string | undefined => {
-          if (!actor.minion.capabilities.some(g => g.name.startsWith('org.'))) return undefined;
+          if (!actor.minion.capabilities.some(g => isOrgCap(this.registry.resolveName(g.name)))) return undefined;
           const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
           if (!peers.length) return undefined;
           // Keep local dependencies visible even when a later team joins a large run.
@@ -1397,7 +1408,7 @@ export class Runtime implements RuntimePort {
               parts.push('user-contact');
             }
             if (runtime.mail.connected(id, minion.id)) {
-              parts.push(minion.capabilities.some(g => g.name === 'org.send') ? 'contact' : 'contact:no-send');
+              parts.push(minion.capabilities.some(g => runtime.registry.resolveName(g.name) === 'send') ? 'contact' : 'contact:no-send');
             }
             if (minion.writablePaths?.length) {
               parts.push(`scope: ${minion.writablePaths.slice(0, 2).join(', ')}${minion.writablePaths.length > 2 ? ` +${minion.writablePaths.length - 2}` : ''}`);
@@ -1416,7 +1427,7 @@ export class Runtime implements RuntimePort {
           return waiters.length ? waiters : undefined;
         },
         capacityStatus: (): string | undefined => {
-          if (!actor.minion.capabilities.some(g => !g.deferred && (g.name === 'org.spawn' || g.name === 'org.spawn_team'))) return undefined;
+          if (!actor.minion.capabilities.some(g => !g.deferred && (runtime.registry.resolveName(g.name) === 'spawn' || runtime.registry.resolveName(g.name) === 'spawn_team'))) return undefined;
           const { maxConcurrent, maxMinions, maxTurns, maxTokens } = runtime.limits;
           const limits = [`${runtime.active.size}/${maxConcurrent} concurrent slots in use (including you)`];
           if (maxMinions) limits.push(`remaining member creations: ${Math.max(0, maxMinions - runtime.actors.size)}`);
@@ -1438,16 +1449,16 @@ export class Runtime implements RuntimePort {
           const remaining = Math.max(0, max - used);
           const stepEst = Math.max(actorStepTokens, runtime.lastRequestTokens);
           const isFinalCall = stepEst > 0 && remaining <= Math.ceil(stepEst * 1.5);
-          const canReplyUser = (runtime.mail.connected(id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => g.name === 'org.send'))
+          const canReplyUser = (runtime.mail.connected(id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => runtime.registry.resolveName(g.name) === 'send'))
             || actor.minion.capabilities.some(g => g.name === 'org.complete');
           if (isFinalCall) {
             const urgent = canReplyUser
-              ? 'if ready to reply to the user, send your final reply to "user" via org.send now; for a subtask, return your summary to waiters'
+              ? 'if ready to reply to the user, send your final reply to "user" via send now; for a subtask, return your summary to waiters'
               : 'return your final summary immediately without tool calls';
             return `Budget critical (${used}/${max} tokens used, ${remaining} left; this may be the last request): ${urgent}.`;
           }
           const action = canReplyUser
-            ? 'converge now and send your final reply to "user" via org.send when ready'
+            ? 'converge now and send your final reply to "user" via send when ready'
             : 'converge now and return your final summary';
           return `Budget critical: ${used}/${max} tokens used (${remaining} left) — ${action}.`;
         },
@@ -1552,7 +1563,7 @@ export class Runtime implements RuntimePort {
     actor.suspended = true;
     if (this.phase !== 'running' && this.phase !== 'waiting') return;
     const queued = kept.length ? ` ${kept.length} unprocessed message(s) stay queued for it.` : '';
-    this.enqueue('system', this.manager(actor), `Minion ${id} (${clip(actor.minion.name, 60)}) failed: ${clip(error, 600)}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with org.configure first, or org.retire it (returns its unfinished messages) and reassign the work.`);
+    this.enqueue('system', this.manager(actor), `Minion ${id} (${clip(actor.minion.name, 60)}) failed: ${clip(error, 600)}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`);
   }
 
   private isWaitingOnPeers(actor: Actor): boolean {
@@ -1615,7 +1626,7 @@ export class Runtime implements RuntimePort {
       const peer = this.actors.get(id);
       return peer ? `${id} "${clip(peer.minion.name, 30)}" (${peer.minion.status})` : id;
     });
-    return `\n[Still active: ${labels.join(', ')} — call org.wait to await more or org.retire to cancel]`;
+    return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
   }
   private emitWait(actor: Actor, pending: string[]): void {
     this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending, ...(actor.waitMode ? { mode: actor.waitMode } : {}) } });
@@ -1739,7 +1750,7 @@ export class Runtime implements RuntimePort {
       const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
       return `- ${minion.id} "${clip(minion.name, 40)}" ${minion.status}${pending ? `, ${pending} queued` : ''}; ${detail}`;
     });
-    if (members.length > 20) lines.push(`- ... ${members.length - 20} more (org.list)`);
+    if (members.length > 20) lines.push(`- ... ${members.length - 20} more (members)`);
     return `\nMembers:\n${lines.join('\n')}`;
   }
   private deadLetter(message: Message, reason: string): void {
@@ -1780,6 +1791,14 @@ export class Runtime implements RuntimePort {
       instructionsPreview: actor.minion.instructions.slice(0, 500),
     };
   }
+  private formatContacts(actorId: string): string {
+    const contacts = this.mail.contacts(actorId).map(cid => {
+      if (cid === USER_CONTACT_ID) return '"user"';
+      const peer = this.actors.get(cid);
+      return peer ? `${peer.minion.name} (${cid})` : cid;
+    });
+    return contacts.length ? ` Your contacts: ${contacts.join(', ')}.` : ' You have no connected contacts.';
+  }
   private resolveActorId(ref: string): string {
     if (this.actors.has(ref)) return ref;
     const matches = [...this.actors.values()]
@@ -1787,7 +1806,11 @@ export class Runtime implements RuntimePort {
       .map(actor => actor.minion.id);
     if (matches.length === 1) return matches[0]!;
     if (matches.length > 1) throw new Error(`Ambiguous minion name "${ref}" (${matches.join(', ')}); use an explicit id`);
-    throw new Error(`Unknown minion: ${ref}`);
+    const live = [...this.actors.values()]
+      .filter(actor => actor.minion.status !== 'retired')
+      .slice(0, 12)
+      .map(actor => `${actor.minion.name} (${actor.minion.id})`);
+    throw new Error(`Unknown minion: ${ref}${live.length ? `. Live members: ${live.join(', ')}` : ''}`);
   }
   private actor(ref: string): Actor {
     return this.actors.get(this.resolveActorId(ref))!;
@@ -1951,7 +1974,7 @@ export class Runtime implements RuntimePort {
           && !actor.suspended
           && ACTIVE_WAIT_STATUSES.has(actor.minion.status)
           && (
-            (this.mail.connected(actor.minion.id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => g.name === 'org.send'))
+            (this.mail.connected(actor.minion.id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => this.registry.resolveName(g.name) === 'send'))
             || actor.minion.capabilities.some(g => g.name === 'org.complete')
           ),
         );
@@ -1962,8 +1985,8 @@ export class Runtime implements RuntimePort {
         const notice = maxTokens <= 0
           ? `Token budget notice: ${used} tokens used (crossed soft warning threshold ${warnTokens}; no hard token cap). Converge cleanly when ready.`
           : critical
-            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — send your final reply to "user" via org.send IN THIS SAME REPLY.`
-            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now and send your final reply to "user" via org.send.`;
+            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — send your final reply to "user" via send IN THIS SAME REPLY.`
+            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now and send your final reply to "user" via send.`;
         for (const deliverer of deliveryTargets) {
           // If the deliverer is currently awaiting active peers, queue the notice without waking it prematurely;
           // active workers below are alerted immediately and the deliverer will see this notice the moment they settle.
@@ -1976,10 +1999,10 @@ export class Runtime implements RuntimePort {
             const isAwaited = [...this.actors.values()].some(other =>
               other.minion.id !== actor.minion.id && other.minion.status !== 'retired' && other.waitingFor?.has(actor.minion.id),
             );
-            const hasSend = actor.minion.capabilities.some(g => g.name === 'org.send');
+            const hasSend = actor.minion.capabilities.some(g => this.registry.resolveName(g.name) === 'send');
             const action = isAwaited || !hasSend
               ? 'reply concisely without tool calls to finish this wake'
-              : 'report your result via org.send with yield:true';
+              : 'report your result via send with yield:true';
             const workerNotice = maxTokens > 0
               ? `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`
               : `Token budget notice: ${used} team tokens used (soft warning threshold ${warnTokens}). Converge cleanly and ${action}.`;
