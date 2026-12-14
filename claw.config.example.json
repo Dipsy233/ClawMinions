@@ -5,6 +5,11 @@
   "apiKey": "",
   "contextWindowTokens": 128000,
   "maxTokens": 16384,
+  "compact": {
+    "enabled": true,
+    "thresholdPercent": 90,
+    "maxRequests": 0
+  },
   "stream": true,
   "models": {
     "planner": {

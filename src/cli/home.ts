@@ -4,10 +4,10 @@ import { homedir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import { discoverSkills, type DiscoveredSkill } from '../capabilities/skills/index.js';
-import type { JsonObject, ModelConfig } from '../core/types/index.js';
+import { DEFAULT_COMPACT, type CompactConfig, type JsonObject, type ModelConfig } from '../core/types/index.js';
 import { resolvePluginDirectoryEntry } from '../host/index.js';
 import {
-  applyModelDefaults, MODEL_DEFAULT_KEYS, parseJsonc, parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
+  applyModelDefaults, MODEL_DEFAULT_KEYS, parseCompactConfig, parseJsonc, parseLimitsConfig, RUNTIME_EXEC_KEYS, validateMcpServerEntry, validateModelsMap,
   type ClawLimitsConfig,
 } from './config.js';
 
@@ -231,7 +231,7 @@ async function readJsonOptional(filePath: string): Promise<Record<string, unknow
 }
 
 /**
- * Initialize `~/.clawminions/{models,plugins,mcp,skills}` and `limits.json` on first run.
+ * Initialize `~/.clawminions/{models,plugins,mcp,skills}` and shared `limits.json` and `compact.json` on first run.
  * If `models/` is empty and an existing `claw.config.local.json` is present in `importFromDir`,
  * automatically migrates its models into `models/default.json` and its limits into `limits.json`.
  */
@@ -247,6 +247,8 @@ export async function ensureClawHomeScaffold(
   ]);
 
   const limitsPath = join(globalDir, 'limits.json');
+  const compactPath = join(globalDir, 'compact.json');
+  let compact: CompactConfig = DEFAULT_COMPACT;
   const existingModels = (await readdir(join(globalDir, 'models')).catch(() => []))
     .filter(isJsonConfigFile);
 
@@ -255,6 +257,7 @@ export async function ensureClawHomeScaffold(
     const legacyPath = join(resolve(options.importFromDir), 'claw.config.local.json');
     const legacy = await readJsonOptional(legacyPath);
     if (legacy && typeof legacy.defaultModel === 'string' && isRecord(legacy.models)) {
+      if (legacy.compact !== undefined && !existsSync(compactPath)) compact = { ...DEFAULT_COMPACT, ...parseCompactConfig(legacy.compact) };
       const profilePayload: Record<string, unknown> = {
         name: 'Default (Migrated Local)',
         description: 'Imported from claw.config.local.json',
@@ -281,6 +284,9 @@ export async function ensureClawHomeScaffold(
     }
   }
 
+  if (!existsSync(compactPath)) {
+    await writeFile(compactPath, `${JSON.stringify(compact, null, 2)}\n`, 'utf8');
+  }
   if (!existsSync(limitsPath)) {
     await writeFile(limitsPath, EXAMPLE_LIMITS_TEXT, 'utf8');
   }
@@ -669,12 +675,27 @@ export interface DiscoveredEnvironment {
   activeProfileTargetDir: string;
   profiles: ModelProfile[];
   activeProfile?: ModelProfile;
+  compact: Required<CompactConfig>;
   limitsConfig: ClawLimitsConfig;
   limitsTargetFile: string;
   plugins: DiscoveredPlugin[];
   mcpServers: DiscoveredMcpEntry[];
   skills: DiscoveredSkill[];
   warnings: string[];
+}
+
+async function loadCompact(globalDir: string, projectDir: string): Promise<Required<CompactConfig>> {
+  const merged = { ...DEFAULT_COMPACT };
+  for (const dir of new Set([globalDir, projectDir])) {
+    const file = join(dir, 'compact.json');
+    if (!existsSync(file)) continue;
+    try {
+      Object.assign(merged, parseCompactConfig(parseJsonc(await readFile(file, 'utf8'))));
+    } catch (error) {
+      throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return merged;
 }
 
 /** Discover the full dual-layer (`~/.clawminions` + `<workspace>/.clawminions`) environment. */
@@ -694,7 +715,8 @@ export async function loadClawEnvironment(options: {
   }
 
   const { settings, activeProfileTargetDir } = await loadMergedSettings({ globalDir, projectDir });
-  const [modelsRes, limitsRes, plugins, mcpRes, skillsRes] = await Promise.all([
+  const [compact, modelsRes, limitsRes, plugins, mcpRes, skillsRes] = await Promise.all([
+    loadCompact(globalDir, projectDir),
     discoverModelProfiles({ globalDir, projectDir, env }),
     loadMergedLimits({ globalDir, projectDir }),
     discoverPlugins({ globalDir, projectDir, disabledPlugins: settings.disabledPlugins }),
@@ -723,6 +745,7 @@ export async function loadClawEnvironment(options: {
     activeProfileTargetDir,
     profiles: modelsRes.profiles,
     activeProfile,
+    compact,
     limitsConfig: limitsRes.limitsConfig,
     limitsTargetFile: limitsRes.targetFile,
     plugins,

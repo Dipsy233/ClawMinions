@@ -241,7 +241,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`workspace.read` 保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时尝试激进折叠或深度压缩，只有缩小后且步骤允许才重试一次。
 
-[Compact](../design/COMPACT.md) 在日常折叠后按成员触发。`contextWindowTokens` 的 85% 与扣除 `ModelAdapter.outputReserveTokens?` 的窗口取较低水位。`ModelRequest.summaryTokens` 控制无工具摘要的输出额度。摘要状态随 `RunnerResult.compact` 和 `checkpoint` 保存。
+[Compact](../design/COMPACT.md) 在日常折叠后按成员触发。`compact.thresholdPercent` 默认 90，按 `contextWindowTokens` 算出的水位与扣除 `ModelAdapter.outputReserveTokens?` 的窗口取较低值。`compact.maxRequests` 可独立启用按成功回复次数触发。`ModelRequest.summaryTokens` 控制无工具摘要的输出额度。摘要状态随 `RunnerResult.compact` 和 `checkpoint` 保存。
 
 每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
 

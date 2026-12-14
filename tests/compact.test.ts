@@ -2,6 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadClawEnvironment } from '../src/cli/home.js';
+import { loadConfig, parseCompactConfig } from '../src/cli/config.js';
 import { Runtime } from '../src/core/runtime/index.js';
 import { OpenAIAdapter } from '../src/adapters/llm/index.js';
 import { createOrgCapabilities } from '../src/capabilities/org/index.js';
@@ -23,8 +28,63 @@ function context(messages = history()): RunnerContext {
   };
 }
 
+test('compact.json defaults, field-level project overrides, strict validation and explicit config isolation', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-compact-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const globalDir = join(workspace, 'home');
+  const projectDir = join(workspace, '.clawminions');
+  const load = () => loadClawEnvironment({ workspace, globalDir });
+  const defaults = { enabled: true, thresholdPercent: 90, maxRequests: 0 };
+  assert.deepEqual((await load()).compact, defaults);
+  const file = join(globalDir, 'compact.json');
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), defaults);
+  await writeFile(file, '{"enabled":false,"thresholdPercent":75,"maxRequests":40}');
+  await mkdir(projectDir, { recursive: true });
+  await writeFile(join(projectDir, 'compact.json'), '{// project\n"enabled":true,"maxRequests":0,}');
+  assert.deepEqual((await load()).compact, { ...defaults, thresholdPercent: 75 });
+  await writeFile(join(projectDir, 'compact.json'), '{"maxRequests":-2}');
+  await assert.rejects(load(), /compact.json.*maxRequests/);
+  const single = join(workspace, 'single.json');
+  await writeFile(single, JSON.stringify({ defaultModel: 'm', models: { m: { model: 'm' } }, compact: { maxRequests: 12 } }));
+  assert.deepEqual((await loadConfig(single)).compact, { maxRequests: 12 });
+  for (const bad of [null, [], { enabled: 1 }, { thresholdPercent: 0 }, { thresholdPercent: 101 }, { maxRequests: 1.5 }, { typo: 9 }]) {
+    assert.throws(() => parseCompactConfig(bad), /compact/);
+  }
+});
+
+test('automatic compact uses 90 percent by default and respects custom thresholds and the master switch', async () => {
+  assert.equal(compactLimits(256000).trigger, 230400);
+  for (const [compact, expected] of [[{}, false], [{ thresholdPercent: 80 }, true], [{ enabled: false, maxRequests: 1, thresholdPercent: 80 }, false]] as const) {
+    const ctx = context(history(27));
+    const result = await new LlmRunner({ contextWindowTokens: () => 32000, complete: async () => reply('done') }, { compact }).run(ctx);
+    assert.equal(!!result.compact, expected);
+  }
+  let calls = 0;
+  const failed = await new LlmRunner({ complete: async () => { calls++; throw new Error('context_length_exceeded'); } },
+    { compact: { enabled: false } }).run(context());
+  assert.match(failed.error!, /context_length/);
+  assert.equal(calls, 1);
+});
+
+test('per-member request threshold works without a window and resets across wakes excluding retained history', async () => {
+  const events: RuntimeEvent[] = [];
+  const runner = new LlmRunner({ complete: async req => reply(req.summaryTokens ? 'summary' : '答'.repeat(3000)) }, { compact: { maxRequests: 3 } });
+  const ctx = context(history(2));
+  ctx.history[1]!.content = '文'.repeat(9000);
+  ctx.history[2]!.content = '文'.repeat(5000);
+  ctx.emit = event => events.push(event);
+  for (const expected of [0, 1, 1, 1, 2]) {
+    const result = await runner.run(ctx);
+    assert.equal(events.filter(e => e.type === 'context.compact' && e.data?.reason === 'requests' && e.data.applied).length, expected);
+    ctx.history = ctx.minion.history = result.history!;
+    ctx.minion.compact = result.compact ? structuredClone(result.compact) : undefined;
+  }
+  assert.equal((await runner.run(context(history(2)))).compact, undefined);
+  assert.equal((await new LlmRunner({ complete: async () => reply('done') }).run(context())).compact, undefined);
+});
+
 test('256K deep compact releases most of the window, preserves mail, charges a step and reuses a frozen prefix', async t => {
-  const ctx = context(history(220));
+  const ctx = context(history(232));
   ctx.history.splice(3, 0, { role: 'user', content: 'user correction', source: { id: 'c', from: 'user' } });
   const events: RuntimeEvent[] = [];
   ctx.emit = event => events.push(event);
@@ -44,7 +104,7 @@ test('256K deep compact releases most of the window, preserves mail, charges a s
   assert.equal(events.filter(e => e.type === 'model.complete' && e.data?.purpose === 'compact').length, 1);
   const data = events.find(e => e.type === 'context.compact')!.data!;
   t.diagnostic(`256K estimated tokens: ${data.before} -> ${data.after}`);
-  assert.ok(Number(data.before) >= 217600 && Number(data.after) < 30000);
+  assert.ok(Number(data.before) >= 230400 && Number(data.after) < 30000);
   const wire = requests[1]!.messages;
   assert.ok(messageTokens(wire) < 30000);
   assert.equal(wire[1]!.content, 'original delegation');

@@ -1,9 +1,10 @@
+import { DEFAULT_COMPACT } from '../../core/types/index.js';
 import { createHash } from 'node:crypto';
 import type { ChatMessage, CompactState, ModelAdapter, ModelErrorKind, RuntimeEvent, Usage } from '../../core/types/index.js';
 
-export function compactLimits(window: number, reserve = 0) {
+export function compactLimits(window: number, reserve = 0, thresholdPercent: number = DEFAULT_COMPACT.thresholdPercent) {
   return {
-    trigger: Math.floor(Math.min(window * 0.85, window - reserve)),
+    trigger: Math.floor(Math.min(window * thresholdPercent / 100, window - reserve)),
     recent: Math.min(20_000, Math.max(4096, Math.floor(window * 0.10))),
     summary: Math.min(4096, Math.max(1024, Math.floor(window * 0.02))),
   };
@@ -126,6 +127,6 @@ export function planCompact(history: ChatMessage[], previous: CompactState | und
   messages[1]!.content += records.join('');
   return {
     messages, summaryTokens: summary, end,
-    commit: (text: string): CompactState => ({ version: 1, end, summary: text, digest: digest(history, end) }),
+    commit: (text: string): CompactState => ({ version: 1, end, requestStart: history.length, summary: text, digest: digest(history, end) }),
   };
 }

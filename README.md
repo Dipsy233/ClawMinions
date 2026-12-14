@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 135 unit tests
+npm run check    # Run TypeScript typecheck + 138 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
 ```
@@ -85,6 +85,7 @@ Without `--config`, ClawMinions automatically initializes and scans global `~/.c
 ~/.clawminions/ or <workspace>/.clawminions/
 ├── .env              # Optional environment variables (never overrides existing env vars)
 ├── models/*.json(c)  # Model profiles (top-level defaults + per-alias overrides, mixed protocols, /model switcher)
+├── compact.json      # Automatic context summaries (90% by default, request count trigger off)
 ├── limits.json       # Optional token/turn/step caps (0 = unlimited by default), concurrency, timeouts, and snapshot policy
 ├── settings.json     # Active model profile and plugin / MCP / skill enablement state
 ├── plugins/          # Custom plugins (*.mjs/*.js or subdirectories with tools, commands, and hooks)

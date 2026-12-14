@@ -24,7 +24,15 @@ export interface ToolCall {
 export type ChatContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+export interface CompactConfig {
+  enabled?: boolean;
+  thresholdPercent?: number;
+  maxRequests?: number;
+}
+export const DEFAULT_COMPACT = { enabled: true, thresholdPercent: 90, maxRequests: 0 } as const;
 export interface CompactState {
+  /** History length at the last successful compaction, including the retained tail. */
+  requestStart?: number;
   version: 1;
   /** Exclusive boundary in the complete, append-only member history. */
   end: number;

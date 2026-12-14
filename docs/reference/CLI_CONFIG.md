@@ -82,9 +82,10 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 
 支持两种配置入口（类型与解析见 [`src/cli/config.ts`](../../src/cli/config.ts)、[`src/cli/home.ts`](../../src/cli/home.ts)、[`ModelConfig`](../../src/core/types/index.ts)）：
 
-1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）；所有用户配置文件（`models/*.json(c)`、`limits.json`、`settings.json`、`mcp/*.json(c)`、`ui.json` 与 `--config` 单文件）均支持 **JSONC**（`//` 单行注释、`/* */` 块注释与尾逗号）：
+1. **默认双层目录模式（未传 `--config`）**：自动扫描全局 `~/.clawminions/`（可用 `CLAWMINIONS_DIR` 覆盖）与项目 `<workspace>/.clawminions/`（同名项项目覆盖全局）；所有用户配置文件（`models/*.json(c)`、`limits.json`、`compact.json`、`settings.json`、`mcp/*.json(c)`、`ui.json` 与 `--config` 单文件）均支持 **JSONC**（`//` 单行注释、`/* */` 块注释与尾逗号）：
    - `models/*.json` / `models/*.jsonc`：每份文件代表一套模型组，支持**文件全局默认 + 模型局部覆盖**（顶层可声明 `model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions` 与单价字段，下方 `models.<alias>` 未写则自动继承全局、局部声明则优先覆盖，`headers` 与 `requestOptions` 按 key 合并；单别名时 `defaultModel` 可省略；首次初始化生成的 `example.json` 自带逐项中文注释与多提供商混搭示例）；
    - `limits.json`：独立共享的预算与运行上限（`limits`、`maxSteps`、超时/重试、`snapshot` 等，亦支持顶层扁平书写 `maxTokens` 等字段）；
+   - `compact.json`：全局自动生成，项目逐字段覆盖。默认 `{"enabled":true,"thresholdPercent":90,"maxRequests":0}`。窗口和请求次数任一达到阈值即可尝试压缩，0 关闭次数触发。显式 `--config` 使用顶层 `compact` 对象。详见 [Compact](../design/COMPACT.md)。
    - `settings.json`：持久化 `activeModelProfile`、`disabledPlugins`、`disabledMcp`、`disabledSkills`、`promptFile`；
    - `plugins/`：扫描单文件 `*.{mjs,js,cjs,ts}` 或含 `package.json`/`index.*`/`plugin.*` 的一级子目录；
    - `mcp/`：扫描 `mcp.json` 与 `mcp/*.json`（兼容单服务对象或 `{ mcpServers }`，支持 `${ENV}` 插值）；

@@ -1,3 +1,4 @@
+import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
@@ -466,6 +467,7 @@ export function compactWireHistory(
 }
 
 export interface LlmRunnerOptions {
+  compact?: CompactConfig;
   /** Model requests per wake. Default 0 (unlimited; >= 1 caps steps per wake). */
   maxSteps?: number;
   /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3 (0 disables). */
@@ -492,6 +494,7 @@ async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (i
 
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
+  private readonly compactConfig: Required<CompactConfig>;
   private readonly maxSteps: number;
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
@@ -499,8 +502,9 @@ export class LlmRunner implements Runner {
 
   constructor(
     private readonly adapter: ModelAdapter,
-    { maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps, maxReadConcurrency = 8 }: LlmRunnerOptions = {},
+    { compact, maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps, maxReadConcurrency = 8 }: LlmRunnerOptions = {},
   ) {
+    this.compactConfig = { ...DEFAULT_COMPACT, ...compact };
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
     if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 0) throw new Error('maxStalledSteps must be a nonnegative integer');
     const errorLimit = maxConsecutiveErrorSteps ?? (maxStalledSteps > 0 ? Math.max(maxStalledSteps + 1, 4) : 4);
@@ -516,6 +520,14 @@ export class LlmRunner implements Runner {
     const history = context.history.map(copyMessage);
     const savedCompact = context.minion.compact;
     let compact = restoreCompact(history, savedCompact);
+    const { enabled, thresholdPercent, maxRequests } = this.compactConfig;
+    // One assistant record per accepted ordinary response. Retained tail calls predate the reset.
+    let requests = 0;
+    if (enabled && maxRequests > 0) {
+      for (let i = compact?.requestStart ?? compact?.end ?? 0; i < history.length; i++) {
+        if (history[i]!.role === 'assistant') requests++;
+      }
+    }
     let prefix = compact ? compactPrefix(history, compact) : [];
     const compactResult = () => compact ?? (savedCompact ? null : undefined);
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -676,15 +688,17 @@ export class LlmRunner implements Runner {
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
       const messages = [system, ...wireHistory];
-      const canSummarize = !compactBlocked && !context.budgetStatus?.() && (this.maxSteps === 0 || step + 1 < this.maxSteps);
-      if (canSummarize && (ctxWin || forceAggressiveFold)) {
+      const byCount = maxRequests > 0 && requests >= maxRequests;
+      const canSummarize = enabled && !compactBlocked && !context.budgetStatus?.() && (this.maxSteps === 0 || step + 1 < this.maxSteps);
+      if (canSummarize && (ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([system]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(wireHistory);
         const window = ctxWin ?? before;
-        const { trigger, recent, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model));
-        const plan = (forceAggressiveFold || (before >= trigger && fixed + recent + summary < trigger))
-          && planCompact(history, compact, window);
-        if (plan) {
+        const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
+        const plan = (forceAggressiveFold || byCount || before >= trigger) && planCompact(history, compact, window);
+        const tail = plan ? compactWireHistory(history.slice(plan.end), foldThreshold) : [];
+        const retained = fixed + messageTokens(tail);
+        if (plan && (forceAggressiveFold || byCount || retained + summary < trigger)) {
           compactBlocked = true;
           const started = performance.now();
           const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage);
@@ -692,10 +706,10 @@ export class LlmRunner implements Runner {
           let after = before;
           if (candidate) {
             const candidatePrefix = compactPrefix(history, candidate);
-            const tail = compactWireHistory(history.slice(candidate.end), foldThreshold);
-            after = fixed + messageTokens(candidatePrefix) + messageTokens(tail);
+            after = retained + messageTokens(candidatePrefix);
             if (after < before) {
               compact = candidate;
+              requests = 0;
               prefix = candidatePrefix;
               refreshStatus = true;
               overflowError = undefined;
@@ -705,7 +719,7 @@ export class LlmRunner implements Runner {
             }
           }
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
-            data: { before, after, end: plan.end, applied: after < before, reason: forceAggressiveFold ? 'overflow' : 'threshold' } });
+            data: { before, after, end: plan.end, applied: after < before, reason: forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold' } });
           // Count this request as a step. Recheck cancellation, budget, mail and live configuration.
           continue;
         }
@@ -798,6 +812,7 @@ export class LlmRunner implements Runner {
         },
       });
       if (response.message.role !== 'assistant') return result('ModelAdapter must return an assistant message');
+      requests++;
       const assistant = copyMessage(response.message);
       history.push(assistant);
       if (assistant.content !== null) text = assistant.content;

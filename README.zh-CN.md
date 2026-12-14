@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 135 项单元测试
+npm run check    # 运行类型检查与 138 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
@@ -85,6 +85,7 @@ npm run dist:install
 ~/.clawminions/ 或 <workspace>/.clawminions/
 ├── .env              # 可选环境变量（不覆盖系统已存在环境变量）
 ├── models/*.json(c)  # 模型组配置（支持顶层全局默认 + 单模型局部覆盖、多协议混搭、自定义 headers，/model 一键切换）
+├── compact.json      # 自动上下文压缩（默认 90% 窗口，按请求次数触发默认关闭）
 ├── limits.json       # 可选预算/轮次/步数上限（默认 0 不限制）及并发、超时与快照策略配置
 ├── settings.json     # 记录当前激活模型组与插件 / MCP / Skill 启停状态
 ├── plugins/          # 自定义插件（*.mjs/*.js 或子目录，支持工具、斜杠命令与钩子）

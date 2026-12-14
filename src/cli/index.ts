@@ -336,6 +336,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         if (entry.enabled) enabledMcpMap[entry.name] = entry.config;
       }
       config = {
+        compact: discoveredEnv.compact,
         defaultModel: discoveredEnv.activeProfile.defaultModel,
         models: structuredClone(discoveredEnv.activeProfile.models),
         ...activeLimitsConfig,
@@ -619,6 +620,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       const capabilities = buildCapabilitiesList(workspaceTracker);
       const modelHints = buildModelHints(modelConfigs);
       const defaultRunner = new LlmRunner(liveAdapter, {
+        compact: config.compact,
         maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
         maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
       });
@@ -959,6 +961,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 requestedProfileId: discoveredEnv?.activeProfile?.id,
                 scaffold: false,
               });
+              config.compact = discoveredEnv.compact;
               currentSkills = discoveredEnv.skills;
               activeLimitsConfig = structuredClone(discoveredEnv.limitsConfig);
               if (discoveredEnv.activeProfile) {

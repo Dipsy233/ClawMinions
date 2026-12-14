@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { normalizeModelProtocol } from '../adapters/llm/index.js';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
-import type { JsonObject, ModelConfig, RuntimeLimits } from '../core/types/index.js';
+import type { CompactConfig, JsonObject, ModelConfig, RuntimeLimits } from '../core/types/index.js';
 
 /** Standalone budget & runtime execution configuration (`limits.json`), shared across model profiles. */
 export interface ClawLimitsConfig {
@@ -125,7 +125,22 @@ export const MODEL_DEFAULT_KEYS = [
   'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion',
 ] as const;
 
+export function parseCompactConfig(raw: unknown): CompactConfig {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('compact must be a JSON object');
+  for (const key of Object.keys(raw)) {
+    if (!['enabled', 'thresholdPercent', 'maxRequests'].includes(key)) throw new Error(`Unknown compact configuration key: ${key}`);
+  }
+  const { enabled, thresholdPercent, maxRequests } = raw as CompactConfig;
+  if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('compact.enabled must be boolean');
+  if (thresholdPercent !== undefined && (!Number.isSafeInteger(thresholdPercent) || thresholdPercent < 1 || thresholdPercent > 100)) {
+    throw new Error('compact.thresholdPercent must be an integer from 1 to 100');
+  }
+  if (maxRequests !== undefined && (!Number.isSafeInteger(maxRequests) || maxRequests < 0)) throw new Error('compact.maxRequests must be a nonnegative integer');
+  return raw as CompactConfig;
+}
+
 export interface ClawConfig extends ClawLimitsConfig, ModelDefaults {
+  compact?: CompactConfig;
   defaultModel: string;
   models: Record<string, ModelConfig>;
   promptFile?: string;
@@ -142,7 +157,7 @@ const CONFIG_KEYS = new Set([
   'limits', 'maxSteps', 'maxStalledSteps', 'maxOutputChars',
   'commandTimeoutMs', 'requestTimeoutMs', 'streamIdleTimeoutMs', 'maxRetries',
   'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'snapshotExclude',
-  'promptFile', 'mcpServers', 'plugins', 'ui',
+  'promptFile', 'mcpServers', 'plugins', 'ui', 'compact',
 ]);
 export const MODEL_KEYS = new Set([
   'model', 'protocol', 'description', 'baseUrl', 'apiKey', 'apiKeyEnv',
@@ -424,6 +439,7 @@ export async function loadConfig(path: string): Promise<ClawConfig> {
   const config = raw as ClawConfig;
   if (typeof config.defaultModel !== 'string' || !config.defaultModel) throw new Error('defaultModel must name a configured model alias');
   config.models = validateModelsMap(applyModelDefaults(config.models, raw as Record<string, unknown>), config.defaultModel);
+  if (config.compact !== undefined) parseCompactConfig(config.compact);
   if (config.limits !== undefined) validateLimitsObject(config.limits);
   for (const name of RUNTIME_EXEC_KEYS) {
     const value = config[name];
