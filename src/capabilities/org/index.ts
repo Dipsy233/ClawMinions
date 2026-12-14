@@ -1,7 +1,6 @@
-import { readFile, stat } from 'node:fs/promises';
-import type { AcceptanceGate, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
+import type { Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
 import {
-  listWorkspaceRelativeFiles, localPath, prepareTrackedRead, readWorkspaceSlice, runShell, snapshotProtectedDigests,
+  localPath, prepareTrackedRead, readWorkspaceSlice,
   type WorkspaceSliceRef, type WorkspaceTracker,
 } from '../workspace/index.js';
 
@@ -44,18 +43,6 @@ const waitModeEnum = {
   enum: ['all', 'any'],
   description: '"all" (default) waits for every target; "any" wakes on the first settled target.',
 };
-const gateSchema = {
-  type: 'object',
-  description: 'Objective acceptance checks verified automatically before org.complete succeeds.',
-  properties: {
-    requiredFiles: { type: 'array', items: text },
-    forbiddenPatterns: { type: 'array', items: text },
-    protectedPaths: { type: 'array', items: text },
-    command: text,
-    clear: { type: 'boolean' },
-  },
-  additionalProperties: false,
-};
 const specProperties = {
   name: text,
   brief: { type: 'string', description: 'Shared mission and interface contracts.' },
@@ -70,7 +57,7 @@ const specProperties = {
   contacts: {
     type: 'array',
     items: text,
-    description: 'Additional live peer IDs or unique names to connect bi-directionally (e.g. linking new members to existing peers).',
+    description: 'Additional live peer IDs, unique names, or "user" to connect bi-directionally.',
   },
   initialMessage: text,
 };
@@ -88,14 +75,14 @@ const configurePatchProperties = {
   addContacts: {
     type: 'array',
     items: text,
-    description: 'Additive live peer IDs or unique names to connect without removing existing contacts.',
+    description: 'Additive live peer IDs, unique names, or "user" to connect without removing existing contacts.',
   },
   waitFor: { type: 'array', items: text, description: 'Peer IDs or unique names to await at 0 tokens before waking.' },
   waitMode: { ...waitModeEnum, description: 'Wait for all (default) or any. Without waitFor, switch an active wait in place, keeping progress.' },
 };
 const stepBackSchema = {
   type: 'boolean',
-  description: 'Sleep after launch. This grants nothing: for direct final delivery include org.complete in the chosen member’s capabilities.',
+  description: 'Sleep immediately after launch.',
 };
 const spawnProperties = {
   ...specProperties,
@@ -111,12 +98,11 @@ const spawnProperties = {
   waitFor: { type: 'array', items: text, description: 'Peer IDs or unique names to await at 0 tokens before waking.' },
   waitMode: waitModeEnum,
   seedFiles: seedFilesSchema,
-  gate: gateSchema,
   stepBack: stepBackSchema,
 };
 const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']);
 const memberProperties = (() => {
-  const { gate: _gate, stepBack: _stepBack, ...rest } = spawnProperties;
+  const { stepBack: _stepBack, ...rest } = spawnProperties;
   return rest;
 })();
 const spawnTeamSchema = schema({
@@ -125,7 +111,6 @@ const spawnTeamSchema = schema({
   seedFiles: { ...seedFilesSchema, description: 'Preload common workspace slices before member seedFiles, except standby members without waitFor.' },
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
   linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
-  gate: gateSchema,
   stepBack: stepBackSchema,
 }, ['members']);
 const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
@@ -274,112 +259,6 @@ function stringList(raw: unknown, label: string): string[] {
   return raw.map(v => (v as string).trim());
 }
 
-async function buildAcceptanceGate(workspace: string, raw: unknown, signal: AbortSignal): Promise<AcceptanceGate | null | undefined> {
-  if (raw === undefined) return undefined;
-  if (raw === null) return null;
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('gate must be an object');
-  const entry = raw as JsonObject;
-  if (entry.clear === true) return null;
-  const gate: AcceptanceGate = {};
-  if (entry.requiredFiles !== undefined && entry.requiredFiles !== null) {
-    const files = stringList(entry.requiredFiles, 'gate.requiredFiles');
-    for (const rel of files) await localPath(workspace, rel);
-    if (files.length) gate.requiredFiles = files;
-  }
-  if (entry.forbiddenPatterns !== undefined && entry.forbiddenPatterns !== null) {
-    const patterns = stringList(entry.forbiddenPatterns, 'gate.forbiddenPatterns');
-    for (const pat of patterns) {
-      try { new RegExp(pat); } catch (error) { throw new Error(`Invalid regex in gate.forbiddenPatterns "${pat}": ${(error as Error).message}`); }
-    }
-    if (patterns.length) gate.forbiddenPatterns = patterns;
-  }
-  if (entry.protectedPaths !== undefined && entry.protectedPaths !== null) {
-    const paths = stringList(entry.protectedPaths, 'gate.protectedPaths');
-    if (paths.length) {
-      gate.protectedPaths = paths;
-      gate.protectedDigests = await snapshotProtectedDigests(workspace, paths, signal);
-    }
-  }
-  if (entry.command !== undefined && entry.command !== null) {
-    if (typeof entry.command !== 'string') throw new Error('command must be a nonempty string');
-    if (entry.command.trim()) gate.command = entry.command;
-  }
-  if (!gate.requiredFiles?.length && !gate.forbiddenPatterns?.length && !gate.protectedPaths?.length && !gate.command) {
-    return undefined;
-  }
-  return gate;
-}
-
-async function verifyAcceptanceGate(
-  gate: AcceptanceGate,
-  ctx: CapabilityContext,
-  tracker?: WorkspaceTracker,
-  commandTimeoutMs = 120_000,
-): Promise<void> {
-  const failures: string[] = [];
-  for (const rel of gate.requiredFiles ?? []) {
-    const resolved = await localPath(ctx.workspace, rel);
-    const info = await stat(resolved).catch(() => null);
-    if (!info || !info.isFile() || info.size === 0) {
-      failures.push(`required file missing or empty: "${rel}"`);
-    }
-  }
-  if (gate.protectedPaths?.length) {
-    const expected = gate.protectedDigests ?? {};
-    const current = await snapshotProtectedDigests(ctx.workspace, gate.protectedPaths, ctx.signal);
-    for (const [rel, hash] of Object.entries(expected)) {
-      if (!(rel in current)) failures.push(`protected file was deleted: "${rel}"`);
-      else if (current[rel] !== hash) failures.push(`protected file was modified: "${rel}"`);
-    }
-    for (const rel of Object.keys(current)) {
-      if (!(rel in expected)) failures.push(`unexpected new file in protectedPaths: "${rel}"`);
-    }
-  }
-  if (gate.forbiddenPatterns?.length) {
-    const compiled = gate.forbiddenPatterns.map(pat => ({ pat, re: new RegExp(pat) }));
-    const scannedFiles = tracker
-      ? tracker.allTouchedFiles()
-      : await listWorkspaceRelativeFiles(ctx.workspace, ctx.signal).catch(() => []);
-    const targets = [...new Set([...(gate.requiredFiles ?? []), ...scannedFiles])];
-    let hits = 0;
-    for (const rel of targets) {
-      if (hits >= 10) break;
-      const resolved = await localPath(ctx.workspace, rel).catch(() => null);
-      if (!resolved) continue;
-      const info = await stat(resolved).catch(() => null);
-      if (!info || !info.isFile() || info.size > 2 * 1024 * 1024) continue;
-      const buf = await readFile(resolved, { signal: ctx.signal }).catch(() => null);
-      if (!buf || buf.subarray(0, 4096).includes(0)) continue;
-      const lines = buf.toString('utf8').split('\n');
-      for (let i = 0; i < lines.length && hits < 10; i++) {
-        const line = lines[i]!.replace(/\r$/, '');
-        for (const { pat, re } of compiled) {
-          if (re.test(line)) {
-            failures.push(`forbidden pattern /${pat}/ matched in ${rel}:${i + 1}: ${clip(line.trim(), 160)}`);
-            hits++;
-            if (hits >= 10) break;
-          }
-        }
-      }
-    }
-  }
-  if (gate.command) {
-    const run = await runShell(gate.command, ctx, commandTimeoutMs, 8_000);
-    if (run.aborted) ctx.signal.throwIfAborted();
-    if (run.timedOut) {
-      failures.push(`verification command "${gate.command}" timed out after ${Math.round(commandTimeoutMs / 1000)}s`);
-    } else if (run.exitCode !== 0) {
-      const detail = [run.stdout.trim(), run.stderr.trim()].filter(Boolean).join('\n');
-      failures.push(`verification command "${gate.command}" failed (exit ${String(run.exitCode)})${detail ? `:\n${clip(detail, 2500)}` : ''}`);
-    }
-  }
-  if (failures.length) {
-    ctx.emit({ type: 'gate.rejected', minionId: ctx.minionId, data: { count: failures.length, failures: failures.map(f => clip(f, 300)) } });
-    throw new Error(`Acceptance gate failed (${failures.length} check${failures.length === 1 ? '' : 's'}):\n- ${failures.join('\n- ')}\nFix the issue(s) above before calling org.complete.`);
-  }
-  ctx.emit({ type: 'gate.passed', minionId: ctx.minionId });
-}
-
 /**
  * Tool results are re-sent with every later request of the caller, so they stay compact:
  * no history and no instructions unless one member is requested explicitly.
@@ -410,7 +289,6 @@ export function createOrgCapabilities(
   options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number } = {},
 ): Capability[] {
   const tracker = options.tracker;
-  const gateTimeoutMs = options.commandTimeoutMs ?? 120_000;
   const tool = (name: string, description: string, parameters: JsonObject, execute: Capability['execute'], readOnly?: boolean): Capability => ({
     name, description, parameters, ...(readOnly ? { readOnly: true } : {}), execute,
   });
@@ -425,23 +303,16 @@ export function createOrgCapabilities(
     tool('org.spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
       if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
-      const { gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
-      const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
+      const { stepBack: rawStepBack, ...rawSpec } = args;
       const { spec, slices } = await seedBatch(ctx, tracker)(cleanSpawnSpec(rawSpec));
       spec.capabilities = normalizeGrants(args.capabilities);
       const stepBack = rawStepBack === true;
       const spawned = await ctx.runtime.spawn(ctx.minionId, spec, {
         ...(stepBack ? { stepBack: true } : {}),
-        ...(parsedGate !== undefined ? { gate: parsedGate } : {}),
         ...(tracker && slices.length ? { onCreated: (id: string) => recordSeeds(tracker, id, slices) } : {}),
       });
       const view = compactMember(spawned);
-      if (parsedGate === undefined && !stepBack) return view;
-      return {
-        ...view,
-        ...(parsedGate !== undefined ? { gateActive: parsedGate !== null } : {}),
-        ...(stepBack ? { steppingBack: true } : {}),
-      };
+      return stepBack ? { ...view, steppingBack: true } : view;
     }),
     tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
@@ -455,7 +326,6 @@ export function createOrgCapabilities(
       if (new Set(common.map(g => g.name)).size !== common.length) throw new Error('Duplicate capability grant in sharedCapabilities');
       const teamBrief = typeof args.brief === 'string' && args.brief.trim() ? args.brief.trim() : undefined;
       const linkPeers = typeof args.linkPeers === 'boolean' ? args.linkPeers : true;
-      const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
       const seed = seedBatch(ctx, tracker);
       const sharedRefs = args.seedFiles === undefined || args.seedFiles === null ? [] : normalizeSeedRefs(args.seedFiles);
@@ -468,8 +338,6 @@ export function createOrgCapabilities(
         const dormant = entry.start === 'standby' && !(Array.isArray(entry.waitFor) && entry.waitFor.length);
         const { spec, slices } = await seed(entry, dormant ? [] : sharedRefs);
         const individual = entry.capabilities === undefined && common.length ? [] : normalizeGrants(entry.capabilities);
-        // A member may repeat the common list. Collapse only identical grants across layers;
-        // duplicate entries within a list and conflicting grant flags still fail validation.
         const inherited = common.filter(g => !individual.some(item => item?.name === g.name && item.delegable === false && !item.deferred));
         specs.push({ ...spec, capabilities: [...inherited, ...individual] });
         seededByIndex.push(slices);
@@ -479,21 +347,18 @@ export function createOrgCapabilities(
         ...(stepBack ? { stepBack: true } : {}),
         linkPeers,
         ...(teamBrief ? { brief: teamBrief } : {}),
-        ...(parsedGate !== undefined ? { gate: parsedGate } : {}),
         ...(tracker ? { onCreated: (id: string, i: number) => recordSeeds(tracker, id, seededByIndex[i]!) } : {}),
       });
       return {
         members: spawned.map(compactMember),
         peersLinked: linkPeers && spawned.length > 1,
         ...(teamBrief ? { briefShared: true } : {}),
-        ...(parsedGate !== undefined ? { gateActive: parsedGate !== null } : {}),
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Update a managed minion spec, waitFor dependencies, or acceptance gate. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Update a managed minion spec or waitFor dependencies. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const targetId = string(args, 'targetId');
-      const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;
       const cleanedPatch: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(rawPatch)) {
@@ -550,8 +415,7 @@ export function createOrgCapabilities(
         ...(basePatch as Partial<MinionSpec>),
         ...(basePatch.capabilities !== undefined ? { capabilities: normalizeGrants(basePatch.capabilities) } : {}),
       };
-      const configureOpts = parsedGate !== undefined ? { gate: parsedGate } : undefined;
-      return compactMember(await ctx.runtime.configure(ctx.minionId, targetId, patch, configureOpts));
+      return compactMember(await ctx.runtime.configure(ctx.minionId, targetId, patch));
     }),
     tool('org.retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
       const recursive = args.recursive === true;
@@ -567,8 +431,8 @@ export function createOrgCapabilities(
         ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
       };
     }),
-    tool('org.connect', 'Connect two live minions with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('org.send', 'Send a message to connected peer(s) via toId or toIds (set yield:true to sleep immediately).', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' } }, ['content']), async (args, ctx) => {
+    tool('org.connect', 'Connect two live minions (or a managed minion and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
+    tool('org.send', 'Send a message to connected peer(s) or "user" via toId or toIds (set yield:true to sleep immediately).', schema({ toId: text, toIds: { type: 'array', items: text }, content: text, yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' } }, ['content']), async (args, ctx) => {
       const content = string(args, 'content');
       const targets: string[] = [];
       if (typeof args.toId === 'string' && args.toId.trim()) targets.push(args.toId);
@@ -585,13 +449,17 @@ export function createOrgCapabilities(
       for (let i = 0; i < targets.length; i++) {
         const toId = targets[i]!;
         let before: string | undefined;
-        try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+        if (toId !== 'user') {
+          try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+        }
         const isLast = i === targets.length - 1;
         const sendOpts = explicitYield === false
           ? { yield: false }
           : (shouldYield && isLast ? { yield: true } : undefined);
         ctx.runtime.send(ctx.minionId, toId, content, undefined, sendOpts);
-        statuses[toId] = before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued');
+        statuses[toId] = toId === 'user'
+          ? 'user'
+          : (before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued'));
       }
       if (targets.length === 1) {
         return { queued: true, recipientStatus: statuses[targets[0]!], ...(shouldYield ? { yielding: true } : {}) };
@@ -609,14 +477,6 @@ export function createOrgCapabilities(
       const rawMode = args.mode === null || args.mode === '' ? undefined : args.mode;
       const mode: WaitMode = rawMode === 'any' ? 'any' : (rawMode === undefined || rawMode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());
       return ctx.runtime.wait(ctx.minionId, ids, mode);
-    }),
-    tool('org.ask_user', 'Ask the user a necessary clarification and pause until answered.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
-    tool('org.complete', 'Deliver the final result for the entire user goal. After gate checks, ends the run and cancels active peers. Not a subtask report.', schema({ output: text }, ['output']), async (args, ctx) => {
-      const output = string(args, 'output');
-      const gate = ctx.runtime.getGate();
-      if (gate) await verifyAcceptanceGate(gate, ctx, tracker, gateTimeoutMs);
-      ctx.runtime.complete(ctx.minionId, output);
-      return { delivered: true };
     }),
   ];
   if (!snapshot) return org;

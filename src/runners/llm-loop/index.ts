@@ -49,7 +49,7 @@ export function buildSystemPrompt(
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('org.spawn') || has('org.spawn_team') || has('org.configure');
   const hasSend = has('org.send');
-  const hasComplete = has('org.complete');
+  const hasUserContact = Boolean(context.minion.contacts?.includes('user'));
   const hasWorkspace = [...capNames].some(name => name.startsWith('workspace.'));
 
   const actorLine = context.minion.parentId
@@ -64,18 +64,16 @@ export function buildSystemPrompt(
   ];
 
   if (canDelegate) {
-    const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const mechanisms: string[] = [];
     if (has('org.spawn_team')) {
       mechanisms.push('org.spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant org.send. waitFor collects final replies at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
     }
     if (has('org.spawn')) mechanisms.push('org.spawn creates one member.');
     if (has('org.configure')) mechanisms.push('org.configure adjusts existing members.');
-    const handoffHint = canHandoffDelivery && (has('org.spawn') || has('org.spawn_team'))
-      ? ' stepBack:true only sleeps. To hand off the entire user goal without returning to you, grant org.complete (and org.* / manager if self-managing) to a peer, optionally using waitFor to converge parallel peers.'
-      : '';
     if (has('org.spawn') || has('org.spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${handoffHint}`);
+    const userShareHint = hasUserContact ? ' Share "user" via contacts: ["user"] or org.connect so a member can message the user directly.' : '';
+    const stepBackHint = (has('org.spawn') || has('org.spawn_team')) ? ' stepBack:true sleeps after launch.' : '';
+    protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${userShareHint}${stepBackHint}`);
   }
   if (has('org.wait')) {
     protocol.push('Use org.wait (all/any) for dependencies. It also returns unread final replies from idle members.');
@@ -90,32 +88,20 @@ export function buildSystemPrompt(
     );
   }
 
-  const hasShell = has('workspace.shell');
-  if (hasSend && !hasComplete) {
-    protocol.push('Reporting: Coordinate with connected peers via org.send. When finished: if awaited (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle their wait automatically; use org.send with yield:true only when messaging a specific contact.');
-  } else if (hasComplete) {
-    const reworkHint = hasSend && has('org.wait')
-      ? ' To request peer changes outside your writablePaths, message them via org.send and call org.wait({ minionIds: [peer] }).'
-      : '';
-    protocol.push(`Delivery: org.complete sends the final answer to the user and ends the entire run, cancelling all active peers. For a subtask report, reply without tool calls to settle waiters instead.${reworkHint}`);
-  } else if (hasShell) {
-    protocol.push('Completion: Verify your assigned scope via workspace.shell, then reply concisely without tool calls so your summary flows downstream.');
+  if (hasUserContact && hasSend) {
+    protocol.push('User contact: "user" is in your contacts. Use org.send({ toId: "user", content }) to ask questions, share updates, or reply to the user (plain text replies never reach the user).');
+  }
+  if (hasSend) {
+    protocol.push('Messaging: Coordinate with connected peers via org.send. When awaited (waitFor / org.wait), reply concisely without tool calls so your summary and touchedFiles settle waiters automatically.');
   } else {
-    protocol.push('Completion: When your assignment is finished, reply concisely without tool calls to settle waiters.');
+    protocol.push('Completion: When your assignment is finished, reply concisely without tool calls so your summary flows downstream.');
   }
 
-  if (has('org.ask_user')) {
-    protocol.push('Clarification: Plain assistant text never reaches the user—call org.ask_user(question) when user input is needed, pausing the run until answered.');
-  }
   if (has('org.snapshot')) {
     protocol.push('Snapshots: org.snapshot captures workspace state.');
   }
   if (has('org.restore')) {
     protocol.push('org.restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
-  }
-  if (hasComplete && context.acceptanceGate) {
-    const gateLine = formatAcceptanceGate(context.acceptanceGate);
-    if (gateLine) protocol.push(gateLine);
   }
 
   // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
@@ -190,11 +176,11 @@ export function buildStepContext(
   if (budget) dynamic.push(budget);
   if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
     dynamic.push(
-      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasComplete ? 'deliver via org.complete in THIS reply, ' : ''}${hasSend ? 'report via org.send(yield:true), or reply without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
+      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasSend ? 'reply via org.send(yield:true) or without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
     );
   } else if (options.maxSteps > 2 && options.step === options.maxSteps - 2) {
     dynamic.push(
-      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasComplete ? ' (finish any final write and deliver via org.complete)' : hasSend ? ' (report via org.send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
+      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasSend ? ' (send your reply via org.send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
     );
   }
   return dynamic.length ? dynamic.join('\n') : undefined;

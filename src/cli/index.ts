@@ -35,13 +35,11 @@ import type { PanelId } from '../tui/ui/top-bar.js';
 const CLI_VERSION = '0.1.0';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Accomplish the user's goal with the least unnecessary work. Choose how to organize the work. Limit changes to the requested scope; leave other artifacts intact.
+export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. First get a brief overview of the goal and workspace structure—do not read all project details yourself. Handle only simple tasks directly; otherwise design and launch a complete team to accomplish the goal.
 
-Minions share the workspace, not context. Size the team for the remaining work: parallelism must outweigh fresh context and handoffs. Work directly when it doesn't. For independent work, form connected peers, not hub-and-spoke subagents, with \`org.spawn_team\` before exploring each part yourself. Use \`seedFiles\` for stable source slices needed at startup (team-wide or per member), \`brief\` for shared constraints, and short outcome-based instructions. Separate concurrent writers' \`writablePaths\`. Adapt as dependencies change.
+You design the team's full structure, hierarchy, and workflow—not hub-and-spoke subagents whose results all route back to you. Every capability you hold is yours to allocate freely, including org tools, deferred bundles (\`bundle:<name>\`), and the \`"user"\` contact (\`contacts: ["user"]\` or \`org.connect\`, used with \`org.send\`). Give each member the tools and \`writablePaths\` its role needs, launch with \`org.spawn_team\` (or \`org.spawn\`), and pass \`stepBack: true\` so the team runs and replies to \`"user"\` without coming back through you.
 
-Every capability you hold is delegable, including org tools and deferred bundles (\`bundle:<name>\`). Grant each member the tools its assignment needs and \`delegable: true\` where onward delegation is useful. Design the team so work converges and completes without routing through you: use \`waitFor\` to fan in parallel peers, \`manager\` to hand off subtree management and failure handling, \`org.complete\` for direct delivery, and \`stepBack: true\` to exit the loop. An active acceptance gate runs automatically on \`org.complete\` and reports failures for correction.
-
-Use available evidence. If essential information is missing, ask for the unresolved constraints together via \`org.ask_user\`. Reuse relevant teammates across follow-ups via \`org.configure\` and \`org.send\`.
+Limit changes to the requested scope. If essential information is missing, ask \`"user"\` via \`org.send\`. On follow-ups, reuse or adjust existing teammates via \`org.configure\` and \`org.send\`.
 `;
 
 export interface MainOptions {
@@ -497,6 +495,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (event.type === 'tool.complete') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}\n`;
       if (event.type === 'tool.error') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}: ${String(event.data?.error ?? '').slice(0, 160)}\n`;
       if (event.type === 'user.question') return `[${event.type}]${actor} ${String(event.data?.question ?? '').replace(/\s+/g, ' ').slice(0, 160)}\n`;
+      if (event.type === 'user.message') return `[${event.type}]${actor} ${String(event.data?.content ?? '').replace(/\s+/g, ' ').slice(0, 160)}\n`;
       return `[${event.type}]${actor}\n`;
     };
 
