@@ -67,11 +67,29 @@ const specProperties = {
     description: 'Relative path/glob write boundary; prefix "!" to exclude (e.g. ["src/", "!*.test.ts"]).',
   },
   capabilities: grants,
-  contacts: { type: 'array', items: text },
+  contacts: {
+    type: 'array',
+    items: text,
+    description: 'Additional live peer IDs or unique names to connect bi-directionally (e.g. linking new members to existing peers).',
+  },
   initialMessage: text,
 };
 const configurePatchProperties = {
   ...specProperties,
+  addCapabilities: {
+    ...grants,
+    description: 'Additive tool grants merged onto existing capabilities without revoking current tools (upgrading delegable/deferred as needed).',
+  },
+  addWritablePaths: {
+    type: 'array',
+    items: text,
+    description: 'Additive relative paths/globs appended to existing writablePaths without removing current scope.',
+  },
+  addContacts: {
+    type: 'array',
+    items: text,
+    description: 'Additive live peer IDs or unique names to connect without removing existing contacts.',
+  },
   waitFor: { type: 'array', items: text, description: 'Peer IDs or unique names to await at 0 tokens before waking.' },
   waitMode: { ...waitModeEnum, description: 'Wait for all (default) or any. Without waitFor, switch an active wait in place, keeping progress.' },
 };
@@ -81,7 +99,10 @@ const stepBackSchema = {
 };
 const spawnProperties = {
   ...specProperties,
-  manager: text,
+  manager: {
+    type: 'string',
+    description: 'Live member ID/name (or peer name in the same spawn_team batch) who becomes parentId, owning configure/retire and receiving failure alerts instead of caller.',
+  },
   start: {
     type: 'string',
     enum: ['now', 'standby'],
@@ -100,7 +121,7 @@ const memberProperties = (() => {
 })();
 const spawnTeamSchema = schema({
   brief: { type: 'string', description: 'Shared mission and interface contracts injected once across all team members.' },
-  sharedCapabilities: { type: 'array', items: text, description: 'Non-delegable tool names granted to every member; individual capabilities add to these.' },
+  sharedCapabilities: { type: 'array', items: text, description: 'Common tool names (delegable:false) granted to every member; per-member capabilities add extra tools (including delegable:true or "bundle:<name>").' },
   seedFiles: { ...seedFilesSchema, description: 'Preload common workspace slices before member seedFiles, except standby members without waitFor.' },
   members: { type: 'array', minItems: 1, items: schema(memberProperties, ['name', 'instructions', 'model']) },
   linkPeers: { type: 'boolean', description: 'Connect batch members (default true). Sending also requires org.send.' },
@@ -469,8 +490,9 @@ export function createOrgCapabilities(
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('org.configure', 'Update a managed minion spec, waitFor dependencies, or acceptance gate.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('org.configure', 'Update a managed minion spec, waitFor dependencies, or acceptance gate. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false }, gate: gateSchema }, ['targetId', 'patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
+      const targetId = string(args, 'targetId');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;
       const cleanedPatch: Record<string, unknown> = {};
@@ -480,12 +502,56 @@ export function createOrgCapabilities(
         if ((k === 'name' || k === 'model' || k === 'instructions' || k === 'initialMessage' || k === 'waitMode') && typeof v === 'string' && !v.trim()) continue;
         cleanedPatch[k] = v;
       }
+      const { addCapabilities, addWritablePaths, addContacts, ...basePatch } = cleanedPatch;
+      const hasNonEmpty = (v: unknown): boolean => v !== undefined && !(Array.isArray(v) && v.length === 0);
+      const needsExisting = hasNonEmpty(addCapabilities) || hasNonEmpty(addWritablePaths) || hasNonEmpty(addContacts);
+      const existing = needsExisting ? ctx.runtime.get(targetId) : undefined;
+
+      if (hasNonEmpty(addCapabilities)) {
+        if (basePatch.capabilities !== undefined) throw new Error('specify either capabilities or addCapabilities, not both');
+        const additions = normalizeGrants(addCapabilities);
+        const merged = new Map<string, CapabilityGrant>();
+        for (const g of existing!.capabilities) merged.set(g.name, { ...g });
+        const bundles: CapabilityGrant[] = [];
+        for (const item of additions) {
+          if (item.name.startsWith('bundle:')) {
+            bundles.push(item);
+            continue;
+          }
+          const prev = merged.get(item.name);
+          if (!prev) {
+            merged.set(item.name, { ...item });
+          } else {
+            const next: CapabilityGrant = {
+              name: item.name,
+              delegable: prev.delegable || item.delegable,
+              ...(prev.deferred && item.deferred === true ? { deferred: true } : {}),
+            };
+            merged.set(item.name, next);
+          }
+        }
+        basePatch.capabilities = [...merged.values(), ...bundles];
+      }
+      if (hasNonEmpty(addWritablePaths)) {
+        if (basePatch.writablePaths !== undefined) throw new Error('specify either writablePaths or addWritablePaths, not both');
+        const additions = stringList(addWritablePaths, 'patch.addWritablePaths');
+        // Keep an unrestricted minion unrestricted; append only when it already has a write boundary.
+        if (existing!.writablePaths?.length) {
+          basePatch.writablePaths = [...new Set([...existing!.writablePaths, ...additions])];
+        }
+      }
+      if (hasNonEmpty(addContacts)) {
+        if (basePatch.contacts !== undefined) throw new Error('specify either contacts or addContacts, not both');
+        const additions = stringList(addContacts, 'patch.addContacts');
+        basePatch.contacts = [...new Set([...(existing!.contacts ?? []), ...additions])];
+      }
+
       const patch: Partial<MinionSpec> = {
-        ...(cleanedPatch as Partial<MinionSpec>),
-        ...(cleanedPatch.capabilities !== undefined ? { capabilities: normalizeGrants(cleanedPatch.capabilities) } : {}),
+        ...(basePatch as Partial<MinionSpec>),
+        ...(basePatch.capabilities !== undefined ? { capabilities: normalizeGrants(basePatch.capabilities) } : {}),
       };
       const configureOpts = parsedGate !== undefined ? { gate: parsedGate } : undefined;
-      return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch, configureOpts));
+      return compactMember(await ctx.runtime.configure(ctx.minionId, targetId, patch, configureOpts));
     }),
     tool('org.retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
       const recursive = args.recursive === true;

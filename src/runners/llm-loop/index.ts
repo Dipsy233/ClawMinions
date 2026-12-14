@@ -67,12 +67,12 @@ export function buildSystemPrompt(
     const canHandoffDelivery = context.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
     const mechanisms: string[] = [];
     if (has('org.spawn_team')) {
-      mechanisms.push('org.spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant org.send. waitFor collects final replies without sending.');
+      mechanisms.push('org.spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant org.send. waitFor collects final replies at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
     }
     if (has('org.spawn')) mechanisms.push('org.spawn creates one member.');
     if (has('org.configure')) mechanisms.push('org.configure adjusts existing members.');
     const handoffHint = canHandoffDelivery && (has('org.spawn') || has('org.spawn_team'))
-      ? ' stepBack:true only sleeps. To hand off the entire user goal, include org.complete in that member’s capabilities, not just instructions.'
+      ? ' stepBack:true only sleeps. To hand off the entire user goal without returning to you, grant org.complete (and org.* / manager if self-managing) to a peer, optionally using waitFor to converge parallel peers.'
       : '';
     if (has('org.spawn') || has('org.spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
     protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${handoffHint}`);
@@ -145,7 +145,7 @@ export function buildSystemPrompt(
   if (context.deferredBundles?.length) {
     const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
     const action = has('cap.activate')
-      ? canDelegate ? 'call cap.activate to load for yourself, or delegate with "bundle:<name>"' : 'call cap.activate to load when needed'
+      ? canDelegate ? 'delegate "bundle:<name>" to members who need them (or with deferred:true + cap.activate), or call cap.activate for yourself' : 'call cap.activate to load when needed'
       : 'delegate with "bundle:<name>"';
     sections.push(`Deferred capability bundles (${action}): ${list}`);
   }

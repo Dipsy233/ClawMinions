@@ -561,3 +561,117 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
   assert.equal(res.output, 'strict-org-ok');
 });
 
+test('org.configure additive patches expand tools/scope/contacts safely and peer manager handoff completes while root sleeps', async () => {
+  const customCaps = [
+    ...capabilities,
+    { name: 'ext.alpha', description: 'alpha', bundle: 'ext', parameters: { type: 'object', properties: {} }, execute: async () => ({ ok: true }) },
+  ];
+  let rootWakes = 0;
+  let workerWakes = 0;
+  let runtime!: Runtime;
+  runtime = new Runtime({
+    workspace: process.cwd(),
+    capabilities: customCaps,
+    runner: {
+      async run(ctx) {
+        if (ctx.minion.id === runtime.rootId) {
+          rootWakes++;
+          // Root designs a self-managing peer team with manager handoff + waitFor + org.complete + stepBack:true
+          await ctx.invoke('org.spawn_team', {
+            stepBack: true,
+            members: [
+              {
+                name: 'peer-a',
+                model: 'custom',
+                instructions: 'First stream',
+                manager: 'peer-coord',
+                writablePaths: ['src/a/'],
+                capabilities: ['org.send'],
+              },
+              {
+                name: 'peer-b',
+                model: 'custom',
+                instructions: 'Second stream',
+                manager: 'peer-coord',
+                capabilities: ['org.send'],
+              },
+              {
+                name: 'peer-coord',
+                model: 'custom',
+                instructions: 'Manage peers, expand scope if needed, and deliver',
+                waitFor: ['peer-a', 'peer-b'],
+                capabilities: [
+                  { name: 'org.configure', delegable: false },
+                  { name: 'org.send', delegable: true },
+                  { name: 'org.list', delegable: true },
+                  { name: 'org.wait', delegable: false },
+                  { name: 'org.complete', delegable: false },
+                  { name: 'ext.alpha', delegable: true, deferred: true },
+                ],
+              },
+            ],
+          });
+          return {};
+        }
+        if (ctx.minion.name === 'peer-a') {
+          workerWakes++;
+          return { text: `peer-a done (wake ${workerWakes})` };
+        }
+        if (ctx.minion.name === 'peer-b') {
+          return { text: 'peer-b done' };
+        }
+        if (ctx.minion.name === 'peer-coord') {
+          // Verify peer-a's manager is peer-coord (not root), so peer-coord can configure it directly
+          const before = runtime.get('peer-a');
+          assert.equal(before.parentId, ctx.minion.id);
+          assert.ok(!before.contacts?.includes(runtime.rootId!), 'peer managed by peer-coord should not auto-connect to root');
+
+          // Additive org.configure expands capabilities (upgrading delegable + bundle), writablePaths, and contacts without losing existing grants
+          const expanded = await ctx.invoke('org.configure', {
+            targetId: 'peer-a',
+            patch: {
+              addCapabilities: ['org.list', { name: 'org.send', delegable: true }, 'bundle:ext'],
+              addWritablePaths: ['src/shared/'],
+              addContacts: ['peer-b'],
+            },
+          }) as { capabilities: string[]; delegable?: string[]; writablePaths?: string[]; contacts: string[] };
+          assert.ok(expanded.capabilities.includes('org.send'));
+          assert.ok(expanded.capabilities.includes('org.list'));
+          assert.ok(expanded.capabilities.includes('ext.alpha'));
+          assert.ok(expanded.delegable?.includes('org.send'), 'addCapabilities must upgrade delegable flag');
+          assert.deepEqual(expanded.writablePaths, ['src/a/', 'src/shared/']);
+          assert.ok(expanded.contacts.includes(runtime.get('peer-b').id));
+
+          // Unrestricted peer-b remains unrestricted when addWritablePaths is called
+          const stillUnrestricted = await ctx.invoke('org.configure', {
+            targetId: 'peer-b',
+            patch: { addWritablePaths: ['src/b/'] },
+          }) as { writablePaths?: string[] };
+          assert.equal(stillUnrestricted.writablePaths, undefined);
+
+          // Reject conflicting full + additive fields, but tolerate empty additive strict placeholders
+          await assert.rejects(
+            () => ctx.invoke('org.configure', { targetId: 'peer-a', patch: { capabilities: ['org.send'], addCapabilities: ['org.list'] } }),
+            /not both/,
+          );
+          await ctx.invoke('org.configure', {
+            targetId: 'peer-a',
+            patch: { writablePaths: ['src/a/'], addWritablePaths: [], addCapabilities: [], addContacts: [] },
+          });
+
+          await ctx.invoke('org.complete', { output: 'peer-crew-delivered' });
+          return {};
+        }
+        return {};
+      },
+    },
+  });
+  const rootCaps = [...grants, { name: 'ext.alpha', delegable: true, deferred: true }];
+  await runtime.start(spec('root', { capabilities: rootCaps }));
+  const res = await runtime.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'peer-crew-delivered');
+  assert.equal(rootWakes, 1, 'root must stay asleep after handing off team management and delivery');
+});
+
+

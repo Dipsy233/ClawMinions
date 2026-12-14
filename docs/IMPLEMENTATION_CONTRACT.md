@@ -70,6 +70,6 @@ node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 10 个测试文件共 **140 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型效果需在外部真实端点环境中独立验证。另在 [`desktop/`](../desktop/README.md) 提供独立 Tauri v2 + React 19 桌面端前端（通过 `desktop/bridge/server.mjs` 挂载 `CliTuiHost` 并以 NDJSON 协议桥接 `CliRuntimeBridge`）；核心包本身不内置浏览器 Web UI / HTTP 服务。
+现有 10 个测试文件共 **141 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型效果需在外部真实端点环境中独立验证。另在 [`desktop/`](../desktop/README.md) 提供独立 Tauri v2 + React 19 桌面端前端（通过 `desktop/bridge/server.mjs` 挂载 `CliTuiHost` 并以 NDJSON 协议桥接 `CliRuntimeBridge`）；核心包本身不内置浏览器 Web UI / HTTP 服务。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

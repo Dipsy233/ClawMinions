@@ -816,7 +816,7 @@ function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void 
       data: { path: relPosixPath, writablePaths: [...scope] },
     });
     throw new Error(
-      `Write scope violation: "${relPosixPath}" is outside your assigned writablePaths [${scope.join(', ')}]. Stay within your assigned scope or report to your manager.`,
+      `Write scope violation: "${relPosixPath}" is outside your assigned writablePaths [${scope.join(', ')}]. Stay within your scope, coordinate with the peer owning that path, or ask your manager to expand writablePaths.`,
     );
   }
   const gate = ctx.runtime?.getGate?.();
