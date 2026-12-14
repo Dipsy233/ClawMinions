@@ -15,7 +15,7 @@
 - `yieldRequested?()`：返回原因（如 `maxTokens`）时 Runner 不再发起新模型请求；
 - `drainMessages?()`：唤醒内实时拉取新入队消息；
 - `checkpoint?(history, text?, compact?)` 同步保存历史与可选压缩状态，`null` 清除旧状态，省略则沿用。`RunnerResult.compact` 遵循相同规则。详见 [Compact](../design/COMPACT.md)。
-- `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`deliverer` 交付权标记、`contact` 连通标记（对方未持有 `org.send` 时为 `contact:no-send`；超过 12 人时优先展示正在等待自己的人及联系人）、`scope:` 可写领地及已改 `files:`）；
+- `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`user-contact` 用户联系端点标记、`contact` 连通标记（对方未持有 `send` 时为 `contact:no-send`；超过 12 人时优先展示正在等待自己的人及联系人）、`scope:` 可写领地及已改 `files:`）；
 - `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
 - `capacityStatus?()`：仅向当前可建队的成员提供全队并发占用（含自己）、有限的剩余创建和唤醒配额，以及预警前加权 Token 消耗区间（每 25% 一档）。不预留配额、不触发预警；`LlmRunner` 在每次唤醒时仅首次和内容变化时追加到消息尾部；
 - `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（接近上限时按近期消耗提示可能是最后一次请求，而非承诺必停；未超预警线前返回 `undefined`）；
@@ -55,7 +55,7 @@ new Runtime({
 
 ## 信箱、连接、等待拓扑与并发
 
-`Mailboxes` 为每个 minion 保存 FIFO 队列和双向连接集合。组织操作中的成员引用均支持按 ID 或唯一存活 `name` 解析。`connect` 建立双向边；`send` 只有发送者持有 `org.send` 且两端已连接才成功（`yield: true` 可令发送者在当前步结束后直接休眠，并自动附带 `touchedFiles` 变更摘要）。连接端点必须存在且 actor 至少管理一端（自己或后代）。收到本轮执行中的消息只入队，绝不重入同一 minion；wake 结束后下一轮消费。新增消息会唤醒 drive，使其他 minion 在并发槽空闲时立即运行。
+`Mailboxes` 为每个 minion（以及外部保留端点 `USER_CONTACT_ID = 'user'`）保存 FIFO 队列和双向连接集合。组织操作中的成员引用均支持按 ID 或唯一存活 `name` 解析（未知成员报错自动附带当前存活成员名单）。`start()` 启动时自动连通根成员与 `"user"`；`connect` 与 `contacts: ["user"]` 可将 `"user"` 转授给任意成员；`send` 只有发送者持有 `send` 且两端已连接才成功（未连通报错附带自身 `contacts`；向 `"user"` 发信发出 `user.message` 且不强行取消进行中队友；全员归于 `idle` 且至少发过一条 `"user"` 消息时自然收敛完成）。收到本轮执行中的消息只入队，绝不重入同一 minion；wake 结束后下一轮消费。新增消息会唤醒 drive，使其他 minion 在并发槽空闲时立即运行。
 
 `maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。预留并发槽后、取信前复核可调度状态；同批成员若已被改为等待则保留邮件、退回预占的 turn。取消等待且邮箱有消息时立即通知调度器使用空闲槽。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
 
@@ -69,7 +69,7 @@ new Runtime({
 
 ## 组织能力、延迟包与验收门禁
 
-能力注册由 `CapabilityRegistry` 完成：注册名必须非空且唯一；grant 必须引用已注册能力（或 `"bundle:<name>"` 自动展开）、名称不能重复、`delegable` 必须为 boolean、`deferred` 可选。标记 `deferred: true` 的能力已由成员持有且可转授，但在调用 `activateCapabilities`（`cap.activate`）前不进入其工具 schema。`invoke` 每次重新检查当前 actor 的 grant，因此能力被 configure 收回后下一次调用立即拒绝。
+能力注册由 `CapabilityRegistry` 完成：注册名必须非空且唯一，支持可选 `aliases` 做向后兼容的旧名归一（绝不发送给模型）；grant 必须引用已注册能力（或 `"bundle:<name>"` 自动展开）、名称不能重复、`delegable` 必须为 boolean、`deferred` 可选。标记 `deferred: true` 的能力已由成员持有且可转授，但在调用 `activateCapabilities`（`activate_tools`）前不进入其工具 schema。`invoke` 每次重新检查当前 actor 的 grant，因此能力被 configure 收回后下一次调用立即拒绝并列出当前持有工具。
 
 `spawn` / `spawnTeam` 要求 actor 持有相应能力，并要求子 spec 的每一项 grant 都由 actor 以 `delegable: true` 持有；不可转授或未注册能力会拒绝，不能通过把自身 `delegable` 改写为 true 放大权限。`configure` 同理（若 `patch.capabilities` 存在，按新集合检查），且只能操作自己或祖先链上的后代。`retire` 要求 `org.retire`，只能操作自己或自己管理的后代；默认只裁撤目标本人，传 `{ recursive: true }` 时一并递归裁撤其所有存活后代（含跨已退役中间节点的后代），状态改为 `retired`，abort 活跃执行，删除 mailbox 和连接，返回汇总的 `undelivered`、`inProgress` 与 `retiredIds` 并记为 dead letter。根被裁撤会停止 runtime。退休 minion 不会被复活，但仍保留在 `list()` 和 `get(id)` 中。
 

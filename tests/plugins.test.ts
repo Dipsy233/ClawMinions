@@ -150,7 +150,7 @@ test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --
                   role: 'assistant',
                   content: null,
                   toolCalls: [
-                    { id: 'c1', name: 'org.snapshot', arguments: JSON.stringify({ label: 'init' }) },
+                    { id: 'c1', name: 'snapshot', arguments: JSON.stringify({ label: 'init' }) },
                     { id: 'c2', name: 'custom.stamp', arguments: JSON.stringify({ tag: req.model }) },
                   ],
                 },
@@ -163,8 +163,8 @@ test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --
                 content: null,
                 toolCalls: [{
                   id: 'c3',
-                  name: 'org.complete',
-                  arguments: JSON.stringify({ output: 'Delivered via ' + toolMsgs.map(m => m.content).join(' | ') }),
+                  name: 'send',
+                  arguments: JSON.stringify({ to: 'user', content: 'Delivered via ' + toolMsgs.map(m => m.content).join(' | '), yield: true }),
                 }],
               },
               usage: { inputTokens: 140, outputTokens: 20, totalTokens: 160, cachedInputTokens: 100 },
@@ -284,12 +284,8 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
             role: 'assistant',
             content: null,
             toolCalls: [
-              {
-                id: 'sp1',
-                name: 'org.spawn',
-                arguments: JSON.stringify({ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [] }),
-              },
-              { id: 'wt1', name: 'org.wait', arguments: '{}' },
+              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [] }) },
+              { id: 'wt1', name: 'wait', arguments: '{}' },
             ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -299,7 +295,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
         message: {
           role: 'assistant',
           content: null,
-          toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'hybrid team complete' }) }],
+          toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'hybrid team complete', yield: true }) }],
         },
         usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
       };
@@ -369,7 +365,7 @@ test('createTuiPlugin and custom setTuiHost drive CliRuntimeBridge slash command
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'fin', name: 'org.complete', arguments: JSON.stringify({ output: 'from-custom-tui-host' }) }],
+            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'from-custom-tui-host', yield: true }) }],
           },
           usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
         };

@@ -20,10 +20,10 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
     const request = JSON.parse(raw); requests.push(request);
     // First request of a run writes; the request after the tool result delivers.
     const write = request.messages.at(-1).role !== 'tool';
-    const description = write ? 'Write UTF' : 'Deliver the final result';
-    const tool = request.tools.find((candidate: any) => candidate.function.description.includes(description));
-    if (!tool) { res.statusCode = 400; res.end(JSON.stringify({ error: 'Fixture could not identify tools by public description' })); return; }
-    const args = write ? { path: 'delivery.txt', content: 'offline HTTP artifact' } : { output: 'Offline CLI delivered.' };
+    const toolName = write ? 'write' : 'send';
+    const tool = request.tools.find((candidate: any) => candidate.function.name === toolName);
+    if (!tool) { res.statusCode = 400; res.end(JSON.stringify({ error: `Fixture could not identify tool ${toolName}` })); return; }
+    const args = write ? { path: 'delivery.txt', content: 'offline HTTP artifact' } : { to: 'user', content: 'Offline CLI delivered.', yield: true };
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: `e2e-${requests.length}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(args) } }] } }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }));
   });
@@ -56,7 +56,7 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   assert.match(latest.runId, /^\d{4}-/); assert.equal(latest.directory, join(dir, '.claw', 'runs', latest.runId));
   const runLog = await readFile(join(latest.directory, 'run.log'), 'utf8');
   assert.match(runLog, /\[model\.complete\] minion-0/);
-  assert.match(runLog, /\[tool\.complete\] minion-0 workspace\.write/);
+  assert.match(runLog, /\[tool\.complete\] minion-0 write/);
   assert.match(runLog, /\[runtime\.complete\] minion-0/);
   const state = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
   const summary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
@@ -64,8 +64,8 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   assert.equal(summary.completed, true); assert.equal(summary.usage.totalTokens, 26); assert.equal(summary.toolCalls, 2);
   assert.equal(summary.byModel['arbitrary-alias'].totalTokens, 26);
   assert.equal(summary.modelRequests, 2); assert.equal(summary.requestsByMinion['minion-0'], 2); assert.ok(summary.requestBytes > 0);
-  // noop snapshot mode offers no snapshot tools: 6 workspace + 10 org capabilities per request.
-  assert.equal(requests[0].tools.length, 16);
+  // noop snapshot mode offers no snapshot tools: 6 workspace + 8 org capabilities per request.
+  assert.equal(requests[0].tools.length, 14);
   const events = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some((event: any) => event.type === 'runtime.complete'));
   assert.ok(events.every((event: any) => event.runId === latest.runId));
@@ -120,10 +120,10 @@ test('CLI supports --opt=value, "--" end-of-options for goals containing flags, 
     const body = JSON.parse(raw);
     const userMsg = body.messages.find((m: any) => m.role === 'user')?.content ?? '';
     if (!seenGoal) seenGoal = userMsg;
-    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    const sendTool = body.tools.find((c: any) => c.function.name === 'send');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: completeTool.function.name, arguments: JSON.stringify({ output: 'Flag goal delivered.' }) } }] } }],
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Flag goal delivered.', yield: true }) } }] } }],
       usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
     }));
   });
@@ -173,24 +173,24 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
     callCount++;
     res.setHeader('content-type', 'application/json');
     const findTool = (substr: string) => body.tools.find((c: any) => c.function.description.includes(substr))?.function.name;
-    // Call 1: ask_user
+    // Call 1: ask user a question via send({ to: 'user', yield: true })
     if (callCount === 1) {
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'ask-1', type: 'function', function: { name: findTool('Ask the user a necessary clarification'), arguments: JSON.stringify({ question: 'Which colour theme?' }) } }] } }],
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'ask-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Which colour theme?', yield: true }) } }] } }],
         usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
       }));
       return;
     }
-    // Call 2 (after replyQuestion): complete turn 1
+    // Call 2 (after continueRun answer): deliver turn 1
     if (callCount === 2) {
       const sawAnswer = body.messages.some((m: any) => typeof m.content === 'string' && m.content.includes('Ocean Blue'));
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: findTool('Deliver the final result'), arguments: JSON.stringify({ output: sawAnswer ? 'Delivered Ocean Blue' : 'Missing answer' }) } }] } }],
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: sawAnswer ? 'Delivered Ocean Blue' : 'Missing answer', yield: true }) } }] } }],
         usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
       }));
       return;
     }
-    // Call 3 (after continueRun follow-up): use plugin tool + complete turn 2
+    // Call 3 (after continueRun follow-up): use plugin tool + deliver turn 2
     if (callCount === 3) {
       const pluginTool = body.tools.find((c: any) => c.function.description.includes('Stamp release badge'))?.function.name;
       res.end(JSON.stringify({
@@ -200,7 +200,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
       return;
     }
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-2', type: 'function', function: { name: findTool('Deliver the final result'), arguments: JSON.stringify({ output: 'Delivered Round 2 v2' }) } }] } }],
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-2', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered Round 2 v2', yield: true }) } }] } }],
       usage: { prompt_tokens: 15, completion_tokens: 4, total_tokens: 19 },
     }));
   });
@@ -246,24 +246,18 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
         capturedCachedPrice = bridge.models.fast?.cachedInputCostPerMillion;
         // Simulate async skin file read BEFORE subscribing (verifies earlyTuiEvents replay!)
         await new Promise(r => setTimeout(r, 25));
-        let askResolved = false;
-        let round1Completed = false;
-        let round2Completed = false;
+        let stage = 0;
         let finishUi!: () => void;
         const donePromise = new Promise<void>(r => { finishUi = r; });
 
         const unsubState = bridge.onState(s => { seenStates.push(s); });
         const unsubEvent = bridge.onEvent(ev => {
           seenEvents.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined });
-          if (ev.type === 'user.question' && !askResolved) {
-            askResolved = true;
-            void bridge.replyQuestion('Ocean Blue');
-          } else if (ev.type === 'runtime.complete' && !round1Completed) {
-            round1Completed = true;
-            void bridge.continueRun('Now stamp v2 badge');
-          } else if (ev.type === 'runtime.complete' && round1Completed && !round2Completed) {
-            round2Completed = true;
-            finishUi();
+          if (ev.type === 'runtime.complete') {
+            stage++;
+            if (stage === 1) void bridge.continueRun('Ocean Blue');
+            else if (stage === 2) void bridge.continueRun('Now stamp v2 badge');
+            else if (stage === 3) finishUi();
           }
         });
         await donePromise;
@@ -282,7 +276,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
   assert.ok(seenEvents.some(e => e.type === 'tool.start' && e.data?.name === 'badge.stamp'));
   assert.ok(seenStates.length >= 2);
   const deliveries = seenEvents.filter(e => e.type === 'runtime.complete').map(e => e.data?.output);
-  assert.deepEqual(deliveries, ['Delivered Ocean Blue', 'Delivered Round 2 v2']);
+  assert.deepEqual(deliveries, ['Which colour theme?', 'Delivered Ocean Blue', 'Delivered Round 2 v2']);
 
   // Verify --plain strictly bypasses tuiHost even when isTTY: true!
   let tuiInvokedOnPlain = false;

@@ -6,7 +6,7 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测、Delta Read 去重与改动追踪）、`readWorkspaceSlice`、`buildWorkspaceOverview`、`cleanShellOutput`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
+| [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个无前缀工作区 capability（`read`/`write`/`edit`/`ls`/`search`/`shell`，通过 `aliases` 兼容旧名 `workspace.*`）、`WorkspaceTracker`（CAS 冲突检测、Delta Read 去重与改动追踪）、`readWorkspaceSlice`、`buildWorkspaceOverview`、`cleanShellOutput`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
 | [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、零复抄行范围编辑、Delta Read 去重读、CRLF 区间读取、ANSI/进度条清洗与 Git 快速 shell 追踪、并发搜索、零重复拷贝快照、磁盘摘要 CAS 与严格 Schema 占位参数容错回归测试（共 13 项） |
@@ -100,24 +100,24 @@ createWorkspaceCapabilities(options?: {
 
 先校验 `writablePaths` 写边界，并在同路径内存串行队列（`withFileMutationQueue`）内执行：先由 `WorkspaceTracker.assertFreshForWrite` 检查该文件自当前成员上次读取以来是否被其他成员修改过（若过期则拒绝并提示重新 `workspace.read`），再创建父目录、经同目录临时文件（`.claw-tmp-*`）原子 `rename` 替换目标文件（保留既有普通文件权限与工作区内符号链接，Windows 文件句柄冲突时回退直接覆盖），并登记新版本与 `touchedFiles`。不是 append。返回 `{ written: true, bytes: Buffer.byteLength(content), lines: number }`。不回显正文，没有本模块设置的内容大小上限。开始及写入使用 signal。
 
-### 2.4 `workspace.edit`
+### 2.4 `edit`（兼容别名 `workspace.edit`）
 
 | 参数 | 必需 | 默认/语义 |
 | --- | --- | --- |
 | `path: string` | 是 | 待编辑 UTF-8 文件 |
-| `startLine: integer >= 1` | 行范围编辑时必需 | 1-based 起始行（含），直接引用 `workspace.read` 行号而无需复抄 `oldText` |
+| `startLine: integer >= 1` | 行范围编辑时必需 | 1-based 起始行（含），直接引用 `read` 行号而无需复抄 `oldText` |
 | `endLine: integer >= 0` | 否 | 1-based 结束行（含，默认等于 `startLine`；传 `startLine - 1` 表示在 `startLine` 前插入） |
-| `oldText: string` | 精确文本编辑时必需 | 非空精确匹配，不是正则表达式（与 `startLine` 二选一） |
+| `oldText: string` | 精确文本编辑时必需 | 非空文本匹配，不是正则表达式（与 `startLine` 二选一） |
 | `newText: string` | 单处编辑时必需 | 替换正文；允许空字符串（行范围模式下表示删除该范围） |
-| `replaceAll: boolean` | 否 | 仅精确文本模式生效；默认只允许一个非重叠匹配，严格 `true` 时替换所有非重叠匹配 |
-| `edits: Array<{oldText?, startLine?, endLine?, newText, replaceAll?}>` | 批量编辑时必需 | 同一文件的多处局部替换数组（原子应用）；纯行范围批处理会自动校验无重叠并按行号倒序应用，避免多 hunk 行号偏移 |
+| `replaceAll: boolean` | 否 | 仅文本模式生效；默认只允许一个非重叠匹配，严格 `true` 时替换所有非重叠匹配 |
+| `edits: Array<{oldText?, startLine?, endLine?, newText, replaceAll?}>` | 批量编辑时必需 | 同一文件的多处局部替换数组（原子应用；兼容模型误传 JSON 字符串或单个 edit 对象）；纯行范围批处理会自动校验无重叠并按行号倒序应用，避免多 hunk 行号偏移 |
 
-流程：校验 `writablePaths` → 同路径串行队列 → `WorkspaceTracker` CAS 新鲜度检查 → 检查文件大小（≤ 16 MiB）→ 读完整文件 → 依次验证并应用全部替换（精确匹配失败时自动容忍 CRLF/LF 差异并保留原文件换行风格）→ 覆盖写入 → 登记新版本与 `touchedFiles`。
+流程：校验 `writablePaths` → 同路径串行队列 → `WorkspaceTracker` CAS 新鲜度检查 → 检查文件大小（≤ 16 MiB）→ 读完整文件 → 依次验证并应用全部替换（精确匹配 → LF/CRLF 归一化匹配 → 安全模糊回退：行尾空白、智能引号、Unicode 破折号与特殊空格归一，仅改写命中行并完整保留未改行与原 CRLF）→ 覆盖写入 → 登记新版本与 `touchedFiles`。
 
 - 大于 `16 * 1024 * 1024` 字节的输入文件拒绝；等于 16 MiB 可以读取。报错建议使用有针对性的 shell 脚本。
 - 空 `oldText` 报 `oldText must not be empty`。
-- 未找到报 `oldText not found; read the local range first`。
-- 默认模式发现第二个非重叠匹配时报歧义，要求扩大上下文或设置 `replaceAll`。
+- 未找到时自动检测是否误粘了 `read` 的 `"N| "` 行号前缀并给出提示，否则返回最相近的 1–3 个行号与上下文片段以便快速定位。
+- 默认模式发现第二个非重叠匹配时报歧义及行号，要求扩大上下文或设置 `replaceAll`。
 - 成功返回 `{ edited: true, replacements: number, lines: number }`。
 
 同一进程内通过内存串行队列 + `WorkspaceTracker` CAS 防止成员间并发静默覆盖（但不防进程外修改，不是 OS 文件锁）。大小检查只限制原文件，替换结果可以更大。

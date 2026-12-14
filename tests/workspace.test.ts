@@ -310,13 +310,7 @@ test('WorkspaceTracker detects shell/external file edits via disk digest CAS and
   // Re-reading clears stale digest and allows clean edit
   await runWs('minion-a', 'read', { path: 'config.txt' });
   await runWs('minion-a', 'edit', { path: 'config.txt', oldText: 'v3-external-ide', newText: 'v4-clean' });
-
-  // AcceptanceGate forbiddenPatterns catches shell-generated file!
-  const completeTool = orgTools.find(c => c.name === 'org.complete')!;
-  await assert.rejects(
-    () => completeTool.execute({ output: 'try deliver' }, asMinion('minion-b')),
-    /forbidden pattern \/SECRET_FORBIDDEN_MARKER\/ matched in shell-gen\.txt:1/,
-  );
+  assert.ok(tracker.touchedFiles('minion-b').includes('shell-gen.txt'));
 });
 
 test('workspace.edit supports zero-re-copy line-range edits, non-overlapping batches, insert/delete, and CRLF preservation', async t => {

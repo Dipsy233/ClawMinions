@@ -44,7 +44,7 @@ test('transparent telemetry counts model usage once, tracks concurrency, timings
 test('org restore validates management before touching workspace', async () => {
   let restores = 0, resets = 0;
   const capabilities = createOrgCapabilities({ capture: async () => 's', restore: async () => { restores++; }, diff: async () => '' });
-  const restore = capabilities.find(c => c.name === 'org.restore')!;
+  const restore = capabilities.find(c => c.name === 'restore')!;
   assert.ok(capabilities.every(c => c.parameters.type === 'object'));
   const context: CapabilityContext = { minionId: 'a', workspace: process.cwd(), signal: new AbortController().signal, emit: () => {}, runtime: {
     get: id => ({ id, name: id, instructions: '', model: 'custom', capabilities: [], status: 'idle', history: [] }), resetHistory: () => { resets++; },
@@ -56,27 +56,27 @@ test('org restore validates management before touching workspace', async () => {
 });
 
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
-  assert.equal(createOrgCapabilities().length, 10);
-  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 13);
+  assert.equal(createOrgCapabilities().length, 8);
+  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 11);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
   const root = await runtime.start({ name: 'r', model: 'm', instructions: 'LONG ROOT INSTRUCTIONS', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
   const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
-  const spawned = await call('org.spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'org.send', delegable: false }] }) as any;
+  const spawned = await call('spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }] }) as any;
   assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'model', 'name', 'parentId', 'status']);
-  assert.deepEqual(spawned.capabilities, ['org.send']);
-  // Shorthand grants (omitted delegable or bare string) default delegable to false, and org.send reports recipientStatus.
-  const spawnedShort = await call('org.spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'org.send' }, 'org.list'] }) as any;
-  assert.deepEqual(spawnedShort.capabilities, ['org.send', 'org.list']);
+  assert.deepEqual(spawned.capabilities, ['send']);
+  // Shorthand grants (omitted delegable or bare string) default delegable to false, and send reports recipientStatus.
+  const spawnedShort = await call('spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members'] }) as any;
+  assert.deepEqual(spawnedShort.capabilities, ['send', 'members']);
   assert.equal(spawnedShort.delegable, undefined);
-  const sent = await call('org.send', { toId: spawned.id, content: 'ping' }) as any;
+  const sent = await call('send', { to: spawned.id, content: 'ping' }) as any;
   assert.equal(sent.queued, true);
   assert.equal(typeof sent.recipientStatus, 'string');
-  const roster = JSON.stringify(await call('org.list', {}));
-  assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["org\.list"/);
-  const detail = await call('org.list', { id: spawned.id }) as any;
+  const roster = JSON.stringify(await call('members', {}));
+  assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["members"/);
+  const detail = await call('members', { id: spawned.id }) as any;
   assert.equal(detail.instructions, 'LONG CHILD INSTRUCTIONS'); assert.equal(detail.history, undefined);
 });
 
@@ -113,12 +113,12 @@ test('actual LLM loop clarification abort preserves valid tool protocol for user
       assert.ok(request.messages.some(m => m.role === 'tool' && m.toolCallId === 'ask'));
       assert.ok(request.messages.some(m => /markdown/.test(m.content ?? '')));
     }
-    return { message: { role: 'assistant', content: null, toolCalls: [{ id: calls === 1 ? 'ask' : 'finish', name: calls === 1 ? 'org.ask_user' : 'org.complete', arguments: calls === 1 ? '{"question":"Which format?"}' : '{"output":"delivered"}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
+    return { message: { role: 'assistant', content: null, toolCalls: [{ id: calls === 1 ? 'ask' : 'finish', name: 'send', arguments: calls === 1 ? '{"to":"user","content":"Which format?","yield":true}' : '{"to":"user","content":"delivered","yield":true}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
   } };
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
   await runtime.start({ name: 'custom', model: 'local', instructions: 'Do task', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
-  const first = await runtime.run(); assert.equal(first.status, 'waiting'); assert.equal(first.usage.totalTokens, 6);
-  const last = await runtime.resume('markdown'); assert.equal(last.status, 'completed'); assert.equal(last.usage.totalTokens, 12); assert.equal(calls, 2);
+  const first = await runtime.run(); assert.equal(first.status, 'completed'); assert.equal(first.output, 'Which format?'); assert.equal(first.usage.totalTokens, 6);
+  const last = await runtime.continueRun('markdown'); assert.equal(last.status, 'completed'); assert.equal(last.output, 'delivered'); assert.equal(last.usage.totalTokens, 6); assert.equal(calls, 2);
 });
 
 test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints formats descriptions and relative cost', async t => {
@@ -134,7 +134,7 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
       run: async ctx => {
         if (ctx.minion.name === 'seeded') {
           received.push(...ctx.messages.map(m => m.content));
-          runtime.complete(runtime.rootId, 'ok');
+          runtime.send(runtime.rootId, 'user', 'ok');
         }
         return {};
       },
@@ -142,7 +142,7 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
   });
   const root = await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} };
-  const spawnTool = capabilities.find(c => c.name === 'org.spawn')!;
+  const spawnTool = capabilities.find(c => c.name === 'spawn')!;
   await spawnTool.execute({
     name: 'seeded',
     model: 'm',
@@ -194,14 +194,14 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
     runtime, minionId, workspace: dir, signal: new AbortController().signal, emit: () => {},
   });
   const member = { model: 'm', instructions: 'work' };
-  const team = { sharedCapabilities: ['workspace.read', 'workspace.write'], members: [
+  const team = { sharedCapabilities: ['read', 'write'], members: [
     { ...member, name: 'a', initialMessage: 'start', seedFiles: [{ path: 'shared.txt' }, 'private.txt'] },
     { ...member, name: 'b', waitFor: ['a'] },
     { ...member, name: 'c', start: 'standby' },
   ] };
-  await assert.rejects(call('org.spawn_team', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
+  await assert.rejects(call('spawn_team', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
   assert.equal(runtime.list().length, 1);
-  await call('org.spawn_team', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
+  await call('spawn_team', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
   const [a, b, c] = ['a', 'b', 'c'].map(name => runtime.get(name));
   assert.match(a.initialMessage!, /^start[\s\S]*1\| old[\s\S]*1\| extra/);
   assert.equal(a.initialMessage!.split('--- shared.txt').length, 2);
@@ -211,14 +211,14 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
   assert.equal(c.initialMessage, undefined);
   assert.equal(c.status, 'idle');
   for (const peer of [a, b]) {
-    await assert.rejects(call('workspace.write', { path: 'shared.txt', content: 'stale' }, peer.id), /Conflict/);
-    const fresh = await call('workspace.read', { path: 'shared.txt' }, peer.id) as any;
+    await assert.rejects(call('write', { path: 'shared.txt', content: 'stale' }, peer.id), /Conflict/);
+    const fresh = await call('read', { path: 'shared.txt' }, peer.id) as any;
     assert.match(fresh.content, /1\| new/);
-    assert.equal((await call('workspace.read', { path: 'large.txt' }, peer.id) as any).unchanged, undefined);
+    assert.equal((await call('read', { path: 'large.txt' }, peer.id) as any).unchanged, undefined);
   }
-  assert.equal((await call('workspace.read', { path: 'private.txt' }, a.id) as any).unchanged, true);
-  assert.equal((await call('workspace.read', { path: 'private.txt' }, b.id) as any).unchanged, undefined);
-  await call('org.spawn_team', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
+  assert.equal((await call('read', { path: 'private.txt' }, a.id) as any).unchanged, true);
+  assert.equal((await call('read', { path: 'private.txt' }, b.id) as any).unchanged, undefined);
+  await call('spawn_team', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
   assert.match(runtime.get('later').initialMessage!, /1\| new/);
 });
 
@@ -230,9 +230,9 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     tails.push(request.messages.at(-1)!.content!);
     systems.add(request.messages[0]!.content!);
     const i = tails.length;
-    const [name, args] = i === 1 ? ['org.list', {}] : i === 2
-      ? ['org.spawn', { name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }]
-      : ['org.complete', { output: 'done' }];
+    const [name, args] = i === 1 ? ['members', {}] : i === 2
+      ? ['spawn', { name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }]
+      : ['send', { to: 'user', content: 'done', yield: true }];
     return { message: { role: 'assistant', content: null, toolCalls: [{ id: `c${i}`, name, arguments: JSON.stringify(args) }] },
       usage: { inputTokens: 70, cachedInputTokens: 70, outputTokens: 1, totalTokens: 71 } };
   } };
@@ -283,11 +283,11 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
               content: null,
               toolCalls: [
                 // Root modifies c.txt, then spawns child-c seeded with c.txt (must NOT false-conflict!).
-                { id: 'rw-c', name: 'workspace.write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
-                { id: 'sp-a', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['workspace.read', 'workspace.edit'], initialMessage: 'fix a' }) },
-                { id: 'sp-b', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['workspace.write', 'org.send'], initialMessage: 'make b' }) },
-                { id: 'sp-c', name: 'org.spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['workspace.edit'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
-                { id: 'wt', name: 'org.wait', arguments: '{}' },
+                { id: 'rw-c', name: 'write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
+                { id: 'sp-a', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit'], initialMessage: 'fix a' }) },
+                { id: 'sp-b', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send'], initialMessage: 'make b' }) },
+                { id: 'sp-c', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
+                { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -295,13 +295,13 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
         }
         rootSecondMessages = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '');
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'verified' }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified', yield: true }) }] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
       if (sys.includes('Current actor: leaf-a')) {
         if (!req.messages.some(m => m.role === 'tool')) {
-          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ea', name: 'workspace.edit', arguments: JSON.stringify({ path: 'a.txt', oldText: 'a0', newText: 'a1' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ea', name: 'edit', arguments: JSON.stringify({ path: 'a.txt', oldText: 'a0', newText: 'a1' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
         }
         return { message: { role: 'assistant', content: 'leaf-a updated a.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
       }
@@ -312,8 +312,8 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'wb', name: 'workspace.write', arguments: JSON.stringify({ path: 'b.txt', content: 'b1\n' }) },
-                { id: 'sb', name: 'org.send', arguments: JSON.stringify({ toId: 'root', content: 'leaf-b created b', yield: true }) },
+                { id: 'wb', name: 'write', arguments: JSON.stringify({ path: 'b.txt', content: 'b1\n' }) },
+                { id: 'sb', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'leaf-b created b', yield: true }) },
               ],
             },
             usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
@@ -323,7 +323,7 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
       }
       if (sys.includes('Current actor: leaf-c')) {
         if (!req.messages.some(m => m.role === 'tool')) {
-          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ec', name: 'workspace.edit', arguments: JSON.stringify({ path: 'c.txt', oldText: 'c1', newText: 'c2' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+          return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ec', name: 'edit', arguments: JSON.stringify({ path: 'c.txt', oldText: 'c1', newText: 'c2' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
         }
         return { message: { role: 'assistant', content: 'leaf-c updated seeded c.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
       }
@@ -375,8 +375,8 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
             message: {
               role: 'assistant', content: null,
               toolCalls: [
-                { id: 'sp', name: 'org.spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github'], initialMessage: 'list issues' }) },
-                { id: 'act', name: 'cap.activate', arguments: JSON.stringify({ bundle: 'github' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github'], initialMessage: 'list issues' }) },
+                { id: 'act', name: 'activate_tools', arguments: JSON.stringify({ bundle: 'github' }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -388,14 +388,14 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
               role: 'assistant', content: null,
               toolCalls: [
                 { id: 'pr', name: 'github.create_pr', arguments: '{}' },
-                { id: 'wt', name: 'org.wait', arguments: '{}' },
+                { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'bundles ok' }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'bundles ok', yield: true }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
@@ -512,8 +512,8 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   await assert.rejects(analyzeRun(dirNoCache), /events\.jsonl:2/);
 });
 
-test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifies requiredFiles, forbiddenPatterns, protectedPaths, and command on org.complete', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'claw-gate-')); t.after(() => rm(dir, { recursive: true, force: true }));
+test('writablePaths isolates concurrent worker scopes while integrator writes final artifacts and replies to user', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-scope-')); t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, 'app.test.mjs'), 'import assert from "node:assert/strict";\nimport { add } from "./pkg/math.mjs";\nassert.equal(add(2, 3), 5);\n', 'utf8');
   const tracker = new WorkspaceTracker();
   const capabilities = [
@@ -523,9 +523,6 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   let workerScopeError = '';
   let workerProtectedError = '';
-  let integratorGateFailure = '';
-  let integratorClearError = '';
-  let integratorAttempts = 0;
 
   const adapter: ModelAdapter = {
     async complete(req) {
@@ -537,14 +534,14 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
             content: null,
             toolCalls: [{
               id: 'team-1',
-              name: 'org.spawn_team',
+              name: 'spawn_team',
               arguments: JSON.stringify({
                 members: [
                   {
                     name: 'math-worker',
                     model: 'm',
                     writablePaths: ['pkg/**', '!**/*.test.mjs'],
-                    capabilities: ['workspace.write', 'workspace.shell'],
+                    capabilities: ['write', 'shell'],
                     instructions: 'implement pkg/math.mjs',
                   },
                   {
@@ -552,16 +549,11 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
                     model: 'm',
                     writablePaths: ['!**/*.test.mjs'],
                     waitFor: ['math-worker'],
-                    capabilities: ['workspace.read', 'workspace.write', 'workspace.edit', 'org.configure', 'org.complete'],
-                    instructions: 'verify and complete',
+                    contacts: ['user'],
+                    capabilities: ['read', 'write', 'edit', 'send'],
+                    instructions: 'verify and reply to user',
                   },
                 ],
-                gate: {
-                  requiredFiles: ['pkg/math.mjs', 'NOTES.md'],
-                  forbiddenPatterns: ['\\$9\\b', '颠覆'],
-                  protectedPaths: ['**/*.test.mjs'],
-                  command: 'node app.test.mjs',
-                },
                 stepBack: true,
               }),
             }],
@@ -578,14 +570,9 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
               role: 'assistant',
               content: null,
               toolCalls: [
-                // Out-of-scope write (NOTES.md is outside pkg/**)
-                { id: 'w-out', name: 'workspace.write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'nope' }) },
-                // Protected test file write inside pkg/
-                { id: 'w-prot', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/unit.test.mjs', content: 'nope' }) },
-                // Allowed write inside pkg/math.mjs, intentionally buggy + forbidden word first so gate catches both!
-                { id: 'w-ok', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/math.mjs', content: '// 颠覆 Pro $9\nexport const add = (a, b) => a - b;\n' }) },
-                // Sneaky shell modification of protected app.test.mjs to prove SHA-256 digest gate catches shell bypass too!
-                { id: 'sh-sneak', name: 'workspace.shell', arguments: JSON.stringify({ command: 'node -e "require(\'fs\').appendFileSync(\'app.test.mjs\', \'// touched\\n\')"' }) },
+                { id: 'w-out', name: 'write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'nope' }) },
+                { id: 'w-prot', name: 'write', arguments: JSON.stringify({ path: 'pkg/unit.test.mjs', content: 'nope' }) },
+                { id: 'w-ok', name: 'write', arguments: JSON.stringify({ path: 'pkg/math.mjs', content: 'export const add = (a, b) => a + b;\n' }) },
               ],
             },
             usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
@@ -593,46 +580,20 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
         }
         workerScopeError = toolResults[0]!;
         workerProtectedError = toolResults[1]!;
-        return { message: { role: 'assistant', content: 'math-worker finished draft' }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
+        return { message: { role: 'assistant', content: 'math-worker finished' }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
       }
       if (sys.includes('Current actor: integrator')) {
-        assert.match(sys, /Acceptance gate .*command="node app\.test\.mjs"/);
-        integratorAttempts++;
-        if (integratorAttempts === 1) {
-          return {
-            message: {
-              role: 'assistant',
-              content: null,
-              toolCalls: [
-                { id: 'read-math', name: 'workspace.read', arguments: JSON.stringify({ path: 'pkg/math.mjs' }) },
-                // Leaf integrator (non-delegable org.complete) must NOT be allowed to clear the supervisor's gate!
-                { id: 'try-clear', name: 'org.configure', arguments: JSON.stringify({ targetId: 'integrator', patch: { instructions: 'same' }, gate: { clear: true } }) },
-                // Premature org.complete must fail with all objective violations!
-                { id: 'premature', name: 'org.complete', arguments: JSON.stringify({ output: 'premature done' }) },
-              ],
-            },
-            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-          };
-        }
-        if (integratorAttempts === 2) {
-          const toolResults = req.messages.filter(m => m.role === 'tool').map(m => m.content ?? '');
-          integratorClearError = toolResults[1]!;
-          integratorGateFailure = toolResults[2]!;
-          // Restore app.test.mjs back to original bytes via node, fix pkg/math.mjs, write NOTES.md, and call org.complete!
-          await writeFile(join(dir, 'app.test.mjs'), 'import assert from "node:assert/strict";\nimport { add } from "./pkg/math.mjs";\nassert.equal(add(2, 3), 5);\n', 'utf8');
-          return {
-            message: {
-              role: 'assistant',
-              content: null,
-              toolCalls: [
-                { id: 'fix-math', name: 'workspace.write', arguments: JSON.stringify({ path: 'pkg/math.mjs', content: 'export const add = (a, b) => a + b;\n' }) },
-                { id: 'write-notes', name: 'workspace.write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'Clean release notes ($29).\n' }) },
-                { id: 'final-done', name: 'org.complete', arguments: JSON.stringify({ output: 'verified and delivered' }) },
-              ],
-            },
-            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-          };
-        }
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [
+              { id: 'write-notes', name: 'write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'Clean release notes ($29).\n' }) },
+              { id: 'final-done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified and delivered', yield: true }) },
+            ],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
       }
       throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
     },
@@ -646,12 +607,6 @@ test('writablePaths isolates concurrent worker scopes and AcceptanceGate verifie
   const parseErr = (raw: string): string => JSON.parse(raw.split(/\n+\[Runtime/)[0]!).error as string;
   assert.match(parseErr(workerScopeError), /Write scope violation: "NOTES\.md"/);
   assert.match(parseErr(workerProtectedError), /Write scope violation: "pkg\/unit\.test\.mjs"/);
-  assert.match(parseErr(integratorClearError), /Only a delegating supervisor/);
-  const gateErr = parseErr(integratorGateFailure);
-  assert.match(gateErr, /required file missing or empty: "NOTES\.md"/);
-  assert.match(gateErr, /protected file was modified: "app\.test\.mjs"/);
-  assert.match(gateErr, /forbidden pattern .* matched in pkg\/math\.mjs:1/);
-  assert.match(gateErr, /verification command "node app\.test\.mjs" failed/);
 });
 
 test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig rejects unknown keys, root barrel exports SDK, and MCP stdio/HTTP bridges lazy-activate via bundles', async t => {
@@ -747,37 +702,37 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
   mcpHandle = mcp;
 
   assert.equal(mcp.capabilities.length, 2);
-  const docsTool = mcp.capabilities.find(c => c.name === 'mcp.docs.lookup')!;
-  const mathTool = mcp.capabilities.find(c => c.name === 'mcp.math.calc')!;
+  const docsTool = mcp.capabilities.find(c => c.name === 'mcp__docs__lookup')!;
+  const mathTool = mcp.capabilities.find(c => c.name === 'mcp__math__calc')!;
   assert.equal(docsTool.bundle, 'docs');
   assert.equal(docsTool.readOnly, true);
   assert.equal(mathTool.bundle, 'math');
   assert.equal(seenSessionHeader, 'sess-42');
 
-  // Verify deferred bundle integration: 0 MCP schemas on step 1 -> cap.activate({ bundle: "docs" }) -> execute on step 2!
+  // Verify deferred bundle integration: 0 MCP schemas on step 1 -> activate_tools({ bundle: "docs" }) -> execute on step 2!
   const allCaps = [...createOrgCapabilities(), ...mcp.capabilities, createDiscoveryCapability()];
   let step = 0;
   const schemaCounts: number[] = [];
   const adapter: ModelAdapter = {
     async complete(req) {
       step++;
-      schemaCounts.push(req.capabilities.filter(c => c.name.startsWith('mcp.')).length);
+      schemaCounts.push(req.capabilities.filter(c => c.name.startsWith('mcp__')).length);
       if (step === 1) {
         assert.match(req.messages[0]?.content ?? '', /Deferred capability bundles.*docs \(1 tools\), math \(1 tools\)/);
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'act', name: 'cap.activate', arguments: '{"bundle":"docs"}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'act', name: 'activate_tools', arguments: '{"bundle":"docs"}' }] },
           usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
         };
       }
       if (step === 2) {
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'call-mcp', name: 'mcp.docs.lookup', arguments: '{"q":"claw"}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'call-mcp', name: 'mcp__docs__lookup', arguments: '{"q":"claw"}' }] },
           usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
         };
       }
       const mcpOut = req.messages.find(m => m.role === 'tool' && m.toolCallId === 'call-mcp')?.content ?? '';
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'org.complete', arguments: JSON.stringify({ output: mcpOut }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: mcpOut, yield: true }) }] },
         usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
       };
     },
@@ -801,8 +756,8 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   // 1. Verify workspace.denied (B5) and workspace.conflict (B6)
   const tracker = new WorkspaceTracker();
   const wsCaps = createWorkspaceCapabilities({ tracker });
-  const writeTool = wsCaps.find(c => c.name === 'workspace.write')!;
-  const readTool = wsCaps.find(c => c.name === 'workspace.read')!;
+  const writeTool = wsCaps.find(c => c.name === 'write')!;
+  const readTool = wsCaps.find(c => c.name === 'read')!;
   const emittedWs: Array<{ type: string; minionId?: string; data?: Record<string, unknown> }> = [];
   const makeCtx = (minionId: string, writablePaths?: string[]): CapabilityContext => ({
     minionId,
@@ -853,7 +808,7 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   assert.equal(inMemoryStates[0]?.runId, 'run-live-1');
   assert.equal(inMemoryStates[0]?.status, 'running');
 
-  assert.equal(createOrgCapabilities().length, 10, 'default org tool count must stay 10');
+  assert.equal(createOrgCapabilities().length, 8, 'default org tool count must stay 8');
   const notifyCap = rootBarrel.createNotifyUserCapability();
   assert.equal(notifyCap.readOnly, true);
   let notifiedMsg = '';
@@ -950,13 +905,13 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
             content: null,
             toolCalls: [{
               id: 'sp-1',
-              name: 'org.spawn',
+              name: 'spawn',
               arguments: JSON.stringify({
                 name: 'solo-worker',
                 model: 'worker',
-                instructions: 'Write plan.md and complete.',
-                capabilities: ['workspace.write', 'org.complete'],
-                gate: { requiredFiles: ['plan.md'] },
+                instructions: 'Write plan.md and reply to user.',
+                contacts: ['user'],
+                capabilities: ['write', 'send'],
                 stepBack: true,
               }),
             }],
@@ -969,8 +924,8 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
           role: 'assistant',
           content: null,
           toolCalls: [
-            { id: 'w-1', name: 'workspace.write', arguments: JSON.stringify({ path: 'plan.md', content: '# Ready\n' }) },
-            { id: 'c-1', name: 'org.complete', arguments: JSON.stringify({ output: 'Delivered by single worker' }) },
+            { id: 'w-1', name: 'write', arguments: JSON.stringify({ path: 'plan.md', content: '# Ready\n' }) },
+            { id: 'c-1', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered by single worker', yield: true }) },
           ],
         },
         usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
@@ -1003,7 +958,7 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /sample 15–25 lines/i, 'prime prompt must not impose arbitrary line-sampling caps on models');
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /First Mate|helm coordinator|initial minion|headcount|dietary|verifier|liaison/i, 'prime prompt must stay free of UI skin metaphors, domain overfitting, and prescribed role templates');
   assert.match(DEFAULT_PRIME_PROMPT, /^You are the orchestrator\./, 'prime prompt must frame root actor cleanly as orchestrator');
-  assert.match(DEFAULT_PRIME_PROMPT, /not hub-and-spoke subagents.*org\.spawn_team/s, 'prime prompt must guide collaborative crews over hub-and-spoke subagents');
+  assert.match(DEFAULT_PRIME_PROMPT, /not hub-and-spoke subagents.*spawn_team/s, 'prime prompt must guide collaborative crews over hub-and-spoke subagents');
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
   const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));
@@ -1139,7 +1094,7 @@ test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsyn
   });
   try {
     assert.equal(mcp.statuses[0]?.connected, true);
-    const echoCap = mcp.capabilities.find(c => c.name === 'mcp.shimmed.echo_tag')!;
+    const echoCap = mcp.capabilities.find(c => c.name === 'mcp__shimmed__echo_tag')!;
     assert.ok(echoCap);
     assert.equal(echoCap.readOnly, true);
     const out = await echoCap.execute({}, {
@@ -1170,24 +1125,24 @@ test('scoped org.restore (scope:"target") reverts only target minion files witho
 
   const runtime = new Runtime({ workspace: dir, capabilities, runner: { run: async () => ({}) }, touchedFiles: id => tracker.touchedFiles(id) });
   const root = await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
-  const workerA = await runtime.spawn(root.id, { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'workspace.write', delegable: false }], start: 'standby' });
-  const workerB = await runtime.spawn(root.id, { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'workspace.write', delegable: false }], start: 'standby' });
+  const workerA = await runtime.spawn(root.id, { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'read', delegable: false }, { name: 'write', delegable: false }], start: 'standby' });
+  const workerB = await runtime.spawn(root.id, { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'write', delegable: false }], start: 'standby' });
 
   const callAs = (minionId: string, name: string, args: Record<string, unknown>) =>
     capabilities.find(c => c.name === name)!.execute(args, { minionId, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} });
 
   // Capture baseline snapshot s0
-  const { id: s0 } = await callAs(root.id, 'org.snapshot', { label: 'base' }) as { id: string };
+  const { id: s0 } = await callAs(root.id, 'snapshot', { label: 'base' }) as { id: string };
 
   // Worker A reads & corrupts a.txt + creates a-junk.txt; Worker B concurrently produces valid b.txt + b-new.txt
-  await callAs(workerA.id, 'workspace.read', { path: 'a.txt' });
-  await callAs(workerA.id, 'workspace.write', { path: 'a.txt', content: 'a-broken\n' });
-  await callAs(workerA.id, 'workspace.write', { path: 'a-junk.txt', content: 'temp\n' });
-  await callAs(workerB.id, 'workspace.write', { path: 'b.txt', content: 'b-good\n' });
-  await callAs(workerB.id, 'workspace.write', { path: 'b-new.txt', content: 'kept\n' });
+  await callAs(workerA.id, 'read', { path: 'a.txt' });
+  await callAs(workerA.id, 'write', { path: 'a.txt', content: 'a-broken\n' });
+  await callAs(workerA.id, 'write', { path: 'a-junk.txt', content: 'temp\n' });
+  await callAs(workerB.id, 'write', { path: 'b.txt', content: 'b-good\n' });
+  await callAs(workerB.id, 'write', { path: 'b-new.txt', content: 'kept\n' });
 
   // Scoped restore on worker-a reverts ONLY a.txt & removes a-junk.txt; worker-b's files stay untouched!
-  const res = await callAs(root.id, 'org.restore', {
+  const res = await callAs(root.id, 'restore', {
     snapshotId: s0,
     targetId: workerA.id,
     scope: 'target',
@@ -1201,7 +1156,7 @@ test('scoped org.restore (scope:"target") reverts only target minion files witho
   assert.equal(await readFile(join(dir, 'b-new.txt'), 'utf8'), 'kept\n', 'teammate new file must remain untouched');
 
   // After scoped restore, worker-a's Delta Read cache is cleared so reading a.txt returns full text, not stale dedup!
-  const freshRead = await callAs(workerA.id, 'workspace.read', { path: 'a.txt' }) as { content: string; unchanged?: boolean };
+  const freshRead = await callAs(workerA.id, 'read', { path: 'a.txt' }) as { content: string; unchanged?: boolean };
   assert.equal(freshRead.unchanged, undefined);
   assert.equal(freshRead.content, '1| a0\n');
 });
@@ -1221,13 +1176,13 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
             content: null,
             toolCalls: [{
               id: 'sp',
-              name: 'org.spawn_team',
+              name: 'spawn_team',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
-                  { name: 'w1', model: 'm', instructions: 'send to verifier', capabilities: ['org.send'] },
-                  { name: 'w2', model: 'm', instructions: 'send with yield:false then finish', capabilities: ['org.send'] },
-                  { name: 'verifier', model: 'm', instructions: 'complete', waitFor: ['w1', 'w2'], capabilities: ['org.complete'] },
+                  { name: 'w1', model: 'm', instructions: 'send to verifier', capabilities: ['send'] },
+                  { name: 'w2', model: 'm', instructions: 'send with yield:false then finish', capabilities: ['send'] },
+                  { name: 'verifier', model: 'm', instructions: 'deliver', waitFor: ['w1', 'w2'], contacts: ['user'], capabilities: ['send'] },
                 ],
               }),
             }],
@@ -1242,7 +1197,7 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'verifier', content: 'w1 done' }) }],
+            toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w1 done' }) }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -1254,7 +1209,7 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
             message: {
               role: 'assistant',
               content: null,
-              toolCalls: [{ id: 's2', name: 'org.send', arguments: JSON.stringify({ toId: 'verifier', content: 'w2 done', yield: false }) }],
+              toolCalls: [{ id: 's2', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w2 done', yield: false }) }],
             },
             usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
           };
@@ -1266,7 +1221,7 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'all settled' }) }],
+            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all settled', yield: true }) }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };

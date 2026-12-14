@@ -6,7 +6,31 @@ import { createOrgCapabilities } from '../src/capabilities/org/index.js';
 import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext } from '../src/core/types/index.js';
 
 // Failure, budget and pause semantics. Names/models are arbitrary fixtures, not roles.
-const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
+// Local RuntimePort test stubs for optional pause-on-question / hard-complete Runtime methods.
+const legacyRuntimePortCaps = [
+  {
+    name: 'org.ask_user',
+    description: 'Pause and ask user',
+    parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
+    execute: async (args: JsonObject, ctx: import('../src/core/types/index.js').CapabilityContext) => {
+      ctx.runtime.askUser(ctx.minionId, String(args.question ?? ''));
+      return { waiting: true };
+    },
+  },
+  {
+    name: 'org.complete',
+    description: 'Complete run',
+    parameters: { type: 'object', properties: { output: { type: 'string' } }, required: ['output'] },
+    execute: async (args: JsonObject, ctx: import('../src/core/types/index.js').CapabilityContext) => {
+      ctx.runtime.complete(ctx.minionId, String(args.output ?? ''));
+      return { completed: true };
+    },
+  },
+];
+const capabilities = [
+  ...createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' }),
+  ...legacyRuntimePortCaps,
+];
 const all = capabilities.map(({ name }) => ({ name, delegable: true }));
 const only = (...names: string[]) => names.map(name => ({ name, delegable: true }));
 const spec = (name: string, extra: Partial<MinionSpec> = {}): MinionSpec => ({ name, instructions: 'fixture', model: 'm', capabilities: all, initialMessage: 'begin', ...extra });
@@ -61,7 +85,7 @@ test('throwing runner hands messages back in order, dead-letters after repeated 
     if (said(ctx, /failed: runner crashed/)) {
       if (childWakes < 3) runtime.send(ctx.minion.id, childId, `nudge-${childWakes}`);
       else {
-        const [retire] = capabilities.filter(c => c.name === 'org.retire');
+        const [retire] = capabilities.filter(c => c.name === 'retire');
         retired = await retire!.execute({ targetId: childId }, { minionId: ctx.minion.id, workspace: '', signal: ctx.signal, runtime, emit: () => {} });
         runtime.complete(ctx.minion.id, 'gave up honestly');
       }
@@ -184,7 +208,7 @@ test('LlmRunner sees budget warning on the next step within the same wake', asyn
       step++;
       if (step === 1) {
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c1', name: 'org.list', arguments: '{}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c1', name: 'members', arguments: '{}' }] },
           usage: { inputTokens: 60, outputTokens: 25, totalTokens: 85 },
         };
       }
@@ -219,7 +243,7 @@ test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable
           message: {
             role: 'assistant',
             content: 'spawning helper',
-            toolCalls: [{ id: 's1', name: 'org.spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send'], initialMessage: 'hi' }) }],
+            toolCalls: [{ id: 's1', name: 'spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send'], initialMessage: 'hi' }) }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -230,7 +254,7 @@ test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable
         persistedMidWake = latestState?.minions?.[0]?.history?.length ?? 0;
         step2System = req.messages[0]?.content ?? '';
         sawTeamSummaryAtTail = /Live teammates:.*helper/.test(req.messages.at(-1)?.content ?? '');
-        assert.match(step2System, /Delegable capabilities:.*org\.spawn/);
+        assert.match(step2System, /Delegable capabilities:.*spawn/);
         return {
           message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -268,9 +292,9 @@ test('org.wait batches fan-in reports into one coordinator wake and org.send(yie
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'do 1', capabilities: ['org.send'], initialMessage: 'go 1' }) },
-              { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'w2', model: 'm', instructions: 'do 2', capabilities: ['org.send'], initialMessage: 'go 2' }) },
-              { id: 'wt', name: 'org.wait', arguments: '{}' },
+              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'do 1', capabilities: ['org.send'], initialMessage: 'go 1' }) },
+              { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'w2', model: 'm', instructions: 'do 2', capabilities: ['org.send'], initialMessage: 'go 2' }) },
+              { id: 'wt', name: 'wait', arguments: '{}' },
             ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -282,7 +306,7 @@ test('org.wait batches fan-in reports into one coordinator wake and org.send(yie
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: `send-${actor}`, name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: `${actor} done`, yield: true }) }],
+            toolCalls: [{ id: `send-${actor}`, name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: `${actor} done`, yield: true }) }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -325,8 +349,8 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.list', 'org.send'], initialMessage: 'go' }) },
-                { id: 'wt', name: 'org.wait', arguments: '{}' },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.list', 'org.send'], initialMessage: 'go' }) },
+                { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -341,14 +365,14 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
       workerSteps++;
       if (workerSteps === 1) {
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'l1', name: 'org.list', arguments: '{}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'l1', name: 'members', arguments: '{}' }] },
           usage: { inputTokens: 60, outputTokens: 10, totalTokens: 70 },
         };
       }
       workerSawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice/.test(m.content ?? ''));
       assert.ok(req.messages.every(m => !/without extra checks/i.test(m.content ?? '')), 'budget notices must not nudge models to skip verification');
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: 'done', yield: true }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: 'done', yield: true }) }] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
       };
     },
@@ -374,7 +398,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
             content: null,
             toolCalls: [{
               id: 'team-1',
-              name: 'org.spawn_team',
+              name: 'spawn_team',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
@@ -428,20 +452,20 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
               toolCalls: [
                 {
                   id: 'sp-lead',
-                  name: 'org.spawn',
+                  name: 'spawn',
                   arguments: JSON.stringify({
                     name: 'lead',
                     model: 'primary',
                     instructions: 'manage workers',
                     capabilities: [
-                      { name: 'org.spawn', delegable: false },
-                      { name: 'org.wait', delegable: false },
-                      { name: 'org.send', delegable: true },
+                      { name: 'spawn', delegable: false },
+                      { name: 'wait', delegable: false },
+                      { name: 'send', delegable: true },
                     ],
                     initialMessage: 'run team',
                   }),
                 },
-                { id: 'wt-root', name: 'org.wait', arguments: '{}' },
+                { id: 'wt-root', name: 'wait', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -462,16 +486,16 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp-w1', name: 'org.spawn', arguments: JSON.stringify({ name: 'w1', model: 'fast', instructions: 'leaf 1', capabilities: ['org.send'], initialMessage: 'do 1' }) },
-                { id: 'sp-w2', name: 'org.spawn', arguments: JSON.stringify({ name: 'w2', model: 'fast', instructions: 'leaf 2', capabilities: ['org.send'], initialMessage: 'do 2' }) },
-                { id: 'wt-lead', name: 'org.wait', arguments: '{}' },
+                { id: 'sp-w1', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'fast', instructions: 'leaf 1', capabilities: ['org.send'], initialMessage: 'do 1' }) },
+                { id: 'sp-w2', name: 'spawn', arguments: JSON.stringify({ name: 'w2', model: 'fast', instructions: 'leaf 2', capabilities: ['org.send'], initialMessage: 'do 2' }) },
+                { id: 'wt-lead', name: 'wait', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'lead-report', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-0', content: 'lead summary: w1+w2 done', yield: true }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'lead-report', name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: 'lead summary: w1+w2 done', yield: true }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
@@ -480,7 +504,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
         const lead = runtime.list().find(m => m.name === 'lead')!;
         if (!leadStatusDuringWait) leadStatusDuringWait = lead.status;
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'w-rep', name: 'org.send', arguments: JSON.stringify({ toId: 'minion-1', content: 'leaf ok', yield: true }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'w-rep', name: 'send', arguments: JSON.stringify({ toId: 'minion-1', content: 'leaf ok', yield: true }) }] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
@@ -517,10 +541,10 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
               content: null,
               toolCalls: [
                 // Spawn leaf-no-send WITHOUT org.send, and two peers wired by unique name in the exact same turn!
-                { id: 'sp-leaf', name: 'org.spawn', arguments: JSON.stringify({ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: [], initialMessage: 'check X' }) },
-                { id: 'sp-a', name: 'org.spawn', arguments: JSON.stringify({ name: 'peer-a', model: 'm', instructions: 'notify peer-b', capabilities: ['org.send'], initialMessage: 'ping peer-b' }) },
-                { id: 'sp-b', name: 'org.spawn', arguments: JSON.stringify({ name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send'], contacts: ['peer-a'], initialMessage: 'stand by' }) },
-                { id: 'wt', name: 'org.wait', arguments: JSON.stringify({ minionIds: ['solo-leaf', 'peer-b'] }) },
+                { id: 'sp-leaf', name: 'spawn', arguments: JSON.stringify({ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: [], initialMessage: 'check X' }) },
+                { id: 'sp-a', name: 'spawn', arguments: JSON.stringify({ name: 'peer-a', model: 'm', instructions: 'notify peer-b', capabilities: ['org.send'], initialMessage: 'ping peer-b' }) },
+                { id: 'sp-b', name: 'spawn', arguments: JSON.stringify({ name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send'], contacts: ['peer-a'], initialMessage: 'stand by' }) },
+                { id: 'wt', name: 'wait', arguments: JSON.stringify({ minionIds: ['solo-leaf', 'peer-b'] }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -541,7 +565,7 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'pa-send', name: 'org.send', arguments: JSON.stringify({ toId: 'peer-b', content: 'from-peer-a', yield: true }) }],
+            toolCalls: [{ id: 'pa-send', name: 'send', arguments: JSON.stringify({ toId: 'peer-b', content: 'from-peer-a', yield: true }) }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -556,7 +580,7 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'pb-send', name: 'org.send', arguments: JSON.stringify({ toId: 'initial', content: 'peer-b got from-peer-a', yield: true }) }],
+            toolCalls: [{ id: 'pb-send', name: 'send', arguments: JSON.stringify({ toId: 'initial', content: 'peer-b got from-peer-a', yield: true }) }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -582,15 +606,11 @@ test('org.wait auto-delivers full final replies for one-shot leaves without org.
       const members = ['source', 'early', 'late'].map(name => ({
         name, model: 'm', instructions: name, ...(name === 'source' ? {} : { start: 'standby' }),
       }));
-      await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.retire'] }), /not delegable/);
-      await assert.rejects(ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.wait'] }), /Duplicate capability/);
-      await assert.rejects(ctx.invoke('org.spawn_team', {
-        members: [{ ...members[0], capabilities: only('org.wait') }], sharedCapabilities: ['org.wait'],
-      }), /Duplicate capability/);
+      await assert.rejects(ctx.invoke('spawn_team', { members, sharedCapabilities: ['retire'] }), /not delegable/);
       assert.equal(team.list().length, 1);
-      await ctx.invoke('org.spawn_team', { members, sharedCapabilities: ['org.wait', 'org.send'] });
+      await ctx.invoke('spawn_team', { members, sharedCapabilities: ['wait', 'wait', 'send'] });
       assert.ok(team.list().slice(1).every(m => m.capabilities.length === 2 && m.capabilities.every(c => !c.delegable)));
-      await ctx.invoke('org.wait', { minionIds: ['source'] });
+      await ctx.invoke('wait', { minionIds: ['source'] });
     } else {
       assert.ok(said(ctx, /single result/));
       assert.equal(team.wait(ctx.minion.id, ['source']).settled, undefined);
@@ -721,9 +741,9 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker-a', model: 'm', instructions: 'Handle A', capabilities: [], initialMessage: 'do A' }) },
-              { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker-b', model: 'm', instructions: 'Handle B', capabilities: [], initialMessage: 'do B' }) },
-              { id: 'sp3', name: 'org.spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'Integrate and deliver', capabilities: ['org.send', 'org.complete'], contacts: ['worker-a', 'worker-b'], waitFor: ['worker-a', 'worker-b'], initialMessage: 'Verify A & B and deliver.' }) },
+              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'worker-a', model: 'm', instructions: 'Handle A', capabilities: [], initialMessage: 'do A' }) },
+              { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'worker-b', model: 'm', instructions: 'Handle B', capabilities: [], initialMessage: 'do B' }) },
+              { id: 'sp3', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'Integrate and deliver', capabilities: ['org.send', 'org.complete'], contacts: ['worker-a', 'worker-b'], waitFor: ['worker-a', 'worker-b'], initialMessage: 'Verify A & B and deliver.' }) },
             ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -785,7 +805,7 @@ test('org.spawn start:"standby" stays idle at 0 tokens until messaged, and rejec
       );
       const helper = await runtime.spawn(ctx.minion.id, { name: 'on-call', model: 'm', instructions: 'sleep until needed', capabilities: [{ name: 'org.complete', delegable: false }], start: 'standby' });
       assert.equal(helper.status, 'idle');
-      await runtime.spawn(ctx.minion.id, { name: 'trigger', model: 'm', instructions: 'call on-call', capabilities: [{ name: 'org.send', delegable: false }], contacts: ['on-call'] });
+      await runtime.spawn(ctx.minion.id, { name: 'trigger', model: 'm', instructions: 'call on-call', capabilities: [{ name: 'send', delegable: false }], contacts: ['on-call'] });
       return { text: 'root done' };
     }
     if (ctx.minion.name === 'trigger') {
@@ -818,7 +838,7 @@ test('org.spawn manager transfers parentId, default contact, and failure routing
       rootWakes++;
       const lead = await runtime.spawn(ctx.minion.id, {
         name: 'sub-lead', model: 'm', instructions: 'manage worker',
-        capabilities: [{ name: 'org.send', delegable: false }, { name: 'org.configure', delegable: false }],
+        capabilities: [{ name: 'send', delegable: false }, { name: 'configure', delegable: false }],
         start: 'standby',
       });
       const worker = await runtime.spawn(ctx.minion.id, {
@@ -879,8 +899,8 @@ test('budget.warning routes to delegated waiting/active org.complete owner witho
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp1', name: 'org.spawn', arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list'], initialMessage: 'go' }) },
-                { id: 'sp2', name: 'org.spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['org.complete'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
+                { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list'], initialMessage: 'go' }) },
+                { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['org.complete'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -894,7 +914,7 @@ test('budget.warning routes to delegated waiting/active org.complete owner witho
           await new Promise(resolve => setTimeout(resolve, 15));
           // Cross 80% warnTokens (80 of 150) mid-wake while deliverer is waiting and root is idle.
           return {
-            message: { role: 'assistant', content: null, toolCalls: [{ id: 'ls', name: 'org.list', arguments: '{}' }] },
+            message: { role: 'assistant', content: null, toolCalls: [{ id: 'ls', name: 'members', arguments: '{}' }] },
             usage: { inputTokens: 45, outputTokens: 15, totalTokens: 60 },
           };
         }
@@ -938,7 +958,7 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
             content: null,
             toolCalls: [{
               id: 'team',
-              name: 'org.spawn_team',
+              name: 'spawn_team',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
@@ -1369,7 +1389,7 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
 
   await r.start({
     ...spec('root', { initialMessage: 'Ship launch kit' }),
-    capabilities: [{ name: 'org.spawn_team', delegable: true }, { name: 'org.complete', delegable: true }, { name: 'org.ask_user', delegable: true }, { name: 'org.send', delegable: true, deferred: true }],
+    capabilities: [{ name: 'spawn_team', delegable: true }, { name: 'org.complete', delegable: true }, { name: 'org.ask_user', delegable: true }, { name: 'send', delegable: true, deferred: true }],
   });
 
   // Pause at org.ask_user while worker-a & worker-b are actively running
@@ -1386,7 +1406,7 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
   assert.equal(rootSpawn.data?.parentId, null);
   assert.equal(rootSpawn.data?.initialMessage, 'Ship launch kit');
   assert.ok(Array.isArray(rootSpawn.data?.capabilities));
-  assert.equal((rootSpawn.data?.capabilities as any[]).some(c => c.name === 'org.send' && c.deferred === true), true);
+  assert.equal((rootSpawn.data?.capabilities as any[]).some(c => c.name === 'send' && c.deferred === true), true);
 
   const workerASpawn = events.find(e => e.type === 'minion.spawn' && e.data?.name === 'worker-a');
   assert.deepEqual(workerASpawn?.data?.writablePaths, ['src/a']);
@@ -1466,7 +1486,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
             content: null,
             toolCalls: [{
               id: 'crew-1',
-              name: 'org.spawn_team',
+              name: 'spawn_team',
               arguments: JSON.stringify({
                 brief: 'Shared Contract: parseItem(raw: string) returns { id: string } | null on blank input.',
                 sharedCapabilities: ['org.send'],
@@ -1513,7 +1533,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
               content: null,
               toolCalls: [{
                 id: 'api-msg',
-                name: 'org.send',
+                name: 'send',
                 arguments: JSON.stringify({ toId: 'ui-owner', content: 'Exported parseItem signature in src/api/parser.ts:1-8' }),
               }],
             },
@@ -1556,12 +1576,12 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
               toolCalls: [
                 {
                   id: 'rework-send',
-                  name: 'org.send',
+                  name: 'send',
                   arguments: JSON.stringify({ toId: 'api-owner', content: 'Fix blank input returning undefined in src/api/parser.ts' }),
                 },
                 {
                   id: 'rework-wait',
-                  name: 'org.wait',
+                  name: 'wait',
                   arguments: JSON.stringify({ minionIds: ['api-owner'] }),
                 },
               ],
@@ -1616,7 +1636,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
 
   // Enriched teamSummary shows peer scopes, waiting targets, and deliverer role
   assert.match(apiTeamSummary, /"ui-owner" \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
-  assert.match(apiTeamSummary, /"verifier" \([^)]*waiting:api-owner\+ui-owner[^)]*deliverer[^)]*contact/);
+  assert.match(apiTeamSummary, /"verifier" \([^)]*waiting:api-owner\+ui-owner[^)]*user-contact[^)]*contact/);
 
   // Persisted state & hydrate preserve minion.brief and crew mesh contacts
   const hydrated = Runtime.hydrate(savedState, { workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
@@ -1668,7 +1688,7 @@ test('error_loop child suspends to wake manager without waking downstream waitFo
               content: null,
               toolCalls: [{
                 id: 'team-1',
-                name: 'org.spawn_team',
+                name: 'spawn_team',
                 arguments: JSON.stringify({
                   stepBack: true,
                   members: [
@@ -1689,7 +1709,7 @@ test('error_loop child suspends to wake manager without waking downstream waitFo
             content: null,
             toolCalls: [{
               id: 'nudge-a',
-              name: 'org.send',
+              name: 'send',
               arguments: JSON.stringify({ toId: 'worker-a', content: 'Switch approach and finish cleanly', yield: true }),
             }],
           },
@@ -1717,7 +1737,7 @@ test('error_loop child suspends to wake manager without waking downstream waitFo
           message: {
             role: 'assistant',
             content: 'partial b progress',
-            toolCalls: [{ id: `list-${req.messages.length}`, name: 'org.list', arguments: JSON.stringify({ id: 'capped-b' }) }],
+            toolCalls: [{ id: `list-${req.messages.length}`, name: 'members', arguments: JSON.stringify({ id: 'capped-b' }) }],
           },
           usage: { inputTokens: 3, outputTokens: 3, totalTokens: 6 },
         };

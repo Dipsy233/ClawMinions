@@ -465,15 +465,15 @@ test('adapter maps dotted tool names to readable wire names and falls back to ha
 test('buildSystemPrompt stays static across steps while buildStepContext attaches volatile status at the wire tail', () => {
   const cap = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
   const leaf = buildSystemPrompt({
-    minion: { id: 'm2', name: 'leaf', brief: 'Shared Contract v2', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
+    minion: { id: 'm2', name: 'leaf', brief: 'Shared Contract v2', instructions: 'Fix module A', model: 'fast', capabilities: [{ name: 'read', delegable: false }, { name: 'send', delegable: false }], status: 'running', history: [] },
     workspace: '/repo',
-    capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
+    capabilities: [cap('read'), cap('edit'), cap('send')],
     availableModels: ['primary', 'fast'],
   });
   const peerLeaf = buildSystemPrompt({
-    minion: { id: 'm3', name: 'peer', brief: 'Shared Contract v2', instructions: 'Fix module B', model: 'fast', capabilities: [{ name: 'workspace.read', delegable: false }, { name: 'org.send', delegable: false }], status: 'running', history: [] },
+    minion: { id: 'm3', name: 'peer', brief: 'Shared Contract v2', instructions: 'Fix module B', model: 'fast', capabilities: [{ name: 'read', delegable: false }, { name: 'send', delegable: false }], status: 'running', history: [] },
     workspace: '/repo',
-    capabilities: [cap('workspace.read'), cap('workspace.edit'), cap('org.send')],
+    capabilities: [cap('read'), cap('edit'), cap('send')],
     availableModels: ['primary', 'fast'],
   });
   assert.match(leaf, /Fix module A$/);
@@ -484,49 +484,49 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   );
   assert.match(leaf.split('Current actor:')[0]!, /Team brief \(shared mission & contracts\):\nShared Contract v2/);
   assert.match(leaf, /Workspace:/);
-  assert.match(leaf, /Reporting:.*org\.send with yield:true/);
+  assert.match(leaf, /Messaging:.*Coordinate with connected peers via send/);
   assert.doesNotMatch(leaf, /Prefer workspace\.read|redundant checks/);
-  assert.doesNotMatch(leaf, /Delegation:|Delivery:|Clarification:|Snapshots:|Available model aliases:|Live teammates:/);
+  assert.doesNotMatch(leaf, /Delegation:|User contact:|Snapshots:|Available model aliases:|Live teammates:/);
 
   const lead = buildSystemPrompt({
     minion: {
       id: 'm1', name: 'domain-lead', instructions: 'Own domain X', model: 'primary',
-      capabilities: [{ name: 'org.spawn', delegable: true }, { name: 'org.wait', delegable: false }, { name: 'org.send', delegable: false }],
+      capabilities: [{ name: 'spawn', delegable: true }, { name: 'wait', delegable: false }, { name: 'send', delegable: false }],
       status: 'running', history: [],
     },
     workspace: '/repo',
-    capabilities: [cap('org.spawn'), cap('org.wait'), cap('org.send'), cap('org.snapshot')],
+    capabilities: [cap('spawn'), cap('wait'), cap('send'), cap('snapshot')],
     availableModels: ['primary', 'fast'],
     modelHints: { primary: 'deep reasoning; ~5x cost', fast: 'quick edits; ~1x cost' },
   });
   const deliverer = buildSystemPrompt({
     minion: { id: 'm4', parentId: 'm1', name: 'peer', instructions: 'Finish the task', model: 'fast',
-      capabilities: [{ name: 'org.complete', delegable: false }], status: 'running', history: [] },
-    workspace: '/repo', capabilities: [cap('org.complete')],
+      capabilities: [{ name: 'send', delegable: false }], contacts: ['user'], status: 'running', history: [] },
+    workspace: '/repo', capabilities: [cap('send')],
   });
-  assert.match(deliverer, /org\.complete.*ends the entire run/);
-  assert.match(deliverer, /reply without tool calls to settle waiters/);
-  assert.match(lead, /Delegation:.*org\.spawn.*org\.wait/s);
+  assert.match(deliverer, /User contact:.*send\(\{ to: "user", content \}\)/);
+  assert.match(deliverer, /settle waiters automatically/);
+  assert.match(lead, /Delegation:.*spawn.*wait/s);
   assert.match(lead, /Snapshots:/);
-  assert.doesNotMatch(lead, /org\.spawn_team|org\.restore/);
+  assert.doesNotMatch(lead, /spawn_team|restore/);
   const limitedPrompt = (name: string) => buildSystemPrompt({
     minion: { id: 'm5', name: 'member', model: 'm', instructions: 'task', status: 'running', history: [],
       capabilities: [{ name, delegable: false }] },
     workspace: '/repo', capabilities: [cap(name)],
   });
-  assert.doesNotMatch(limitedPrompt('org.configure'), /org\.spawn|stepBack/);
-  assert.match(limitedPrompt('org.spawn_team'), /sharedCapabilities.*links alone do not grant org\.send/);
-  assert.doesNotMatch(limitedPrompt('org.spawn_team'), /\borg\.spawn\b/);
-  assert.match(limitedPrompt('org.wait'), /unread final replies/);
-  assert.match(lead, /Delegable capabilities: org\.spawn/);
+  assert.doesNotMatch(limitedPrompt('configure'), /\bspawn\b|stepBack/);
+  assert.match(limitedPrompt('spawn_team'), /sharedCapabilities.*links alone do not grant send/);
+  assert.doesNotMatch(limitedPrompt('spawn_team'), /\bspawn creates one/);
+  assert.match(limitedPrompt('wait'), /unread final replies/);
+  assert.match(lead, /Delegable capabilities: spawn/);
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
-  assert.doesNotMatch(lead, /Workspace: keep artifacts|Delivery:|Clarification:|Live teammates:|Final step/);
+  assert.doesNotMatch(lead, /Workspace: keep artifacts|User contact:|Live teammates:|Final step/);
 
-  assert.equal(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 17, maxSteps: 20 }), undefined, 'steps 1..18 must not nag or bias model judgment');
-  assert.match(buildStepContext({ capabilities: [cap('org.complete')] }, { step: 18, maxSteps: 20 }) ?? '', /Step limit low \(19\/20, 2 steps remaining.*summarize now/);
+  assert.equal(buildStepContext({ capabilities: [cap('send')] }, { step: 17, maxSteps: 20 }), undefined, 'steps 1..18 must not nag or bias model judgment');
+  assert.match(buildStepContext({ capabilities: [cap('send')] }, { step: 18, maxSteps: 20 }) ?? '', /Step limit low \(19\/20, 2 steps remaining.*summarize now/);
   const stepCtx = buildStepContext(
     {
-      capabilities: [cap('org.spawn'), cap('org.send')],
+      capabilities: [cap('spawn'), cap('send')],
       teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
       awaitedBy: () => ['minion-4 "verifier"'],
     },
@@ -770,11 +770,11 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
   const noShellPrompt = buildSystemPrompt({
     minion: { id: 'm1', name: 'writer', instructions: 'write code', model: 'm', capabilities: [], status: 'running', history: [] },
     workspace: '/ws',
-    capabilities: [{ name: 'workspace.write', description: 'w', parameters: {} }],
+    capabilities: [{ name: 'write', description: 'w', parameters: {} }],
   });
-  assert.match(noShellPrompt, /reply concisely without tool calls to settle waiters/);
+  assert.match(noShellPrompt, /reply concisely without tool calls so your summary flows downstream/);
   assert.doesNotMatch(noShellPrompt, /assigned file changes/);
-  assert.doesNotMatch(noShellPrompt, /run at most ONE focused check via workspace\.shell/);
+  assert.doesNotMatch(noShellPrompt, /Use shell for execution/);
 });
 
 test('OpenAIAdapter redacts leaked credentials in HTTP/provider errors, supports contentParts multimodal arrays, and preserves finish_reason=length usage for LlmRunner self-healing', async t => {
@@ -1391,7 +1391,8 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
                 model: 'coord-responses',
                 instructions: 'Deliver final output',
                 waitFor: ['builder'],
-                capabilities: [{ name: 'org.complete', delegable: false }],
+                contacts: ['user'],
+                capabilities: [{ name: 'send', delegable: false }],
               },
             ],
           },
@@ -1410,19 +1411,19 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
       return;
     }
 
-    // 3. OpenAI Responses coordinator -> wakes on builder settlement and calls org.complete
+    // 3. OpenAI Responses coordinator -> wakes on builder settlement and calls send to "user"
     if (req.url === '/v1/responses') {
       const hasToolOutput = body.input.some((item: any) => item.type === 'function_call_output');
       if (!hasToolOutput) {
-        const completeWire = body.tools.find((tool: any) => tool.name.includes('complete')).name;
+        const sendWire = body.tools.find((tool: any) => tool.name === 'send').name;
         res.end(JSON.stringify({
           id: 'resp_coord_1',
           status: 'completed',
           output: [{
             type: 'function_call',
             call_id: 'call_complete_1',
-            name: completeWire,
-            arguments: JSON.stringify({ output: 'Mixed-protocol team delivered!' }),
+            name: sendWire,
+            arguments: JSON.stringify({ to: 'user', content: 'Mixed-protocol team delivered!', yield: true }),
           }],
           usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 200 }, output_tokens: 25, total_tokens: 325 },
         }));
@@ -1824,13 +1825,12 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
               content: null,
               toolCalls: [{
                 id: 'sp1',
-                name: 'org.spawn',
+                name: 'spawn',
                 arguments: JSON.stringify({
                   name: 'child',
                   model: 'm',
                   instructions: 'ping root',
-                  capabilities: ['org.send'],
-                  gate: { requiredFiles: ['package.json'] },
+                  capabilities: ['send'],
                   stepBack: true,
                 }),
               }],
@@ -1839,12 +1839,12 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'ok' }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'ok', yield: true }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'org.send', arguments: JSON.stringify({ toId: 'root', content: 'finished', yield: true }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'finished', yield: true }) }] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
       };
     },
@@ -1854,8 +1854,8 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
   const crossRes = await crossRt.run();
   assert.equal(crossRes.status, 'completed');
   assert.equal(wakeSystems.length, 2);
-  assert.equal(wakeSystems[1], wakeSystems[0], 'Wake #2 messages[0] must stay byte-identical to Wake #1 even after Wake #1 set acceptanceGate');
-  assert.match(wakeTails[1]!, /Acceptance gate \(verified automatically on org\.complete\): requiredFiles=\[package\.json\]/);
+  assert.equal(wakeSystems[1], wakeSystems[0], 'Wake #2 messages[0] must stay byte-identical to Wake #1 across separate wakes');
+  assert.match(wakeTails[1]!, /finished/);
 });
 
 

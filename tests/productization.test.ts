@@ -144,7 +144,7 @@ test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config,
 
   // Static system prompt advertises skills ONLY when minion holds skill.load (preserving KV cache & 0 leaf bloat)
   const promptWithSkill = buildSystemPrompt({
-    minion: { id: 'm-0', name: 'initial', model: 'lead', instructions: 'Prime.', capabilities: [{ name: 'skill.load', delegable: true }, { name: 'org.spawn', delegable: true }], status: 'running', history: [] },
+    minion: { id: 'm-0', name: 'initial', model: 'lead', instructions: 'Prime.', capabilities: [{ name: 'skill', delegable: true }, { name: 'spawn', delegable: true }], status: 'running', history: [] },
     workspace,
     capabilities: [skillCap],
     availableSkills: env.skills.map(s => ({ name: s.name, description: s.description })),
@@ -184,7 +184,7 @@ test('zero-arg interactive standby TUI: /model switches profile + triggers plugi
     seenModels.push(body.model);
     const userMsg = body.messages.filter((m: any) => m.role === 'user').at(-1)?.content ?? '';
     seenPrompts.push(String(userMsg));
-    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    const sendTool = body.tools.find((c: any) => c.function.name === 'send');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
       choices: [{
@@ -194,7 +194,7 @@ test('zero-arg interactive standby TUI: /model switches profile + triggers plugi
           tool_calls: [{
             id: `done-${seenModels.length}`,
             type: 'function',
-            function: { name: completeTool.function.name, arguments: JSON.stringify({ output: `## Result\n\nHandled by **${body.model}**` }) },
+            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: `## Result\n\nHandled by **${body.model}**`, yield: true }) },
           }],
         },
       }],
@@ -349,7 +349,7 @@ test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via 
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
-    const completeTool = body.tools.find((c: any) => c.function.description.includes('Deliver the final result'));
+    const sendTool = body.tools.find((c: any) => c.function.name === 'send');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
       choices: [{
@@ -359,7 +359,7 @@ test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via 
           tool_calls: [{
             id: 'b-1',
             type: 'function',
-            function: { name: completeTool.function.name, arguments: JSON.stringify({ output: 'Standalone bundle delivered!' }) },
+            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Standalone bundle delivered!', yield: true }) },
           }],
         },
       }],

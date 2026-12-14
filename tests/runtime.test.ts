@@ -14,11 +14,11 @@ test('runtime dynamically creates recursive team with arbitrary names/models', a
   runtime = new Runtime(opts({ run: async ctx => {
     if (!ctx.minion.parentId && !madeMiddle) {
       madeMiddle = true;
-      await runtime.spawn(ctx.minion.id, spec('orchid', { model: 'middle', capabilities: grants.filter(g => ['org.spawn', 'org.send'].includes(g.name)) }));
+      await runtime.spawn(ctx.minion.id, spec('orchid', { model: 'middle', capabilities: grants.filter(g => ['spawn', 'send'].includes(g.name)) }));
     } else if (ctx.minion.name === 'orchid') {
-      await runtime.spawn(ctx.minion.id, spec('cobalt', { model: 'leaf', capabilities: [{ name: 'org.send', delegable: false }] }));
+      await runtime.spawn(ctx.minion.id, spec('cobalt', { model: 'leaf', capabilities: [{ name: 'send', delegable: false }] }));
       runtime.send(ctx.minion.id, runtime.rootId, 'See artifact: result.md');
-    } else if (ctx.minion.name === 'cobalt') runtime.complete(runtime.rootId, 'delivered');
+    } else if (ctx.minion.name === 'cobalt') runtime.send(runtime.rootId, 'user', 'delivered');
     return { usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
   } }));
   await runtime.start(spec());
@@ -32,12 +32,12 @@ test('runtime dynamically creates recursive team with arbitrary names/models', a
 test('spawn/configure reject unheld and nondelegable capability amplification', async () => {
   const runtime = new Runtime(opts({ run: async () => ({}) }));
   const root = await runtime.start(spec());
-  const child = await runtime.spawn(root.id, spec('limited', { capabilities: [{ name: 'org.spawn', delegable: true }, { name: 'org.send', delegable: false }] }));
-  await assert.rejects(runtime.spawn(child.id, spec('bad', { capabilities: [{ name: 'org.complete', delegable: false }] })));
-  await assert.rejects(runtime.spawn(child.id, spec('bad2', { capabilities: [{ name: 'org.send', delegable: true }] })));
+  const child = await runtime.spawn(root.id, spec('limited', { capabilities: [{ name: 'spawn', delegable: true }, { name: 'send', delegable: false }] }));
+  await assert.rejects(runtime.spawn(child.id, spec('bad', { capabilities: [{ name: 'retire', delegable: false }] })));
+  await assert.rejects(runtime.spawn(child.id, spec('bad2', { capabilities: [{ name: 'send', delegable: true }] })));
   const leaf = await runtime.spawn(child.id, spec('leaf', { capabilities: [] }));
-  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'org.complete', delegable: false }] }));
-  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'org.send', delegable: true }] }));
+  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'retire', delegable: false }] }));
+  await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'send', delegable: true }] }));
 });
 
 test('unconnected peers cannot send; unrelated peers cannot reconfigure', async () => {
@@ -76,7 +76,7 @@ test('mail during active turn queues without self reentry; other minions run con
       } else if (ctx.minion.name === 'a' && n === 1) {
         runtime.send(runtime.rootId, ctx.minion.id, 'queued-during');
         await new Promise(resolve => setImmediate(resolve));
-      } else if (ctx.minion.name === 'a' && n === 2) runtime.complete(runtime.rootId, 'ok');
+      } else if (ctx.minion.name === 'a' && n === 2) runtime.send(runtime.rootId, 'user', 'ok');
       else if (ctx.minion.name === 'b') await new Promise(resolve => setImmediate(resolve));
       return {};
     } finally { active--; ids.delete(ctx.minion.id); }
@@ -105,17 +105,17 @@ test('user clarification resumes with retained history', async () => {
   let runtime: Runtime, turns = 0;
   runtime = new Runtime(opts({ run: async ctx => {
     if (++turns === 1) {
-      runtime.askUser(ctx.minion.id, 'Which format?');
+      runtime.send(ctx.minion.id, 'user', 'Which format?', undefined, { yield: true });
       return { history: [{ role: 'assistant', content: 'Need format.' }] };
     }
     assert.ok(ctx.messages.some(m => m.content === 'markdown'));
     assert.ok(ctx.history.some(m => m.content === 'Need format.'));
-    runtime.complete(ctx.minion.id, 'markdown delivered'); return {};
+    runtime.send(ctx.minion.id, 'user', 'markdown delivered', undefined, { yield: true }); return {};
   } }));
   await runtime.start(spec());
   const first = await runtime.run();
-  assert.equal(first.status, 'waiting'); assert.equal(first.question, 'Which format?');
-  const last = await runtime.resume('markdown');
+  assert.equal(first.status, 'completed'); assert.equal(first.output, 'Which format?');
+  const last = await runtime.continueRun('markdown');
   assert.equal(last.status, 'completed'); assert.equal(last.output, 'markdown delivered'); assert.equal(turns, 2);
 });
 
@@ -135,7 +135,7 @@ test('tool invocation rejects ungranted tools; transparent state persisted', asy
   const states: unknown[] = []; let runtime: Runtime;
   runtime = new Runtime({ ...opts({ run: async ctx => {
     assert.ok(!ctx.capabilities.some(c => c.name === 'secret'));
-    await assert.rejects(ctx.invoke('secret', {})); runtime.complete(ctx.minion.id, 'ok'); return {};
+    await assert.rejects(ctx.invoke('secret', {})); runtime.send(ctx.minion.id, 'user', 'ok'); return {};
   } }), capabilities: [...capabilities, { name: 'secret', description: 'private', parameters: {}, execute: async () => 'no' }], persistState: state => { states.push(state); } });
   await runtime.start(spec()); assert.equal((await runtime.run()).status, 'completed'); assert.ok(states.length > 0);
 });
@@ -150,7 +150,7 @@ test('history reset during active wake rejects stale history and recovers only w
     }
     assert.ok(!ctx.history.some(m => /FAILED STALE/.test(m.content ?? '')));
     assert.ok(ctx.messages.some(m => /Use a smaller edit/.test(m.content)));
-    runtime.complete(ctx.minion.id, 'recovered'); return {};
+    runtime.send(ctx.minion.id, 'user', 'recovered'); return {};
   } }));
   await runtime.start(spec()); assert.equal((await runtime.run()).status, 'completed'); assert.equal(count, 2);
   assert.ok(!runtime.get(runtime.rootId).history.some(m => /FAILED STALE/.test(m.content ?? '')));
@@ -159,10 +159,10 @@ test('history reset during active wake rejects stale history and recovers only w
 test('configuration changes refresh wake context and partial model usage survives failed turn', async () => {
   let runtime: Runtime;
   runtime = new Runtime(opts({ run: async ctx => {
-    await runtime.configure(ctx.minion.id, ctx.minion.id, { model: 'reconfigured', instructions: 'New instructions', capabilities: grants.filter(g => g.name !== 'org.send') });
+    await runtime.configure(ctx.minion.id, ctx.minion.id, { model: 'reconfigured', instructions: 'New instructions', capabilities: grants.filter(g => g.name !== 'send') });
     assert.equal(ctx.minion.model, 'reconfigured');
     assert.equal(ctx.minion.instructions, 'New instructions');
-    assert.ok(!ctx.capabilities.some(c => c.name === 'org.send'));
+    assert.ok(!ctx.capabilities.some(c => c.name === 'send'));
     ctx.emit({ type: 'model.complete', usage: { inputTokens: 7, outputTokens: 3, totalTokens: 10 } });
     throw new Error('later model failed');
   } }));
@@ -175,7 +175,7 @@ test('model events and returned aggregate usage are not double counted', async (
   let runtime: Runtime;
   runtime = new Runtime(opts({ run: async ctx => {
     const usage = { inputTokens: 3, outputTokens: 2, totalTokens: 5 };
-    ctx.emit({ type: 'model.complete', usage }); runtime.complete(ctx.minion.id, 'done'); return { usage };
+    ctx.emit({ type: 'model.complete', usage }); runtime.send(ctx.minion.id, 'user', 'done'); return { usage };
   } }));
   await runtime.start(spec()); assert.equal((await runtime.run()).usage.totalTokens, 5);
 });
@@ -233,12 +233,12 @@ test('batch and live waits admit races with an exit but reject closing the last 
   const order: string[] = [];
   const runtime = new Runtime({ ...opts({ run: async ctx => {
     order.push(ctx.minion.name);
-    if (ctx.minion.name === 'b') await ctx.invoke('org.complete', { output: 'done' });
+    if (ctx.minion.name === 'b') await ctx.invoke('send', { to: 'user', content: 'done', yield: true });
     return { text: ctx.minion.name };
   } }), limits: { maxConcurrent: 1, maxDeadlockWakeups: 0 } });
   const root = await runtime.start(spec());
   const a = spec('a', { waitFor: ['b', 'exit'], waitMode: 'any' });
-  const b = spec('b', { waitFor: ['a'] });
+  const b = spec('b', { waitFor: ['a'], contacts: ['user'] });
   await assert.rejects(runtime.spawnTeam(root.id, [a, b, spec('exit', { waitFor: ['b'] })]), /Cyclic waitFor/);
   assert.equal(runtime.list().length, 1);
   await runtime.spawnTeam(root.id, [a, b, spec('exit')], { linkPeers: false });
@@ -257,7 +257,7 @@ test('request-time model alias remains attributed after mid-request configuratio
     const requestedModel = ctx.minion.model;
     await runtime.configure(ctx.minion.id, ctx.minion.id, { model: 'next-model' });
     ctx.emit({ type: 'model.complete', model: requestedModel, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
-    runtime.complete(ctx.minion.id, 'done'); return {};
+    runtime.send(ctx.minion.id, 'user', 'done'); return {};
   } }), telemetry: { emit: event => events.push(event) } });
   await runtime.start(spec()); await runtime.run();
   assert.equal(events.find(e => e.type === 'model.complete')?.model, 'custom');
@@ -278,25 +278,23 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
       async run(ctx) {
         if (ctx.minion.id === runtime.rootId && phase === 0) {
           phase = 1;
-          // 1. Cyclic waitFor inside spawnTeam must reject without mutating gate or spawning anyone
+          // 1. Cyclic waitFor inside spawnTeam must reject without spawning anyone
           await assert.rejects(
-            () => ctx.invoke('org.spawn_team', {
-              gate: { requiredFiles: ['should-not-stick.txt'] },
+            () => ctx.invoke('spawn_team', {
               members: [
-                { name: 'a', model: 'custom', instructions: 'a', capabilities: ['org.send'], waitFor: ['b'] },
-                { name: 'b', model: 'custom', instructions: 'b', capabilities: ['org.send'], waitFor: ['a'] },
+                { name: 'a', model: 'custom', instructions: 'a', capabilities: ['send'], waitFor: ['b'] },
+                { name: 'b', model: 'custom', instructions: 'b', capabilities: ['send'], waitFor: ['a'] },
               ],
             }),
             /Cyclic waitFor/,
           );
-          assert.equal(runtime.getGate(), undefined, 'failed org.spawn_team must not mutate acceptanceGate');
           assert.equal(runtime.list().length, 1);
 
           // 2. Same capabilities passed in opposite order must produce identical deterministic tool order
-          await ctx.invoke('org.spawn_team', {
+          await ctx.invoke('spawn_team', {
             members: [
-              { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['org.wait', 'org.send', 'org.list'], start: 'standby' },
-              { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['org.list', 'org.send', 'org.wait'], start: 'standby' },
+              { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['wait', 'send', 'members'], start: 'standby' },
+              { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['members', 'send', 'wait'], start: 'standby' },
             ],
           });
           // 3. Configure cyclic waitFor against an existing waiter must also reject cleanly
@@ -334,12 +332,12 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
         }
         if (ctx.minion.name === 'worker-b') {
           seenToolOrderB = ctx.capabilities.map(c => c.name);
-          runtime.complete(runtime.rootId, 'turn-1-done');
+          runtime.send(runtime.rootId, 'user', 'turn-1-done');
           return { text: 'b done' };
         }
         if (ctx.minion.id === runtime.rootId && phase === 1) {
           phase = 2;
-          runtime.complete(runtime.rootId, 'turn-2-done');
+          runtime.send(runtime.rootId, 'user', 'turn-2-done');
           return { text: 'turn 2 ok' };
         }
         return {};
@@ -350,7 +348,7 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
   const r1 = await runtime.run();
   assert.equal(r1.status, 'completed');
   assert.equal(r1.usage.cacheWriteInputTokens, 60);
-  assert.deepEqual(seenToolOrderA, ['org.list', 'org.send', 'org.wait']);
+  assert.deepEqual(seenToolOrderA, ['members', 'send', 'wait']);
   assert.deepEqual(seenToolOrderB, seenToolOrderA, 'tool definitions must be canonically sorted regardless of grant order');
   assert.ok(burstFlushes <= 2, `4 synchronous state mutations should coalesce into <=2 flushes, got ${burstFlushes}`);
 
@@ -375,9 +373,10 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
           command: 'npm run check:root',
         });
         const sub = await runtime.spawn(ctx.minion.id, spec('sub-lead', {
+          contacts: ['user'],
           capabilities: [
-            { name: 'org.spawn', delegable: true },
-            { name: 'org.complete', delegable: true },
+            { name: 'spawn', delegable: true },
+            { name: 'send', delegable: true },
           ],
         }));
         // Spawn 35 standby leaves to prove default maxMinions=0 does not cut off at 32
@@ -393,26 +392,9 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
           start: 'standby',
           initialMessage: undefined,
           capabilities: [],
-        }), {
-          gate: {
-            requiredFiles: ['sub-out.md'],
-            protectedDigests: { 'locked.json': 'sha-tampered-later', 'sub-lock.json': 'sha-sub-1' },
-            command: 'npm run check:sub',
-          },
-        });
-        const merged = runtime.getGate();
-        assert.deepEqual(merged?.requiredFiles, ['root-spec.md', 'sub-out.md'], 'sub-manager gate must compose with root gate');
-        assert.equal(merged?.command, 'npm run check:root && npm run check:sub');
-        assert.equal(merged?.protectedDigests?.['locked.json'], 'sha-root-1', 'root baseline digest must not be overwritten');
-        assert.equal(merged?.protectedDigests?.['sub-lock.json'], 'sha-sub-1');
-
-        // Sub-lead clearing its own gate leaves root gate intact
-        runtime.setGate(ctx.minion.id, null);
-        const afterSubClear = runtime.getGate();
-        assert.deepEqual(afterSubClear?.requiredFiles, ['root-spec.md']);
-        assert.equal(afterSubClear?.command, 'npm run check:root');
-
-        runtime.complete(ctx.minion.id, 'composed-ok');
+        }));
+        assert.deepEqual(runtime.getGate()?.requiredFiles, ['root-spec.md']);
+        runtime.send(ctx.minion.id, 'user', 'composed-ok');
         return {};
       }
       return {};
@@ -464,49 +446,46 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
         if (ctx.minion.id === runtime.rootId) {
           rootWake++;
           if (rootWake === 2) {
-            runtime.complete(ctx.minion.id, 'strict-org-ok');
+            runtime.send(ctx.minion.id, 'user', 'strict-org-ok');
             return {};
           }
-          // 1. cap.activate with names:[] alongside bundle
-          const act = await ctx.invoke('cap.activate', { bundle: 'demo', names: [] }) as { activated: Array<{ name: string }> };
+          // 1. activate_tools with names:[] alongside bundle
+          const act = await ctx.invoke('activate_tools', { bundle: 'demo', names: [] }) as { activated: Array<{ name: string }> };
           assert.deepEqual(act.activated.map(a => a.name), ['demo.tool']);
 
-          // 2. org.spawn_team with directory in seedFiles reports clear directory error (not raw EISDIR)
+          // 2. spawn_team with directory in seedFiles reports clear directory error (not raw EISDIR)
           await assert.rejects(
-            () => ctx.invoke('org.spawn_team', {
+            () => ctx.invoke('spawn_team', {
               seedFiles: ['docs'],
-              members: [{ name: 'bad', model: 'm', instructions: 'x', capabilities: ['org.send'] }],
+              members: [{ name: 'bad', model: 'm', instructions: 'x', capabilities: ['send'] }],
             }),
             /Cannot read directory "docs"/,
           );
 
-          // 3. org.spawn_team with strict-filled gate (empty command:"", empty arrays, protectedPaths set) + blank optional member fields
-          await ctx.invoke('org.spawn_team', {
+          // 3. spawn_team with blank optional member fields
+          await ctx.invoke('spawn_team', {
             brief: '',
             sharedCapabilities: [],
             seedFiles: [],
-            gate: { clear: false, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: ['docs/gdd.md'] },
             linkPeers: true,
             stepBack: false,
             members: [
-              { name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.send'], manager: '', start: '', waitMode: '', initialMessage: '', contacts: [], waitFor: [], writablePaths: ['docs/'] },
+              { name: 'w1', model: 'm', instructions: 'work', capabilities: ['send'], manager: '', start: '', waitMode: '', initialMessage: '', contacts: [], waitFor: [], writablePaths: ['docs/'] },
             ],
           });
-          assert.deepEqual(runtime.getGate()?.protectedPaths, ['docs/gdd.md']);
 
           try {
-            // 4. Wait until w1 is actively running, then org.configure with strict-filled placeholders (blank name/model/instructions, waitFor:[], waitMode:'all', gate.clear:true)
+            // 4. Wait until w1 is actively running, then configure with strict-filled placeholders
             await workerRunning;
-            const updated = await ctx.invoke('org.configure', {
+            const updated = await ctx.invoke('configure', {
               targetId: 'w1',
-              gate: { clear: true, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: [] },
               patch: {
                 name: '',
                 model: '',
                 instructions: '',
                 initialMessage: '',
                 brief: 'Updated brief',
-                capabilities: ['org.send', 'org.list'],
+                capabilities: ['send', 'members'],
                 writablePaths: ['docs/', 'src/'],
                 waitFor: [],
                 waitMode: 'all',
@@ -515,24 +494,16 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
             assert.equal(updated.name, 'w1');
             assert.equal(updated.model, 'm');
             assert.deepEqual(updated.writablePaths, ['docs/', 'src/']);
-            assert.ok(updated.capabilities.includes('org.list'));
-            assert.equal(runtime.getGate(), undefined, 'gate.clear:true must clear gate even with empty sibling fields');
+            assert.ok(updated.capabilities.includes('members'));
 
             // 5. Real waitFor on a running minion must still reject
             await assert.rejects(
-              () => ctx.invoke('org.configure', { targetId: 'w1', patch: { waitFor: [runtime.rootId] } }),
+              () => ctx.invoke('configure', { targetId: 'w1', patch: { waitFor: [runtime.rootId] } }),
               /Cannot set waitFor on running minion/,
             );
 
-            // 6. All-empty placeholder gate on org.configure is a no-op (does not throw)
-            await ctx.invoke('org.configure', {
-              targetId: 'w1',
-              gate: { clear: false, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: [] },
-              patch: { brief: 'Still works' },
-            });
-
-            // 7. org.wait with minionIds:[] and mode:'' defaults to waiting on active direct child w1
-            const waited = await ctx.invoke('org.wait', { minionIds: [], mode: '' }) as { waiting: boolean; pending: string[] };
+            // 6. wait with minionIds:[] and mode:'' defaults to waiting on active direct child w1
+            const waited = await ctx.invoke('wait', { minionIds: [], mode: '' }) as { waiting: boolean; pending: string[] };
             assert.equal(waited.waiting, true, 'empty minionIds:[] should fall back to direct children');
             assert.equal(waited.pending.length, 1);
           } finally {
@@ -551,7 +522,7 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
   });
   const rootCaps = [
     ...grants,
-    { name: 'cap.activate', delegable: true },
+    { name: 'activate_tools', delegable: true },
     { name: 'demo.tool', delegable: true, deferred: true },
   ];
   await runtime.start(spec('root', { capabilities: rootCaps }));
@@ -600,12 +571,12 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
                 model: 'custom',
                 instructions: 'Manage peers, expand scope if needed, and deliver',
                 waitFor: ['peer-a', 'peer-b'],
+                contacts: ['user'],
                 capabilities: [
-                  { name: 'org.configure', delegable: false },
-                  { name: 'org.send', delegable: true },
-                  { name: 'org.list', delegable: true },
-                  { name: 'org.wait', delegable: false },
-                  { name: 'org.complete', delegable: false },
+                  { name: 'configure', delegable: false },
+                  { name: 'send', delegable: true },
+                  { name: 'members', delegable: true },
+                  { name: 'wait', delegable: false },
                   { name: 'ext.alpha', delegable: true, deferred: true },
                 ],
               },
@@ -626,24 +597,24 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
           assert.equal(before.parentId, ctx.minion.id);
           assert.ok(!before.contacts?.includes(runtime.rootId!), 'peer managed by peer-coord should not auto-connect to root');
 
-          // Additive org.configure expands capabilities (upgrading delegable + bundle), writablePaths, and contacts without losing existing grants
-          const expanded = await ctx.invoke('org.configure', {
+          // Additive configure expands capabilities (upgrading delegable + bundle), writablePaths, and contacts without losing existing grants
+          const expanded = await ctx.invoke('configure', {
             targetId: 'peer-a',
             patch: {
-              addCapabilities: ['org.list', { name: 'org.send', delegable: true }, 'bundle:ext'],
+              addCapabilities: ['members', { name: 'send', delegable: true }, 'bundle:ext'],
               addWritablePaths: ['src/shared/'],
               addContacts: ['peer-b'],
             },
           }) as { capabilities: string[]; delegable?: string[]; writablePaths?: string[]; contacts: string[] };
-          assert.ok(expanded.capabilities.includes('org.send'));
-          assert.ok(expanded.capabilities.includes('org.list'));
+          assert.ok(expanded.capabilities.includes('send'));
+          assert.ok(expanded.capabilities.includes('members'));
           assert.ok(expanded.capabilities.includes('ext.alpha'));
-          assert.ok(expanded.delegable?.includes('org.send'), 'addCapabilities must upgrade delegable flag');
+          assert.ok(expanded.delegable?.includes('send'), 'addCapabilities must upgrade delegable flag');
           assert.deepEqual(expanded.writablePaths, ['src/a/', 'src/shared/']);
           assert.ok(expanded.contacts.includes(runtime.get('peer-b').id));
 
           // Unrestricted peer-b remains unrestricted when addWritablePaths is called
-          const stillUnrestricted = await ctx.invoke('org.configure', {
+          const stillUnrestricted = await ctx.invoke('configure', {
             targetId: 'peer-b',
             patch: { addWritablePaths: ['src/b/'] },
           }) as { writablePaths?: string[] };
@@ -651,15 +622,15 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
 
           // Reject conflicting full + additive fields, but tolerate empty additive strict placeholders
           await assert.rejects(
-            () => ctx.invoke('org.configure', { targetId: 'peer-a', patch: { capabilities: ['org.send'], addCapabilities: ['org.list'] } }),
+            () => ctx.invoke('configure', { targetId: 'peer-a', patch: { capabilities: ['send'], addCapabilities: ['members'] } }),
             /not both/,
           );
-          await ctx.invoke('org.configure', {
+          await ctx.invoke('configure', {
             targetId: 'peer-a',
             patch: { writablePaths: ['src/a/'], addWritablePaths: [], addCapabilities: [], addContacts: [] },
           });
 
-          await ctx.invoke('org.complete', { output: 'peer-crew-delivered' });
+          await ctx.invoke('send', { to: 'user', content: 'peer-crew-delivered', yield: true });
           return {};
         }
         return {};

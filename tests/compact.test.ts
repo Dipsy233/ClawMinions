@@ -204,30 +204,30 @@ test('unknown window recovers once from overflow and never repeats unchanged inp
 
 test('runtime persists compact state across hydrate and clears it with history reset', async () => {
   let snapshot: JsonObject = {};
-  const capabilities = [...createOrgCapabilities(), { name: 'org.restore', description: '', parameters: {}, execute: async () => ({}) }];
+  const capabilities = [...createOrgCapabilities(), { name: 'restore', aliases: ['org.restore'], description: '', parameters: {}, execute: async () => ({}) }];
   const runner = new LlmRunner({ contextWindowTokens: () => 32000, complete: async req => req.summaryTokens ? reply('saved summary') : {
-    message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'org.ask_user', arguments: '{"question":"continue?"}' }] }, usage,
+    message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?","yield":true}' }] }, usage,
   } });
   const runtime = new Runtime({ workspace: '.', capabilities, persistState: state => { snapshot = state; },
     runner: { run: ctx => runner.run({ ...ctx, history: history() }) } });
-  await runtime.start({ name: 'one', instructions: 'work', model: 'm', capabilities: ['org.ask_user', 'org.restore', 'org.list'].map(name => ({ name, delegable: true })) });
-  assert.equal((await runtime.run()).status, 'waiting');
+  await runtime.start({ name: 'one', instructions: 'work', model: 'm', capabilities: ['send', 'restore', 'members'].map(name => ({ name, delegable: true })) });
+  assert.equal((await runtime.run()).status, 'completed');
   let checked = false;
   const resumed = Runtime.hydrate(JSON.parse(JSON.stringify(snapshot)), { workspace: '.', capabilities, runner: { async run(ctx) {
     const id = ctx.minion.id;
     if (!checked) {
       assert.equal(restoreCompact(ctx.history, ctx.minion.compact)?.summary, 'saved summary');
-      assert.doesNotMatch(JSON.stringify(await ctx.invoke('org.list', { id })), /saved summary/);
+      assert.doesNotMatch(JSON.stringify(await ctx.invoke('members', { id })), /saved summary/);
       checked = true;
       resumed.resetHistory(id, id, 'retry');
       return { history: ctx.history, compact: ctx.minion.compact };
     }
     assert.equal(ctx.minion.compact, undefined);
     assert.equal(ctx.history.length, 0);
-    resumed.askUser(id, 'done?');
+    await ctx.invoke('send', { to: 'user', content: 'done', yield: true });
     return {};
   } } });
-  assert.equal((await resumed.continueRun('yes')).status, 'waiting');
+  assert.equal((await resumed.continueRun('yes')).status, 'completed');
   assert.ok(checked);
   assert.equal(resumed.list()[0]!.compact, undefined);
 });
