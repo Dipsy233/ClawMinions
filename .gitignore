@@ -33,4 +33,6 @@ Thumbs.db
 
 # Local agent notes and temp workspace
 AGENT.md
+AGENTS.md
+.pi/
 tmp/

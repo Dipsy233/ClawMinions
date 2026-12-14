@@ -17,8 +17,8 @@
 - **船队协同编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `org.spawn_team` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，再按成员追加能力；同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、下游点对点返工闭环（`org.send` + `org.wait`）与 `stepBack` 休眠。入口无需中转结果：持有 `org.complete` 的成员可直接向用户交付。
 - **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；本地通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
 - **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写、可选 `git-shadow` 零重复拷贝快照回退，以及绑定在 `org.complete` 上的 `AcceptanceGate` 客观验收门禁。
-- **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openaichat`、`openairesponses`、`anthropicmessages`、`google-gemini` 四种原生协议，支持可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
-- **开箱即用的终端体验与诊断**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令`、多行粘贴折叠、中英文及多套配色主题），支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
+- **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini` 四种原生协议，支持可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
+- **开箱即用的终端、桌面端与诊断工具**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令`、多行粘贴折叠、中英文及多套配色主题）、基于 **Tauri v2 + React 19** 的独立桌面端前端（[desktop/README.md](desktop/README.md)，支持图形化模型配置中心、按目录分组的会话栏、`/` 斜杠命令、产物预览/Diff/追溯抽屉与免 Key 交互演示），并支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
 
 ```mermaid
 flowchart TB
@@ -140,7 +140,7 @@ clawminions trace latest --html report.html
 
 ## 当前边界与限制
 
-- **仅提供 CLI / TUI 与 TypeScript SDK**：当前不包含内置实时 Web UI（提供离线 HTML 泳道报告 `trace --html`）。
+- **提供 CLI / TUI、桌面端前端与 TypeScript SDK**：核心包提供 CLI / TUI 与 TypeScript SDK，并配套 [`desktop/`](desktop/README.md) 独立 **Tauri v2 桌面端应用**（通过 NDJSON 桥接 `CliTuiHost`；仍不内置托管浏览器 Web UI 服务或远程多租户调度，提供离线 HTML 泳道报告 `trace --html`）。
 - **编排软边界而非 OS 沙箱**：能力授权与 `writablePaths` 用于降低上下文噪音和避免并发写冲突，不替代操作系统或容器级权限隔离；`workspace.shell` 与外部网络副作用无法通过文件快照撤销。
 - **原生四大模型协议 + 插件扩展**：内置 `OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议；其余私有协议或外部 CLI 执行器可通过 `ClawPlugin` 注册自定义 `ModelAdapter` 或 `Runner`。
 
@@ -154,5 +154,5 @@ clawminions trace latest --html report.html
 - [模块参考](docs/reference/CORE.md)：[Core 运行时](docs/reference/CORE.md) · [模型与工具循环](docs/reference/MODELS.md) · [工作区与快照](docs/reference/WORKSPACE_SNAPSHOTS.md) · [终端界面](docs/reference/TUI.md)。
 - [当前实现契约](docs/IMPLEMENTATION_CONTRACT.md)：跨模块接口约定与验收命令。
 - [离线机制演示与实验](experiments/README.md)：确定性离线机制验证与真实模型任务卡片。
-- [Agent 协作总纲（AGENTS.md）](AGENTS.md)：项目设计理念、架构红线、文档路由与验证规范。
+- [桌面端说明（Tauri v2）](desktop/README.md)：Tauri v2 + React 19 桌面端打包与使用指南。
 - [变更日志](CHANGELOG.md)：各版本迭代记录。

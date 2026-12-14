@@ -18,7 +18,7 @@ Give a goal to the initial entry node (Root Minion / First Mate), and it decides
 - **Event-Driven & Low-Overhead Scheduling**: Minions wake only on mailbox messages and consume zero tokens while idle. Preserves static `messages[0]` system prefixes and fixed-stride wire folding for cloud KV prefix caching; **cache hit rates and cost estimates strictly reflect cloud API usage metrics**, with optional cache-weighted token budgets (`cachedInputTokens × 0.2`).
 - **Zero-Copy Isolation & Lightweight Recovery**: Per-minion `writablePaths` boundaries and optimistic concurrency conflict detection (`WorkspaceTracker` CAS), atomic temp-file writes, optional `git-shadow` zero-duplicate-copy snapshots, and objective `AcceptanceGate` checks on `org.complete`.
 - **Multi-Protocol Models & Modular Plugins**: Zero-dependency streaming SSE adapter natively supporting `openai-chat`, `openai-responses`, `anthropic-messages`, and `google-gemini` (mixable per alias inside a single `models` profile, with custom `headers`, thinking parameters, opt-in pricing, and secret redaction), lazy `stdio` / HTTP MCP bridge, on-demand `SKILL.md` skills, and `ClawPlugin` hot-reloading (`/reload`).
-- **Out-of-the-Box TUI & Diagnostics**: Zero-dependency interactive TUI (`inline` conversation stream + `--dashboard` 4-panel view, `/` commands, `@file` completion, `!command` shell shortcuts, multi-line paste folding, `en`/`zh` × `ship`/`plain` packs, and themes), cross-process `resume`, and offline concurrency Gantt reports via `trace --html`.
+- **Out-of-the-Box TUI, Desktop App & Diagnostics**: Zero-dependency interactive TUI (`inline` conversation stream + `--dashboard` 4-panel view, `/` commands, `@file` completion, `!command` shell shortcuts, multi-line paste folding, `en`/`zh` × `ship`/`plain` packs, and themes), optional **Tauri v2 + React 19 Desktop App** ([desktop/README.md](desktop/README.md)) with visual model profile manager, directory-grouped sessions rail, slash commands, live file diff/preview drawer, and built-in demo, cross-process `resume`, and offline concurrency Gantt reports via `trace --html`.
 
 ```mermaid
 flowchart TB
@@ -140,7 +140,7 @@ Each run records structured events (`events.jsonl`), human-readable logs (`run.l
 
 ## Current Scope & Limitations
 
-- **CLI / TUI & TypeScript SDK Only**: No built-in live Web UI (offline concurrency swimlane reports are provided via `trace --html`).
+- **CLI / TUI, Tauri Desktop App & TypeScript SDK**: Core package ships CLI/TUI and TypeScript SDK, paired with a standalone **Tauri v2 desktop frontend** under [`desktop/`](desktop/README.md) (communicating with `CliTuiHost` over NDJSON; no standalone hosted browser Web UI server or remote multi-tenant scheduler, while offline concurrency swimlane reports are provided via `trace --html`).
 - **Soft Orchestration Boundaries, Not an OS Sandbox**: Capability grants and `writablePaths` reduce context noise and prevent concurrent write conflicts, but do not replace OS or container isolation; `workspace.shell` and external network side effects cannot be rolled back by file snapshots.
 - **4 Native Protocols + Plugin Extensibility**: `OpenAIAdapter` natively supports `openai-chat` (default), `openai-responses`, `anthropic-messages`, and `google-gemini` over HTTP/SSE; custom protocols or external CLI runners can be wired via `ClawPlugin` (`ModelAdapter` / `Runner`).
 
@@ -154,6 +154,6 @@ Each run records structured events (`events.jsonl`), human-readable logs (`run.l
 - [Module References](docs/reference/CORE.md): [Core Runtime](docs/reference/CORE.md) · [Models & Tool Loop](docs/reference/MODELS.md) · [Workspace & Snapshots](docs/reference/WORKSPACE_SNAPSHOTS.md) · [TUI](docs/reference/TUI.md).
 - [Implementation Contract](docs/IMPLEMENTATION_CONTRACT.md): Cross-module invariants and verification commands.
 - [Offline Demos & Experiments](experiments/README.md): Deterministic offline checks and real-model task cards.
-- [AGENTS.md](AGENTS.md): Design philosophy, architectural red lines, doc routing, and verification guidelines.
+- [Desktop App Guide](desktop/README.md): Tauri v2 + React 19 desktop frontend build, packaging, and usage.
 - [CHANGELOG.md](CHANGELOG.md): Release history.
 - [LICENSE](LICENSE): MIT License.

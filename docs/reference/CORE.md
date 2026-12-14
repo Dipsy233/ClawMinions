@@ -40,7 +40,7 @@ new Runtime({
 })
 ```
 
-`Runtime` 实现 `RuntimePort`（另提供宿主级 `getLimits()` 与交互轮次间热更新 `updateConfig({ defaultModel?, validModels?, modelHints?, availableSkills?, limits? })`）：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec, options?)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
+`Runtime` 实现 `RuntimePort`（另提供宿主级 `getLimits()` 与交互轮次间热更新 `updateConfig({ defaultModel?, validModels?, modelHints?, availableSkills?, limits? })`）：`rootId`、`list()`、`get(id)`、`spawn(actorId, spec, options?)`、`spawnTeam(actorId, specs, options?)`、`configure(actorId, targetId, patch, options?)`、`retire(actorId, targetId, options?) → RetireResult`、`connect(actorId, leftId, rightId)`、`send(fromId, toId, content, metadata?, options?)`、`sendFromUser(content, targetId?)`、`wait(actorId, minionIds?, mode?)`、`getGate()`、`setGate(actorId, gate)`、`askUser(actorId, question)`、`complete(actorId, output)`、`resetHistory(actorId, targetId, lesson)`、`activateCapabilities(actorId, selector)`。
 
 只能 `start(spec)` 一次。它验证 spec（含可选 `validModels` 校验）、展开 `bundle:<name>` 授权，创建唯一初始 minion（没有 `parentId`），发出带 `{goal, limits}` 的 `runtime.start` 与根成员的 `minion.spawn`（`parentId: null`，含 `name`/`capabilities`/`instructionsPreview`），并投递一条 `user` 初始消息：`initialMessage` 或 `Begin the task described in your instructions.`。根与子使用同一种 Minion 类型和运行机制，可各自选择不同模型；差异仅来自根的初始状态。初始 spec 不能带 contacts，因为此时没有已知端点。
 

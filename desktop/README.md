@@ -1,6 +1,6 @@
 # ClawMinions Desktop (Tauri v2)
 
-ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用暖炭暗色主题与颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择、高级参数折叠）以及实时多成员协同界面。
+ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6**，采用暖炭暗色主题与颜文字头像，内置图形化模型配置中心（本机目录扫描、拉取上游 `/models`、可搜索下拉选择与批量勾选导入、高级参数折叠）、按目录分组的会话侧栏、`/` 斜杠命令以及实时多成员协同界面；底层通过 [`bridge/server.mjs`](bridge/server.mjs) 挂载 `CliTuiHost` 与生产 CLI 通信。
 
 ---
 
@@ -30,7 +30,7 @@ npm run package:installer  # 生成 NSIS 安装程序 + 绿色便携版
 
 打包完成后产物位于仓库 `release/` 目录：
 - **可直接双击运行目录**：`release/clawminions-desktop-windows-x64/ClawMinions.exe`
-- **压缩发行包**：`release/clawminions-desktop-v0.1.0-windows-x64.zip`
+- **压缩发行包**：`release/clawminions-desktop-v0.1.0-windows-x64.zip`（轻量模式 `-Slim` / `package:slim` 为 `clawminions-desktop-v0.1.0-windows-x64-slim.zip`，macOS/Linux 为 `.tar.gz`；传 `-NoArchive` 可跳过打包）
 - **系统安装包**（传 `-Installer` 时）：`release/ClawMinions_0.1.0_x64-setup.exe`
 
 ---
@@ -44,11 +44,11 @@ npm run package:installer  # 生成 NSIS 安装程序 + 绿色便携版
    - 查看本机目录（`~/.clawminions/models` 与 `<工作区>/.clawminions/models`）已有的配置，或点击 **「+ 添加配置」**。
    - 填写配置名称、接口格式（`OpenAI Chat` / `OpenAI Responses` / `Anthropic Messages` / `Google Gemini`）、Base URL 与 API Key，点击 **「获取模型列表」** 即可自动拉取上游可用模型，在下拉框中搜索选择或批量勾选导入。
    - 点击 **「保存并启用」** 即写入本机目录并实时生效。
-3. **选择工作区并下达任务**
-   - 点击顶栏左上角目录名称可弹出系统文件夹选择器切换任意项目目录。
-   - 在底部输入框输入任务目标，按 `Enter` 启动团队（`Shift+Enter` 换行）。
-   - 运行中可在左侧「成员列表」查看 `总包`、`团队群聊`、各成员详情、`文件变更` 与 `统计`；点击右上角 **「产物」** 展开右侧抽屉查看 `预览 / 变更 / 追溯` 并可导出 HTML 甘特报告。
-   - 点击底部 **「Demo」** 可随时切换至内置的 v6.2 六阶段交互演示（无需 API Key）。
+3. **选择工作区、会话管理与下达任务**
+   - 点击顶栏项目目录按钮（或输入 `/workspace`）可弹出系统文件夹选择器切换任意项目目录；点击左上角菜单按钮（或输入 `/sessions`）可展开按目录分组的历史会话侧栏。
+   - 在底部输入框输入任务目标，按 `Enter` 启动团队（`Shift+Enter` 换行）；输入 `/` 可呼出命令菜单（支持 `/model`、`/budget`、`/new`、`/resume`、`/stop`、`/workspace`、`/sessions`、`/crew`、`/group`、`/stats`、`/files`、`/preview`、`/trace`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/demo`、`/help` 等）。
+   - 运行中可在左侧「成员列表」查看 `总包`、`团队群聊`、各成员详情、`文件变更` 与 `统计`；点击右上角 **「产物」** 展开右侧抽屉查看 `预览 / 变更 / 追溯` 并可导出离线 HTML 甘特报告。
+   - 点击底部 **「Demo」**（或输入 `/demo`）可随时切换至内置的 v6.2 六阶段交互演示（无需 API Key）。
 
 ---
 

@@ -60,7 +60,7 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | `priorUsage` / `cumulativeUsage` | 跨进程 `resume` 未完成运行（`waiting` / `stopped`）时记录前置累计 `priorUsage` 及合并后的全任务 `cumulativeUsage` |
 | `lastRequestUsage` | 最近一次非错误且 `inputTokens > 0` 的模型请求 `Usage` 快照，供 CLI `Summary` 行与前端展示 `本轮%/整轮%`（最新单次请求命中率 / 整轮累计命中率，如 `98%/88%`） |
 | `byMinion` / `byModel` | 按事件成员 / 模型别名拆分上述 `usage`；缺相应键时不生成分组 |
-| `promptCharacters` | 累加 `event.data.promptCharacters`（每次成功响应对应请求中 `message.content` 长度之和） |
+| `promptCharacters` | 累加 `event.data.promptCharacters`（每次成功响应对应请求中消息文本字符之和——有 `contentParts` 时取文本部分，否则取 `content`——加上 `toolCalls` 的 `arguments` 字符数） |
 | `toolDescriptionCharacters` | 累加 `event.data.toolDescriptionCharacters`（每次成功响应对应能力定义 `JSON.stringify` 长度之和） |
 | `pricingConfigured` | 本次运行涉及的模型别名是否均已在 `models` 配置中设置了 `inputCostPerMillion` 与 `outputCostPerMillion` |
 | `estimatedCost` | 当 `pricingConfigured` 为 `true` 时按云端返回的未缓存输入、缓存命中（`cachedInputCostPerMillion`，缺省回退 `inputCostPerMillion`）、缓存写入（`cacheWriteCostPerMillion`，缺省回退 `inputCostPerMillion`）与输出单价累加美元估算值；未设置价格时为 `null`（CLI 摘要显示 `cost -`，TUI 统计面板显示 `未设置`） |
