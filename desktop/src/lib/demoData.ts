@@ -1,0 +1,163 @@
+/**
+ * Built-in 6-phase interactive demonstration modeled directly on desktop_prototype_v6.2.html.
+ * Lets users inspect the complete multi-agent UX immediately without configuring API keys,
+ * and toggle seamlessly between Demo mode and Live ClawMinions workspaces.
+ */
+
+export interface DemoMember {
+  id: number;
+  name: string;
+  root: boolean;
+  face: string;
+  cls: string;
+  color: string;
+  model: string;
+  paths: string;
+  role: string;
+}
+
+export const DEMO_CREW: DemoMember[] = [
+  { id: 0, name: '总包', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', role: '分解目标、组队协调并向你交付' },
+  { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
+  { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', role: '修复窄屏导航溢出并接入主题开关' },
+  { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
+];
+
+export const DEMO_PHASES = ['① 需求', '② 组队', '③ 首版', '④ 问你', '⑤ 验证', '⑥ 交付'] as const;
+export const DEMO_TIMES = ['00:00', '00:14', '01:02', '01:28', '01:46', '02:04'] as const;
+export const DEMO_TOKENS = ['0', '3.4k', '12.6k', '16.7k', '19.2k', '23.8k'] as const;
+export const DEMO_GOAL = '给官网加个暗色模式，默认跟随系统，也能手动切换。顺便修一下手机上的导航。';
+export const DEMO_CHOICES = ['收起品牌文字', '开关放进菜单'] as const;
+
+export const DEMO_STATES: readonly (readonly string[])[] = [
+  ['阅读项目结构', '正在组队', '空闲 · 团队干活中', '等你回复', '已转交你的选择', '空闲 · 已交付'],
+  ['', '读取 styles/tokens.css', '已写入 tokens.css', '等待导航定稿', '核对主题切换', '已完成'],
+  ['', '检查 Nav.tsx 结构', '已写入 Nav.tsx', '等待你的选择', '更新 Nav.tsx', '已完成'],
+  ['', '等待首版就绪', '检查 320px 布局', '发现菜单溢出 12px', '运行 npm test', '12 项通过'],
+];
+
+export const DEMO_FILES = [
+  { name: 'tokens.css', owner: 1, dir: 'src/styles/', op: 'M' as const },
+  { name: 'Nav.tsx', owner: 2, dir: 'src/components/', op: 'M' as const },
+  { name: 'ThemeToggle.tsx', owner: 1, dir: 'src/components/', op: 'A' as const },
+];
+
+export function isDemoWorking(step: number, i: number): boolean {
+  if (step === 0) return i === 0;
+  if (step === 1) return i === 1 || i === 2;
+  if (step === 2) return i === 3;
+  if (step === 3) return false;
+  if (step === 4) return i === 2 || i === 3;
+  return false;
+}
+
+export function getDemoMessages(step: number, answerText: string): Array<[number, number, number, string, string]> {
+  const all: Array<[number, number, number, string, string]> = [
+    [1, 0, 1, '00:14', '做两套颜色变量和主题开关，把组件接口发给 nav。'],
+    [1, 0, 2, '00:15', '修复移动端导航，接入 theme 的开关。'],
+    [1, 0, 3, '00:16', '等首版就绪后检查窄屏布局和主题切换。'],
+    [2, 1, 2, '00:48', '开关做好了，直接引入 ThemeToggle 就行，它自己持久化用户选择。'],
+    [2, 2, 3, '01:02', '抽屉菜单接好了。请帮我检查一下 320px 最窄屏。'],
+    [3, 3, 2, '01:18', '320px 下品牌全称和两个按钮挤在一起，菜单按钮超出右边界 12px。'],
+    [3, 2, 0, '01:22', '有两个方案：收起品牌文字，或者把主题开关移进菜单。'],
+    [4, 0, 2, '01:29', `用户选择：${answerText}`],
+    [4, 2, 3, '01:43', '导航已更新，请复测。'],
+    [5, 3, 0, '02:01', '320、375 和 768px 均无横向溢出，12 项测试全部通过。'],
+  ];
+  return all.filter((a) => a[0] <= step);
+}
+
+export function getDemoPatch(idx: number, step: number, opted: number): string[] {
+  const patches: string[][] = [
+    [
+      ' :root {',
+      '-  --bg: #faf6ed;',
+      '+  --bg: #faf6ed; color-scheme: light;',
+      ' }',
+      '+[data-theme="dark"] {',
+      '+  --bg: #161b21;',
+      '+  --fg: #f4eee3;',
+      '+  color-scheme: dark;',
+      '+}',
+    ],
+    [
+      ' <nav>',
+      '   <Logo />',
+      '-  <Wordmark />',
+      step >= 4 && !opted ? '+  {!compact && <Wordmark />}' : '+  <Wordmark />',
+      ...(step >= 4 && opted
+        ? ['+  <Menu>', '+    <ThemeToggle />', '+  </Menu>']
+        : ['+  <ThemeToggle />', '+  <Menu />']),
+      ' </nav>',
+    ],
+    [
+      '+export function ThemeToggle() {',
+      '+  const { dark, toggle } = useTheme()',
+      '+  return (',
+      '+    <button onClick={toggle} aria-label="切换主题">',
+      '+      {dark ? <Sun /> : <Moon />}',
+      '+    </button>',
+      '+  )',
+      '+}',
+    ],
+  ];
+  return patches[idx] ?? patches[0]!;
+}
+
+export const DEMO_MEMBER_LOGS: ReadonlyArray<ReadonlyArray<[number, string, string, number?]>> = [
+  [
+    [0, '00:00', '读取 README.md, package.json'],
+    [1, '00:14', 'org.spawn_team · 创建 theme, nav, check'],
+    [3, '01:28', 'org.ask_user · 询问窄屏布局方案'],
+    [5, '02:04', 'org.complete · 提交交付'],
+  ],
+  [
+    [1, '00:20', '读取 src/styles/tokens.css'],
+    [2, '00:36', '✎ M src/styles/tokens.css', 0],
+    [2, '00:46', '✎ A src/components/ThemeToggle.tsx', 2],
+    [4, '01:44', '核对主题切换状态'],
+  ],
+  [
+    [1, '00:25', '读取 src/components/Nav.tsx'],
+    [2, '01:00', '✎ M src/components/Nav.tsx', 1],
+    [4, '01:42', '✎ M src/components/Nav.tsx', 1],
+  ],
+  [
+    [2, '01:04', '检查 320px 窄屏布局'],
+    [4, '01:46', '运行 npm test'],
+    [5, '01:58', '✓ 12 passed · 0 failed'],
+  ],
+];
+
+export function buildRidgelineLandscapeSvg(light: boolean): string {
+  let seed = 291;
+  const rand = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const colors = light
+    ? ['#b4d1ce', '#f7dba2', '#ffd08f', '#e5ae78', '#bb8063', '#785854', '#463e41', '#212d31']
+    : ['#243753', '#936076', '#fba06f', '#ffd78a', '#bf7368', '#804f61', '#40354c', '#182533'];
+  let svg = `<svg viewBox="0 0 360 300" preserveAspectRatio="xMidYMid slice"><defs><linearGradient id="sky-${light ? 'l' : 'd'}" x2="0" y2="1"><stop stop-color="${colors[0]}"/><stop offset=".31" stop-color="${colors[1]}"/><stop offset=".52" stop-color="${colors[2]}"/><stop offset="1" stop-color="${colors[3]}"/></linearGradient></defs><path fill="url(#sky-${light ? 'l' : 'd'})" d="M0 0H360V300H0z"/>`;
+  if (!light) {
+    for (let i = 0; i < 60; i++) {
+      svg += `<circle cx="${(rand() * 360).toFixed(1)}" cy="${(rand() * 90).toFixed(1)}" r="${(rand() * 0.85).toFixed(2)}" fill="#fff6d8" opacity=".65"/>`;
+    }
+  }
+  svg += '<circle cx="244" cy="95" r="34" fill="#fff2bd"/>';
+  const peaks = [
+    [119, 100, 109, 83, 107, 109, 124, 111, 126, 134, 123, 145, 132, 112, 123, 90, 102, 81, 93],
+    [134, 122, 134, 118, 99, 77, 97, 117, 119, 144, 141, 152, 145, 137, 123, 119, 119, 136, 122],
+    [123, 146, 149, 161, 151, 168, 179, 175, 186, 192, 180, 175, 161, 151, 149, 130, 139, 122, 116],
+    [162, 167, 183, 184, 195, 210, 203, 214, 225, 221, 212, 207, 189, 179, 176, 160, 162, 140, 128],
+    [180, 199, 216, 224, 238, 244, 256, 263, 267, 247, 246, 224, 216, 209, 199, 207, 187, 176, 153],
+  ];
+  const fills = [...colors.slice(4), '#101b24'];
+  peaks.forEach((p, k) => {
+    let d = 'M0 300';
+    for (let x = 0; x < 360; x += 2) {
+      const n = Math.floor(x / 20);
+      const y = p[n]! + ((p[n + 1]! - p[n]!) * (x % 20)) / 20 + rand() * 3;
+      d += `L${x} ${y | 0}`;
+    }
+    svg += `<path fill="${fills[k]}" d="${d}L360 ${p[18]}V300Z"/>`;
+  });
+  return `${svg}</svg>`;
+}

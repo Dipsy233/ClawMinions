@@ -1,0 +1,191 @@
+import type { Prices, RawEvent } from '@claw-tui/adapter/raw-event';
+
+export type ModelProtocol =
+  | 'openai-chat'
+  | 'openai-responses'
+  | 'anthropic-messages'
+  | 'google-gemini';
+
+export interface ModelAliasEntry {
+  model?: string;
+  protocol?: string;
+  description?: string;
+  baseUrl?: string;
+  apiKey?: string;
+  apiKeyEnv?: string;
+  contextWindowTokens?: number;
+  maxTokens?: number;
+  thinkingLevel?: string;
+  thinkingField?: string;
+  stream?: boolean;
+  headers?: Record<string, string>;
+  requestOptions?: Record<string, unknown>;
+  inputCostPerMillion?: number;
+  cachedInputCostPerMillion?: number;
+  cacheWriteCostPerMillion?: number;
+  outputCostPerMillion?: number;
+}
+
+export interface ModelProfileInfo {
+  id: string;
+  name: string;
+  description?: string;
+  source: 'global' | 'project' | 'config';
+  filePath: string;
+  defaultModel: string;
+  aliases: string[];
+  models?: Record<string, ModelAliasEntry>;
+  ready: boolean;
+  missingEnv: string[];
+  active: boolean;
+}
+
+export interface RawModelProfileDocument extends ModelAliasEntry {
+  name?: string;
+  description?: string;
+  defaultModel: string;
+  models: Record<string, ModelAliasEntry>;
+}
+
+export interface RawModelProfilePayload {
+  id: string;
+  source: 'global' | 'project' | 'config';
+  filePath: string;
+  active: boolean;
+  raw: RawModelProfileDocument;
+}
+
+export interface FetchedRemoteModel {
+  id: string;
+  ownedBy: string | null;
+  isChat: boolean;
+  contextWindowTokens?: number;
+  maxTokens?: number;
+}
+
+export interface FetchRemoteModelsResult {
+  models: FetchedRemoteModel[];
+  endpointUsed: string;
+}
+
+export interface RecentRunSummary {
+  runId: string;
+  directory: string;
+  status: string;
+  goal: string;
+  updatedAt: string;
+  minions?: number;
+  totalTokens?: number;
+}
+
+export interface WorkspaceRunGroup {
+  workspace: string;
+  name: string;
+  runs: RecentRunSummary[];
+}
+
+export interface ResourceStatusSummary {
+  globalDir?: string;
+  projectDir?: string;
+  activeProfileId?: string;
+  activeProfileName?: string;
+  plugins: Array<{
+    id: string;
+    name: string;
+    source: 'global' | 'project' | 'cli';
+    enabled: boolean;
+    entryPath: string;
+    error?: string;
+  }>;
+  mcp: Array<{
+    name: string;
+    connected: boolean;
+    toolCount: number;
+    error?: string;
+    source: 'global' | 'project' | 'config';
+    enabled: boolean;
+  }>;
+  skills: Array<{
+    name: string;
+    description: string;
+    source: 'global' | 'project';
+    enabled: boolean;
+    disableModelInvocation?: boolean;
+  }>;
+  warnings: string[];
+}
+
+export interface LimitsConfig {
+  limits?: {
+    maxMinions?: number;
+    maxConcurrent?: number;
+    maxTurns?: number;
+    maxTokens?: number;
+    warnTokens?: number;
+    maxDeadlockWakeups?: number;
+  };
+  snapshot?: string;
+  maxSteps?: number;
+  maxStalledSteps?: number;
+}
+
+export interface GitChangedFile {
+  path: string;
+  op: 'A' | 'M' | 'D';
+}
+
+export interface FileDiffPayload {
+  path: string;
+  op: 'A' | 'M' | 'D';
+  isDiff: boolean;
+  lines: string[];
+}
+
+export interface WorkspaceFilePayload {
+  path: string;
+  mime: string;
+  size: number;
+  content: string;
+}
+
+export interface PluginCommandInfo {
+  name: string;
+  aliases?: string[];
+  description: string;
+  argHint?: string;
+}
+
+export interface BridgeReadyPayload {
+  workspace: string;
+  projectName: string;
+  runDir: string;
+  globalModelsDir?: string;
+  projectModelsDir?: string;
+  models: Prices;
+  profiles: ModelProfileInfo[];
+  limits: LimitsConfig;
+  resources: ResourceStatusSummary | null;
+  pluginCommands?: PluginCommandInfo[];
+  recentRuns: RecentRunSummary[];
+  gitFiles: GitChangedFile[];
+}
+
+export type BridgeFrame =
+  | { type: 'ready'; payload: BridgeReadyPayload }
+  | { type: 'event'; event: RawEvent; replay?: boolean }
+  | { type: 'state'; state: Record<string, unknown> }
+  | { type: 'session_reset'; runDir: string }
+  | {
+      type: 'models_updated';
+      models: Prices;
+      profiles: ModelProfileInfo[];
+      limits?: LimitsConfig;
+      resources?: ResourceStatusSummary | null;
+      pluginCommands?: PluginCommandInfo[];
+    }
+  | { type: 'response'; id: string; ok: boolean; result?: unknown; error?: string }
+  | { type: 'bridge_error'; error: string; fatal?: boolean };
+
+export type AppMode = 'live' | 'demo';
+export type DrawerTab = 'preview' | 'diff' | 'trace';
+export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'help';

@@ -1,0 +1,1140 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { initialView, type RunView } from '@claw-tui/model/view-model';
+import { reduce, syncPricingView } from '@claw-tui/adapter/reduce';
+import { hydrateFromState } from '@claw-tui/adapter/state';
+import type { Prices } from '@claw-tui/adapter/raw-event';
+import { TopBar } from './components/TopBar';
+import { SessionRail } from './components/SessionRail';
+import { LeftRail } from './components/LeftRail';
+import { ChatPane } from './components/ChatPane';
+import { WorkDrawer } from './components/WorkDrawer';
+import { FooterBar } from './components/FooterBar';
+import { Modals } from './components/Modals';
+import { ModelConfigModal } from './components/ModelConfigModal';
+import { isTauriRuntime, transport } from './lib/transport';
+import { collectTouchedFiles } from './lib/format';
+import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
+import { DEMO_CHOICES, DEMO_TIMES } from './lib/demoData';
+import type {
+  AppMode,
+  DrawerTab,
+  FileDiffPayload,
+  GitChangedFile,
+  LimitsConfig,
+  ModalKind,
+  ModelProfileInfo,
+  PluginCommandInfo,
+  RecentRunSummary,
+  ResourceStatusSummary,
+  WorkspaceFilePayload,
+  WorkspaceRunGroup,
+} from './types/bridge';
+
+const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
+const SESSIONS_OPEN_STORAGE_KEY = 'clawminions.desktop.sessionsOpen';
+
+function readKnownWorkspaces(): string[] {
+  try {
+    const raw = localStorage.getItem(KNOWN_WS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeKnownWorkspaces(list: string[]): void {
+  try {
+    localStorage.setItem(KNOWN_WS_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
+function sameWorkspacePath(a: string, b: string): boolean {
+  return a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
+}
+
+export function App() {
+  const tauriAvailable = useMemo(() => isTauriRuntime(), []);
+
+  // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
+  const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
+
+  // Shell layout state
+  const [sessionsOpen, setSessionsOpen] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(SESSIONS_OPEN_STORAGE_KEY);
+      if (saved === 'true') return true;
+      if (saved === 'false') return false;
+    } catch {
+      /* ignore */
+    }
+    return typeof window !== 'undefined' ? window.innerWidth >= 1220 : false;
+  });
+  const [railOpen, setRailOpen] = useState(true);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
+  const [room, setRoom] = useState<string>('main');
+  const [modal, setModal] = useState<ModalKind>(null);
+  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+
+  // Animation ticker (240ms spinner & kaomoji blink)
+  const [frame, setFrame] = useState(0);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Live bridge state
+  const viewRef = useRef<RunView>(initialView());
+  const pricesRef = useRef<Prices>({});
+  const [viewTick, setViewTick] = useState(0);
+  const flushTimerRef = useRef<number | null>(null);
+
+  const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [workspacePath, setWorkspacePath] = useState('');
+  const [projectName, setProjectName] = useState('');
+  const [globalModelsDir, setGlobalModelsDir] = useState('');
+  const [projectModelsDir, setProjectModelsDir] = useState('');
+  const [profiles, setProfiles] = useState<ModelProfileInfo[]>([]);
+  const [limits, setLimits] = useState<LimitsConfig>({});
+  const [resources, setResources] = useState<ResourceStatusSummary | null>(null);
+  const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
+  const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
+  const [knownWorkspaces, setKnownWorkspaces] = useState<string[]>(() => readKnownWorkspaces());
+  const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceRunGroup[]>([]);
+  const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
+  const knownWsRef = useRef<string[]>(knownWorkspaces);
+  knownWsRef.current = knownWorkspaces;
+  const pendingResumeRunRef = useRef<string | null>(null);
+
+  // Live diff & preview state
+  const [selectedFilePath, setSelectedFilePath] = useState('');
+  const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
+  const [fileDiffLoading, setFileDiffLoading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<WorkspaceFilePayload | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+
+  // Built-in Demo state (mirrors desktop_prototype_v6.2.html)
+  const [demoStep, setDemoStep] = useState(3);
+  const [demoOption, setDemoOption] = useState(0);
+  const [demoDecision, setDemoDecision] = useState<{ id: number; note: string } | null>(null);
+  const [demoDraft, setDemoDraft] = useState('');
+  const [demoFileIdx, setDemoFileIdx] = useState(1);
+  const [demoOld, setDemoOld] = useState(false);
+  const [demoWide, setDemoWide] = useState(false);
+  const [demoDay, setDemoDay] = useState(false);
+  const [demoMenu, setDemoMenu] = useState(false);
+  const [demoPlaying, setDemoPlaying] = useState(false);
+  const [demoFollowUps, setDemoFollowUps] = useState<Array<{ t: string; text: string }>>([]);
+  const demoTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((text: string, err = false) => {
+    setToast({ text, err });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const id = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(id);
+  }, [toast]);
+
+  const scheduleViewFlush = useCallback(() => {
+    if (flushTimerRef.current !== null) return;
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      setViewTick((t) => t + 1);
+    }, 40);
+  }, []);
+
+  const resetLiveView = useCallback(() => {
+    viewRef.current = initialView();
+    syncPricingView(viewRef.current, pricesRef.current);
+    setViewTick((t) => t + 1);
+    setRoom('main');
+  }, []);
+
+  const refreshGitFiles = useCallback(async () => {
+    if (!tauriAvailable) return;
+    try {
+      const files = await transport.listGitChangedFiles();
+      setGitFiles(files);
+    } catch {
+      /* ignore non-git workspace */
+    }
+  }, [tauriAvailable]);
+
+  const rememberWorkspace = useCallback((ws: string): string[] => {
+    const trimmed = ws.trim();
+    if (!trimmed) return knownWsRef.current;
+    const exists = knownWsRef.current.some((x) => sameWorkspacePath(x, trimmed));
+    const next = exists ? knownWsRef.current : [trimmed, ...knownWsRef.current].slice(0, 20);
+    if (!exists) {
+      knownWsRef.current = next;
+      setKnownWorkspaces(next);
+      writeKnownWorkspaces(next);
+    }
+    return next;
+  }, []);
+
+  const refreshWorkspaceGroups = useCallback(
+    async (wsListOverride?: string[]) => {
+      if (!tauriAvailable) return;
+      try {
+        const groups = await transport.listWorkspacesRuns(wsListOverride ?? knownWsRef.current);
+        setWorkspaceGroups(groups);
+      } catch {
+        /* ignore if bridge restarting */
+      }
+    },
+    [tauriAvailable],
+  );
+
+  const loadLiveFileDiff = useCallback(
+    async (path: string) => {
+      if (!tauriAvailable || !path) return;
+      setSelectedFilePath(path);
+      setFileDiffLoading(true);
+      try {
+        const res = await transport.getFileDiff(path);
+        setFileDiff(res);
+      } catch (err) {
+        setFileDiff({
+          path,
+          op: 'M',
+          isDiff: false,
+          lines: [`读取差异失败: ${err instanceof Error ? err.message : String(err)}`],
+        });
+      } finally {
+        setFileDiffLoading(false);
+      }
+    },
+    [tauriAvailable],
+  );
+
+  const loadLivePreviewFile = useCallback(
+    async (path: string) => {
+      if (!tauriAvailable || !path) return;
+      setPreviewLoading(true);
+      try {
+        const res = await transport.readWorkspaceFile(path);
+        setPreviewFile(res);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      } finally {
+        setPreviewLoading(false);
+      }
+    },
+    [tauriAvailable, showToast],
+  );
+
+  // Connect to Tauri bridge on mount
+  useEffect(() => {
+    if (!tauriAvailable) return;
+    let cancelled = false;
+
+    const lastStderrRef = { line: '' };
+
+    const unFrame = transport.onFrame((frameMsg) => {
+      if (cancelled) return;
+      if (frameMsg.type === 'ready') {
+        const p = frameMsg.payload;
+        setBridgeConnected(true);
+        setBridgeError(null);
+        setWorkspacePath(p.workspace);
+        setProjectName(p.projectName);
+        setGlobalModelsDir(p.globalModelsDir ?? '');
+        setProjectModelsDir(p.projectModelsDir ?? '');
+        pricesRef.current = p.models ?? {};
+        syncPricingView(viewRef.current, pricesRef.current);
+        setProfiles(p.profiles ?? []);
+        setLimits(p.limits ?? {});
+        setResources(p.resources ?? null);
+        setPluginCommands(p.pluginCommands ?? []);
+        setRecentRuns(p.recentRuns ?? []);
+        setGitFiles(p.gitFiles ?? []);
+        scheduleViewFlush();
+
+        const nextKnown = rememberWorkspace(p.workspace);
+        void refreshWorkspaceGroups(nextKnown);
+
+        const pendingRun = pendingResumeRunRef.current;
+        if (pendingRun) {
+          pendingResumeRunRef.current = null;
+          void transport
+            .switchSessionToRun(pendingRun)
+            .then(() => {
+              setRoom('main');
+              void refreshGitFiles();
+              void refreshWorkspaceGroups(nextKnown);
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : String(err), true);
+            });
+        }
+      } else if (frameMsg.type === 'session_reset') {
+        resetLiveView();
+      } else if (frameMsg.type === 'models_updated') {
+        pricesRef.current = frameMsg.models ?? {};
+        syncPricingView(viewRef.current, pricesRef.current);
+        setProfiles(frameMsg.profiles ?? []);
+        if (frameMsg.limits) setLimits(frameMsg.limits);
+        if (frameMsg.resources !== undefined) setResources(frameMsg.resources);
+        if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
+        scheduleViewFlush();
+      } else if (frameMsg.type === 'event') {
+        reduce(viewRef.current, frameMsg.event, pricesRef.current);
+        scheduleViewFlush();
+        if (
+          !frameMsg.replay &&
+          frameMsg.event.type === 'tool.complete' &&
+          (frameMsg.event.data?.name === 'workspace.write' ||
+            frameMsg.event.data?.name === 'workspace.edit')
+        ) {
+          void refreshGitFiles();
+        }
+        if (
+          !frameMsg.replay &&
+          (frameMsg.event.type === 'runtime.start' ||
+            frameMsg.event.type === 'runtime.complete' ||
+            frameMsg.event.type === 'runtime.stop')
+        ) {
+          void refreshGitFiles();
+          void transport
+            .listRecentRuns()
+            .then((runs) => setRecentRuns(runs))
+            .catch(() => {});
+          void refreshWorkspaceGroups();
+        }
+      } else if (frameMsg.type === 'state') {
+        hydrateFromState(viewRef.current, frameMsg.state);
+        scheduleViewFlush();
+      } else if (frameMsg.type === 'bridge_error') {
+        setBridgeError(frameMsg.error);
+        showToast(frameMsg.error, true);
+      }
+    });
+
+    const unErr = transport.onStderr((line) => {
+      lastStderrRef.line = line;
+      if (line.includes('fatal error') || line.includes('Error:')) {
+        setBridgeError(line);
+        showToast(line, true);
+      }
+    });
+
+    const unExit = transport.onExit(() => {
+      if (cancelled) return;
+      setBridgeConnected(false);
+      setBridgeError((prev) => prev || lastStderrRef.line || '后台运行时进程已退出，请点击重新连接');
+    });
+
+    void (async () => {
+      try {
+        await transport.init();
+        const defWs = await transport.getDefaultWorkspace();
+        if (cancelled) return;
+        setWorkspacePath(defWs);
+        setBridgeError(null);
+        await transport.startBridge(defWs);
+      } catch (err) {
+        if (!cancelled) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setBridgeError(msg);
+          showToast(msg, true);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      unFrame();
+      unErr();
+      unExit();
+    };
+  }, [tauriAvailable, scheduleViewFlush, resetLiveView, refreshGitFiles, rememberWorkspace, refreshWorkspaceGroups, showToast]);
+
+  // View snapshot bound to viewTick
+  const view = useMemo(() => {
+    void viewTick;
+    return viewRef.current;
+  }, [viewTick]);
+
+  // Only tick spinner & elapsed timer when work is actually active (avoids idle re-renders)
+  const shouldTick =
+    mode === 'demo'
+      ? demoStep !== 3 && demoStep !== 5
+      : view.status === 'running' || (tauriAvailable && !bridgeConnected && !bridgeError);
+
+  useEffect(() => {
+    if (!shouldTick) return;
+    const id = window.setInterval(() => {
+      setFrame((f) => f + 1);
+      setNowMs(Date.now());
+    }, 240);
+    return () => window.clearInterval(id);
+  }, [shouldTick]);
+
+  const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
+
+  // Demo derived values
+  const demoOpted = demoStep >= 4 && demoDecision ? demoDecision.id : demoOption;
+  const demoAnswerText =
+    DEMO_CHOICES[demoDecision ? demoDecision.id : demoOption]! +
+    (demoDecision?.note ? `。${demoDecision.note}` : '');
+
+  const goDemoStep = useCallback(
+    (n: number, auto = false) => {
+      if (demoTimerRef.current !== null) {
+        window.clearTimeout(demoTimerRef.current);
+        demoTimerRef.current = null;
+      }
+      setDemoStep(n);
+      if (n >= 4) {
+        setDemoDecision((prev) =>
+          !prev || prev.id !== demoOption ? { id: demoOption, note: demoDraft } : prev,
+        );
+      }
+      if (n === 3 && demoDecision) {
+        setDemoOption(demoDecision.id);
+        setDemoDraft(demoDecision.note);
+      }
+      setDemoOld(false);
+      setDemoWide(false);
+      setDemoMenu(false);
+      setDemoDay(false);
+      setDemoPlaying(auto && n !== 3 && n < 5);
+    },
+    [demoOption, demoDraft, demoDecision],
+  );
+
+  // Clean effect-driven auto-play for Demo mode (no stale closures, stops cleanly on mode switch)
+  useEffect(() => {
+    if (mode !== 'demo' || !demoPlaying) return;
+    if (demoStep === 3 || demoStep >= 5) {
+      setDemoPlaying(false);
+      return;
+    }
+    const id = window.setTimeout(() => {
+      goDemoStep(demoStep + 1, true);
+    }, 2600);
+    demoTimerRef.current = id;
+    return () => {
+      window.clearTimeout(id);
+      if (demoTimerRef.current === id) demoTimerRef.current = null;
+    };
+  }, [mode, demoPlaying, demoStep, goDemoStep]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      const target = e.target as HTMLElement | null;
+      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+
+      if (e.key === 'Escape') {
+        if (modal) {
+          setModal(null);
+          return;
+        }
+        if (isInput) {
+          target.blur();
+          return;
+        }
+        if (room !== 'main') setRoom('main');
+        else if (panelOpen) setPanelOpen(false);
+        return;
+      }
+
+      if (isInput || modal) return;
+
+      if (mode === 'demo') {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const next = Math.min(5, Math.max(0, demoStep + (e.key === 'ArrowLeft' ? -1 : 1)));
+          goDemoStep(next);
+        } else if (demoStep === 3 && /^[ab]$/i.test(e.key)) {
+          const idx = Number(e.key.toLowerCase() === 'b');
+          setDemoOption(idx);
+          setDemoOld(false);
+          setDemoWide(false);
+          setDemoMenu(Boolean(idx));
+          if (panelOpen) setDrawerTab('preview');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mode, modal, room, panelOpen, demoStep, goDemoStep]);
+
+  // Resizer for right drawer
+  const dividerRef = useRef<HTMLDivElement | null>(null);
+  const onDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.body.classList.add('resizing');
+  };
+  const onDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+    const sessionsW = sessionsOpen && window.innerWidth > 1120 ? 252 : 0;
+    const railW = railOpen && window.innerWidth > 920 ? 258 : 0;
+    const minLeft = sessionsW + railW + 320;
+    const maxPanel = Math.max(320, window.innerWidth - minLeft);
+    const w = Math.max(320, Math.min(maxPanel, window.innerWidth - e.clientX));
+    document.documentElement.style.setProperty('--panel', `${Math.round(w)}px`);
+  };
+  const onDividerLostCapture = () => {
+    document.body.classList.remove('resizing');
+  };
+  const onDividerDoubleClick = () => {
+    document.documentElement.style.removeProperty('--panel');
+  };
+
+  /* ---------------- Live Actions ---------------- */
+  const handleReconnectBridge = async () => {
+    if (!tauriAvailable) return;
+    const target = workspacePath || (await transport.getDefaultWorkspace());
+    if (!target) return;
+    try {
+      setBridgeConnected(false);
+      setBridgeError(null);
+      await transport.startBridge(target);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBridgeError(msg);
+      showToast(msg, true);
+    }
+  };
+
+  const switchWorkspaceTo = async (targetPath: string, resumeRunIdOrDir?: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return;
+    rememberWorkspace(trimmed);
+    pendingResumeRunRef.current = resumeRunIdOrDir ?? null;
+    try {
+      setBridgeConnected(false);
+      setBridgeError(null);
+      resetLiveView();
+      setSelectedFilePath('');
+      setFileDiff(null);
+      setPreviewFile(null);
+      await transport.startBridge(trimmed);
+      if (!resumeRunIdOrDir) {
+        showToast(`已切换工作区：${trimmed}`);
+      }
+    } catch (err) {
+      pendingResumeRunRef.current = null;
+      const msg = err instanceof Error ? err.message : String(err);
+      setBridgeError(msg);
+      showToast(msg, true);
+    }
+  };
+
+  const handlePickWorkspace = async () => {
+    const picked = await transport.pickWorkspaceFolder(workspacePath);
+    if (!picked) return;
+    if (sameWorkspacePath(picked, workspacePath)) {
+      void refreshWorkspaceGroups();
+      return;
+    }
+    await switchWorkspaceTo(picked);
+  };
+
+  const handleNewSessionInWorkspace = async (targetWs: string) => {
+    if (!tauriAvailable) return;
+    if (targetWs && !sameWorkspacePath(targetWs, workspacePath)) {
+      await switchWorkspaceTo(targetWs);
+      return;
+    }
+    await handleNewSession();
+  };
+
+  const handleSelectSessionInWorkspace = async (targetWs: string, runIdOrDir: string) => {
+    if (!tauriAvailable) return;
+    if (!sameWorkspacePath(targetWs, workspacePath)) {
+      await switchWorkspaceTo(targetWs, runIdOrDir);
+      return;
+    }
+    await handleResumeRun(runIdOrDir);
+    void refreshWorkspaceGroups();
+  };
+
+  const handleRemoveWorkspace = (targetWs: string) => {
+    const next = knownWsRef.current.filter((w) => !sameWorkspacePath(w, targetWs));
+    knownWsRef.current = next;
+    setKnownWorkspaces(next);
+    writeKnownWorkspaces(next);
+    void refreshWorkspaceGroups(next);
+  };
+
+  const handleToggleSessions = () => {
+    setSessionsOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(SESSIONS_OPEN_STORAGE_KEY, String(next));
+      } catch {
+        /* ignore */
+      }
+      if (next && tauriAvailable) {
+        void refreshWorkspaceGroups();
+      }
+      return next;
+    });
+  };
+
+  const handleNewSession = async () => {
+    if (!tauriAvailable) return;
+    try {
+      await transport.startNewSession();
+      resetLiveView();
+      showToast('已开启干净的新会话');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSubmitLiveInput = async (text: string, targetId?: string) => {
+    try {
+      if (targetId && view.status === 'running') {
+        await transport.sendFromUser(text, targetId);
+      } else if (view.status === 'idle') {
+        await transport.startGoal(text);
+      } else if (view.status === 'running') {
+        await transport.sendFromUser(text);
+      } else {
+        await transport.continueRun(text);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleReplyLiveQuestion = async (answer: string) => {
+    try {
+      await transport.replyQuestion(answer);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleStopLiveRun = async () => {
+    try {
+      await transport.stopRun('Stopped by user');
+      showToast('已发送合作式停止请求');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleResumeRun = async (runIdOrDir: string) => {
+    try {
+      await transport.switchSessionToRun(runIdOrDir);
+      setRoom('main');
+      void refreshGitFiles();
+      showToast('已恢复历史运行');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleSwitchProfile = async (id: string) => {
+    try {
+      const updated = await transport.switchModelProfile(id);
+      showToast(`已切换模型方案：${updated.name}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleUpdateLimits = async (patch: LimitsConfig, persist: boolean) => {
+    try {
+      const next = await transport.updateLimitsConfig(patch, persist);
+      setLimits(next);
+      showToast(persist ? '预算配置已更新并写入 limits.json' : '预算配置已在当前会话生效');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleToggleResource = async (kind: 'plugin' | 'mcp' | 'skill', id: string) => {
+    try {
+      const res = await transport.toggleResource(kind, id);
+      if (res.resources) setResources(res.resources);
+      showToast(`${id} 已${res.enabled ? '启用' : '禁用'}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleReloadResources = async () => {
+    try {
+      const res = await transport.reloadResources();
+      if (res) setResources(res);
+      showToast('已热重载配置、模型与扩展');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleExportTrace = async (outputPath?: string) => {
+    try {
+      const res = await transport.exportTraceReport(outputPath);
+      showToast(`轨迹报告已导出：${res.path}`);
+      await transport.openPathExternal(res.path);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleRunSlashCommand = async (rawLine: string) => {
+    const trimmed = rawLine.trim();
+    if (!trimmed.startsWith('/')) return;
+
+    // Direct `/skill:<name> [task]` invocation
+    if (trimmed.toLowerCase().startsWith('/skill:')) {
+      if (!tauriAvailable) {
+        showToast('调用技能需要在 Tauri 桌面环境中运行', true);
+        return;
+      }
+      const rest = trimmed.slice('/skill:'.length).trim();
+      const sp = rest.indexOf(' ');
+      const skillName = sp >= 0 ? rest.slice(0, sp).trim() : rest;
+      const taskText = sp >= 0 ? rest.slice(sp + 1).trim() : '';
+      if (!skillName) {
+        setModal('resources');
+        return;
+      }
+      try {
+        const expandedPrompt = await transport.expandSkillCommand(skillName, taskText || undefined);
+        await handleSubmitLiveInput(expandedPrompt);
+        showToast(`已展开技能 /skill:${skillName} 并发送`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+      return;
+    }
+
+    const sp = trimmed.indexOf(' ');
+    const head = (sp >= 0 ? trimmed.slice(1, sp) : trimmed.slice(1)).trim().toLowerCase();
+    const arg = sp >= 0 ? trimmed.slice(sp + 1).trim() : '';
+    const builtin = findBuiltinCommand(head);
+
+    if (builtin) {
+      switch (builtin.name) {
+        case 'model':
+          if (!arg) {
+            setModal('models');
+          } else {
+            await handleSwitchProfile(arg);
+          }
+          return;
+        case 'budget': {
+          if (!arg) {
+            setModal('budget');
+            return;
+          }
+          const parsed = parseBudgetCommandArg(arg);
+          if (parsed.error) {
+            showToast(parsed.error, true);
+            return;
+          }
+          const patch = parsed.patch && Object.keys(parsed.patch).length > 0 ? parsed.patch : limits;
+          await handleUpdateLimits(patch, Boolean(parsed.persist));
+          return;
+        }
+        case 'new':
+          if (!tauriAvailable) {
+            showToast('新建实时会话需要在 Tauri 桌面环境中运行', true);
+            return;
+          }
+          if (arg) {
+            try {
+              await transport.startNewSession(arg);
+              void refreshWorkspaceGroups();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : String(err), true);
+            }
+          } else {
+            await handleNewSession();
+          }
+          return;
+        case 'resume':
+          if (!arg) {
+            if (tauriAvailable) {
+              void transport.listRecentRuns().then((r) => setRecentRuns(r)).catch(() => {});
+            }
+            setModal('runs');
+          } else {
+            await handleResumeRun(arg);
+          }
+          return;
+        case 'stop':
+          await handleStopLiveRun();
+          return;
+        case 'workspace':
+          if (!tauriAvailable) {
+            showToast('切换本地目录需要在 Tauri 桌面环境中运行', true);
+            return;
+          }
+          await handlePickWorkspace();
+          return;
+        case 'sessions':
+          handleToggleSessions();
+          return;
+        case 'crew':
+          setRailOpen((v) => !v);
+          return;
+        case 'group':
+          setRoom('team');
+          return;
+        case 'stats':
+          setRoom('ledger');
+          return;
+        case 'files':
+          setDrawerTab('diff');
+          setPanelOpen(true);
+          if (mode === 'live' && !selectedFilePath && touchedFiles[0]) {
+            void loadLiveFileDiff(touchedFiles[0].path);
+          }
+          return;
+        case 'preview':
+          setDrawerTab('preview');
+          setPanelOpen(true);
+          if (mode === 'live') autoPickLivePreviewFile();
+          return;
+        case 'trace':
+          if (!tauriAvailable) {
+            setDrawerTab('trace');
+            setPanelOpen(true);
+            return;
+          }
+          await handleExportTrace(arg || undefined);
+          return;
+        case 'plugins':
+          if (!arg) setModal('resources');
+          else await handleToggleResource('plugin', arg);
+          return;
+        case 'mcp':
+          if (!arg) setModal('resources');
+          else await handleToggleResource('mcp', arg);
+          return;
+        case 'skills':
+          if (!arg) setModal('resources');
+          else await handleToggleResource('skill', arg);
+          return;
+        case 'reload':
+          await handleReloadResources();
+          return;
+        case 'demo':
+          handleSwitchMode(mode === 'demo' ? 'live' : 'demo');
+          return;
+        case 'help':
+          setModal('help');
+          return;
+      }
+    }
+
+    // Check plugin-registered slash commands
+    const pluginCmd = pluginCommands.find(
+      (c) => c.name.toLowerCase() === head || c.aliases?.some((a) => a.toLowerCase() === head),
+    );
+    if (pluginCmd && tauriAvailable) {
+      try {
+        const res = await transport.runPluginCommand(pluginCmd.name, arg);
+        if (res.limits) setLimits(res.limits);
+        const msg = [res.output, ...res.notifications].filter(Boolean).join(' · ');
+        showToast(msg || `已执行 /${pluginCmd.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+      return;
+    }
+
+    showToast(`未知命令 /${head}，输入 /help 查看所有可用命令`, true);
+  };
+
+  const handleOpenLiveFile = (path: string) => {
+    setDrawerTab('diff');
+    setPanelOpen(true);
+    void loadLiveFileDiff(path);
+  };
+
+  const handleOpenDemoFile = (idx: number) => {
+    setDemoFileIdx(idx);
+    setDrawerTab('diff');
+    setPanelOpen(true);
+  };
+
+  const handleSwitchMode = (nextMode: AppMode) => {
+    if (nextMode !== 'demo') setDemoPlaying(false);
+    setMode(nextMode);
+    setRoom('main');
+    if (nextMode === 'demo') {
+      setDrawerTab('preview');
+    } else {
+      setDrawerTab('diff');
+    }
+  };
+
+  const autoPickLivePreviewFile = useCallback(() => {
+    if (previewFile || touchedFiles.length === 0) return;
+    const preferred =
+      touchedFiles.find((f) => /\.(html?|svg)$/i.test(f.path)) ??
+      touchedFiles.find((f) => /\.(md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path));
+    if (preferred) void loadLivePreviewFile(preferred.path);
+  }, [previewFile, touchedFiles, loadLivePreviewFile]);
+
+  const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
+
+  return (
+    <div
+      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railOpen ? '' : 'slim'}`}
+    >
+      <TopBar
+        mode={mode}
+        projectName={projectName}
+        workspacePath={workspacePath}
+        view={view}
+        demoStep={demoStep}
+        frame={frame}
+        sessionsOpen={sessionsOpen}
+        railOpen={railOpen}
+        panelOpen={panelOpen}
+        hasFiles={hasFiles}
+        tauriAvailable={tauriAvailable}
+        bridgeConnected={bridgeConnected}
+        bridgeError={bridgeError}
+        onToggleSessions={handleToggleSessions}
+        onToggleRail={() => setRailOpen((v) => !v)}
+        onTogglePanel={() => {
+          setPanelOpen((prev) => {
+            const next = !prev;
+            if (next && mode === 'live') {
+              if (drawerTab === 'diff' && !selectedFilePath && touchedFiles[0]) {
+                void loadLiveFileDiff(touchedFiles[0].path);
+              } else if (drawerTab === 'preview') {
+                autoPickLivePreviewFile();
+              }
+            }
+            return next;
+          });
+        }}
+        onPickWorkspace={() => void handlePickWorkspace()}
+        onNewSession={() => void handleNewSession()}
+        onOpenModels={() => setModal('models')}
+      />
+
+      <main className="workspace-grid">
+        <SessionRail
+          mode={mode}
+          view={view}
+          activeWorkspace={workspacePath}
+          groups={workspaceGroups}
+          tauriAvailable={tauriAvailable}
+          onNewSessionInWorkspace={(ws) => void handleNewSessionInWorkspace(ws)}
+          onSelectSession={(ws, runId) => void handleSelectSessionInWorkspace(ws, runId)}
+          onAddWorkspace={() => void handlePickWorkspace()}
+          onRemoveWorkspace={handleRemoveWorkspace}
+          onRefreshGroups={() => void refreshWorkspaceGroups()}
+        />
+
+        <LeftRail
+          mode={mode}
+          view={view}
+          touchedFiles={touchedFiles}
+          room={room}
+          panelOpen={panelOpen}
+          drawerTab={drawerTab}
+          selectedFilePath={selectedFilePath}
+          demoStep={demoStep}
+          demoAnswerText={demoAnswerText}
+          demoFileIdx={demoFileIdx}
+          frame={frame}
+          nowMs={nowMs}
+          onSelectRoom={setRoom}
+          onSelectLiveFile={handleOpenLiveFile}
+          onSelectDemoFile={handleOpenDemoFile}
+        />
+
+        <ChatPane
+          mode={mode}
+          view={view}
+          room={room}
+          touchedFiles={touchedFiles}
+          frame={frame}
+          nowMs={nowMs}
+          workspacePath={workspacePath}
+          profiles={profiles}
+          recentRuns={recentRuns}
+          limits={limits}
+          resources={resources}
+          pluginCommands={pluginCommands}
+          tauriAvailable={tauriAvailable}
+          bridgeError={bridgeError}
+          onReconnectBridge={() => void handleReconnectBridge()}
+          demoStep={demoStep}
+          demoOption={demoOption}
+          demoOpted={demoOpted}
+          demoDraft={demoDraft}
+          demoAnswerText={demoAnswerText}
+          demoFollowUps={demoFollowUps}
+          onSelectRoom={setRoom}
+          onOpenLiveFile={handleOpenLiveFile}
+          onOpenDemoFile={handleOpenDemoFile}
+          onOpenPreview={() => {
+            setDrawerTab('preview');
+            setPanelOpen(true);
+            setDemoMenu(demoStep === 3 && Boolean(demoOption));
+            setDemoOld(false);
+            setDemoWide(false);
+          }}
+          onSelectDemoOption={(idx) => {
+            setDemoOption(idx);
+            setDemoOld(false);
+            setDemoWide(false);
+            setDemoMenu(Boolean(idx));
+            if (panelOpen) setDrawerTab('preview');
+          }}
+          onChangeDemoDraft={setDemoDraft}
+          onSubmitDemoAnswer={() => {
+            setDemoDecision({ id: demoOption, note: demoDraft.trim() });
+            goDemoStep(4, true);
+          }}
+          onSubmitDemoFollowUp={(text) => {
+            setDemoFollowUps((prev) => [...prev, { t: DEMO_TIMES[demoStep] ?? '02:04', text }]);
+          }}
+          onSubmitLiveInput={handleSubmitLiveInput}
+          onRunSlashCommand={handleRunSlashCommand}
+          onReplyLiveQuestion={handleReplyLiveQuestion}
+          onStopLiveRun={handleStopLiveRun}
+          onResumeRun={handleResumeRun}
+          onOpenModal={(k) => setModal(k)}
+          onSwitchMode={handleSwitchMode}
+        />
+
+        <WorkDrawer
+          mode={mode}
+          view={view}
+          tab={drawerTab}
+          touchedFiles={touchedFiles}
+          selectedFilePath={selectedFilePath}
+          fileDiff={fileDiff}
+          fileDiffLoading={fileDiffLoading}
+          previewFile={previewFile}
+          previewLoading={previewLoading}
+          frame={frame}
+          demoStep={demoStep}
+          demoOption={demoOption}
+          demoOpted={demoOpted}
+          demoAnswerText={demoAnswerText}
+          demoFileIdx={demoFileIdx}
+          demoOld={demoOld}
+          demoWide={demoWide}
+          demoDay={demoDay}
+          demoMenu={demoMenu}
+          onSelectTab={(t) => {
+            setDrawerTab(t);
+            setPanelOpen(true);
+            if (mode === 'live' && t === 'diff' && !selectedFilePath && touchedFiles[0]) {
+              void loadLiveFileDiff(touchedFiles[0].path);
+            } else if (mode === 'live' && t === 'preview') {
+              autoPickLivePreviewFile();
+            }
+          }}
+          onClose={() => setPanelOpen(false)}
+          onSelectLiveFile={handleOpenLiveFile}
+          onRefreshLiveDiff={() => {
+            void refreshGitFiles();
+            const target = selectedFilePath || touchedFiles[0]?.path;
+            if (target) void loadLiveFileDiff(target);
+          }}
+          onLoadPreviewFile={(p) => void loadLivePreviewFile(p)}
+          onExportTrace={() => void handleExportTrace()}
+          onSelectDemoFile={handleOpenDemoFile}
+          onToggleDemoOld={(v) => {
+            setDemoOld(v);
+            setDemoMenu(false);
+          }}
+          onToggleDemoWide={(v) => {
+            setDemoWide(v);
+            setDemoMenu(false);
+          }}
+          onToggleDemoDay={() => setDemoDay((v) => !v)}
+          onToggleDemoMenu={() => setDemoMenu((v) => !v)}
+        />
+
+        <div
+          id="divider"
+          ref={dividerRef}
+          title="拖动调整宽度 · 双击还原"
+          onPointerDown={onDividerPointerDown}
+          onPointerMove={onDividerPointerMove}
+          onLostPointerCapture={onDividerLostCapture}
+          onDoubleClick={onDividerDoubleClick}
+        />
+      </main>
+
+      <FooterBar
+        mode={mode}
+        view={view}
+        nowMs={nowMs}
+        profiles={profiles}
+        tauriAvailable={tauriAvailable}
+        demoStep={demoStep}
+        demoPlaying={demoPlaying}
+        onSelectDemoStep={(s) => goDemoStep(s)}
+        onToggleDemoPlay={() => {
+          if (demoPlaying) {
+            if (demoTimerRef.current !== null) {
+              window.clearTimeout(demoTimerRef.current);
+              demoTimerRef.current = null;
+            }
+            setDemoPlaying(false);
+          } else {
+            goDemoStep(demoStep >= 5 || demoStep === 3 ? 0 : demoStep + 1, true);
+          }
+        }}
+        onOpenModal={(k) => {
+          if (k === 'runs' && tauriAvailable) {
+            void transport
+              .listRecentRuns()
+              .then((r) => setRecentRuns(r))
+              .catch(() => {});
+          }
+          setModal(k);
+        }}
+        onSwitchMode={handleSwitchMode}
+      />
+
+      <ModelConfigModal
+        open={modal === 'models'}
+        profiles={profiles}
+        globalModelsDir={globalModelsDir}
+        projectModelsDir={projectModelsDir}
+        tauriAvailable={tauriAvailable}
+        onClose={() => setModal(null)}
+        onSwitchProfile={handleSwitchProfile}
+        onReloadResources={handleReloadResources}
+        onNotify={showToast}
+      />
+
+      <Modals
+        open={modal}
+        recentRuns={recentRuns}
+        limits={limits}
+        resources={resources}
+        pluginCommands={pluginCommands}
+        onClose={() => setModal(null)}
+        onResumeRun={handleResumeRun}
+        onUpdateLimits={handleUpdateLimits}
+        onToggleResource={handleToggleResource}
+        onReloadResources={handleReloadResources}
+        onRunSlashCommand={handleRunSlashCommand}
+      />
+
+      {toast && <div className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
+    </div>
+  );
+}
+
+export default App;
