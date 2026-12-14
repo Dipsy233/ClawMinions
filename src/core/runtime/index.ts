@@ -848,6 +848,7 @@ export class Runtime implements RuntimePort {
     target.lastYieldReason = undefined;
     target.systemGate = undefined;
     target.minion.history = [];
+    delete target.minion.compact;
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
     this.enqueue('system', resolvedId, `History reset after restore. Lesson: ${lesson}`);
@@ -1284,9 +1285,11 @@ export class Runtime implements RuntimePort {
           }
           return incoming;
         },
-        checkpoint: (history: ChatMessage[], text?: string): void => {
+        checkpoint: (history: ChatMessage[], text?: string, compact?: Minion['compact'] | null): void => {
           if (!current()) return;
           actor.minion.history = structuredClone(history);
+          if (compact === null) delete actor.minion.compact;
+          else if (compact) actor.minion.compact = structuredClone(compact);
           if (text !== undefined) actor.minion.note = clip(text, 240);
           runtime.changed();
         },
@@ -1399,6 +1402,8 @@ export class Runtime implements RuntimePort {
           ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}` })),
           ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
         ];
+        if (result.compact === null) delete actor.minion.compact;
+        else if (result.compact) actor.minion.compact = structuredClone(result.compact);
         actor.lastYieldReason = result.yieldReason;
         if (result.text !== undefined) {
           actor.minion.note = clip(result.text, 240);

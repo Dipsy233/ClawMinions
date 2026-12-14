@@ -429,6 +429,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     const liveAdapter: ModelAdapter = {
       complete: req => adapter.complete(req),
       contextWindowTokens: model => adapter.contextWindowTokens?.(model),
+      outputReserveTokens: model => adapter.outputReserveTokens?.(model),
     };
 
     const loadHydratedState = async (target: string): Promise<{ state: JsonObject; fromRunId: string }> => {

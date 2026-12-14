@@ -16,7 +16,7 @@
 | CLI、构建与配置 | [reference/CLI_CONFIG.md](reference/CLI_CONFIG.md) | npm scripts、独立发行包、CLI 参数与退出码、`~/.clawminions` + `.clawminions` 配置默认值 |
 | 事件、账本与轨迹 | [reference/TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) | `.claw/runs/<runId>/` 产物、`RuntimeEvent` 全目录、`LedgerSummary` 计算规则与 `trace` |
 | 插件、MCP 与扩展 | [reference/PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) | 添加能力、替换 `Runner`/`ModelAdapter`、`ClawPlugin`、`CliRuntimeBridge`、MCP 与 `SKILL.md` |
-| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 9 个测试文件（128 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
+| 测试与验收边界 | [reference/TESTING.md](reference/TESTING.md) | 10 个测试文件（135 项测试）覆盖地图、本地验证命令与离线/本地 HTTP/真模型证据边界 |
 | 跨模块不变契约 | [IMPLEMENTATION_CONTRACT.md](IMPLEMENTATION_CONTRACT.md) | 依赖倒置红线、公开导出与运行时不变量 |
 
 ---
@@ -35,6 +35,7 @@
 | [`src/core/capability/index.ts`](../src/core/capability/index.ts) | `CapabilityRegistry` | `Runtime` 使用；唯一注册、授权校验、`bundle:<name>` 展开与延迟投影 |
 | [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | `Runtime` 使用；双向连通、消息队列、联系人替换与清理 |
 | [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime implements RuntimePort` | 组合 registry/mailbox，调用 Runner，持有组织/历史/等待拓扑/递归退役/验收门禁/KV 加权预算/实时 `updateConfig` 与 `sendFromUser`，支持 `hydrate`/`continueRun` |
+| [`src/runners/llm-loop/compact.ts`](../src/runners/llm-loop/compact.ts) | [成员上下文压缩](design/COMPACT.md) | 估算输入、完整工具组切分、增量摘要及跨唤醒前缀校验 |
 | [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner implements Runner`、`buildSystemPrompt`、`buildStepContext`、`compactWireHistory`、`repairJsonArguments` | 调 `ModelAdapter`，发出 `tool.start` 后按只读批量并发 + 写屏障调用 `context.invoke`，静态前缀 + wire 尾态注入、固定步长折叠、JSON 参数修复 |
 | [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter`（`MultiProtocolAdapter`）`implements ModelAdapter`、`ModelRequestError`、`SUPPORTED_MODEL_PROTOCOLS`、`normalizeModelProtocol`、`resolveProtocolEndpoint`、`redactSecrets`、`OpenAIAdapterOptions` | 别名配置（支持 `setModels` 热切换与按别名路由协议）→ 原生 `fetch` 默认 SSE 流式、重试/超时、凭据掩码与用量校验 |
 | [`src/adapters/llm/protocols.ts`](../src/adapters/llm/protocols.ts) | 多协议编解码器 | `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini` 四大协议请求构造、SSE 增量重组、云端缓存计费指标归一化与签名重放 |
@@ -80,7 +81,7 @@
 | [`experiments/peer-handoff.mjs`](../experiments/peer-handoff.mjs) | 准备双表库存任务，独立验收同伴交接路径与最终结果，不自行请求模型 |
 | [`experiments/replay.mjs`](../experiments/replay.mjs) | 复用外部单成员轨迹，执行生产运行时、文件工具、澄清恢复和独立验收 |
 | [`experiments/README.md`](../experiments/README.md) | 离线实验说明、归档回放、真实模型任务卡与[黑盒回归记录](../experiments/2026-12-13-live.md) |
-| `tests/*.test.ts`（9 个文件，128 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
+| `tests/*.test.ts`（10 个文件，135 项测试） | 完整测试清单见 [reference/TESTING.md](reference/TESTING.md) |
 | [`desktop/README.md`](../desktop/README.md) | 独立 **Tauri v2 + React 19 + Vite 6** 桌面端前端（含 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON `CliTuiHost` 桥接、[`desktop/src-tauri/`](../desktop/src-tauri/src/lib.rs) Rust 宿主、[`desktop/src/`](../desktop/src/App.tsx) 前端组件与 [`desktop/scripts/build-desktop.mjs`](../desktop/scripts/build-desktop.mjs) 一键打包流水线） |
 | [`README.md`](../README.md)、[`README.zh-CN.md`](../README.zh-CN.md)、[`docs/README.md`](README.md) | 英文主 README、中文 README、文档总导航与各模块 reference |
 
@@ -106,7 +107,7 @@
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 `WorkspaceTracker` CAS 属于进程内防踩踏机制；`workspace.shell` 直接运行在宿主机，网络与外部进程副作用不可通过快照回退。
 - **协议与持久化边界**：`OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议（其余私有协议可通过插件注册 `ModelAdapter`）；`resume` 依赖已落盘的 `state.json`，不提供分布式事务 outbox。
 - **快照与账本边界**：`git-shadow` 在 Git 根目录向对象库写入 blob/tree（不创建普通 commit、不改分支/index，但对象库不自动 `git gc`）；`.claw` 运行产物保持明文可读，计数不等价服务商最终账单。
-- **测试证据分级**：仓库内 128 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需在外部真实端点环境中独立评估（见 [experiments/README.md](../experiments/README.md#4-外部真实模型黑盒回归占位指引)）。
+- **测试证据分级**：仓库内 135 项测试与 `npm run demo` 验证的是本地机制与模拟 HTTP 协议；真实模型效果需在外部真实端点环境中独立评估（见 [experiments/README.md](../experiments/README.md#4-外部真实模型黑盒回归占位指引)）。
 
 ---
 

@@ -808,6 +808,18 @@ function mapAnthropicThinking(level: string): JsonObject {
   return { type: 'enabled', budget_tokens: budgetMap[normalized] ?? 4096 };
 }
 
+export function anthropicOutputLimit(config: ModelConfig): number {
+  const configured = config.requestOptions?.max_tokens;
+  const limit = config.maxTokens ?? (typeof configured === 'number' ? configured : 8192);
+  const level = config.thinkingLevel?.trim();
+  const thinking = config.requestOptions?.thinking ?? (level && level.toLowerCase() !== 'none' && !config.thinkingField?.trim()
+    ? mapAnthropicThinking(level) : undefined);
+  if (isObject(thinking) && thinking.type === 'enabled' && typeof thinking.budget_tokens === 'number' && limit <= thinking.budget_tokens) {
+    return thinking.budget_tokens + 4096;
+  }
+  return limit;
+}
+
 function buildAnthropicMessagesBody(
   config: ModelConfig,
   request: ModelRequest,
@@ -949,13 +961,7 @@ function buildAnthropicMessagesBody(
         : { thinking: mapAnthropicThinking(effectiveThinking) })
     : {};
 
-  let maxTokens = config.maxTokens ?? (typeof rawOptions.max_tokens === 'number' ? rawOptions.max_tokens : 8192);
-  const resolvedThinking = rawOptions.thinking ?? thinkingPatch.thinking;
-  if (isObject(resolvedThinking) && resolvedThinking.type === 'enabled' && typeof resolvedThinking.budget_tokens === 'number') {
-    if (maxTokens <= resolvedThinking.budget_tokens) {
-      maxTokens = resolvedThinking.budget_tokens + 4096;
-    }
-  }
+  const maxTokens = anthropicOutputLimit(config);
 
   return {
     ...thinkingPatch,

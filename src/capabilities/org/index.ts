@@ -382,7 +382,7 @@ export function createOrgCapabilities(
   const org = [
     tool('org.list', 'List team members (compact summary; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
       if (typeof args.id === 'string' && args.id.trim()) {
-        const { history: _history, ...member } = ctx.runtime.get(args.id);
+        const { history: _history, compact: _compact, ...member } = ctx.runtime.get(args.id);
         return member;
       }
       return ctx.runtime.list().map(compactMember);

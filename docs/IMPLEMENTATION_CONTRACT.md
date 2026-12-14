@@ -49,6 +49,7 @@
 
 - ModelAdapter 输入内部工具名、别名、中断信号和可选 `onRetry`，输出 assistant ChatMessage（支持 `contentParts` 多模态部件发送与数组响应归一化）、Usage（含可选 `cachedInputTokens`/`reasoningTokens`）及可选 attempts/requestBytes；OpenAIAdapter 默认启用 SSE 流式并带可重置的分片空闲超时（`streamIdleTimeoutMs`，默认 90s），支持交互式会话间 `setModels` 热切换模型组，对错误消息中的 API Key / Bearer 凭据做自动掩码，并在 `finish_reason=length` 时将已产生的 `usage` 随 `ModelRequestError` 返回。
 - LlmRunner 将公共协议、工作区与 `Team brief` 排在 `messages[0]` 前部、成员个人身份与 `instructions` 置于末尾以最大化跨成员首步缓存共享，单步动态状态仅在发生增量变化时以 Append-Only 方式固化于尾部消息而不撕除旧后缀；历史超 200k 字符时才以固定步长（`WIRE_FOLD_STRIDE = 16`）折叠超长旧输出以保活云端 KV 缓存；同一回复中连续 `readOnly: true` 工具调用并发执行，写/组织调用作为顺序屏障并保持原始 `toolCallId` 顺序；原生 `JSON.parse` 失败时由 `repairJsonArguments` 确定性修复兜底；单步遭遇 `finish_reason=length` 输出截断时保留 `usage` 记账并先注入一次分块重试自愈提示；错误转为有限长 tool feedback，连续全报错步数达上限触发 `error_loop` 暂停；被中断而跳过的调用发 `tool.skipped`。
+- [Compact](design/COMPACT.md) 使用成员级 `Minion.compact` 保存摘要投影，随原历史按 revision 提交。摘要请求占一步，计入模型事件及预算。`org.list` 排除这两项。
 - 重复的大型只读结果在同次唤醒的模型请求中可引用仍完整可见的原结果，不跳过工具执行，不改写存储历史。`trace` 的 `totals` 可选包含 `estimatedCost` 与 `savedCacheCost`，仅从匹配的账本摘要读取；详见[事件参考](reference/TELEMETRY_TRACE.md)。
 - 工具 JSON schema 用于向模型描述，**没有通用 JSON-schema 执行器**；执行函数与 Runtime 各自校验实际所需约束。
 - 文件工具采用同目录临时文件原子替换（`workspace.write`/`edit`），拒绝直接读写 `.git`/`.claw`/`.clawminions`，支持按成员声明零拷贝写边界（`writablePaths`，含 `!` 排除项）及跨成员乐观并发冲突检测（`WorkspaceTracker` CAS）；文件与 Shell 输出有界；Shell 在 Windows 优先 Git Bash / PowerShell（UTF-8）/ `cmd.exe`，仍是宿主机原生命令，不是 OS 沙箱。能力授权与 `writablePaths` 均是编排边界，不代替基础设施隔离。
@@ -69,6 +70,6 @@ node dist/cli/index.js --help
 node dist/cli/index.js watch mock --dump inline
 ```
 
-现有 9 个测试文件共 **128 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型效果需在外部真实端点环境中独立验证。另在 [`desktop/`](../desktop/README.md) 提供独立 Tauri v2 + React 19 桌面端前端（通过 `desktop/bridge/server.mjs` 挂载 `CliTuiHost` 并以 NDJSON 协议桥接 `CliRuntimeBridge`）；核心包本身不内置浏览器 Web UI / HTTP 服务。
+现有 10 个测试文件共 **135 个测试**，以及 single/dynamic/recursive 三组脚本化实验；详见[测试地图](reference/TESTING.md)和[实验床](../experiments/README.md)。本地假 HTTP 验证真实适配器往返，离线脚本验证机制与 TUI 渲染；真实模型效果需在外部真实端点环境中独立验证。另在 [`desktop/`](../desktop/README.md) 提供独立 Tauri v2 + React 19 桌面端前端（通过 `desktop/bridge/server.mjs` 挂载 `CliTuiHost` 并以 NDJSON 协议桥接 `CliRuntimeBridge`）；核心包本身不内置浏览器 Web UI / HTTP 服务。
 
 修改接口时先改类型、实现和对应测试，再同步主指南及相应[模块参考](README.md)。不要为了文档描述而偷偷改变运行语义。

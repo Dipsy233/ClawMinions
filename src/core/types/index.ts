@@ -24,7 +24,18 @@ export interface ToolCall {
 export type ChatContentPart =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+export interface CompactState {
+  version: 1;
+  /** Exclusive boundary in the complete, append-only member history. */
+  end: number;
+  digest: string;
+  summary: string;
+}
 export interface ChatMessage {
+  /** Local inbox provenance, never a provider message field. */
+  source?: { id: string; from: string };
+  /** Original length before the first appended runtime status. */
+  bodyLength?: number;
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string | null;
   /** Optional structured multimodal parts (text + image_url) sent when present; content remains plain-text fallback/summary. */
@@ -91,6 +102,7 @@ export interface MinionSpec {
   metadata?: JsonObject;
 }
 export interface Minion extends MinionSpec {
+  compact?: CompactState;
   id: string;
   parentId?: string;
   status: string;
@@ -114,7 +126,7 @@ export interface RunnerContext {
   /** Drain messages that arrived after this wake started (e.g. budget warnings or teammate replies). */
   drainMessages?(): Message[];
   /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
-  checkpoint?(history: ChatMessage[], text?: string): void;
+  checkpoint?(history: ChatMessage[], text?: string, compact?: CompactState | null): void;
   /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
   teamSummary?(): string | undefined;
   /** Live peers currently awaiting this minion's settlement via waitFor or org.wait, if any. */
@@ -139,6 +151,7 @@ export interface RunnerContext {
   workspaceOverview?: string;
 }
 export interface RunnerResult {
+  compact?: CompactState | null;
   text?: string;
   history?: ChatMessage[];
   usage?: Usage;
@@ -314,6 +327,8 @@ export interface ModelRetryInfo {
   kind?: ModelErrorKind;
 }
 export interface ModelRequest {
+  /** Optional output ceiling for a tool-free context summary. */
+  summaryTokens?: number;
   model: string;
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
@@ -337,4 +352,5 @@ export interface ModelAdapter {
   complete(request: ModelRequest): Promise<ModelResponse>;
   /** Optional context window lookup per alias for adaptive wire-history folding. */
   contextWindowTokens?(model: string): number | undefined;
+  outputReserveTokens?(model: string): number | undefined;
 }

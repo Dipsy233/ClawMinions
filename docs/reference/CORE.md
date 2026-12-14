@@ -14,7 +14,7 @@
 - `invoke(name, args)`、`emit(event)`；
 - `yieldRequested?()`：返回原因（如 `maxTokens`）时 Runner 不再发起新模型请求；
 - `drainMessages?()`：唤醒内实时拉取新入队消息；
-- `checkpoint?(history, text?)`：每步完成后实时持久化历史到 `state.json`；
+- `checkpoint?(history, text?, compact?)` 同步保存历史与可选压缩状态，`null` 清除旧状态，省略则沿用。`RunnerResult.compact` 遵循相同规则。详见 [Compact](../design/COMPACT.md)。
 - `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`deliverer` 交付权标记、`contact` 连通标记（对方未持有 `org.send` 时为 `contact:no-send`；超过 12 人时优先展示正在等待自己的人及联系人）、`scope:` 可写领地及已改 `files:`）；
 - `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
 - `capacityStatus?()`：仅向当前可建队的成员提供全队并发占用（含自己）、有限的剩余创建和唤醒配额，以及预警前加权 Token 消耗区间（每 25% 一档）。不预留配额、不触发预警；`LlmRunner` 在每次唤醒时仅首次和内容变化时追加到消息尾部；

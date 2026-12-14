@@ -4,6 +4,7 @@ import type {
 import {
   applyProtocolHeaders,
   assertNoProviderError,
+  anthropicOutputLimit,
   buildProtocolRequestBody,
   buildWireMaps,
   classifyHttpErrorKind,
@@ -143,6 +144,18 @@ export class OpenAIAdapter implements ModelAdapter {
   }
 
   /** Optional context window lookup per alias for adaptive wire-history folding. */
+  outputReserveTokens(model: string): number | undefined {
+    const config = this.models[model];
+    if (!config) return undefined;
+    const protocol = normalizeModelProtocol(config.protocol);
+    if (protocol === 'anthropic-messages') return anthropicOutputLimit(config);
+    const options = config.requestOptions;
+    const generation = options?.generationConfig as JsonObject | undefined;
+    const limit = protocol === 'google-gemini' ? generation?.maxOutputTokens : protocol === 'openai-responses'
+      ? options?.max_output_tokens : options?.max_completion_tokens ?? options?.max_tokens;
+    return typeof limit === 'number' ? limit : config.maxTokens;
+  }
+
   contextWindowTokens(model: string): number | undefined {
     return this.models[model]?.contextWindowTokens;
   }
@@ -194,7 +207,23 @@ export class OpenAIAdapter implements ModelAdapter {
   async complete(request: ModelRequest): Promise<ModelResponse> {
     request.signal?.throwIfAborted();
     if (!Object.hasOwn(this.models, request.model)) throw new Error(`Unknown model alias: ${request.model}`);
-    const config = this.models[request.model]!;
+    const alias = this.models[request.model]!;
+    // Summary requests have no tools or reasoning budget. Keep provider routing options.
+    let config = alias;
+    if (request.summaryTokens !== undefined) {
+      const options = { ...alias.requestOptions };
+      for (const field of ['max_tokens', 'max_output_tokens', 'max_completion_tokens', 'tool_choice', 'tools', 'thinking', 'reasoning', 'reasoning_effort', 'response_format']) delete options[field];
+      if (options.generationConfig) {
+        const generation = { ...options.generationConfig as JsonObject };
+        delete generation.maxOutputTokens;
+        delete generation.thinkingConfig;
+        options.generationConfig = generation;
+      }
+      if (normalizeModelProtocol(alias.protocol) === 'anthropic-messages') options.cacheControl = false;
+      const maxTokens = Math.min(request.summaryTokens, this.outputReserveTokens(request.model) ?? Infinity);
+      if (alias.requestOptions?.max_completion_tokens !== undefined) options.max_completion_tokens = maxTokens;
+      config = { ...alias, maxTokens, thinkingLevel: 'none', requestOptions: options };
+    }
     if (typeof config.model !== 'string' || !config.model.trim()) throw new Error(`Model alias ${request.model} has no provider model`);
     const protocol = normalizeModelProtocol(config.protocol);
     const useStream = config.stream !== false;

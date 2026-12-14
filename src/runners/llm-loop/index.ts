@@ -1,3 +1,4 @@
+import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
@@ -208,7 +209,7 @@ export function attachStepContext(messages: ChatMessage[], stepContext?: string)
   const contentParts = last.contentParts?.length
     ? [...last.contentParts, { type: 'text' as const, text: `\n\n[Runtime status]\n${stepContext}` }]
     : undefined;
-  return [...messages.slice(0, -1), { ...last, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
+  return [...messages.slice(0, -1), { ...last, bodyLength: last.bodyLength ?? prefix.length, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
 }
 
 /** After the budget warning, shrink only already-incomplete shell output, not successful full results. */
@@ -444,7 +445,7 @@ export function compactWireHistory(
         content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
       };
     }
-    if (aggressive && m.role === 'user' && m.content && m.content.length > 2_400 && !m.contentParts?.length) {
+    if (aggressive && m.role === 'user' && m.source && m.source.from !== 'user' && index > 0 && m.content && m.content.length > 2_400 && !m.contentParts?.length) {
       const omitted = m.content.length - 1_000;
       return {
         ...m,
@@ -513,6 +514,10 @@ export class LlmRunner implements Runner {
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
     const history = context.history.map(copyMessage);
+    const savedCompact = context.minion.compact;
+    let compact = restoreCompact(history, savedCompact);
+    let prefix = compact ? compactPrefix(history, compact) : [];
+    const compactResult = () => compact ?? (savedCompact ? null : undefined);
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let text: string | undefined;
     const emit = (event: RuntimeEvent): void => context.emit({
@@ -521,6 +526,7 @@ export class LlmRunner implements Runner {
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
     const result = (error?: string, yieldReason?: string): RunnerResult => ({
       history,
+      ...(compactResult() !== undefined ? { compact: compactResult() } : {}),
       usage,
       ...(text === undefined ? {} : { text }),
       ...(error === undefined ? {} : { error }),
@@ -531,6 +537,7 @@ export class LlmRunner implements Runner {
       for (const message of incoming) {
         history.push({
           role: 'user',
+          source: { id: message.id, from: message.from },
           content: `[Message ${message.id} from ${message.from} at ${message.timestamp}]\n${message.content}`,
         });
       }
@@ -560,19 +567,19 @@ export class LlmRunner implements Runner {
     const seen = new Map<string, { content: string; index: number }>();
     const previews = new Map<number, { original?: number; length: number; text: string }>();
     const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
+      const start = compact?.end ?? 0;
+      const tail = start ? history.slice(start) : history;
       const wire = aggressive
-        ? compactWireHistory(history, 0, { keepRecent: 2, aggressive: true })
-        : compactWireHistory(history, threshold);
-      if (!previews.size) return wire;
-      const projected = wire.slice();
+        ? compactWireHistory(tail, 0, { keepRecent: 2, aggressive: true })
+        : compactWireHistory(tail, threshold);
+      const projected = previews.size ? wire.slice() : wire;
       for (const [index, { original, length, text }] of previews) {
-        // Never refer to a folded result. Keep any appended runtime status intact.
-        if (original !== undefined && wire[original] !== history[original]) continue;
-        if (wire[index] !== history[index]) continue;
-        const message = wire[index]!;
-        projected[index] = { ...message, content: text + message.content!.slice(length) };
+        if (index < start || (original !== undefined && (original < start || wire[original - start] !== history[original]))) continue;
+        if (wire[index - start] !== history[index]) continue;
+        const message = wire[index - start]!;
+        projected[index - start] = { ...message, content: text + message.content!.slice(length) };
       }
-      return projected;
+      return start ? [...prefix, ...projected] : projected;
     };
     const toolErrorStreak = new Map<string, number>();
     let lastTeamKey = '';
@@ -582,6 +589,9 @@ export class LlmRunner implements Runner {
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
     let forceAggressiveFold = false;
+    let overflowError: string | undefined;
+    let compactBlocked = false;
+    let refreshStatus = false;
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
       const pause = context.yieldRequested?.();
@@ -616,11 +626,13 @@ export class LlmRunner implements Runner {
       let gateUpdate: string | undefined;
       if (hasComplete) {
         const currentGateLine = formatAcceptanceGate(context.acceptanceGate) ?? '';
-        if (currentGateLine !== lastGateLine) {
+        if (refreshStatus || currentGateLine !== lastGateLine) {
           lastGateLine = currentGateLine;
           gateUpdate = currentGateLine || 'Acceptance gate cleared.';
         }
       }
+      const refreshAfterCompact = refreshStatus;
+      refreshStatus = false;
       const workspaceOverview = !overviewSent ? context.workspaceOverview : undefined;
       if (workspaceOverview) overviewSent = true;
       const stepContext = buildStepContext(
@@ -664,6 +676,41 @@ export class LlmRunner implements Runner {
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
       const messages = [system, ...wireHistory];
+      const canSummarize = !compactBlocked && !context.budgetStatus?.() && (this.maxSteps === 0 || step + 1 < this.maxSteps);
+      if (canSummarize && (ctxWin || forceAggressiveFold)) {
+        const fixed = messageTokens([system]) + textTokens(JSON.stringify(capabilities));
+        const before = fixed + messageTokens(wireHistory);
+        const window = ctxWin ?? before;
+        const { trigger, recent, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model));
+        const plan = (forceAggressiveFold || (before >= trigger && fixed + recent + summary < trigger))
+          && planCompact(history, compact, window);
+        if (plan) {
+          compactBlocked = true;
+          const started = performance.now();
+          const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage);
+          if (context.signal.aborted) return result();
+          let after = before;
+          if (candidate) {
+            const candidatePrefix = compactPrefix(history, candidate);
+            const tail = compactWireHistory(history.slice(candidate.end), foldThreshold);
+            after = fixed + messageTokens(candidatePrefix) + messageTokens(tail);
+            if (after < before) {
+              compact = candidate;
+              prefix = candidatePrefix;
+              refreshStatus = true;
+              overflowError = undefined;
+              lastTeamKey = lastWaitersKey = '';
+              lastCapacity = undefined;
+              context.checkpoint?.(history, text, compact);
+            }
+          }
+          emit({ type: 'context.compact', model, durationMs: performance.now() - started,
+            data: { before, after, end: plan.end, applied: after < before, reason: forceAggressiveFold ? 'overflow' : 'threshold' } });
+          // Count this request as a step. Recheck cancellation, budget, mail and live configuration.
+          continue;
+        }
+      }
+      if (overflowError) return result(overflowError);
       const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
@@ -714,9 +761,9 @@ export class LlmRunner implements Runner {
         const hasMoreSteps = this.maxSteps === 0 || step + 1 < this.maxSteps;
         if (inferredKind === 'context_length' && !forceAggressiveFold && hasMoreSteps) {
           // Retrying an identical oversized request only consumes another step.
-          const compact = projectHistory(true, foldThreshold);
+          const smaller = projectHistory(true, foldThreshold);
           const chars = (items: ChatMessage[]) => items.reduce((sum, item) => sum + messageWireChars(item), 0);
-          if (chars(compact) >= chars(wireHistory)) return result(msg);
+          if (chars(smaller) >= chars(wireHistory)) overflowError = msg;
           forceAggressiveFold = true;
           consecutiveErrorSteps++;
           continue;
@@ -729,12 +776,14 @@ export class LlmRunner implements Runner {
             role: 'user',
             content: '[Runtime: your previous response hit the model output token limit (finish_reason=length) and was discarded because truncated tool calls cannot execute safely. Retry in smaller chunks: use targeted workspace.edit or ranged writes, avoid echoing large text, and emit fewer tool calls per reply.]',
           });
-          context.checkpoint?.(history, text);
+          context.checkpoint?.(history, text, compactResult());
           continue;
         }
         return result(msg);
       }
       consecutiveTruncations = 0;
+      if (refreshAfterCompact) compactBlocked = false;
+      forceAggressiveFold = false;
       accumulateUsage(response.usage);
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
@@ -871,7 +920,7 @@ export class LlmRunner implements Runner {
         recordOutcome(await executeCall(calls[i]!));
         i++;
       }
-      context.checkpoint?.(history, text);
+      context.checkpoint?.(history, text, compactResult());
       if (context.signal.aborted) return result();
       stalled = progressed ? 0 : stalled + 1;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {

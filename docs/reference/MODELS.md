@@ -98,7 +98,7 @@ interface ChatMessage {
   providerData?: Record<string, unknown>; // 按协议标记的本轮跨步元数据（Anthropic thinking signature / Responses reasoning item / Gemini thoughtParts）
 }
 interface LlmRunnerOptions { maxSteps?: number; maxStalledSteps?: number; maxConsecutiveErrorSteps?: number; maxReadConcurrency?: number }
-interface RunnerResult { text?: string; history?: ChatMessage[]; usage?: Usage; error?: string; yieldReason?: string }
+interface RunnerResult { compact?: CompactState | null; text?: string; history?: ChatMessage[]; usage?: Usage; error?: string; yieldReason?: string }
 ```
 
 `RunnerContext` 提供 `minion`、本次 `messages`、既有 `history`、当前 `capabilities`、`workspace`、必需的 `signal`、`invoke(name,args)`、`emit(event)`，以及可选的 `yieldRequested`、`drainMessages`、`checkpoint`、`teamSummary`、`awaitedBy`、`capacityStatus`、`budgetStatus`、`availableModels`、`modelHints`、`deferredBundles`、`availableSkills`、`acceptanceGate`、`initialAcceptanceGate`、`workspaceOverview`。工具定义为 `{name, description, parameters, readOnly?, bundle?}`。`parameters` 是传给 provider 的 schema，并非执行器通用 schema 验证器。
@@ -239,7 +239,9 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 单成员历史默认折叠阈值为 **200,000 字符**；适配器提供 `contextWindowTokens` 时使用 `max(16000, floor(contextWindowTokens × 2.2))`。超过阈值后，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
 
-在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`workspace.read` 保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时，仅在激进折叠（保留最近两条）能进一步减少请求历史字符且仍有步骤额度时重试一次。
+在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`workspace.read` 保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时尝试激进折叠或深度压缩，只有缩小后且步骤允许才重试一次。
+
+[Compact](../design/COMPACT.md) 在日常折叠后按成员触发。`contextWindowTokens` 的 85% 与扣除 `ModelAdapter.outputReserveTokens?` 的窗口取较低水位。`ModelRequest.summaryTokens` 控制无工具摘要的输出额度。摘要状态随 `RunnerResult.compact` 和 `checkpoint` 保存。
 
 每次模型调用重新读取 `context.minion` 与 `context.capabilities`。实际 Runtime 将它们实现为 live getter，因此 configure 的 instructions/model/grants 变动会影响后续模型调用；每次工具调用也重新检查当前能力。独立自定义 context 若只是普通快照，则不会自动获得更新。Runtime 的 invoke 还会重新核对注册能力与持有集合，不能仅依赖已发送给模型的 schema。
 
