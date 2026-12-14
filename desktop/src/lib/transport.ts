@@ -1,5 +1,7 @@
 import type {
   BridgeFrame,
+  CompactSettings,
+  CompactConfig,
   FetchRemoteModelsResult,
   FileDiffPayload,
   GitChangedFile,
@@ -233,6 +235,14 @@ class DesktopTransport {
     headers?: Record<string, string>;
   }) {
     return this.rpc<FetchRemoteModelsResult>('fetchRemoteModels', params);
+  }
+
+  getCompactConfig() {
+    return this.rpc<CompactSettings>('getCompactConfig');
+  }
+
+  updateCompactConfig(scope: 'global' | 'project', value: Partial<CompactConfig>) {
+    return this.rpc<CompactConfig>('updateCompactConfig', { scope, value });
   }
 
   updateLimitsConfig(patch: LimitsConfig, persist = false) {

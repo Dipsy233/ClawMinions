@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -22,10 +22,10 @@ import {
   type ModelProfileInfo, type ResourceStatusSummary,
 } from '../host/index.js';
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
-import { loadConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
+import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
 import {
   checkModelCredentials, getGlobalClawDir, listRecentRuns, loadClawEnvironment,
-  loadLimitsFile, mergeLimitsConfigs, saveLimitsPatch, saveSettingsPatch,
+  loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, saveLimitsPatch, saveSettingsPatch,
   type DiscoveredEnvironment,
 } from './home.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
@@ -518,6 +518,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     let runLogPath = '';
     let telemetry: FileTelemetry | undefined;
     let runtime: Runtime | undefined;
+    let activeRunner: LlmRunner | undefined;
     let reader: ReturnType<typeof createInterface> | undefined;
     let finalStatus = 'stopped';
     let stopListener: (() => void) | undefined;
@@ -624,6 +625,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
         maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
       });
+      activeRunner = defaultRunner;
       const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
       const skillCatalog = getPromptSkillCatalog();
       const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
@@ -904,6 +906,26 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             await saveSettingsPatch(discoveredEnv.activeProfileTargetDir, { activeModelProfile: target.id });
             return buildProfileList().find(p => p.id === target.id)!;
           },
+          getCompactConfig: async () => {
+            if (!discoveredEnv) throw new Error('Compact settings require directory configuration mode');
+            const { globalDir, projectDir } = discoveredEnv;
+            const projectFile = join(projectDir, 'compact.json');
+            return {
+              global: await loadCompact(globalDir, globalDir), globalFile: join(globalDir, 'compact.json'),
+              project: projectDir === globalDir ? {} : await readCompactFile(projectFile), projectFile,
+            };
+          },
+          updateCompactConfig: async (scope, value) => {
+            if (!discoveredEnv || (scope !== 'global' && scope !== 'project')) throw new Error('Invalid compact configuration scope');
+            const { globalDir, projectDir } = discoveredEnv;
+            const dir = scope === 'global' ? globalDir : projectDir;
+            const next = parseCompactConfig(value);
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, 'compact.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+            config.compact = discoveredEnv.compact = await loadCompact(globalDir, projectDir);
+            activeRunner?.setCompactConfig(config.compact);
+            return structuredClone(discoveredEnv.compact);
+          },
           getLimitsConfig: () => structuredClone(activeLimitsConfig),
           updateLimitsConfig: async (patch, opts) => {
             applyLimitsPatch(patch);
@@ -962,6 +984,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 scaffold: false,
               });
               config.compact = discoveredEnv.compact;
+              activeRunner?.setCompactConfig(config.compact);
               currentSkills = discoveredEnv.skills;
               activeLimitsConfig = structuredClone(discoveredEnv.limitsConfig);
               if (discoveredEnv.activeProfile) {

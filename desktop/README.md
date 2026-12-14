@@ -39,14 +39,18 @@ npm run package:installer  # 生成 NSIS 安装程序 + 绿色便携版
 
 1. **启动桌面端**
    - 直接双击 `release/clawminions-desktop-windows-x64/ClawMinions.exe`（或开发调试时在 `desktop/` 运行 `npm run tauri:dev`）。
-2. **配置模型**
+2. **设置上下文压缩**
+   - 点击底栏「压缩」或输入 `/compact` 打开设置。选择「当前项目」或「全局默认」，保存位置显示在面板底部。项目支持按字段继承，选择「全部继承全局」后保存即可清除项目覆盖。
+   - 默认开启自动压缩。模型配置填写上下文窗口后，估算占用达到 90% 时尝试压缩。累计请求次数默认 0，填入正整数可独立触发。保存后从成员下一次唤醒开始生效。详见 [Compact](../docs/design/COMPACT.md)。
+
+3. **配置模型**
    - 点击顶栏右上角 **「模型配置」**（或底部状态栏 `模型` 按钮）。
    - 查看本机目录（`~/.clawminions/models` 与 `<工作区>/.clawminions/models`）已有的配置，或点击 **「+ 添加配置」**。
    - 填写配置名称、接口格式（`OpenAI Chat` / `OpenAI Responses` / `Anthropic Messages` / `Google Gemini`）、Base URL 与 API Key，点击 **「获取模型列表」** 即可自动拉取上游可用模型，在下拉框中搜索选择或批量勾选导入。
    - 点击 **「保存并启用」** 即写入本机目录并实时生效。
-3. **选择工作区、会话管理与下达任务**
+4. **选择工作区、会话管理与下达任务**
    - 点击顶栏项目目录按钮（或输入 `/workspace`）可弹出系统文件夹选择器切换任意项目目录；点击左上角菜单按钮（或输入 `/sessions`）可展开按目录分组的历史会话侧栏。
-   - 在底部输入框输入任务目标，按 `Enter` 启动团队（`Shift+Enter` 换行）；输入 `/` 可呼出命令菜单（支持 `/model`、`/budget`、`/new`、`/resume`、`/stop`、`/workspace`、`/sessions`、`/crew`、`/group`、`/stats`、`/files`、`/preview`、`/trace`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/demo`、`/help` 等）。
+   - 在底部输入框输入任务目标，按 `Enter` 启动团队（`Shift+Enter` 换行）；输入 `/` 可呼出命令菜单（支持 `/model`、`/compact`、`/budget`、`/new`、`/resume`、`/stop`、`/workspace`、`/sessions`、`/crew`、`/group`、`/stats`、`/files`、`/preview`、`/trace`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/demo`、`/help` 等）。
    - 运行中可在左侧「成员列表」查看 `总包`、`团队群聊`、各成员详情、`文件变更` 与 `统计`；点击右上角 **「产物」** 展开右侧抽屉查看 `预览 / 变更 / 追溯` 并可导出离线 HTML 甘特报告。
    - 点击底部 **「Demo」**（或输入 `/demo`）可随时切换至内置的 v6.2 六阶段交互演示（无需 API Key）。
 

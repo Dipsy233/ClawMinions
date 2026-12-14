@@ -494,7 +494,11 @@ async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (i
 
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
-  private readonly compactConfig: Required<CompactConfig>;
+  private compactConfig: Required<CompactConfig>;
+  /** A running wake keeps its current policy. */
+  setCompactConfig(config: CompactConfig): void {
+    this.compactConfig = { ...DEFAULT_COMPACT, ...config };
+  }
   private readonly maxSteps: number;
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;

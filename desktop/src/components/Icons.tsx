@@ -18,6 +18,7 @@ const PATHS = {
   send: 'M12 20V4m-7 7 7-7 7 7',
   folder: 'M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6z',
   history: 'M3 12a9 9 0 1 0 3-6.7L3 8m0-5v5h5m4-1v5l3 2',
+  compact: 'M12 2v6m-3-3 3 3 3-3M4 12h16M12 22v-6m-3 3 3-3 3 3',
   sliders: 'M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M2 14h4m4-6h4m4 8h4',
   plus: 'M12 5v14M5 12h14',
   refresh: 'M21 12a9 9 0 1 1-2.64-6.36L21 8m0-5v5h-5',

@@ -658,6 +658,12 @@ async function boot() {
               result = profile;
               break;
             }
+            case 'getCompactConfig':
+              result = await bridge.getCompactConfig();
+              break;
+            case 'updateCompactConfig':
+              result = await bridge.updateCompactConfig(params.scope, params.value);
+              break;
             case 'getLimitsConfig':
               result = bridge.getLimitsConfig ? bridge.getLimitsConfig() : {};
               break;

@@ -89,6 +89,10 @@ export function FooterBar({
         <Icon name="sliders" />
         <span>预算</span>
       </button>
+      <button className="play-btn" onClick={() => onOpenModal('compact')} title="设置自动上下文压缩 (/compact)">
+        <Icon name="compact" />
+        <span>压缩</span>
+      </button>
       <button className="play-btn" onClick={() => onOpenModal('resources')} title="插件 / MCP / 技能">
         <span>扩展</span>
       </button>

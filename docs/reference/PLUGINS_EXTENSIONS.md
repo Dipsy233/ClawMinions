@@ -26,7 +26,7 @@ ClawMinions 采用「薄内核 + 平权端口注入」架构：内置功能与�
 | 将特定成员/别名路由给外部 CLI 执行器或加审计拦截 | `api.setRunner(factory)` | 洋葱圈中间件链式包装默认 `Runner`，可按 `ctx.minion.model` 或 `ctx.minion.name` 分流执行策略 |
 | 自定义工作区快照与回滚存储（如 Btrfs/ZFS/对象存储快照） | `api.addSnapshotMode(mode, factory)` | 注册后即可通过 `--snapshot <mode>` 或 `limits.json` 的 `"snapshot"` 启用，无缝对接 `org.snapshot`/`diff`/`restore` |
 | 将运行事件流与状态实时推送到外部监控、Webhook 或桌面端 | `api.onEvent(fn)` / `api.onState(fn)` | 异常自动隔离（插件抛错绝不中断主运行时）；`onState` 直接接收内存快照，无需重复读取磁盘 |
-| 定制终端配色/颜文字头像，或替换为自定义桌面/Web IPC 前端 | `createTuiPlugin(skin)` / `api.setTuiHost(host)` | 基于 `CliRuntimeBridge` 完整控制启动、澄清回复、多轮追单、插话、模型/预算切换与热重载 |
+| 定制终端配色/颜文字头像，或替换为自定义桌面/Web IPC 前端 | `createTuiPlugin(skin)` / `api.setTuiHost(host)` | 基于 `CliRuntimeBridge` 完整控制启动、澄清回复、多轮追单、插话、模型/预算/压缩配置切换与热重载 |
 
 ---
 

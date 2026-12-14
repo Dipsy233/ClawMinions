@@ -9,6 +9,7 @@ import { LeftRail } from './components/LeftRail';
 import { ChatPane } from './components/ChatPane';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
+import { CompactModal } from './components/CompactModal';
 import { Modals } from './components/Modals';
 import { ModelConfigModal } from './components/ModelConfigModal';
 import { isTauriRuntime, transport } from './lib/transport';
@@ -728,6 +729,9 @@ export function App() {
             await handleSwitchProfile(arg);
           }
           return;
+        case 'compact':
+          setModal('compact');
+          return;
         case 'budget': {
           if (!arg) {
             setModal('budget');
@@ -1118,8 +1122,9 @@ export function App() {
         onNotify={showToast}
       />
 
+      {modal === 'compact' && <CompactModal key={workspacePath} onClose={() => setModal(null)} onSaved={showToast} />}
       <Modals
-        open={modal}
+        open={modal === 'compact' ? null : modal}
         recentRuns={recentRuns}
         limits={limits}
         resources={resources}

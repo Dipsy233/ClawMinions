@@ -6,7 +6,7 @@ import type { ClawConfig, ClawLimitsConfig } from '../cli/config.js';
 import type { RecentRunSummary } from '../cli/home.js';
 import type { McpServerStatus } from '../capabilities/mcp/index.js';
 import type {
-  Capability, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
+  Capability, CompactConfig, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
 } from '../core/types/index.js';
 
 export interface ModelProfileInfo {
@@ -112,6 +112,8 @@ export interface CliRuntimeBridge {
   listModelProfiles?(): ModelProfileInfo[];
   /** Switch active model profile (`/model <id>`), firing `onModelSwitch` plugin hooks and persisting preference. */
   switchModelProfile?(profileId: string): Promise<ModelProfileInfo>;
+  getCompactConfig?(): Promise<{ global: Required<CompactConfig>; project: CompactConfig; globalFile: string; projectFile: string }>;
+  updateCompactConfig?(scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>>;
   /** Read current budget & runtime execution limits (`/budget`). */
   getLimitsConfig?(): ClawLimitsConfig;
   /** Update session budget/limits (and optionally save to `limits.json`). */

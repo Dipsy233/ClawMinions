@@ -188,4 +188,15 @@ export type BridgeFrame =
 
 export type AppMode = 'live' | 'demo';
 export type DrawerTab = 'preview' | 'diff' | 'trace';
-export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'help';
+export interface CompactConfig {
+  enabled: boolean;
+  thresholdPercent: number;
+  maxRequests: number;
+}
+export interface CompactSettings {
+  global: CompactConfig;
+  project: Partial<CompactConfig>;
+  globalFile: string;
+  projectFile: string;
+}
+export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'compact' | 'help';

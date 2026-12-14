@@ -17,6 +17,7 @@ export interface BuiltinSlashCommand {
 
 export const DESKTOP_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
   { name: 'model', argHint: '[profile]', desc: '打开模型配置中心，或直接切换本机模型方案', hasOptions: true },
+  { name: 'compact', desc: '设置自动上下文压缩、窗口阈值与请求次数' },
   { name: 'budget', aliases: ['limits'], argHint: '[tokens|preset|save]', desc: '调整 Token 预算、并发上限与快照模式', hasOptions: true },
   { name: 'new', argHint: '[goal]', desc: '开启全新会话（可附带目标直接启动）' },
   { name: 'resume', argHint: '[runId]', desc: '恢复当前工作区历史运行', hasOptions: true },

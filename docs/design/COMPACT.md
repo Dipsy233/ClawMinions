@@ -1,6 +1,6 @@
 # Compact · 每个成员独立压缩上下文
 
-[LlmRunner](../../src/runners/llm-loop/index.ts) 在发送模型请求前按成员评估上下文。全局 `~/.clawminions/compact.json` 在目录模式首次启动时生成，项目 `.clawminions/compact.json` 可逐字段覆盖。显式 `--config` 只读取该文件顶层的 `compact` 对象。默认值如下。
+[LlmRunner](../../src/runners/llm-loop/index.ts) 在发送模型请求前按成员评估上下文。全局 `~/.clawminions/compact.json` 在目录模式首次启动时生成，项目 `.clawminions/compact.json` 可逐字段覆盖。目录模式下经由桌面端（底栏「压缩」/ `/compact`，调用 `CliRuntimeBridge.getCompactConfig` / `updateCompactConfig`）保存或执行 `/reload` 重载后，会通过 `LlmRunner.setCompactConfig` 更新策略，从成员下一次唤醒起生效（正在执行的唤醒保持当前策略不变）。显式 `--config` 只读取该文件顶层的 `compact` 对象。默认值如下。
 
 ```json
 {

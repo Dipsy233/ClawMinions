@@ -684,16 +684,19 @@ export interface DiscoveredEnvironment {
   warnings: string[];
 }
 
-async function loadCompact(globalDir: string, projectDir: string): Promise<Required<CompactConfig>> {
+export async function readCompactFile(file: string): Promise<CompactConfig> {
+  if (!existsSync(file)) return {};
+  try {
+    return parseCompactConfig(parseJsonc(await readFile(file, 'utf8')));
+  } catch (error) {
+    throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+export async function loadCompact(globalDir: string, projectDir: string): Promise<Required<CompactConfig>> {
   const merged = { ...DEFAULT_COMPACT };
   for (const dir of new Set([globalDir, projectDir])) {
-    const file = join(dir, 'compact.json');
-    if (!existsSync(file)) continue;
-    try {
-      Object.assign(merged, parseCompactConfig(parseJsonc(await readFile(file, 'utf8'))));
-    } catch (error) {
-      throw new Error(`${file}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    Object.assign(merged, await readCompactFile(join(dir, 'compact.json')));
   }
   return merged;
 }
