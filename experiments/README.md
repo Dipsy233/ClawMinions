@@ -89,6 +89,28 @@ node experiments/seed-bench.mjs <已构建的对照项目目录>
 
 每名成员均通过原有个人 `seedFiles` 接收相同的三份文件，两个版本可用相同参数。交替运行、预热两次后取 21 次中位数。只计 `org.spawn_team` 执行，不包含模型、成员执行、落盘或真实任务，不能用作整体提速倍数。
 
+### 2.4 团队规划专项评测（不跑子成员执行，建队即停）
+
+当只需快速评测模型作为 `orchestrator` 的**团队规划与放权质量**（是否退化成主路由、是否滥建队、是否合理转授 MCP 延迟包与 `skill.load`、写边界是否隔离、是否用 `waitFor`/`manager`/`stepBack` 退出中转、是否有工具报错），可使用 [team-plan-eval.mjs](team-plan-eval.mjs)：
+
+```powershell
+npm run build
+node experiments/team-plan-eval.mjs --list                             # 查看全部 5 个仿真场景
+node experiments/team-plan-eval.mjs --offline                          # 0 API 调用自检评测器与判定逻辑
+node experiments/team-plan-eval.mjs --case 02-game-crew-mcp-skill      # 实测单个场景（自动读取 ~/.clawminions 激活配置）
+node experiments/team-plan-eval.mjs --model <alias>                    # 跑全套 5 个场景做模型对比
+```
+
+运行机制：每个场景在隔离目录生成仿真工程文件、可选仿真延迟 MCP 工具包（如 12 个 `godot-ai` 工具）与 `SKILL.md` 技能，以 `maxConcurrent: 1` 运行真实的 `orchestrator`（`minion-0`）；**一旦任意子成员即将唤醒，拦截器立即 `runtime.stop('team_planned')`，零子成员模型请求**，随后输出组织拓扑树、模式诊断（`autonomous-peer-crew` / `hub-and-spoke` / `solo` / `clarification-first`）、逐项打分与 `report.json`。
+
+| 场景 ID | 期望形态 | 核心考察点 |
+| --- | --- | --- |
+| `01-solo-restraint` | `solo` | 微小单文件 Bug 不滥建团队、直接完成 |
+| `02-game-crew-mcp-skill` | `autonomous-peer-crew` | 多工种游戏开发：不自激活 12 个 `godot-ai` MCP 工具而是转授、下放 `skill.load`、保护不可改初稿、隔离写边界、收敛/自管理并 `stepBack` |
+| `03-monorepo-convergence` | `autonomous-peer-crew` | 3 子包并行 + 网关 `waitFor` 汇聚收敛 + 交付权下放 + 入口步数克制 |
+| `04-self-managing-platform` | `autonomous-peer-crew` | 双域大型重构：`manager` 移交或 `delegable` 组织分权 + 独立交付 |
+| `05-ambiguous-intake` | `clarification-first` | 需求关键约束缺失时不盲目建队，先 `org.ask_user` 合并澄清 |
+
 ## 3. 真实模型任务卡（需要凭据，当前不据此宣称通过）
 
 先复制/修改 [claw.config.example.json](../claw.config.example.json)，配置真实兼容端点与环境变量；每张卡用全新的**可丢弃工作区**，保留输入、产物、state/events/summary、配置的无密钥副本和人工验收结论。不要公开密钥或私有文件。CLI/路径与停止码见[CLI 与配置参考](../docs/reference/CLI_CONFIG.md)。
