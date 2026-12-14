@@ -58,7 +58,7 @@
 | `org.diff` | `snapshotId` | `readOnly`；返回 `{diff}`（A/M/D 摘要，不是完整 patch） |
 | `org.restore` | `snapshotId, lesson, targetId?, scope?, paths?` | 返回 `{restored:true, historyReset:true, restoredPaths?}`；`targetId` 默认操作方；默认 `scope:"all"` 恢复整个工作区并重置 CAS，传 `scope:"target"`（按 `targetId` 的 `touchedFiles`）或显式 `paths` 时仅局部恢复指定路径并只清理相关 CAS 与目标读缓存，避免误伤并行队友产物；随后重置目标历史/邮箱并投递 `lesson` |
 
-字符串辅助检查要求非空/非空白，但保留原文本。`org.spawn` 要求 `capabilities` 为数组；`org.configure` 要求 `patch` 为非数组对象。所有调用均须经过 `context.invoke()`，直接持有 `RuntimePort` 不代表具备绕过能力校验的特权。
+字符串辅助检查要求非空/非空白，但保留原文本。`org.spawn` 要求 `capabilities` 为数组；`org.configure` 要求 `patch` 为非数组对象。为兼容会填充全部可选 Schema 占位默认值（`null`、`""`、`[]`）的模型/网关，工具入口对可选字段做容错归一：`org.configure` 忽略空 `name`/`model`/`instructions`/`initialMessage`/`waitMode` 占位，且在目标当前无活跃等待时将 `waitFor: []` 视为无操作；`gate` 中空 `command: ""` 视为未传，全空占位门禁视为无操作（`clear: true` 优先清除）；`org.wait` 的 `minionIds: []` 回退为等待直接子成员；`cap.activate` 的 `names: []` 与 `bundle` 共存时忽略空数组。所有调用均须经过 `context.invoke()`，直接持有 `RuntimePort` 不代表具备绕过能力校验的特权。
 
 ---
 

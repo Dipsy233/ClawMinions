@@ -1095,6 +1095,7 @@ test('openai-responses protocol supports SSE streaming, flat tools, reasoning re
   assert.deepEqual(requests[0]!.body.reasoning, { effort: 'high', summary: 'auto' });
   assert.equal(requests[0]!.body.tools[0].name, 'workspace__read');
   assert.equal(requests[0]!.body.tools[0].function, undefined, 'Responses API uses flat tool definitions');
+  assert.equal(requests[0]!.body.tools[0].strict, false, 'Responses API explicitly sets strict:false for non-strict optional schemas');
   assert.equal(requests[0]!.body.input[1].content[1].type, 'input_image');
 
   // Step 2 replays encrypted reasoning + function_call + function_call_output within active turn

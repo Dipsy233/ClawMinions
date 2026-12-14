@@ -451,3 +451,62 @@ test('shell strips ANSI/progress noise, uses fast Git tracking in Git repos, sea
   assert.doesNotMatch(overview, /\.git/);
 });
 
+test('workspace tools tolerate strict-schema empty/zero placeholders and report clear directory read errors', async t => {
+  const dir = await fixture(t);
+  const tools = createWorkspaceCapabilities();
+  const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
+
+  await call('workspace.write', { path: 'sample.txt', content: 'alpha\nbeta\ngamma\n' });
+  await mkdir(join(dir, 'subdir'), { recursive: true });
+
+  // 1. Strict-filled workspace.edit: oldText with placeholder startLine:1/endLine:0 and top-level blanks
+  await call('workspace.edit', {
+    path: 'sample.txt',
+    oldText: '',
+    newText: '',
+    startLine: 1,
+    endLine: 0,
+    replaceAll: false,
+    edits: [{ oldText: 'beta', newText: 'BETA', startLine: 1, endLine: 0, replaceAll: false }],
+  });
+  assert.equal(await readFile(join(dir, 'sample.txt'), 'utf8'), 'alpha\nBETA\ngamma\n');
+
+  // 2. Strict-filled line edit with empty oldText:"" and minimum placeholder startLine:1/endLine:1 alongside oldText
+  await call('workspace.edit', {
+    path: 'sample.txt',
+    edits: [
+      { oldText: '', newText: 'GAMMA', startLine: 3, endLine: 3, replaceAll: false },
+      { oldText: 'alpha', newText: 'ALPHA', startLine: 1, endLine: 1, replaceAll: false },
+    ],
+  });
+  assert.equal(await readFile(join(dir, 'sample.txt'), 'utf8'), 'ALPHA\nBETA\nGAMMA\n');
+
+  // 3. Strict-filled empty edits:[] falls back to valid top-level edit, while empty edits:[] alone still rejects
+  await call('workspace.edit', {
+    path: 'sample.txt',
+    edits: [],
+    oldText: 'BETA',
+    newText: 'beta2',
+    startLine: 1,
+    endLine: 0,
+    replaceAll: false,
+  });
+  assert.equal(await readFile(join(dir, 'sample.txt'), 'utf8'), 'ALPHA\nbeta2\nGAMMA\n');
+  await assert.rejects(() => call('workspace.edit', { path: 'sample.txt', edits: [] }), /edits must be a nonempty array/);
+  // Genuine conflicting oldText + non-placeholder startLine still rejects
+  await assert.rejects(() => call('workspace.edit', { path: 'sample.txt', oldText: 'GAMMA', startLine: 2, newText: 'x' }), /not both/);
+
+  // 4. workspace.read endLine:0 reads to EOF; reading a directory gives clear guidance (not raw EISDIR)
+  const full = await call('workspace.read', { path: 'sample.txt', startLine: 1, endLine: 0, force: false }) as { content: string; endLine: number };
+  assert.equal(full.endLine, 3);
+  assert.match(full.content, /3\| GAMMA/);
+  await assert.rejects(() => call('workspace.read', { path: 'subdir' }), /Cannot read directory "subdir"/);
+
+  // 5. workspace.search & workspace.list tolerate blank path/glob and zero maxMatches placeholders
+  const searchRes = await call('workspace.search', { pattern: 'beta2', path: '', glob: '', maxMatches: 0, regex: false, caseSensitive: false }) as { count: number };
+  assert.equal(searchRes.count, 1);
+  const listRes = await call('workspace.list', { path: '', recursive: false }) as { entries: string };
+  assert.match(listRes.entries, /sample\.txt/);
+});
+
+

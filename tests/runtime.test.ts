@@ -432,3 +432,132 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
   assert.equal(res.output, 'composed-ok');
   assert.equal(res.usage.totalTokens, 450_000, 'default maxTokens=0 must not stop large runs');
 });
+
+test('org tools tolerate strict-schema placeholders on configure, spawn_team gate, wait, and cap.activate while preserving real guards', async t => {
+  const { mkdtemp, rm, mkdir, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createDiscoveryCapability } = await import('../src/capabilities/org/index.js');
+  const dir = await mkdtemp(join(tmpdir(), 'claw-strict-org-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'docs'), { recursive: true });
+  await writeFile(join(dir, 'docs', 'gdd.md'), 'immutable\n', 'utf8');
+
+  const customCaps = [
+    ...capabilities,
+    createDiscoveryCapability(),
+    { name: 'demo.tool', description: 'deferred', bundle: 'demo', parameters: { type: 'object', properties: {} }, execute: async () => ({ ok: true }) },
+  ];
+
+  let workerWakeStarted!: () => void;
+  const workerRunning = new Promise<void>(resolve => { workerWakeStarted = resolve; });
+  let releaseWorker!: () => void;
+  const workerGate = new Promise<void>(resolve => { releaseWorker = resolve; });
+
+  let rootWake = 0;
+  let runtime!: Runtime;
+  runtime = new Runtime({
+    workspace: dir,
+    capabilities: customCaps,
+    runner: {
+      async run(ctx) {
+        if (ctx.minion.id === runtime.rootId) {
+          rootWake++;
+          if (rootWake === 2) {
+            runtime.complete(ctx.minion.id, 'strict-org-ok');
+            return {};
+          }
+          // 1. cap.activate with names:[] alongside bundle
+          const act = await ctx.invoke('cap.activate', { bundle: 'demo', names: [] }) as { activated: Array<{ name: string }> };
+          assert.deepEqual(act.activated.map(a => a.name), ['demo.tool']);
+
+          // 2. org.spawn_team with directory in seedFiles reports clear directory error (not raw EISDIR)
+          await assert.rejects(
+            () => ctx.invoke('org.spawn_team', {
+              seedFiles: ['docs'],
+              members: [{ name: 'bad', model: 'm', instructions: 'x', capabilities: ['org.send'] }],
+            }),
+            /Cannot read directory "docs"/,
+          );
+
+          // 3. org.spawn_team with strict-filled gate (empty command:"", empty arrays, protectedPaths set) + blank optional member fields
+          await ctx.invoke('org.spawn_team', {
+            brief: '',
+            sharedCapabilities: [],
+            seedFiles: [],
+            gate: { clear: false, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: ['docs/gdd.md'] },
+            linkPeers: true,
+            stepBack: false,
+            members: [
+              { name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.send'], manager: '', start: '', waitMode: '', initialMessage: '', contacts: [], waitFor: [], writablePaths: ['docs/'] },
+            ],
+          });
+          assert.deepEqual(runtime.getGate()?.protectedPaths, ['docs/gdd.md']);
+
+          try {
+            // 4. Wait until w1 is actively running, then org.configure with strict-filled placeholders (blank name/model/instructions, waitFor:[], waitMode:'all', gate.clear:true)
+            await workerRunning;
+            const updated = await ctx.invoke('org.configure', {
+              targetId: 'w1',
+              gate: { clear: true, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: [] },
+              patch: {
+                name: '',
+                model: '',
+                instructions: '',
+                initialMessage: '',
+                brief: 'Updated brief',
+                capabilities: ['org.send', 'org.list'],
+                writablePaths: ['docs/', 'src/'],
+                waitFor: [],
+                waitMode: 'all',
+              },
+            }) as { name: string; model: string; writablePaths?: string[]; capabilities: string[] };
+            assert.equal(updated.name, 'w1');
+            assert.equal(updated.model, 'm');
+            assert.deepEqual(updated.writablePaths, ['docs/', 'src/']);
+            assert.ok(updated.capabilities.includes('org.list'));
+            assert.equal(runtime.getGate(), undefined, 'gate.clear:true must clear gate even with empty sibling fields');
+
+            // 5. Real waitFor on a running minion must still reject
+            await assert.rejects(
+              () => ctx.invoke('org.configure', { targetId: 'w1', patch: { waitFor: [runtime.rootId] } }),
+              /Cannot set waitFor on running minion/,
+            );
+
+            // 6. All-empty placeholder gate on org.configure is a no-op (does not throw)
+            await ctx.invoke('org.configure', {
+              targetId: 'w1',
+              gate: { clear: false, command: '', requiredFiles: [], forbiddenPatterns: [], protectedPaths: [] },
+              patch: { brief: 'Still works' },
+            });
+
+            // 7. org.wait with minionIds:[] and mode:'' defaults to waiting on active direct child w1
+            const waited = await ctx.invoke('org.wait', { minionIds: [], mode: '' }) as { waiting: boolean; pending: string[] };
+            assert.equal(waited.waiting, true, 'empty minionIds:[] should fall back to direct children');
+            assert.equal(waited.pending.length, 1);
+          } finally {
+            releaseWorker();
+          }
+          return {};
+        }
+        if (ctx.minion.name === 'w1') {
+          workerWakeStarted();
+          await workerGate;
+          return { text: 'w1 finished' };
+        }
+        return {};
+      },
+    },
+  });
+  const rootCaps = [
+    ...grants,
+    { name: 'cap.activate', delegable: true },
+    { name: 'demo.tool', delegable: true, deferred: true },
+  ];
+  await runtime.start(spec('root', { capabilities: rootCaps }));
+  const res = await runtime.run();
+  assert.equal(runtime.get(runtime.rootId).lastError, undefined);
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'strict-org-ok');
+});
+

@@ -112,6 +112,7 @@ const MAX_SEED_TOTAL_CHARS = 12_000;
 const MAX_SEED_FILE_CHARS = 4_000;
 
 function normalizeSeedRefs(raw: unknown): WorkspaceSliceRef[] {
+  if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new Error('seedFiles must be an array');
   return raw.map(item => {
     if (typeof item === 'string' && item.trim()) return { path: item };
@@ -119,12 +120,23 @@ function normalizeSeedRefs(raw: unknown): WorkspaceSliceRef[] {
       const entry = item as JsonObject;
       return {
         path: string(entry, 'path'),
-        ...(entry.startLine === undefined ? {} : { startLine: entry.startLine as number }),
-        ...(entry.endLine === undefined ? {} : { endLine: entry.endLine as number }),
+        ...(entry.startLine === undefined || entry.startLine === null ? {} : { startLine: entry.startLine as number }),
+        ...(entry.endLine === undefined || entry.endLine === null || entry.endLine === 0 ? {} : { endLine: entry.endLine as number }),
       };
     }
     throw new Error('Each seedFiles entry must be a file path string or { path, startLine?, endLine? }');
   });
+}
+
+/** Drop null values and blank-string placeholders on optional spec fields produced by strict-filling gateways. */
+function cleanSpawnSpec(raw: JsonObject): JsonObject {
+  const out: JsonObject = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (v === undefined || v === null) continue;
+    if ((k === 'manager' || k === 'start' || k === 'waitMode' || k === 'initialMessage') && typeof v === 'string' && !v.trim()) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 type SeedSlice = Awaited<ReturnType<typeof readWorkspaceSlice>> & { digest: string | null; requestedEnd: number };
@@ -187,8 +199,8 @@ function normalizeGrants(raw: unknown): CapabilityGrant[] {
       const entry = item as Record<string, unknown>;
       return {
         name: entry.name as string,
-        delegable: entry.delegable === undefined ? false : entry.delegable as boolean,
-        ...(entry.deferred === undefined ? {} : { deferred: entry.deferred as boolean }),
+        delegable: entry.delegable === undefined || entry.delegable === null ? false : entry.delegable as boolean,
+        ...(entry.deferred === undefined || entry.deferred === null ? {} : { deferred: entry.deferred as boolean }),
       };
     }
     return item as CapabilityGrant;
@@ -207,11 +219,11 @@ export function createDiscoveryCapability(): Capability {
     async execute(args, ctx) {
       const bundle = typeof args.bundle === 'string' && args.bundle.trim() ? args.bundle.trim() : undefined;
       let names: string[] | undefined;
-      if (args.names !== undefined) {
+      if (args.names !== undefined && args.names !== null) {
         if (!Array.isArray(args.names) || args.names.some(n => typeof n !== 'string' || !n.trim())) {
           throw new Error('names must be an array of nonempty strings');
         }
-        names = args.names as string[];
+        if (args.names.length > 0) names = args.names as string[];
       }
       if (!bundle && !names?.length) throw new Error('Provide bundle or names to activate');
       return ctx.runtime.activateCapabilities(ctx.minionId, { bundle, names });
@@ -241,36 +253,38 @@ function stringList(raw: unknown, label: string): string[] {
   return raw.map(v => (v as string).trim());
 }
 
-async function buildAcceptanceGate(workspace: string, raw: unknown, signal: AbortSignal): Promise<AcceptanceGate | null> {
+async function buildAcceptanceGate(workspace: string, raw: unknown, signal: AbortSignal): Promise<AcceptanceGate | null | undefined> {
+  if (raw === undefined) return undefined;
   if (raw === null) return null;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('gate must be an object');
   const entry = raw as JsonObject;
   if (entry.clear === true) return null;
   const gate: AcceptanceGate = {};
-  if (entry.requiredFiles !== undefined) {
+  if (entry.requiredFiles !== undefined && entry.requiredFiles !== null) {
     const files = stringList(entry.requiredFiles, 'gate.requiredFiles');
     for (const rel of files) await localPath(workspace, rel);
     if (files.length) gate.requiredFiles = files;
   }
-  if (entry.forbiddenPatterns !== undefined) {
+  if (entry.forbiddenPatterns !== undefined && entry.forbiddenPatterns !== null) {
     const patterns = stringList(entry.forbiddenPatterns, 'gate.forbiddenPatterns');
     for (const pat of patterns) {
       try { new RegExp(pat); } catch (error) { throw new Error(`Invalid regex in gate.forbiddenPatterns "${pat}": ${(error as Error).message}`); }
     }
     if (patterns.length) gate.forbiddenPatterns = patterns;
   }
-  if (entry.protectedPaths !== undefined) {
+  if (entry.protectedPaths !== undefined && entry.protectedPaths !== null) {
     const paths = stringList(entry.protectedPaths, 'gate.protectedPaths');
     if (paths.length) {
       gate.protectedPaths = paths;
       gate.protectedDigests = await snapshotProtectedDigests(workspace, paths, signal);
     }
   }
-  if (entry.command !== undefined) {
-    gate.command = string(entry, 'command');
+  if (entry.command !== undefined && entry.command !== null) {
+    if (typeof entry.command !== 'string') throw new Error('command must be a nonempty string');
+    if (entry.command.trim()) gate.command = entry.command;
   }
   if (!gate.requiredFiles?.length && !gate.forbiddenPatterns?.length && !gate.protectedPaths?.length && !gate.command) {
-    throw new Error('gate must specify at least one of requiredFiles, forbiddenPatterns, protectedPaths, command, or clear:true');
+    return undefined;
   }
   return gate;
 }
@@ -389,10 +403,10 @@ export function createOrgCapabilities(
     }, true),
     tool('org.spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
-      if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
+      if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
       const { gate: rawGate, stepBack: rawStepBack, ...rawSpec } = args;
       const parsedGate = rawGate !== undefined ? await buildAcceptanceGate(ctx.workspace, rawGate, ctx.signal) : undefined;
-      const { spec, slices } = await seedBatch(ctx, tracker)(rawSpec);
+      const { spec, slices } = await seedBatch(ctx, tracker)(cleanSpawnSpec(rawSpec));
       spec.capabilities = normalizeGrants(args.capabilities);
       const stepBack = rawStepBack === true;
       const spawned = await ctx.runtime.spawn(ctx.minionId, spec, {
@@ -410,9 +424,9 @@ export function createOrgCapabilities(
     }),
     tool('org.spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
-      if (args.brief !== undefined && typeof args.brief !== 'string') throw new Error('brief must be a string');
-      if (args.linkPeers !== undefined && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
-      const shared = args.sharedCapabilities;
+      if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
+      if (args.linkPeers !== undefined && args.linkPeers !== null && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');
+      const shared = args.sharedCapabilities === null ? undefined : args.sharedCapabilities;
       if (shared !== undefined && (!Array.isArray(shared) || shared.some(name => typeof name !== 'string' || !name.trim()))) {
         throw new Error('sharedCapabilities must be an array of tool names');
       }
@@ -423,11 +437,11 @@ export function createOrgCapabilities(
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const specs: MinionSpec[] = [];
       const seed = seedBatch(ctx, tracker);
-      const sharedRefs = args.seedFiles === undefined ? [] : normalizeSeedRefs(args.seedFiles);
+      const sharedRefs = args.seedFiles === undefined || args.seedFiles === null ? [] : normalizeSeedRefs(args.seedFiles);
       const seededByIndex: SeedSlice[][] = [];
       for (const raw of args.members) {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Each team member must be an object');
-        const entry = raw as JsonObject;
+        const entry = cleanSpawnSpec(raw as JsonObject);
         string(entry, 'name'); string(entry, 'instructions'); string(entry, 'model');
         if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
         const dormant = entry.start === 'standby' && !(Array.isArray(entry.waitFor) && entry.waitFor.length);
@@ -459,9 +473,16 @@ export function createOrgCapabilities(
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
       const parsedGate = args.gate !== undefined ? await buildAcceptanceGate(ctx.workspace, args.gate, ctx.signal) : undefined;
       const rawPatch = args.patch as Record<string, unknown>;
+      const cleanedPatch: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rawPatch)) {
+        if (v === undefined || v === null) continue;
+        // Blank strings for required identity/execution fields or empty waitMode/initialMessage are strict-schema placeholders, not valid replacements.
+        if ((k === 'name' || k === 'model' || k === 'instructions' || k === 'initialMessage' || k === 'waitMode') && typeof v === 'string' && !v.trim()) continue;
+        cleanedPatch[k] = v;
+      }
       const patch: Partial<MinionSpec> = {
-        ...(rawPatch as Partial<MinionSpec>),
-        ...(rawPatch.capabilities !== undefined ? { capabilities: normalizeGrants(rawPatch.capabilities) } : {}),
+        ...(cleanedPatch as Partial<MinionSpec>),
+        ...(cleanedPatch.capabilities !== undefined ? { capabilities: normalizeGrants(cleanedPatch.capabilities) } : {}),
       };
       const configureOpts = parsedGate !== undefined ? { gate: parsedGate } : undefined;
       return compactMember(await ctx.runtime.configure(ctx.minionId, string(args, 'targetId'), patch, configureOpts));
@@ -485,7 +506,7 @@ export function createOrgCapabilities(
       const content = string(args, 'content');
       const targets: string[] = [];
       if (typeof args.toId === 'string' && args.toId.trim()) targets.push(args.toId);
-      if (args.toIds !== undefined) {
+      if (args.toIds !== undefined && args.toIds !== null) {
         if (!Array.isArray(args.toIds) || args.toIds.some(id => typeof id !== 'string' || !id.trim())) {
           throw new Error('toIds must be an array of nonempty strings');
         }
@@ -513,13 +534,14 @@ export function createOrgCapabilities(
     }),
     tool('org.wait', 'Collect unread final replies and sleep until minionIds (default: direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
-      if (args.minionIds !== undefined) {
+      if (args.minionIds !== undefined && args.minionIds !== null) {
         if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
           throw new Error('minionIds must be an array of nonempty strings');
         }
-        ids = args.minionIds as string[];
+        if (args.minionIds.length > 0) ids = args.minionIds as string[];
       }
-      const mode: WaitMode = args.mode === 'any' ? 'any' : (args.mode === undefined || args.mode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());
+      const rawMode = args.mode === null || args.mode === '' ? undefined : args.mode;
+      const mode: WaitMode = rawMode === 'any' ? 'any' : (rawMode === undefined || rawMode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());
       return ctx.runtime.wait(ctx.minionId, ids, mode);
     }),
     tool('org.ask_user', 'Ask the user a necessary clarification and pause until answered.', schema({ question: text }, ['question']), async (args, ctx) => { ctx.runtime.askUser(ctx.minionId, string(args, 'question')); return { waitingForUser: true }; }),
@@ -534,7 +556,7 @@ export function createOrgCapabilities(
   if (!snapshot) return org;
   return [
     ...org,
-    tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' ? args.label : undefined, ctx.signal) })),
+    tool('org.snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' && args.label.trim() ? args.label : undefined, ctx.signal) })),
     tool('org.diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
     tool('org.restore', 'Restore a workspace snapshot (full, or scoped via paths / scope:"target" to avoid clobbering teammates) and reset target history with a short lesson. External shell/network side effects cannot be undone.', schema({
       snapshotId: text,
@@ -545,14 +567,16 @@ export function createOrgCapabilities(
     }, ['snapshotId', 'lesson']), async (args, ctx) => {
       const snapshotId = string(args, 'snapshotId');
       const lesson = string(args, 'lesson');
-      const target = typeof args.targetId === 'string' ? args.targetId : ctx.minionId;
-      const scope = args.scope === undefined ? 'all' : args.scope;
+      const target = typeof args.targetId === 'string' && args.targetId.trim() ? args.targetId : ctx.minionId;
+      const scope = args.scope === undefined || args.scope === null || args.scope === '' ? 'all' : args.scope;
       if (scope !== 'all' && scope !== 'target') throw new Error('scope must be "all" or "target"');
       let restorePaths: string[] | undefined;
-      if (args.paths !== undefined) {
-        restorePaths = stringList(args.paths, 'paths');
-        if (!restorePaths.length) throw new Error('paths must be a nonempty array');
-        for (const p of restorePaths) await localPath(ctx.workspace, p);
+      if (args.paths !== undefined && args.paths !== null) {
+        const parsed = stringList(args.paths, 'paths');
+        if (parsed.length) {
+          restorePaths = parsed;
+          for (const p of restorePaths) await localPath(ctx.workspace, p);
+        }
       }
       // Validate every argument and the management boundary before changing the workspace.
       const member = ctx.runtime.get(target);

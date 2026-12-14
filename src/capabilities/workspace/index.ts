@@ -39,15 +39,17 @@ function textArg(args: JsonObject, key: string): string {
   return args[key] as string;
 }
 function integer(value: unknown, fallback: number, key: string): number {
-  if (value === undefined) return fallback;
+  if (value === undefined || value === null) return fallback;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`${key} must be a positive integer`);
   return value;
 }
 function checkAbort(signal: AbortSignal): void { signal.throwIfAborted(); }
 const WAIT_HINT = 'If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.';
-/** ENOENT becomes guidance; a wake spent re-reading a missing file only burns model requests. */
+/** ENOENT/EISDIR become actionable guidance; a wake spent re-reading a missing file or directory only burns model requests. */
 function notFound(error: unknown, input: string): never {
-  if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
+  if (code === 'EISDIR') throw new Error(`Cannot read directory "${input}"; pass a file path or use workspace.list.`);
   throw error;
 }
 
@@ -924,7 +926,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
     }, ['path'], async (args, ctx) => {
       const rawPath = textArg(args, 'path');
       const start = integer(args.startLine, 1, 'startLine');
-      const end = integer(args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+      const end = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
       if (end < start) throw new Error('endLine must be >= startLine');
       const prepared = await prepareTrackedRead(ctx.workspace, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
       const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
@@ -1000,28 +1002,40 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         | { kind: 'lines'; startLine: number; endLine: number; newText: string };
       const parseOp = (entry: JsonObject, prefix: string): EditOp => {
         const newText = textArg(entry, 'newText');
-        const hasOld = entry.oldText !== undefined;
-        const hasLine = entry.startLine !== undefined;
-        if (hasOld && hasLine) throw new Error(`${prefix}specify either oldText or startLine/endLine, not both`);
-        if (hasLine) {
-          const startLine = integer(entry.startLine, 1, `${prefix}startLine`);
-          const endLine = entry.endLine === undefined
+        const rawOld = entry.oldText === null ? undefined : entry.oldText;
+        const rawStart = entry.startLine === null || entry.startLine === 0 ? undefined : entry.startLine;
+        const rawEnd = entry.endLine === null ? undefined : entry.endLine;
+        const hasNonEmptyOld = typeof rawOld === 'string' && rawOld.length > 0;
+        const hasLine = rawStart !== undefined;
+        // Strict-schema gateways/models may fill unused optional properties with empty/minimum placeholders
+        // (e.g. oldText:"", or startLine:1 + endLine:0/1 alongside a real oldText). Ignore those placeholders.
+        const isLinePlaceholder = hasNonEmptyOld && rawStart === 1 && (rawEnd === 0 || rawEnd === 1);
+        const effectiveLine = hasLine && !isLinePlaceholder;
+        const effectiveOld = rawOld !== undefined && !(effectiveLine && rawOld === '');
+        if (effectiveOld && effectiveLine) throw new Error(`${prefix}specify either oldText or startLine/endLine, not both`);
+        if (effectiveLine) {
+          const startLine = integer(rawStart, 1, `${prefix}startLine`);
+          const endLine = rawEnd === undefined
             ? startLine
-            : (typeof entry.endLine === 'number' && Number.isSafeInteger(entry.endLine) && entry.endLine >= 0
-                ? entry.endLine
+            : (typeof rawEnd === 'number' && Number.isSafeInteger(rawEnd) && rawEnd >= 0
+                ? rawEnd
                 : (() => { throw new Error(`${prefix}endLine must be a nonnegative integer`); })());
           if (endLine < startLine - 1) throw new Error(`${prefix}endLine must be >= startLine - 1`);
           return { kind: 'lines', startLine, endLine, newText };
         }
-        return { kind: 'text', oldText: textArg(entry, 'oldText'), newText, replaceAll: entry.replaceAll === true };
+        return { kind: 'text', oldText: textArg({ oldText: rawOld }, 'oldText'), newText, replaceAll: entry.replaceAll === true };
       };
       const ops: EditOp[] = [];
-      if (args.edits !== undefined) {
-        if (!Array.isArray(args.edits) || args.edits.length === 0) throw new Error('edits must be a nonempty array');
-        for (let idx = 0; idx < args.edits.length; idx++) {
-          const item = args.edits[idx];
+      const rawEdits = args.edits === null ? undefined : args.edits;
+      const hasTopLevelEdit = (typeof args.oldText === 'string' && args.oldText.length > 0)
+        || (typeof args.startLine === 'number' && args.startLine >= 1 && typeof args.newText === 'string'
+          && !(args.startLine === 1 && args.endLine === 0 && args.newText === ''));
+      if (rawEdits !== undefined && !(Array.isArray(rawEdits) && rawEdits.length === 0 && hasTopLevelEdit)) {
+        if (!Array.isArray(rawEdits) || rawEdits.length === 0) throw new Error('edits must be a nonempty array');
+        for (let idx = 0; idx < rawEdits.length; idx++) {
+          const item = rawEdits[idx];
           if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Each edit must be an object');
-          ops.push(parseOp(item as JsonObject, args.edits.length > 1 ? `edits[${idx}]: ` : ''));
+          ops.push(parseOp(item as JsonObject, rawEdits.length > 1 ? `edits[${idx}]: ` : ''));
         }
       } else {
         ops.push(parseOp(args, ''));
@@ -1127,7 +1141,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       });
     }),
     make('list', 'List workspace directory entries (skips .git/.claw and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
-      const rawPath = typeof args.path === 'string' ? args.path : '.';
+      const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);
       let count = 0;
@@ -1159,16 +1173,15 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       checkAbort(ctx.signal);
       const pattern = textArg(args, 'pattern');
       if (!pattern) throw new Error('pattern must not be empty');
-      const rawPath = typeof args.path === 'string' ? args.path : '.';
+      const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path : '.';
       let globFilter: string | undefined;
-      if (args.glob !== undefined) {
+      if (args.glob !== undefined && args.glob !== null) {
         const rawGlob = textArg(args, 'glob').trim().replace(/\\/g, '/');
-        if (!rawGlob) throw new Error('glob must be a nonempty string');
-        globFilter = rawGlob.includes('/') ? rawGlob : `**/${rawGlob}`;
+        if (rawGlob) globFilter = rawGlob.includes('/') ? rawGlob : `**/${rawGlob}`;
       }
       const root = await localPath(ctx.workspace, rawPath);
       const workspaceRoot = await realpath(ctx.workspace);
-      const maxMatches = integer(args.maxMatches, 100, 'maxMatches');
+      const maxMatches = integer(args.maxMatches === 0 ? undefined : args.maxMatches, 100, 'maxMatches');
       const caseSensitive = args.caseSensitive === true;
       let matcher: (line: string) => boolean;
       if (args.regex === true) {
@@ -1259,7 +1272,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
     }, true),
     make('shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
       const cmd = textArg(args, 'command');
-      const effTimeout = integer(args.timeoutMs, timeout, 'timeoutMs');
+      const effTimeout = integer(args.timeoutMs === 0 ? undefined : args.timeoutMs, timeout, 'timeoutMs');
       // Fast path in Git repos: query `git status --porcelain` and stat only dirty/untracked files instead of walking 5,000+ files twice.
       const beforeGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
       const beforeSnap = beforeGit ? null : await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);

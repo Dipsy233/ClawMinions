@@ -451,19 +451,22 @@ export class Runtime implements RuntimePort {
     this.validateSpec(spec);
     let waitActors: Actor[] | undefined;
     if (expandedPatch.waitFor !== undefined) {
-      if (target.minion.status === 'running') {
-        throw new Error(`Cannot set waitFor on running minion ${resolvedId}; wait for it to finish or retire it`);
+      const clearingUnusedWait = expandedPatch.waitFor.length === 0 && !target.waitingFor?.size;
+      if (!clearingUnusedWait) {
+        if (target.minion.status === 'running') {
+          throw new Error(`Cannot set waitFor on running minion ${resolvedId}; wait for it to finish or retire it`);
+        }
+        waitActors = [];
+        const seenWait = new Set<string>();
+        for (const ref of expandedPatch.waitFor) {
+          const peer = this.actor(ref);
+          if (peer.minion.id === resolvedId) throw new Error(`Minion "${target.minion.name}" cannot waitFor itself`);
+          if (seenWait.has(peer.minion.id)) continue;
+          seenWait.add(peer.minion.id);
+          waitActors.push(peer);
+        }
+        this.checkWaitEdges(target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
       }
-      waitActors = [];
-      const seenWait = new Set<string>();
-      for (const ref of expandedPatch.waitFor) {
-        const peer = this.actor(ref);
-        if (peer.minion.id === resolvedId) throw new Error(`Minion "${target.minion.name}" cannot waitFor itself`);
-        if (seenWait.has(peer.minion.id)) continue;
-        seenWait.add(peer.minion.id);
-        waitActors.push(peer);
-      }
-      this.checkWaitEdges(target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
     } else if (expandedPatch.waitMode !== undefined) {
       if (!target.waitingFor?.size) throw new Error('Changing waitMode requires an active wait or a new waitFor');
       this.checkWaitEdges(target, [...target.waitingFor], expandedPatch.waitMode);
@@ -515,7 +518,7 @@ export class Runtime implements RuntimePort {
           if (target.minion.status === 'queued') this.wakeup?.();
         }
       }
-    } else if (expandedPatch.waitMode !== undefined) {
+    } else if (expandedPatch.waitMode !== undefined && target.waitingFor?.size) {
       target.waitMode = expandedPatch.waitMode === 'any' ? 'any' : undefined;
       // Preserve queued reports and the original cohort, including already settled peers.
       const pending = target.waitingFor!;

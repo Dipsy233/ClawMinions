@@ -495,6 +495,7 @@ function buildOpenAIResponsesBody(
       name: toWire.get(cap.name)!,
       description: cap.description,
       parameters: cap.parameters,
+      strict: false,
     }));
     if (body.tool_choice === undefined) body.tool_choice = 'auto';
   }

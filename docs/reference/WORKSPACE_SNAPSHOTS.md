@@ -9,7 +9,7 @@
 | [workspace/index.ts](../../src/capabilities/workspace/index.ts) | 六个工作区 capability（read/write/edit/list/search/shell）、`WorkspaceTracker`（CAS 冲突检测、Delta Read 去重与改动追踪）、`readWorkspaceSlice`、`buildWorkspaceOverview`、`cleanShellOutput`、`BoundedText`、`matchesPathPattern`/`isPathAllowedByScope`、`snapshotProtectedDigests`、`runShell`、`shellEnvironmentSummary`、文件路径检查与同路径内存串行队列 |
 | [snapshot/index.ts](../../src/adapters/snapshot/index.ts) | noop、私有 Git 索引/树加本地备份、非 Git 备份、恢复与差异摘要 |
 | [types/index.ts](../../src/core/types/index.ts) | `CapabilityDefinition`、`Capability`、`CapabilityContext`、`SnapshotAdapter` 抽象 |
-| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、零复抄行范围编辑、Delta Read 去重读、CRLF 区间读取、ANSI/进度条清洗与 Git 快速 shell 追踪、并发搜索、零重复拷贝快照与磁盘摘要 CAS 回归测试（共 12 项） |
+| [workspace.test.ts](../../tests/workspace.test.ts) | 独立文件原子写、零复抄行范围编辑、Delta Read 去重读、CRLF 区间读取、ANSI/进度条清洗与 Git 快速 shell 追踪、并发搜索、零重复拷贝快照、磁盘摘要 CAS 与严格 Schema 占位参数容错回归测试（共 13 项） |
 
 `Capability.execute(args, context)` 接收 `Record<string, unknown>`，返回 `Promise<unknown>`；本模块实际返回下文所列普通对象。`CapabilityContext` 含 `minionId`、`workspace`、`signal: AbortSignal`、`runtime: RuntimePort` 与 `emit(event)`。工作区工具使用 `workspace` / `signal`，不直接操作组织或发送 telemetry；调用层的事件见 [模型执行参考](MODELS.md) 与 [核心参考](CORE.md)。
 
@@ -58,7 +58,9 @@ createWorkspaceCapabilities(options?: {
 
 **零拷贝虚拟写边界（`MinionSpec.writablePaths`）**：当当前成员配置了非空 `writablePaths`（相对 POSIX 路径/目录前缀/glob，支持 `!` 排除项，如 `["packages/query/**", "!**/*.test.mjs"]`），`workspace.write` 与 `workspace.edit` 在写入前先经 `isPathAllowedByScope` 本地校验，越界即发出 `workspace.denied`（`{ path, writablePaths }`）并毫秒级拦截拒绝（不阻止只读 `read`/`list`/`search`）；同理，当 `WorkspaceTracker` 检测到文件自当前成员上次读取后已被其他成员更新，会先发出 `workspace.conflict`（`{ path, lastWriter, expectedVersion, actualVersion }`）再拒绝写入。这是编排层防踩踏软边界，**不能限制 `workspace.shell` 内的宿主机写操作**。
 
-`workspace.read`、`workspace.edit` 的目标文件和 `workspace.list`/`search` 的路径不存在（ENOENT）时，错误改写为 `Not found: <path>. If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.`，提示模型结束本轮、等消息，而不是在同一次 wake 里反复读取。不存在的工作区根、权限不足、对目录读文件等其他情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
+`workspace.read`、`workspace.edit` 的目标文件和 `workspace.list`/`search` 的路径不存在（ENOENT）时，错误改写为 `Not found: <path>. If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.`，提示模型结束本轮、等消息，而不是在同一次 wake 里反复读取；对目录执行读取（含 `seedFiles`）时改写为 `Cannot read directory "<path>"; pass a file path or use workspace.list.`。不存在的工作区根、权限不足等其他情况保留 Node.js 文件系统错误。write 会创建父目录，但不会替创建工作区根本身。
+
+为兼容严格结构化输出/代理网关填充全部可选参数占位符的行为，`workspace.edit` 在行范围模式下自动忽略空 `oldText: ""`、在有效 `oldText` 下自动忽略最小占位 `startLine: 1` + `endLine: 0/1`（或 `startLine: 0/null`）、在存在有效顶层编辑参数时自动忽略空 `edits: []`（真实冲突的 `oldText` + 非占位 `startLine` 仍拒绝）；`workspace.read` 将 `endLine: 0` 视为读到文件尾；`workspace.search` 将空 `glob: ""` 视为不过滤、将 `maxMatches: 0` 视为默认上限。
 
 ### 2.2 `workspace.read`（`readOnly: true`）
 
