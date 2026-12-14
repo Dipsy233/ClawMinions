@@ -20,6 +20,8 @@
 5. [实验与黑盒测试说明](../experiments/README.md)：确定性离线机制实验、真实模型任务卡与外部黑盒回归占位指引。
 6. [桌面端使用与打包指南](../desktop/README.md)：基于 Tauri v2 + React 19 的独立桌面端前端。
 
+7. [Compact 设计提案](design/COMPACT.md)（尚未实现），按成员压缩上下文、保留协作信息与跨唤醒恢复。
+
 ## 当前范围（`v0.1.0`）
 
 仓库当前提供 TypeScript / Node.js 22+ 零第三方运行时依赖的完整发行版：包含薄内核、动态递归委派与自治团队编排（`org.spawn_team` / `waitFor` / `waitMode` / `standby` / `manager` / `org.retire(recursive)` / `sendFromUser`）、零拷贝 `writablePaths` 写边界与 `AcceptanceGate` 客观验收门禁、事件驱动邮箱、OpenAI 兼容默认 SSE 流式工具循环（含 `tool.start` 预发信号、只读并发、多模态 `contentParts`、KV 前缀缓存保活与固定步长折叠、JSON 参数修复、凭据掩码、`ModelErrorKind` 诊断分类与截断自愈）、双层资源目录自动发现（`~/.clawminions` + `<workspace>/.clawminions`）、延迟激活 MCP 桥接、按需只读 `SKILL.md` 技能体系、统一插件与前端宿主桥接（`ClawPlugin` / `CliRuntimeBridge`）、零依赖交互式终端界面（`inline` 与 `dashboard`）、Tauri v2 桌面端前端（`desktop/`，通过 NDJSON 桥接 `CliTuiHost`）、CLI（`--model` / `--config` / `resume` / `watch` / `trace`）、独立可执行发行包与 npm 包、根与子包导出（`.` / `./cli` / `./tui`）、共享工作区原子写、零重复拷贝 Git 快照与透明文件账本。
