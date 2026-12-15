@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { RunView } from '@claw-tui/model/view-model';
 import { rootId } from '@claw-tui/adapter/reduce';
 import { Icon } from './Icons';
-import { actorLabel, SPIN_FRAMES } from '../lib/format';
+import { actorLabel } from '../lib/format';
 import type { AppMode } from '../types/bridge';
 
 export interface TopBarProps {
@@ -11,7 +11,6 @@ export interface TopBarProps {
   workspacePath: string;
   view: RunView;
   demoStep: number;
-  frame: number;
   sessionsOpen: boolean;
   railOpen: boolean;
   panelOpen: boolean;
@@ -35,7 +34,6 @@ export function TopBar({
   workspacePath,
   view,
   demoStep,
-  frame,
   sessionsOpen,
   railOpen,
   panelOpen,
@@ -102,12 +100,7 @@ export function TopBar({
   };
 
   const handleToggleMaximize = () => {
-    if (!tauriAvailable) {
-      const next = !isMaximized;
-      setIsMaximized(next);
-      onMaximizedChange?.(next);
-      return;
-    }
+    if (!tauriAvailable) return;
     void import('@tauri-apps/api/window')
       .then(async ({ getCurrentWindow }) => {
         const win = getCurrentWindow();
@@ -126,7 +119,6 @@ export function TopBar({
       .catch(() => {});
   };
 
-  const sp = SPIN_FRAMES[frame % SPIN_FRAMES.length]!;
   const rId = rootId(view);
   const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '总包';
 
@@ -135,32 +127,32 @@ export function TopBar({
 
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? '◆ 总包在等你回复' : demoStep === 5 ? '✓ 已交付' : `${sp} 执行中`;
+    statusLabel = demoStep === 3 ? '总包在等你回复' : demoStep === 5 ? '已交付' : '执行中';
   } else {
     switch (view.status) {
       case 'running':
         statusCls = 'run';
-        statusLabel = `${sp} 执行中`;
+        statusLabel = '执行中';
         break;
       case 'waiting':
         statusCls = 'ask';
-        statusLabel = `◆ ${askerName}在等你回复`;
+        statusLabel = `${askerName}在等你回复`;
         break;
       case 'completed':
         statusCls = 'done';
-        statusLabel = '✓ 已交付';
+        statusLabel = '已交付';
         break;
       case 'stopped':
         statusCls = 'stop';
-        statusLabel = '✗ 已停止';
+        statusLabel = '已停止';
         break;
       default:
         if (tauriAvailable && bridgeError) {
           statusCls = 'stop';
-          statusLabel = '✗ 连接异常';
+          statusLabel = '连接异常';
         } else {
           statusCls = 'idle';
-          statusLabel = tauriAvailable ? (bridgeConnected ? '○ 待命' : `${sp} 连接中`) : '○ 预览模式';
+          statusLabel = tauriAvailable ? (bridgeConnected ? '待命' : '连接中') : '预览模式';
         }
         break;
     }
@@ -171,7 +163,7 @@ export function TopBar({
     mode === 'demo'
       ? '官网暗色模式与移动导航'
       : view.goal
-        ? view.goal.replace(/\s+/g, ' ').slice(0, 56)
+        ? view.goal.replace(/\s+/g, ' ')
         : '新建任务对话';
 
   return (
@@ -181,13 +173,27 @@ export function TopBar({
           type="button"
           className={`session-toggle ${sessionsOpen ? 'on' : ''}`}
           onClick={onToggleSessions}
-          title={sessionsOpen ? '收起会话列表' : '展开按目录分组的会话列表'}
+          title={sessionsOpen ? '收起历史会话' : '历史会话与工作区 (/sessions)'}
+          aria-label="历史会话与工作区"
+          aria-expanded={sessionsOpen}
         >
           <Icon name="menu" />
         </button>
-        <span className="claw" data-tauri-drag-region>(\/)</span>
+        <svg className="claw" viewBox="0 0 28 28" aria-hidden="true">
+          <path fill="currentColor" d="M2 10a8 8 0 0 1 8-8h8a8 8 0 0 1 8 8v6a8 8 0 0 1-8 8h-7l-5 3v-4a8 8 0 0 1-4-7z" />
+          <path fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" d="m7 10 2 6 3-5m4 0 3 5 2-6" />
+        </svg>
         <b data-tauri-drag-region>ClawMinions</b>
         {mode === 'demo' && <span className="ver" data-tauri-drag-region>DEMO</span>}
+        <button
+          className={`rail-toggle ${railOpen ? 'on' : ''}`}
+          onClick={onToggleRail}
+          aria-label="对话与成员列表"
+          aria-expanded={railOpen}
+          title={railOpen ? '收起对话与成员列表' : '展开对话与成员列表'}
+        >
+          <Icon name="rail" />
+        </button>
       </div>
 
       <div className="crumb" data-tauri-drag-region>
@@ -199,10 +205,12 @@ export function TopBar({
           >
             <Icon name="folder" />
             <span>{crumbProject}</span>
+            <Icon name="down" className="ico-xs" />
           </button>
         ) : (
-          <span className="proj-btn" style={{ cursor: 'default' }} data-tauri-drag-region>
-            {crumbProject}
+          <span className="proj-btn" data-tauri-drag-region>
+            <Icon name="folder" />
+            <span>{crumbProject}</span>
           </span>
         )}
         <span className="sep-slash" data-tauri-drag-region>/</span>
@@ -216,9 +224,10 @@ export function TopBar({
           type="button"
           className={`stat-pill ${statusCls} clickable`}
           onClick={onJumpToAsker}
-          title="点击跳转到请示对话"
+          title={`${statusLabel}，点击跳转到我的消息`}
         >
-          {statusLabel}
+          <Icon name="reply" />
+          <span>{statusLabel}</span>
         </button>
       ) : (
         <span className={`stat-pill ${statusCls}`} data-tauri-drag-region>
@@ -232,8 +241,9 @@ export function TopBar({
             className="icon-btn"
             onClick={onOpenModels}
             title="管理与切换本机模型配置"
+            aria-label="模型配置"
           >
-            <Icon name="sliders" />
+            <Icon name="model" />
             <span>模型配置</span>
           </button>
         )}
@@ -242,33 +252,26 @@ export function TopBar({
             className="icon-btn"
             onClick={onNewSession}
             title="开启新会话 (/new)"
+            aria-label="新会话"
           >
             <Icon name="plus" />
             <span>新会话</span>
           </button>
         )}
         <button
-          className={`icon-btn ${railOpen ? 'on' : ''}`}
-          onClick={onToggleRail}
-          title="显示/隐藏成员与文件列表"
-        >
-          <Icon name="rail" />
-          <span>成员列表</span>
-        </button>
-        <button
           className={`icon-btn ${panelOpen ? 'on' : ''}`}
           onClick={onTogglePanel}
           title="展开/收起右侧产物预览"
+          aria-label="产物"
+          aria-expanded={panelOpen}
         >
           <Icon name="pane" />
-          <span>
-            产物
-            {hasFiles && !panelOpen && <span className="dot-new" style={{ marginLeft: 5 }} />}
-          </span>
+          <span>产物</span>
+          {hasFiles && !panelOpen && <i className="dot-new" />}
         </button>
       </div>
 
-      <div className="win-controls" aria-label="窗口控制">
+      {tauriAvailable && <div className="win-controls" aria-label="窗口控制">
         <button
           type="button"
           className="win-btn"
@@ -309,7 +312,7 @@ export function TopBar({
             <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" strokeLinecap="round" />
           </svg>
         </button>
-      </div>
+      </div>}
     </header>
   );
 }

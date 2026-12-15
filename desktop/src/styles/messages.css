@@ -1,0 +1,409 @@
+/* Shared by the room list, composer, message stream and ledger. */
+.av {
+  --avatar-size: 36px;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  vertical-align: middle;
+  width: var(--avatar-size);
+  height: var(--avatar-size);
+  border-radius: 32%;
+  color: var(--bg);
+  font: 600 calc(var(--avatar-size) * .36)/1 var(--mono);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.av.sm { --avatar-size: 26px; }
+.av.dim { opacity: .75; }
+.av.aroot { background: var(--y); }
+.av.a0 { background: var(--p); }
+.av.a1 { background: var(--b2); }
+.av.a2 { background: var(--g); }
+.av.a3 { background: var(--o); }
+.av.a4 { background: var(--c); }
+.av.a5 { background: var(--r); }
+.av.adm { background: #346fdf; color: white; }
+.av.agrp { background: #228670; color: white; }
+.av.aled { background: #373453; color: var(--p); }
+.av.ayou { background: var(--sel); color: var(--b2); }
+.av-icon { width: 57%; height: 57%; }
+
+/* Quiet, centered system events between messages. */
+.sys-pill-row {
+  margin: 2px auto;
+  max-width: 90%;
+  color: var(--dim);
+  text-align: center;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* The second line of a grouped message starts in the same column as the first. */
+.chat-msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.chat-msg.is-user,
+.is-user .chat-msg-body {
+  flex-direction: row-reverse;
+}
+
+.chat-msg-av {
+  display: grid;
+  place-items: center;
+  flex: 0 0 36px;
+  min-width: 0;
+}
+
+.chat-av-btn {
+  display: flex;
+  border-radius: 32%;
+}
+
+.chat-av-btn:hover { filter: brightness(1.1); }
+
+.chat-msg-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(88%, 820px);
+}
+
+.is-user .chat-msg-col {
+  align-items: flex-end;
+  max-width: min(82%, 745px);
+}
+
+.chat-msg-meta,
+.chat-msg-to {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  color: var(--mute);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.chat-msg-meta { flex-wrap: wrap; }
+.is-user .chat-msg-meta { justify-content: flex-end; }
+
+.chat-msg-name {
+  font-weight: 600;
+  font-size: 13px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+button.chat-msg-name:hover { text-decoration: underline; }
+.chat-msg-to .chat-msg-name { font-size: 12px; }
+.chat-msg-arrow { color: var(--dim); }
+
+.chat-msg-time {
+  color: var(--dim);
+  font: 11px/18px var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+
+.is-user .chat-msg-time { order: -1; }
+.chat-msg.is-grouped { margin-top: -8px; }
+.is-grouped .chat-msg-time { margin-top: 10px; opacity: 0; }
+.is-grouped:is(:hover, :focus-within) .chat-msg-time { opacity: 1; }
+
+.chat-msg.ask { --message-tone: var(--b2); }
+.chat-msg.deliver { --message-tone: var(--g); }
+.chat-msg.notify { --message-tone: var(--c); }
+.chat-msg.peer { --message-tone: var(--p); }
+.chat-msg.warn { --message-tone: var(--o); }
+.chat-msg.err { --message-tone: var(--r); }
+
+.chat-msg-badge {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--message-tone, var(--mute));
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.chat-msg-body {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.chat-bubble {
+  min-width: 0;
+  padding: 9px 14px;
+  background: var(--elev);
+  border-radius: 4px 13px 13px;
+  color: var(--fg);
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.is-user .chat-bubble {
+  background: #2e69d8;
+  border-radius: 13px 4px 13px 13px;
+  color: white;
+}
+
+.chat-msg:is(.ask, .warn, .err) .chat-bubble {
+  background: color-mix(in srgb, var(--message-tone) 9%, var(--elev));
+}
+
+.is-compact .chat-bubble { padding: 7px 12px; font-size: 13px; }
+.chat-plain { white-space: pre-wrap; }
+.chat-bubble .md > :first-child { margin-top: 0; }
+.chat-bubble .md > :last-child { margin-bottom: 0; }
+.chat-bubble.is-clamped { cursor: pointer; }
+
+.chat-bubble.is-clamped .chat-bubble-content {
+  overflow: hidden;
+  mask-image: linear-gradient(black calc(100% - 40px), transparent);
+}
+
+.chat-bubble-corner-hint {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 4px auto 0;
+  color: var(--b2);
+  font-size: 12px;
+}
+
+.is-user .chat-bubble-corner-hint { color: white; }
+.is-user .md blockquote { color: inherit; border-color: #ffffff99; }
+.chat-bubble-corner-hint:hover { text-decoration: underline; }
+
+/* Reserve space next to the bubble so that controls never obscure text or links. */
+.chat-bubble-actions {
+  position: sticky;
+  top: 6px;
+  display: flex;
+  flex: none;
+  gap: 2px;
+  margin-top: 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s ease;
+}
+
+.chat-msg:is(:hover, :focus-within) .chat-bubble-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.chat-bubble-act {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--mute);
+  border-radius: 6px;
+}
+
+.chat-bubble-act:hover,
+.chat-bubble-act:focus-visible {
+  color: var(--fg);
+  background: var(--sel);
+}
+
+@container (max-width: 480px) {
+  .chat-msg-col,
+  .is-user .chat-msg-col { max-width: 100%; }
+  .chat-bubble-act { width: 24px; }
+  .chat-msg-body { gap: 3px; }
+}
+
+@media (hover: none) {
+  .chat-bubble-actions { opacity: 1; pointer-events: auto; }
+}
+
+@keyframes tracePop {
+  from { opacity: 0; transform: translateY(5px); }
+}
+
+@keyframes pulseDot {
+  50% { opacity: .4; }
+}
+
+@keyframes traceSpin {
+  to { transform: rotate(360deg); }
+}
+
+.chat-msg.is-pop,
+.trace-row.is-pop { animation: tracePop .16s ease-out; }
+
+/* Tool activity shares the message column. Only the open row gets a surface. */
+.trace-row {
+  min-width: 0;
+  max-width: 100%;
+  container-type: inline-size;
+}
+
+.trace-row.is-indented {
+  margin-left: 46px;
+  max-width: min(730px, calc(100% - 46px));
+}
+
+.trace-row.is-indented + .trace-row.is-indented { margin-top: -10px; }
+
+.trace-card {
+  --trace-tone: var(--mute);
+  color: var(--mute);
+  font-size: 12px;
+  border-radius: 9px;
+}
+
+.trace-card.is-open { background: var(--bar); }
+.trace-card.is-running { --trace-tone: var(--b2); }
+.trace-card.is-error { --trace-tone: var(--r); }
+
+.trace-title,
+.trace-head,
+.trace-foot,
+.trace-foot-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trace-title {
+  padding: 0 9px;
+  border-radius: inherit;
+}
+
+.trace-title:hover { background: var(--elev); }
+
+.trace-head {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  color: var(--trace-tone);
+  border-radius: 4px;
+}
+
+.trace-kind,
+.trace-preview,
+.trace-agent {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.trace-kind { font-weight: 550; }
+.trace-agent { max-width: 18%; font-weight: 600; }
+.trace-preview { flex: 1; color: var(--dim); }
+.trace-meta { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.trace-spinner {
+  width: 13px;
+  height: 13px;
+  margin: 0 1px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid var(--line2);
+  border-top-color: currentColor;
+  animation: traceSpin .8s linear infinite;
+}
+
+.trace-diff-chip {
+  color: var(--b2);
+  white-space: nowrap;
+  padding: 3px;
+}
+
+button.trace-agent:hover,
+.trace-diff-chip:hover { text-decoration: underline; }
+
+.trace-chev {
+  width: 14px;
+  height: 14px;
+  transition: transform .15s ease;
+}
+
+.trace-card.is-open .trace-chev { transform: rotate(90deg); }
+
+.trace-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 10px 8px;
+}
+
+.trace-think-text,
+.trace-cmd-args,
+.trace-cmd-out {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.trace-think-text {
+  border-left: 2px solid var(--line2);
+  padding-left: 10px;
+  font-size: 13px;
+}
+
+.trace-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  vertical-align: middle;
+  margin-left: 3px;
+  background: var(--b2);
+  animation: pulseDot .9s infinite;
+}
+
+.trace-cmd-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  color: var(--fg);
+  font-family: var(--mono);
+}
+
+.trace-cmd-prompt { color: var(--b2); }
+.trace-cmd-args { font: inherit; margin: 0; max-height: 180px; }
+
+.trace-cmd-out {
+  font-family: var(--mono);
+  background: var(--bg);
+  border-radius: 6px;
+  padding: 8px 10px;
+}
+
+.trace-foot { justify-content: space-between; }
+.trace-status { color: var(--g); }
+.is-running .trace-status,
+.is-error .trace-status,
+.is-error .trace-cmd-out { color: var(--trace-tone); }
+
+.trace-foot-btn {
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+}
+
+.trace-foot-btn:hover { background: var(--sel); color: var(--fg); }
+
+@container (max-width: 380px) {
+  .trace-title { padding: 0 4px; gap: 4px; }
+  .trace-head { gap: 4px; }
+  .trace-diff-chip { padding: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace-spinner,
+  .trace-cursor { animation: none; }
+}

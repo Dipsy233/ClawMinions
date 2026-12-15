@@ -1,0 +1,620 @@
+/* Chat workspace. The header and composer stay outside the scrollable history. */
+#chat {
+  --gutter: 24px;
+  flex: 1 1 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  position: relative;
+  container: conversation / inline-size;
+  background: var(--paper);
+}
+
+.pane-head,
+.pane-head-actions,
+.team-activity-bar,
+.team-members-strip,
+.chat-search-bar,
+.ask-banner,
+.profile-files,
+.composer-tools,
+.answer-lead,
+.answer-foot,
+.inbar-ro {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.pane-head {
+  height: var(--chat-head);
+  gap: 11px;
+  padding: 0 var(--gutter);
+  border-bottom: 1px solid var(--line);
+}
+
+.chat-title {
+  flex: 1;
+  min-width: 0;
+}
+
+.pane-head .name,
+.pane-head .meta,
+.ask-banner span,
+.inbar-ro span,
+.answer-lead strong,
+.mention-pill-name,
+.mention-label,
+.cmd-desc,
+.cmd-name,
+.cmd-arg {
+  min-width: 0;
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.pane-head .name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.pane-head .meta {
+  color: var(--mute);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.team-activity-bar {
+  gap: 5px;
+  max-width: 100%;
+  color: var(--dim);
+}
+
+.team-activity-bar:hover .meta,
+.team-activity-bar:hover {
+  color: var(--b2);
+}
+
+.pane-head-actions {
+  gap: 4px;
+  margin-left: auto;
+}
+
+.back-btn,
+.pane-tool-btn,
+.chat-search-close,
+.team-chip,
+.team-chip-dm,
+.profile-files button,
+.scroll-bottom-pill,
+.slash-btn,
+.mention-pill,
+.preview-btn,
+.send-pill,
+.stop-pill,
+.answer-send,
+.choice {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-shrink: 0;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 7px;
+  white-space: nowrap;
+  color: var(--mute);
+  font-size: 13px;
+}
+
+.pane-head .ico {
+  width: 17px;
+  height: 17px;
+}
+
+.back-btn {
+  margin-left: -8px;
+  padding: 0 5px;
+}
+
+.back-btn:hover,
+.pane-tool-btn:hover,
+.chat-search-close:hover,
+.team-chip:hover,
+.slash-btn:hover,
+.mention-pill:hover,
+.preview-btn:hover,
+.choice:hover {
+  background: var(--elev);
+  color: var(--fg);
+}
+
+.pane-tool-btn.on,
+.team-chip.on,
+.slash-btn.on,
+.mention-pill.on {
+  color: var(--b2);
+  background: var(--sel);
+}
+
+.team-members-strip,
+.chat-search-bar,
+.ask-banner,
+.profile-detail {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 7px var(--gutter);
+  color: var(--mute);
+  font-size: 13px;
+}
+
+.team-members-strip {
+  gap: 3px;
+  overflow-x: auto;
+  overscroll-behavior: contain;
+}
+
+.team-chip,
+.team-chip-dm {
+  height: 27px;
+  font-size: 12.5px;
+}
+
+.team-chip.gone {
+  text-decoration: line-through;
+  color: var(--dim);
+}
+
+.team-chip-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ghost);
+}
+
+.team-chip-dot.working {
+  background: var(--g);
+}
+
+.chat-search-bar {
+  background: var(--bar);
+  color: var(--dim);
+}
+
+.chat-search-bar input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  outline: none;
+  border: none;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+
+.chat-search-bar:focus-within {
+  border-bottom-color: var(--accent);
+}
+
+.chat-search-close {
+  height: 26px;
+}
+
+.profile-detail {
+  max-height: min(19vh, 192px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
+.profile-detail .kv {
+  color: var(--dim);
+  font-size: 12px;
+}
+
+.profile-files {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.profile-files button {
+  padding: 0;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  font-size: 12px;
+}
+
+.ask-banner {
+  background: var(--sel);
+  color: var(--b2);
+}
+
+.ask-banner span {
+  flex: 1;
+}
+
+.feed-wrap {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+}
+
+#feed {
+  min-width: 0;
+  padding: 20px var(--gutter);
+  overscroll-behavior: contain;
+}
+
+.feed-col {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  gap: 16px;
+  margin-inline: auto;
+}
+
+.inline-link,
+.sys-pill-link,
+.profile-files button,
+.team-chip-dm,
+.inbar-ro button,
+.preview-btn {
+  color: var(--b2);
+}
+
+.inline-link {
+  margin-left: 6px;
+}
+
+.inline-link:hover,
+.sys-pill-link:hover,
+.profile-files button:hover,
+.team-chip-dm:hover,
+.inbar-ro button:hover {
+  text-decoration: underline;
+}
+
+.scroll-bottom-pill {
+  position: absolute;
+  z-index: 2;
+  bottom: 12px;
+  right: var(--gutter);
+  height: 32px;
+  padding-inline: 13px;
+  color: var(--b2);
+  background: var(--elev);
+  border: 1px solid var(--line2);
+  box-shadow: 0 4px 15px #0003;
+  border-radius: 16px;
+}
+
+.scroll-bottom-pill:hover {
+  background: var(--sel);
+}
+
+/* New session and recent work. */
+.standby-card {
+  width: min(100%, 660px);
+  margin: clamp(8px, 7vh, 70px) auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  overflow-wrap: anywhere;
+}
+
+.standby-head {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+
+.standby-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.standby-head p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mute);
+}
+
+.standby-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.standby-tile {
+  display: grid;
+  gap: 2px;
+  padding: 12px;
+  font-size: 13px;
+  background: var(--bar);
+  border-radius: 8px;
+}
+
+.standby-tile:hover {
+  background: var(--sel);
+}
+
+.standby-tile span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--dim);
+  font-size: 12px;
+}
+
+/* Two-line editor with toolbar. */
+#reply {
+  flex: none;
+  position: relative;
+  z-index: 3;
+  padding: 5px var(--gutter) 18px;
+}
+
+.inbar {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line2);
+  border-radius: 12px;
+  padding: 13px 14px 10px;
+  background: var(--bar);
+  transition: border-color 120ms;
+}
+
+.inbar:focus-within {
+  border-color: var(--accent);
+}
+
+.inbar textarea {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-height: min(22vh, 164px);
+  resize: none;
+  padding: 0 1px;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font: 14px/1.65 var(--sans);
+  caret-color: var(--b2);
+  overflow-wrap: anywhere;
+}
+
+.inbar textarea::placeholder,
+.chat-search-bar input::placeholder {
+  color: var(--dim);
+}
+
+.inbar-ro {
+  padding-block: 12px;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+  font-size: 13px;
+  color: var(--dim);
+}
+
+.inbar-ro button {
+  flex-shrink: 0;
+}
+
+.composer-tools {
+  gap: 5px;
+}
+
+.mention-pill {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 33%;
+  background: var(--elev);
+}
+
+.composer-hint {
+  margin-left: auto;
+  margin-right: 8px;
+  font-size: 11.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.stop-pill {
+  color: var(--r);
+}
+
+.stop-pill:hover {
+  background: #ff898f18;
+}
+
+.send-pill,
+.answer-send {
+  height: 33px;
+  padding-inline: 15px;
+  color: #fff;
+  background: var(--accent);
+  font-weight: 600;
+}
+
+.send-pill:not(:disabled):hover,
+.answer-send:not(:disabled):hover {
+  background: var(--accent-hover);
+}
+
+/* Inline replies share the same editor and take only the height they need. */
+.answer-card {
+  padding-top: 9px;
+  gap: 8px;
+}
+
+.answer-lead {
+  color: var(--b2);
+  font-size: 13px;
+  gap: 6px;
+}
+
+.answer-lead strong {
+  font-weight: 500;
+}
+
+.preview-btn {
+  margin-left: auto;
+  height: 26px;
+  font-size: 12px;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  max-height: min(18vh, 148px);
+  overflow-y: auto;
+}
+
+.choice {
+  justify-content: start;
+  min-height: 37px;
+  height: auto;
+  white-space: normal;
+  padding: 6px 10px;
+  border: 1px solid var(--line2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.choice kbd {
+  flex: none;
+  font: 12px/20px var(--mono);
+  text-align: center;
+  color: var(--mute);
+  background: var(--elev);
+  border-radius: 5px;
+  width: 20px;
+}
+
+.choice.on {
+  background: var(--sel);
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.choice.on kbd {
+  background: var(--accent);
+  color: white;
+}
+
+.choice .ico {
+  margin-left: auto;
+  color: var(--b2);
+}
+
+.answer-foot {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.answer-foot textarea {
+  max-height: min(12vh, 90px);
+}
+
+/* Keyboard and pointer pickers. */
+.cmd-popup,
+.mention-popup {
+  position: absolute;
+  z-index: 4;
+  bottom: calc(100% + 8px);
+  left: 0;
+  width: min(100%, 540px);
+  background: var(--elev);
+  border-radius: 10px;
+  border: 1px solid var(--line2);
+  box-shadow: 0 8px 30px #0005;
+  overflow: hidden;
+}
+
+.cmd-popup-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+  max-height: min(36vh, 312px);
+  padding: 4px;
+}
+
+.cmd-item,
+.mention-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+
+.cmd-item.hi,
+.mention-item.on {
+  background: var(--sel);
+}
+
+.cmd-name {
+  color: var(--b2);
+  font-family: var(--mono);
+}
+
+.cmd-arg,
+.cmd-desc {
+  color: var(--mute);
+  font-size: 12px;
+}
+
+.cmd-desc {
+  flex: 1;
+  text-align: left;
+}
+
+.cmd-popup-foot {
+  padding: 7px 12px;
+  border-top: 1px solid var(--line2);
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+@container conversation (max-width: 600px) {
+  .composer-hint { font-size: 0; margin-right: 0; }
+  .pane-head, #feed, #reply, .team-members-strip, .chat-search-bar, .profile-detail, .ask-banner {
+    --gutter: 15px;
+  }
+  .pane-head { gap: 7px; }
+  .inbar { padding-inline: 10px; }
+}
+
+@container conversation (max-width: 470px) {
+  .pane-tool-btn:has(.ico + span):first-child:not([aria-pressed]) span { display: none; }
+  .team-chip { padding-inline: 7px; }
+  .choice { padding-inline: 6px; font-size: 12px; }
+  .standby-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-height: 660px) {
+  #feed { padding-block: 12px; }
+  .feed-col { gap: 13px; }
+  #reply { padding-block: 3px 10px; }
+  .inbar { padding-block: 8px; gap: 5px; }
+  .team-members-strip, .chat-search-bar { padding-block: 4px; }
+  .profile-detail { max-height: 13vh; }
+  .answer-foot { padding-top: 5px; }
+  .choices { max-height: 76px; }
+  .choice { min-height: 33px; padding-block: 4px; }
+  .cmd-popup-list { max-height: 32vh; }
+}

@@ -1,0 +1,325 @@
+import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { extractTrailingMentionQuery, parseLeadingMention, type MentionCandidate } from '../lib/chatModel';
+import { buildSlashSuggestions, type SlashSuggestion, type SlashSuggestionContext } from '../lib/slashCommands';
+import { Avatar } from './Avatar';
+import { Icon } from './Icons';
+
+export interface Recipient extends MentionCandidate {
+  face: string;
+  cls: string;
+  color: string;
+  desc: string;
+}
+
+export interface Draft {
+  text: string;
+  targetId?: string;
+}
+
+export interface ComposerHandle {
+  mention: (id: string) => void;
+}
+
+interface ChatComposerProps {
+  ref: React.Ref<ComposerHandle>;
+  draft: Draft | undefined;
+  onDraft: (draft: Draft) => void;
+  context: SlashSuggestionContext;
+  recipients?: Recipient[];
+  defaultTarget: string;
+  placeholder?: string;
+  commandsOnly: boolean;
+  onCommand: (command: string) => Promise<void>;
+  onSend: (text: string, target: string) => Promise<boolean>;
+  onStop?: () => Promise<void>;
+}
+
+function useAutosize(value: string) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current!;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  return ref;
+}
+
+export function ChatComposer({
+  ref, draft: initialDraft, onDraft: saveDraft, context, recipients, defaultTarget, placeholder,
+  commandsOnly, onCommand, onSend, onStop,
+}: ChatComposerProps) {
+  const [draft, setDraft] = useState(initialDraft);
+  const onDraft = (value: Draft) => {
+    setDraft(value);
+    saveDraft(value);
+  };
+  const text = draft?.text ?? '';
+  const target = draft?.targetId ?? defaultTarget;
+  const recipient = recipients?.find((m) => m.id === target);
+  const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
+  const [highlight, setHighlight] = useState(0);
+  const [sending, setSending] = useState(false);
+  const input = useAutosize(text);
+  const area = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  // Toolbar commands can run without discarding the message already in the editor.
+  const commandText = picker === 'commands' && !text.startsWith('/') ? '/' : text;
+  const { profiles, recentRuns, limits, resources, pluginCommands } = context;
+  const commands = useMemo(() => {
+    if (picker === 'dismissed' || picker === 'members') return [];
+    return buildSlashSuggestions(commandText, { profiles, recentRuns, limits, resources, pluginCommands });
+  }, [picker, commandText, profiles, recentRuns, limits, resources, pluginCommands]);
+  const mention = recipients && !picker && !text.startsWith('/') ? extractTrailingMentionQuery(text) : null;
+  const query = mention?.query.toLowerCase();
+  const members = picker === 'members' || mention
+    ? recipients?.filter((m) => !query || m.aliases.some((a) => a.toLowerCase().includes(query))) ?? []
+    : [];
+  const count = commands.length + members.length;
+  const open = count > 0;
+  const selected = Math.min(highlight, count - 1);
+  const canSend = !sending && !!text.trim() && (
+    text.trim().startsWith('/') || (!commandsOnly && (!recipients || !!recipient))
+  );
+
+  useLayoutEffect(() => {
+    setHighlight(Math.max(0, commands.findIndex((c) => c.current)));
+  }, [commands, query]);
+
+  useLayoutEffect(() => {
+    list.current?.children[selected]?.scrollIntoView({ block: 'nearest' });
+  }, [selected, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: PointerEvent) => {
+      if (!area.current?.contains(event.target as Node)) setPicker('dismissed');
+    };
+    document.addEventListener('pointerdown', close);
+    return () => document.removeEventListener('pointerdown', close);
+  }, [open]);
+
+  function selectMember(id: string) {
+    if (sending) return;
+    const next = mention ? text.slice(0, mention.startIdx) : text;
+    onDraft({ text: next, targetId: id });
+    setPicker('dismissed');
+    input.current?.focus();
+  }
+  useImperativeHandle(ref, () => ({ mention: selectMember }));
+
+  async function pickCommand(item: SlashSuggestion, complete = false) {
+    if (sending) return;
+    input.current?.focus();
+    if (complete || item.insertOnly) {
+      onDraft({ ...draft, text: `${item.value.trimEnd()} ` });
+      setPicker(null);
+      return;
+    }
+    setSending(true);
+    setPicker('dismissed');
+    if (text.startsWith('/')) onDraft({ ...draft, text: '' });
+    try {
+      await onCommand(item.value);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function send() {
+    if (!canSend) return;
+    const trimmed = text.trim();
+    const parsed = recipients ? parseLeadingMention(trimmed, recipients) : { cleanText: trimmed };
+    setSending(true);
+    setPicker(null);
+    input.current?.focus();
+    try {
+      if (trimmed.startsWith('/')) {
+        onDraft({ ...draft, text: '' });
+        await onCommand(trimmed);
+      } else if (await onSend(parsed.cleanText, parsed.targetId ?? target)) {
+        onDraft({ text: '', targetId: parsed.targetId ?? draft?.targetId });
+      }
+    } finally {
+      setSending(false);
+    }
+  }
+
+  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.nativeEvent.isComposing) return;
+    const enter = e.key === 'Enter' && !e.shiftKey;
+    if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      setHighlight((selected + count + (e.key === 'ArrowDown' ? 1 : -1)) % count);
+    } else if (open && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setPicker('dismissed');
+    } else if (open && (e.key === 'Tab' || enter)) {
+      e.preventDefault();
+      if (commands.length) void pickCommand(commands[selected]!, e.key === 'Tab');
+      else selectMember(members[selected]!.id);
+    } else if (enter) {
+      e.preventDefault();
+      void send();
+    }
+  }
+
+  return (
+    <div className="inbar" ref={area}>
+      {open && (
+        <div className={commands.length ? 'cmd-popup' : 'mention-popup'}>
+          <div ref={list} className="cmd-popup-list" role="listbox" id="chat-suggestions"
+            aria-label={commands.length ? '斜杠命令候选' : '选择发送对象'}>
+            {commands.map((item, i) => (
+              <button
+                type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
+                key={item.value} className={`cmd-item ${i === selected ? 'hi' : ''}`}
+                onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void pickCommand(item)}
+              >
+                <span className="cmd-name">{item.label}</span>
+                {item.argHint && <span className="cmd-arg">{item.argHint}</span>}
+                <span className="cmd-desc">{item.desc}</span>
+                {item.badge && <span className="tagv">{item.badge}</span>}
+                {item.current && <Icon name="check" className="ico b2" />}
+              </button>
+            ))}
+            {members.map((m, i) => (
+              <button
+                type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
+                key={m.id} className={`mention-item ${i === selected ? 'on' : ''}`}
+                onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
+                onClick={() => selectMember(m.id)}
+              >
+                <Avatar face={m.face} cls={m.cls} sm />
+                <span className="mention-label" style={{ color: m.color }}>@{m.label}</span>
+                <span className="cmd-desc">{m.desc}</span>
+                {target === m.id && <Icon name="check" className="ico b2" />}
+              </button>
+            ))}
+          </div>
+          <div className="cmd-popup-foot">
+            ↑↓ 选择 · {commands.length ? 'Tab 补全 · Enter 执行' : 'Enter 确认'} · Esc 关闭
+          </div>
+        </div>
+      )}
+      <textarea
+        ref={input} rows={2} value={text} readOnly={sending}
+        aria-label="输入消息" aria-controls={open ? 'chat-suggestions' : undefined}
+        aria-activedescendant={open ? `suggestion-${selected}` : undefined}
+        placeholder={placeholder ?? '输入消息，或输入 / 使用命令'}
+        onChange={(e) => {
+          onDraft({ ...draft, text: e.target.value });
+          setPicker(null);
+        }}
+        onKeyDown={onKeyDown}
+      />
+      <div className="composer-tools">
+        {recipients && (
+          <button
+            type="button" disabled={sending} className={`mention-pill ${members.length ? 'on' : ''}`}
+            aria-haspopup="listbox" aria-expanded={members.length > 0}
+            title="选择发送对象，也可以输入 @"
+            onClick={() => {
+              setPicker(members.length ? 'dismissed' : 'members');
+              input.current?.focus();
+            }}
+          >
+            <span className="mention-pill-name" style={{ color: recipient?.color }}>
+              @{recipient?.label ?? '重新选择成员'}
+            </span>
+            <Icon name={members.length ? 'up' : 'down'} className="ico-xs" />
+          </button>
+        )}
+        <button
+          type="button" disabled={sending} className={`slash-btn ${commands.length ? 'on' : ''}`}
+          aria-haspopup="listbox" aria-expanded={commands.length > 0} title="打开斜杠命令菜单 (/)"
+          onClick={() => {
+            setPicker(commands.length ? 'dismissed' : 'commands');
+            input.current?.focus();
+          }}
+        >
+          <Icon name="slash" /> 命令
+        </button>
+        <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+        {onStop && <button className="stop-pill" onClick={() => void onStop()}>停止</button>}
+        <button className="send-pill" disabled={!canSend} onClick={() => void send()}>
+          发送 <Icon name="send" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+interface AnswerComposerProps {
+  name: string;
+  choices: { key: string; label: string }[];
+  selected: string;
+  note: string;
+  onSelect: (key: string) => void;
+  onNote: (value: string) => void;
+  onSend: () => void | Promise<void>;
+  onPreview?: () => void;
+}
+
+export function AnswerComposer({
+  name, choices, selected, note, onSelect, onNote, onSend, onPreview,
+}: AnswerComposerProps) {
+  const [sending, setSending] = useState(false);
+  const input = useAutosize(note);
+  const canSend = !sending && (!!selected || !!note.trim());
+  const send = async () => {
+    if (!canSend) return;
+    setSending(true);
+    try {
+      await onSend();
+    } finally {
+      setSending(false);
+    }
+  };
+  return (
+    <div className="inbar answer-card">
+      <div className="answer-lead">
+        <Icon name="reply" />
+        <strong>回复 {name}</strong>
+        {onPreview && (
+          <button type="button" className="preview-btn" onClick={onPreview}>
+            <Icon name="eye" /> 预览方案
+          </button>
+        )}
+      </div>
+      {choices.length > 0 && (
+        <div className="choices">
+          {choices.map(({ key, label }) => (
+            <button
+              type="button" key={key} aria-pressed={selected === key} disabled={sending}
+              className={`choice ${selected === key ? 'on' : ''}`}
+              onClick={() => onSelect(key)}
+            >
+              <kbd>{key}</kbd> {label}
+              {selected === key && <Icon name="check" />}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="answer-foot">
+        <textarea
+          ref={input} rows={1} value={note} readOnly={sending} id={onPreview ? 'demo-note' : undefined}
+          aria-label={`回复 ${name}`}
+          placeholder={selected ? '补充说明（可选）' : '输入你的回复…'}
+          onChange={(e) => onNote(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button className="answer-send" disabled={!canSend} onClick={() => void send()}>
+          发送 <Icon name="send" />
+        </button>
+      </div>
+    </div>
+  );
+}

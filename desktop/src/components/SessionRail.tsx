@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { RunView } from '@claw-tui/model/view-model';
 import { Icon } from './Icons';
+import { RailSearch } from './LeftRail';
 import { fmtTokens } from '../lib/format';
-import type { AppMode, WorkspaceRunGroup } from '../types/bridge';
+import type { AppMode, RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
 
 function formatRelativeDate(iso: string): string {
   const ts = Date.parse(iso);
@@ -27,6 +28,7 @@ export interface SessionRailProps {
   groups: WorkspaceRunGroup[];
   runningRunIds: string[];
   tauriAvailable: boolean;
+  onClose: () => void;
   onNewSessionInWorkspace: (workspace: string) => void;
   onSelectSession: (workspace: string, runIdOrDir: string, runId?: string) => void;
   onDeleteSession: (workspace: string, runId: string, directory?: string) => void;
@@ -35,244 +37,199 @@ export interface SessionRailProps {
   onRefreshGroups: () => void;
 }
 
+const DEMO_GROUP: WorkspaceRunGroup = {
+  workspace: '~/projects/ridgeline',
+  name: 'ridgeline',
+  runs: [{ runId: 'demo', goal: '官网暗色模式与移动导航', status: 'demo', updatedAt: '', directory: '' }],
+};
+
+const STATUS_LABELS: Record<string, string> = {
+  demo: '演示中', running: '运行中', waiting: '待回复', completed: '已完成', stopped: '已停止',
+};
+
 export function SessionRail({
-  mode,
-  view,
-  activeWorkspace,
-  groups,
-  runningRunIds,
-  tauriAvailable,
-  onNewSessionInWorkspace,
-  onSelectSession,
-  onDeleteSession,
-  onAddWorkspace,
-  onRemoveWorkspace,
-  onRefreshGroups,
+  mode, view, activeWorkspace, groups, runningRunIds, tauriAvailable, onClose,
+  onNewSessionInWorkspace, onSelectSession, onDeleteSession,
+  onAddWorkspace, onRemoveWorkspace, onRefreshGroups,
 }: SessionRailProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const demo = mode === 'demo';
+  const canManage = !demo && tauriAvailable;
   const runningSet = new Set(runningRunIds);
+  const needle = query.trim().toLowerCase();
 
-  const toggleGroup = (ws: string) => {
-    setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }));
-  };
+  useEffect(() => {
+    if (!confirmDeleteKey) return;
+    const timer = window.setTimeout(() => setConfirmDeleteKey(null), 3500);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteKey]);
 
-  const requestDelete = (key: string, ws: string, runId: string, directory?: string) => {
-    if (confirmDeleteKey === key) {
-      setConfirmDeleteKey(null);
-      onDeleteSession(ws, runId, directory);
-      return;
+  // Include a just-started run even before the first persisted summary arrives.
+  const visibleGroups = (demo ? [DEMO_GROUP] : groups).flatMap((group) => {
+    const current = demo || samePath(group.workspace, activeWorkspace);
+    const pending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
+    const workspaceMatch = !needle || group.name.toLowerCase().includes(needle) || group.workspace.toLowerCase().includes(needle);
+    const runs = workspaceMatch ? group.runs : group.runs.filter((r) =>
+      r.goal.toLowerCase().includes(needle) || r.runId.toLowerCase().includes(needle));
+    const showPending = pending && (workspaceMatch || view.goal.toLowerCase().includes(needle));
+    if (!workspaceMatch && !runs.length && !showPending) return [];
+    return [{ ...group, current, runs, showPending }];
+  });
+
+  function select(workspace: string, run: RecentRunSummary) {
+    if (demo) onClose();
+    else onSelectSession(workspace, run.directory || run.runId, run.runId);
+  }
+
+  function openFirst() {
+    for (const group of visibleGroups) {
+      if (collapsed[group.workspace]) continue;
+      if (group.showPending) return onClose();
+      if (group.runs[0]) return select(group.workspace, group.runs[0]);
     }
-    setConfirmDeleteKey(key);
-    window.setTimeout(() => {
-      setConfirmDeleteKey((cur) => (cur === key ? null : cur));
-    }, 3500);
-  };
-
-  if (mode === 'demo') {
-    return (
-      <aside className="session-rail">
-        <div className="sr-head">
-          <button
-            type="button"
-            className="sr-new-btn"
-            disabled
-            title="演示模式下仅展示示例会话"
-          >
-            <Icon name="plus" />
-            <span>新建会话</span>
-          </button>
-        </div>
-        <div className="sr-body">
-          <div className="ws-group">
-            <div className="ws-group-head current">
-              <div className="ws-group-toggle">
-                <Icon name="down" className="ico dd-chev" />
-                <Icon name="folder" className="ico y" />
-                <span className="ws-group-name">ridgeline</span>
-                <span className="ws-group-count">1</span>
-              </div>
-            </div>
-            <div className="ws-group-path">~/projects/ridgeline</div>
-            <div className="ws-run-list">
-              <button type="button" className="ws-run on">
-                <div className="ws-run-top">
-                  <span className="ws-dot waiting" />
-                  <span className="ws-run-title">官网暗色模式与移动导航</span>
-                </div>
-                <div className="ws-run-meta">
-                  <span>演示中</span>
-                  <span>· 4 成员</span>
-                </div>
-              </button>
-            </div>
-          </div>
-        </div>
-      </aside>
-    );
   }
 
   return (
-    <aside className="session-rail">
+    <aside className="session-rail" aria-label="历史会话">
       <div className="sr-head">
-        <button
-          type="button"
-          className="sr-new-btn"
-          disabled={!tauriAvailable}
-          onClick={() => onNewSessionInWorkspace(activeWorkspace)}
-          title="在当前工作区开启新会话"
-        >
-          <Icon name="plus" />
-          <span>新建会话</span>
-        </button>
-        <button
-          type="button"
-          className="sr-add-ws"
-          disabled={!tauriAvailable}
-          onClick={onAddWorkspace}
-          title="添加项目目录到工作区列表"
-        >
-          <Icon name="folder" />
-        </button>
-        <button
-          type="button"
-          className="sr-add-ws"
-          disabled={!tauriAvailable}
-          onClick={onRefreshGroups}
-          title="刷新全部目录会话列表"
-        >
-          <Icon name="refresh" />
+        <strong>历史会话</strong>
+        {canManage && (
+          <>
+            <button type="button" className="sr-action" onClick={onAddWorkspace} title="添加工作区" aria-label="添加工作区">
+              <Icon name="folder" />
+            </button>
+            <button type="button" className="sr-action" onClick={onRefreshGroups} title="刷新全部会话" aria-label="刷新全部会话">
+              <Icon name="refresh" />
+            </button>
+          </>
+        )}
+        <button type="button" className="sr-action" onClick={onClose} title="关闭历史会话" aria-label="关闭历史会话">
+          <Icon name="x" />
         </button>
       </div>
-
+      <div className="sr-search">
+        <RailSearch
+          label="搜索项目或历史会话"
+          query={query}
+          onChange={(value) => {
+            setQuery(value);
+            setConfirmDeleteKey(null);
+            if (value.trim()) setCollapsed({});
+          }}
+          onEnter={openFirst}
+        />
+      </div>
       <div className="sr-body">
-        {groups.length === 0 ? (
-          <div className="ws-empty">暂无工作区目录，点击上方文件夹图标添加</div>
-        ) : (
-          groups.map((g) => {
-            const isCurrentWs = samePath(g.workspace, activeWorkspace);
-            const isClosed = Boolean(collapsed[g.workspace]);
-            const hasLiveUnsaved =
-              isCurrentWs &&
-              view.status !== 'idle' &&
-              (!view.runId || !g.runs.some((r) => r.runId === view.runId));
-
-            return (
-              <div className="ws-group" key={g.workspace}>
-                <div className={`ws-group-head ${isCurrentWs ? 'current' : ''}`}>
+        {!visibleGroups.length && (
+          <div role="status" className="rail-empty">
+            {needle ? '没有匹配的项目或会话' : canManage ? '点击上方文件夹图标添加工作区' : '暂无历史会话'}
+          </div>
+        )}
+        {visibleGroups.map(({ name, workspace, runs, current, showPending }) => {
+          const isClosed = !!collapsed[workspace];
+          const count = runs.length + Number(showPending);
+          return (
+            <div className="ws-group" key={workspace}>
+              <div className={`ws-group-head ${current ? 'current' : ''}`}>
+                <button
+                  type="button"
+                  className="ws-group-toggle"
+                  aria-expanded={!isClosed}
+                  onClick={() => setCollapsed((prev) => ({ ...prev, [workspace]: !prev[workspace] }))}
+                  title={workspace}
+                >
+                  <Icon name={isClosed ? 'right' : 'down'} className="ico-xs" />
+                  <Icon name="folder" />
+                  <span className="ws-group-name">{name}</span>
+                  <span className="ws-group-count">{count}</span>
+                </button>
+                {canManage && (
                   <button
-                    type="button"
-                    className="ws-group-toggle"
-                    onClick={() => toggleGroup(g.workspace)}
-                    title={g.workspace}
-                  >
-                    <Icon name={isClosed ? 'down' : 'up'} className="ico dd-chev" />
-                    <Icon name="folder" className={`ico ${isCurrentWs ? 'y' : 'd'}`} />
-                    <span className="ws-group-name">{g.name}</span>
-                    <span className="ws-group-count">
-                      {g.runs.length + (hasLiveUnsaved ? 1 : 0)}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className="ws-group-act"
-                    onClick={() => onNewSessionInWorkspace(g.workspace)}
-                    title={`在 ${g.name} 中新建会话`}
+                    type="button" className="sr-action" onClick={() => onNewSessionInWorkspace(workspace)}
+                    title={`在 ${name} 中新建会话`} aria-label={`在 ${name} 中新建会话`}
                   >
                     <Icon name="plus" />
                   </button>
-                  {!isCurrentWs && (
-                    <button
-                      type="button"
-                      className="ws-group-act"
-                      onClick={() => onRemoveWorkspace(g.workspace)}
-                      title="从左侧列表移除此目录（不删除本地文件）"
-                    >
-                      <Icon name="x" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="ws-group-path" title={g.workspace}>
-                  {g.workspace}
-                </div>
-
-                {!isClosed && (
-                  <div className="ws-run-list">
-                    {hasLiveUnsaved && (
-                      <button type="button" className="ws-run on">
-                        <div className="ws-run-top">
-                          <span className={`ws-dot ${view.status}`} />
-                          <span className="ws-run-title">
-                            {view.goal ? view.goal.replace(/\s+/g, ' ') : '当前进行中会话'}
-                          </span>
-                        </div>
-                        <div className="ws-run-meta">
-                          <span>进行中</span>
-                          {view.order.length > 0 && <span>· {view.order.length} 成员</span>}
-                        </div>
-                      </button>
-                    )}
-
-                    {g.runs.length === 0 && !hasLiveUnsaved ? (
-                      <div className="ws-empty">暂无历史会话</div>
-                    ) : (
-                      g.runs.map((r) => {
-                        const rowKey = `${g.workspace}::${r.runId}`;
-                        const isActiveRun = isCurrentWs && Boolean(view.runId && view.runId === r.runId);
-                        const isRunningBg = isCurrentWs && runningSet.has(r.runId);
-                        const dotStatus = isRunningBg ? 'running' : r.status;
-                        const title = (r.goal || r.runId).replace(/\s+/g, ' ');
-                        const rel = formatRelativeDate(r.updatedAt);
-                        const isConfirming = confirmDeleteKey === rowKey;
-                        return (
-                          <div
-                            key={rowKey}
-                            className={`ws-run-row ${isActiveRun ? 'on' : ''}`}
-                          >
-                            <button
-                              type="button"
-                              className={`ws-run ${isActiveRun ? 'on' : ''}`}
-                              onClick={() => onSelectSession(g.workspace, r.directory || r.runId, r.runId)}
-                              title={title}
-                            >
-                              <div className="ws-run-top">
-                                <span className={`ws-dot ${dotStatus}`} />
-                                <span className="ws-run-title">{title}</span>
-                              </div>
-                              <div className="ws-run-meta">
-                                {isRunningBg ? (
-                                  <span className="y">后台运行中</span>
-                                ) : (
-                                  rel && <span>{rel}</span>
-                                )}
-                                {r.minions ? <span>· {r.minions} 人</span> : null}
-                                {r.totalTokens ? <span>· {fmtTokens(r.totalTokens)} tok</span> : null}
-                              </div>
-                            </button>
-                            <button
-                              type="button"
-                              className={`ws-run-del ${isConfirming ? 'confirm' : ''}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                requestDelete(rowKey, g.workspace, r.runId, r.directory);
-                              }}
-                              title={isConfirming ? '再次点击确认删除此会话' : '删除此会话'}
-                              aria-label={isConfirming ? '确认删除此会话' : '删除此会话'}
-                            >
-                              {isConfirming ? <span>确认删除</span> : <Icon name="trash" className="ico-xs" />}
-                            </button>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
+                )}
+                {canManage && !current && (
+                  <button
+                    type="button" className="sr-action" onClick={() => onRemoveWorkspace(workspace)}
+                    title="从列表移除此目录（不删除本地文件）" aria-label={`从列表移除 ${name}`}
+                  >
+                    <Icon name="x" />
+                  </button>
                 )}
               </div>
-            );
-          })
-        )}
+              {!isClosed && (
+                <>
+                  <div className="ws-group-path" title={workspace}><bdi dir="ltr">{workspace}</bdi></div>
+                  {count === 0 && <div className="ws-empty">暂无历史会话</div>}
+                  {showPending && (
+                    <div className="ws-run-row on">
+                      <button type="button" className="ws-run" aria-current="page" onClick={onClose}>
+                        <span className="ws-run-top">
+                          <span className={`ws-dot ${view.status}`} />
+                          <span className="ws-run-title">{view.goal || '当前会话'}</span>
+                        </span>
+                        <span className="ws-run-meta">{STATUS_LABELS[view.status]} · {view.order.length} 成员</span>
+                      </button>
+                    </div>
+                  )}
+                  {runs.map((r) => {
+                    const key = `${workspace}::${r.runId}`;
+                    const active = demo || (current && view.runId === r.runId);
+                    const background = current && !active && runningSet.has(r.runId);
+                    const status = background ? 'running' : active && !demo ? view.status : r.status;
+                    const title = (r.goal || r.runId).replace(/\s+/g, ' ');
+                    const confirming = confirmDeleteKey === key;
+                    const meta = [
+                      background ? '后台运行中' : STATUS_LABELS[status],
+                      formatRelativeDate(r.updatedAt),
+                      r.minions && `${r.minions} 成员`,
+                      r.totalTokens && `${fmtTokens(r.totalTokens)} tok`,
+                    ].filter(Boolean).join(' · ');
+                    return (
+                      <div key={key} className={`ws-run-row ${active ? 'on' : ''}`}>
+                        <button
+                          type="button" className="ws-run" aria-current={active ? 'page' : undefined}
+                          title={title} onClick={() => select(workspace, r)}
+                        >
+                          <span className="ws-run-top">
+                            <span className={`ws-dot ${status}`} />
+                            <span className="ws-run-title">{title}</span>
+                          </span>
+                          <span className="ws-run-meta" title={meta}>{meta}</span>
+                        </button>
+                        {canManage && (
+                          <button
+                            type="button"
+                            className={`sr-action ws-run-del ${confirming ? 'confirm' : ''}`}
+                            onClick={() => {
+                              setConfirmDeleteKey(confirming ? null : key);
+                              if (confirming) onDeleteSession(workspace, r.runId, r.directory);
+                            }}
+                            title={confirming ? '再次点击确认删除此会话' : '删除此会话'}
+                            aria-label={confirming ? '确认删除此会话' : '删除此会话'}
+                          >
+                            {confirming ? '确认删除' : <Icon name="trash" className="ico-xs" />}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
+      {canManage && (
+        <button type="button" className="sr-new-btn" onClick={() => onNewSessionInWorkspace(activeWorkspace)}>
+          <Icon name="plus" />新建会话
+        </button>
+      )}
     </aside>
   );
 }

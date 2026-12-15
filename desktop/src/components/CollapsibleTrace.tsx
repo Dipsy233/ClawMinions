@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Icon } from './Icons';
+import { Icon, type IconName } from './Icons';
+import { MessageCopyButton } from './ChatBubble';
 
 export interface CollapsibleTraceProps {
   kind: 'think' | 'tool';
@@ -38,33 +39,32 @@ export interface CollapsibleTraceProps {
 
 interface ToolPresentation {
   label: string;
-  glyph: string;
-  glyphCls: string;
-  isShell: boolean;
-  isFileEdit: boolean;
+  icon: IconName;
+  isShell?: boolean;
+  isFileEdit?: boolean;
 }
 
 export function classifyTool(rawName?: string): ToolPresentation {
   const name = (rawName || '').replace(/^(?:workspace|org)\./, '').toLowerCase();
-  if (name === 'shell') return { label: '执行命令', glyph: '$_', glyphCls: 'y', isShell: true, isFileEdit: false };
-  if (name === 'read') return { label: '读取文件', glyph: '⌕', glyphCls: 'b2', isShell: false, isFileEdit: false };
-  if (name === 'write') return { label: '写入文件', glyph: '✎', glyphCls: 'g', isShell: false, isFileEdit: true };
-  if (name === 'edit') return { label: '编辑文件', glyph: '✎', glyphCls: 'g', isShell: false, isFileEdit: true };
-  if (name === 'search') return { label: '搜索代码', glyph: '⌕', glyphCls: 'c', isShell: false, isFileEdit: false };
-  if (name === 'ls' || name === 'list') return { label: '浏览目录', glyph: '▤', glyphCls: 'mute', isShell: false, isFileEdit: false };
-  if (name === 'spawn' || name === 'spawn_team') return { label: '组建团队', glyph: '✦', glyphCls: 'c', isShell: false, isFileEdit: false };
-  if (name === 'send') return { label: '发送消息', glyph: '✉', glyphCls: 'b2', isShell: false, isFileEdit: false };
-  if (name === 'wait') return { label: '等待协同', glyph: '◷', glyphCls: 'mute', isShell: false, isFileEdit: false };
+  if (name === 'shell') return { label: '执行命令', icon: 'terminal', isShell: true };
+  if (name === 'read') return { label: '读取文件', icon: 'file' };
+  if (name === 'write') return { label: '写入文件', icon: 'edit', isFileEdit: true };
+  if (name === 'edit') return { label: '编辑文件', icon: 'edit', isFileEdit: true };
+  if (name === 'search') return { label: '搜索代码', icon: 'search' };
+  if (name === 'ls' || name === 'list') return { label: '浏览目录', icon: 'folder' };
+  if (name === 'spawn' || name === 'spawn_team') return { label: '组建团队', icon: 'group' };
+  if (name === 'send') return { label: '发送消息', icon: 'chat' };
+  if (name === 'wait') return { label: '等待协同', icon: 'clock' };
   if (name === 'configure' || name === 'connect' || name === 'retire' || name === 'members') {
-    return { label: '组织调度', glyph: '⚙', glyphCls: 'o', isShell: false, isFileEdit: false };
+    return { label: '组织调度', icon: 'sliders' };
   }
   if (name === 'snapshot' || name === 'diff' || name === 'restore') {
-    return { label: '工作区快照', glyph: '↺', glyphCls: 'p', isShell: false, isFileEdit: false };
+    return { label: '工作区快照', icon: 'history' };
   }
   if (name === 'skill' || name === 'load' || name === 'activate_tools' || name === 'cap.activate') {
-    return { label: '加载能力', glyph: '⚡', glyphCls: 'y', isShell: false, isFileEdit: false };
+    return { label: '加载能力', icon: 'sparkles' };
   }
-  return { label: rawName || '调用工具', glyph: '⚙', glyphCls: 'mute', isShell: false, isFileEdit: false };
+  return { label: rawName || '调用工具', icon: 'sliders' };
 }
 
 function fmtTraceDuration(durationMs?: number, startedAt?: number, nowMs?: number, running = false): string {
@@ -133,8 +133,6 @@ export function CollapsibleTrace({
   indented = true,
 }: CollapsibleTraceProps) {
   const [internalOpen, setInternalOpen] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [popping, setPopping] = useState(animatePop);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
 
   const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
@@ -142,12 +140,6 @@ export function CollapsibleTrace({
     if (onToggleOpen) onToggleOpen();
     else setInternalOpen((v) => !v);
   };
-
-  useEffect(() => {
-    if (!popping) return;
-    const id = window.setTimeout(() => setPopping(false), 300);
-    return () => window.clearTimeout(id);
-  }, [popping]);
 
   // Keep expanded streaming thinking scrolled to the tail
   useEffect(() => {
@@ -159,7 +151,7 @@ export function CollapsibleTrace({
   const isThink = kind === 'think';
   const toolPres = isThink ? null : classifyTool(toolName);
   const durLabel = fmtTraceDuration(durationMs, startedAt, nowMs, status === 'running');
-  const readableArgs = isThink ? '' : formatReadableArgs(detailText, toolPres?.isShell);
+  const readableArgs = !isOpen || isThink ? '' : formatReadableArgs(detailText, toolPres?.isShell);
 
   const kindLabel = isThink
     ? status === 'running'
@@ -173,168 +165,79 @@ export function CollapsibleTrace({
     ? summary || (status === 'running' ? '正在组织思路…' : '展开查看思考过程')
     : summary || toolName || '';
 
-  const copyPayload = isThink
+  const copyPayload = !isOpen ? '' : isThink
     ? (detailText || summary).trim()
-    : [readableArgs, resultText].filter(Boolean).join('\n\n').trim();
-
-  const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (!copyPayload) return;
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(copyPayload).catch(() => {});
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
-
+    : [readableArgs || summary, resultText].filter(Boolean).join('\n\n').trim();
   const stateCls = status === 'running' ? 'is-running' : status === 'error' ? 'is-error' : '';
+  const statusLabel = status === 'running' ? '运行中' : status === 'error' ? '失败' : '成功';
+  const exitLabel = exitCode == null ? statusLabel : `exit ${exitCode}`;
+  const meta = status === 'error' ? [exitLabel, durLabel].filter(Boolean).join(' · ') : durLabel;
 
   return (
-    <div className={`trace-row ${indented ? 'is-indented' : ''} ${popping ? 'is-pop' : ''}`}>
+    <div className={`trace-row ${indented ? 'is-indented' : ''} ${animatePop ? 'is-pop' : ''}`}>
       <div className={`trace-card ${isThink ? 'is-think' : 'is-tool'} ${stateCls} ${isOpen ? 'is-open' : ''}`}>
-        <button
-          type="button"
-          className="trace-head"
-          onClick={toggleOpen}
-          aria-expanded={isOpen}
-        >
-          <span className="trace-icon" aria-hidden="true">
-            {status === 'running' ? (
-              <span className="trace-spinner" />
-            ) : status === 'error' ? (
-              <span className="r">✗</span>
-            ) : isThink ? (
-              <span className="p">✦</span>
-            ) : (
-              <span className={toolPres!.glyphCls}>{toolPres!.glyph}</span>
-            )}
-          </span>
-
-          {agentName && (
-            <span
-              className={`trace-agent ${onJumpAgent ? 'is-link' : ''}`}
-              style={agentColor ? { color: agentColor } : undefined}
-              onClick={
-                onJumpAgent
-                  ? (e) => {
-                      e.stopPropagation();
-                      onJumpAgent();
-                    }
-                  : undefined
-              }
-              title={onJumpAgent ? `查看 ${agentName} 详情` : undefined}
+        <div className="trace-title">
+          {agentName && (onJumpAgent ? (
+            <button
+              type="button"
+              className="trace-agent"
+              style={{ color: agentColor }}
+              onClick={onJumpAgent}
+              title={`查看 ${agentName} 详情`}
             >
               {agentName}
-            </span>
-          )}
-
-          <span className={`trace-kind ${isThink && status === 'running' ? 'is-shimmer' : ''}`}>
-            {kindLabel}
-          </span>
-
-          <span className={`trace-preview ${!isThink ? 'is-mono' : ''}`}>{linePreview}</span>
-
-          {diffFilePath && onOpenDiff && (
-            <span
-              role="button"
-              tabIndex={0}
-              className="trace-diff-chip"
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenDiff(diffFilePath);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onOpenDiff(diffFilePath);
-                }
-              }}
-            >
-              Diff
-            </span>
-          )}
-
-          <span className="trace-meta">
+            </button>
+          ) : (
+            <span className="trace-agent" style={{ color: agentColor }}>{agentName}</span>
+          ))}
+          <button type="button" className="trace-head" onClick={toggleOpen} aria-expanded={isOpen}>
             {status === 'running' ? (
-              <span className="y">{durLabel || '运行中'}</span>
-            ) : status === 'error' ? (
-              <span className="r">{exitCode !== undefined ? `exit ${exitCode}` : '失败'}{durLabel ? ` · ${durLabel}` : ''}</span>
+              <span className="trace-spinner" aria-hidden="true" />
             ) : (
-              <span>{durLabel}</span>
+              <Icon name={status === 'error' ? 'x' : toolPres?.icon ?? 'sparkles'} />
             )}
-          </span>
-
-          <Icon name="right" className="trace-chev" />
-        </button>
-
+            <span className="trace-kind">{kindLabel}</span>
+            <span className="trace-preview">{linePreview}</span>
+            {meta && <span className="trace-meta">{meta}</span>}
+            <Icon name="right" className="trace-chev" />
+          </button>
+          {diffFilePath && onOpenDiff && (
+            <button
+              type="button"
+              className="trace-diff-chip"
+              title={`查看 ${diffFilePath} 差异`}
+              onClick={() => onOpenDiff(diffFilePath)}
+            >
+              查看差异
+            </button>
+          )}
+        </div>
         {isOpen && (
           <div className="trace-body">
             {isThink ? (
-              <div className="trace-think-wrap">
-                <div className="trace-think-text" ref={bodyScrollRef}>
-                  {(detailText || summary).trim() || (status === 'running' ? '等待模型返回推理内容…' : '(无思考内容)')}
-                  {status === 'running' && <span className="trace-cursor" />}
-                </div>
-                {copyPayload && (
-                  <div className="trace-foot">
-                    <span>{status === 'running' ? '实时流式输出中' : '思考完成'}</span>
-                    <button type="button" className="trace-foot-btn" onClick={handleCopy}>
-                      {copied ? '✓ 已复制' : '复制思考'}
-                    </button>
-                  </div>
-                )}
+              <div className="trace-think-text" ref={bodyScrollRef}>
+                {(detailText || summary).trim() || (status === 'running' ? '等待模型返回推理内容…' : '(无思考内容)')}
+                {status === 'running' && <span className="trace-cursor" />}
               </div>
             ) : (
-              <div className="trace-cmd-wrap">
+              <>
                 {(readableArgs || summary) && (
                   <div className="trace-cmd-line">
                     <span className="trace-cmd-prompt">{toolPres?.isShell ? '$' : '›'}</span>
                     <pre className="trace-cmd-args">{readableArgs || summary}</pre>
                   </div>
                 )}
-
                 {(resultText || status === 'running') && (
-                  <div className={`trace-cmd-out ${status === 'error' ? 'is-err' : ''}`} ref={bodyScrollRef}>
-                    {resultText || (status === 'running' ? '正在执行…' : '(无输出)')}
+                  <div className="trace-cmd-out" ref={bodyScrollRef}>
+                    {resultText || '正在执行…'}
                   </div>
                 )}
-
-                <div className="trace-foot">
-                  <div className="trace-foot-left">
-                    <span className={`trace-status-pill ${status === 'error' ? 'err' : status === 'done' ? 'ok' : 'run'}`}>
-                      {status === 'running'
-                        ? '运行中'
-                        : exitCode !== undefined
-                          ? `exit ${exitCode}`
-                          : status === 'error'
-                            ? '失败'
-                            : '成功'}
-                    </span>
-                    {durLabel && <span>耗时 {durLabel}</span>}
-                  </div>
-                  <div className="trace-foot-right">
-                    {diffFilePath && onOpenDiff && (
-                      <button
-                        type="button"
-                        className="trace-foot-btn y"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenDiff(diffFilePath);
-                        }}
-                      >
-                        查看文件差异 →
-                      </button>
-                    )}
-                    {copyPayload && (
-                      <button type="button" className="trace-foot-btn" onClick={handleCopy}>
-                        {copied ? '✓ 已复制' : '复制'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </div>
+              </>
             )}
+            <div className="trace-foot">
+              <span className="trace-status">{isThink ? kindLabel : exitLabel}</span>
+              {copyPayload && <MessageCopyButton content={copyPayload} label={isThink ? '复制思考' : '复制'} />}
+            </div>
           </div>
         )}
       </div>

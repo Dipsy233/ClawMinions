@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from 'react';
-import type { RunView } from '@claw-tui/model/view-model';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ConvItem, MemberStatus, RunView } from '@claw-tui/model/view-model';
 import { rootId } from '@claw-tui/adapter/reduce';
-import { Avatar } from './Avatar';
+import { Avatar, type AvatarProps } from './Avatar';
+import type { DemoFollowUp } from './ChatPane';
 import { Icon } from './Icons';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
@@ -13,11 +14,9 @@ import {
 import {
   actorLabel,
   fmtElapsed,
-  fmtRelTime,
   fmtRunCost,
   fmtTokens,
   memberStatusText,
-  SPIN_FRAMES,
   totalViewTokens,
   type TouchedFileEntry,
 } from '../lib/format';
@@ -25,7 +24,11 @@ import {
   DEMO_CREW,
   DEMO_FILES,
   DEMO_GOAL,
+  DEMO_LONG_DELIVERY,
+  DEMO_PLAN,
+  DEMO_QUESTION,
   DEMO_STATES,
+  DEMO_UPDATES,
   DEMO_TIMES,
   DEMO_TOKENS,
   getDemoMessages,
@@ -44,6 +47,8 @@ export interface LeftRailProps {
   selectedFilePath: string;
   demoStep: number;
   demoAnswerText: string;
+  demoOpted: number;
+  demoFollowUps: DemoFollowUp[];
   demoFileIdx: number;
   frame: number;
   nowMs: number;
@@ -52,509 +57,300 @@ export interface LeftRailProps {
   onSelectDemoFile: (idx: number) => void;
 }
 
-function fmtUnread(n: number | undefined): string {
-  if (!n || n <= 0) return '';
-  return n > 99 ? '99+' : String(n);
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+interface RoomRow {
+  id: string;
+  name: string;
+  avatar: AvatarProps;
+  preview: string;
+  time?: string;
+  status?: MemberStatus;
+  activity?: string;
+  asking?: boolean;
+  model?: string;
+  aliases?: string;
+}
+
+function liveRooms(view: RunView, items: ConvItem[], frame: number): RoomRow[] {
+  const root = rootId(view);
+  const peers = view.order.filter((id) => id !== root && view.members[id]);
+  const question = view.status === 'waiting' ? view.question : undefined;
+  const askerRoom = question && getAskerMemberRoomId(view);
+
+  function latest(room: string, fallback: string) {
+    const last = getRoomLastPreview(view, room, items);
+    return {
+      preview: last ? formatRoomPreviewLine(view, room, last) : fallback,
+      time: last ? clock.format(last.at) : '',
+    };
+  }
+
+  const rows: RoomRow[] = [{
+    id: 'dm', name: '我的消息', aliases: '私聊 收件箱 给我', avatar: { kind: 'dm' },
+    ...latest('dm', '发一条消息，开始协作'),
+    asking: Boolean(question),
+  }];
+  if (question) {
+    rows[0]!.preview = `${actorLabel(view, question.actorId ?? root)}：${question.text}`;
+    rows[0]!.time = clock.format(question.at);
+  }
+  if (peers.length || items.some((item) => item.kind === 'msg')) {
+    rows.push({
+      id: 'team', name: '团队群聊', avatar: { kind: 'group' },
+      ...latest('team', '成员已加入群聊'),
+    });
+  }
+
+  // Preserve the same ordering as App's Alt+1…9 shortcuts, including the idle root.
+  for (const id of [root, ...peers]) {
+    const isRoot = id === root;
+    const member = id ? view.members[id] : undefined;
+    const room = isRoot ? 'root' : `member:${id}`;
+    const visual = resolveMemberVisual(view, member, isRoot, frame);
+    const asking = room === askerRoom;
+    let status = member?.status ?? 'idle';
+    if (asking) status = 'waiting';
+    else if (isRoot && view.status === 'completed') status = 'done';
+    else if (isRoot && view.status === 'stopped') status = 'failed';
+    const activity = member ? memberStatusText(view, member) : '待命';
+    const last = latest(room, activity);
+    rows.push({
+      id: room,
+      name: isRoot ? '总包' : member!.name,
+      aliases: isRoot ? `orchestrator ${id ?? ''}` : id,
+      avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
+      model: member?.model,
+      status,
+      asking,
+      activity,
+      time: asking ? clock.format(question!.at) : last.time,
+      preview: asking ? question!.text : member?.status === 'failed' ? activity : last.preview,
+    });
+  }
+  return rows;
+}
+
+function demoRooms(step: number, answer: string, opted: number, followUps: DemoFollowUp[], frame: number): RoomRow[] {
+  const crew = DEMO_CREW.slice(0, step === 0 ? 1 : DEMO_CREW.length);
+  const messages = getDemoMessages(step, answer);
+  const ask = DEMO_QUESTION;
+  const plan = DEMO_PLAN;
+  const update = DEMO_UPDATES[opted];
+  const delivery = DEMO_LONG_DELIVERY.split('\n', 1)[0]!;
+  const dm = [
+    { preview: `你：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
+    { preview: `总包：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `总包：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `总包：${ask}`, time: DEMO_TIMES[3] },
+    { preview: `nav：${update}`, time: '01:43' },
+    { preview: `总包：${delivery}`, time: DEMO_TIMES[5] },
+  ][step]!;
+  const rows: RoomRow[] = [{
+    id: 'dm', name: '我的消息', aliases: '私聊 收件箱 给我', avatar: { kind: 'dm' },
+    ...dm,
+    asking: step === 3,
+  }];
+  const team = messages.at(-1);
+  if (team) {
+    rows.push({
+      id: 'team', name: '团队群聊', avatar: { kind: 'group' },
+      preview: step === 3 || step === 5
+        ? `总包 → 你：${step === 3 ? ask : delivery}`
+        : `${crew[team[1]]!.name} → ${crew[team[2]]!.name}：${team[4]}`,
+      time: step === 3 || step === 5 ? DEMO_TIMES[step] : team[3],
+    });
+  }
+  for (const m of crew) {
+    const last = messages.findLast((msg) => msg[1] === m.id || msg[2] === m.id);
+    const working = isDemoWorking(step, m.id);
+    const asking = m.root && step === 3;
+    const waiting = asking || (step === 3 && m.id === 2);
+    const activity = DEMO_STATES[m.id]![step]!;
+    let preview = activity;
+    let time = last?.[3];
+    if (m.root && (asking || step === 5)) {
+      preview = asking ? ask : delivery;
+      time = DEMO_TIMES[step];
+    } else if (last) {
+      preview = last[1] === m.id
+        ? `→ ${crew[last[2]]!.name}：${last[4]}`
+        : `${crew[last[1]]!.name}：${last[4]}`;
+    }
+    const blink = working && (frame + m.id * 5) % 16 === 0;
+    rows.push({
+      id: m.root ? 'root' : String(m.id), name: m.name, aliases: m.root ? 'orchestrator' : undefined,
+      avatar: { face: blink ? `-${m.face.slice(1, -1)}-` : m.face, cls: m.cls },
+      model: m.model, activity, asking, preview, time,
+      status: working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle',
+    });
+  }
+  for (const row of rows) {
+    if (row.asking) continue;
+    const last = followUps.findLast((msg) => row.id === 'dm' || row.id === 'team' ||
+      msg.room === row.id || (msg.toIdx === 0 ? 'root' : String(msg.toIdx)) === row.id);
+    if (last && last.t >= (row.time ?? '')) {
+      row.preview = `你：${last.text}`;
+      row.time = last.t;
+    }
+  }
+  return rows;
+}
+
+export function RailSearch({ label, query, onChange, onEnter }: {
+  label: string;
+  query: string;
+  onChange: (query: string) => void;
+  onEnter?: () => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <div className="rail-search">
+      <Icon name="search" />
+      <input
+        ref={input}
+        type="search"
+        aria-label={label}
+        placeholder={label}
+        value={query}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === 'Escape' && query) {
+            event.stopPropagation();
+            event.preventDefault();
+            onChange('');
+          }
+          if (event.key === 'Enter' && query.trim()) onEnter?.();
+        }}
+      />
+      {query && (
+        <button type="button" aria-label="清空搜索" onClick={() => { onChange(''); input.current?.focus(); }}>
+          <Icon name="x" className="ico-xs" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function LeftRail({
-  mode,
-  view,
-  touchedFiles,
-  room,
-  unreadByRoom,
-  panelOpen,
-  drawerTab,
-  selectedFilePath,
-  demoStep,
-  demoAnswerText,
-  demoFileIdx,
-  frame,
-  nowMs,
-  onSelectRoom,
-  onSelectLiveFile,
-  onSelectDemoFile,
+  mode, view, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
+  demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, frame, nowMs,
+  onSelectRoom, onSelectLiveFile, onSelectDemoFile,
 }: LeftRailProps) {
-  const [filesCollapsed, setFilesCollapsed] = useState(false);
-  const sp = SPIN_FRAMES[frame % SPIN_FRAMES.length]!;
+  const [query, setQuery] = useState('');
+  const [filesOpen, setFilesOpen] = useState(false);
+  const selected = useRef<HTMLButtonElement>(null);
+  const items = useMemo(() => mode === 'live' ? dedupeViewItems(view.items) : [],
+    [mode, view.items, view.items.length, view.seq]);
+  const demo = mode === 'demo';
+  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps, frame) : liveRooms(view, items, frame);
+  const needle = query.trim().toLowerCase();
+  const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases]
+    .some((field) => field?.toLowerCase().includes(needle)));
+  const chats = matches.filter((row) => !row.status);
+  const members = matches.filter((row) => row.status);
+  const files = demo ? (demoStep >= 2 ? DEMO_FILES : []) : touchedFiles;
+  const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
+    (view.status === 'running' ? nowMs : view.lastAt) - view.startedAt);
+  const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
+  const stats = demo ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
+    : `用时 ${fmtElapsed(elapsedMs)} · 并行 ${speedup.toFixed(1)}x · ${fmtRunCost(view)}`;
 
-  const dedupedItems = useMemo(
-    () => (mode === 'live' ? dedupeViewItems(view.items) : []),
-    [mode, view.items, view.items.length, view.seq],
-  );
+  useEffect(() => {
+    if (!needle) selected.current?.scrollIntoView({ block: 'nearest' });
+  }, [room, needle]);
 
-  if (mode === 'demo') {
-    const ms = getDemoMessages(demoStep, demoAnswerText);
-    const lastTeam = ms[ms.length - 1];
-    const anyWorking = [0, 1, 2, 3].some((i) => isDemoWorking(demoStep, i));
-    const visibleMembers = demoStep >= 1 ? [0, 1, 2, 3] : [0];
-    const dmUnread = fmtUnread(unreadByRoom.dm);
-    const teamUnread = fmtUnread(unreadByRoom.team);
+  function open(id: string) {
+    setQuery('');
+    onSelectRoom(id);
+  }
 
-    const demoDmPreview = (() => {
-      if (demoStep === 3) return <span className="b2">总包 在等你回复…</span>;
-      if (demoStep === 5) return '总包：暗色模式与移动端导航优化已完成…';
-      if (demoStep === 4) return 'nav：窄屏布局已更新，可查看改动…';
-      if (demoStep >= 1) return '总包：我让 theme 和 nav 并行实现…';
-      return `你：${DEMO_GOAL}`;
-    })();
-
-    const demoTeamPreview = (() => {
-      if (demoStep === 5) return '总包 → 你：暗色模式与移动端导航优化已完成…';
-      if (demoStep === 3) return '总包 → 你：320px 下导航栏会溢出 12px…';
-      if (lastTeam) {
-        return `${DEMO_CREW[lastTeam[1]]!.name} → ${DEMO_CREW[lastTeam[2]]!.name}：${lastTeam[4]}`;
-      }
-      return '成员已加入群聊';
-    })();
-
+  function renderRoom(row: RoomRow) {
+    const active = room === row.id;
+    const unread = unreadByRoom[row.id] ?? 0;
+    const hint = [row.name, row.model, row.activity].filter(Boolean).join(' · ');
     return (
-      <aside className="left-rail">
-        <button className={`li ${room === 'dm' ? 'on' : ''}`} onClick={() => onSelectRoom('dm')}>
-          <span className="avw">
-            <Avatar kind="dm" />
-            <span
-              className={`status-ring ${
-                demoStep === 3 ? 'waiting' : demoStep === 5 ? 'done' : anyWorking ? 'working' : ''
-              }`}
-            />
-          </span>
-          <span className="nm">
-            <span className="y w">私聊</span>
-            <span className="mtag">给我</span>
-          </span>
-          <span className="tm">
-            {DEMO_TIMES[demoStep]}
-            {demoStep === 3 ? (
-              <span className="unread ask">!</span>
-            ) : dmUnread ? (
-              <span className="unread">{dmUnread}</span>
-            ) : null}
-          </span>
-          <span className="pv">{demoDmPreview}</span>
-        </button>
-
-        {demoStep >= 1 && (
-          <button className={`li ${room === 'team' ? 'on' : ''}`} onClick={() => onSelectRoom('team')}>
-            <span className="avw">
-              <Avatar kind="group" />
-            </span>
-            <span className="nm">
-              <span>团队群聊</span>
-              <span className="d">{DEMO_CREW.length}</span>
-            </span>
-            <span className="tm">
-              {demoStep === 5 ? '02:04' : demoStep === 3 ? '01:28' : lastTeam ? lastTeam[3] : DEMO_TIMES[demoStep]}
-              {teamUnread && <span className="unread">{teamUnread}</span>}
-            </span>
-            <span className="pv">{demoTeamPreview}</span>
-          </button>
-        )}
-
-        <div className="grp">
-          <span>成员 · {visibleMembers.length}</span>
-        </div>
-        {visibleMembers.map((i) => {
-          const m = DEMO_CREW[i]!;
-          const memberRoom = i === 0 ? 'root' : String(i);
-          const working = isDemoWorking(demoStep, i);
-          let face = m.face;
-          if (working && (frame + i * 5) % 16 === 0) {
-            if (i === 0) {
-              face = '-ᴗ-';
-            } else {
-              const chars = [...face];
-              chars[0] = '-';
-              chars[chars.length - 1] = '-';
-              face = chars.join('');
-            }
-          }
-          const dimmed = i !== 0 && !working && demoStep >= 3;
-          const memberMsgs = ms.filter((a) => a[1] === i || a[2] === i);
-          const lastMsg = memberMsgs[memberMsgs.length - 1];
-          const lastTime =
-            i === 0 && demoStep === 5
-              ? '02:04'
-              : i === 0 && demoStep === 3
-                ? '01:28'
-                : lastMsg
-                  ? lastMsg[3]
-                  : DEMO_TIMES[demoStep];
-          const unreadStr = fmtUnread(unreadByRoom[memberRoom]);
-          const isAsking = i === 0 && demoStep === 3;
-
-          const previewContent = isAsking ? (
-            <span className="b2">在等你回复…</span>
-          ) : working ? (
-            <span className="y">{DEMO_STATES[i]![demoStep]}</span>
-          ) : demoStep === 3 && i === 2 ? (
-            <span className="b2">{DEMO_STATES[i]![demoStep]}</span>
-          ) : lastMsg ? (
-            lastMsg[1] === i
-              ? `→ ${DEMO_CREW[lastMsg[2]]!.name}：${lastMsg[4]}`
-              : `${DEMO_CREW[lastMsg[1]]!.name}：${lastMsg[4]}`
-          ) : (
-            DEMO_STATES[i]![demoStep]
-          );
-
-          return (
-            <button
-              key={m.id}
-              className={`li ${room === memberRoom ? 'on' : ''}`}
-              onClick={() => onSelectRoom(memberRoom)}
-            >
-              <span className="avw">
-                <Avatar face={face} cls={m.cls} dim={dimmed} />
-                <span
-                  className={`status-ring ${
-                    isAsking
-                      ? 'waiting'
-                      : working
-                        ? 'working'
-                        : demoStep === 5
-                          ? 'done'
-                          : demoStep === 3 && i === 2
-                            ? 'waiting'
-                            : ''
-                  }`}
-                />
-              </span>
-              <span className="nm">
-                {working ? (
-                  <span className="y">{sp}</span>
-                ) : demoStep === 5 ? (
-                  <span className="g">✓</span>
-                ) : isAsking || (demoStep === 3 && i === 2) ? (
-                  <span className="b2">●</span>
-                ) : (
-                  <span className="d">○</span>
-                )}
-                <span className={i === 0 ? 'y w' : undefined}>{m.name}</span>
-                <span className="mtag">{m.model}</span>
-              </span>
-              <span className="tm">
-                {lastTime}
-                {isAsking ? (
-                  <span className="unread ask">!</span>
-                ) : unreadStr ? (
-                  <span className="unread">{unreadStr}</span>
-                ) : null}
-              </span>
-              <span className="pv">{previewContent}</span>
-            </button>
-          );
-        })}
-
-        {demoStep >= 2 && (
-          <>
-            <button
-              type="button"
-              className="grp grp-btn"
-              onClick={() => setFilesCollapsed((v) => !v)}
-            >
-              <span>文件变更 · {DEMO_FILES.length}</span>
-              <Icon name={filesCollapsed ? 'right' : 'down'} className="ico-xs" />
-            </button>
-            {!filesCollapsed &&
-              DEMO_FILES.map((f, idx) => (
-                <button
-                  key={f.name}
-                  className={`f-row ${panelOpen && drawerTab === 'diff' && demoFileIdx === idx ? 'on' : ''}`}
-                  onClick={() => onSelectDemoFile(idx)}
-                >
-                  <span>{f.name}</span>
-                  <span className={`op ${f.op === 'A' ? 'g' : 'y'}`}>{f.op}</span>
-                </button>
-              ))}
-          </>
-        )}
-
-        <div className="rail-spacer" />
-        <div className="rail-foot">
-          <button className={`li ${room === 'ledger' ? 'on' : ''}`} onClick={() => onSelectRoom('ledger')}>
-            <span className="avw">
-              <Avatar kind="ledger" />
-            </span>
-            <span className="nm">统计</span>
-            <span className="tm">{DEMO_TOKENS[demoStep]}</span>
-            <span className="pv">用时 {DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16</span>
-          </button>
-        </div>
-      </aside>
+      <button
+        type="button"
+        key={row.id}
+        ref={active ? selected : undefined}
+        className={`li ${active ? 'on' : ''} ${row.status === 'retired' ? 'gone' : ''}`}
+        data-room={row.id}
+        aria-current={active ? 'page' : undefined}
+        title={hint.slice(0, 160)}
+        onClick={() => open(row.id)}
+      >
+        <span className="avw">
+          <Avatar {...row.avatar} />
+          {row.status && <span className={`status-ring ${row.status}`} role="img" aria-label={row.activity} />}
+        </span>
+        <span className="rail-line">
+          <span className="nm">{row.name}</span>
+          {row.time && <span className="tm">{row.time}</span>}
+        </span>
+        <span className="rail-line">
+          <span className="pv">{row.asking && <strong>待回复</strong>}{row.preview.slice(0, 150)}</span>
+          {unread > 0 && <span className="unread" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span>}
+        </span>
+      </button>
     );
   }
 
-  // Live mode
-  const rId = rootId(view);
-  const rootMember = rId ? view.members[rId] : undefined;
-  const rootVisual = resolveMemberVisual(view, rootMember, true, frame);
-  const peers = view.order
-    .filter((id) => id !== rId)
-    .map((id) => view.members[id])
-    .filter((m): m is NonNullable<typeof m> => Boolean(m));
-  const peerMessages = dedupedItems.filter((it) => it.kind === 'msg');
-  const askerMemberRoom = view.status === 'waiting' && view.question ? getAskerMemberRoomId(view) : undefined;
-  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '总包';
-
-  const dmPreview = getRoomLastPreview(view, 'dm', dedupedItems);
-  const teamPreview = getRoomLastPreview(view, 'team', dedupedItems);
-  const rootPreview = getRoomLastPreview(view, 'root', dedupedItems);
-
-  const elapsedMs =
-    view.status === 'idle'
-      ? 0
-      : view.status === 'running'
-        ? Math.max(0, nowMs - view.startedAt)
-        : Math.max(0, (view.lastAt || nowMs) - view.startedAt);
-  const totalTok = totalViewTokens(view);
-  const speedup = elapsedMs > 500 && view.modelMs > 0 ? Math.max(1, view.modelMs / elapsedMs) : 1;
-
-  const dmSub = (() => {
-    if (view.status === 'waiting') return <span className="b2">{askerName} 在等你回复…</span>;
-    if (dmPreview) return formatRoomPreviewLine(view, 'dm', dmPreview);
-    if (view.status === 'completed') return '✓ 已交付';
-    if (view.status === 'stopped') return <span className="r">已停止</span>;
-    return '输入目标开始协同，支持 @成员 回复';
-  })();
-
-  const rootWorking = Boolean(rootMember && (rootMember.status === 'running' || rootMember.status === 'retry'));
-  const rootSub = (() => {
-    if (askerMemberRoom === 'root') return <span className="b2">在等你回复…</span>;
-    if (rootWorking && rootMember) {
-      return (
-        <span className="y">
-          {memberStatusText(view, rootMember)}
-        </span>
-      );
-    }
-    if (rootPreview) return formatRoomPreviewLine(view, 'root', rootPreview);
-    if (view.status === 'completed') return '✓ 已交付';
-    if (view.status === 'stopped') return <span className="r">已停止</span>;
-    if (!rootMember) return '待命 · 统筹协调';
-    return memberStatusText(view, rootMember);
-  })();
-
-  const dmUnread = fmtUnread(unreadByRoom.dm);
-  const teamUnread = fmtUnread(unreadByRoom.team);
-  const rootUnread = fmtUnread(unreadByRoom.root);
-  const memberCount = (rootMember ? 1 : 1) + peers.length;
-
   return (
-    <aside className="left-rail">
-      {/* Pinned 1: 私聊 (All messages directly with User) */}
-      <button className={`li ${room === 'dm' ? 'on' : ''}`} onClick={() => onSelectRoom('dm')}>
-        <span className="avw">
-          <Avatar kind="dm" />
-          <span
-            className={`status-ring ${
-              view.status === 'waiting'
-                ? 'waiting'
-                : view.status === 'completed'
-                  ? 'done'
-                  : view.status === 'stopped'
-                    ? 'failed'
-                    : view.status === 'running'
-                      ? 'working'
-                      : ''
-            }`}
-          />
-        </span>
-        <span className="nm">
-          <span className="y w">私聊</span>
-          <span className="mtag">给我</span>
-        </span>
-        <span className="tm">
-          {dmPreview ? fmtRelTime(dmPreview.at, view.startedAt) : elapsedMs > 0 ? fmtElapsed(elapsedMs) : '00:00'}
-          {view.status === 'waiting' ? (
-            <span className="unread ask">!</span>
-          ) : dmUnread ? (
-            <span className="unread">{dmUnread}</span>
-          ) : null}
-        </span>
-        <span className="pv">{dmSub}</span>
-      </button>
-
-      {/* Pinned 2: 团队群聊 (Everything across the whole team) */}
-      {(peers.length > 0 || peerMessages.length > 0) && (
-        <button className={`li ${room === 'team' ? 'on' : ''}`} onClick={() => onSelectRoom('team')}>
-          <span className="avw">
-            <Avatar kind="group" />
-          </span>
-          <span className="nm">
-            <span>团队群聊</span>
-            <span className="d">{view.order.length}</span>
-          </span>
-          <span className="tm">
-            {teamPreview ? fmtRelTime(teamPreview.at, view.startedAt) : fmtElapsed(elapsedMs)}
-            {teamUnread && <span className="unread">{teamUnread}</span>}
-          </span>
-          <span className="pv">
-            {teamPreview ? formatRoomPreviewLine(view, 'team', teamPreview) : '成员已加入群聊'}
-          </span>
-        </button>
-      )}
-
-      {/* Unified Member List: 总包 + all other crew members */}
-      <div className="grp">
-        <span>成员 · {memberCount}</span>
+    <aside className="left-rail" aria-label="会话与成员">
+      <div className="rail-head">
+        <RailSearch
+          label="搜索会话或成员"
+          query={query}
+          onChange={setQuery}
+          onEnter={() => { if (matches[0]) open(matches[0].id); }}
+        />
       </div>
-
-      {/* 总包 as first unified member */}
-      <button className={`li ${room === 'root' ? 'on' : ''}`} onClick={() => onSelectRoom('root')}>
-        <span className="avw">
-          <Avatar face={rootVisual.face} cls={rootVisual.cls} />
-          <span
-            className={`status-ring ${
-              askerMemberRoom === 'root'
-                ? 'waiting'
-                : rootWorking
-                  ? 'working'
-                  : view.status === 'completed'
-                    ? 'done'
-                    : view.status === 'stopped'
-                      ? 'failed'
-                      : ''
-            }`}
-          />
-        </span>
-        <span className="nm">
-          {rootWorking ? (
-            <span className="y">{sp}</span>
-          ) : view.status === 'completed' ? (
-            <span className="g">✓</span>
-          ) : askerMemberRoom === 'root' ? (
-            <span className="b2">●</span>
-          ) : view.status === 'stopped' ? (
-            <span className="r">✗</span>
-          ) : (
-            <span className="d">○</span>
-          )}
-          <span className="y w">总包</span>
-          {rootMember?.model && <span className="mtag">{rootMember.model}</span>}
-        </span>
-        <span className="tm">
-          {rootPreview ? fmtRelTime(rootPreview.at, view.startedAt) : ''}
-          {askerMemberRoom === 'root' ? (
-            <span className="unread ask">!</span>
-          ) : rootUnread ? (
-            <span className="unread">{rootUnread}</span>
-          ) : null}
-        </span>
-        <span className="pv">{rootSub}</span>
-      </button>
-
-      {/* Other crew members */}
-      {peers.map((m) => {
-        const memberRoom = `member:${m.id}`;
-        const vis = resolveMemberVisual(view, m, false, frame);
-        const working = m.status === 'running' || m.status === 'retry';
-        const isAsking = askerMemberRoom === memberRoom;
-        const statusText = memberStatusText(view, m);
-        const lastPrev = getRoomLastPreview(view, memberRoom, dedupedItems);
-        const unreadStr = fmtUnread(unreadByRoom[memberRoom]);
-
-        const previewNode = isAsking ? (
-          <span className="b2">在等你回复…</span>
-        ) : working ? (
-          <span className="y">{statusText}</span>
-        ) : m.status === 'failed' ? (
-          <span className="r">{statusText}</span>
-        ) : lastPrev ? (
-          formatRoomPreviewLine(view, memberRoom, lastPrev)
-        ) : m.status === 'waiting' ? (
-          <span className="b2">{statusText}</span>
-        ) : (
-          statusText
-        );
-
-        return (
-          <button
-            key={m.id}
-            className={`li ${room === memberRoom ? 'on' : ''} ${m.status === 'retired' ? 'gone' : ''}`}
-            onClick={() => onSelectRoom(memberRoom)}
-          >
-            <span className="avw">
-              <Avatar face={vis.face} cls={vis.cls} dim={vis.dimmed} />
-              <span
-                className={`status-ring ${
-                  isAsking
-                    ? 'waiting'
-                    : working
-                      ? 'working'
-                      : m.status === 'done'
-                        ? 'done'
-                        : m.status === 'waiting'
-                          ? 'waiting'
-                          : m.status === 'failed'
-                            ? 'failed'
-                            : ''
-                }`}
-              />
-            </span>
-            <span className="nm">
-              {working ? (
-                <span className="y">{sp}</span>
-              ) : m.status === 'done' ? (
-                <span className="g">✓</span>
-              ) : isAsking || m.status === 'waiting' ? (
-                <span className="b2">●</span>
-              ) : m.status === 'failed' ? (
-                <span className="r">✗</span>
-              ) : (
-                <span className="d">○</span>
-              )}
-              <span>{m.name}</span>
-              {m.model && <span className="mtag">{m.model}</span>}
-            </span>
-            <span className="tm">
-              {lastPrev ? fmtRelTime(lastPrev.at, view.startedAt) : ''}
-              {isAsking ? (
-                <span className="unread ask">!</span>
-              ) : unreadStr ? (
-                <span className="unread">{unreadStr}</span>
-              ) : null}
-            </span>
-            <span className="pv">{previewNode}</span>
-          </button>
-        );
-      })}
-
-      {touchedFiles.length > 0 && (
-        <>
-          <button
-            type="button"
-            className="grp grp-btn"
-            onClick={() => setFilesCollapsed((v) => !v)}
-          >
-            <span>文件变更 · {touchedFiles.length}</span>
-            <Icon name={filesCollapsed ? 'right' : 'down'} className="ico-xs" />
-          </button>
-          {!filesCollapsed &&
-            touchedFiles.map((f) => (
-              <button
-                key={f.path}
-                className={`f-row ${panelOpen && drawerTab === 'diff' && selectedFilePath === f.path ? 'on' : ''}`}
-                onClick={() => onSelectLiveFile(f.path)}
-                title={f.path}
-              >
-                <span>{f.name}</span>
-                <span className={`op ${f.op === 'A' ? 'g' : f.op === 'D' ? 'r' : 'y'}`}>{f.op}</span>
-              </button>
-            ))}
-        </>
-      )}
-
-      <div className="rail-spacer" />
+      <nav className="rail-list" aria-label="聊天列表">
+        {chats.map(renderRoom)}
+        {members.length > 0 && (
+          <div className="grp">
+            成员 <span>{members.length}</span>
+          </div>
+        )}
+        {members.map(renderRoom)}
+        {!matches.length && <div className="rail-empty" role="status">没有匹配的会话或成员</div>}
+      </nav>
       <div className="rail-foot">
-        <button className={`li ${room === 'ledger' ? 'on' : ''}`} onClick={() => onSelectRoom('ledger')}>
-          <span className="avw">
-            <Avatar kind="ledger" />
-          </span>
-          <span className="nm">统计</span>
-          <span className="tm">{fmtTokens(totalTok)}</span>
-          <span className="pv">
-            用时 {fmtElapsed(elapsedMs)} · 并行 {speedup.toFixed(1)}x · {fmtRunCost(view)}
-          </span>
+        {files.length > 0 && (
+          <>
+            <button type="button" className="grp grp-btn" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>
+              <Icon name="folder" /> 文件变更 <span>{files.length}</span>
+              <Icon name={filesOpen ? 'down' : 'right'} className="ico-xs" />
+            </button>
+            {filesOpen && (
+              <div className="rail-files">
+                {files.map((file, index) => {
+                  const path = 'path' in file ? file.path : `${file.dir}${file.name}`;
+                  const active = panelOpen && drawerTab === 'diff' && (demo ? demoFileIdx === index : selectedFilePath === path);
+                  return (
+                    <button
+                      key={path}
+                      type="button"
+                      className={`f-row ${active ? 'on' : ''}`}
+                      title={path}
+                      onClick={() => demo ? onSelectDemoFile(index) : onSelectLiveFile(path)}
+                    >
+                      <Icon name="file" className="ico-xs" />
+                      <span>{file.name}</span>
+                      <span className={`op ${file.op === 'A' ? 'g' : file.op === 'D' ? 'r' : 'y'}`}>{file.op}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+        <button type="button" className={`li ledger-link ${room === 'ledger' ? 'on' : ''}`} title={stats}
+          aria-current={room === 'ledger' ? 'page' : undefined} onClick={() => open('ledger')}>
+          <Icon name="chart" /> 统计账本
+          <span>{demo ? DEMO_TOKENS[demoStep] : fmtTokens(totalViewTokens(view))} tokens</span>
         </button>
       </div>
     </aside>

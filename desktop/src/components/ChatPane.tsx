@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConvItem, Member, RunView } from '@claw-tui/model/view-model';
 import { rootId } from '@claw-tui/adapter/reduce';
 import { Avatar } from './Avatar';
@@ -13,23 +13,18 @@ import { LedgerView } from './LedgerView';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
   buildRoomFeed,
-  extractTrailingMentionQuery,
   getAskerMemberRoomId,
   isPeerMessageInMemberRoom,
   memberToRoomId,
-  parseLeadingMention,
   resolveRoomMemberId,
   type FeedEntry,
-  type MentionCandidate,
 } from '../lib/chatModel';
-import { buildSlashSuggestions, type SlashSuggestion } from '../lib/slashCommands';
+import { AnswerComposer, ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import {
   actorLabel,
   extractQuestionChoices,
-  fmtRelTime,
   memberStatusText,
   renderPhrase,
-  SPIN_FRAMES,
   type TouchedFileEntry,
 } from '../lib/format';
 import {
@@ -39,7 +34,10 @@ import {
   DEMO_LONG_DELIVERY,
   DEMO_MAIN_TRACES,
   DEMO_MEMBER_LOGS,
+  DEMO_PLAN,
+  DEMO_QUESTION,
   DEMO_STATES,
+  DEMO_UPDATES,
   getDemoLiveDockTraces,
   getDemoMessages,
   isDemoWorking,
@@ -94,25 +92,14 @@ export interface ChatPaneProps {
   onSubmitDemoAnswer: () => void;
   onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
   // Live handlers
-  onSubmitLiveInput: (text: string, targetId?: string) => Promise<void>;
+  onSubmitLiveInput: (text: string, targetId?: string) => Promise<boolean>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
-  onReplyLiveQuestion: (answer: string) => Promise<void>;
+  onReplyLiveQuestion: (answer: string) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
   onResumeRun: (runIdOrDir: string) => Promise<void>;
   onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
   onSwitchMode: (mode: AppMode) => void;
 }
-
-interface MentionOption {
-  id: string;
-  label: string;
-  color: string;
-  face: string;
-  cls: string;
-  desc: string;
-  aliases: string[];
-}
-
 function isFileEditTool(item: ConvItem): boolean {
   const n = (item.toolName || '').replace(/^workspace\./, '');
   if (n === 'write' || n === 'edit') return true;
@@ -138,7 +125,39 @@ function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem): boole
   return Math.abs(curr.at - p.at) <= 120_000;
 }
 
+const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+interface RoomMember {
+  id: string;
+  name: string;
+  room: string;
+  working: boolean;
+  retired?: boolean;
+}
+
+interface Conversation {
+  name: string;
+  subtitle: string;
+  avatar: React.ReactNode;
+  members: RoomMember[];
+  profile?: React.ReactNode;
+  pending?: string;
+  answering: boolean;
+  count: number;
+  content: React.ReactNode;
+  feedback?: React.ReactNode;
+  composer: React.ReactNode;
+}
+
 export function ChatPane(props: ChatPaneProps) {
+  // Keep unsent text in memory. The same member ID can occur in unrelated runs.
+  const [drafts] = useState(() => new Map<string, Draft>());
+  const session = props.mode === 'demo' ? 'demo' : [props.workspacePath, props.view.runId];
+  const key = JSON.stringify([session, props.room]);
+  return <ChatRoom key={key} {...props} drafts={drafts} draftKey={key} />;
+}
+
+function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey: string }) {
   const {
     mode,
     view,
@@ -178,74 +197,18 @@ export function ChatPane(props: ChatPaneProps) {
     onSwitchMode,
   } = props;
 
-  const feedRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLTextAreaElement | null>(null);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const cmdListRef = useRef<HTMLDivElement | null>(null);
-  const replyAreaRef = useRef<HTMLDivElement | null>(null);
-  const isNearBottomRef = useRef(true);
-  const prevFeedCountRef = useRef(0);
-
-  const [showScrollBottom, setShowScrollBottom] = useState(false);
-  const [unreadBelowCount, setUnreadBelowCount] = useState(0);
-
-  // Per-view IM controls
-  const [showTraces, setShowTraces] = useState(true);
+  const { drafts, draftKey } = props;
+  const feedRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<ComposerHandle>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const [tracesEnabled, setTracesEnabled] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [teamMemberFilter, setTeamMemberFilter] = useState<string>('');
   const [profileExpanded, setProfileExpanded] = useState(false);
-
-  // Shared @mention target for `dm` & `team` composers
-  const [replyTargetId, setReplyTargetId] = useState<string>('');
-  const [mentionPickerOpen, setMentionPickerOpen] = useState(false);
-  const [mentionDismissed, setMentionDismissed] = useState(false);
-  const [mentionHiIdx, setMentionHiIdx] = useState(0);
-  const [mentionFlash, setMentionFlash] = useState(false);
-  const mentionFlashTimerRef = useRef<number | null>(null);
-
-  const triggerMentionFlash = () => {
-    if (mentionFlashTimerRef.current !== null) {
-      window.clearTimeout(mentionFlashTimerRef.current);
-    }
-    setMentionFlash(true);
-    mentionFlashTimerRef.current = window.setTimeout(() => {
-      setMentionFlash(false);
-      mentionFlashTimerRef.current = null;
-    }, 460);
-  };
-
-  // Close @mention dropdown on click outside
-  useEffect(() => {
-    if (!mentionPickerOpen) return;
-    const onDocDown = (e: MouseEvent) => {
-      if (replyAreaRef.current && !replyAreaRef.current.contains(e.target as Node)) {
-        setMentionPickerOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onDocDown);
-    return () => document.removeEventListener('mousedown', onDocDown);
-  }, [mentionPickerOpen]);
-
-  // Track baseline seq per (mode, room, runId) so historical items don't replay pop-in animation
-  const animBaselineRef = useRef<{ key: string; seq: number }>({ key: '', seq: Number.MAX_SAFE_INTEGER });
-  const baselineKey = `${mode}:${room}:${view.runId ?? 'live'}`;
-  const currentMaxSeq = view.items.length > 0 ? view.items[view.items.length - 1]!.seq : -1;
-  if (animBaselineRef.current.key !== baselineKey) {
-    animBaselineRef.current = { key: baselineKey, seq: currentMaxSeq };
-  } else if (view.items.length === 0) {
-    animBaselineRef.current.seq = -1;
-  }
-
+  const showTraces = tracesEnabled || Boolean(searchQuery.trim());
+  const [baseline] = useState(view.items.at(-1)?.seq ?? -1);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
-  const [chatInput, setChatInput] = useState('');
-  const [cmdDismissed, setCmdDismissed] = useState(false);
-  const [cmdHiIdx, setCmdHiIdx] = useState(0);
-  const [liveAnswerDraft, setLiveAnswerDraft] = useState('');
-  const [liveSelectedChoice, setLiveSelectedChoice] = useState<string>('');
-  const [submitting, setSubmitting] = useState(false);
-
-  const sp = SPIN_FRAMES[frame % SPIN_FRAMES.length]!;
   const rId = rootId(view);
 
   // Normalize rooms
@@ -264,13 +227,12 @@ export function ChatPane(props: ChatPaneProps) {
       ? room
       : 'dm';
 
-  const supportsMentionInCurrentRoom =
-    mode === 'demo'
-      ? safeDemoRoom === 'dm' || safeDemoRoom === 'team'
-      : safeLiveRoom === 'dm' || safeLiveRoom === 'team';
+  const activeRoom = mode === 'demo' ? safeDemoRoom : safeLiveRoom;
+  const inbox = activeRoom === 'dm';
+  const group = activeRoom === 'team';
 
   // Mention options for current mode
-  const allMentionOptions: MentionOption[] = useMemo(() => {
+  const allMentionOptions: Recipient[] = useMemo(() => {
     if (mode === 'demo') {
       const visible = demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!];
       return visible.map((m) => ({
@@ -317,80 +279,11 @@ export function ChatPane(props: ChatPaneProps) {
     });
   }, [mode, demoStep, view, view.order.length, view.seq, rId, frame]);
 
-  const mentionCandidates: MentionCandidate[] = useMemo(
-    () => allMentionOptions.map((o) => ({ id: o.id, label: o.label, aliases: o.aliases })),
-    [allMentionOptions],
-  );
-
-  // Detect live `@query` while typing in dm / team composer
-  const trailingMention = useMemo(() => {
-    if (!supportsMentionInCurrentRoom || mentionDismissed || chatInput.startsWith('/')) return null;
-    if (allMentionOptions.length === 0) return null;
-    return extractTrailingMentionQuery(chatInput);
-  }, [supportsMentionInCurrentRoom, mentionDismissed, chatInput, allMentionOptions.length]);
-
-  const filteredMentionOptions = useMemo(() => {
-    if (mentionPickerOpen && !trailingMention) return allMentionOptions;
-    if (!trailingMention) return [];
-    const q = trailingMention.query.trim().toLowerCase();
-    if (!q) return allMentionOptions;
-    return allMentionOptions.filter((opt) =>
-      opt.aliases.some((a) => a.toLowerCase().includes(q)),
-    );
-  }, [mentionPickerOpen, trailingMention, allMentionOptions]);
-
-  const showMentionPopup =
-    supportsMentionInCurrentRoom &&
-    (mentionPickerOpen || Boolean(trailingMention)) &&
-    filteredMentionOptions.length > 0;
-
-  useEffect(() => {
-    setMentionHiIdx(0);
-  }, [trailingMention?.query, mentionPickerOpen]);
-
-  const slashSuggestions = useMemo(() => {
-    if (cmdDismissed || !chatInput.startsWith('/')) return [];
-    return buildSlashSuggestions(chatInput, {
-      profiles,
-      recentRuns,
-      limits,
-      resources,
-      pluginCommands,
-    });
-  }, [cmdDismissed, chatInput, profiles, recentRuns, limits, resources, pluginCommands]);
-
-  const showSlashPopup = slashSuggestions.length > 0;
-
-  useEffect(() => {
-    const curIdx = slashSuggestions.findIndex((s) => s.current);
-    setCmdHiIdx(curIdx >= 0 ? curIdx : 0);
-  }, [slashSuggestions]);
-
-  useEffect(() => {
-    if (!showSlashPopup || !cmdListRef.current) return;
-    const activeEl = cmdListRef.current.children[cmdHiIdx] as HTMLElement | undefined;
-    activeEl?.scrollIntoView({ block: 'nearest' });
-  }, [cmdHiIdx, showSlashPopup]);
-
-  // Reset per-room transient states when switching rooms
-  useEffect(() => {
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    setUnreadBelowCount(0);
-    setSearchOpen(false);
-    setSearchQuery('');
-    setTeamMemberFilter('');
-    setProfileExpanded(false);
-    setMentionPickerOpen(false);
-    setMentionDismissed(false);
-    prevFeedCountRef.current = 0;
-  }, [room, mode]);
-
   // Ctrl+F / Cmd+F opens in-room message search
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        if (room === 'ledger') return;
+        if (room === 'ledger' || document.querySelector('.modal-backdrop')) return;
         e.preventDefault();
         setSearchOpen(true);
         window.requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -400,30 +293,6 @@ export function ChatPane(props: ChatPaneProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [room]);
 
-  const handleFeedScroll = () => {
-    const el = feedRef.current;
-    if (!el) return;
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = gap < 96;
-    isNearBottomRef.current = near;
-    setShowScrollBottom(!near);
-    if (near) setUnreadBelowCount(0);
-  };
-
-  const scrollToBottom = (smooth = false) => {
-    const el = feedRef.current;
-    if (!el) return;
-    isNearBottomRef.current = true;
-    setShowScrollBottom(false);
-    setUnreadBelowCount(0);
-    if (smooth) {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    } else {
-      el.scrollTop = el.scrollHeight;
-    }
-  };
-
-  // Compute live feed entries cleanly using chatModel
   const liveFeedEntries = useMemo(() => {
     if (mode !== 'live' || room === 'ledger') return [];
     return buildRoomFeed(view, safeLiveRoom, {
@@ -433,330 +302,199 @@ export function ChatPane(props: ChatPaneProps) {
     });
   }, [mode, room, view, view.items.length, view.seq, safeLiveRoom, showTraces, teamMemberFilter, searchQuery]);
 
-  // Smart auto-scroll & unread-below badge tracking
-  const lastLiveItem = view.items[view.items.length - 1];
-  const scrollTrigger =
-    mode === 'demo'
-      ? `${demoStep}:${demoFollowUps.length}:${showTraces}:${teamMemberFilter}:${searchQuery}`
-      : `${liveFeedEntries.length}:${lastLiveItem?.seq ?? -1}:${lastLiveItem?.text.length ?? 0}:${showTraces}:${teamMemberFilter}:${searchQuery}`;
-
-  useEffect(() => {
-    const currentCount = mode === 'demo' ? demoStep + demoFollowUps.length : liveFeedEntries.length;
-    const delta = currentCount - prevFeedCountRef.current;
-    prevFeedCountRef.current = currentCount;
-
-    const el = feedRef.current;
-    if (!el || room === 'ledger') return;
-    if (isNearBottomRef.current) {
-      el.scrollTop = el.scrollHeight;
-    } else if (delta > 0) {
-      setUnreadBelowCount((c) => c + delta);
-    }
-  }, [scrollTrigger, room, mode, demoStep, demoFollowUps.length, liveFeedEntries.length]);
-
-  // Reset choice state when active question changes
-  useEffect(() => {
-    setLiveSelectedChoice('');
-    setLiveAnswerDraft('');
-  }, [view.question?.at, view.question?.text]);
-
   const toggleTrace = (key: string) => {
     setExpandedTraces((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
-  const applyMentionSelection = (opt: MentionOption) => {
-    setReplyTargetId(opt.id);
-    setMentionPickerOpen(false);
-    setMentionDismissed(false);
-    triggerMentionFlash();
-    if (trailingMention) {
-      const before = chatInput.slice(0, trailingMention.startIdx).replace(/\s+$/, '');
-      setChatInput(before ? `${before} ` : '');
-    }
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  };
+  const pinned = useRef(true);
+  const [away, setAway] = useState(false);
+  const [unread, setUnread] = useState(0);
+  const count = mode === 'demo' ? demoStep + demoFollowUps.length : liveFeedEntries.length;
+  const previousCount = useRef(count);
+  const last = view.items.at(-1);
 
-  const handleLiveSend = async (explicitTargetId?: string, allowInlineMention = false) => {
-    const trimmed = chatInput.trim();
-    if (!trimmed || submitting) return;
-    setSubmitting(true);
-    try {
-      setChatInput('');
-      setCmdDismissed(false);
-      setMentionPickerOpen(false);
-      setMentionDismissed(false);
-      if (inputRef.current) inputRef.current.style.height = 'auto';
-      scrollToBottom(true);
-      if (trimmed.startsWith('/')) {
-        await onRunSlashCommand(trimmed);
-      } else {
-        let finalTarget = explicitTargetId === '__root__' ? undefined : explicitTargetId;
-        let finalText = trimmed;
-        if (allowInlineMention) {
-          const parsed = parseLeadingMention(trimmed, mentionCandidates);
-          if (parsed.targetId) {
-            finalTarget =
-              parsed.targetId === rId || parsed.targetId === '__root__' ? undefined : parsed.targetId;
-            finalText = parsed.cleanText;
-            setReplyTargetId(parsed.targetId);
-          }
+  function scrollToBottom() {
+    const feed = feedRef.current;
+    if (!feed) return;
+    feed.scrollTop = feed.scrollHeight;
+    pinned.current = true;
+    setAway(false);
+    setUnread(0);
+  }
+
+  function handleScroll() {
+    const el = feedRef.current!;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    setAway(!pinned.current);
+    if (pinned.current) setUnread(0);
+  }
+
+  useLayoutEffect(() => {
+    if (room === 'ledger') return;
+    previousCount.current = count;
+    scrollToBottom();
+  }, [showTraces, teamMemberFilter, searchQuery]);
+
+  useLayoutEffect(() => {
+    if (room === 'ledger') return;
+    const added = count - previousCount.current;
+    previousCount.current = count;
+    if (pinned.current) scrollToBottom();
+    else if (added > 0) setUnread((n) => n + added);
+  }, [count, last?.seq, last?.text.length]);
+
+  // Follow a growing editor or a narrower chat pane only when already at the end.
+  useLayoutEffect(() => {
+    if (room === 'ledger') return;
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) scrollToBottom();
+      else handleScroll();
+    });
+    observer.observe(feedRef.current!);
+    return () => observer.disconnect();
+  }, []);
+
+  const messageComposer = (defaultTarget: string, placeholder?: string) => (
+    <ChatComposer
+      ref={composerRef}
+      draft={drafts.get(draftKey)}
+      onDraft={(draft) => {
+        if (!draft.text && !draft.targetId) drafts.delete(draftKey);
+        else drafts.set(draftKey, draft);
+      }}
+      context={{ profiles, recentRuns, limits, resources, pluginCommands }}
+      recipients={inbox || group ? allMentionOptions : undefined}
+      defaultTarget={defaultTarget}
+      placeholder={placeholder}
+      commandsOnly={mode === 'live' && !tauriAvailable}
+      onCommand={onRunSlashCommand}
+      onSend={async (text, target) => {
+        scrollToBottom();
+        if (mode === 'demo') {
+          onSubmitDemoFollowUp(text, activeRoom, Number(target));
+          return true;
         }
-        await onSubmitLiveInput(finalText, finalTarget);
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
+        return onSubmitLiveInput(text, target === rId || target === '__root__' ? undefined : target);
+      }}
+      onStop={mode === 'live' && view.status === 'running' ? onStopLiveRun : undefined}
+    />
+  );
 
-  const applySlashSuggestion = async (item: SlashSuggestion, modeAction: 'tab' | 'enter') => {
-    if (modeAction === 'tab' || item.insertOnly) {
-      const nextVal = item.value.endsWith(' ') ? item.value : `${item.value} `;
-      setChatInput(nextVal);
-      setCmdDismissed(false);
-      window.requestAnimationFrame(() => inputRef.current?.focus());
-      return;
-    }
-    setChatInput('');
-    setCmdDismissed(false);
-    if (inputRef.current) inputRef.current.style.height = 'auto';
-    setSubmitting(true);
-    try {
-      await onRunSlashCommand(item.value);
-    } finally {
-      setSubmitting(false);
-    }
-  };
+  function closeSearch() {
+    setSearchQuery('');
+    setSearchOpen(false);
+  }
 
-  const handleChatKeyDown = (
-    e: React.KeyboardEvent<HTMLTextAreaElement>,
-    onSubmitNormal: () => void,
-  ) => {
-    if (e.nativeEvent.isComposing) return;
-
-    if (showSlashPopup) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setCmdHiIdx((i) => (i + 1) % slashSuggestions.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setCmdHiIdx((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length);
-        return;
-      }
-      if (e.key === 'Tab') {
-        e.preventDefault();
-        const picked = slashSuggestions[cmdHiIdx] ?? slashSuggestions[0];
-        if (picked) void applySlashSuggestion(picked, 'tab');
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setCmdDismissed(true);
-        return;
-      }
-      if (e.key === 'Enter' && !e.shiftKey) {
-        e.preventDefault();
-        const picked = slashSuggestions[cmdHiIdx] ?? slashSuggestions[0];
-        if (picked) void applySlashSuggestion(picked, 'enter');
-        return;
-      }
-    }
-
-    if (showMentionPopup) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        setMentionHiIdx((i) => (i + 1) % filteredMentionOptions.length);
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        setMentionHiIdx((i) => (i - 1 + filteredMentionOptions.length) % filteredMentionOptions.length);
-        return;
-      }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-        e.preventDefault();
-        const picked = filteredMentionOptions[mentionHiIdx] ?? filteredMentionOptions[0];
-        if (picked) applyMentionSelection(picked);
-        return;
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        setMentionPickerOpen(false);
-        setMentionDismissed(true);
-        return;
-      }
-    }
-
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      onSubmitNormal();
-    }
-  };
-
-  const renderSlashPopup = () => {
-    if (!showSlashPopup) return null;
+  function renderConversation(data: Conversation) {
+    const { members, name, subtitle, profile, pending, answering } = data;
+    const filtered = members.find((m) => m.id === teamMemberFilter);
+    const workers = members.filter((m) => m.working);
+    const hasActivity = inbox && workers.length > 0 && !pending;
+    const status = hasActivity ? `${workers.map((m) => m.name).join('、')} 正在工作` : subtitle;
     return (
-      <div className="cmd-popup" role="listbox" aria-label="斜杠命令候选">
-        <div className="cmd-popup-list" ref={cmdListRef}>
-          {slashSuggestions.map((item, idx) => (
-            <button
-              key={`${item.value}-${idx}`}
-              type="button"
-              className={`cmd-item ${idx === cmdHiIdx ? 'hi' : ''}`}
-              onMouseEnter={() => setCmdHiIdx(idx)}
-              onMouseDown={(e) => {
-                e.preventDefault();
-                void applySlashSuggestion(item, 'enter');
-              }}
-            >
-              <span className="cmd-name">{item.label}</span>
-              {item.argHint && <span className="cmd-arg">{item.argHint}</span>}
-              <span className="cmd-desc">{item.desc}</span>
-              {item.badge && <span className="tagv">{item.badge}</span>}
-              {item.current && <Icon name="check" className="ico y" />}
+      <section id="chat" aria-label={name}>
+        <div className="pane-head">
+          {!inbox && (
+            <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}>
+              <Icon name="back" />
             </button>
-          ))}
-        </div>
-        <div className="cmd-popup-foot">
-          <span>↑↓ 选择 · Tab 补全参数 · Enter 执行 · Esc 关闭</span>
-          <span>{slashSuggestions.length} 项</span>
-        </div>
-      </div>
-    );
-  };
-
-  const renderMentionPopup = (selectedId: string) => {
-    if (!showMentionPopup) return null;
-    return (
-      <div className="mention-popup" role="listbox" aria-label="选择发送对象">
-        <div className="mention-popup-head">
-          <span>选择发送对象</span>
-          <span>点击切换</span>
-        </div>
-        {filteredMentionOptions.map((opt, idx) => {
-          const isCurrent = opt.id === selectedId;
-          return (
-            <button
-              key={opt.id}
-              type="button"
-              role="option"
-              aria-selected={isCurrent}
-              className={`mention-item ${idx === mentionHiIdx ? 'on' : ''} ${isCurrent ? 'cur' : ''}`}
-              onMouseEnter={() => setMentionHiIdx(idx)}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => applyMentionSelection(opt)}
-            >
-              <Avatar face={opt.face} cls={opt.cls} sm />
-              <span style={{ color: opt.color, fontWeight: 600 }}>@{opt.label}</span>
-              <span className="mention-role">{opt.desc}</span>
-              {isCurrent && <Icon name="check" className="ico-xs y" />}
+          )}
+          {data.avatar}
+          <div className="chat-title">
+            <strong className="name" title={name}>{name}</strong>
+            {hasActivity ? (
+              <button type="button" className="team-activity-bar" title={`${status}，点击查看`}
+                onClick={() => onSelectRoom(members.length > 1 ? 'team' : 'root')}>
+                <span className="team-chip-dot working" />
+                <span className="meta">{status}</span><Icon name="right" className="ico-xs" />
+              </button>
+            ) : <span className="meta" title={status}>{status}</span>}
+          </div>
+          <div className="pane-head-actions">
+            {profile && (
+              <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`}
+                title="成员资料" aria-expanded={profileExpanded} onClick={() => setProfileExpanded(!profileExpanded)}>
+                <Icon name="user" /><span>资料</span>
+              </button>
+            )}
+            {!inbox && (
+              <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`}
+                title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={() => setTracesEnabled(!tracesEnabled)}>
+                <Icon name="terminal" /><span>过程</span>
+              </button>
+            )}
+            <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`}
+              title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen}
+              onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}>
+              <Icon name="search" />
             </button>
-          );
-        })}
-        <div className="mention-popup-foot">
-          <span>↑↓ 选择 · 点击或回车确认 · Esc 关闭</span>
+          </div>
         </div>
-      </div>
-    );
-  };
-
-  const toggleSlashTrigger = () => {
-    if (chatInput.startsWith('/') && !cmdDismissed) {
-      setChatInput('');
-      setCmdDismissed(false);
-    } else {
-      setChatInput('/');
-      setCmdDismissed(false);
-      setMentionPickerOpen(false);
-    }
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  };
-
-  const autoResizeTextarea = (el: HTMLTextAreaElement) => {
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
-  };
-
-  const handleLiveAnswer = async () => {
-    const combined = [liveSelectedChoice, liveAnswerDraft.trim()].filter(Boolean).join('。');
-    if (!combined || submitting) return;
-    setSubmitting(true);
-    try {
-      setLiveAnswerDraft('');
-      setLiveSelectedChoice('');
-      scrollToBottom(true);
-      await onReplyLiveQuestion(combined);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleDemoSend = (targetRoom: string, defaultToIdx: number, allowInlineMention = false) => {
-    const trimmed = chatInput.trim();
-    if (!trimmed) return;
-    setChatInput('');
-    setCmdDismissed(false);
-    setMentionPickerOpen(false);
-    setMentionDismissed(false);
-    if (inputRef.current) inputRef.current.style.height = 'auto';
-    scrollToBottom(true);
-    if (trimmed.startsWith('/')) {
-      void onRunSlashCommand(trimmed);
-      return;
-    }
-    let toIdx = defaultToIdx;
-    let finalText = trimmed;
-    if (allowInlineMention) {
-      const parsed = parseLeadingMention(trimmed, mentionCandidates);
-      if (parsed.targetId !== undefined) {
-        toIdx = Number(parsed.targetId);
-        finalText = parsed.cleanText;
-        setReplyTargetId(parsed.targetId);
-      }
-    }
-    onSubmitDemoFollowUp(finalText, targetRoom, toIdx);
-  };
-
-  const renderSearchBar = (matchCount: number) => {
-    if (!searchOpen) return null;
-    return (
-      <div className="chat-search-bar">
-        <Icon name="search" className="ico-xs d" />
-        <input
-          ref={searchInputRef}
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              e.stopPropagation();
-              setSearchQuery('');
-              setSearchOpen(false);
-            }
-          }}
-          placeholder="搜索当前聊天记录（消息、成员或工具）…"
-        />
-        {searchQuery && (
-          <span className="chat-search-count">
-            {matchCount > 0 ? `${matchCount} 条` : '无匹配'}
-          </span>
+        {profileExpanded && <div className="profile-detail">{profile}</div>}
+        {group && members.length > 0 && (
+          <div className="team-members-strip" aria-label="按成员筛选消息">
+            <button type="button" className={`team-chip ${!filtered ? 'on' : ''}`}
+              aria-pressed={!filtered} onClick={() => setTeamMemberFilter('')}>全部</button>
+            {members.map((m) => (
+              <button type="button" key={m.id} aria-pressed={filtered === m}
+                className={`team-chip ${filtered === m ? 'on' : ''} ${m.retired ? 'gone' : ''}`}
+                title={`筛选 ${m.name} 的消息`} onClick={() => setTeamMemberFilter(filtered === m ? '' : m.id)}>
+                <span className={`team-chip-dot ${m.working ? 'working' : ''}`} />{m.name}
+              </button>
+            ))}
+            {filtered && (
+              <button className="team-chip-dm" onClick={() => onSelectRoom(filtered.room)}>
+                查看 {filtered.name} <Icon name="right" className="ico-xs" />
+              </button>
+            )}
+          </div>
         )}
-        <button
-          type="button"
-          className="chat-search-close"
-          onClick={() => {
-            setSearchQuery('');
-            setSearchOpen(false);
-          }}
-          title="关闭搜索 (Esc)"
-        >
-          <Icon name="x" className="ico-xs" />
-        </button>
-      </div>
+        {searchOpen && (
+          <div className="chat-search-bar">
+            <Icon name="search" />
+            <input
+              ref={searchInputRef} type="search" autoFocus value={searchQuery} aria-label="搜索聊天记录"
+              placeholder={inbox ? '搜索消息或成员' : '搜索消息、成员或工具调用'}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  closeSearch();
+                }
+              }}
+            />
+            {searchQuery && <span aria-live="polite">{data.count} 条</span>}
+            <button type="button" className="chat-search-close" title="关闭搜索 (Esc)" onClick={closeSearch}>
+              <Icon name="x" />
+            </button>
+          </div>
+        )}
+        {pending && !answering && (
+          <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}>
+            <Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" />
+          </button>
+        )}
+        <div className="feed-wrap">
+          <div className="scroll" id="feed" ref={feedRef} onScroll={handleScroll}>
+            <div className="feed-col">
+              {data.content}
+              {data.feedback}
+              {!data.count && !data.content && !data.feedback && (
+                <div className="sys-pill-row"><span>{searchQuery ? '没有匹配的聊天记录' : '暂无消息'}</span></div>
+              )}
+            </div>
+          </div>
+          {away && (
+            <button className="scroll-bottom-pill" onClick={scrollToBottom}>
+              <Icon name="down" /> {unread > 0 ? `${unread} 条新消息` : '回到底部'}
+            </button>
+          )}
+        </div>
+        <div id="reply">{data.composer}</div>
+      </section>
     );
-  };
+  }
 
   /* ---------------- LEDGER ROOM ---------------- */
   if (room === 'ledger') {
@@ -765,11 +503,11 @@ export function ChatPane(props: ChatPaneProps) {
         <div className="pane-head">
           <button className="back-btn" onClick={() => onSelectRoom('dm')}>
             <Icon name="back" />
-            <span>返回私聊</span>
+            <span>我的消息</span>
           </button>
           <Avatar kind="ledger" />
           <span className="name">统计</span>
-          <span className="meta">快 · 准 · 省 · 实时运行指标</span>
+          <span className="meta">实时运行指标</span>
         </div>
         <div className="scroll" id="feed" ref={feedRef}>
           <div className="feed-col">
@@ -783,7 +521,6 @@ export function ChatPane(props: ChatPaneProps) {
             />
           </div>
         </div>
-        <div className="typing" />
       </section>
     );
   }
@@ -791,15 +528,14 @@ export function ChatPane(props: ChatPaneProps) {
   /* ---------------- DEMO MODE ---------------- */
   if (mode === 'demo') {
     const ms = getDemoMessages(demoStep, demoAnswerText);
+    const planText = DEMO_PLAN;
+    const askText = DEMO_QUESTION;
+    const navUpdate = DEMO_UPDATES[demoOpted]!;
     const workers = [0, 1, 2, 3].filter((i) => isDemoWorking(demoStep, i));
     const demoDockTraces = getDemoLiveDockTraces(demoStep);
     const needle = searchQuery.trim().toLowerCase();
 
     const demoRoomForMemberIdx = (idx: number) => (idx === 0 ? 'root' : String(idx));
-    const activeDemoTargetIdx =
-      replyTargetId && ['0', '1', '2', '3'].includes(replyTargetId) && (demoStep >= 1 || replyTargetId === '0')
-        ? Number(replyTargetId)
-        : 0;
 
     const demoMemberObj =
       safeDemoRoom === 'root'
@@ -877,12 +613,7 @@ export function ChatPane(props: ChatPaneProps) {
           }
           onMentionSender={
             opts.allowMention && !(demoStep === 3 && (safeDemoRoom === 'dm' || safeDemoRoom === 'team'))
-              ? () => {
-                  setReplyTargetId(String(who));
-                  setMentionPickerOpen(false);
-                  triggerMentionFlash();
-                  window.requestAnimationFrame(() => inputRef.current?.focus());
-                }
+              ? () => composerRef.current?.mention(String(who))
               : undefined
           }
           time={time}
@@ -959,7 +690,6 @@ export function ChatPane(props: ChatPaneProps) {
               </div>
             ),
           });
-          const planText = '我让 theme 和 nav 并行实现，接好后由 check 验证窄屏布局与测试。';
           list.push({
             t: '00:14',
             key: 'dm-plan',
@@ -973,8 +703,6 @@ export function ChatPane(props: ChatPaneProps) {
         }
 
         if (demoStep >= 3) {
-          const askText =
-            '320px 下导航栏会溢出 12px，需要你定一下方案：收起品牌文字（切换只需点一次），或把开关移进菜单（保留全称）。';
           list.push({
             t: '01:28',
             key: 'dm-ask',
@@ -1006,9 +734,6 @@ export function ChatPane(props: ChatPaneProps) {
             searchText: `你 总包 ${demoAnswerText}`,
             node: renderDemoMsg(-1, '01:29', demoAnswerText, { to: 0, key: 'dm-ans', clickable: true }),
           });
-          const navUpdate = demoOpted
-            ? '品牌全称已保留，主题开关已移入抽屉菜单。'
-            : '320px 下隐藏品牌文字，主题开关保留在右上角。';
           list.push({
             t: '01:43',
             key: 'dm-nav-fix',
@@ -1167,8 +892,6 @@ export function ChatPane(props: ChatPaneProps) {
         });
 
         if (demoStep >= 3) {
-          const askText =
-            '320px 下导航栏会溢出 12px，需要你定一下方案：收起品牌文字（切换只需点一次），或把开关移进菜单（保留全称）。';
           list.push({
             t: '01:28',
             key: 'tm-ask',
@@ -1197,9 +920,6 @@ export function ChatPane(props: ChatPaneProps) {
               clickable: true,
             }),
           });
-          const navUpdate = demoOpted
-            ? '品牌全称已保留，主题开关已移入抽屉菜单。'
-            : '320px 下隐藏品牌文字，主题开关保留在右上角。';
           list.push({
             t: '01:43',
             key: 'tm-nav-fix',
@@ -1288,7 +1008,6 @@ export function ChatPane(props: ChatPaneProps) {
             node: renderDemoMsg(-1, '00:00', DEMO_GOAL, { key: 'r-goal' }),
           });
           if (demoStep >= 1) {
-            const planText = '我让 theme 和 nav 并行实现，接好后由 check 验证窄屏布局与测试。';
             list.push({
               t: '00:14',
               key: 'r-plan',
@@ -1297,8 +1016,6 @@ export function ChatPane(props: ChatPaneProps) {
             });
           }
           if (demoStep >= 3) {
-            const askText =
-              '320px 下导航栏会溢出 12px，需要你定一下方案：收起品牌文字（切换只需点一次），或把开关移进菜单（保留全称）。';
             list.push({
               t: '01:28',
               key: 'r-ask',
@@ -1405,9 +1122,6 @@ export function ChatPane(props: ChatPaneProps) {
 
         // Nav's direct progress update to User at step 4
         if (id === 2 && demoStep >= 4) {
-          const navUpdate = demoOpted
-            ? '品牌全称已保留，主题开关已移入抽屉菜单。'
-            : '320px 下隐藏品牌文字，主题开关保留在右上角。';
           list.push({
             t: '01:43',
             key: 'dm-nav-fix',
@@ -1453,394 +1167,44 @@ export function ChatPane(props: ChatPaneProps) {
       });
     })();
 
-    const demoHeader = (() => {
-      if (safeDemoRoom === 'dm') {
-        return (
-          <>
-            <Avatar kind="dm" />
-            <span className="name y">私聊</span>
-            <span className="meta">· 只看给我的消息 · 输入 @成员 可指定回复</span>
-          </>
-        );
-      }
-      if (safeDemoRoom === 'team') {
-        return (
-          <>
-            <button className="back-btn" onClick={() => onSelectRoom('dm')}>
-              <Icon name="back" />
-              <span>私聊</span>
-            </button>
-            <Avatar kind="group" />
-            <span className="name">团队群聊</span>
-            <span className="meta">· 全员对话与实时进展 · {DEMO_CREW.length} 人</span>
-          </>
-        );
-      }
-      const m = demoMemberObj ?? DEMO_CREW[0]!;
-      return (
+    const members = DEMO_CREW.slice(0, demoStep >= 1 ? DEMO_CREW.length : 1).map((m) => ({
+      id: String(m.id), name: m.name, room: demoRoomForMemberIdx(m.id), working: isDemoWorking(demoStep, m.id),
+    }));
+    const pending = demoStep === 3 ? DEMO_CREW[0]!.name : undefined;
+    const answering = !!pending && (inbox || group || activeRoom === 'root');
+    const choices = DEMO_CHOICES.map((label, i) => ({ key: i ? 'B' : 'A', label }));
+    const feedback = group && tracesEnabled && !needle
+      ? demoDockTraces.filter((t) => !teamMemberFilter || teamMemberFilter === String(t.from))
+      : [];
+    return renderConversation({
+      name: demoMemberObj?.name ?? (inbox ? '我的消息' : '团队群聊'),
+      subtitle: demoMemberObj
+        ? `${demoMemberObj.model} · ${DEMO_STATES[demoMemberObj.id]?.[demoStep]}`
+        : inbox ? (pending ? `${pending} 等你回复` : '你与成员之间的消息')
+          : `${members.length} 名成员 · ${workers.length} 人工作中`,
+      avatar: demoMemberObj
+        ? <Avatar face={demoMemberObj.face} cls={demoMemberObj.cls} />
+        : <Avatar kind={inbox ? 'dm' : 'group'} />,
+      members,
+      profile: demoMemberObj && (
         <>
-          <button className="back-btn" onClick={() => onSelectRoom('dm')}>
-            <Icon name="back" />
-            <span>私聊</span>
-          </button>
-          <Avatar face={m.face} cls={m.cls} />
-          <span className="name" style={{ color: m.color }}>
-            {m.name}
-          </span>
-          <span className="meta">
-            · {m.model} · 个人对话、对外协作与执行过程
-          </span>
+          <div>{demoMemberObj.role}</div>
+          <div className="kv">可写范围：{demoMemberObj.paths}</div>
         </>
-      );
-    })();
-
-    const demoTyping = (() => {
-      if (safeDemoRoom === 'dm') {
-        if (demoStep === 3) return <span className="b2">◆ 总包正在等你回复</span>;
-        return null;
-      }
-      if (safeDemoRoom === 'team') {
-        return workers.length && demoDockTraces.length === 0 ? (
-          <>
-            <span className="y">{sp}</span> {workers.map((i) => DEMO_CREW[i]!.name).join('、')} 正在干活…
-          </>
-        ) : null;
-      }
-      const id = safeDemoRoom === 'root' ? 0 : Number(safeDemoRoom);
-      return isDemoWorking(demoStep, id) ? (
-        <>
-          <span className="y">{sp}</span> {DEMO_STATES[id]?.[demoStep]}…
-        </>
-      ) : null;
-    })();
-
-    const demoShowAnswerCard =
-      demoStep === 3 && (safeDemoRoom === 'dm' || safeDemoRoom === 'team' || safeDemoRoom === 'root');
-
-    return (
-      <section id="chat">
-        <div className="pane-head">
-          {demoHeader}
-          <div className="pane-head-actions">
-            {demoMemberObj && (
-              <button
-                type="button"
-                className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`}
-                onClick={() => setProfileExpanded((v) => !v)}
-                title="展开/收起成员职责与可写范围"
-              >
-                <span>名片</span>
-              </button>
-            )}
-            {safeDemoRoom !== 'dm' && (
-              <button
-                type="button"
-                className={`pane-tool-btn ${showTraces ? 'on' : ''}`}
-                onClick={() => setShowTraces((v) => !v)}
-                title={showTraces ? '当前显示思考与工具调用，点击切换为仅消息' : '当前仅显示聊天消息，点击展开过程'}
-              >
-                <span>{safeDemoRoom === 'team' ? (showTraces ? '全部内容' : '仅消息') : showTraces ? '含过程' : '仅消息'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`pane-tool-btn ${searchOpen ? 'on' : ''}`}
-              onClick={() => {
-                setSearchOpen((v) => {
-                  const next = !v;
-                  if (next) window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                  else setSearchQuery('');
-                  return next;
-                });
-              }}
-              title="搜索当前聊天记录 (Ctrl+F)"
-            >
-              <Icon name="search" className="ico-xs" />
-            </button>
-          </div>
-        </div>
-
-        {safeDemoRoom === 'team' && demoStep >= 1 && (
-          <div className="team-members-strip">
-            <button
-              type="button"
-              className={`team-chip ${teamMemberFilter === '' ? 'on' : ''}`}
-              onClick={() => setTeamMemberFilter('')}
-            >
-              全部 ({DEMO_CREW.length})
-            </button>
-            {DEMO_CREW.map((m) => {
-              const working = isDemoWorking(demoStep, m.id);
-              const active = teamMemberFilter === String(m.id);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`team-chip ${active ? 'on' : ''}`}
-                  onClick={() => setTeamMemberFilter(active ? '' : String(m.id))}
-                  title={`筛选 ${m.name} 的群聊动态`}
-                >
-                  <span
-                    className={`team-chip-dot ${working ? 'working' : ''}`}
-                    style={{ background: m.color }}
-                  />
-                  <span style={active ? { color: m.color } : undefined}>{m.name}</span>
-                </button>
-              );
-            })}
-            {teamMemberFilter && (
-              <button
-                type="button"
-                className="team-chip-dm"
-                onClick={() => onSelectRoom(demoRoomForMemberIdx(Number(teamMemberFilter)))}
-              >
-                查看 {DEMO_CREW[Number(teamMemberFilter)]?.name} 详情 →
-              </button>
-            )}
-          </div>
-        )}
-
-        {renderSearchBar(demoNodes.length)}
-
-        {demoStep === 3 && !demoShowAnswerCard && (
-          <div className="ask-banner">
-            <span className="b2">◆</span>
-            <span className="ask-banner-text">
-              <b>总包</b> 正在向你请示：320px 下导航栏会溢出 12px，需要你定一下方案…
-            </span>
-            <button type="button" className="ask-banner-btn" onClick={() => onSelectRoom('dm')}>
-              前往私聊回复 →
-            </button>
-          </div>
-        )}
-
-        <div className="scroll" id="feed" ref={feedRef} onScroll={handleFeedScroll}>
-          <div className="feed-col">
-            {demoMemberObj && (
-              <div className={`profile-card ${profileExpanded ? 'is-open' : 'is-compact'}`}>
-                <button
-                  type="button"
-                  className="profile-summary-row"
-                  onClick={() => setProfileExpanded((v) => !v)}
-                >
-                  <Avatar face={demoMemberObj.face} cls={demoMemberObj.cls} sm />
-                  <strong style={{ color: demoMemberObj.color }}>{demoMemberObj.name}</strong>
-                  <span className="kv">
-                    {demoMemberObj.model} · {DEMO_STATES[demoMemberObj.id]?.[demoStep]} · 可写 {demoMemberObj.paths}
-                  </span>
-                  <Icon name={profileExpanded ? 'up' : 'down'} className="ico-xs d" />
-                </button>
-                {profileExpanded && (
-                  <div className="profile-detail">
-                    <div className="desc">{demoMemberObj.role}</div>
-                    <div className="kv">可写范围：{demoMemberObj.paths}</div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {demoNodes.length === 0 ? (
-              <div className="sys-pill-row">
-                <span>{searchQuery ? '没有匹配的聊天记录' : '暂无消息'}</span>
-              </div>
-            ) : (
-              demoNodes.map((n) => n.node)
-            )}
-          </div>
-        </div>
-
-        {showScrollBottom && (
-          <button
-            type="button"
-            className="scroll-bottom-pill"
-            onClick={() => scrollToBottom(true)}
-          >
-            {unreadBelowCount > 0 ? `↓ ${unreadBelowCount} 条新消息` : '↓ 回到底部'}
-          </button>
-        )}
-
-        {safeDemoRoom === 'dm' && workers.length > 0 && (
-          <button
-            type="button"
-            className="team-activity-bar"
-            onClick={() => onSelectRoom(demoStep >= 1 ? 'team' : 'root')}
-          >
-            <span className="y">{sp}</span>
-            <span className="team-activity-text">
-              {workers.map((i) => DEMO_CREW[i]!.name).join('、')} 正在后台干活中
-            </span>
-            <span className="team-activity-link">
-              {demoStep >= 1 ? '去团队群聊围观 →' : '查看总包过程 →'}
-            </span>
-          </button>
-        )}
-
-        {safeDemoRoom === 'team' && demoDockTraces.length > 0 && (
-          <div className="live-dock">
-            <div className="live-dock-inner">
-              <div className="live-dock-head">
-                <span className="typing-dots">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-                <span>成员实时反馈 · 点击单行展开详情</span>
-              </div>
-              {demoDockTraces.map((tr, i) =>
-                renderDemoTrace(tr, `demo_dock_${demoStep}_${i}`, true, false),
-              )}
-            </div>
-          </div>
-        )}
-
-        {demoTyping && <div className="typing">{demoTyping}</div>}
-
-        <div id="reply" ref={replyAreaRef}>
-          <div>
-            {demoShowAnswerCard ? (
-              <div className="answer-card">
-                <div className="answer-lead">
-                  <span className="qmark">?</span>
-                  <span>320px 窄屏导航，选哪种方案？</span>
-                  <button className="preview-btn" onClick={onOpenPreview}>
-                    <Icon name="eye" />
-                    <span>试用方案预览</span>
-                  </button>
-                </div>
-                <div className="choices">
-                  {DEMO_CHOICES.map((label, i) => (
-                    <button
-                      key={label}
-                      className={`choice ${demoOption === i ? 'on' : ''}`}
-                      onClick={() => onSelectDemoOption(i)}
-                    >
-                      <div className="choice-top">
-                        <kbd>{i ? 'B' : 'A'}</kbd>
-                        <span>{label}</span>
-                        <span className="radio" />
-                      </div>
-                      <div className="sketch">
-                        <svg className="peak" viewBox="0 0 40 28">
-                          <path d="M0 26L16 1L20 8L9 26ZM13 26L26 5L40 26H31L26 18L21 26Z" />
-                        </svg>
-                        {i ? <strong>RIDGELINE</strong> : null}
-                        <span style={{ flex: 1 }} />
-                        {!i && <Icon name="sun" />}
-                        <Icon name="menu" />
-                      </div>
-                    </button>
-                  ))}
-                </div>
-                <div className="answer-foot">
-                  <input
-                    id="demo-note"
-                    value={demoDraft}
-                    onChange={(e) => onChangeDemoDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) onSubmitDemoAnswer();
-                    }}
-                    placeholder="补充说明（可选），Enter 发送给总包"
-                  />
-                  <button className="answer-send" onClick={onSubmitDemoAnswer}>
-                    答复总包 <Icon name="send" />
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <>
-                {renderSlashPopup()}
-                {renderMentionPopup(String(activeDemoTargetIdx))}
-                <div className="inbar">
-                  <button
-                    type="button"
-                    className={`slash-btn ${showSlashPopup ? 'on' : ''}`}
-                    onClick={toggleSlashTrigger}
-                    title="打开斜杠命令菜单 (/)"
-                  >
-                    /
-                  </button>
-                  {supportsMentionInCurrentRoom && (
-                    <button
-                      type="button"
-                      className={`mention-pill ${mentionPickerOpen ? 'on' : ''} ${mentionFlash ? 'is-flash' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setCmdDismissed(true);
-                        setMentionDismissed(false);
-                        setMentionPickerOpen((v) => !v);
-                      }}
-                      aria-haspopup="listbox"
-                      aria-expanded={showMentionPopup}
-                      title="点击选择发送对象"
-                    >
-                      <span
-                        className="mention-pill-dot"
-                        style={{ background: DEMO_CREW[activeDemoTargetIdx]?.color }}
-                      />
-                      <span
-                        className="mention-pill-name"
-                        style={{ color: DEMO_CREW[activeDemoTargetIdx]?.color }}
-                      >
-                        @{DEMO_CREW[activeDemoTargetIdx]?.name ?? '总包'}
-                      </span>
-                      <Icon name={showMentionPopup ? 'up' : 'down'} className="ico-xs mention-pill-chev" />
-                    </button>
-                  )}
-                  <textarea
-                    ref={inputRef}
-                    rows={1}
-                    value={chatInput}
-                    onChange={(e) => {
-                      setChatInput(e.target.value);
-                      setCmdDismissed(false);
-                      setMentionDismissed(false);
-                      autoResizeTextarea(e.currentTarget);
-                    }}
-                    onKeyDown={(e) =>
-                      handleChatKeyDown(e, () =>
-                        handleDemoSend(
-                          safeDemoRoom,
-                          supportsMentionInCurrentRoom
-                            ? activeDemoTargetIdx
-                            : demoMemberObj
-                              ? demoMemberObj.id
-                              : 0,
-                          supportsMentionInCurrentRoom,
-                        ),
-                      )
-                    }
-                    placeholder={
-                      safeDemoRoom === 'dm'
-                        ? `回复 @${DEMO_CREW[activeDemoTargetIdx]?.name ?? '总包'}（输入 @ 可切换对象，/ 调用命令）`
-                        : safeDemoRoom === 'team'
-                          ? `在群聊中 @${DEMO_CREW[activeDemoTargetIdx]?.name ?? '总包'} 发言（输入 @ 切换成员）`
-                          : `直接给 ${demoMemberObj?.name ?? '成员'} 发消息（Enter 发送）`
-                    }
-                  />
-                  <button
-                    className="send-pill"
-                    disabled={!chatInput.trim()}
-                    onClick={() =>
-                      handleDemoSend(
-                        safeDemoRoom,
-                        supportsMentionInCurrentRoom
-                          ? activeDemoTargetIdx
-                          : demoMemberObj
-                            ? demoMemberObj.id
-                            : 0,
-                        supportsMentionInCurrentRoom,
-                      )
-                    }
-                  >
-                    发送
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </section>
-    );
+      ),
+      pending,
+      answering,
+      count: demoNodes.length,
+      content: demoNodes.length ? demoNodes.map((n) => n.node) : null,
+      feedback: feedback.length ? feedback.map((t) => renderDemoTrace(t, `dock_${t.from}_${t.time}`, true, false)) : null,
+      composer: answering ? (
+        <AnswerComposer
+          name={pending!} choices={choices} selected={choices[demoOption]!.key} note={demoDraft}
+          onSelect={(key) => onSelectDemoOption(key === 'A' ? 0 : 1)} onNote={onChangeDemoDraft}
+          onPreview={onOpenPreview} onSend={() => { scrollToBottom(); onSubmitDemoAnswer(); }}
+        />
+      ) : messageComposer(String(demoMemberObj?.id ?? 0)),
+    });
   }
 
   /* ---------------- LIVE MODE ---------------- */
@@ -1850,18 +1214,6 @@ export function ChatPane(props: ChatPaneProps) {
   const allMembers = view.order
     .map((id) => view.members[id])
     .filter((m): m is Member => Boolean(m));
-
-  const resolvedReplyTargetId =
-    replyTargetId && view.members[replyTargetId] && view.members[replyTargetId]?.status !== 'retired'
-      ? replyTargetId
-      : rId ?? '';
-  const resolvedReplyTargetMember = resolvedReplyTargetId ? view.members[resolvedReplyTargetId] : undefined;
-  const resolvedReplyTargetVis = resolveMemberVisual(
-    view,
-    resolvedReplyTargetMember,
-    !resolvedReplyTargetId || resolvedReplyTargetId === rId,
-    frame,
-  );
 
   const memberRoomOf = (id: string | undefined): string | undefined => {
     const rid = memberToRoomId(id, rId);
@@ -1893,7 +1245,7 @@ export function ChatPane(props: ChatPaneProps) {
     const sender = senderId ? view.members[senderId] : undefined;
     const isSenderRoot = Boolean(senderId && senderId === rId);
     const senderVis = resolveMemberVisual(view, sender, isSenderRoot, frame);
-    const shouldPop = item.seq > animBaselineRef.current.seq;
+    const shouldPop = item.seq > baseline;
     const jumpRoom = memberRoomOf(senderId);
 
     if (item.kind === 'think') {
@@ -1971,7 +1323,7 @@ export function ChatPane(props: ChatPaneProps) {
 
   const renderLiveEntry = (entry: FeedEntry, idx: number) => {
     if (entry.kind === 'team_join') {
-      const time = fmtRelTime(entry.at, view.startedAt);
+      const time = clock.format(entry.at);
       const inviter = actorLabel(view, entry.byId ?? rId);
       const names = entry.memberIds.map((id) => actorLabel(view, id)).join('、');
       const label =
@@ -2000,9 +1352,9 @@ export function ChatPane(props: ChatPaneProps) {
     const prevEntry = idx > 0 ? liveFeedEntries[idx - 1] : undefined;
     const grouped = canGroupLiveBubbles(prevEntry, item);
     const keyStr = `it_${item.seq}`;
-    const time = fmtRelTime(item.at, view.startedAt);
+    const time = clock.format(item.at);
     const bodyText = item.text || renderPhrase(view, item.phrase);
-    const shouldPop = item.seq > animBaselineRef.current.seq;
+    const shouldPop = item.seq > baseline;
 
     if (item.kind === 'user') {
       // In `dm` and `team`, show who you addressed (`→ 总包` / `→ 成员`); in specific member room hide redundant recipient
@@ -2123,16 +1475,7 @@ export function ChatPane(props: ChatPaneProps) {
         recipientColor={rcpt.color}
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
         onClickRecipient={canClickRcpt ? () => onSelectRoom(rcpt.roomId!) : undefined}
-        onMentionSender={
-          canMention
-            ? () => {
-                setReplyTargetId(fromId!);
-                setMentionPickerOpen(false);
-                triggerMentionFlash();
-                window.requestAnimationFrame(() => inputRef.current?.focus());
-              }
-            : undefined
-        }
+        onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
         time={time}
         variant={variant}
         badge={badge}
@@ -2143,689 +1486,202 @@ export function ChatPane(props: ChatPaneProps) {
     );
   };
 
-  const liveHeader = (() => {
-    if (safeLiveRoom === 'dm') {
-      return (
-        <>
-          <Avatar kind="dm" />
-          <span className="name y">私聊</span>
-          <span className="meta">
-            · 只看给我的消息 · 输入 @成员 可指定回复
-          </span>
-        </>
-      );
-    }
-    if (safeLiveRoom === 'team') {
-      return (
-        <>
-          <button className="back-btn" onClick={() => onSelectRoom('dm')}>
-            <Icon name="back" />
-            <span>私聊</span>
-          </button>
-          <Avatar kind="group" />
-          <span className="name">团队群聊</span>
-          <span className="meta">
-            · 全员对话与动态 · {allMembers.length} 人
-          </span>
-        </>
-      );
-    }
-    if (safeLiveRoom === 'root') {
-      return (
-        <>
-          <button className="back-btn" onClick={() => onSelectRoom('dm')}>
-            <Icon name="back" />
-            <span>私聊</span>
-          </button>
-          <Avatar face={rootVis.face} cls="aroot" />
-          <span className="name y">总包</span>
-          <span className="meta">
-            · {rootMember?.model || activeProfile?.defaultModel || 'default'} · 个人对话、对外协作与执行过程
-          </span>
-        </>
-      );
-    }
-    if (activeMember) {
-      const vis = resolveMemberVisual(view, activeMember, false, frame);
-      return (
-        <>
-          <button className="back-btn" onClick={() => onSelectRoom('dm')}>
-            <Icon name="back" />
-            <span>私聊</span>
-          </button>
-          <Avatar face={vis.face} cls={vis.cls} />
-          <span className="name" style={{ color: vis.color }}>
-            {activeMember.name}
-          </span>
-          <span className="meta">
-            · {activeMember.model || '-'} · 个人对话、对外协作与执行过程
-          </span>
-        </>
-      );
-    }
-    return null;
-  })();
-
-  const activeWorkers = view.order
-    .map((id) => view.members[id])
-    .filter((m): m is Member => Boolean(m && (m.status === 'running' || m.status === 'retry')));
-
-  // Live dock ONLY in `team` room
-  const liveTeamDockTraces: Array<{ key: string; member: Member; item?: ConvItem }> =
-    safeLiveRoom === 'team'
-      ? activeWorkers.map((m) => {
-          let latest: ConvItem | undefined;
-          for (let i = view.items.length - 1; i >= 0; i--) {
-            const it = view.items[i]!;
-            if (it.from === m.id && (it.kind === 'think' || it.kind === 'act')) {
-              latest = it;
-              break;
-            }
-          }
-          return { key: `dock_${m.id}_${latest?.seq ?? 'live'}`, member: m, item: latest };
-        })
-      : [];
-
-  const askerMemberRoom = view.status === 'waiting' && view.question ? getAskerMemberRoomId(view) : undefined;
-  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '总包';
-  const showAnswerCardHere =
-    view.status === 'waiting' &&
-    Boolean(view.question) &&
-    (safeLiveRoom === 'dm' || safeLiveRoom === 'team' || safeLiveRoom === askerMemberRoom);
-  const showCrossRoomAskBanner =
-    view.status === 'waiting' && Boolean(view.question) && !showAnswerCardHere;
-
-  const liveTyping = (() => {
-    if (safeLiveRoom === 'dm') {
-      if (view.status === 'waiting') {
-        return <span className="b2">◆ {askerName} 正在等你回复</span>;
-      }
-      return null;
-    }
-    if (safeLiveRoom === 'team') {
-      if (view.status === 'waiting') {
-        return <span className="b2">◆ {askerName} 正在等你回复</span>;
-      }
-      return activeWorkers.length > 0 && liveTeamDockTraces.length === 0 ? (
-        <>
-          <span className="y">{sp}</span> {activeWorkers.map((m) => actorLabel(view, m.id)).join('、')} 正在干活…
-        </>
-      ) : null;
-    }
-    if (currentMemberObj) {
-      if (view.status === 'waiting' && askerMemberRoom === safeLiveRoom) {
-        return <span className="b2">◆ {actorLabel(view, currentMemberObj.id)} 正在等你回复</span>;
-      }
-      if (currentMemberObj.status === 'running' || currentMemberObj.status === 'retry') {
-        return (
-          <>
-            <span className="y">{sp}</span> {memberStatusText(view, currentMemberObj)}
-          </>
-        );
-      }
-    }
-    return null;
-  })();
-
-  const parsedChoices =
-    view.status === 'waiting' && view.question ? extractQuestionChoices(view.question.text) : [];
-
-  const showStandbyCard = (safeLiveRoom === 'dm' || safeLiveRoom === 'root') && view.items.length === 0;
-
-  return (
-    <section id="chat">
-      <div className="pane-head">
-        {liveHeader}
-        <div className="pane-head-actions">
-          {isMemberRoom && currentMemberObj && (
-            <button
-              type="button"
-              className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`}
-              onClick={() => setProfileExpanded((v) => !v)}
-              title="展开/收起成员职责与改动文件"
-            >
-              <span>名片</span>
-            </button>
-          )}
-          {safeLiveRoom !== 'dm' && (
-            <button
-              type="button"
-              className={`pane-tool-btn ${showTraces ? 'on' : ''}`}
-              onClick={() => setShowTraces((v) => !v)}
-              title={
-                showTraces
-                  ? '当前显示思考与工具调用，点击切换为仅消息'
-                  : '当前仅显示聊天消息，点击展开过程'
-              }
-            >
-              <span>
-                {safeLiveRoom === 'team' ? (showTraces ? '全部内容' : '仅消息') : showTraces ? '含过程' : '仅消息'}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={`pane-tool-btn ${searchOpen ? 'on' : ''}`}
-            onClick={() => {
-              setSearchOpen((v) => {
-                const next = !v;
-                if (next) window.requestAnimationFrame(() => searchInputRef.current?.focus());
-                else setSearchQuery('');
-                return next;
-              });
-            }}
-            title="搜索当前聊天记录 (Ctrl+F)"
-          >
-            <Icon name="search" className="ico-xs" />
-          </button>
-        </div>
+  const members: RoomMember[] = allMembers.map((m) => ({
+    id: m.id,
+    name: actorLabel(view, m.id),
+    room: memberRoomOf(m.id)!,
+    working: m.status === 'running' || m.status === 'retry',
+    retired: m.status === 'retired',
+  }));
+  const workers = members.filter((m) => m.working);
+  const pending = view.status === 'waiting' ? view.question : undefined;
+  const asker = pending && actorLabel(view, pending.actorId ?? rId);
+  const answering = !!pending && (inbox || group || safeLiveRoom === getAskerMemberRoomId(view));
+  const member = currentMemberObj;
+  const visual = member ? resolveMemberVisual(view, member, member.id === rId, frame) : rootVis;
+  const profile = member && (
+    <>
+      {member.instructions && <div>{member.instructions}</div>}
+      <div className="kv">
+        可写范围：{member.writablePaths.join(' · ') || '整个工作区'}
+        {member.waitState?.waitingFor.length
+          ? ` · 等待：${member.waitState.waitingFor.map((w) => actorLabel(view, w)).join('、')}`
+          : ''}
       </div>
-
-      {safeLiveRoom === 'team' && allMembers.length > 1 && (
-        <div className="team-members-strip">
-          <button
-            type="button"
-            className={`team-chip ${teamMemberFilter === '' ? 'on' : ''}`}
-            onClick={() => setTeamMemberFilter('')}
-          >
-            全部 ({allMembers.length})
-          </button>
-          {allMembers.map((m) => {
-            const vis = resolveMemberVisual(view, m, m.id === rId, frame);
-            const working = m.status === 'running' || m.status === 'retry';
-            const active = teamMemberFilter === m.id;
-            return (
-              <button
-                key={m.id}
-                type="button"
-                className={`team-chip ${active ? 'on' : ''} ${m.status === 'retired' ? 'gone' : ''}`}
-                onClick={() => setTeamMemberFilter(active ? '' : m.id)}
-                title={`筛选 ${actorLabel(view, m.id)} 的群聊动态`}
-              >
-                <span
-                  className={`team-chip-dot ${working ? 'working' : ''}`}
-                  style={{ background: vis.color }}
-                />
-                <span style={active ? { color: vis.color } : undefined}>{actorLabel(view, m.id)}</span>
-              </button>
-            );
-          })}
-          {teamMemberFilter && memberRoomOf(teamMemberFilter) && (
-            <button
-              type="button"
-              className="team-chip-dm"
-              onClick={() => onSelectRoom(memberRoomOf(teamMemberFilter)!)}
-            >
-              查看 {actorLabel(view, teamMemberFilter)} 详情 →
+      {member.touchedFiles.length > 0 && (
+        <div className="profile-files">
+          {member.touchedFiles.map((file) => (
+            <button key={file} onClick={() => onOpenLiveFile(file)} title={`查看 ${file} 差异`}>
+              <Icon name="file" /> {file}
             </button>
-          )}
+          ))}
         </div>
       )}
+    </>
+  );
 
-      {renderSearchBar(liveFeedEntries.length)}
-
-      {showCrossRoomAskBanner && view.question && (
-        <div className="ask-banner">
-          <span className="b2">◆</span>
-          <span className="ask-banner-text">
-            <b>{askerName}</b> 正在向你请示：{view.question.text.replace(/\s+/g, ' ').slice(0, 90)}
-          </span>
-          <button type="button" className="ask-banner-btn" onClick={() => onSelectRoom('dm')}>
-            前往私聊回复 →
-          </button>
-        </div>
-      )}
-
-      <div className="scroll" id="feed" ref={feedRef} onScroll={handleFeedScroll}>
-        <div className="feed-col">
-          {showStandbyCard && (
-            <div className="standby-card">
-              <div className="standby-head">
-                <Avatar face={rootVis.face} cls="aroot" />
-                <div>
-                  <h2>ClawMinions 已就绪</h2>
-                  <p>
-                    {tauriAvailable
-                      ? `当前工作区：${workspacePath || '(加载中...)'}`
-                      : '当前在浏览器中运行，可切换至内置交互演示，或使用 `npm run tauri:dev` 启动完整桌面版。'}
-                  </p>
-                </div>
-              </div>
-
-              {bridgeError && (
-                <div className="form-err" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span style={{ flex: 1 }}>桥接连接异常：{bridgeError}</span>
-                  {onReconnectBridge && (
-                    <button type="button" className="play-btn" onClick={onReconnectBridge}>
-                      重新连接
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <div className="standby-grid">
-                <button className="standby-tile" onClick={() => onOpenModal('models')}>
-                  <strong>模型配置</strong>
-                  <span>
-                    {activeProfile
-                      ? `${activeProfile.name} (${activeProfile.defaultModel})${activeProfile.ready ? '' : ' · 缺 Key'}`
-                      : '点击检查模型方案'}
-                  </span>
-                </button>
-                <button className="standby-tile" onClick={() => onOpenModal('runs')}>
-                  <strong>历史运行 · {recentRuns.length}</strong>
-                  <span>{recentRuns[0] ? `最近：${recentRuns[0].goal || recentRuns[0].runId}` : '暂无历史记录'}</span>
-                </button>
-                <button className="standby-tile" onClick={() => onSwitchMode('demo')}>
-                  <strong>交互式原型演示</strong>
-                  <span>体验私聊收件箱、@成员回复、成员协作与群聊全景</span>
-                </button>
-              </div>
-
-              {recentRuns.length > 0 && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div className="d mono" style={{ fontSize: 11.5 }}>最近运行（点击水合恢复）</div>
-                  {recentRuns.slice(0, 3).map((r) => (
-                    <button
-                      key={r.runId}
-                      className="modal-row"
-                      onClick={() => void onResumeRun(r.directory || r.runId)}
-                    >
-                      <div className="grow">
-                        <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
-                        <div className="sub">
-                          {r.runId} · {r.status}
-                          {r.minions ? ` · ${r.minions} 人` : ''}
-                        </div>
-                      </div>
-                      <span className="b2 mono" style={{ fontSize: 12 }}>恢复 →</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {isMemberRoom && currentMemberObj && (() => {
-            const isRoot = currentMemberObj.id === rId;
-            const vis = resolveMemberVisual(view, currentMemberObj, isRoot, frame);
-            const scope = currentMemberObj.writablePaths.length
-              ? currentMemberObj.writablePaths.join(' · ')
-              : '整个工作区';
-            return (
-              <div className={`profile-card ${profileExpanded ? 'is-open' : 'is-compact'}`}>
-                <button
-                  type="button"
-                  className="profile-summary-row"
-                  onClick={() => setProfileExpanded((v) => !v)}
-                >
-                  <Avatar face={vis.face} cls={vis.cls} sm />
-                  <strong style={{ color: vis.color }}>{actorLabel(view, currentMemberObj.id)}</strong>
-                  <span className="kv">
-                    {currentMemberObj.model || '-'} · {memberStatusText(view, currentMemberObj)} · 可写 {scope}
-                    {currentMemberObj.touchedFiles.length > 0
-                      ? ` · ${currentMemberObj.touchedFiles.length} 个改动文件`
-                      : ''}
-                  </span>
-                  <Icon name={profileExpanded ? 'up' : 'down'} className="ico-xs d" />
-                </button>
-                {profileExpanded && (
-                  <div className="profile-detail">
-                    {currentMemberObj.instructions && <div className="desc">{currentMemberObj.instructions}</div>}
-                    <div className="kv">
-                      可写范围：{scope}
-                      {currentMemberObj.waitState?.waitingFor.length
-                        ? ` · 等待：${currentMemberObj.waitState.waitingFor.map((w) => actorLabel(view, w)).join(', ')}`
-                        : ''}
-                    </div>
-                    {currentMemberObj.touchedFiles.length > 0 && (
-                      <div className="profile-files">
-                        {currentMemberObj.touchedFiles.map((f) => (
-                          <button
-                            key={f}
-                            className="pill-btn mono"
-                            onClick={() => onOpenLiveFile(f)}
-                            title={`查看 ${f} 差异`}
-                          >
-                            ✎ {f}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-
-          {!showStandbyCard && (
-            liveFeedEntries.length === 0 ? (
-              <div className="sys-pill-row">
-                <span>
-                  {searchQuery
-                    ? '没有匹配的聊天记录'
-                    : safeLiveRoom === 'team'
-                      ? '暂无群聊动态'
-                      : '暂无对话记录'}
-                </span>
-              </div>
-            ) : (
-              liveFeedEntries.map((entry, idx) => renderLiveEntry(entry, idx))
-            )
-          )}
-        </div>
-      </div>
-
-      {showScrollBottom && (
-        <button
-          type="button"
-          className="scroll-bottom-pill"
-          onClick={() => scrollToBottom(true)}
-        >
-          {unreadBelowCount > 0 ? `↓ ${unreadBelowCount} 条新消息` : '↓ 回到底部'}
-        </button>
-      )}
-
-      {safeLiveRoom === 'dm' && activeWorkers.length > 0 && (
-        <button
-          type="button"
-          className="team-activity-bar"
-          onClick={() => onSelectRoom(allMembers.length > 1 ? 'team' : 'root')}
-        >
-          <span className="y">{sp}</span>
-          <span className="team-activity-text">
-            {activeWorkers.map((m) => actorLabel(view, m.id)).join('、')} 正在后台工作中
-          </span>
-          <span className="team-activity-link">
-            {allMembers.length > 1 ? '去团队群聊围观 →' : '查看总包过程 →'}
-          </span>
-        </button>
-      )}
-
-      {liveTeamDockTraces.length > 0 && (
-        <div className="live-dock">
-          <div className="live-dock-inner">
-            <div className="live-dock-head">
-              <span className="typing-dots">
-                <span />
-                <span />
-                <span />
-              </span>
-              <span>成员实时反馈 · 点击单行展开思考与命令</span>
-            </div>
-            {liveTeamDockTraces.map(({ key, member, item }) => {
-              if (item) {
-                return renderLiveTrace(item, key, { showAgent: true, indented: false });
-              }
-              const vis = resolveMemberVisual(view, member, member.id === rId, frame);
-              const jumpRoom = memberRoomOf(member.id);
-              return (
-                <CollapsibleTrace
-                  key={key}
-                  kind="think"
-                  status="running"
-                  agentName={actorLabel(view, member.id)}
-                  agentColor={vis.color}
-                  summary={memberStatusText(view, member)}
-                  detailText={member.liveThink || memberStatusText(view, member)}
-                  startedAt={member.lastAt}
-                  nowMs={nowMs}
-                  onJumpAgent={jumpRoom ? () => onSelectRoom(jumpRoom) : undefined}
-                  open={Boolean(expandedTraces[key])}
-                  onToggleOpen={() => toggleTrace(key)}
-                  indented={false}
-                />
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {liveTyping && <div className="typing">{liveTyping}</div>}
-
-      <div id="reply" ref={replyAreaRef}>
+  // Running think/act items already appear in the team feed. Only supplement missing feedback.
+  const feedback = group && tracesEnabled && !searchQuery.trim()
+    ? workers.filter((worker) => (!teamMemberFilter || teamMemberFilter === worker.id) &&
+        !liveFeedEntries.some((e) => e.kind === 'item' && e.item.from === worker.id &&
+          (e.item.kind === 'think' || e.item.kind === 'act') && e.item.status === 'running'))
+    : [];
+  const showStandby = !searchQuery && (inbox || safeLiveRoom === 'root') && view.items.length === 0;
+  const standby = showStandby && (
+    <div className="standby-card">
+      <div className="standby-head">
+        <Avatar face={rootVis.face} cls="aroot" />
         <div>
-          {showAnswerCardHere ? (
-            <div className="answer-card">
-              <div className="answer-lead">
-                <span className="qmark">?</span>
-                <span>{askerName} 请你确认</span>
-              </div>
-              {parsedChoices.length > 0 && (
-                <div className="choices">
-                  {parsedChoices.map((ch) => {
-                    const selected = liveSelectedChoice === `${ch.key}: ${ch.label}`;
-                    return (
-                      <button
-                        key={ch.key}
-                        className={`choice ${selected ? 'on' : ''}`}
-                        onClick={() =>
-                          setLiveSelectedChoice(selected ? '' : `${ch.key}: ${ch.label}`)
-                        }
-                      >
-                        <div className="choice-top">
-                          <kbd>{ch.key}</kbd>
-                          <span>{ch.label}</span>
-                          <span className="radio" />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              <div className="answer-foot">
-                <textarea
-                  rows={1}
-                  value={liveAnswerDraft}
-                  onChange={(e) => {
-                    setLiveAnswerDraft(e.target.value);
-                    autoResizeTextarea(e.currentTarget);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                      e.preventDefault();
-                      void handleLiveAnswer();
-                    }
-                  }}
-                  placeholder={
-                    parsedChoices.length
-                      ? `补充说明（可选），Enter 发送给 ${askerName}，Shift+Enter 换行`
-                      : `输入你的答复，按 Enter 发送给 ${askerName}（Shift+Enter 换行）`
-                  }
-                />
-                <button
-                  className="answer-send"
-                  disabled={submitting || (!liveSelectedChoice && !liveAnswerDraft.trim())}
-                  onClick={() => void handleLiveAnswer()}
-                >
-                  答复{askerName} <Icon name="send" />
-                </button>
-              </div>
-            </div>
-          ) : safeLiveRoom === 'dm' || safeLiveRoom === 'team' ? (
-            <>
-              {renderSlashPopup()}
-              {renderMentionPopup(resolvedReplyTargetId || '__root__')}
-              <div className="inbar">
-                <button
-                  type="button"
-                  className={`slash-btn ${showSlashPopup ? 'on' : ''}`}
-                  onClick={toggleSlashTrigger}
-                  title="打开斜杠命令菜单 (/)"
-                >
-                  /
-                </button>
-                <button
-                  type="button"
-                  className={`mention-pill ${mentionPickerOpen ? 'on' : ''} ${mentionFlash ? 'is-flash' : ''}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setCmdDismissed(true);
-                    setMentionDismissed(false);
-                    setMentionPickerOpen((v) => !v);
-                  }}
-                  aria-haspopup="listbox"
-                  aria-expanded={showMentionPopup}
-                  title="点击选择发送对象"
-                >
-                  <span
-                    className="mention-pill-dot"
-                    style={{ background: resolvedReplyTargetVis.color }}
-                  />
-                  <span
-                    className="mention-pill-name"
-                    style={{ color: resolvedReplyTargetVis.color }}
-                  >
-                    @{resolvedReplyTargetId ? actorLabel(view, resolvedReplyTargetId) : '总包'}
-                  </span>
-                  <Icon name={showMentionPopup ? 'up' : 'down'} className="ico-xs mention-pill-chev" />
-                </button>
-                <textarea
-                  ref={inputRef}
-                  rows={1}
-                  value={chatInput}
-                  onChange={(e) => {
-                    setChatInput(e.target.value);
-                    setCmdDismissed(false);
-                    setMentionDismissed(false);
-                    autoResizeTextarea(e.currentTarget);
-                  }}
-                  onKeyDown={(e) =>
-                    handleChatKeyDown(e, () =>
-                      void handleLiveSend(
-                        resolvedReplyTargetId && resolvedReplyTargetId !== rId
-                          ? resolvedReplyTargetId
-                          : undefined,
-                        true,
-                      ),
-                    )
-                  }
-                  placeholder={
-                    !tauriAvailable
-                      ? '输入 / 可调用界面命令（完整任务运行需在 Tauri 桌面环境中启动）'
-                      : view.status === 'idle'
-                        ? '输入任务目标，或输入 / 弹出命令菜单（Enter 发送，Shift+Enter 换行）'
-                        : `发给 @${resolvedReplyTargetId ? actorLabel(view, resolvedReplyTargetId) : '总包'}（点击左侧可切换对象，Enter 发送）`
-                  }
-                />
-                {view.status === 'running' && (
-                  <button className="stop-pill" onClick={() => void onStopLiveRun()}>
-                    停止
-                  </button>
-                )}
-                <button
-                  className="send-pill"
-                  disabled={submitting || !chatInput.trim() || (!tauriAvailable && !chatInput.trim().startsWith('/'))}
-                  onClick={() =>
-                    void handleLiveSend(
-                      resolvedReplyTargetId && resolvedReplyTargetId !== rId
-                        ? resolvedReplyTargetId
-                        : undefined,
-                      true,
-                    )
-                  }
-                >
-                  发送
-                </button>
-              </div>
-            </>
-          ) : safeLiveRoom === 'root' ? (
-            <>
-              {renderSlashPopup()}
-              <div className="inbar">
-                <button
-                  type="button"
-                  className={`slash-btn ${showSlashPopup ? 'on' : ''}`}
-                  onClick={toggleSlashTrigger}
-                  title="打开斜杠命令菜单 (/)"
-                >
-                  /
-                </button>
-                <textarea
-                  ref={inputRef}
-                  rows={1}
-                  value={chatInput}
-                  onChange={(e) => {
-                    setChatInput(e.target.value);
-                    setCmdDismissed(false);
-                    autoResizeTextarea(e.currentTarget);
-                  }}
-                  onKeyDown={(e) => handleChatKeyDown(e, () => void handleLiveSend())}
-                  placeholder={
-                    !tauriAvailable
-                      ? '输入 / 可调用界面命令'
-                      : view.status === 'idle'
-                        ? '给总包发送任务目标（Enter 发送，Shift+Enter 换行）'
-                        : view.status === 'running'
-                          ? '直接给总包发消息（不打断当前步骤，Enter 发送）'
-                          : '给总包追加新需求（Enter 发送）'
-                  }
-                />
-                {view.status === 'running' && (
-                  <button className="stop-pill" onClick={() => void onStopLiveRun()}>
-                    停止
-                  </button>
-                )}
-                <button
-                  className="send-pill"
-                  disabled={submitting || !chatInput.trim() || (!tauriAvailable && !chatInput.trim().startsWith('/'))}
-                  onClick={() => void handleLiveSend()}
-                >
-                  发送
-                </button>
-              </div>
-            </>
-          ) : activeMember && view.status === 'running' && activeMember.status !== 'retired' && tauriAvailable ? (
-            <>
-              {renderSlashPopup()}
-              <div className="inbar">
-                <button
-                  type="button"
-                  className={`slash-btn ${showSlashPopup ? 'on' : ''}`}
-                  onClick={toggleSlashTrigger}
-                  title="打开斜杠命令菜单 (/)"
-                >
-                  /
-                </button>
-                <textarea
-                  ref={inputRef}
-                  rows={1}
-                  value={chatInput}
-                  onChange={(e) => {
-                    setChatInput(e.target.value);
-                    setCmdDismissed(false);
-                    autoResizeTextarea(e.currentTarget);
-                  }}
-                  onKeyDown={(e) => handleChatKeyDown(e, () => void handleLiveSend(activeMember.id))}
-                  placeholder={`直接给 ${activeMember.name} 发消息（不打断当前步骤，Enter 发送）`}
-                />
-                <button
-                  className="send-pill"
-                  disabled={submitting || !chatInput.trim()}
-                  onClick={() => void handleLiveSend(activeMember.id)}
-                >
-                  发送
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className="inbar inbar-ro">
-              <span className="ro">
-                ◌ {activeMember?.status === 'retired'
-                  ? `${activeMember.name} 已离开团队，仅可浏览历史记录`
-                  : '任务未运行，可切换到私聊或总包继续发起需求'}
-              </span>
-              <button
-                type="button"
-                className="pill-btn on"
-                onClick={() => onSelectRoom('dm')}
-              >
-                去私聊 →
-              </button>
-            </div>
-          )}
+          <h2>开启新对话</h2>
+          <p>
+            {tauriAvailable
+              ? `当前工作区：${workspacePath || '(加载中...)'}`
+              : '浏览器支持交互演示。运行真实任务请打开桌面端。'}
+          </p>
         </div>
       </div>
-    </section>
+
+      {bridgeError && (
+        <div className="form-err" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <span style={{ flex: 1 }}>桥接连接异常：{bridgeError}</span>
+          {onReconnectBridge && (
+            <button type="button" className="play-btn" onClick={onReconnectBridge}>
+              重新连接
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="standby-grid">
+        <button className="standby-tile" onClick={() => onOpenModal('models')}>
+          <strong>模型配置</strong>
+          <span>
+            {activeProfile
+              ? `${activeProfile.name} (${activeProfile.defaultModel})${activeProfile.ready ? '' : ' · 缺 Key'}`
+              : '选择用于协作的模型'}
+          </span>
+        </button>
+        <button className="standby-tile" onClick={() => onOpenModal('runs')}>
+          <strong>历史运行 · {recentRuns.length}</strong>
+          <span>{recentRuns[0] ? `最近：${recentRuns[0].goal || recentRuns[0].runId}` : '暂无历史记录'}</span>
+        </button>
+        <button className="standby-tile" onClick={() => onSwitchMode('demo')}>
+          <strong>体验演示</strong>
+          <span>查看团队协作示例</span>
+        </button>
+      </div>
+
+      {recentRuns.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="d mono" style={{ fontSize: 11.5 }}>最近会话</div>
+          {recentRuns.slice(0, 3).map((r) => (
+            <button
+              key={r.runId}
+              className="modal-row"
+              onClick={() => void onResumeRun(r.directory || r.runId)}
+            >
+              <div className="grow">
+                <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
+                <div className="sub">
+                  {r.runId} · {r.status}
+                  {r.minions ? ` · ${r.minions} 人` : ''}
+                </div>
+              </div>
+              <span className="b2 mono" style={{ fontSize: 12 }}>继续</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+
+  function liveComposer() {
+    if (answering && pending) {
+      // A question is shared across the inbox, team, and the asking member's room.
+      const key = JSON.stringify([workspacePath, view.runId, pending.actorId, pending.at, pending.text]);
+      const choices = extractQuestionChoices(pending.text);
+      return (
+        <LiveAnswer
+          key={key} initial={drafts.get(key)} name={asker!} choices={choices}
+          save={(draft) => drafts.set(key, draft)}
+          send={async (text) => {
+            scrollToBottom();
+            const sent = await onReplyLiveQuestion(text);
+            if (sent) drafts.delete(key);
+            return sent;
+          }}
+        />
+      );
+    }
+    if (pending) return null;
+    if (activeRoom.startsWith('member:') &&
+        (view.status !== 'running' || activeMember?.status === 'retired' || !tauriAvailable)) {
+      return (
+        <div className="inbar-ro">
+          <span>{activeMember?.status === 'retired' ? `${activeMember.name} 已离开团队` : '当前仅可浏览历史记录'}</span>
+          <button onClick={() => onSelectRoom('dm')}>返回我的消息</button>
+        </div>
+      );
+    }
+    const placeholder = !tauriAvailable ? '输入 / 使用命令，或切换至演示'
+      : view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
+        : member ? `发消息给 ${actorLabel(view, member.id)}` : undefined;
+    return messageComposer(member?.id ?? rId ?? '__root__', placeholder);
+  }
+
+  return renderConversation({
+    name: inbox ? '我的消息' : group ? '团队群聊' : actorLabel(view, member?.id ?? rId),
+    subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
+      : group ? `${members.length} 名成员 · ${workers.length} 人工作中`
+        : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
+    avatar: isMemberRoom ? <Avatar face={visual.face} cls={visual.cls} dim={visual.dimmed} />
+      : <Avatar kind={inbox ? 'dm' : 'group'} />,
+    members,
+    profile,
+    pending: asker,
+    answering,
+    count: liveFeedEntries.length,
+    content: showStandby ? standby : liveFeedEntries.length ? liveFeedEntries.map(renderLiveEntry) : null,
+    feedback: feedback.length ? feedback.map((worker) => {
+      const m = view.members[worker.id]!;
+      const key = `live_${worker.id}`;
+      return (
+        <CollapsibleTrace
+          key={key} kind="think" status="running" agentName={worker.name}
+          agentColor={resolveMemberVisual(view, m, worker.id === rId, frame).color}
+          summary={memberStatusText(view, m)} detailText={m.liveThink || memberStatusText(view, m)}
+          startedAt={m.lastAt} nowMs={nowMs} onJumpAgent={() => onSelectRoom(worker.room)}
+          open={Boolean(expandedTraces[key])} onToggleOpen={() => toggleTrace(key)} indented={false}
+        />
+      );
+    }) : null,
+    composer: liveComposer(),
+  });
+}
+
+function LiveAnswer({ name, choices, initial, save, send }: {
+  name: string;
+  choices: ReturnType<typeof extractQuestionChoices>;
+  initial?: Draft;
+  save: (draft: Draft) => void;
+  send: (text: string) => Promise<boolean>;
+}) {
+  const [draft, setDraft] = useState(initial ?? { text: '' });
+  function update(next: Draft) {
+    save(next);
+    setDraft(next);
+  }
+  const choice = choices.find((c) => c.key === draft.targetId);
+  return (
+    <AnswerComposer
+      name={name} choices={choices} selected={choice?.key ?? ''} note={draft.text}
+      onSelect={(key) => update({ ...draft, targetId: choice?.key === key ? undefined : key })}
+      onNote={(text) => update({ ...draft, text })}
+      onSend={async () => {
+        const selected = choice ? `${choice.key}: ${choice.label}` : '';
+        const sent = await send([selected, draft.text.trim()].filter(Boolean).join('。'));
+        if (sent) setDraft({ text: '' });
+      }}
+    />
   );
 }

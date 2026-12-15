@@ -37,30 +37,30 @@ export function FooterBar({
   if (mode === 'demo') {
     return (
       <footer className="foot-bar">
-        <div className="ctl-steps">
+        <button className="play-btn demo-play" onClick={onToggleDemoPlay}>
+          <Icon name={demoPlaying ? 'pause' : 'play'} />
+          {demoPlaying ? '暂停演示' : '自动演示'}
+        </button>
+        <div className="ctl-steps" role="group" aria-label="演示阶段" title="← → 切换阶段">
           {DEMO_PHASES.map((p, i) => (
             <button
               key={p}
               className={`step-pill ${demoStep === i ? 'on' : ''}`}
+              aria-pressed={demoStep === i}
               onClick={() => onSelectDemoStep(i)}
             >
               {p}
             </button>
           ))}
         </div>
-        <button className="play-btn" onClick={onToggleDemoPlay}>
-          {demoPlaying ? '❚❚ 暂停' : '▶ 自动演示'}
-        </button>
         {tauriAvailable && (
           <button className="play-btn" onClick={() => onSwitchMode('live')}>
-            切回实时工作区
+            <Icon name="back" /> 返回工作区
           </button>
         )}
-        <div className="ft-right">
-          <span className="ft-hint">← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索</span>
-          <span>
-            {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
-          </span>
+        <div className="ft-right" title="← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索">
+          <Icon name="clock" className="ico-xs" />
+          {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
         </div>
       </footer>
     );
@@ -78,8 +78,14 @@ export function FooterBar({
 
   return (
     <footer className="foot-bar">
-      <button className="play-btn" onClick={() => onOpenModal('models')} title="切换模型配置方案">
-        <span>模型: {activeProfile ? activeProfile.id : '-'}</span>
+      <button
+        className="play-btn ft-model"
+        onClick={() => onOpenModal('models')}
+        title={activeProfile ? `切换模型配置 · ${activeProfile.id}` : '配置模型'}
+      >
+        <Icon name="model" />
+        <span>{activeProfile ? activeProfile.id : '配置模型'}</span>
+        <Icon name="up" className="ico-xs" />
       </button>
       <button className="play-btn" onClick={() => onOpenModal('runs')} title="恢复历史运行">
         <Icon name="history" />
@@ -94,17 +100,17 @@ export function FooterBar({
         <span>压缩</span>
       </button>
       <button className="play-btn" onClick={() => onOpenModal('resources')} title="插件 / MCP / 技能">
+        <Icon name="extensions" />
         <span>扩展</span>
       </button>
-      <button className="play-btn" onClick={() => onSwitchMode('demo')} title="切换至 v6.2 交互演示">
+      <button className="play-btn" onClick={() => onSwitchMode('demo')} title="切换至交互演示">
+        <Icon name="play" />
         <span>Demo</span>
       </button>
-      <div className="ft-right">
-        <span className="ft-hint">Alt+1~9 切换对话 · Ctrl+F 搜索 · Esc 返回私聊</span>
-        <span>
-          {fmtElapsed(elapsedMs)} · {fmtTokens(tokTotal)} tok
-          {cacheHit !== '-' ? ` · KV ${cacheHit}` : ''}
-        </span>
+      <div className="ft-right" title="Alt+1~9 切换对话 · Ctrl+F 搜索 · Esc 返回我的消息">
+        <Icon name="clock" className="ico-xs" />
+        {fmtElapsed(elapsedMs)} · {fmtTokens(tokTotal)} tok
+        {cacheHit !== '-' ? ` · KV ${cacheHit}` : ''}
       </div>
     </footer>
   );

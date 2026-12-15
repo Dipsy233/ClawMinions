@@ -28,6 +28,9 @@ export const DEMO_TIMES = ['00:00', '00:14', '01:02', '01:28', '01:46', '02:04']
 export const DEMO_TOKENS = ['0', '3.4k', '12.6k', '16.7k', '19.2k', '23.8k'] as const;
 export const DEMO_GOAL = '给官网加个暗色模式，默认跟随系统，也能手动切换。顺便修一下手机上的导航。';
 export const DEMO_CHOICES = ['收起品牌文字', '开关放进菜单'] as const;
+export const DEMO_PLAN = '我让 theme 和 nav 并行实现，接好后由 check 验证窄屏布局与测试。';
+export const DEMO_QUESTION = '320px 下导航栏会溢出 12px，需要你定一下方案：收起品牌文字（切换只需点一次），或把开关移进菜单（保留全称）。';
+export const DEMO_UPDATES = ['320px 下隐藏品牌文字，主题开关保留在右上角。', '品牌全称已保留，主题开关已移入抽屉菜单。'] as const;
 
 export const DEMO_STATES: readonly (readonly string[])[] = [
   ['阅读项目结构', '正在组队', '空闲 · 团队干活中', '等你回复', '已转交你的选择', '空闲 · 已交付'],

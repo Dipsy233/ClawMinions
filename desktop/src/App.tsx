@@ -33,7 +33,7 @@ import type {
 } from './types/bridge';
 
 const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
-const SESSIONS_OPEN_STORAGE_KEY = 'clawminions.desktop.sessionsOpen';
+const NARROW_WINDOW = '(max-width: 1024px)';
 
 function readKnownWorkspaces(): string[] {
   try {
@@ -64,19 +64,24 @@ export function App() {
   // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
   const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
 
-  // Shell layout state
-  const [sessionsOpen, setSessionsOpen] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem(SESSIONS_OPEN_STORAGE_KEY);
-      if (saved === 'true') return true;
-      if (saved === 'false') return false;
-    } catch {
-      /* ignore */
-    }
-    return typeof window !== 'undefined' ? window.innerWidth >= 1220 : false;
-  });
+  // History is opened on demand so it never takes space away from the conversation.
+  const [sessionsOpen, setSessionsOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_WINDOW).matches);
+  const railVisible = railOpen && !(narrow && panelOpen);
+
+  useEffect(() => {
+    const query = window.matchMedia(NARROW_WINDOW);
+    const updateWidth = () => setNarrow(query.matches);
+    query.addEventListener('change', updateWidth);
+    return () => query.removeEventListener('change', updateWidth);
+  }, []);
+
+  const toggleRail = () => {
+    if (narrow && panelOpen) setPanelOpen(false);
+    setRailOpen(!railVisible);
+  };
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
   const [room, setRoom] = useState<string>('dm');
   const [windowMaximized, setWindowMaximized] = useState(false);
@@ -501,12 +506,9 @@ export function App() {
         window.clearTimeout(demoTimerRef.current);
         demoTimerRef.current = null;
       }
-      setDemoStep((prevStep) => {
-        if (n < prevStep) {
-          setSeenDemoStepByRoom({ [room]: n });
-        }
-        return n;
-      });
+      if (n < demoStep) setSeenDemoStepByRoom({});
+      if (n === 0) setRoom((current) => ['root', 'ledger'].includes(current) ? current : 'dm');
+      setDemoStep(n);
       if (n >= 4) {
         setDemoDecision((prev) =>
           !prev || prev.id !== demoOption ? { id: demoOption, note: demoDraft } : prev,
@@ -522,7 +524,7 @@ export function App() {
       setDemoDay(false);
       setDemoPlaying(auto && n !== 3 && n < 5);
     },
-    [demoOption, demoDraft, demoDecision],
+    [demoStep, demoOption, demoDraft, demoDecision],
   );
 
   // Clean effect-driven auto-play for Demo mode (no stale closures, stops cleanly on mode switch)
@@ -545,9 +547,15 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing) return;
+      if (e.isComposing || e.defaultPrevented) return;
+      if (sessionsOpen) {
+        if (e.key === 'Escape') setSessionsOpen(false);
+        return;
+      }
 
-      // Alt+1..9 quick room switching: 1=私聊, 2=团队群聊, 3=总包, 4..9=其他成员
+      if (modal && e.key !== 'Escape') return;
+
+      // Alt+1..9 quick room switching: 1=我的消息, 2=团队群聊, 3=总包, 4..9=其他成员
       if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
         const num = Number(e.key);
         if (num === 1) {
@@ -598,8 +606,8 @@ export function App() {
           target.blur();
           return;
         }
-        if (room !== 'dm') setRoom('dm');
-        else if (panelOpen) setPanelOpen(false);
+        if (panelOpen) setPanelOpen(false);
+        else if (room !== 'dm') setRoom('dm');
         return;
       }
 
@@ -622,10 +630,9 @@ export function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, modal, room, panelOpen, demoStep, goDemoStep]);
+  }, [mode, modal, room, panelOpen, sessionsOpen, demoStep, goDemoStep]);
 
   // Resizer for right drawer
-  const dividerRef = useRef<HTMLDivElement | null>(null);
   const onDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -633,18 +640,15 @@ export function App() {
   };
   const onDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    const sessionsW = sessionsOpen && window.innerWidth > 1120 ? 252 : 0;
-    const railW = railOpen && window.innerWidth > 920 ? 258 : 0;
-    const minLeft = sessionsW + railW + 320;
-    const maxPanel = Math.max(320, window.innerWidth - minLeft);
-    const w = Math.max(320, Math.min(maxPanel, window.innerWidth - e.clientX));
-    document.documentElement.style.setProperty('--panel', `${Math.round(w)}px`);
+    // The CSS clamp also applies after a window resize or rail toggle.
+    const width = Math.round(window.innerWidth - e.clientX);
+    document.documentElement.style.setProperty('--drawer-width', `${width}px`);
   };
   const onDividerLostCapture = () => {
     document.body.classList.remove('resizing');
   };
   const onDividerDoubleClick = () => {
-    document.documentElement.style.removeProperty('--panel');
+    document.documentElement.style.removeProperty('--drawer-width');
   };
 
   /* ---------------- Live Actions ---------------- */
@@ -752,18 +756,8 @@ export function App() {
   };
 
   const handleToggleSessions = () => {
-    setSessionsOpen((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(SESSIONS_OPEN_STORAGE_KEY, String(next));
-      } catch {
-        /* ignore */
-      }
-      if (next && tauriAvailable) {
-        void refreshWorkspaceGroups();
-      }
-      return next;
-    });
+    if (!sessionsOpen && tauriAvailable) void refreshWorkspaceGroups();
+    setSessionsOpen(!sessionsOpen);
   };
 
   const handleNewSession = async () => {
@@ -790,16 +784,20 @@ export function App() {
         const payload = targetMember ? `@${targetMember.name} ${text}` : text;
         await transport.continueRun(payload);
       }
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+      return false;
     }
   };
 
   const handleReplyLiveQuestion = async (answer: string) => {
     try {
       await transport.replyQuestion(answer);
+      return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
+      return false;
     }
   };
 
@@ -891,8 +889,9 @@ export function App() {
       }
       try {
         const expandedPrompt = await transport.expandSkillCommand(skillName, taskText || undefined);
-        await handleSubmitLiveInput(expandedPrompt);
-        showToast(`已展开技能 /skill:${skillName} 并发送`);
+        if (await handleSubmitLiveInput(expandedPrompt)) {
+          showToast(`已展开技能 /skill:${skillName} 并发送`);
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
@@ -970,7 +969,7 @@ export function App() {
           handleToggleSessions();
           return;
         case 'crew':
-          setRailOpen((v) => !v);
+          toggleRail();
           return;
         case 'group':
           setRoom('team');
@@ -1076,7 +1075,12 @@ export function App() {
 
   return (
     <div
-      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railOpen ? '' : 'slim'} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
+      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railVisible ? '' : 'slim'} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
+      onPointerDownCapture={(event) => {
+        if (sessionsOpen && !(event.target as Element).closest('.session-rail, .session-toggle')) {
+          setSessionsOpen(false);
+        }
+      }}
     >
       <TopBar
         mode={mode}
@@ -1084,16 +1088,15 @@ export function App() {
         workspacePath={workspacePath}
         view={view}
         demoStep={demoStep}
-        frame={frame}
         sessionsOpen={sessionsOpen}
-        railOpen={railOpen}
+        railOpen={railVisible}
         panelOpen={panelOpen}
         hasFiles={hasFiles}
         tauriAvailable={tauriAvailable}
         bridgeConnected={bridgeConnected}
         bridgeError={bridgeError}
         onToggleSessions={handleToggleSessions}
-        onToggleRail={() => setRailOpen((v) => !v)}
+        onToggleRail={toggleRail}
         onTogglePanel={() => {
           setPanelOpen((prev) => {
             const next = !prev;
@@ -1110,7 +1113,10 @@ export function App() {
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
         onOpenModels={() => setModal('models')}
-        onJumpToAsker={() => setRoom('dm')}
+        onJumpToAsker={() => {
+          setSessionsOpen(false);
+          setRoom('dm');
+        }}
         onMaximizedChange={setWindowMaximized}
       />
 
@@ -1122,8 +1128,15 @@ export function App() {
           groups={workspaceGroups}
           runningRunIds={runningRunIds}
           tauriAvailable={tauriAvailable}
-          onNewSessionInWorkspace={(ws) => void handleNewSessionInWorkspace(ws)}
-          onSelectSession={(ws, runIdOrDir, runId) => void handleSelectSessionInWorkspace(ws, runIdOrDir, runId)}
+          onClose={() => setSessionsOpen(false)}
+          onNewSessionInWorkspace={(ws) => {
+            setSessionsOpen(false);
+            void handleNewSessionInWorkspace(ws);
+          }}
+          onSelectSession={(ws, runIdOrDir, runId) => {
+            setSessionsOpen(false);
+            void handleSelectSessionInWorkspace(ws, runIdOrDir, runId);
+          }}
           onDeleteSession={(ws, runId, dir) => void handleDeleteSession(ws, runId, dir)}
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
@@ -1131,6 +1144,8 @@ export function App() {
         />
 
         <LeftRail
+          key={`${mode}:${view.runId ?? ''}`}
+          demoFollowUps={demoFollowUps}
           mode={mode}
           view={view}
           touchedFiles={touchedFiles}
@@ -1141,6 +1156,7 @@ export function App() {
           selectedFilePath={selectedFilePath}
           demoStep={demoStep}
           demoAnswerText={demoAnswerText}
+          demoOpted={demoOpted}
           demoFileIdx={demoFileIdx}
           frame={frame}
           nowMs={nowMs}
@@ -1261,7 +1277,6 @@ export function App() {
 
         <div
           id="divider"
-          ref={dividerRef}
           title="拖动调整宽度 · 双击还原"
           onPointerDown={onDividerPointerDown}
           onPointerMove={onDividerPointerMove}

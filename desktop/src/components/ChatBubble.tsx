@@ -22,7 +22,7 @@ export interface ChatBubbleProps {
   text: string;
   /** Optional custom content (e.g. text + inline action button); if omitted, renders trimmed MarkdownText */
   children?: React.ReactNode;
-  /** Play spring pop-in animation on mount */
+  /** Play a short entry animation on mount */
   animatePop?: boolean;
   /** Compact style inside dense lists */
   compact?: boolean;
@@ -40,8 +40,59 @@ const DEFAULT_CLAMP_HEIGHT = 196;
 const DELIVER_CLAMP_HEIGHT = 252;
 const OVERFLOW_HYSTERESIS = 34;
 
-function trimEdgeBlankLines(raw: string): string {
-  return raw.replace(/^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$/g, '').trim();
+interface CopyButtonProps {
+  content: string;
+  label: string;
+  iconOnly?: boolean;
+}
+
+export function MessageCopyButton({ content, label, iconOnly }: CopyButtonProps) {
+  const [feedback, setFeedback] = useState<'已复制' | '复制失败' | null>(null);
+
+  useEffect(() => {
+    if (!feedback) return;
+    const id = window.setTimeout(() => setFeedback(null), 1500);
+    return () => window.clearTimeout(id);
+  }, [feedback]);
+
+  async function handleCopy() {
+    try {
+      await navigator.clipboard.writeText(content);
+      setFeedback('已复制');
+    } catch {
+      setFeedback('复制失败');
+    }
+  }
+
+  return (
+    <button
+      type="button"
+      className={iconOnly ? 'chat-bubble-act' : 'trace-foot-btn'}
+      onClick={handleCopy}
+      title={feedback ?? label}
+      aria-label={feedback ?? label}
+      aria-live="polite"
+    >
+      <Icon name={feedback === '已复制' ? 'check' : feedback ? 'x' : 'copy'} />
+      {!iconOnly && (feedback ?? label)}
+    </button>
+  );
+}
+
+interface ActorNameProps {
+  name: string;
+  color?: string;
+  onClick?: () => void;
+}
+
+function ActorName({ name, color, onClick }: ActorNameProps) {
+  return onClick ? (
+    <button type="button" className="chat-msg-name" style={{ color }} onClick={onClick} title={`进入 ${name} 私聊`}>
+      {name}
+    </button>
+  ) : (
+    <span className="chat-msg-name" style={{ color }}>{name}</span>
+  );
 }
 
 export function ChatBubble({
@@ -66,207 +117,119 @@ export function ChatBubble({
   onMentionSender,
 }: ChatBubbleProps) {
   const isUser = role === 'user';
-  const cleanedText = trimEdgeBlankLines(text);
+  const cleanedText = text.trim();
   const clampHeight = variant === 'deliver' ? DELIVER_CLAMP_HEIGHT : DEFAULT_CLAMP_HEIGHT;
-
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflows, setOverflows] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const [popping, setPopping] = useState(animatePop);
-
-  useEffect(() => {
-    if (!popping) return;
-    const id = window.setTimeout(() => setPopping(false), 360);
-    return () => window.clearTimeout(id);
-  }, [popping]);
 
   useLayoutEffect(() => {
-    const el = contentRef.current;
-    if (!el) return;
-
-    const measure = () => {
-      const fullHeight = el.scrollHeight;
-      setOverflows(fullHeight > clampHeight + OVERFLOW_HYSTERESIS);
-    };
-
+    const el = contentRef.current!;
+    const measure = () => setOverflows(el.scrollHeight > clampHeight + OVERFLOW_HYSTERESIS);
     measure();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(measure);
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [cleanedText, children, clampHeight]);
 
   const isClamped = overflows && !expanded;
-
-  const handleBubbleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!overflows) return;
-    const target = e.target as HTMLElement | null;
-    if (target?.closest('button, a, input, textarea')) return;
-    const selection = window.getSelection?.()?.toString();
-    if (selection && selection.length > 0) return;
-    if (isClamped) {
-      setExpanded(true);
-    } else if (!target?.closest('pre, code')) {
-      setExpanded(false);
-    }
+  const handleBubbleClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!overflows || window.getSelection()?.toString()) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('button, a, input, textarea')) return;
+    if (isClamped || !target.closest('pre, code')) setExpanded(isClamped);
   };
 
-  const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    if (!cleanedText) return;
-    if (navigator.clipboard) {
-      void navigator.clipboard.writeText(cleanedText).catch(() => {});
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
-  };
-
-  const handleChevronClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    setExpanded((v) => !v);
-  };
-
+  const avatar = isUser ? <Avatar kind="you" /> : <Avatar face={avatarFace} cls={avatarCls} dim={avatarDim} />;
+  const timestamp = <time className="chat-msg-time">{time}</time>;
   const variantCls = variant === 'default' ? '' : variant;
 
   return (
     <div
-      className={`chat-msg ${isUser ? 'is-user' : 'is-agent'} ${variantCls} ${compact ? 'is-compact' : ''} ${grouped ? 'is-grouped' : ''} ${popping ? 'is-pop' : ''}`}
+      className={`chat-msg is-${role} ${variantCls} ${compact ? 'is-compact' : ''} ${grouped ? 'is-grouped' : ''} ${animatePop ? 'is-pop' : ''}`}
     >
       <div className="chat-msg-av">
-        {grouped ? (
-          <span className="chat-msg-av-spacer" aria-hidden="true" />
-        ) : isUser ? (
-          <Avatar kind="you" sm />
-        ) : onClickSender ? (
+        {grouped ? timestamp : onClickSender && !isUser ? (
           <button
             type="button"
             className="chat-av-btn"
             onClick={onClickSender}
             title={`进入 ${senderName} 私聊`}
+            aria-label={`进入 ${senderName} 私聊`}
           >
-            <Avatar face={avatarFace} cls={avatarCls} sm dim={avatarDim} />
+            {avatar}
           </button>
-        ) : (
-          <Avatar face={avatarFace} cls={avatarCls} sm dim={avatarDim} />
-        )}
+        ) : avatar}
       </div>
 
       <div className="chat-msg-col">
         {!grouped && (
           <div className="chat-msg-meta">
-            {onClickSender && !isUser ? (
-              <button
-                type="button"
-                className="chat-msg-sender is-link"
-                style={senderColor ? { color: senderColor } : undefined}
-                onClick={onClickSender}
-                title={`进入 ${senderName} 私聊`}
-              >
-                {senderName}
-              </button>
-            ) : (
-              <span className="chat-msg-sender" style={senderColor ? { color: senderColor } : undefined}>
-                {senderName}
-              </span>
-            )}
+            <ActorName name={senderName} color={senderColor} onClick={!isUser ? onClickSender : undefined} />
             {recipientName && (
               <span className="chat-msg-to">
                 <span className="chat-msg-arrow">→</span>
-                {onClickRecipient ? (
-                  <button
-                    type="button"
-                    className="chat-msg-rcpt is-link"
-                    style={recipientColor ? { color: recipientColor } : undefined}
-                    onClick={onClickRecipient}
-                    title={`进入 ${recipientName} 私聊`}
-                  >
-                    {recipientName}
-                  </button>
-                ) : (
-                  <span
-                    className="chat-msg-rcpt"
-                    style={recipientColor ? { color: recipientColor } : undefined}
-                  >
-                    {recipientName}
-                  </span>
-                )}
+                <ActorName name={recipientName} color={recipientColor} onClick={onClickRecipient} />
               </span>
             )}
-            <time className="chat-msg-time">{time}</time>
-            {badge && <span className={`chat-msg-badge ${variantCls}`}>{badge}</span>}
+            {badge && <span className="chat-msg-badge">{badge}</span>}
+            {timestamp}
           </div>
         )}
 
-        <div
-          className={`chat-bubble ${overflows ? 'is-expandable' : ''} ${isClamped ? 'is-clamped' : ''} ${expanded ? 'is-expanded' : ''}`}
-          onClick={handleBubbleClick}
-          title={isClamped ? '点击展开完整消息' : undefined}
-        >
-          {(cleanedText || onMentionSender || (onClickSender && !isUser)) && (
-            <div className="chat-bubble-actions">
-              {onMentionSender && !isUser && (
-                <button
-                  type="button"
-                  className="chat-bubble-act"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onMentionSender();
-                  }}
-                  title={`回复 @${senderName}`}
-                >
-                  回复
-                </button>
-              )}
-              {onClickSender && !isUser && (
-                <button
-                  type="button"
-                  className="chat-bubble-act"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onClickSender();
-                  }}
-                  title={`查看 ${senderName} 记录`}
-                >
-                  详情
-                </button>
-              )}
-              {cleanedText && (
-                <button
-                  type="button"
-                  className="chat-bubble-act"
-                  onClick={handleCopy}
-                  title="复制消息内容"
-                  aria-label="复制消息内容"
-                >
-                  {copied ? '✓' : <Icon name="copy" className="ico-xs" />}
-                </button>
-              )}
-            </div>
-          )}
-
+        <div className="chat-msg-body">
           <div
-            ref={contentRef}
-            className={`chat-bubble-content ${isClamped ? 'clamped' : ''}`}
-            style={isClamped ? { maxHeight: `${clampHeight}px` } : undefined}
+            className={`chat-bubble ${isClamped ? 'is-clamped' : ''}`}
+            onClick={handleBubbleClick}
+            title={isClamped ? '点击展开完整消息' : undefined}
           >
-            {children ?? (isUser ? <div className="chat-plain">{cleanedText}</div> : <MarkdownText text={cleanedText} />)}
-            {isClamped && <div className="chat-bubble-fade" aria-hidden="true" />}
+            <div
+              ref={contentRef}
+              className="chat-bubble-content"
+              style={isClamped ? { maxHeight: `${clampHeight}px` } : undefined}
+              onFocus={isClamped ? () => setExpanded(true) : undefined}
+            >
+              {children ?? (isUser ? <div className="chat-plain">{cleanedText}</div> : <MarkdownText text={cleanedText} />)}
+            </div>
+            {overflows && (
+              <button
+                type="button"
+                className="chat-bubble-corner-hint"
+                onClick={() => setExpanded(!expanded)}
+                aria-expanded={expanded}
+                aria-label={expanded ? '收起' : '展开全文'}
+              >
+                {expanded ? '收起' : '展开全文'}
+                <Icon name={expanded ? 'up' : 'down'} className="ico-xs" />
+              </button>
+            )}
           </div>
 
-          {overflows && (
-            <button
-              type="button"
-              className="chat-bubble-corner-hint"
-              onClick={handleChevronClick}
-              aria-label={expanded ? '收起部分内容' : '展开全部内容'}
-              title={expanded ? '收起部分内容' : '点击展开全部'}
-            >
-              <Icon name={expanded ? 'up' : 'down'} className="ico-xs" />
-            </button>
-          )}
+          <div className="chat-bubble-actions">
+            {onMentionSender && !isUser && (
+              <button
+                type="button"
+                className="chat-bubble-act"
+                onClick={onMentionSender}
+                title={`回复 @${senderName}`}
+                aria-label={`回复 @${senderName}`}
+              >
+                <Icon name="reply" />
+              </button>
+            )}
+            {onClickSender && !isUser && (
+              <button
+                type="button"
+                className="chat-bubble-act"
+                onClick={onClickSender}
+                title={`查看 ${senderName} 记录`}
+                aria-label={`查看 ${senderName} 记录`}
+              >
+                <Icon name="history" />
+              </button>
+            )}
+            {cleanedText && <MessageCopyButton content={cleanedText} label="复制消息内容" iconOnly />}
+          </div>
         </div>
       </div>
     </div>
