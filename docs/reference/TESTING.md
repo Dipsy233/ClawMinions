@@ -44,6 +44,14 @@ node dist/cli/index.js --help                    # 核对 CLI 帮助输出
 node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
 ```
 
+桌面定向通信另有独立的 3 项回归，不计入上述根目录 153 项测试。在仓库根目录和 `desktop/` 分别安装依赖后，从仓库根目录执行：
+
+```powershell
+node --test desktop/bridge/directed-messaging.test.mjs
+```
+
+该测试覆盖桌面目标解析、完成/停止后的成员房间输入与退役只读边界，以及真实 NDJSON 桥接子进程的 `targetId` / `maxTokens` 和运行中消息参数透传。
+
 > [!NOTE]
 > `npm run typecheck` 仅检查 `tsconfig.json` 中的 `src/**/*.ts`，不包含 `tests/` 与 `experiments/`；`tests/cli.test.ts` 的 `before` hook 会额外运行一次构建。
 
