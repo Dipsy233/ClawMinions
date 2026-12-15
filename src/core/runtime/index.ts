@@ -1888,6 +1888,12 @@ export class Runtime implements RuntimePort {
   private enqueue(from: string, to: string, content: string, metadata?: JsonObject): Message {
     if (typeof content !== 'string') throw new Error('Message content must be a string');
     const actor = this.liveActor(to);
+    // A user-initiated direct message establishes the return path for this recipient only.
+    // This is an external endpoint link, not a grant of tools or a peer connection.
+    if (from === USER_CONTACT_ID && !this.mail.connected(to, USER_CONTACT_ID)) {
+      this.mail.connect(to, USER_CONTACT_ID);
+      this.emit({ type: 'mailbox.connect', minionId: to, data: { leftId: to, rightId: USER_CONTACT_ID } });
+    }
     const message: Message = { id: `message-${this.nextMessage++}`, from, to, content, metadata, timestamp: new Date().toISOString() };
     this.mail.enqueue(message);
     // A new message is the explicit signal that ends a failure suspension.

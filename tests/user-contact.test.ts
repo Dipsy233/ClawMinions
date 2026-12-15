@@ -157,12 +157,13 @@ test('continueRun targets only the selected warm member, including root, in comp
             await ctx.invoke('org.spawn_team', {
               sharedCapabilities: ['org.send'],
               members: ['recipient', 'bystander'].map(name => ({
-                name, model: 'm', instructions: 'stand by', start: 'standby', contacts: ['user'],
+                name, model: 'm', instructions: 'stand by', start: 'standby',
               })),
             });
             await ctx.invoke('org.send', { to: 'user', content: 'ready' });
             if (phase === 'stopped') runtime.stop('test checkpoint');
           } else {
+            assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'runner sees the return contact');
             deliveries.push({ id: ctx.minion.id, content: message.content });
             await ctx.invoke('org.send', { to: 'user', content: `${ctx.minion.name}: ${message.content}` });
           }
@@ -183,9 +184,14 @@ test('continueRun targets only the selected warm member, including root, in comp
       if (hydrate) runtime = Runtime.hydrate(savedState, options);
       const rootId = runtime.rootId;
       const recipientId = runtime.list().find(m => m.name === 'recipient')!.id;
+      assert.ok(!runtime.list().find(m => m.id === recipientId)!.contacts?.includes(USER_CONTACT_ID));
       events.length = 0;
       assert.equal((await runtime.continueRun('direct message', { targetId: recipientId })).output, 'recipient: direct message');
       assert.deepEqual(deliveries, [{ id: recipientId, content: 'direct message' }]);
+      assert.equal(events.filter(e => e.type === 'mailbox.connect' && e.minionId === recipientId).length, 1);
+      assert.ok(!runtime.list().find(m => m.name === 'bystander')!.contacts?.includes(USER_CONTACT_ID));
+      assert.ok((savedState.minions as Array<{ id: string; contacts?: string[] }>).find(m => m.id === recipientId)!.contacts?.includes(USER_CONTACT_ID));
+      if (hydrate) runtime = Runtime.hydrate(savedState, options);
       assert.ok(events.filter(e => e.type === 'runtime.start' || e.type === 'runtime.resume').every(e => e.minionId === recipientId));
       assert.deepEqual(events.filter(e => e.type === 'minion.wake').map(e => e.minionId), [recipientId]);
       assert.equal((await runtime.continueRun('default reply')).output, 'recipient: default reply', 'omitting target preserves the last-responder default');
@@ -223,4 +229,69 @@ test('continueRun rejects unknown/retired targets before changing the run', asyn
   assert.deepEqual(runtime.getLimits(), limits);
   assert.deepEqual(savedState, checkpoint);
 
+});
+
+test('running user messages establish a persistent return contact only for recipients without granting tools', async () => {
+  const caps = createOrgCapabilities();
+  const events: RuntimeEvent[] = [];
+  let savedState: JsonObject = {};
+  const deliveries: string[] = [];
+  let runtime!: Runtime;
+  const runner: Runner = {
+    async run(ctx) {
+      if (ctx.minion.name === 'orchestrator') {
+        await ctx.invoke('org.spawn_team', {
+          sharedCapabilities: ['org.send'],
+          members: ['recipient', 'bystander'].map(name => ({
+            name, model: 'm', instructions: 'stand by', start: 'standby',
+          })),
+        });
+        await ctx.invoke('org.spawn', {
+          name: 'no-tools', model: 'm', instructions: 'stand by', start: 'standby', capabilities: [],
+        });
+        const recipient = runtime.list().find(m => m.name === 'recipient')!;
+        const noTools = runtime.list().find(m => m.name === 'no-tools')!;
+        assert.ok(!recipient.contacts?.includes(USER_CONTACT_ID));
+        runtime.sendFromUser('first', recipient.id);
+        runtime.sendFromUser('second', recipient.id);
+        runtime.sendFromUser('no grant', noTools.id);
+        return {};
+      }
+      assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'runner sees contact before processing the message');
+      if (ctx.minion.name === 'no-tools') {
+        await assert.rejects(ctx.invoke('org.send', { to: 'user', content: 'forbidden' }), /Capability not held/);
+        return {};
+      }
+      assert.equal(ctx.minion.name, 'recipient', 'unaddressed bystander must remain asleep');
+      for (const message of ctx.messages.filter(m => m.from === USER_CONTACT_ID)) {
+        deliveries.push(message.content);
+        await ctx.invoke('org.send', { to: 'user', content: `reply: ${message.content}` });
+      }
+      return {};
+    },
+  };
+  const options = {
+    workspace: process.cwd(), runner, capabilities: caps,
+    telemetry: { emit: (event: RuntimeEvent) => events.push(event) },
+    persistState: (state: JsonObject) => { savedState = state; },
+  };
+  runtime = new Runtime(options);
+  await runtime.start({
+    name: 'orchestrator', instructions: 'root', model: 'm', initialMessage: 'boot',
+    capabilities: caps.map(c => ({ name: c.name, delegable: true })),
+  });
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.deepEqual(deliveries, ['first', 'second']);
+  const recipientId = runtime.list().find(m => m.name === 'recipient')!.id;
+  assert.equal(events.filter(e => e.type === 'mailbox.connect' && e.minionId === recipientId).length, 1, 'repeated messages connect idempotently');
+  for (const content of ['reply: first', 'reply: second']) {
+    assert.ok(events.some(e => e.type === 'user.message' && e.data?.content === content));
+  }
+  assert.ok(!runtime.list().find(m => m.name === 'bystander')!.contacts?.includes(USER_CONTACT_ID));
+  runtime = Runtime.hydrate(savedState, options);
+  assert.ok(runtime.list().find(m => m.id === recipientId)!.contacts?.includes(USER_CONTACT_ID));
+  assert.ok(!runtime.list().find(m => m.name === 'bystander')!.contacts?.includes(USER_CONTACT_ID));
+  const connectionCount = events.filter(e => e.type === 'mailbox.connect').length;
+  assert.equal((await runtime.continueRun('after reload', { targetId: recipientId })).output, 'reply: after reload');
+  assert.equal(events.filter(e => e.type === 'mailbox.connect').length, connectionCount, 'hydration preserves the return path');
 });

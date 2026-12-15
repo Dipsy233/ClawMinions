@@ -44,7 +44,7 @@ new Runtime({
 
 只能 `start(spec)` 一次。它验证 spec（含可选 `validModels` 校验）、展开 `bundle:<name>` 授权，创建唯一初始 minion（没有 `parentId`），发出带 `{goal, limits}` 的 `runtime.start` 与根成员的 `minion.spawn`（`parentId: null`，含 `name`/`capabilities`/`instructionsPreview`），并投递一条 `user` 初始消息：`initialMessage` 或 `Begin the task described in your instructions.`。根与子使用同一种 Minion 类型和运行机制，可各自选择不同模型；差异仅来自根的初始状态。初始 spec 不能带 contacts，因为此时没有已知端点。
 
-`run()` 必须在 `start()` 后调用；无并行调用时创建一个 single-flight drive Promise，重复调用返回同一个 Promise。drive 只在有消息时唤醒 minion；一次 wake 结束后进入 `idle`，不会轮询空转。`resume(content)` 只接受 `waiting` 状态，发出带 `{answer, resumedPeers}` 的 `user.resume`，将答案投递给发起 `askUser` 的 minion 并重新调用 `run()`；不是固定发给 root。`sendFromUser(content, targetId = rootId)` 允许在运行中向存活成员（默认初始成员）非打断式注入一条 `user` 消息：若目标休眠则立即唤醒，若目标正在执行则在其当前 step 完成后经 `drainMessages()` 无损合入上下文，不中止在途请求、不破坏 KV 前缀缓存。`stop(reason?)` 设置 stopped、记录 reason，并对活跃 controller 发 abort。
+`run()` 必须在 `start()` 后调用；无并行调用时创建一个 single-flight drive Promise，重复调用返回同一个 Promise。drive 只在有消息时唤醒 minion；一次 wake 结束后进入 `idle`，不会轮询空转。`resume(content)` 只接受 `waiting` 状态，发出带 `{answer, resumedPeers}` 的 `user.resume`，将答案投递给发起 `askUser` 的 minion 并重新调用 `run()`；不是固定发给 root。`sendFromUser(content, targetId = rootId)` 允许在运行中向存活成员（默认初始成员）非打断式注入一条 `user` 消息：若目标休眠则立即唤醒，若目标正在执行则在其当前 step 完成后经 `drainMessages()` 无损合入上下文，不中止在途请求、不破坏 KV 前缀缓存。用户消息在投递前为收件人与 `"user"` 建立幂等双向联系人连接并发出 `mailbox.connect`；收件人的当前 runner 上下文及后续 snapshot/hydrate 均保留回信路径。此规则也适用于 `continueRun`，仅连接实际收件人，不授予工具权限。`stop(reason?)` 设置 stopped、记录 reason，并对活跃 controller 发 abort。
 
 ### 跨进程断点恢复与活体组织多轮续写
 

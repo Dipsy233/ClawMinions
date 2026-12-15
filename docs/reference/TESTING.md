@@ -8,7 +8,7 @@
 
 `npm run build` 后运行 `node scripts/bench-scale.mjs`。可传入另一份已编译的 `dist` 路径作同机对照。脚本在临时目录生成数据并自动清理；每项耗时先预热一次，再取五轮中位数。覆盖 10 万小片段、10 万行读取、根目录命中且可跳过 1,056 个目录的搜索、2,100 字符输入重绘及 20 万事件分析。另用模拟适配器报告第二次相同搜索结果的请求字符数（不是计费 Token）。不设跨机器耗时断言，提前命中场景不代表全树扫描或端到端加速。
 
-## 1. 自动化测试清单（共 12 个文件 / 153 项测试）
+## 1. 自动化测试清单（共 12 个文件 / 154 项测试）
 
 测试通过 `npm run check`（`tsc --noEmit -p tsconfig.json` + `tsx --test tests/*.test.ts`）执行，全部用例基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**不需要真实 API Key**。测试名是检索精确行为的入口，不代表穷举所有外部服务商兼容性。
 
@@ -24,7 +24,7 @@
 | [`tests/tui.test.ts`](../../tests/tui.test.ts) / 7 | `reef`/`pink`/`yellow`/`green` 主题、同 `runId` 确定性 `kaomoji` 头像与自定义皮肤覆盖；Store/Reducer/状态水合/阻塞链检测及四面板 CJK/ANSI 列宽对齐；编译 CLI `watch mock --dump stats` 全内置主题验证；`zh`/`en` × `ship`/`plain` 文案包完整性与 `Phrase` 语言无关渲染（错误括号保留原文）；`inline` 布局滚动区写入、`/` 模糊命令提示、选项选择器、dashboard 浮层及 `.claw/.style-tip` 首次提示；未设置模型/缓存单价显示 `未设置`/`-` 及云端未上报缓存提示；实时思考流（`model.start`/`model.delta`/`model.complete`）、工具原地更新（`tool.start`→`tool.complete`）与 `FileTelemetry` `ephemeral` 事件过滤 |
 | [`tests/plugins.test.ts`](../../tests/plugins.test.ts) / 5 | `loadPluginModule` 与 `PluginRegistry` 全导出形态、子目录 `package.json` `clawminions.plugin` 清单、同名覆盖、LIFO `dispose`/`reset` 与清理异常隔离；`setModelAdapter` + `addSnapshotMode` + `--plugin <dir>` CLI 端到端及未设价格 `cost -`；多插件 `setRunner` 中间件链与 `onEvent`/`onState` 抛错隔离；`createTuiPlugin` 与自定义 `setTuiHost` 斜杠命令桥接；交互式 `/plugins` 与 `/reload` 动态热重载及旧插件资源销毁 |
 | [`tests/productization.test.ts`](../../tests/productization.test.ts) / 5 | `~/.clawminions` + `.clawminions` 双层自动发现、旧本地配置平滑迁移、profile/单文件顶层 `apiKey`/`baseUrl`/`protocol`/`headers` 继承与空 `apiKey` 回退 `apiKeyEnv`、`skill` 与静态提示词隔离、MCP `${ENV}` 插值；零参数交互待命 TUI、`/model` 触发插件 `onModelSwitch` 联动切换配套预算 JSON、插件自定义斜杠命令、`/skill:<name>` 点名执行与 `/trace` 导出；单文件 bundle `clawminions.mjs` 独立端到端交付；`LineEditor` 多行粘贴折叠/输入历史/`@文件` 补全与零依赖 Markdown 渲染 |
-| [`tests/user-contact.test.ts`](../../tests/user-contact.test.ts) / 4 | `"user"` 普通联系人端点分享与 `send({ to: "user", content })` 自然收敛（不强行取消进行中队友）、后续用户输入路由回原答复者、完成/停止及水合后定向成员与根成员续聊、无效/退役目标无副作用拒绝、保留名 `"user"` 与未连通成员隔离校验 |
+| [`tests/user-contact.test.ts`](../../tests/user-contact.test.ts) / 5 | `"user"` 普通联系人端点分享与 `send({ to: "user", content })` 自然收敛（不强行取消进行中队友）、后续用户输入路由回原答复者、完成/停止及水合后定向成员与根成员续聊、无效/退役目标无副作用拒绝、运行中及续聊时自动建立幂等回信联系、runner 联系人及持久化/水合保留、无工具扩权、保留名 `"user"` 与未连通成员隔离校验 |
 | [`tests/ergonomic-tools.test.ts`](../../tests/ergonomic-tools.test.ts) / 5 | 扁平无点号内建工具名与旧名别名归一、`edit` 安全模糊回退（引号/破折号/行尾空白与 CRLF 保留）、`edits` 字符串/单对象容错、`"N\| "` 行号前缀与近似行号诊断、`spawn_team` 省略 `capabilities` 默认 `[]` 与 `sharedCapabilities` 合并、统一 `send({ to })` 与未授权工具自纠报错 |
 
 ---
@@ -36,7 +36,7 @@
 每次修改代码后建议依次执行：
 
 ```powershell
-npm run check                                    # tsc 类型检查 + 153 项测试
+npm run check                                    # tsc 类型检查 + 154 项测试
 npm run build                                    # 编译 dist、复制提示词与打包单文件 bundle
 node scripts/bench-scale.mjs                     # 含 3,000 人链式 org.wait 校验，5 次取中位数；可传另一份 dist 路径对照
 npm run demo                                     # 确定性离线机制实验（single / dynamic / recursive）
@@ -44,7 +44,7 @@ node dist/cli/index.js --help                    # 核对 CLI 帮助输出
 node dist/cli/index.js watch mock --dump inline  # 核对内置 TUI 静态渲染
 ```
 
-桌面定向通信另有独立的 3 项回归，不计入上述根目录 153 项测试。在仓库根目录和 `desktop/` 分别安装依赖后，从仓库根目录执行：
+桌面定向通信另有独立的 3 项回归，不计入上述根目录 154 项测试。在仓库根目录和 `desktop/` 分别安装依赖后，从仓库根目录执行：
 
 ```powershell
 node --test desktop/bridge/directed-messaging.test.mjs
