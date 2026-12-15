@@ -56,7 +56,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
 | `--avatar preset` | 覆盖 TUI 头像预设（`kaomoji` \| `claw` \| `minimal` \| `none`，默认 `kaomoji`） |
 | `--dashboard` | 使用全屏四面板看板（`layout: 'dashboard'`）替代默认的 `inline` 对话流 |
 | `--ascii` / `--unicode` | 强制指定 TUI 字符集（缺省自动检测：Windows 无 `WT_SESSION`/`TERM_PROGRAM`/`VSCODE_PID` 时用 `ascii`，否则 `unicode`） |
-| `--no-bell` | 禁用 `org.ask_user` 暂停时的终端响铃（`\x07`） |
+| `--no-bell` | 禁用进入 `waiting` 澄清态时的终端响铃（`\x07`） |
 | `--speed N` | 仅 `watch mock` 模式：回放倍速（`Math.max(0.1, Number(value) || 1)`） |
 | `--dump inline\|chat\|tree\|stats\|diff\|receipt` | 仅 `watch` 模式：跑完数据流后向 stdout 打印单次静态渲染并退出 0 |
 | `--plugin path` | 可重复指定；动态加载扩展插件模块（在自动扫描插件与 `config.plugins` 之后按顺序执行） |
@@ -89,7 +89,7 @@ npm start -- --config claw.config.local.json --workspace . "你的目标"
    - `settings.json`：持久化 `activeModelProfile`、`disabledPlugins`、`disabledMcp`、`disabledSkills`、`promptFile`；
    - `plugins/`：扫描单文件 `*.{mjs,js,cjs,ts}` 或含 `package.json`/`index.*`/`plugin.*` 的一级子目录；
    - `mcp/`：扫描 `mcp.json` 与 `mcp/*.json`（兼容单服务对象或 `{ mcpServers }`，支持 `${ENV}` 插值）；
-   - `skills/`：扫描 `skills/<name>/SKILL.md`（或 `<name>.md`），提取 YAML frontmatter 的 `name` 与必填 `description`。
+   - `skills/`：扫描 `skills/<name>/SKILL.md`（或 `<name>.md`），提取 YAML frontmatter 的 `name` 与必填 `description`（通过 `skill` 能力按需加载）。
    - 首次运行若 `models/` 为空且存在旧版 `claw.config.local.json`，自动无损迁移至 `models/default.json` 与 `limits.json`。
 2. **显式单文件模式（传入 `--config <path>`）**：仅读取指定 JSON 文件（见 [claw.config.example.json](../../claw.config.example.json)），不扫描 `~/.clawminions/`，用于独立黑盒回归与脚本化确定性运行。
 
@@ -129,4 +129,4 @@ Runtime `limits` 与首次生成的 `~/.clawminions/limits.json` 缺省均为 `m
 
 预算消耗将服务商命中的 KV 缓存（`cachedInputTokens`）按 `0.2x` 权重折算（未缓存输入与输出按 `1.0x` 计，账本 `usage.totalTokens` 保持原始精确统计）。`maxTokens` 在 `usage` 返回/事件后生效：不再启动新 wake、新模型请求或 spawn，正在执行的步骤做完后停止，超出量以在途请求为限。
 
-直接调用库绕过 `loadConfig` 时，仍由各模块构造器校验所需边界。Adapter 的 URL、环境变量、响应上限和 wire 工具名细节见 [模型参考](MODELS.md)。
+每次运行会在工作区 `.claw/runs/<runId>/` 下保存状态；`listRecentRuns` 并发扫描近期运行列表并对超大 `state.json`（> 256 KiB）仅读取前 8 KiB 头部元数据，供 `/resume` 与桌面端多会话切换快速加载。直接调用库绕过 `loadConfig` 时，仍由各模块构造器校验所需边界。Adapter 的 URL、环境变量、响应上限和 wire 工具名细节见 [模型参考](MODELS.md)。

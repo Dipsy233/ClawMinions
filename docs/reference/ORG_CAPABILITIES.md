@@ -22,7 +22,7 @@
 
 组织工具 Schema 中可选字段包括：
 
-- `brief: string`（可选公共航令/接口契约；在 `org.spawn_team` 顶层传入时自动注入全队每位成员静态系统提示词首部，也可按单成员设置或在 `org.configure` 中更新/清空）
+- `brief: string`（可选公共航令/接口契约；在 `spawn_team` 顶层传入时自动注入全队每位成员静态系统提示词首部，也可按单成员设置或在 `configure` 中更新/清空）
 - `writablePaths: string[]`（相对 POSIX 路径/glob，支持 `!` 排除项）
 - `manager: string`（指定存活后代 ID 或唯一名称接管 `parentId`、默认连通与失败通知路由）
 - `contacts: string[]`
@@ -35,7 +35,7 @@
 - 每名成员独立限额：单片段正文 4,000、合计 12,000 字符（标题、截断标记另计）。同次建队中仅相同路径、范围和截断限额复用读取结果。文件进入初始消息而非系统提示词，每名接收者仍需支付上下文成本。关联 `WorkspaceTracker` 时，按成员分别登记读取时的摘要与有效范围，截断片段不能替代后续完整读取。
 
 > [!NOTE]
-> TypeScript `MinionSpec` 类型另外支持 `metadata`，但 `org.spawn` / `org.configure` 暴露给模型的 JSON Schema 未列出该字段。
+> TypeScript `MinionSpec` 类型另外支持 `metadata`，但 `spawn` / `configure` 暴露给模型的 JSON Schema 未列出该字段。
 
 ---
 
@@ -63,6 +63,6 @@
 
 ## 4. 快照恢复作用域边界
 
-**注意默认全局恢复与局部恢复的区别**：`org.snapshot` 对整个共享工作区目录抓拍；`org.restore` 默认（`scope:"all"`）会恢复整个共享工作区，**在并行团队中建议传 `scope:"target"` 或显式 `paths`**，仅回滚目标成员触碰的文件而不覆盖并行队友产物。其他并发成员的写入仍无全局 OS 文件锁。
+**注意默认全局恢复与局部恢复的区别**：`snapshot` 对整个共享工作区目录抓拍；`restore` 默认（`scope:"all"`）会恢复整个共享工作区，**在并行团队中建议传 `scope:"target"` 或显式 `paths`**，仅回滚目标成员触碰的文件而不覆盖并行队友产物。其他并发成员的写入仍无全局 OS 文件锁。
 
-`noop` 模式的 `restore` 不修改任何文件，但经 `org.restore` 调用时仍会重置目标历史、发送 `lesson` 并触发 `snapshot.restored` 事件。`git-shadow` 的排除项、保留配额、Git 对象写入与非原子边界详见 [工作区与快照参考](WORKSPACE_SNAPSHOTS.md)。
+`noop` 模式的 `restore` 不修改任何文件，但经 `restore` 能力调用时仍会重置目标历史、发送 `lesson` 并触发 `snapshot.restored` 事件。`git-shadow` 的排除项、保留配额、Git 对象写入与非原子边界详见 [工作区与快照参考](WORKSPACE_SNAPSHOTS.md)。

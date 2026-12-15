@@ -14,11 +14,11 @@ Give a goal to the initial entry node (Root Minion / First Mate), and it decides
 
 ## Core Features
 
-- **Dynamic Crew Orchestration & Delegation**: No hardcoded role pipelines or single-agent pass-through wrappers. Supports atomic crew creation via `org.spawn_team` (shared `brief`, team or individual `seedFiles`, `sharedCapabilities` plus per-member grants, peer links, and `waitFor` dependencies), recursive `delegable` capabilities, `standby` sleep, dependency aggregation (`waitFor` / `waitMode: "all" | "any"`), peer rework loops (`org.send` + `org.wait`), and `stepBack` to sleep at the helm. A member granted `org.complete` can deliver directly without routing the result back through the entry point.
+- **Dynamic Crew Orchestration & Delegation**: No hardcoded role pipelines or single-agent pass-through wrappers. Supports atomic crew creation via `spawn_team` (shared `brief`, team or individual `seedFiles`, `sharedCapabilities` plus per-member grants, peer links, and `waitFor` dependencies), recursive `delegable` capabilities, `standby` sleep, dependency aggregation (`waitFor` / `waitMode: "all" | "any"`), peer rework loops (`send` + `wait`), and `stepBack` to sleep at the helm. A member granted `"user"` contact can reply directly via `send({ to: "user", content })` without routing back through the entry point, and the run converges naturally once all members settle `idle`.
 - **Event-Driven & Low-Overhead Scheduling**: Minions wake only on mailbox messages and consume zero tokens while idle. Preserves static `messages[0]` system prefixes and fixed-stride wire folding for cloud KV prefix caching; **cache hit rates and cost estimates strictly reflect cloud API usage metrics**, with optional cache-weighted token budgets (`cachedInputTokens × 0.2`).
-- **Zero-Copy Isolation & Lightweight Recovery**: Per-minion `writablePaths` boundaries and optimistic concurrency conflict detection (`WorkspaceTracker` CAS), atomic temp-file writes, optional `git-shadow` zero-duplicate-copy snapshots, and objective `AcceptanceGate` checks on `org.complete`.
-- **Multi-Protocol Models & Modular Plugins**: Zero-dependency streaming SSE adapter natively supporting `openai-chat`, `openai-responses`, `anthropic-messages`, and `google-gemini` (mixable per alias inside a single `models` profile, with custom `headers`, thinking parameters, opt-in pricing, and secret redaction), lazy `stdio` / HTTP MCP bridge, on-demand `SKILL.md` skills, and `ClawPlugin` hot-reloading (`/reload`).
-- **Out-of-the-Box TUI, Desktop App & Diagnostics**: Zero-dependency interactive TUI (`inline` conversation stream + `--dashboard` 4-panel view, `/` commands, `@file` completion, `!command` shell shortcuts, multi-line paste folding, `en`/`zh` × `ship`/`plain` packs, and themes), optional **Tauri v2 + React 19 Desktop App** ([desktop/README.md](desktop/README.md)) with visual model profile manager, directory-grouped sessions rail, slash commands, live file diff/preview drawer, and built-in demo, cross-process `resume`, and offline concurrency Gantt reports via `trace --html`.
+- **Zero-Copy Isolation & Lightweight Recovery**: Per-minion `writablePaths` boundaries and optimistic concurrency conflict detection (`WorkspaceTracker` CAS), atomic temp-file writes with fuzzy edit fallback, optional `git-shadow` zero-duplicate-copy snapshots, and programmatic `AcceptanceGate` checks.
+- **Multi-Protocol Models & Modular Plugins**: Zero-dependency streaming SSE adapter natively supporting `openai-chat`, `openai-responses`, `anthropic-messages`, and `google-gemini` (mixable per alias inside a single `models` profile, with live thinking/text streaming deltas, custom `headers`, thinking parameters, opt-in pricing, and secret redaction), lazy `stdio` / HTTP MCP bridge, on-demand `SKILL.md` skills, and `ClawPlugin` hot-reloading (`/reload`).
+- **Out-of-the-Box TUI, Desktop App & Diagnostics**: Zero-dependency interactive TUI (`inline` conversation stream + `--dashboard` 4-panel view, `/` commands, `@file` completion, `!command` shell shortcuts, multi-line paste folding, `en`/`zh` × `ship`/`plain` packs, and themes), optional **Tauri v2 + React 19 Desktop App** ([desktop/README.md](desktop/README.md)) with visual model profile manager, multi-session background runs & directory-grouped sessions rail, 4-room IM chat UI with collapsible live thinking/tool trace cards, slash commands, live file diff/preview drawer, and built-in demo, cross-process `resume`, and offline concurrency Gantt reports via `trace --html`.
 
 ```mermaid
 flowchart TB
@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 138 unit tests
+npm run check    # Run TypeScript typecheck + 150 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
 ```
@@ -90,7 +90,7 @@ Without `--config`, ClawMinions automatically initializes and scans global `~/.c
 ├── settings.json     # Active model profile and plugin / MCP / skill enablement state
 ├── plugins/          # Custom plugins (*.mjs/*.js or subdirectories with tools, commands, and hooks)
 ├── mcp/              # MCP server configs (*.json(c) or mcp.json, supports ${ENV} interpolation)
-└── skills/           # Skills (skills/<name>/SKILL.md, loaded on demand via skill.load or /skill:<name>)
+└── skills/           # Skills (skills/<name>/SKILL.md, loaded on demand via skill or /skill:<name>)
 ```
 
 > Legacy `claw.config.local.json` files are automatically migrated into `models/default.json` and `limits.json` on first run. For scripted or deterministic runs, you can also pass `--config <path>` explicitly (see [claw.config.example.json](claw.config.example.json)) to skip directory auto-discovery.
@@ -142,7 +142,7 @@ Each run records structured events (`events.jsonl`), human-readable logs (`run.l
 ## Current Scope & Limitations
 
 - **CLI / TUI, Tauri Desktop App & TypeScript SDK**: Core package ships CLI/TUI and TypeScript SDK, paired with a standalone **Tauri v2 desktop frontend** under [`desktop/`](desktop/README.md) (communicating with `CliTuiHost` over NDJSON; no standalone hosted browser Web UI server or remote multi-tenant scheduler, while offline concurrency swimlane reports are provided via `trace --html`).
-- **Soft Orchestration Boundaries, Not an OS Sandbox**: Capability grants and `writablePaths` reduce context noise and prevent concurrent write conflicts, but do not replace OS or container isolation; `workspace.shell` and external network side effects cannot be rolled back by file snapshots.
+- **Soft Orchestration Boundaries, Not an OS Sandbox**: Capability grants and `writablePaths` reduce context noise and prevent concurrent write conflicts, but do not replace OS or container isolation; `shell` and external network side effects cannot be rolled back by file snapshots.
 - **4 Native Protocols + Plugin Extensibility**: `OpenAIAdapter` natively supports `openai-chat` (default), `openai-responses`, `anthropic-messages`, and `google-gemini` over HTTP/SSE; custom protocols or external CLI runners can be wired via `ClawPlugin` (`ModelAdapter` / `Runner`).
 
 ---

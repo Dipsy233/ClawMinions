@@ -10,8 +10,8 @@
 | [`src/cli/index.ts`](../../src/cli/index.ts) | `main()` 在交互式 TTY 且未传 `--plain`/`--verbose` 时自动挂载 `launchCliTui`；同时承载 `clawminions watch` 子命令 |
 | [`src/host/index.ts`](../../src/host/index.ts) | 定义 `CliRuntimeBridge` 与 `CliTuiHost`，内置 TUI 与外部插件通过同一宿主契约接入 |
 | [`src/index.ts`](../../src/index.ts) | 根 SDK barrel，重导出 TUI 启动、观察、皮肤解析与主题/头像构建 API |
-| [`tests/tui.test.ts`](../../tests/tui.test.ts) | 6 项测试：主题/头像/覆盖、Store/四面板列宽对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性、inline 滚动区与 `/` 命令、未设置计价与云端缓存提示 |
-| [`tests/cli.test.ts`](../../tests/cli.test.ts) | 含 `CliRuntimeBridge` 异步首帧回放、`replyQuestion`、`continueRun`、`--plugin` 与 `--plain` 降级端到端测试 |
+| [`tests/tui.test.ts`](../../tests/tui.test.ts) | 7 项测试：主题/头像/覆盖、Store/四面板列宽对齐、`watch mock --dump`、四套文案包与 `Phrase` 中立性、inline 滚动区与 `/` 命令、未设置计价与云端缓存提示、实时思考流与原地工具更新及 `ephemeral` 事件过滤 |
+| [`tests/cli.test.ts`](../../tests/cli.test.ts) | 含 `CliRuntimeBridge` 异步首帧回放、`replyQuestion`、`continueRun`、后台多会话切换与按需水合、`--plugin` 与 `--plain` 降级端到端测试 |
 
 核心导出签名：
 
@@ -47,22 +47,22 @@ registerTheme(palette: ThemePalette): void
 |  | [`skin/presets.ts`](../../src/tui/skin/presets.ts) | `BUILTIN_THEMES`（`reef`/`pink`/`yellow`/`green`）、`registerTheme`、漂浮小船动画 `brandFrames`、Unicode/ASCII 字形与 4 种头像预设 |
 |  | [`skin/loader.ts`](../../src/tui/skin/loader.ts) | `loadUserSkinConfig`、`mergeSkinLayers`、`resolveSkin`、`withWords`、`detectCharset`、`saveUserPreference`（支持 `CLAWMINIONS_DIR` 与 `.clawminions/ui.json`） |
 |  | [`i18n/words.ts`](../../src/tui/i18n/words.ts) | `zh`/`en` × `ship`/`plain` 四套展示文案包、`WORD_PACKS`、`buildWords`、`tr`、`parseLanguage`/`parseStyle` |
-| 模型与状态 | [`model/view-model.ts`](../../src/tui/model/view-model.ts) | `RunView`、`Member`、`ConvItem`、`Phrase`（语言无关展示短语）、`GateView`、`SpanView` |
+| 模型与状态 | [`model/view-model.ts`](../../src/tui/model/view-model.ts) | `RunView`、`Member`（含 `liveThink`）、`ConvItem`（含 `think` 与流式工具字段 `callId`/`status`/`toolArgs`/`toolResult`/`exitCode`）、`Phrase`、`GateView`、`SpanView` |
 |  | [`model/tree.ts`](../../src/tui/model/tree.ts) | `buildForest`、`flattenForest`（支持 `all`/`active`/`attention`/`retired` 筛选）、`traceWaitChain`（阻塞链与环检测） |
 |  | [`adapter/raw-event.ts`](../../src/tui/adapter/raw-event.ts) | 事件与模型单价输入契约（`RawEvent`、`Prices`） |
-|  | [`adapter/reduce.ts`](../../src/tui/adapter/reduce.ts) | `reduce(view, event, prices)` 将所有 `RuntimeEvent` 归约为 `RunView`、费用/缓存节省额与语言无关的 `Phrase` |
+|  | [`adapter/reduce.ts`](../../src/tui/adapter/reduce.ts) | `reduce(view, event, prices)` 将 `RuntimeEvent`（含 `model.start`/`model.delta` 思考流与 `tool.start`→`tool.complete`/`tool.error` 原地更新）归约为 `RunView`、费用与 `Phrase` |
 |  | [`adapter/state.ts`](../../src/tui/adapter/state.ts) | `hydrateFromState(view, state)` 从 `state.json` 或 `onPersistState` 快照补全组织、`waitStates`、`touchedByMinion` 与门禁 |
 |  | [`state/store.ts`](../../src/tui/state/store.ts) | 带节流（实时 60ms / `launchCliTui` 50ms / `--dump` 10ms）、`reset`、`setPrices` 与 `flush` 的单向状态容器 |
 | 数据源 | [`source/types.ts`](../../src/tui/source/types.ts) | `RunSource` 统一接口（`start`/`stop` 及待命/回复/追单/插话/模型与预算切换/扩展启停/热重载钩子） |
 |  | [`source/bridge-source.ts`](../../src/tui/source/bridge-source.ts) | `BridgeSource`（`hosted: true`），对接同进程 `CliRuntimeBridge` |
 |  | [`source/telemetry-source.ts`](../../src/tui/source/telemetry-source.ts) | `TelemetrySource`（`hosted: false`），200ms 只读轮询 `.claw/runs/<runId>/events.jsonl` 与 `state.json`，含 `resolveWatchRunDir`/`loadOptionalPrices` |
 |  | [`source/mock-source.ts`](../../src/tui/source/mock-source.ts) | `MockSource` 内置双轮演示剧本（含 `spawn_team`、门禁、写入越界与澄清提问，免 API Key） |
-| 视图与控制器 | [`ui/inline.ts`](../../src/tui/ui/inline.ts) | 默认 `inline` 布局、全套控制 `SLASH_COMMANDS`、`@文件` 补全、`!命令` 执行、`renderInlineTranscript`、`.claw/.style-tip` |
+| 视图与控制器 | [`ui/inline.ts`](../../src/tui/ui/inline.ts) | 默认 `inline` 布局、全套控制 `SLASH_COMMANDS`、`@文件` 补全、`!命令` 执行、`inlineVisible` 过滤 `act`/`think`、`renderInlineTranscript`、`.claw/.style-tip` |
 |  | [`ui/markdown.ts`](../../src/tui/ui/markdown.ts) | 零依赖终端 Markdown 排版器（标题、代码块边框、引用、列表、行内代码与加粗） |
 |  | [`ui/controller.ts`](../../src/tui/ui/controller.ts) | 全屏 `dashboard` 主控制器（`runTuiApp`，支持独立运行与从 `inline` 以 `embedded: true` 浮层打开） |
 |  | [`ui/top-bar.ts`](../../src/tui/ui/top-bar.ts) | 路径优先顶栏（工作区路径、小船图标、轮次 `R2`、运行状态、耗时/费用/预算% 与四页签） |
 |  | [`ui/format.ts`](../../src/tui/ui/format.ts) | `fmtCacheHitPair`（`本轮%/整轮%` 即时/累计双缓存率格式化）、`fmtTps`（最近一次请求输出速率 `t/s`）、成员状态/头像/事实交付印章 `⚑`、大副活动态与单行班子脉搏条 `renderSquadStrip` |
-|  | [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts) | 甲板/对话面板（左侧会话列表宽 ≥82 列时显示，支持树形/活跃排序与连续动作折叠） |
+|  | [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts) | 甲板/对话面板（左侧会话列表宽 ≥82 列时显示，支持树形/活跃排序、思考预览与连续动作折叠） |
 |  | [`ui/tree-panel.ts`](../../src/tui/ui/tree-panel.ts) | 名单/组织面板（成员树、筛选、写域 `writablePaths`、冲突/越界计数、`本轮%/整轮%` 缓存命中与具名 `waitFor` 阻塞链） |
 |  | [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts) | 统计面板（用时/产出/花费分组、最近请求 `t/s` 速率、`本轮%/整轮%` 双缓存命中率、未设置单价提示 `未设置`、ASCII/Unicode 并发泳道、按模型分档汇总与云端 KV 缓存健康度） |
 |  | [`ui/diff-panel.ts`](../../src/tui/ui/diff-panel.ts) | 船舱/文件面板（异步缓存 `git diff --no-color --unified=3`，无 git 差异时预览文件前 120 行，最多 300 行） |
@@ -76,7 +76,7 @@ registerTheme(palette: ThemePalette): void
 
 - `useTui = Boolean((mainOptions.isTTY ?? (stdin.isTTY && stdout.isTTY)) && !plain && !verbose)`。
 - `useTui` 为 `true` 时，CLI 在 `runtime.start()` 前启动 `activeTuiHost(bridge)`（优先级：`mainOptions.tui` → 插件 `pluginRegistry.tuiHost` → 内置 `launchCliTui(bridge, cliSkinOverrides)`）。
-- `CliRuntimeBridge` 在 TUI 订阅前通过 `earlyTuiEvents` 缓存帧 0 事件（如 `runtime.start` 与根 `minion.spawn`），待 `onEvent` 首次注册时一次性回放；`onPersistState` 在首次订阅 `onState` 且已有 `latestPersistedState` 时立即同步推送当前状态。
+- `CliRuntimeBridge` 在 TUI 订阅前通过 `earlyTuiEvents` 缓存帧 0 事件（如 `runtime.start` 与根 `minion.spawn`），待 `onEvent` 首次注册时一次性回放；`onPersistState` 在首次订阅 `onState` 且已有 `latestPersistedState` 时立即同步推送当前状态；切换会话（`/resume` / `/new`）时将旧会话保留在内存 `liveSessions` 中继续运行（通过 `listActiveRunIds`、`onActiveRunsChange`、`getSessionReplayEvents`、`stopSession` 对接桌面端与交互切换）。
 - 非 TTY 子进程、传入 `--plain`（或 `--plain=true|1`）或 `--verbose`（或 `--verbose=true|1`）时，自动退化为静默纯文本 CLI。
 - 当 TUI 退出（`await tuiPromise` 返回）时，CLI 调用 `activeRuntime.stop('Interrupted by user')` 等待活跃 turn 收尾，并在 `finally` 中写入 `summary.json`、打印 `Summary` / `Log` / `State` 三行摘要。
 
@@ -105,7 +105,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
 ### 4.1 默认 `inline` 布局（`src/tui/ui/inline.ts`）
 
 - **输入与历史**：光标前的可见区域按字素逆向计算，不会在左侧省略号处拆开 emoji。历史记录保存提交正文而非粘贴占位符；调回历史时重新折叠长内容，返回草稿时恢复草稿自己的粘贴内容。
-- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏（显示状态、耗时、费用、预算%、最近一次请求输出速率 `t/s` 与云端缓存命中率）。
+- **滚动区与底部重绘分离**：`renderInlineItem` 将用户输入、提问（`ask`）、汇报进度（`notify`）、最终交付（`deliver`）、成员间消息摘要（`msg`）、系统/告警/错误输出写入终端正常滚动区（其中提问、进展与交付正文经 `ui/markdown.ts` 进行零依赖终端 Markdown 排版）；高噪音的逐个工具动作（`act`）与流式思考（`think`）经 `inlineVisible` 过滤不刷入滚动区，而是在 `running` 期间于底部动态挂载一行紧凑的「小队实时脉搏」（`renderSquadStrip`），完工即收起。底部原地重绘候选菜单、分隔线、输入行（硬件光标停在输入位以适配中文 IME；多行大段粘贴自动折叠为 `[paste #1 +N lines]` 并在提交时完整还原；空闲时 `↑`/`↓` 翻阅输入历史；输入 `@` 搜索补全工作区文件路径；以 `!` 开头快捷执行工作区命令）和单行状态栏（显示状态、耗时、费用、预算%、最近一次请求输出速率 `t/s` 与云端缓存命中率）。
 - **输入与状态行为**：
   - `idle`（零参数待命进入）：回车调用 `source.startGoal` 启动首轮任务（首帧前不创建 `.claw/runs/` 空目录）；
   - `waiting`（待回复澄清）：回车调用 `source.reply` 提交答复；
@@ -151,7 +151,7 @@ node dist/cli/index.js watch [runDir|latest|mock] [options]
   - `chat`：`↑`/`↓` 切换会话（`root` / `group` / 成员）、`PageUp`/`PageDown` 滚屏、`g`/`G` 跳顶/回底、`o` 切换侧栏排序（`tree` / `activity`）、`f` 折叠/展开连续动作；
   - `tree`：`↑`/`↓` 移动光标、`←`/`→` 折叠/展开子树、`Enter` 跳转对应成员对话、`t` 切换子树聚合统计、`f` 轮换筛选（`all`/`active`/`attention`/`retired`）；
   - `diff`：`↑`/`↓` 切换已改动文件、`PageUp`/`PageDown` 滚动 diff 预览。
-- **事实展示原则**：不在成员名旁根据授权猜测角色印章，仅在真正调用 `org.complete` 的 `deliveryActorId` 旁标记 `⚑`；`stepBack` 后初始成员状态显示为「掌舵 / at helm」。
+- **事实展示原则**：不在成员名旁根据授权猜测角色印章，仅在真正交付的 `deliveryActorId` 旁标记 `⚑`；`stepBack` 后初始成员状态显示为「掌舵 / at helm」。
 
 ## 5. 皮肤、主题、头像与多语言文案包
 

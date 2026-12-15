@@ -64,12 +64,17 @@ interface OpenAIAdapterOptions {
   requestTimeoutMs?: number;
   streamIdleTimeoutMs?: number;
 }
+interface ModelStreamDelta {
+  kind: 'thinking' | 'text';
+  text: string;
+}
 interface ModelRequest {
   model: string;                 // 用户配置的模型别名，不是 provider 的模型 ID
   messages: ChatMessage[];
   capabilities: CapabilityDefinition[];
   signal?: AbortSignal;
   onRetry?(info: ModelRetryInfo): void;
+  onDelta?(delta: ModelStreamDelta): void;
 }
 interface ModelResponse { message: ChatMessage; usage: Usage; attempts?: number; requestBytes?: number; ttftMs?: number }
 interface Usage {
@@ -176,7 +181,7 @@ interface RunnerResult { compact?: CompactState | null; text?: string; history?:
 
 ### 2.3 各协议请求体、思考参数与 wire 工具名
 
-发送 `POST`，默认启用 SSE 流式（`stream` 默认为 `true`；传 `stream: false` 走非流式 JSON，若响应仍为 `text/event-stream` 或以 `event:`/`data:` 开头亦可自动重组 SSE）。`requestOptions` 中的 provider 专有字段会原样合并到请求体：
+发送 `POST`，默认启用 SSE 流式（`stream` 默认为 `true`；传 `stream: false` 走非流式 JSON，若响应仍为 `text/event-stream` 或以 `event:`/`data:` 开头亦可自动重组 SSE），四种协议均在收到文本与推理分片时触发可选 `request.onDelta({ kind, text })`。`requestOptions` 中的 provider 专有字段会原样合并到请求体：
 
 - **`openai-chat`**：发送 `{model, messages, stream}`（流式附 `stream_options: { include_usage: true }`，配置 `maxTokens` 且未指定 `max_tokens`/`max_completion_tokens` 时设 `max_tokens`）；工具格式为 `[{type:'function', function:{name, description, parameters}}]` + `tool_choice:'auto'`；`thinkingLevel` 默认写入 `thinkingField ?? 'reasoning_effort'`；本轮 assistant `reasoningContent` 以 `reasoning_content` 回传。
 - **`openai-responses`**：发送 `{model, input, stream, store: false}`（可通过 `requestOptions.store` 覆盖；`maxTokens` 映射为 `max_output_tokens`）；工具采用扁平声明 `[{type:'function', name, description, parameters, strict: false}]`（显式设 `strict: false` 以避免 Responses 端点默认启用严格模式强制填充全部可选字段）；工具调用/结果映射为 `function_call` 与 `function_call_output`；`thinkingLevel` 默认映射为 `reasoning: { effort: thinkingLevel, summary: 'auto' }`（配置 `thinkingField` 时按指定字段名写入），并在同一轮工具步内重放带 `encrypted_content`/`summary` 的 `reasoning` 项。
@@ -240,7 +245,7 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 单成员历史默认折叠阈值为 **200,000 字符**；适配器提供 `contextWindowTokens` 时使用 `max(16000, floor(contextWindowTokens × 2.2))`。超过阈值后，`compactWireHistory` 在 wire 侧将较早的大段 `tool` 返回与大写入参数（≥ 1,200 字符）折叠为头尾摘要，并采用**固定步长（`WIRE_FOLD_STRIDE = 16`）**分块推进折叠水位，保留最近 6 条完整消息且不破坏 `tool_call_id` 配对与持久化历史，避免过早折叠或滑动窗口改写中间消息击穿云端 KV Prefix Cache。
 
-在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`workspace.read` 保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时尝试激进折叠或深度压缩，只有缩小后且步骤允许才重试一次。
+在同一次唤醒内，重复调用只读工具仍会执行。若参数和返回正文均相同、成功结果超过 1,200 字符且原结果和重复结果均未折叠，请求仅携带原调用 ID 引用、重复提示及动态状态。`read`（`workspace.read`）保持自身 Delta Read 与 `force` 语义。持久化历史不做此替换。遇 `context_length` 时尝试激进折叠或深度压缩，只有缩小后且步骤允许才重试一次。
 
 [Compact](../design/COMPACT.md) 在日常折叠后按成员触发。`compact.thresholdPercent` 默认 90，按 `contextWindowTokens` 算出的水位与扣除 `ModelAdapter.outputReserveTokens?` 的窗口取较低值。`compact.maxRequests` 可独立启用按成功回复次数触发。`ModelRequest.summaryTokens` 控制无工具摘要的输出额度。摘要状态随 `RunnerResult.compact` 和 `checkpoint` 保存。调用 `runner.setCompactConfig(config)` 可热更新压缩配置，自成员下一次唤醒起生效（当前正在执行的唤醒保持原有策略）。
 
@@ -248,16 +253,16 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 
 ### 4.2 模型→工具→结果
 
-每个 step 代表**一次模型请求**，不代表一个工具。单次响应可能要求多个工具，采用**有界只读并发 + 写操作屏障**执行：同一回复中连续的 `readOnly: true` 工具调用（如多个 `workspace.read`/`search`/`list`、`org.list`/`diff`）在 `maxReadConcurrency`（默认 `8`）上限内并发执行，遇到写或组织变更调用自然作为顺序屏障，最终结果仍按原始 `toolCallId` 顺序写回历史。每步完成后调用 `context.checkpoint?.(history, text)` 持久化中间进度：
+每个 step 代表**一次模型请求**，不代表一个工具。单次响应可能要求多个工具，采用**有界只读并发 + 写操作屏障**执行：同一回复中连续的 `readOnly: true` 工具调用（如多个 `read`/`search`/`ls`、`members`/`diff`）在 `maxReadConcurrency`（默认 `8`）上限内并发执行，遇到写或组织变更调用自然作为顺序屏障，最终结果仍按原始 `toolCallId` 顺序写回历史。每步完成后调用 `context.checkpoint?.(history, text)` 持久化中间进度：
 
-1. 调用 adapter，累加 response usage，并发出 `model.complete`。
+1. 发出带 `ephemeral: true` 的 `model.start` 并调用 adapter（流式分片经节流缓冲为 `ephemeral: true` 的 `model.delta`），收到响应后累加 usage 并发出 `model.complete`。
 2. adapter 返回的 message 须为 assistant，否则抛错（自定义 adapter 应遵守完整类型/有效调用协议）。复制并追加 assistant message；非 null content 更新最终 `text`，后续 null 不清空已有 text。
-3. 无工具调用即发 `runner.yield(reason='model_done')` 并返回。这只是结束本次 wake，**不会自动调用 org.complete**；任务是否最终交付由能力调用和 Runtime 决定。
+3. 无工具调用即发 `runner.yield(reason='model_done')` 并返回。这只是结束本次 wake，**不会自动向 `"user"` 发信或触发 `complete`**；任务交付由向 `"user"` 发送 `send`（或程序级 `complete`）决定。
 4. 每个工具先检查 signal 与当前授权，再 `JSON.parse(arguments)`；若原生解析失败，先尝试零依赖 `repairJsonArguments`（修复长字符串内裸双引号、未转义换行/制表符与尾随逗号），要求结果为非 null、非数组 object；不执行通用 JSON Schema 校验，参数细节由 capability 负责。
 5. 调用 `context.invoke(name,args)`；将结果追加为 `role:'tool'`、匹配原 `toolCallId` 的消息，再进入下一次模型请求。
 6. 未授权、非法 JSON、非 object 参数、invoke 异常、结果 JSON 序列化异常均转成工具反馈 `{error,tool}`，发 `tool.error`，不直接中止循环。同一工具连续报错 2 次自动附纠偏提示；连续全报错步数达到上限触发 `runner.yield(reason='error_loop')` 暂停 wake。任意 invoke 异常只保留其错误文本，错误并不代表副作用必然没有发生。
 
-预算告警生效后，新返回且已标明 `truncated: true` 的 `workspace.shell` 结果在本次唤醒的请求中使用短预览：`stdout`、`stderr` 各自超过 3200 字符时保留首尾各 1500 字符和省略标记。仅在更短时替换，保留元数据和运行时追加状态，不追溯修改告警前的结果、未截断的输出或落盘历史。
+预算告警生效后，新返回且已标明 `truncated: true` 的 `shell`（`workspace.shell`）结果在本次唤醒的请求中使用短预览：`stdout`、`stderr` 各自超过 3200 字符时保留首尾各 1500 字符和省略标记。仅在更短时替换，保留元数据和运行时追加状态，不追溯修改告警前的结果、未截断的输出或落盘历史。
 
 字符串结果原样使用，其他值 `JSON.stringify`，undefined 等无序列化结果转 `'null'`。超 **32000 字符**保留前后各 16000 字符并插入截断说明，实际返回长度会略大于 32000；错误反馈也走同一截断。此措施只约束进入对话的结果长度，不是通用序列化内存上限；workspace 工具另有收集侧限额。
 
@@ -275,11 +280,11 @@ runner **不持有跨 wake 或跨角色缓存**。入口复制 `context.history`
 | 工具执行中取消 | signal 经 context 传给 capability；须由工具合作响应。已完成工具可能仍发 tool.complete，之后停止继续调用模型 |
 | 已取消但 adapter 成功返回 | 仍处理成功 response 与 usage；工具全部按取消反馈配齐，然后返回 |
 
-adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `org.send` 内容仍可在事件里找到。
+adapter 把 signal 传给 native fetch，并有单次请求超时（2.4）；runner 不为任意不响应 signal 的第三方 adapter/invoke 强制加 Promise.race，因此取消是**合作式**的。被中断后未执行的工具调用发 `tool.skipped`（含前 1000 字符参数），所以未发出的 `send` 内容仍可在事件里找到。
 
-默认入口提示词要求限定变更范围，依据剩余工作权衡并行收益与新上下文和交接成本。共享约束放入 `brief`，稳定资料可用团队级或个人 `seedFiles` 预载，个人指令简述预期结果。可建队的成员收到去重的容量快照；快照独立于低预算预警，不会提前触发 Shell 结果缩短。成员共享工作区而非模型上下文。`org.complete` 是整个目标的最终交付，子任务可用无工具回复解除同伴等待。
+默认入口提示词要求限定变更范围，依据剩余工作权衡并行收益与新上下文和交接成本。共享约束放入 `brief`，稳定资料可用团队级或个人 `seedFiles` 预载，个人指令简述预期结果。可建队的成员收到去重的容量快照；快照独立于低预算预警，不会提前触发 Shell 结果缩短。成员共享工作区而非模型上下文。向 `"user"` 发送 `send({ to: "user", content })` 后全员自然归于 `idle` 即完成交付，子任务可用无工具回复或 `send` 解除同伴等待。
 
-每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的协调节点、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。单人成员创建、批量组队、重配、等待、快照与恢复等说明分别按可用工具生成。仅有 `org.wait` 也能看到未读回复规则；不再假定没有 Shell 的成员一定需要写文件。`stepBack` 只让调用者休眠，不能代替成员的显式交付授权。
+每次请求的 system 消息都由 `buildSystemPrompt` 按成员当前持有的能力子集自动注入对应通用协议（无相关能力时不增加提示词噪音），对任意层级的协调节点、二级管理者与一线成员均自动生效，不依赖上级或用户提示词重复抄写机制说明。单人成员创建、批量组队、重配、等待、快照与恢复等说明分别按可用工具生成。仅有 `wait` 也能看到未读回复规则；不再假定没有 Shell 的成员一定需要写文件。`stepBack` 只让调用者休眠，不能代替 `"user"` 联系权。
 
 Runtime 的 ask_user/complete 会取消活动 wake；runner 返回部分用量与协议有效历史。resetHistory 则清除目标历史/旧 inbox、增加 revision、取消目标 wake，再排入一条 lesson 唤醒；即使旧 runner 返回历史，Runtime 也依据 revision 丢弃旧历史，避免污染重试。runner 自身不做快照恢复或 revision 管理。
 
@@ -289,14 +294,16 @@ runner 发出的事件都含 `minionId`、`model`；耗时来自 `performance.no
 
 | type | 顶层字段 | data |
 | --- | --- | --- |
-| `model.complete` | durationMs, usage, 请求开始时的 model | step（1 起）；toolCount；promptCharacters；toolDescriptionCharacters；requestBytes、attempts（adapter 提供时） |
-| `model.retry` | 请求开始时的 model | attempt, maxRetries, delayMs, error（前 500 字符）, status?, kind?（`rate_limit`\|`timeout`\|`stream_idle`\|`connection`\|`length`\|`auth`\|`quota`\|`upstream`） |
-| `model.error` | durationMs, usage?, 请求开始时的 model | error, aborted, status?, kind? |
-| `tool.start` | 无 | name, toolCallId, arguments（前 300 字符）, target?（如 `path:start-end` / `command` 等简短目标） |
-| `tool.complete` | durationMs | name, toolCallId, arguments（前 300 字符）, target?, jsonRepaired? |
-| `tool.error` | durationMs | name, toolCallId, arguments（前 300 字符）, error, aborted |
-| `tool.skipped` | 无 | name, toolCallId, arguments（前 1000 字符） |
-| `runner.yield` | 无额外顶层指标 | reason（model_done/aborted/max_steps/stalled/error_loop/stepped_back/yieldRequested 给出的原因）, steps |
+| `model.start` | `ephemeral: true`，请求开始时的 `model` | `step`（1 起），`requestId` |
+| `model.delta` | `ephemeral: true`，请求开始时的 `model` | `step`（1 起），`requestId`，`kind`（`'thinking'`\|`'text'`），`delta`（75ms / 240 字符节流缓冲，首帧或类型切换立即刷出） |
+| `model.complete` | `durationMs`, `usage`, 请求开始时的 `model` | `step`（1 起）；`requestId`；`toolCount`；`promptCharacters`；`toolDescriptionCharacters`；`reasoning?`（前 6000 字符）；`contentPreview?`（前 4000 字符）；`requestBytes`、`attempts`（adapter 提供时） |
+| `model.retry` | 请求开始时的 `model` | `attempt`, `maxRetries`, `delayMs`, `error`（前 500 字符）, `status?`, `kind?`（`rate_limit`\|`timeout`\|`stream_idle`\|`connection`\|`length`\|`auth`\|`quota`\|`upstream`） |
+| `model.error` | `durationMs`, `usage?`, 请求开始时的 `model` | `requestId`, `error`, `aborted`, `status?`, `kind?` |
+| `tool.start` | 无 | `name`, `toolCallId`, `arguments`（前 1200 字符）, `target?`（如 `path:start-end` / `command` 等简短目标） |
+| `tool.complete` | `durationMs` | `name`, `toolCallId`, `arguments`（前 1200 字符）, `resultPreview`, `exitCode?`（仅 `shell`）, `target?`, `jsonRepaired?` |
+| `tool.error` | `durationMs` | `name`, `toolCallId`, `arguments`（前 1200 字符）, `error`, `aborted` |
+| `tool.skipped` | 无 | `name`, `toolCallId`, `arguments`（前 1000 字符） |
+| `runner.yield` | 无额外顶层指标 | `reason`（model_done/aborted/max_steps/stalled/error_loop/stepped_back/yieldRequested 给出的原因）, `steps` |
 
 `runner.yield(reason='aborted')` 只出现在已返回无工具 assistant 且此时 signal 已取消的分支；多数取消路径直接返回，**不保证每次 wake 都有 runner.yield**。工具事件用发事件时当前 alias，不保证等于此前模型请求 alias。
 
@@ -359,7 +366,7 @@ class OneWakeRunner implements Runner {
 | [tests/recovery.test.ts](../../tests/recovery.test.ts) | Runner 返回 error 后成员 failed、只通知直接上级、收到消息后带原历史重试；唤醒内实时预警与中途 checkpoint；`waitFor`/`waitMode`/`spawn_team`/跨进程 `hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
 | [tests/composition.test.ts](../../tests/composition.test.ts) | 真实 LlmRunner + Runtime 澄清取消保留 tool ID 配对；账本 usage/缓存/推理 Token 聚合、`seedFiles`/`buildModelHints`、`bundle` 延迟激活、`trace` 分析、`writablePaths` 与 `AcceptanceGate` |
 | [tests/runtime.test.ts](../../tests/runtime.test.ts) — history reset / configuration / partial usage / model alias | revision 丢弃旧历史、live context、失败后已用 token 保留、事件与 aggregate 不双算、调用中换 alias 不污染模型事件 |
-| [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI 运行两次→配置→adapter→workspace.write→org.complete→各自 run 目录的 state/ledger；缺别名凭据变量时退出 1 且不创建 `.claw` |
+| [tests/cli.test.ts](../../tests/cli.test.ts) — built CLI local HTTP | 编译后 CLI 运行两次→配置→adapter→`write`→`send({ to: "user" })`→各自 run 目录的 state/ledger；缺别名凭据变量时退出 1 且不创建 `.claw` |
 
 > [!IMPORTANT]
 > 仓库内本地 fake OpenAI-compatible HTTP 服务验证的是网络协议与完整装配；真实模型端到端效果需在外部真实端点环境中独立验证（见 [实验与黑盒测试说明](../../experiments/README.md#4-外部真实模型黑盒回归占位指引)），不同兼容网关与模型的行为仍以实际端点为准。
