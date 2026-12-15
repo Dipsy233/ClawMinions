@@ -1113,12 +1113,18 @@ export class Runtime implements RuntimePort {
   /**
    * Continue a hydrated (or completed/stopped/waiting) runtime:
    * - waiting: answers askingActor and wakes interrupted peers (requires input);
-   * - completed: starts a multi-turn user follow-up on root with full team context intact (requires input);
-   * - stopped: lifts budgets if overrides raise them and continues queued work or nudges root.
+   * - completed: starts a follow-up on targetId, the last responder, or root (requires input);
+   * - stopped: lifts budgets if overrides raise them and continues queued work or nudges the reply target.
+   * Explicit targets are unavailable during a waiting question pause; use resume to answer it.
    */
-  async continueRun(input?: string, overrides: { maxTokens?: number; maxTurns?: number; resumedFrom?: string } = {}): Promise<RuntimeResult> {
+  async continueRun(input?: string, overrides: { maxTokens?: number; maxTurns?: number; resumedFrom?: string; targetId?: string } = {}): Promise<RuntimeResult> {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.driving) await this.driving;
+    // Resolve user-selected recipients before mutating budgets or opening a new turn.
+    const explicitTarget = overrides.targetId === undefined ? undefined : this.liveActor(overrides.targetId).minion.id;
+    if (this.phase === 'waiting' && explicitTarget !== undefined) {
+      throw new Error('Cannot target a minion while runtime is waiting for user input; use resume to answer the pending question');
+    }
     if (overrides.maxTokens !== undefined) {
       if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 0) throw new Error('maxTokens must be a nonnegative integer (0 = unlimited)');
       this.limits.maxTokens = overrides.maxTokens;
@@ -1167,9 +1173,9 @@ export class Runtime implements RuntimePort {
     if (previousPhase === 'completed') this.userMessages = [];
     const trimmedInput = input?.trim();
     if (trimmedInput) this.goal = trimmedInput;
-    const replyTarget = (this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
+    const replyTarget = explicitTarget ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
       ? this.lastUserResponder
-      : this.root;
+      : this.root);
     this.emit({
       type: 'runtime.start',
       minionId: replyTarget,
@@ -1183,7 +1189,7 @@ export class Runtime implements RuntimePort {
     const hasPending = [...this.actors.values()].some(a => a.minion.status !== 'retired' && !a.suspended && this.mail.pending(a.minion.id) > 0);
     if (trimmedInput) {
       this.enqueue('user', replyTarget, trimmedInput);
-    } else if (!hasPending) {
+    } else if (explicitTarget !== undefined || !hasPending) {
       this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
     }
     this.emit({ type: 'runtime.resume', minionId: replyTarget, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });

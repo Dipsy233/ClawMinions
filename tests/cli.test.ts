@@ -399,3 +399,41 @@ test('multi-session switching keeps background sessions running and hydrates his
   assert.equal(dirsBeforeLazySwitch, 2);
   assert.equal(dirsAfterLazySwitch, 2);
 });
+
+test('CLI bridge forwards continueRun targetId to a completed warm member and explicit root', { timeout: 30000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-cli-target-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const pluginFile = join(dir, 'routing-plugin.mjs');
+  await writeFile(pluginFile, `export default api => {
+    api.setRunner(() => ({ async run(ctx) {
+      const content = ctx.messages.at(-1)?.content;
+      if (content === 'boot') {
+        await ctx.invoke('org.spawn', { name: 'recipient', model: 'fast', instructions: 'stand by', start: 'standby', contacts: ['user'], capabilities: ['org.send'] });
+      }
+      await ctx.invoke('org.send', { to: 'user', content: ctx.minion.name + ': ' + content });
+      return {};
+    }}));
+  };`);
+  const configPath = join(dir, 'config.json');
+  await writeFile(configPath, JSON.stringify({ defaultModel: 'fast', models: { fast: { model: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' } }, snapshot: 'noop' }));
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+  const outputs: unknown[] = [];
+  const code = await main(['--config', configPath, '--workspace', dir, '--plugin', pluginFile, 'boot'], {
+    isTTY: true,
+    tui: async bridge => {
+      let resolveDone!: () => void;
+      let rejectDone!: (error: unknown) => void;
+      const done = new Promise<void>((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
+      const unsubscribe = bridge.onEvent(event => {
+        if (event.type !== 'runtime.complete') return;
+        outputs.push(event.data?.output);
+        if (outputs.length === 1) void bridge.continueRun('private note', { targetId: 'minion-1' }).catch(rejectDone);
+        else if (outputs.length === 2) void bridge.continueRun('root note', { targetId: 'minion-0' }).catch(rejectDone);
+        else resolveDone();
+      });
+      try { await done; } finally { unsubscribe(); }
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(outputs, ['orchestrator: boot', 'recipient: private note', 'orchestrator: root note']);
+});

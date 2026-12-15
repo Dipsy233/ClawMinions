@@ -92,8 +92,8 @@ export interface CliRuntimeBridge {
   onState(listener: (state: Record<string, unknown>) => void): () => void;
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
   replyQuestion(answer: string): Promise<void>;
-  /** Start a follow-up goal on a completed (or budget-stopped) warm organization. */
-  continueRun(followUp: string, overrides?: { maxTokens?: number }): Promise<void>;
+  /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
+  continueRun(followUp: string, overrides?: { maxTokens?: number; targetId?: string }): Promise<void>;
   /** Queue a non-preemptive user note to a live minion (defaults to rootId) while running. */
   sendFromUser(content: string, targetId?: string): void;
   /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C). */

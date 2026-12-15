@@ -1279,6 +1279,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           continueRun: async (followUp, overrides) => {
             const session = await ensureHydratedActiveSession();
             if (!session) {
+              if (overrides?.targetId !== undefined) throw new Error('Cannot target a minion before a run has started');
               await launchFreshGoal(followUp);
               return;
             }

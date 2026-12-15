@@ -664,6 +664,9 @@ test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token
       },
     },
   });
+  const waitingLimits = hydratedWait.getLimits();
+  await assert.rejects(hydratedWait.continueRun('Chinese', { targetId: 'minion-1', maxTokens: 200 }), /waiting for user input; use resume/);
+  assert.deepEqual(hydratedWait.getLimits(), waitingLimits, 'targeted messages must not alter a pending question pause');
   const waitDone = await hydratedWait.continueRun('Chinese');
   assert.equal(waitDone.status, 'completed');
   assert.equal(waitDone.output, 'done in Chinese');

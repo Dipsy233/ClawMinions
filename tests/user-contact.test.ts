@@ -141,3 +141,86 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
   assert.equal(deniedSend, true);
   assert.equal(deniedShare, true);
 });
+
+test('continueRun targets only the selected warm member, including root, in completed/stopped and hydrated runs', async () => {
+  for (const phase of ['completed', 'stopped'] as const) {
+    for (const hydrate of [false, true]) {
+      const caps = createOrgCapabilities();
+      const deliveries: Array<{ id: string; content: string }> = [];
+      const events: RuntimeEvent[] = [];
+      let savedState: JsonObject = {};
+      let runtime!: Runtime;
+      const runner: Runner = {
+        async run(ctx) {
+          const message = ctx.messages.at(-1)!;
+          if (message.content === 'boot') {
+            await ctx.invoke('org.spawn_team', {
+              sharedCapabilities: ['org.send'],
+              members: ['recipient', 'bystander'].map(name => ({
+                name, model: 'm', instructions: 'stand by', start: 'standby', contacts: ['user'],
+              })),
+            });
+            await ctx.invoke('org.send', { to: 'user', content: 'ready' });
+            if (phase === 'stopped') runtime.stop('test checkpoint');
+          } else {
+            deliveries.push({ id: ctx.minion.id, content: message.content });
+            await ctx.invoke('org.send', { to: 'user', content: `${ctx.minion.name}: ${message.content}` });
+          }
+          return {};
+        },
+      };
+      const options = {
+        workspace: process.cwd(), runner, capabilities: caps,
+        telemetry: { emit: (event: RuntimeEvent) => events.push(event) },
+        persistState: (state: JsonObject) => { savedState = state; },
+      };
+      runtime = new Runtime(options);
+      await runtime.start({
+        name: 'orchestrator', instructions: 'root', model: 'm', initialMessage: 'boot',
+        capabilities: caps.map(c => ({ name: c.name, delegable: true })),
+      });
+      assert.equal((await runtime.run()).status, phase);
+      if (hydrate) runtime = Runtime.hydrate(savedState, options);
+      const rootId = runtime.rootId;
+      const recipientId = runtime.list().find(m => m.name === 'recipient')!.id;
+      events.length = 0;
+      assert.equal((await runtime.continueRun('direct message', { targetId: recipientId })).output, 'recipient: direct message');
+      assert.deepEqual(deliveries, [{ id: recipientId, content: 'direct message' }]);
+      assert.ok(events.filter(e => e.type === 'runtime.start' || e.type === 'runtime.resume').every(e => e.minionId === recipientId));
+      assert.deepEqual(events.filter(e => e.type === 'minion.wake').map(e => e.minionId), [recipientId]);
+      assert.equal((await runtime.continueRun('default reply')).output, 'recipient: default reply', 'omitting target preserves the last-responder default');
+      assert.equal((await runtime.continueRun('root message', { targetId: rootId })).output, 'orchestrator: root message', 'explicit root must override the last responder');
+      assert.deepEqual(deliveries.map(d => d.id), [recipientId, recipientId, rootId]);
+    }
+  }
+});
+
+test('continueRun rejects unknown/retired targets before changing the run', async () => {
+  const caps = createOrgCapabilities();
+  let savedState: JsonObject = {};
+  let runtime!: Runtime;
+  const runner: Runner = {
+    async run(ctx) {
+      if (ctx.messages.some(m => m.content === 'boot')) {
+        const retired = await runtime.spawn(ctx.minion.id, {
+          name: 'retired-member', instructions: 'retire', model: 'm', capabilities: [], start: 'standby',
+        });
+        await runtime.retire(ctx.minion.id, retired.id);
+        ctx.emit({ type: 'model.complete', usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } });
+      }
+      await ctx.invoke('org.send', { to: 'user', content: 'ready' });
+      return {};
+    },
+  };
+  const options = { workspace: process.cwd(), runner, capabilities: caps, limits: { maxTokens: 20 }, persistState: (state: JsonObject) => { savedState = state; } };
+  runtime = new Runtime(options);
+  await runtime.start({ name: 'orchestrator', instructions: 'root', model: 'm', initialMessage: 'boot', capabilities: caps.map(c => ({ name: c.name, delegable: true })) });
+  assert.equal((await runtime.run()).status, 'completed');
+  const checkpoint = structuredClone(savedState);
+  const limits = runtime.getLimits();
+  await assert.rejects(runtime.continueRun('lost?', { targetId: 'missing', maxTokens: 200 }), /Unknown minion/);
+  await assert.rejects(runtime.continueRun('lost?', { targetId: 'minion-1', maxTokens: 200 }), /Minion is retired/);
+  assert.deepEqual(runtime.getLimits(), limits);
+  assert.deepEqual(savedState, checkpoint);
+
+});

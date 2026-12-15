@@ -53,6 +53,8 @@ new Runtime({
 - **`stopped` 续跑**：支持通过 `options.maxTokens` 提高预算后继续推进；
 - **`completed` 多轮续写**：面向新一轮用户目标开启本轮独立的 `maxTokens`/`maxTurns` 预算窗口、重置 `acceptanceGate`，同时保留存活成员热上下文与 `touchedByMinion` 文件归属。
 
+`continueRun` 与宿主 `CliRuntimeBridge.continueRun` 的 options/overrides 接受可选 `targetId`：在 `completed` / `stopped` 时，用户消息只投递给指定存活成员（也可显式指定根成员），其余休眠成员不会因此被唤醒；已有排队工作仍按原调度规则执行。省略 `targetId` 时保留回原答复者、否则回根成员的默认行为。目标沿用成员 ID / 唯一存活名称解析，未知或退役目标在修改预算和运行状态前报错；尚未启动组织时宿主拒绝指定目标。`waiting` 是原 `askUser` 的全局提问暂停，显式定向消息会报错，需先通过 `resume` / `replyQuestion` 或不带目标的 `continueRun` 回答原提问。
+
 ## 信箱、连接、等待拓扑与并发
 
 `Mailboxes` 为每个 minion（以及外部保留端点 `USER_CONTACT_ID = 'user'`）保存 FIFO 队列和双向连接集合。组织操作中的成员引用均支持按 ID 或唯一存活 `name` 解析（未知成员报错自动附带当前存活成员名单）。`start()` 启动时自动连通根成员与 `"user"`；`connect` 与 `contacts: ["user"]` 可将 `"user"` 转授给任意成员；`send` 只有发送者持有 `send` 且两端已连接才成功（未连通报错附带自身 `contacts`；向 `"user"` 发信发出 `user.message` 且不强行取消进行中队友；全员归于 `idle` 且至少发过一条 `"user"` 消息时自然收敛完成）。收到本轮执行中的消息只入队，绝不重入同一 minion；wake 结束后下一轮消费。新增消息会唤醒 drive，使其他 minion 在并发槽空闲时立即运行。
