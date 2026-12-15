@@ -25,9 +25,11 @@ export interface SessionRailProps {
   view: RunView;
   activeWorkspace: string;
   groups: WorkspaceRunGroup[];
+  runningRunIds: string[];
   tauriAvailable: boolean;
   onNewSessionInWorkspace: (workspace: string) => void;
-  onSelectSession: (workspace: string, runIdOrDir: string) => void;
+  onSelectSession: (workspace: string, runIdOrDir: string, runId?: string) => void;
+  onDeleteSession: (workspace: string, runId: string, directory?: string) => void;
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspace: string) => void;
   onRefreshGroups: () => void;
@@ -38,17 +40,33 @@ export function SessionRail({
   view,
   activeWorkspace,
   groups,
+  runningRunIds,
   tauriAvailable,
   onNewSessionInWorkspace,
   onSelectSession,
+  onDeleteSession,
   onAddWorkspace,
   onRemoveWorkspace,
   onRefreshGroups,
 }: SessionRailProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const runningSet = new Set(runningRunIds);
 
   const toggleGroup = (ws: string) => {
     setCollapsed((prev) => ({ ...prev, [ws]: !prev[ws] }));
+  };
+
+  const requestDelete = (key: string, ws: string, runId: string, directory?: string) => {
+    if (confirmDeleteKey === key) {
+      setConfirmDeleteKey(null);
+      onDeleteSession(ws, runId, directory);
+      return;
+    }
+    setConfirmDeleteKey(key);
+    window.setTimeout(() => {
+      setConfirmDeleteKey((cur) => (cur === key ? null : cur));
+    }, 3500);
   };
 
   if (mode === 'demo') {
@@ -200,27 +218,51 @@ export function SessionRail({
                       <div className="ws-empty">暂无历史会话</div>
                     ) : (
                       g.runs.map((r) => {
+                        const rowKey = `${g.workspace}::${r.runId}`;
                         const isActiveRun = isCurrentWs && Boolean(view.runId && view.runId === r.runId);
+                        const isRunningBg = isCurrentWs && runningSet.has(r.runId);
+                        const dotStatus = isRunningBg ? 'running' : r.status;
                         const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                         const rel = formatRelativeDate(r.updatedAt);
+                        const isConfirming = confirmDeleteKey === rowKey;
                         return (
-                          <button
-                            type="button"
-                            key={`${g.workspace}::${r.runId}`}
-                            className={`ws-run ${isActiveRun ? 'on' : ''}`}
-                            onClick={() => onSelectSession(g.workspace, r.directory || r.runId)}
-                            title={title}
+                          <div
+                            key={rowKey}
+                            className={`ws-run-row ${isActiveRun ? 'on' : ''}`}
                           >
-                            <div className="ws-run-top">
-                              <span className={`ws-dot ${r.status}`} />
-                              <span className="ws-run-title">{title}</span>
-                            </div>
-                            <div className="ws-run-meta">
-                              {rel && <span>{rel}</span>}
-                              {r.minions ? <span>· {r.minions} 人</span> : null}
-                              {r.totalTokens ? <span>· {fmtTokens(r.totalTokens)} tok</span> : null}
-                            </div>
-                          </button>
+                            <button
+                              type="button"
+                              className={`ws-run ${isActiveRun ? 'on' : ''}`}
+                              onClick={() => onSelectSession(g.workspace, r.directory || r.runId, r.runId)}
+                              title={title}
+                            >
+                              <div className="ws-run-top">
+                                <span className={`ws-dot ${dotStatus}`} />
+                                <span className="ws-run-title">{title}</span>
+                              </div>
+                              <div className="ws-run-meta">
+                                {isRunningBg ? (
+                                  <span className="y">后台运行中</span>
+                                ) : (
+                                  rel && <span>{rel}</span>
+                                )}
+                                {r.minions ? <span>· {r.minions} 人</span> : null}
+                                {r.totalTokens ? <span>· {fmtTokens(r.totalTokens)} tok</span> : null}
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              className={`ws-run-del ${isConfirming ? 'confirm' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                requestDelete(rowKey, g.workspace, r.runId, r.directory);
+                              }}
+                              title={isConfirming ? '再次点击确认删除此会话' : '删除此会话'}
+                              aria-label={isConfirming ? '确认删除此会话' : '删除此会话'}
+                            >
+                              {isConfirming ? <span>确认删除</span> : <Icon name="trash" className="ico-xs" />}
+                            </button>
+                          </div>
                         );
                       })
                     )}

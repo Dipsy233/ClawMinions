@@ -87,11 +87,13 @@ export interface Member {
   createdAt: number;
   lastAt: number;
   activity?: Phrase;
+  /** Latest rolling single-line preview while the model is streaming thinking/reasoning tokens. */
+  liveThink?: string;
   lastError?: string;
   spans: SpanView[];
 }
 
-export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'sys' | 'act' | 'warn' | 'err';
+export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'sys' | 'act' | 'think' | 'warn' | 'err';
 
 export interface ConvItem {
   seq: number;
@@ -104,6 +106,16 @@ export interface ConvItem {
   to?: string;
   subjectId?: string;
   detail?: string;
+  /** Correlates live streaming updates (`model.start`/`model.delta` -> `model.complete`, `tool.start` -> `tool.complete`). */
+  callId?: string;
+  status?: 'running' | 'done' | 'error';
+  startedAt?: number;
+  durationMs?: number;
+  toolName?: string;
+  toolTarget?: string;
+  toolArgs?: string;
+  toolResult?: string;
+  exitCode?: number;
 }
 
 export interface ActiveQuestion {

@@ -1,7 +1,7 @@
 import React from 'react';
 
 export interface AvatarProps {
-  kind?: 'group' | 'ledger' | 'you' | 'member';
+  kind?: 'dm' | 'group' | 'ledger' | 'you' | 'member';
   face?: string;
   cls?: string;
   sm?: boolean;
@@ -10,6 +10,9 @@ export interface AvatarProps {
 
 export function Avatar({ kind = 'member', face = '•ᴗ•', cls = 'a0', sm = false, dim = false }: AvatarProps) {
   const sizeCls = sm ? 'sm' : '';
+  if (kind === 'dm') {
+    return <span className={`av adm ${sizeCls}`}> @ </span>;
+  }
   if (kind === 'group') {
     return <span className={`av agrp ${sizeCls}`}> # </span>;
   }

@@ -104,6 +104,167 @@ export function getDemoPatch(idx: number, step: number, opted: number): string[]
   return patches[idx] ?? patches[0]!;
 }
 
+export interface DemoTraceItem {
+  step: number;
+  kind: 'think' | 'tool';
+  from: number;
+  time: string;
+  status: 'running' | 'done' | 'error';
+  toolName?: string;
+  summary: string;
+  detailText: string;
+  resultText?: string;
+  exitCode?: number;
+  durationMs?: number;
+  fileIdx?: number;
+}
+
+export const DEMO_MAIN_TRACES: readonly DemoTraceItem[] = [
+  {
+    step: 0,
+    kind: 'think',
+    from: 0,
+    time: '00:02',
+    status: 'done',
+    summary: '先快速扫描项目结构，再按文件写边界并行拆给 theme、nav、check 三名成员…',
+    detailText:
+      '需求包含暗色模式（跟随系统 + 手动切换 + localStorage 持久化）以及移动端窄屏导航修复。\n' +
+      '先读取 README.md 与 package.json 确认技术栈，再用 spawn_team 并行派发：\n' +
+      '1. theme：负责 src/styles/tokens.css 与 ThemeToggle.tsx\n' +
+      '2. nav：负责 src/components/Nav.tsx 移动端窄屏修复\n' +
+      '3. check：等首版合流后验证 320 / 375 / 768px 布局并跑 npm test。',
+    durationMs: 2100,
+  },
+  {
+    step: 0,
+    kind: 'tool',
+    from: 0,
+    time: '00:04',
+    status: 'done',
+    toolName: 'read',
+    summary: 'README.md, package.json',
+    detailText: JSON.stringify({ paths: ['README.md', 'package.json'] }, null, 2),
+    resultText: 'React 19 + Vite 6 + Vitest 3\n已定位 src/styles/tokens.css 与 src/components/Nav.tsx',
+    durationMs: 120,
+  },
+  {
+    step: 1,
+    kind: 'tool',
+    from: 0,
+    time: '00:14',
+    status: 'done',
+    toolName: 'spawn_team',
+    summary: 'theme · nav · check (stepBack)',
+    detailText: JSON.stringify({ members: ['theme', 'nav', 'check'], linkPeers: true, stepBack: true }, null, 2),
+    resultText: '已并行创建 3 名成员并建立点对点连线：\n• theme -> src/styles/, ThemeToggle.tsx\n• nav -> src/components/Nav.tsx\n• check -> waitFor: [theme, nav]',
+    durationMs: 180,
+  },
+  {
+    step: 5,
+    kind: 'tool',
+    from: 3,
+    time: '02:01',
+    status: 'done',
+    toolName: 'shell',
+    summary: 'npm test',
+    detailText: JSON.stringify({ command: 'npm test' }),
+    resultText:
+      '✓ src/components/__tests__/ThemeToggle.test.tsx (5 tests) 42ms\n' +
+      '✓ src/components/__tests__/Nav.responsive.test.tsx (7 tests) 96ms\n\n' +
+      'Test Files  2 passed (2)\n     Tests  12 passed (12)\n  Duration  1.81s',
+    exitCode: 0,
+    durationMs: 1810,
+  },
+];
+
+export const DEMO_LONG_DELIVERY =
+  '暗色模式与移动端导航优化已完成，所有变更均已通过类型检查与自动化回归测试：\n\n' +
+  '1. **主题变量与系统跟随（theme）**\n' +
+  '   - 在 `src/styles/tokens.css` 新增 `:root` 与 `[data-theme="dark"]` 语义色板，默认跟随 `prefers-color-scheme`。\n' +
+  '   - 新增 `src/components/ThemeToggle.tsx`，手动切换时写入 `localStorage` 持久化，并在首屏消除白屏闪烁。\n\n' +
+  '2. **移动端窄屏导航修复（nav）**\n' +
+  '   - 重构 `src/components/Nav.tsx` 在 320px / 375px / 768px 断点下的布局优先级，彻底解决菜单按钮右溢出 12px 的问题。\n' +
+  '   - 抽屉菜单补齐键盘焦点与 `Escape` 关闭交互。\n\n' +
+  '3. **回归验收（check）**\n' +
+  '   - 320 / 375 / 768px 均无横向溢出，暗色对比度达到 WCAG AA 标准，12 项单元测试全部通过。\n\n' +
+  '```bash\n✓ ThemeToggle.test.tsx (5 tests)\n✓ Nav.responsive.test.tsx (7 tests)\nTests  12 passed (12)\n```\n\n' +
+  '如需继续微调色板或抽屉动画，直接在下方输入框补充即可。';
+
+export function getDemoLiveDockTraces(step: number): DemoTraceItem[] {
+  if (step === 1) {
+    return [
+      {
+        step: 1,
+        kind: 'think',
+        from: 1,
+        time: '00:22',
+        status: 'running',
+        summary: '设计亮暗双主题 CSS 语义变量，保证无需改动业务组件颜色引用…',
+        detailText: '1. 读取 src/styles/tokens.css 确认现有变量命名\n2. 定义 [data-theme="dark"] 覆盖层\n3. 编写 ThemeToggle.tsx 并导出 useTheme() Hook',
+        durationMs: 1400,
+      },
+      {
+        step: 1,
+        kind: 'tool',
+        from: 2,
+        time: '00:25',
+        status: 'running',
+        toolName: 'read',
+        summary: 'src/components/Nav.tsx:1-120',
+        detailText: JSON.stringify({ path: 'src/components/Nav.tsx', startLine: 1, endLine: 120 }, null, 2),
+        resultText: '正在检查 Nav.tsx 导航容器 flex 布局…',
+        durationMs: 600,
+      },
+    ];
+  }
+  if (step === 2) {
+    return [
+      {
+        step: 2,
+        kind: 'tool',
+        from: 3,
+        time: '01:04',
+        status: 'running',
+        toolName: 'shell',
+        summary: 'npx vitest run Nav.responsive.test.tsx',
+        detailText: JSON.stringify({ command: 'npx vitest run Nav.responsive.test.tsx' }),
+        resultText: '正在验证 320px / 375px / 768px 视口布局边界…',
+        durationMs: 1200,
+      },
+    ];
+  }
+  if (step === 4) {
+    return [
+      {
+        step: 4,
+        kind: 'tool',
+        from: 2,
+        time: '01:42',
+        status: 'running',
+        toolName: 'edit',
+        summary: 'src/components/Nav.tsx',
+        detailText: JSON.stringify({ path: 'src/components/Nav.tsx' }),
+        resultText: '正在按你的选择更新 320px 窄屏断点并保存…',
+        durationMs: 800,
+        fileIdx: 1,
+      },
+      {
+        step: 4,
+        kind: 'tool',
+        from: 3,
+        time: '01:46',
+        status: 'running',
+        toolName: 'shell',
+        summary: 'npm test',
+        detailText: JSON.stringify({ command: 'npm test' }),
+        resultText: '正在执行完整单元测试套件…',
+        durationMs: 1500,
+      },
+    ];
+  }
+  return [];
+}
+
 export const DEMO_MEMBER_LOGS: ReadonlyArray<ReadonlyArray<[number, string, string, number?]>> = [
   [
     [0, '00:00', '读取 README.md, package.json'],

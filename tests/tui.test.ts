@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { appendFile, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -33,6 +33,7 @@ import { renderTopBar } from '../src/tui/ui/top-bar.js';
 import { renderSquadStrip } from '../src/tui/ui/format.js';
 import { renderChatPanel } from '../src/tui/ui/chat-panel.js';
 import { renderTreePanel } from '../src/tui/ui/tree-panel.js';
+import { FileTelemetry } from '../src/adapters/telemetry/index.js';
 import { renderStatsPanel } from '../src/tui/ui/stats-panel.js';
 import { renderExitReceipt } from '../src/tui/ui/receipt.js';
 
@@ -484,4 +485,95 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   assert.match(partialTree, /cached 14k \(90%\/70%\)/);
   const partialReceipt = stripAnsi(renderExitReceipt(partialView, enSkin, enSt, { sourceLabel: 'run-partial', hosted: false }));
   assert.match(partialReceipt, /\(cache 90%\/70%\)/);
+});
+
+test('live thinking stream, in-place tool updates, and ephemeral FileTelemetry events', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-ephemeral-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const observed: string[] = [];
+  const telemetry = new FileTelemetry(dir, {}, ev => observed.push(ev.type), { runId: 'run-live-stream' });
+
+  telemetry.emit({ type: 'model.start', minionId: 'm0', model: 'primary', ephemeral: true, data: { step: 1, requestId: 'req-1' } });
+  telemetry.emit({ type: 'model.delta', minionId: 'm0', model: 'primary', ephemeral: true, data: { step: 1, requestId: 'req-1', kind: 'thinking', delta: 'Step 1' } });
+  telemetry.emit({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'primary',
+    durationMs: 420,
+    usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+    data: { step: 1, requestId: 'req-1', reasoning: 'Step 1 reasoning' },
+  });
+
+  assert.deepEqual(observed, ['model.start', 'model.delta', 'model.complete']);
+  const diskLines = (await readFile(join(dir, 'events.jsonl'), 'utf8')).trim().split('\n');
+  assert.equal(diskLines.length, 1, 'ephemeral events must not bloat events.jsonl');
+  assert.equal(JSON.parse(diskLines[0]!).type, 'model.complete');
+  assert.equal(telemetry.summary().modelRequests, 1);
+
+  const store = new Store({}, 0);
+  const t0 = Date.now() - 5000;
+  const ts = (ms: number) => new Date(t0 + ms).toISOString();
+
+  store.apply({ type: 'minion.spawn', minionId: 'm0', model: 'primary', timestamp: ts(0), data: { parentId: null, name: 'orchestrator' } });
+
+  // 1. Streaming thinking -> updates in-place -> settles on model.complete
+  store.apply({ type: 'model.start', minionId: 'm0', model: 'primary', timestamp: ts(10), data: { step: 1, requestId: 'r1' } });
+  store.apply({ type: 'model.delta', minionId: 'm0', model: 'primary', timestamp: ts(50), data: { step: 1, requestId: 'r1', kind: 'thinking', delta: 'Analyze layout\nCheck 320px' } });
+  store.flush();
+  let view = store.getSnapshot().view;
+  assert.equal(view.members['m0']?.liveThink, 'Check 320px');
+  let thinkItems = view.items.filter(it => it.kind === 'think');
+  assert.equal(thinkItems.length, 1);
+  assert.equal(thinkItems[0]!.status, 'running');
+
+  store.apply({
+    type: 'model.complete',
+    minionId: 'm0',
+    model: 'primary',
+    durationMs: 600,
+    timestamp: ts(610),
+    data: { step: 1, requestId: 'r1', reasoning: 'Analyze layout\nCheck 320px' },
+  });
+  store.flush();
+  view = store.getSnapshot().view;
+  assert.equal(view.members['m0']?.liveThink, undefined);
+  thinkItems = view.items.filter(it => it.kind === 'think');
+  assert.equal(thinkItems.length, 1);
+  assert.equal(thinkItems[0]!.status, 'done');
+  assert.equal(thinkItems[0]!.durationMs, 600);
+
+  // 2. Non-thinking model request -> placeholder think is cleaned up on model.complete
+  store.apply({ type: 'model.start', minionId: 'm0', model: 'primary', timestamp: ts(700), data: { step: 2, requestId: 'r2' } });
+  store.apply({ type: 'model.complete', minionId: 'm0', model: 'primary', durationMs: 200, timestamp: ts(900), data: { step: 2, requestId: 'r2' } });
+  store.flush();
+  assert.equal(store.getSnapshot().view.items.filter(it => it.kind === 'think').length, 1, 'empty placeholder think must be removed');
+
+  // 3. Tool start -> in-place tool complete with resultPreview & exitCode
+  store.apply({
+    type: 'tool.start',
+    minionId: 'm0',
+    timestamp: ts(1000),
+    data: { name: 'shell', toolCallId: 'tc_1', arguments: '{"command":"npm test"}', target: 'npm test' },
+  });
+  store.flush();
+  let acts = store.getSnapshot().view.items.filter(it => it.kind === 'act');
+  assert.equal(acts.length, 1);
+  assert.equal(acts[0]!.status, 'running');
+  assert.equal(acts[0]!.toolName, 'shell');
+
+  store.apply({
+    type: 'tool.complete',
+    minionId: 'm0',
+    durationMs: 1200,
+    timestamp: ts(2200),
+    data: { name: 'shell', toolCallId: 'tc_1', arguments: '{"command":"npm test"}', target: 'npm test', resultPreview: '12 passed', exitCode: 0 },
+  });
+  store.flush();
+  acts = store.getSnapshot().view.items.filter(it => it.kind === 'act');
+  assert.equal(acts.length, 1, 'tool.complete updates tool.start item in-place');
+  assert.equal(acts[0]!.status, 'done');
+  assert.equal(acts[0]!.toolResult, '12 passed');
+  assert.equal(acts[0]!.exitCode, 0);
+  assert.equal(acts[0]!.durationMs, 1200);
 });

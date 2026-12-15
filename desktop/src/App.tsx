@@ -1,21 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { initialView, type RunView } from '@claw-tui/model/view-model';
-import { reduce, syncPricingView } from '@claw-tui/adapter/reduce';
+import { reduce, rootId, syncPricingView } from '@claw-tui/adapter/reduce';
 import { hydrateFromState } from '@claw-tui/adapter/state';
 import type { Prices } from '@claw-tui/adapter/raw-event';
 import { TopBar } from './components/TopBar';
 import { SessionRail } from './components/SessionRail';
 import { LeftRail } from './components/LeftRail';
-import { ChatPane } from './components/ChatPane';
+import { ChatPane, type DemoFollowUp } from './components/ChatPane';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
 import { Modals } from './components/Modals';
 import { ModelConfigModal } from './components/ModelConfigModal';
 import { isTauriRuntime, transport } from './lib/transport';
+import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { collectTouchedFiles } from './lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
-import { DEMO_CHOICES, DEMO_TIMES } from './lib/demoData';
+import { DEMO_CHOICES, DEMO_TIMES, getDemoMessages } from './lib/demoData';
 import type {
   AppMode,
   DrawerTab,
@@ -77,7 +78,8 @@ export function App() {
   const [railOpen, setRailOpen] = useState(true);
   const [panelOpen, setPanelOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
-  const [room, setRoom] = useState<string>('main');
+  const [room, setRoom] = useState<string>('dm');
+  const [windowMaximized, setWindowMaximized] = useState(false);
   const [modal, setModal] = useState<ModalKind>(null);
   const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
 
@@ -91,6 +93,11 @@ export function App() {
   const [viewTick, setViewTick] = useState(0);
   const flushTimerRef = useRef<number | null>(null);
 
+  // Per-room read tracking for authentic IM unread badges
+  const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
+  const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
+  const [seenDemoStepByRoom, setSeenDemoStepByRoom] = useState<Record<string, number>>({ dm: 3 });
+
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [workspacePath, setWorkspacePath] = useState('');
@@ -102,6 +109,7 @@ export function App() {
   const [resources, setResources] = useState<ResourceStatusSummary | null>(null);
   const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
   const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
+  const [runningRunIds, setRunningRunIds] = useState<string[]>([]);
   const [knownWorkspaces, setKnownWorkspaces] = useState<string[]>(() => readKnownWorkspaces());
   const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceRunGroup[]>([]);
   const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
@@ -127,7 +135,7 @@ export function App() {
   const [demoDay, setDemoDay] = useState(false);
   const [demoMenu, setDemoMenu] = useState(false);
   const [demoPlaying, setDemoPlaying] = useState(false);
-  const [demoFollowUps, setDemoFollowUps] = useState<Array<{ t: string; text: string }>>([]);
+  const [demoFollowUps, setDemoFollowUps] = useState<DemoFollowUp[]>([]);
   const demoTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback((text: string, err = false) => {
@@ -152,7 +160,9 @@ export function App() {
     viewRef.current = initialView();
     syncPricingView(viewRef.current, pricesRef.current);
     setViewTick((t) => t + 1);
-    setRoom('main');
+    setRoom('dm');
+    setSeenSeqByRoom({});
+    setReplayFloorSeq(-1);
   }, []);
 
   const refreshGitFiles = useCallback(async () => {
@@ -253,6 +263,7 @@ export function App() {
         setResources(p.resources ?? null);
         setPluginCommands(p.pluginCommands ?? []);
         setRecentRuns(p.recentRuns ?? []);
+        setRunningRunIds(p.runningRunIds ?? []);
         setGitFiles(p.gitFiles ?? []);
         scheduleViewFlush();
 
@@ -265,7 +276,7 @@ export function App() {
           void transport
             .switchSessionToRun(pendingRun)
             .then(() => {
-              setRoom('main');
+              setRoom('dm');
               void refreshGitFiles();
               void refreshWorkspaceGroups(nextKnown);
             })
@@ -283,14 +294,37 @@ export function App() {
         if (frameMsg.resources !== undefined) setResources(frameMsg.resources);
         if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
         scheduleViewFlush();
+      } else if (frameMsg.type === 'events_batch') {
+        for (const ev of frameMsg.events) {
+          reduce(viewRef.current, ev, pricesRef.current);
+        }
+        if (frameMsg.replay) {
+          const maxSeq =
+            viewRef.current.items.length > 0
+              ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
+              : -1;
+          setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
+        }
+        scheduleViewFlush();
+      } else if (frameMsg.type === 'background_runs') {
+        setRunningRunIds(frameMsg.runningRunIds ?? []);
       } else if (frameMsg.type === 'event') {
         reduce(viewRef.current, frameMsg.event, pricesRef.current);
+        if (frameMsg.replay) {
+          const maxSeq =
+            viewRef.current.items.length > 0
+              ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
+              : -1;
+          setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
+        }
         scheduleViewFlush();
         if (
           !frameMsg.replay &&
           frameMsg.event.type === 'tool.complete' &&
           (frameMsg.event.data?.name === 'workspace.write' ||
-            frameMsg.event.data?.name === 'workspace.edit')
+            frameMsg.event.data?.name === 'workspace.edit' ||
+            frameMsg.event.data?.name === 'write' ||
+            frameMsg.event.data?.name === 'edit')
         ) {
           void refreshGitFiles();
         }
@@ -361,6 +395,83 @@ export function App() {
     return viewRef.current;
   }, [viewTick]);
 
+  // Mark currently viewed room as read whenever room changes or new items arrive
+  const latestLiveSeq = view.items.length > 0 ? view.items[view.items.length - 1]!.seq : -1;
+  useEffect(() => {
+    if (mode === 'live') {
+      if (room === 'ledger' || latestLiveSeq < 0) return;
+      setSeenSeqByRoom((prev) => {
+        if ((prev[room] ?? -1) >= latestLiveSeq) return prev;
+        return { ...prev, [room]: latestLiveSeq };
+      });
+    } else {
+      if (room === 'ledger') return;
+      setSeenDemoStepByRoom((prev) => {
+        if ((prev[room] ?? -1) === demoStep) return prev;
+        return { ...prev, [room]: demoStep };
+      });
+    }
+  }, [mode, room, latestLiveSeq, demoStep]);
+
+  // Compute unread counts across all rooms
+  const unreadByRoom = useMemo<Record<string, number>>(() => {
+    if (mode === 'demo') {
+      const out: Record<string, number> = {};
+      const ms = getDemoMessages(demoStep, '');
+      const checkDemoRoom = (target: string, countFn: (seenStep: number) => number) => {
+        if (room === target) return;
+        const seenStep = seenDemoStepByRoom[target] ?? 0;
+        if (demoStep <= seenStep) return;
+        const n = countFn(seenStep);
+        if (n > 0) out[target] = n;
+      };
+      checkDemoRoom('dm', (s) => {
+        let n = 0;
+        if (demoStep >= 1 && s < 1) n += 1;
+        if (demoStep >= 3 && s < 3) n += 1;
+        if (demoStep >= 4 && s < 4) n += 1;
+        if (demoStep >= 5 && s < 5) n += 1;
+        return n;
+      });
+      checkDemoRoom('root', (s) => {
+        const peerCount = ms.filter((a) => a[0] > s && (a[1] === 0 || a[2] === 0)).length;
+        let direct = 0;
+        if (demoStep >= 1 && s < 1) direct += 1;
+        if (demoStep >= 3 && s < 3) direct += 1;
+        if (demoStep >= 5 && s < 5) direct += 1;
+        return peerCount + direct;
+      });
+      if (demoStep >= 1) {
+        checkDemoRoom('team', (s) => ms.filter((a) => a[0] > s).length + (demoStep >= 5 && s < 5 ? 1 : 0));
+        for (const id of [1, 2, 3]) {
+          checkDemoRoom(String(id), (s) => {
+            const peerCount = ms.filter((a) => a[0] > s && (a[1] === id || a[2] === id)).length;
+            const navExtra = id === 2 && demoStep >= 4 && s < 4 ? 1 : 0;
+            return peerCount + navExtra;
+          });
+        }
+      }
+      return out;
+    }
+
+    const deduped = dedupeViewItems(view.items);
+    const rId = rootId(view);
+    const out: Record<string, number> = {};
+    const roomsToCheck = [
+      'dm',
+      'team',
+      'root',
+      ...view.order.filter((id) => id !== rId).map((id) => `member:${id}`),
+    ];
+    for (const r of roomsToCheck) {
+      if (r === room) continue;
+      const seenSeq = Math.max(replayFloorSeq, seenSeqByRoom[r] ?? -1);
+      const n = countRoomUnread(view, r, seenSeq, deduped);
+      if (n > 0) out[r] = n;
+    }
+    return out;
+  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, demoStep, seenDemoStepByRoom]);
+
   // Only tick spinner & elapsed timer when work is actually active (avoids idle re-renders)
   const shouldTick =
     mode === 'demo'
@@ -390,7 +501,12 @@ export function App() {
         window.clearTimeout(demoTimerRef.current);
         demoTimerRef.current = null;
       }
-      setDemoStep(n);
+      setDemoStep((prevStep) => {
+        if (n < prevStep) {
+          setSeenDemoStepByRoom({ [room]: n });
+        }
+        return n;
+      });
       if (n >= 4) {
         setDemoDecision((prev) =>
           !prev || prev.id !== demoOption ? { id: demoOption, note: demoDraft } : prev,
@@ -429,7 +545,47 @@ export function App() {
   // Keyboard shortcuts
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
+      if (e.isComposing) return;
+
+      // Alt+1..9 quick room switching: 1=私聊, 2=团队群聊, 3=总包, 4..9=其他成员
+      if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
+        const num = Number(e.key);
+        if (num === 1) {
+          e.preventDefault();
+          setRoom('dm');
+          return;
+        }
+        if (num === 2) {
+          if (mode === 'demo' ? demoStep >= 1 : viewRef.current.order.length > 1) {
+            e.preventDefault();
+            setRoom('team');
+          }
+          return;
+        }
+        if (num === 3) {
+          e.preventDefault();
+          setRoom('root');
+          return;
+        }
+        const peerIdx = num - 4;
+        if (mode === 'demo') {
+          if (demoStep >= 1 && peerIdx >= 0 && peerIdx < 3) {
+            e.preventDefault();
+            setRoom(String(peerIdx + 1));
+          }
+          return;
+        }
+        const rId = rootId(viewRef.current);
+        const peers = viewRef.current.order.filter((id) => id !== rId);
+        const targetId = peers[peerIdx];
+        if (targetId) {
+          e.preventDefault();
+          setRoom(`member:${targetId}`);
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
 
@@ -442,7 +598,7 @@ export function App() {
           target.blur();
           return;
         }
-        if (room !== 'main') setRoom('main');
+        if (room !== 'dm') setRoom('dm');
         else if (panelOpen) setPanelOpen(false);
         return;
       }
@@ -550,14 +706,41 @@ export function App() {
     await handleNewSession();
   };
 
-  const handleSelectSessionInWorkspace = async (targetWs: string, runIdOrDir: string) => {
+  const handleSelectSessionInWorkspace = async (targetWs: string, runIdOrDir: string, runId?: string) => {
     if (!tauriAvailable) return;
+    if (sameWorkspacePath(targetWs, workspacePath) && runId && viewRef.current.runId === runId) {
+      return;
+    }
     if (!sameWorkspacePath(targetWs, workspacePath)) {
       await switchWorkspaceTo(targetWs, runIdOrDir);
       return;
     }
     await handleResumeRun(runIdOrDir);
-    void refreshWorkspaceGroups();
+  };
+
+  const handleDeleteSession = async (targetWs: string, runId: string, directory?: string) => {
+    if (!tauriAvailable) return;
+    try {
+      const res = await transport.deleteRun(targetWs, runId, directory);
+      setWorkspaceGroups((prev) =>
+        prev.map((g) =>
+          sameWorkspacePath(g.workspace, targetWs)
+            ? { ...g, runs: g.runs.filter((r) => r.runId !== runId) }
+            : g,
+        ),
+      );
+      if (sameWorkspacePath(targetWs, workspacePath)) {
+        setRecentRuns((prev) => prev.filter((r) => r.runId !== runId));
+        setRunningRunIds((prev) => prev.filter((id) => id !== runId));
+        if (res.wasActive || viewRef.current.runId === runId) {
+          resetLiveView();
+        }
+      }
+      showToast('已删除会话');
+      void refreshWorkspaceGroups();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
   };
 
   const handleRemoveWorkspace = (targetWs: string) => {
@@ -603,7 +786,9 @@ export function App() {
       } else if (view.status === 'running') {
         await transport.sendFromUser(text);
       } else {
-        await transport.continueRun(text);
+        const targetMember = targetId ? view.members[targetId] : undefined;
+        const payload = targetMember ? `@${targetMember.name} ${text}` : text;
+        await transport.continueRun(payload);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -630,9 +815,8 @@ export function App() {
   const handleResumeRun = async (runIdOrDir: string) => {
     try {
       await transport.switchSessionToRun(runIdOrDir);
-      setRoom('main');
+      setRoom('dm');
       void refreshGitFiles();
-      showToast('已恢复历史运行');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
@@ -872,7 +1056,7 @@ export function App() {
   const handleSwitchMode = (nextMode: AppMode) => {
     if (nextMode !== 'demo') setDemoPlaying(false);
     setMode(nextMode);
-    setRoom('main');
+    setRoom('dm');
     if (nextMode === 'demo') {
       setDrawerTab('preview');
     } else {
@@ -892,7 +1076,7 @@ export function App() {
 
   return (
     <div
-      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railOpen ? '' : 'slim'}`}
+      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railOpen ? '' : 'slim'} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
     >
       <TopBar
         mode={mode}
@@ -926,6 +1110,8 @@ export function App() {
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
         onOpenModels={() => setModal('models')}
+        onJumpToAsker={() => setRoom('dm')}
+        onMaximizedChange={setWindowMaximized}
       />
 
       <main className="workspace-grid">
@@ -934,9 +1120,11 @@ export function App() {
           view={view}
           activeWorkspace={workspacePath}
           groups={workspaceGroups}
+          runningRunIds={runningRunIds}
           tauriAvailable={tauriAvailable}
           onNewSessionInWorkspace={(ws) => void handleNewSessionInWorkspace(ws)}
-          onSelectSession={(ws, runId) => void handleSelectSessionInWorkspace(ws, runId)}
+          onSelectSession={(ws, runIdOrDir, runId) => void handleSelectSessionInWorkspace(ws, runIdOrDir, runId)}
+          onDeleteSession={(ws, runId, dir) => void handleDeleteSession(ws, runId, dir)}
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
           onRefreshGroups={() => void refreshWorkspaceGroups()}
@@ -947,6 +1135,7 @@ export function App() {
           view={view}
           touchedFiles={touchedFiles}
           room={room}
+          unreadByRoom={unreadByRoom}
           panelOpen={panelOpen}
           drawerTab={drawerTab}
           selectedFilePath={selectedFilePath}
@@ -1004,8 +1193,11 @@ export function App() {
             setDemoDecision({ id: demoOption, note: demoDraft.trim() });
             goDemoStep(4, true);
           }}
-          onSubmitDemoFollowUp={(text) => {
-            setDemoFollowUps((prev) => [...prev, { t: DEMO_TIMES[demoStep] ?? '02:04', text }]);
+          onSubmitDemoFollowUp={(text, targetRoom, toIdx) => {
+            setDemoFollowUps((prev) => [
+              ...prev,
+              { t: DEMO_TIMES[demoStep] ?? '02:04', text, room: targetRoom, toIdx },
+            ]);
           }}
           onSubmitLiveInput={handleSubmitLiveInput}
           onRunSlashCommand={handleRunSlashCommand}
@@ -1131,6 +1323,7 @@ export function App() {
         pluginCommands={pluginCommands}
         onClose={() => setModal(null)}
         onResumeRun={handleResumeRun}
+        onDeleteRun={(runId, dir) => handleDeleteSession(workspacePath, runId, dir)}
         onUpdateLimits={handleUpdateLimits}
         onToggleResource={handleToggleResource}
         onReloadResources={handleReloadResources}

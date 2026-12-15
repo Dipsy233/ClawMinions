@@ -431,14 +431,16 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       outputReserveTokens: model => adapter.outputReserveTokens?.(model),
     };
 
-    const loadHydratedState = async (target: string): Promise<{ state: JsonObject; fromRunId: string }> => {
+    const loadHydratedState = async (target: string): Promise<{ state: JsonObject; fromRunId: string; directory: string }> => {
       const candidate = target !== 'latest' ? resolve(target) : undefined;
       const isFile = candidate ? (await stat(candidate).catch(() => null))?.isFile() === true : false;
-      const stateFile = isFile ? candidate! : join(await resolveRunDirectory(target, workspace), 'state.json');
+      const runDir = isFile ? dirname(candidate!) : await resolveRunDirectory(target, workspace);
+      const stateFile = isFile ? candidate! : join(runDir, 'state.json');
       const parsed = JSON.parse(await readFile(stateFile, 'utf8')) as JsonObject;
       return {
         state: parsed,
         fromRunId: typeof parsed.runId === 'string' ? parsed.runId : stateFile,
+        directory: runDir,
       };
     };
 
@@ -506,11 +508,39 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       ?? pluginRegistry.tuiHost
       ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
 
+    interface LiveSession {
+      runId: string;
+      stateDirectory: string;
+      runLogPath: string;
+      telemetry: FileTelemetry;
+      runtime: Runtime;
+      runner: LlmRunner;
+      capabilities: Capability[];
+      activeTurn?: Promise<RuntimeResult>;
+      latestResult?: RuntimeResult;
+      latestPersistedState?: Record<string, unknown>;
+      pendingHydratedWaiting: boolean;
+      resumedFromRunId?: string;
+      finalStatus: string;
+      running: boolean;
+      eventBuffer: Array<RuntimeEvent & { runId?: string }>;
+    }
+    interface DeferredSession {
+      runId: string;
+      directory: string;
+      state: JsonObject;
+    }
+
     const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
     const tuiStateListeners = new Set<(state: Record<string, unknown>) => void>();
+    const activeRunsListeners = new Set<(runIds: string[]) => void>();
     const earlyTuiEvents: Array<RuntimeEvent & { runId?: string }> = [];
     let tuiEventSubscribed = false;
     let latestPersistedState: Record<string, unknown> | undefined = hydratedState;
+
+    const liveSessions = new Map<string, LiveSession>();
+    let activeSession: LiveSession | undefined;
+    let deferredSession: DeferredSession | undefined;
 
     let runId = '';
     let stateDirectory = join(clawDirectory, 'runs', 'standby');
@@ -521,6 +551,65 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     let reader: ReturnType<typeof createInterface> | undefined;
     let finalStatus = 'stopped';
     let stopListener: (() => void) | undefined;
+
+    const sameDir = (a: string, b: string): boolean => {
+      const na = resolve(a).replace(/[\\/]+$/, '');
+      const nb = resolve(b).replace(/[\\/]+$/, '');
+      return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+    };
+
+    const listRunningRunIds = (): string[] =>
+      [...liveSessions.values()].filter(s => s.running).map(s => s.runId);
+
+    const notifyActiveRuns = (): void => {
+      const ids = listRunningRunIds();
+      for (const listener of activeRunsListeners) {
+        try { listener(ids); } catch { /* isolate UI listener errors */ }
+      }
+    };
+
+    const findLiveSession = (runIdOrDir: string): LiveSession | undefined => {
+      const trimmed = runIdOrDir.trim();
+      if (!trimmed) return undefined;
+      if (liveSessions.has(trimmed)) return liveSessions.get(trimmed);
+      for (const s of liveSessions.values()) {
+        if (s.runId === trimmed || sameDir(s.stateDirectory, trimmed)) return s;
+      }
+      return undefined;
+    };
+
+    const syncFocusedPointers = (session?: LiveSession, deferred?: DeferredSession): void => {
+      activeSession = session;
+      deferredSession = deferred;
+      if (session) {
+        runId = session.runId;
+        stateDirectory = session.stateDirectory;
+        runLogPath = session.runLogPath;
+        telemetry = session.telemetry;
+        runtime = session.runtime;
+        activeRunner = session.runner;
+        latestPersistedState = session.latestPersistedState;
+        finalStatus = session.finalStatus;
+      } else if (deferred) {
+        runId = deferred.runId;
+        stateDirectory = deferred.directory;
+        runLogPath = join(deferred.directory, 'run.log');
+        telemetry = undefined;
+        runtime = undefined;
+        activeRunner = undefined;
+        latestPersistedState = deferred.state;
+        finalStatus = typeof deferred.state.status === 'string' ? deferred.state.status : 'stopped';
+      } else {
+        runId = '';
+        stateDirectory = join(clawDirectory, 'runs', 'standby');
+        runLogPath = '';
+        telemetry = undefined;
+        runtime = undefined;
+        activeRunner = undefined;
+        latestPersistedState = undefined;
+        finalStatus = 'completed';
+      }
+    };
 
     const emitUiEvent = (event: RuntimeEvent & { runId?: string }): void => {
       if (!useTui) return;
@@ -533,19 +622,44 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
     };
 
-    const logObserver = (event: RuntimeEvent & { runId?: string }): void => {
-      for (const listener of pluginRegistry.eventListeners) {
-        try { listener(event); } catch { /* isolate plugin listener errors */ }
-      }
-      emitUiEvent(event);
-      if (event.type === 'tool.start') return;
-      if (event.type === 'budget.tokens' && event.data?.exhausted !== true) return;
-      const body = formatEventLine(event);
-      const stamped = `${event.timestamp ?? new Date().toISOString()} ${body}`;
-      if (runLogPath) appendFileSync(runLogPath, stamped, 'utf8');
-      if (logPathOverride && logPathOverride !== runLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
-      if (verbose) stderr.write(body);
-    };
+    const createSessionObserver = (sessionRef: { current?: LiveSession }, sessionLogPath: string) =>
+      (event: RuntimeEvent & { runId?: string }): void => {
+        for (const listener of pluginRegistry.eventListeners) {
+          try { listener(event); } catch { /* isolate plugin listener errors */ }
+        }
+        const session = sessionRef.current;
+        if (session) {
+          if (event.ephemeral !== true) {
+            session.eventBuffer.push(event);
+            if (session.eventBuffer.length > 4000) {
+              session.eventBuffer.splice(0, session.eventBuffer.length - 4000);
+            }
+          }
+          let runningChanged = false;
+          if ((event.type === 'runtime.start' || event.type === 'user.resume') && !session.running) {
+            session.running = true;
+            runningChanged = true;
+          } else if (
+            (event.type === 'user.question' || event.type === 'runtime.complete' || event.type === 'runtime.stop')
+            && session.running
+          ) {
+            session.running = false;
+            runningChanged = true;
+          }
+          if (runningChanged) notifyActiveRuns();
+        }
+        if (!session || session === activeSession) {
+          emitUiEvent(event);
+        }
+        if (event.ephemeral === true) return;
+        if (event.type === 'tool.start') return;
+        if (event.type === 'budget.tokens' && event.data?.exhausted !== true) return;
+        const body = formatEventLine(event);
+        const stamped = `${event.timestamp ?? new Date().toISOString()} ${body}`;
+        if (sessionLogPath) appendFileSync(sessionLogPath, stamped, 'utf8');
+        if (logPathOverride && logPathOverride !== sessionLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
+        if (verbose) stderr.write(body);
+      };
 
     const buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
       const snap = resolveEffectiveSnapshot();
@@ -583,13 +697,13 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         .filter(s => s.enabled && !s.disableModelInvocation)
         .map(s => ({ name: s.name, description: s.description }));
 
-    const initRunSession = async (hydrateFrom?: JsonObject): Promise<{ runtime: Runtime; capabilities: Capability[] }> => {
-      if (telemetry && runtime) {
-        telemetry.finish();
-      }
-      runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
-      stateDirectory = join(clawDirectory, 'runs', runId);
-      runLogPath = join(stateDirectory, 'run.log');
+    const initRunSession = async (
+      hydrateFrom?: JsonObject,
+      resumedFrom?: string,
+    ): Promise<LiveSession> => {
+      const nextRunId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+      const nextStateDir = join(clawDirectory, 'runs', nextRunId);
+      const nextRunLogPath = join(nextStateDir, 'run.log');
       const priorUsage = (
         hydrateFrom
         && hydrateFrom.status !== 'completed'
@@ -599,21 +713,29 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       )
         ? hydrateFrom.usage as Usage
         : undefined;
-      const activeTelemetry = new FileTelemetry(stateDirectory, modelConfigs, logObserver, {
-        runId,
-        ...(priorUsage ? { priorUsage } : {}),
-        onPersistState: state => {
-          latestPersistedState = state;
-          for (const listener of pluginRegistry.stateListeners) {
-            try { listener(state); } catch { /* isolate plugin listener errors */ }
-          }
-          for (const listener of tuiStateListeners) {
-            try { listener(state); } catch { /* isolate UI listener errors */ }
-          }
+      const sessionRef: { current?: LiveSession } = {};
+      const activeTelemetry = new FileTelemetry(
+        nextStateDir,
+        modelConfigs,
+        createSessionObserver(sessionRef, nextRunLogPath),
+        {
+          runId: nextRunId,
+          ...(priorUsage ? { priorUsage } : {}),
+          onPersistState: state => {
+            if (sessionRef.current) sessionRef.current.latestPersistedState = state;
+            for (const listener of pluginRegistry.stateListeners) {
+              try { listener(state); } catch { /* isolate plugin listener errors */ }
+            }
+            if (!sessionRef.current || sessionRef.current === activeSession) {
+              latestPersistedState = state;
+              for (const listener of tuiStateListeners) {
+                try { listener(state); } catch { /* isolate UI listener errors */ }
+              }
+            }
+          },
         },
-      });
-      telemetry = activeTelemetry;
-      await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId, directory: stateDirectory }, null, 2)}\n`, 'utf8');
+      );
+      await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`, 'utf8');
 
       const workspaceTracker = new WorkspaceTracker();
       if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
@@ -624,7 +746,6 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
         maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
       });
-      activeRunner = defaultRunner;
       const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
       const skillCatalog = getPromptSkillCatalog();
       const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
@@ -641,34 +762,56 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
         persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
       };
-      runtime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
-      return { runtime, capabilities };
+      const nextRuntime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
+      const session: LiveSession = {
+        runId: nextRunId,
+        stateDirectory: nextStateDir,
+        runLogPath: nextRunLogPath,
+        telemetry: activeTelemetry,
+        runtime: nextRuntime,
+        runner: defaultRunner,
+        capabilities,
+        latestPersistedState: hydrateFrom,
+        pendingHydratedWaiting: Boolean(hydrateFrom && hydrateFrom.status === 'waiting'),
+        resumedFromRunId: resumedFrom ?? resumedFromRunId,
+        finalStatus: hydrateFrom && typeof hydrateFrom.status === 'string' ? hydrateFrom.status : 'stopped',
+        running: false,
+        eventBuffer: [],
+      };
+      sessionRef.current = session;
+      liveSessions.set(nextRunId, session);
+      syncFocusedPointers(session, undefined);
+      return session;
     };
 
     try {
       if (useTui) {
-        let activeTurn: Promise<RuntimeResult> | undefined;
-        let latestResult: RuntimeResult | undefined;
-        let pendingHydratedWaiting = Boolean(hydratedState && !goal && hydratedState.status === 'waiting');
-
-        const trackTurn = (promise: Promise<RuntimeResult>): Promise<RuntimeResult> => {
+        const trackTurn = (session: LiveSession, promise: Promise<RuntimeResult>): Promise<RuntimeResult> => {
+          session.running = true;
+          notifyActiveRuns();
           const tracked = promise.then(res => {
-            latestResult = res;
-            finalStatus = res.status;
+            session.latestResult = res;
+            session.finalStatus = res.status;
+            session.running = false;
+            if (session === activeSession) finalStatus = res.status;
+            session.telemetry.finish();
+            notifyActiveRuns();
             return res;
+          }, err => {
+            session.running = false;
+            session.finalStatus = 'stopped';
+            if (session === activeSession) finalStatus = 'stopped';
+            notifyActiveRuns();
+            throw err;
           });
-          activeTurn = tracked;
+          session.activeTurn = tracked;
           return tracked;
         };
 
         // Initialize session immediately unless entering zero-arg standby
-        let sessionCapabilities: Capability[] = [];
         if (!isStandbyEntry) {
-          const initialized = await initRunSession(hydratedState);
-          sessionCapabilities = initialized.capabilities;
-          if (hydratedState && typeof hydratedState.status === 'string') {
-            finalStatus = hydratedState.status;
-          }
+          const initialSession = await initRunSession(hydratedState, resumedFromRunId);
+          initialSession.pendingHydratedWaiting = Boolean(hydratedState && !goal && hydratedState.status === 'waiting');
         } else {
           finalStatus = 'completed';
         }
@@ -774,24 +917,32 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               return;
             }
           }
-          const initialized = runtime && runtime.list().length === 0
-            ? { runtime, capabilities: sessionCapabilities }
+          const session = activeSession && activeSession.runtime.list().length === 0
+            ? activeSession
             : await initRunSession();
-          sessionCapabilities = initialized.capabilities;
           const instructions = await loadPrimeInstructions(config.promptFile);
-          const initialGrants = sessionCapabilities.map(({ name, bundle }) => ({
+          const initialGrants = session.capabilities.map(({ name, bundle }) => ({
             name,
             delegable: true,
             ...(bundle && !mcpSession?.immediateNames.has(name) && !pluginRegistry.immediateCapabilityNames.has(name) ? { deferred: true } : {}),
           }));
-          await initialized.runtime.start({
+          await session.runtime.start({
             name: 'orchestrator',
             instructions,
             model: config.defaultModel,
             capabilities: initialGrants,
             initialMessage: goalText,
           });
-          void trackTurn(initialized.runtime.run()).catch(() => {});
+          void trackTurn(session, session.runtime.run()).catch(() => {});
+        };
+
+        const ensureHydratedActiveSession = async (): Promise<LiveSession | undefined> => {
+          if (activeSession) return activeSession;
+          if (!deferredSession) return undefined;
+          const target = deferredSession;
+          const hydrated = await initRunSession(target.state, target.runId);
+          hydrated.pendingHydratedWaiting = target.state.status === 'waiting';
+          return hydrated;
         };
 
         const bridge: CliRuntimeBridge = {
@@ -821,32 +972,71 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             await launchFreshGoal(firstGoal);
           },
           startNewSession: async nextGoal => {
-            runtime?.stop('Started new session');
-            if (activeTurn) await activeTurn.catch(() => {});
-            runtime = undefined;
-            latestResult = undefined;
-            latestPersistedState = undefined;
-            pendingHydratedWaiting = false;
-            resumedFromRunId = undefined;
-            finalStatus = 'completed';
+            // Keep any currently running session alive in background; only switch UI focus to a fresh standby view.
+            syncFocusedPointers(undefined, undefined);
             if (nextGoal?.trim()) {
               await launchFreshGoal(nextGoal.trim());
             }
           },
           listRecentRuns: () => listRecentRuns(workspace),
+          listActiveRunIds: listRunningRunIds,
+          onActiveRunsChange: listener => {
+            activeRunsListeners.add(listener);
+            return () => { activeRunsListeners.delete(listener); };
+          },
+          getSessionReplayEvents: runIdOrDir => {
+            const live = findLiveSession(runIdOrDir);
+            return live ? [...live.eventBuffer] : undefined;
+          },
+          stopSession: async (runIdOrDir, reason) => {
+            const live = findLiveSession(runIdOrDir);
+            if (live) {
+              live.runtime.stop(reason ?? 'Session removed');
+              if (live.activeTurn) await live.activeTurn.catch(() => {});
+              live.running = false;
+              liveSessions.delete(live.runId);
+              const wasFocused = activeSession === live;
+              if (wasFocused) syncFocusedPointers(undefined, undefined);
+              notifyActiveRuns();
+              return wasFocused;
+            }
+            if (deferredSession && (deferredSession.runId === runIdOrDir || sameDir(deferredSession.directory, runIdOrDir))) {
+              syncFocusedPointers(undefined, undefined);
+              return true;
+            }
+            return false;
+          },
           switchSessionToRun: async runIdOrDir => {
-            runtime?.stop('Switched session');
-            if (activeTurn) await activeTurn.catch(() => {});
+            // Keep any currently running session alive in background instead of stopping it.
+            const live = findLiveSession(runIdOrDir);
+            if (live) {
+              syncFocusedPointers(live, undefined);
+              if (live.latestPersistedState) {
+                for (const listener of tuiStateListeners) {
+                  try { listener(live.latestPersistedState); } catch { /* isolate UI listener errors */ }
+                }
+              }
+              return;
+            }
+            // Lazily load historical run for instant viewing; only hydrate a new Runtime if/when user replies or continues.
             const loaded = await loadHydratedState(runIdOrDir);
-            hydratedState = loaded.state;
-            resumedFromRunId = loaded.fromRunId;
-            latestPersistedState = hydratedState;
-            const initialized = await initRunSession(hydratedState);
-            sessionCapabilities = initialized.capabilities;
-            pendingHydratedWaiting = hydratedState.status === 'waiting';
-            finalStatus = typeof hydratedState.status === 'string' ? hydratedState.status : 'stopped';
+            const liveById = findLiveSession(loaded.fromRunId);
+            if (liveById) {
+              syncFocusedPointers(liveById, undefined);
+              if (liveById.latestPersistedState) {
+                for (const listener of tuiStateListeners) {
+                  try { listener(liveById.latestPersistedState); } catch { /* isolate UI listener errors */ }
+                }
+              }
+              return;
+            }
+            syncFocusedPointers(undefined, {
+              runId: loaded.fromRunId,
+              directory: loaded.directory,
+              state: loaded.state,
+            });
             for (const listener of tuiStateListeners) {
-              try { listener(hydratedState); } catch { /* isolate UI listener errors */ }
+              try { listener(loaded.state); } catch { /* isolate UI listener errors */ }
             }
           },
           listModelProfiles: buildProfileList,
@@ -894,14 +1084,16 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             } else {
               adapter = defaultAdapter;
             }
-            telemetry?.setPrices(modelConfigs);
+            for (const s of liveSessions.values()) {
+              s.telemetry.setPrices(modelConfigs);
+              s.runtime.updateConfig({
+                defaultModel: config.defaultModel,
+                validModels: Object.keys(modelConfigs),
+                modelHints: buildModelHints(modelConfigs) ?? {},
+                limits: activeLimitsConfig.limits,
+              });
+            }
             syncBridgeModels(modelConfigs);
-            runtime?.updateConfig({
-              defaultModel: config.defaultModel,
-              validModels: Object.keys(modelConfigs),
-              modelHints: buildModelHints(modelConfigs) ?? {},
-              limits: activeLimitsConfig.limits,
-            });
             await saveSettingsPatch(discoveredEnv.activeProfileTargetDir, { activeModelProfile: target.id });
             return buildProfileList().find(p => p.id === target.id)!;
           },
@@ -922,7 +1114,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             await mkdir(dir, { recursive: true });
             await writeFile(join(dir, 'compact.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
             config.compact = discoveredEnv.compact = await loadCompact(globalDir, projectDir);
-            activeRunner?.setCompactConfig(config.compact);
+            for (const s of liveSessions.values()) s.runner.setCompactConfig(config.compact);
             return structuredClone(discoveredEnv.compact);
           },
           getLimitsConfig: () => structuredClone(activeLimitsConfig),
@@ -935,7 +1127,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
               streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
             });
-            runtime?.updateConfig({ limits: activeLimitsConfig.limits });
+            for (const s of liveSessions.values()) {
+              s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+            }
             if (opts?.persist && discoveredEnv) {
               await saveLimitsPatch(discoveredEnv.limitsTargetFile, activeLimitsConfig);
             }
@@ -1061,26 +1255,30 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               getLimits: () => structuredClone(activeLimitsConfig),
               setLimits: patch => {
                 applyLimitsPatch(patch);
-                runtime?.updateConfig({ limits: activeLimitsConfig.limits });
+                for (const s of liveSessions.values()) {
+              s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+            }
               },
               loadLimitsFile,
               notify,
             });
           },
           replyQuestion: async answer => {
-            if (!runtime) return;
-            if (pendingHydratedWaiting) {
-              pendingHydratedWaiting = false;
-              await trackTurn(runtime.continueRun(answer, {
+            const session = await ensureHydratedActiveSession();
+            if (!session) return;
+            if (session.pendingHydratedWaiting) {
+              session.pendingHydratedWaiting = false;
+              await trackTurn(session, session.runtime.continueRun(answer, {
                 ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
-                resumedFrom: resumedFromRunId,
+                resumedFrom: session.resumedFromRunId,
               }));
               return;
             }
-            await trackTurn(runtime.resume(answer));
+            await trackTurn(session, session.runtime.resume(answer));
           },
           continueRun: async (followUp, overrides) => {
-            if (!runtime) {
+            const session = await ensureHydratedActiveSession();
+            if (!session) {
               await launchFreshGoal(followUp);
               return;
             }
@@ -1095,53 +1293,56 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 return;
               }
             }
-            await trackTurn(runtime.continueRun(followUp, {
+            await trackTurn(session, session.runtime.continueRun(followUp, {
               maxTokens: overrides?.maxTokens ?? activeLimitsConfig.limits?.maxTokens,
-              ...(resumedFromRunId ? { resumedFrom: resumedFromRunId } : {}),
+              ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
               ...overrides,
             }));
           },
           sendFromUser: (content, targetId) => {
-            runtime?.sendFromUser(content, targetId);
+            activeSession?.runtime.sendFromUser(content, targetId);
           },
           stop: reason => {
-            runtime?.stop(reason ?? 'Interrupted by user');
+            activeSession?.runtime.stop(reason ?? 'Interrupted by user');
           },
         };
 
         // Start TUI before runtime.start() so subscribers catch frame-0 runtime.start & root minion.spawn events.
         const tuiPromise = activeTuiHost(bridge);
-        if (!isStandbyEntry && runtime) {
+        if (!isStandbyEntry && activeSession) {
+          const initial = activeSession;
           if (hydratedState) {
             const needsUserTextFirst = !goal && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
             if (!needsUserTextFirst) {
-              void trackTurn(runtime.continueRun(goal || undefined, {
+              void trackTurn(initial, initial.runtime.continueRun(goal || undefined, {
                 ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
-                resumedFrom: resumedFromRunId,
+                resumedFrom: initial.resumedFromRunId,
               })).catch(() => {});
             }
           } else {
             const instructions = await loadPrimeInstructions(config.promptFile);
-            const initialGrants = sessionCapabilities.map(({ name, bundle }) => ({
+            const initialGrants = initial.capabilities.map(({ name, bundle }) => ({
               name,
               delegable: true,
               ...(bundle && !mcpSession?.immediateNames.has(name) && !pluginRegistry.immediateCapabilityNames.has(name) ? { deferred: true } : {}),
             }));
-            await runtime.start({
+            await initial.runtime.start({
               name: 'orchestrator',
               instructions,
               model: config.defaultModel,
               capabilities: initialGrants,
               initialMessage: goal,
             });
-            void trackTurn(runtime.run()).catch(() => {});
+            void trackTurn(initial, initial.runtime.run()).catch(() => {});
           }
         }
         await tuiPromise;
-        runtime?.stop('Interrupted by user');
-        if (activeTurn) await activeTurn.catch(() => {});
-        if (!runtime) return 0;
-        finalStatus = latestResult?.status ?? finalStatus;
+        for (const s of liveSessions.values()) {
+          s.runtime.stop('Interrupted by user');
+        }
+        await Promise.all([...liveSessions.values()].map(s => s.activeTurn?.catch(() => {})));
+        if (!activeSession) return 0;
+        finalStatus = activeSession.latestResult?.status ?? activeSession.finalStatus;
         return finalStatus === 'completed' ? 0 : 2;
       }
 

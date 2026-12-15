@@ -177,6 +177,8 @@ export interface RuntimeEvent {
   durationMs?: number;
   usage?: Usage;
   data?: JsonObject;
+  /** Live-only streaming event forwarded to observers (TUI/Desktop) without persisting to events.jsonl or ledger counters. */
+  ephemeral?: boolean;
 }
 export interface Telemetry { emit(event: RuntimeEvent): void }
 export interface RuntimeLimits {
@@ -336,6 +338,10 @@ export interface ModelRetryInfo {
   status?: number;
   kind?: ModelErrorKind;
 }
+export interface ModelStreamDelta {
+  kind: 'thinking' | 'text';
+  text: string;
+}
 export interface ModelRequest {
   /** Optional output ceiling for a tool-free context summary. */
   summaryTokens?: number;
@@ -347,6 +353,8 @@ export interface ModelRequest {
   cacheKey?: string;
   /** Called before each backoff sleep when an adapter retries a transient failure. */
   onRetry?(info: ModelRetryInfo): void;
+  /** Optional streaming callback invoked as thinking/text chunks arrive over SSE. */
+  onDelta?(delta: ModelStreamDelta): void;
 }
 export interface ModelResponse {
   message: ChatMessage;

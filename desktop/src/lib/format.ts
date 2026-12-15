@@ -77,6 +77,9 @@ export function renderPhrase(view: RunView, p?: Phrase, fallback = ''): string {
 }
 
 export function memberStatusText(view: RunView, m: Member): string {
+  if (m.status === 'running' && m.liveThink) {
+    return `思考中：${m.liveThink}`;
+  }
   if (m.activity) return renderPhrase(view, m.activity);
   const rId = rootId(view);
   if (m.id === rId && m.stepBack && m.status === 'idle') return '空闲 · 团队干活中';

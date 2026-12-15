@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { RunView } from '@claw-tui/model/view-model';
+import { rootId } from '@claw-tui/adapter/reduce';
 import { Icon } from './Icons';
-import { SPIN_FRAMES } from '../lib/format';
+import { actorLabel, SPIN_FRAMES } from '../lib/format';
 import type { AppMode } from '../types/bridge';
 
 export interface TopBarProps {
@@ -24,6 +25,8 @@ export interface TopBarProps {
   onPickWorkspace: () => void;
   onNewSession: () => void;
   onOpenModels: () => void;
+  onJumpToAsker?: () => void;
+  onMaximizedChange?: (maximized: boolean) => void;
 }
 
 export function TopBar({
@@ -46,8 +49,86 @@ export function TopBar({
   onPickWorkspace,
   onNewSession,
   onOpenModels,
+  onJumpToAsker,
+  onMaximizedChange,
 }: TopBarProps) {
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!tauriAvailable) return;
+    let unlisten: (() => void) | undefined;
+    let active = true;
+
+    void (async () => {
+      try {
+        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        if (!active) return;
+        const win = getCurrentWindow();
+
+        const syncMax = async () => {
+          try {
+            const maxed = await win.isMaximized();
+            if (active) {
+              setIsMaximized(maxed);
+              onMaximizedChange?.(maxed);
+            }
+          } catch {
+            /* ignore outside native window */
+          }
+        };
+
+        await syncMax();
+        const fn = await win.onResized(() => {
+          void syncMax();
+        });
+        if (active) unlisten = fn;
+        else fn();
+      } catch {
+        /* ignore outside native window */
+      }
+    })();
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [tauriAvailable, onMaximizedChange]);
+
+  const handleMinimize = () => {
+    if (!tauriAvailable) return;
+    void import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().minimize())
+      .catch(() => {});
+  };
+
+  const handleToggleMaximize = () => {
+    if (!tauriAvailable) {
+      const next = !isMaximized;
+      setIsMaximized(next);
+      onMaximizedChange?.(next);
+      return;
+    }
+    void import('@tauri-apps/api/window')
+      .then(async ({ getCurrentWindow }) => {
+        const win = getCurrentWindow();
+        await win.toggleMaximize();
+        const maxed = await win.isMaximized();
+        setIsMaximized(maxed);
+        onMaximizedChange?.(maxed);
+      })
+      .catch(() => {});
+  };
+
+  const handleClose = () => {
+    if (!tauriAvailable) return;
+    void import('@tauri-apps/api/window')
+      .then(({ getCurrentWindow }) => getCurrentWindow().close())
+      .catch(() => {});
+  };
+
   const sp = SPIN_FRAMES[frame % SPIN_FRAMES.length]!;
+  const rId = rootId(view);
+  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '总包';
 
   let statusCls = 'idle';
   let statusLabel = '待命';
@@ -63,7 +144,7 @@ export function TopBar({
         break;
       case 'waiting':
         statusCls = 'ask';
-        statusLabel = '◆ 总包在等你回复';
+        statusLabel = `◆ ${askerName}在等你回复`;
         break;
       case 'completed':
         statusCls = 'done';
@@ -94,8 +175,8 @@ export function TopBar({
         : '新建任务对话';
 
   return (
-    <header className="top-bar">
-      <div className="brand">
+    <header className="top-bar" data-tauri-drag-region>
+      <div className="brand" data-tauri-drag-region>
         <button
           type="button"
           className={`session-toggle ${sessionsOpen ? 'on' : ''}`}
@@ -104,12 +185,12 @@ export function TopBar({
         >
           <Icon name="menu" />
         </button>
-        <span className="claw">(\/)</span>
-        <b>ClawMinions</b>
-        {mode === 'demo' && <span className="ver">DEMO</span>}
+        <span className="claw" data-tauri-drag-region>(\/)</span>
+        <b data-tauri-drag-region>ClawMinions</b>
+        {mode === 'demo' && <span className="ver" data-tauri-drag-region>DEMO</span>}
       </div>
 
-      <div className="crumb">
+      <div className="crumb" data-tauri-drag-region>
         {mode === 'live' && tauriAvailable ? (
           <button
             className="proj-btn"
@@ -120,19 +201,32 @@ export function TopBar({
             <span>{crumbProject}</span>
           </button>
         ) : (
-          <span className="proj-btn" style={{ cursor: 'default' }}>
+          <span className="proj-btn" style={{ cursor: 'default' }} data-tauri-drag-region>
             {crumbProject}
           </span>
         )}
-        <span className="sep-slash">/</span>
-        <span className="title" title={crumbTitle}>
+        <span className="sep-slash" data-tauri-drag-region>/</span>
+        <span className="title" title={crumbTitle} data-tauri-drag-region>
           {crumbTitle}
         </span>
       </div>
 
-      <span className={`stat-pill ${statusCls}`}>{statusLabel}</span>
+      {statusCls === 'ask' && onJumpToAsker ? (
+        <button
+          type="button"
+          className={`stat-pill ${statusCls} clickable`}
+          onClick={onJumpToAsker}
+          title="点击跳转到请示对话"
+        >
+          {statusLabel}
+        </button>
+      ) : (
+        <span className={`stat-pill ${statusCls}`} data-tauri-drag-region>
+          {statusLabel}
+        </span>
+      )}
 
-      <div className="hd-actions">
+      <div className="hd-actions" data-tauri-drag-region>
         {mode === 'live' && (
           <button
             className="icon-btn"
@@ -171,6 +265,49 @@ export function TopBar({
             产物
             {hasFiles && !panelOpen && <span className="dot-new" style={{ marginLeft: 5 }} />}
           </span>
+        </button>
+      </div>
+
+      <div className="win-controls" aria-label="窗口控制">
+        <button
+          type="button"
+          className="win-btn"
+          onClick={handleMinimize}
+          title="最小化"
+          aria-label="最小化"
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.2">
+            <path d="M2 6h8" strokeLinecap="round" />
+          </svg>
+        </button>
+        <button
+          type="button"
+          className="win-btn"
+          onClick={handleToggleMaximize}
+          title={isMaximized ? '还原窗口' : '最大化'}
+          aria-label={isMaximized ? '还原窗口' : '最大化'}
+        >
+          {isMaximized ? (
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.15">
+              <rect x="2" y="3.5" width="6.5" height="6.5" rx="1" />
+              <path d="M3.8 3.5V2.6a1 1 0 0 1 1-1H9.4a1 1 0 0 1 1 1V7.2a1 1 0 0 1-1 1H8.5" />
+            </svg>
+          ) : (
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.15">
+              <rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.2" />
+            </svg>
+          )}
+        </button>
+        <button
+          type="button"
+          className="win-btn close"
+          onClick={handleClose}
+          title="关闭"
+          aria-label="关闭"
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.25">
+            <path d="M2.6 2.6l6.8 6.8M9.4 2.6l-6.8 6.8" strokeLinecap="round" />
+          </svg>
         </button>
       </div>
     </header>

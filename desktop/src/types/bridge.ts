@@ -167,12 +167,15 @@ export interface BridgeReadyPayload {
   resources: ResourceStatusSummary | null;
   pluginCommands?: PluginCommandInfo[];
   recentRuns: RecentRunSummary[];
+  runningRunIds?: string[];
   gitFiles: GitChangedFile[];
 }
 
 export type BridgeFrame =
   | { type: 'ready'; payload: BridgeReadyPayload }
   | { type: 'event'; event: RawEvent; replay?: boolean }
+  | { type: 'events_batch'; events: RawEvent[]; replay?: boolean }
+  | { type: 'background_runs'; runningRunIds: string[] }
   | { type: 'state'; state: Record<string, unknown> }
   | { type: 'session_reset'; runDir: string }
   | {

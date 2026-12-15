@@ -204,6 +204,14 @@ class DesktopTransport {
     return this.rpc<{ ok: boolean; runDir: string }>('switchSessionToRun', { runIdOrDir });
   }
 
+  deleteRun(workspace: string, runId: string, directory?: string) {
+    return this.rpc<{ ok: boolean; wasActive: boolean }>('deleteRun', {
+      workspace,
+      runId,
+      ...(directory ? { directory } : {}),
+    });
+  }
+
   switchModelProfile(profileId: string) {
     return this.rpc<ModelProfileInfo>('switchModelProfile', { profileId });
   }

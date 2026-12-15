@@ -130,6 +130,10 @@ export class FileTelemetry implements Telemetry {
   }
   emit(event: RuntimeEvent): void {
     const entry = { ...(this.runId ? { runId: this.runId } : {}), ...event, timestamp: event.timestamp ?? new Date().toISOString() };
+    if (event.ephemeral === true) {
+      this.observer?.(entry);
+      return;
+    }
     appendFileSync(join(this.directory, 'events.jsonl'), `${JSON.stringify(entry)}\n`, 'utf8');
     const type = event.type;
     if (/turn\.(start|started)$/.test(type) || type === 'minion.wake') { this.ledger.turns++; if (event.minionId) this.active.add(event.minionId); this.ledger.maxConcurrent = Math.max(this.ledger.maxConcurrent, this.active.size); }

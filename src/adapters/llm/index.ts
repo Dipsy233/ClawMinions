@@ -1,5 +1,5 @@
 import type {
-  JsonObject, ModelAdapter, ModelConfig, ModelProtocol, ModelRequest, ModelResponse,
+  JsonObject, ModelAdapter, ModelConfig, ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta,
 } from '../../core/types/index.js';
 import {
   applyProtocolHeaders,
@@ -257,7 +257,7 @@ export class OpenAIAdapter implements ModelAdapter {
     const requestBytes = Buffer.byteLength(wire);
     for (let attempt = 1; ; attempt++) {
       try {
-        const { payload, ttftMs } = await this.send(url, headers, wire, protocol, request.signal, key);
+        const { payload, ttftMs } = await this.send(url, headers, wire, protocol, request.signal, key, request.onDelta);
         return {
           ...parseProtocolPayload(protocol, payload, names, attempt, requestBytes, key),
           attempts: attempt,
@@ -307,6 +307,7 @@ export class OpenAIAdapter implements ModelAdapter {
     protocol: ModelProtocol,
     parent?: AbortSignal,
     secret?: string,
+    onDelta?: (delta: ModelStreamDelta) => void,
   ): Promise<{ payload: JsonObject; ttftMs?: number }> {
     const started = performance.now();
     let ttftMs: number | undefined;
@@ -364,7 +365,7 @@ export class OpenAIAdapter implements ModelAdapter {
       const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
       if (contentType.includes('text/event-stream')) {
         try {
-          const payload = await readSseResponse(response, protocol, touch, secret, onFirstToken);
+          const payload = await readSseResponse(response, protocol, touch, secret, onFirstToken, onDelta);
           return { payload, ttftMs };
         } catch (error) {
           if (error instanceof ResponseTooLarge || error instanceof ModelRequestError) throw error;
@@ -415,11 +416,12 @@ async function readSseResponse(
   onChunk?: () => void,
   secret?: string,
   onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
 ): Promise<JsonObject> {
   if (!response.body) throw new Error('Model stream ended without data');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
-  const acc = createProtocolSseAccumulator(protocol, secret, onFirstToken);
+  const acc = createProtocolSseAccumulator(protocol, secret, onFirstToken, onDelta);
   let size = 0;
   let buffer = '';
   let eventName: string | undefined;

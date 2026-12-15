@@ -144,6 +144,8 @@ function renderEntryLines(
       return [truncateAnsi(st.dim(`── ${time}  ${entry.text} ──`), width)];
     case 'act':
       return [truncateAnsi(st.dim(`  ${g.prompt} ${who}  ${entry.text}  (${time})`), width)];
+    case 'think':
+      return [truncateAnsi(st.dim(`  ✦ ${who}  ${entry.text.replace(/\s+/g, ' ').slice(0, 72)}  (${time})`), width)];
     case 'folded_acts':
       if ((entry.count ?? 1) === 1) {
         return [truncateAnsi(st.dim(`  ${g.prompt} ${who}  ${entry.text}  (${time})`), width)];

@@ -8,7 +8,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -172,23 +172,85 @@ async function listGitChangedFiles(workspace) {
   return files;
 }
 
+function slimStateForUi(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const slim = {
+    ...(raw.runId !== undefined ? { runId: raw.runId } : {}),
+    ...(raw.rootId !== undefined ? { rootId: raw.rootId } : {}),
+    ...(raw.status !== undefined ? { status: raw.status } : {}),
+    ...(raw.goal !== undefined ? { goal: raw.goal } : {}),
+    ...(raw.output !== undefined ? { output: raw.output } : {}),
+    ...(raw.question !== undefined ? { question: raw.question } : {}),
+    ...(raw.reason !== undefined ? { reason: raw.reason } : {}),
+    ...(raw.askingActor !== undefined ? { askingActor: raw.askingActor } : {}),
+    ...(raw.interrupted !== undefined ? { interrupted: raw.interrupted } : {}),
+    ...(raw.limits !== undefined ? { limits: raw.limits } : {}),
+    ...(raw.budget !== undefined ? { budget: raw.budget } : {}),
+    ...(raw.deadlockWakeups !== undefined ? { deadlockWakeups: raw.deadlockWakeups } : {}),
+    ...(raw.waitStates !== undefined ? { waitStates: raw.waitStates } : {}),
+    ...(raw.touchedByMinion !== undefined ? { touchedByMinion: raw.touchedByMinion } : {}),
+    ...(raw.pendingMessages !== undefined ? { pendingMessages: raw.pendingMessages } : {}),
+    ...(raw.usageByMinion !== undefined ? { usageByMinion: raw.usageByMinion } : {}),
+    ...(raw.acceptanceGate !== undefined ? { acceptanceGate: raw.acceptanceGate } : {}),
+  };
+  const rawMinions = raw.minions ?? raw.members;
+  if (Array.isArray(rawMinions)) {
+    slim.minions = rawMinions.map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      const { history: _h, compact: _c, ...rest } = m;
+      return rest;
+    });
+  } else if (rawMinions && typeof rawMinions === 'object') {
+    slim.minions = Object.values(rawMinions).map((m) => {
+      if (!m || typeof m !== 'object') return m;
+      const { history: _h, compact: _c, ...rest } = m;
+      return rest;
+    });
+  }
+  return slim;
+}
+
+const REPLAY_BATCH_SIZE = 500;
+function emitEventsBatched(events, replay = true) {
+  for (let i = 0; i < events.length; i += REPLAY_BATCH_SIZE) {
+    emitFrame({ type: 'events_batch', events: events.slice(i, i + REPLAY_BATCH_SIZE), replay });
+  }
+}
+
 async function replayRunEvents(runDir) {
   const eventsFile = resolve(runDir, 'events.jsonl');
   if (!existsSync(eventsFile)) return 0;
   const raw = await readFile(eventsFile, 'utf8');
-  let count = 0;
+  const parsed = [];
   for (const line of raw.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      const event = JSON.parse(trimmed);
-      emitFrame({ type: 'event', event, replay: true });
-      count++;
+      parsed.push(JSON.parse(trimmed));
     } catch {
       /* ignore malformed trailing line */
     }
   }
-  return count;
+  if (parsed.length > 0) {
+    emitEventsBatched(parsed, true);
+  }
+  return parsed.length;
+}
+
+function sameWorkspace(a, b) {
+  const na = resolve(a).replace(/[\\/]+$/, '');
+  const nb = resolve(b).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+function safeResolveRunDir(workspaceDir, runId, explicitDirectory) {
+  const runsRoot = resolve(workspaceDir, '.claw', 'runs');
+  const candidate = explicitDirectory ? resolve(explicitDirectory) : resolve(runsRoot, String(runId ?? '').trim());
+  const rel = relative(runsRoot, candidate);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes('/') || rel.includes('\\')) {
+    throw new Error(`Invalid run directory outside .claw/runs: "${candidate}"`);
+  }
+  return candidate;
 }
 
 const NON_CHAT_MODEL_RE = /(?:^|[-_/:])(embedding|embed|rerank|whisper|tts|dall-e|imagen|moderation|audio|transcribe|realtime|sora|veo)(?:$|[-_/:.0-9])/i;
@@ -388,8 +450,13 @@ async function boot() {
       emitFrame({ type: 'event', event });
     });
     const unsubState = bridge.onState((state) => {
-      emitFrame({ type: 'state', state });
+      emitFrame({ type: 'state', state: slimStateForUi(state) });
     });
+    const unsubActiveRuns = bridge.onActiveRunsChange
+      ? bridge.onActiveRunsChange((runningRunIds) => {
+          emitFrame({ type: 'background_runs', runningRunIds });
+        })
+      : () => {};
 
     const buildSnapshot = async () => {
       const [recentRuns, gitFiles] = await Promise.all([
@@ -420,6 +487,7 @@ async function boot() {
         resources: bridge.getResourceStatus ? bridge.getResourceStatus() : null,
         pluginCommands: serializePluginCommands(),
         recentRuns,
+        runningRunIds: bridge.listActiveRunIds ? bridge.listActiveRunIds() : [],
         gitFiles,
       };
     };
@@ -437,6 +505,7 @@ async function boot() {
         process.stdin.unref();
         unsubEvent();
         unsubState();
+        unsubActiveRuns();
         resolveHost();
       };
 
@@ -522,6 +591,17 @@ async function boot() {
             case 'switchSessionToRun': {
               if (!bridge.switchSessionToRun) throw new Error('switchSessionToRun unavailable');
               const runIdOrDir = String(params.runIdOrDir ?? 'latest');
+              // Fast path: session is already live in memory (zero disk reads, zero interruption)
+              const liveEvents = bridge.getSessionReplayEvents
+                ? bridge.getSessionReplayEvents(runIdOrDir)
+                : undefined;
+              if (liveEvents) {
+                emitFrame({ type: 'session_reset', runDir: '' });
+                if (liveEvents.length > 0) emitEventsBatched(liveEvents, true);
+                await bridge.switchSessionToRun(runIdOrDir);
+                result = { ok: true, runDir: bridge.runDir };
+                break;
+              }
               let resolvedDir = '';
               if (typeof claw.resolveRunDirectory === 'function') {
                 resolvedDir = await claw.resolveRunDirectory(runIdOrDir, bridge.workspace).catch(() => '');
@@ -532,6 +612,43 @@ async function boot() {
               }
               await bridge.switchSessionToRun(runIdOrDir);
               result = { ok: true, runDir: bridge.runDir || resolvedDir };
+              break;
+            }
+            case 'deleteRun': {
+              const targetWorkspace = typeof params.workspace === 'string' && params.workspace.trim()
+                ? resolve(params.workspace.trim())
+                : bridge.workspace;
+              const runId = String(params.runId ?? '').trim();
+              const explicitDir = typeof params.directory === 'string' && params.directory.trim()
+                ? params.directory.trim()
+                : '';
+              const targetDir = safeResolveRunDir(targetWorkspace, runId, explicitDir);
+              let wasActive = false;
+              if (sameWorkspace(targetWorkspace, bridge.workspace) && bridge.stopSession) {
+                wasActive = await bridge.stopSession(runId || targetDir, 'Session deleted');
+              }
+              if (existsSync(targetDir)) {
+                await rm(targetDir, { recursive: true, force: true });
+              }
+              // Clear latest.json if it referenced the deleted run
+              const latestFile = join(targetWorkspace, '.claw', 'latest.json');
+              if (existsSync(latestFile)) {
+                try {
+                  const latest = JSON.parse(await readFile(latestFile, 'utf8'));
+                  const latestMatch =
+                    (runId && latest?.runId === runId) ||
+                    (typeof latest?.directory === 'string' && sameWorkspace(latest.directory, targetDir));
+                  if (latestMatch) {
+                    await unlink(latestFile).catch(() => {});
+                  }
+                } catch {
+                  /* ignore corrupt latest.json */
+                }
+              }
+              if (wasActive) {
+                emitFrame({ type: 'session_reset', runDir: '' });
+              }
+              result = { ok: true, wasActive };
               break;
             }
             case 'listModelProfiles':

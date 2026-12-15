@@ -290,3 +290,112 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
   assert.equal(plainCode, 0);
   assert.equal(tuiInvokedOnPlain, false, '--plain must disable TUI host even on interactive TTY');
 });
+
+test('multi-session switching keeps background sessions running and hydrates historical runs lazily', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-multisess-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let releaseSlow!: () => void;
+  const slowGate = new Promise<void>(r => { releaseSlow = r; });
+  let slowStarted!: () => void;
+  const slowStartedPromise = new Promise<void>(r => { slowStarted = r; });
+
+  const server = createServer(async (req, res) => {
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const promptText = JSON.stringify(body.messages);
+    res.setHeader('content-type', 'application/json');
+    if (promptText.includes('Slow Job A')) {
+      slowStarted();
+      await slowGate;
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'a-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Slow Job A', yield: true }) } }] } }],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'b-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Quick Job B', yield: true }) } }] } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  const configPath = join(dir, 'claw.config.json');
+  await writeFile(configPath, JSON.stringify({
+    defaultModel: 'fast',
+    models: { fast: { model: 'fixture', baseUrl: `http://127.0.0.1:${addr.port}/v1` } },
+  }), 'utf8');
+
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+
+  let runDirA = '';
+  let runDirB = '';
+  let replayCountA = 0;
+  let dirsBeforeLazySwitch = 0;
+  let dirsAfterLazySwitch = 0;
+
+  const code = await main(
+    ['--config', configPath, '--workspace', dir],
+    {
+      isTTY: true,
+      tui: async bridge => {
+        const { readdir } = await import('node:fs/promises');
+        const seenFocused: string[] = [];
+        let bCompleted!: () => void;
+        const bDone = new Promise<void>(r => { bCompleted = r; });
+
+        const unsub = bridge.onEvent(ev => {
+          seenFocused.push(ev.type);
+          if (ev.type === 'runtime.complete' && ev.data?.output === 'Finished Quick Job B') {
+            bCompleted();
+          }
+        });
+
+        // 1. Start Session A (blocks on slowGate)
+        await bridge.startGoal!('Slow Job A');
+        runDirA = bridge.runDir;
+        await slowStartedPromise;
+        assert.equal(bridge.listActiveRunIds!().length, 1, 'Session A should be running');
+
+        // 2. Switch to a brand-new Session B WITHOUT interrupting Session A!
+        await bridge.startNewSession!('Quick Job B');
+        runDirB = bridge.runDir;
+        await bDone;
+        assert.equal(bridge.listActiveRunIds!().length, 1, 'Session A must still be running in the background while B finishes');
+
+        // 3. Release Session A while still focused on Session B -> A finishes cleanly in background!
+        releaseSlow();
+        for (let i = 0; i < 60 && bridge.listActiveRunIds!().length > 0; i++) {
+          await new Promise(r => setTimeout(r, 20));
+        }
+        assert.equal(bridge.listActiveRunIds!().length, 0, 'Session A completed cleanly in background without being aborted');
+
+        // 4. Switch back to Session A -> instant in-memory replay, no duplicate folder created!
+        replayCountA = bridge.getSessionReplayEvents!(runDirA)?.length ?? 0;
+        assert.ok(replayCountA > 0, 'Live session buffer preserves background events for instant re-attach');
+        const runsRoot = join(dir, '.claw', 'runs');
+        dirsBeforeLazySwitch = (await readdir(runsRoot)).length;
+        await bridge.switchSessionToRun!(runDirA);
+        await bridge.switchSessionToRun!(runDirB);
+        dirsAfterLazySwitch = (await readdir(runsRoot)).length;
+        assert.equal(dirsAfterLazySwitch, dirsBeforeLazySwitch, 'Switching sessions must not create duplicate run folders');
+
+        // 5. Explicitly stop/remove Session A via stopSession
+        const wasFocused = await bridge.stopSession!(runDirA, 'deleted');
+        assert.equal(wasFocused, false);
+        unsub();
+      },
+    },
+  );
+
+  assert.equal(code, 0);
+  assert.notEqual(runDirA, runDirB);
+  assert.equal(dirsBeforeLazySwitch, 2);
+  assert.equal(dirsAfterLazySwitch, 2);
+});

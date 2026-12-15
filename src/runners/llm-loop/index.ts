@@ -1,7 +1,7 @@
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  AcceptanceGate, ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  AcceptanceGate, ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, ModelStreamDelta, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 
 const MAX_TOOL_RESULT_CHARACTERS = 32_000;
@@ -215,6 +215,23 @@ function toolText(value: unknown): string {
   if (text.length <= MAX_TOOL_RESULT_CHARACTERS) return text;
   const half = MAX_TOOL_RESULT_CHARACTERS / 2;
   return `${text.slice(0, half)}\n\n[Tool result truncated: ${text.length} characters. Request a narrower range or write large results to a workspace file.]\n\n${text.slice(-half)}`;
+}
+
+const MAX_EVENT_RESULT_PREVIEW = 2_400;
+function formatToolResultPreview(toolName: string, value: unknown, fallbackText: string): string {
+  const clip = (s: string): string => s.length <= MAX_EVENT_RESULT_PREVIEW
+    ? s
+    : `${s.slice(0, 1500)}\n… (${s.length - 2200} chars omitted) …\n${s.slice(-700)}`;
+  if ((toolName === 'shell' || toolName === 'workspace.shell') && value && typeof value === 'object' && !Array.isArray(value)) {
+    const obj = value as JsonObject;
+    const parts: string[] = [];
+    if (typeof obj.stdout === 'string' && obj.stdout.trim()) parts.push(obj.stdout.trimEnd());
+    if (typeof obj.stderr === 'string' && obj.stderr.trim()) parts.push(`[stderr]\n${obj.stderr.trimEnd()}`);
+    const exitNote = typeof obj.exitCode === 'number' ? `exit ${obj.exitCode}` : '';
+    const body = parts.join('\n\n') || (exitNote ? `(${exitNote}, no output)` : '(no output)');
+    return clip(body);
+  }
+  return clip(fallbackText);
 }
 
 function nextNonWs(text: string, start: number): { ch: string; idx: number } {
@@ -719,14 +736,39 @@ export class LlmRunner implements Runner {
       const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
+      const requestId = `${context.minion.id}:s${step + 1}:${Math.round(modelStarted)}`;
+      emit({ type: 'model.start', model, ephemeral: true, data: { step: step + 1, requestId } });
+      let pendingKind: ModelStreamDelta['kind'] | null = null;
+      let pendingBuf = '';
+      let deltaTimer: ReturnType<typeof setTimeout> | null = null;
+      const flushDelta = (): void => {
+        if (deltaTimer !== null) { clearTimeout(deltaTimer); deltaTimer = null; }
+        if (!pendingKind || !pendingBuf) return;
+        emit({ type: 'model.delta', model, ephemeral: true, data: { step: step + 1, requestId, kind: pendingKind, delta: pendingBuf } });
+        pendingBuf = '';
+      };
+      const onDelta = (delta: ModelStreamDelta): void => {
+        if (!delta.text) return;
+        if (pendingKind && pendingKind !== delta.kind) flushDelta();
+        const isFirst = pendingKind === null;
+        pendingKind = delta.kind;
+        pendingBuf += delta.text;
+        if (isFirst || pendingBuf.length >= 240) {
+          flushDelta();
+        } else if (deltaTimer === null) {
+          deltaTimer = setTimeout(flushDelta, 75);
+        }
+      };
       let response;
       try {
         response = await this.adapter.complete({
           model,
           messages, capabilities, signal: context.signal, cacheKey,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
+          onDelta,
         });
       } catch (error) {
+        flushDelta();
         const msg = errorText(error);
         const meta = (error && typeof error === 'object')
           ? error as { usage?: Usage; requestBytes?: number; attempts?: number; code?: string; kind?: ModelErrorKind; status?: number }
@@ -754,6 +796,7 @@ export class LlmRunner implements Runner {
           durationMs: performance.now() - modelStarted,
           ...(meta.usage ? { usage: meta.usage } : {}),
           data: {
+            requestId,
             error: msg,
             kind: inferredKind,
             aborted: context.signal.aborted,
@@ -786,17 +829,23 @@ export class LlmRunner implements Runner {
         }
         return result(msg);
       }
+      flushDelta();
       consecutiveTruncations = 0;
       if (refreshAfterCompact) compactBlocked = false;
       forceAggressiveFold = false;
       accumulateUsage(response.usage);
+      const reasoningSummary = response.message.reasoningContent?.trim().slice(0, 6_000);
+      const contentPreview = response.message.content?.trim().slice(0, 4_000);
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
         data: {
           step: step + 1,
+          requestId,
           toolCount: capabilities.length,
           promptCharacters: messages.reduce((sum, message) => sum + messageWireChars(message), 0),
           toolDescriptionCharacters: JSON.stringify(capabilities).length,
+          ...(reasoningSummary ? { reasoning: reasoningSummary } : {}),
+          ...(contentPreview ? { contentPreview } : {}),
           ...(response.ttftMs === undefined ? {} : { ttftMs: response.ttftMs }),
           ...(response.requestBytes === undefined ? {} : { requestBytes: response.requestBytes }),
           ...(response.attempts === undefined ? {} : { attempts: response.attempts }),
@@ -830,7 +879,7 @@ export class LlmRunner implements Runner {
           };
         }
         const toolStarted = performance.now();
-        const argPreview = call.arguments.slice(0, 300);
+        const argPreview = call.arguments.slice(0, 1200);
         try {
           if (!context.capabilities.some(capability => capability.name === call.name)) {
             const available = context.capabilities.map(c => c.name).join(', ');
@@ -864,6 +913,9 @@ export class LlmRunner implements Runner {
           });
           const value = await context.invoke(call.name, parsedArgs);
           const content = toolText(value);
+          const exitCode = (call.name === 'shell' || call.name === 'workspace.shell') && value && typeof value === 'object' && typeof (value as JsonObject).exitCode === 'number'
+            ? (value as JsonObject).exitCode as number
+            : undefined;
           emit({
             type: 'tool.complete',
             durationMs: performance.now() - toolStarted,
@@ -871,6 +923,8 @@ export class LlmRunner implements Runner {
               name: call.name,
               toolCallId: call.id,
               arguments: argPreview,
+              resultPreview: formatToolResultPreview(call.name, value, content),
+              ...(exitCode !== undefined ? { exitCode } : {}),
               ...(target ? { target } : {}),
               ...(jsonRepaired ? { jsonRepaired: true } : {}),
             },

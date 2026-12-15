@@ -17,6 +17,7 @@ export interface ModalsProps {
   pluginCommands: PluginCommandInfo[];
   onClose: () => void;
   onResumeRun: (runIdOrDir: string) => Promise<void>;
+  onDeleteRun?: (runId: string, directory?: string) => Promise<void>;
   onUpdateLimits: (patch: LimitsConfig, persist: boolean) => Promise<void>;
   onToggleResource: (kind: 'plugin' | 'mcp' | 'skill', id: string) => Promise<void>;
   onReloadResources: () => Promise<void>;
@@ -31,6 +32,7 @@ export function Modals({
   pluginCommands,
   onClose,
   onResumeRun,
+  onDeleteRun,
   onUpdateLimits,
   onToggleResource,
   onReloadResources,
@@ -40,6 +42,7 @@ export function Modals({
   const [maxConcurrentStr, setMaxConcurrentStr] = useState(String(limits.limits?.maxConcurrent ?? 4));
   const [maxMinionsStr, setMaxMinionsStr] = useState(String(limits.limits?.maxMinions ?? 0));
   const [busy, setBusy] = useState(false);
+  const [confirmRunId, setConfirmRunId] = useState<string | null>(null);
 
   useEffect(() => {
     if (open === 'budget') {
@@ -174,32 +177,76 @@ export function Modals({
                   当前工作区尚无 .claw/runs 历史运行记录。
                 </div>
               ) : (
-                recentRuns.map((r) => (
-                  <button
-                    key={r.runId}
-                    className="modal-row"
-                    disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      try {
-                        await onResumeRun(r.directory || r.runId);
-                        onClose();
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  >
-                    <div className="grow">
-                      <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
-                      <div className="sub">
-                        {r.runId} · {r.status}
-                        {r.minions ? ` · ${r.minions} 成员` : ''}
-                        {r.totalTokens ? ` · ${r.totalTokens.toLocaleString()} tok` : ''}
-                      </div>
+                recentRuns.map((r) => {
+                  const isConfirm = confirmRunId === r.runId;
+                  return (
+                    <div key={r.runId} className="modal-row" style={{ gap: 8 }}>
+                      <button
+                        type="button"
+                        className="grow"
+                        style={{ textAlign: 'left', display: 'flex', flexDirection: 'column', gap: 2 }}
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await onResumeRun(r.directory || r.runId);
+                            onClose();
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
+                        <div className="sub">
+                          {r.runId} · {r.status}
+                          {r.minions ? ` · ${r.minions} 成员` : ''}
+                          {r.totalTokens ? ` · ${r.totalTokens.toLocaleString()} tok` : ''}
+                        </div>
+                      </button>
+                      {onDeleteRun && (
+                        <button
+                          type="button"
+                          className={`ws-run-del inline ${isConfirm ? 'confirm' : ''}`}
+                          disabled={busy}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            if (!isConfirm) {
+                              setConfirmRunId(r.runId);
+                              return;
+                            }
+                            setConfirmRunId(null);
+                            setBusy(true);
+                            try {
+                              await onDeleteRun(r.runId, r.directory);
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                          title={isConfirm ? '再次点击确认删除' : '删除此会话'}
+                        >
+                          {isConfirm ? <span>确认删除</span> : <Icon name="trash" className="ico-xs" />}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="b2 mono"
+                        style={{ fontSize: 12, flexShrink: 0 }}
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await onResumeRun(r.directory || r.runId);
+                            onClose();
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        打开 →
+                      </button>
                     </div>
-                    <span className="b2 mono" style={{ fontSize: 12 }}>打开 →</span>
-                  </button>
-                ))
+                  );
+                })
               )}
             </>
           )}

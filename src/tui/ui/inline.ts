@@ -265,7 +265,7 @@ export function buildSuggestions(input: string, skin: UiSkin, ctx?: SuggestionCo
 export const defaultSelection = (list: readonly Suggestion[]): number => Math.max(0, list.findIndex(s => s.current));
 
 /** Acts are noisy in a scrollback; the live status line & squad strip show what everyone is doing instead. */
-export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act';
+export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think';
 
 const isBlock = (kind: ConvItem['kind']) => kind === 'user' || kind === 'ask' || kind === 'deliver' || kind === 'notify';
 
@@ -308,6 +308,7 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
     case 'err':
       return wrapAnsi(`✗ ${who !== '?' ? who + ': ' : ''}${text}`, w - 2, '  ').map(l => `  ${st.fg('error', l)}`);
     case 'act':
+    case 'think':
       return [];
   }
 }

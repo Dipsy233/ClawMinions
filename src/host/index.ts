@@ -108,6 +108,14 @@ export interface CliRuntimeBridge {
   listRecentRuns?(): Promise<RecentRunSummary[]>;
   /** Hydrate and switch to an existing workspace run (`/resume <runId>`). */
   switchSessionToRun?(runIdOrDir: string): Promise<void>;
+  /** Return runIds of sessions currently running in memory (including background sessions). */
+  listActiveRunIds?(): string[];
+  /** Subscribe to changes in the list of background/active running session runIds. */
+  onActiveRunsChange?(listener: (runIds: string[]) => void): () => void;
+  /** Return in-memory buffered events if `runIdOrDir` is a live session (avoids disk replay). */
+  getSessionReplayEvents?(runIdOrDir: string): Array<RuntimeEvent & { runId?: string }> | undefined;
+  /** Stop and remove a specific session (by runId or directory) from memory, e.g. before deleting its run folder. */
+  stopSession?(runIdOrDir: string, reason?: string): Promise<boolean>;
   /** Inspect discovered model profiles for `/model`. */
   listModelProfiles?(): ModelProfileInfo[];
   /** Switch active model profile (`/model <id>`), firing `onModelSwitch` plugin hooks and persisting preference. */

@@ -1,6 +1,6 @@
 import { hasCachedPrice, hasModelPrice, type Prices, type RawEvent, type RawUsage } from './raw-event.js';
 import {
-  emptyUsage, phrase, type CapabilityGrantView, type ItemKind, type Member, type Phrase, type RunView,
+  emptyUsage, phrase, type CapabilityGrantView, type ConvItem, type ItemKind, type Member, type Phrase, type RunView,
 } from '../model/view-model.js';
 
 export const str = (v: unknown): string =>
@@ -244,10 +244,32 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   const push = (
     kind: ItemKind,
     text: string,
-    extra: { from?: string; to?: string; subjectId?: string; detail?: string; phrase?: Phrase } = {},
-  ) => {
-    v.items.push({ seq: v.seq++, at, kind, text, ...extra });
+    extra: Partial<Omit<ConvItem, 'seq' | 'at' | 'kind' | 'text'>> = {},
+  ): ConvItem => {
+    const item: ConvItem = { seq: v.seq++, at, kind, text, ...extra };
+    v.items.push(item);
     if (v.items.length > 4000) v.items.splice(0, v.items.length - 4000);
+    return item;
+  };
+  const findCallItem = (kind: ItemKind, callId: string | undefined): ConvItem | undefined => {
+    if (!callId) return undefined;
+    for (let i = v.items.length - 1; i >= 0; i--) {
+      const it = v.items[i]!;
+      if (it.kind === kind && it.callId === callId) return it;
+    }
+    return undefined;
+  };
+  const removeItem = (target: ConvItem): void => {
+    const idx = v.items.lastIndexOf(target);
+    if (idx >= 0) v.items.splice(idx, 1);
+  };
+  const latestNonEmptyLine = (text: string): string => {
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const t = lines[i]!.trim();
+      if (t) return t.slice(0, 140);
+    }
+    return '';
   };
   const say = (kind: ItemKind, p: Phrase, extra: { from?: string; to?: string; subjectId?: string; detail?: string } = {}) =>
     push(kind, '', { ...extra, phrase: p });
@@ -399,6 +421,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       if (m) {
         const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - (e.durationMs ?? 0));
         delete v.activeWakes[m.id];
+        m.liveThink = undefined;
         m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: 'wake' });
         if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
           m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
@@ -410,6 +433,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     case 'minion.error':
       if (m) {
         m.status = 'failed';
+        m.liveThink = undefined;
         m.lastError = str(d.error);
         m.activity = phrase('act.failed');
         delete v.activeWakes[m.id];
@@ -417,12 +441,69 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       push('err', str(d.error), { from: id });
       break;
 
+    case 'model.start': {
+      if (!m) break;
+      const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+      m.liveThink = undefined;
+      if (m.status !== 'running') m.status = 'running';
+      if (reqId && !findCallItem('think', reqId)) {
+        push('think', '', { from: id, callId: reqId, status: 'running', startedAt: at });
+      }
+      break;
+    }
+
+    case 'model.delta': {
+      if (!m) break;
+      const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : `${m.id}:live`;
+      const deltaText = typeof d.delta === 'string' ? d.delta : '';
+      if (!deltaText) break;
+      if (d.kind === 'thinking') {
+        let item = findCallItem('think', reqId);
+        if (!item) {
+          item = push('think', '', { from: id, callId: reqId, status: 'running', startedAt: at });
+        }
+        if (item.text.length < 12_000) {
+          item.text += deltaText.slice(0, 12_000 - item.text.length);
+        }
+        item.at = at;
+        const line = latestNonEmptyLine(item.text);
+        if (line) m.liveThink = line;
+      }
+      break;
+    }
+
     case 'model.complete':
     case 'model.error': {
       if (!m) break;
       const dur = e.durationMs ?? 0;
       const startMs = Math.max(0, relEnd - dur);
       const failed = e.type === 'model.error';
+      const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+      const finalReasoning = typeof d.reasoning === 'string' ? d.reasoning.trim() : '';
+      m.liveThink = undefined;
+      const existingThink = findCallItem('think', reqId);
+      if (existingThink) {
+        if (finalReasoning) {
+          existingThink.text = finalReasoning;
+          existingThink.status = failed ? 'error' : 'done';
+          existingThink.durationMs = dur;
+          existingThink.at = at;
+        } else if (existingThink.text.trim()) {
+          existingThink.status = failed ? 'error' : 'done';
+          existingThink.durationMs = dur;
+          existingThink.at = at;
+        } else {
+          removeItem(existingThink);
+        }
+      } else if (finalReasoning) {
+        push('think', finalReasoning, {
+          from: id,
+          callId: reqId,
+          status: failed ? 'error' : 'done',
+          startedAt: Math.max(v.startedAt, at - dur),
+          durationMs: dur,
+        });
+      }
       m.requests++;
       m.modelMs += dur;
       v.modelMs += dur;
@@ -491,8 +572,23 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     case 'tool.start': {
       if (!m) break;
       const toolName = str(d.name);
-      m.activity = friendlyActivity(toolName, summarizeToolArgs(toolName, d));
+      const summary = summarizeToolArgs(toolName, d);
+      const callId = typeof d.toolCallId === 'string' && d.toolCallId ? d.toolCallId : undefined;
+      m.liveThink = undefined;
+      m.activity = friendlyActivity(toolName, summary);
       if (m.status !== 'running') m.status = 'running';
+      if (callId && !findCallItem('act', callId)) {
+        push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
+          from: id,
+          callId,
+          status: 'running',
+          startedAt: at,
+          toolName,
+          toolTarget: summary || undefined,
+          toolArgs: typeof d.arguments === 'string' ? d.arguments : undefined,
+          detail: typeof d.arguments === 'string' ? d.arguments : undefined,
+        });
+      }
       break;
     }
 
@@ -504,14 +600,26 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
       const toolName = str(d.name);
       const summary = summarizeToolArgs(toolName, d);
       const failed = e.type === 'tool.error';
+      const callId = typeof d.toolCallId === 'string' && d.toolCallId ? d.toolCallId : undefined;
+      const argsText = typeof d.arguments === 'string' ? d.arguments : undefined;
+      const resultPreview = typeof d.resultPreview === 'string' ? d.resultPreview : undefined;
+      const exitCode = typeof d.exitCode === 'number' ? d.exitCode : undefined;
       m.tools++;
       m.toolMs += dur;
       v.toolMs += dur;
       m.spans.push({ kind: 'tool', startMs, endMs: relEnd, label: toolName, failed });
 
+      const existingAct = findCallItem('act', callId);
       if (failed) {
         m.toolErrors++;
         const errMsg = str(d.error);
+        if (existingAct) {
+          existingAct.status = 'error';
+          existingAct.durationMs = dur;
+          existingAct.toolResult = errMsg;
+          existingAct.at = at;
+          if (argsText) { existingAct.toolArgs = argsText; existingAct.detail = argsText; }
+        }
         const toolLabel = `${toolName}${summary ? ' ' + summary : ''}`;
         if (/writablePaths|outside writable|not permitted to write/i.test(errMsg)) {
           // An explicit workspace.denied event may already have been counted.
@@ -536,10 +644,31 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
         if ((toolName === 'spawn_team' || toolName === 'org.spawn_team') && /stepBack/.test(summary)) {
           m.stepBack = true;
         }
-        push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
-          from: id,
-          detail: typeof d.arguments === 'string' ? d.arguments : undefined,
-        });
+        if (existingAct) {
+          existingAct.text = `${toolName}${summary ? ' ' + summary : ''}`;
+          existingAct.status = 'done';
+          existingAct.durationMs = dur;
+          existingAct.toolName = toolName;
+          existingAct.toolTarget = summary || existingAct.toolTarget;
+          if (argsText) { existingAct.toolArgs = argsText; existingAct.detail = argsText; }
+          if (resultPreview !== undefined) existingAct.toolResult = resultPreview;
+          if (exitCode !== undefined) existingAct.exitCode = exitCode;
+          existingAct.at = at;
+        } else {
+          push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
+            from: id,
+            callId,
+            status: 'done',
+            startedAt: Math.max(v.startedAt, at - dur),
+            durationMs: dur,
+            toolName,
+            toolTarget: summary || undefined,
+            toolArgs: argsText,
+            toolResult: resultPreview,
+            exitCode,
+            detail: argsText,
+          });
+        }
       }
       break;
     }

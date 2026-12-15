@@ -57,7 +57,7 @@ export function FooterBar({
           </button>
         )}
         <div className="ft-right">
-          <span className="ft-hint">按 ← → 切换阶段 · Esc 返回总包</span>
+          <span className="ft-hint">← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索</span>
           <span>
             {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
           </span>
@@ -100,7 +100,7 @@ export function FooterBar({
         <span>Demo</span>
       </button>
       <div className="ft-right">
-        <span className="ft-hint">Esc 返回总包</span>
+        <span className="ft-hint">Alt+1~9 切换对话 · Ctrl+F 搜索 · Esc 返回私聊</span>
         <span>
           {fmtElapsed(elapsedMs)} · {fmtTokens(tokTotal)} tok
           {cacheHit !== '-' ? ` · KV ${cacheHit}` : ''}

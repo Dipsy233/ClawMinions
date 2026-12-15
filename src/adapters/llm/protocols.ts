@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type {
   CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelErrorKind,
-  ModelProtocol, ModelRequest, ModelResponse, ToolCall, Usage,
+  ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../core/types/index.js';
 
 export const isObject = (value: unknown): value is JsonObject =>
@@ -638,7 +638,11 @@ interface ResponsesSseState {
   completedResponse?: JsonObject;
 }
 
-function createResponsesSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
+function createResponsesSseAccumulator(
+  secret?: string,
+  onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
+): ProtocolSseAccumulator {
   let sawToken = false;
   const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
   const state: ResponsesSseState = {
@@ -698,11 +702,11 @@ function createResponsesSseAccumulator(secret?: string, onFirstToken?: () => voi
           state.reasoningItems.set(idx, item);
         }
       } else if (type === 'response.output_text.delta' && typeof chunk.delta === 'string') {
-        if (chunk.delta) markToken();
+        if (chunk.delta) { markToken(); onDelta?.({ kind: 'text', text: chunk.delta }); }
         state.text += chunk.delta;
         state.hasText = true;
       } else if ((type === 'response.reasoning_summary_text.delta' || type === 'response.reasoning_text.delta') && typeof chunk.delta === 'string') {
-        if (chunk.delta) markToken();
+        if (chunk.delta) { markToken(); onDelta?.({ kind: 'thinking', text: chunk.delta }); }
         state.reasoning += chunk.delta;
       } else if (type === 'response.function_call_arguments.delta' && typeof chunk.delta === 'string') {
         if (chunk.delta) markToken();
@@ -1071,7 +1075,11 @@ interface AnthropicBlockSlot {
   partialJson: string;
 }
 
-function createAnthropicSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
+function createAnthropicSseAccumulator(
+  secret?: string,
+  onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
+): ProtocolSseAccumulator {
   let chunks = 0;
   let sawToken = false;
   const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
@@ -1131,8 +1139,8 @@ function createAnthropicSseAccumulator(secret?: string, onFirstToken?: () => voi
           initialInput: {},
           partialJson: '',
         };
-        if (delta.type === 'text_delta' && typeof delta.text === 'string') { if (delta.text) markToken(); slot.text += delta.text; }
-        else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') { if (delta.thinking) markToken(); slot.thinking += delta.thinking; }
+        if (delta.type === 'text_delta' && typeof delta.text === 'string') { if (delta.text) { markToken(); onDelta?.({ kind: 'text', text: delta.text }); } slot.text += delta.text; }
+        else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') { if (delta.thinking) { markToken(); onDelta?.({ kind: 'thinking', text: delta.thinking }); } slot.thinking += delta.thinking; }
         else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') slot.signature += delta.signature;
         else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') { if (delta.partial_json) markToken(); slot.partialJson += delta.partial_json; }
         blocks.set(idx, slot);
@@ -1487,7 +1495,11 @@ function parseGoogleGeminiPayload(
   };
 }
 
-function createGeminiSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
+function createGeminiSseAccumulator(
+  secret?: string,
+  onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
+): ProtocolSseAccumulator {
   let chunks = 0;
   let sawToken = false;
   const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
@@ -1520,7 +1532,12 @@ function createGeminiSseAccumulator(secret?: string, onFirstToken?: () => void):
         if (isObject(cand.content) && Array.isArray(cand.content.parts)) {
           for (const part of cand.content.parts) {
             if (isObject(part)) {
-              if ((typeof part.text === 'string' && part.text) || isObject(part.functionCall)) markToken();
+              if (typeof part.text === 'string' && part.text) {
+                markToken();
+                onDelta?.({ kind: part.thought === true ? 'thinking' : 'text', text: part.text });
+              } else if (isObject(part.functionCall)) {
+                markToken();
+              }
               parts.push(part);
             }
           }
@@ -1630,7 +1647,11 @@ function extractAssistantText(raw: unknown): string | null {
   throw new Error('Model assistant content must be a string, content-part array, or null');
 }
 
-function createOpenAIChatSseAccumulator(secret?: string, onFirstToken?: () => void): ProtocolSseAccumulator {
+function createOpenAIChatSseAccumulator(
+  secret?: string,
+  onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
+): ProtocolSseAccumulator {
   let role = 'assistant';
   let content = '';
   let hasContent = false;
@@ -1665,11 +1686,11 @@ function createOpenAIChatSseAccumulator(secret?: string, onFirstToken?: () => vo
       const reasoningDelta = typeof delta.reasoning_content === 'string' && delta.reasoning_content
         ? delta.reasoning_content
         : (typeof delta.reasoning === 'string' && delta.reasoning ? delta.reasoning : '');
-      if (reasoningDelta) { markToken(); reasoningContent += reasoningDelta; }
-      if (typeof delta.content === 'string' && delta.content) { markToken(); content += delta.content; hasContent = true; }
+      if (reasoningDelta) { markToken(); onDelta?.({ kind: 'thinking', text: reasoningDelta }); reasoningContent += reasoningDelta; }
+      if (typeof delta.content === 'string' && delta.content) { markToken(); onDelta?.({ kind: 'text', text: delta.content }); content += delta.content; hasContent = true; }
       else if (Array.isArray(delta.content)) {
         const piece = extractAssistantText(delta.content);
-        if (piece) { markToken(); content += piece; hasContent = true; }
+        if (piece) { markToken(); onDelta?.({ kind: 'text', text: piece }); content += piece; hasContent = true; }
       }
       if (Array.isArray(delta.tool_calls)) {
         for (let i = 0; i < delta.tool_calls.length; i++) {
@@ -1800,16 +1821,17 @@ export function createProtocolSseAccumulator(
   protocol: ModelProtocol,
   secret?: string,
   onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
 ): ProtocolSseAccumulator {
   switch (protocol) {
     case 'openai-chat':
-      return createOpenAIChatSseAccumulator(secret, onFirstToken);
+      return createOpenAIChatSseAccumulator(secret, onFirstToken, onDelta);
     case 'openai-responses':
-      return createResponsesSseAccumulator(secret, onFirstToken);
+      return createResponsesSseAccumulator(secret, onFirstToken, onDelta);
     case 'anthropic-messages':
-      return createAnthropicSseAccumulator(secret, onFirstToken);
+      return createAnthropicSseAccumulator(secret, onFirstToken, onDelta);
     case 'google-gemini':
-      return createGeminiSseAccumulator(secret, onFirstToken);
+      return createGeminiSseAccumulator(secret, onFirstToken, onDelta);
   }
 }
 
