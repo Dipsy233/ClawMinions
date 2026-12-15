@@ -374,7 +374,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           onSubmitDemoFollowUp(text, activeRoom, Number(target));
           return true;
         }
-        return onSubmitLiveInput(text, target === rId || target === '__root__' ? undefined : target);
+        return onSubmitLiveInput(text, target === '__root__' ? undefined : target);
       }}
       onStop={mode === 'live' && view.status === 'running' ? onStopLiveRun : undefined}
     />
@@ -1619,7 +1619,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     }
     if (pending) return null;
     if (activeRoom.startsWith('member:') &&
-        (view.status !== 'running' || activeMember?.status === 'retired' || !tauriAvailable)) {
+        (activeMember?.status === 'retired' || !tauriAvailable)) {
       return (
         <div className="inbar-ro">
           <span>{activeMember?.status === 'retired' ? `${activeMember.name} 已离开团队` : '当前仅可浏览历史记录'}</span>

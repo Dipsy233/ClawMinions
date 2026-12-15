@@ -798,16 +798,12 @@ export function App() {
 
   const handleSubmitLiveInput = async (text: string, targetId?: string) => {
     try {
-      if (targetId && view.status === 'running') {
-        await transport.sendFromUser(text, targetId);
-      } else if (view.status === 'idle') {
+      if (view.status === 'idle') {
         await transport.startGoal(text);
       } else if (view.status === 'running') {
-        await transport.sendFromUser(text);
+        await transport.sendFromUser(text, targetId);
       } else {
-        const targetMember = targetId ? view.members[targetId] : undefined;
-        const payload = targetMember ? `@${targetMember.name} ${text}` : text;
-        await transport.continueRun(payload);
+        await transport.continueRun(text, { targetId });
       }
       return true;
     } catch (err) {

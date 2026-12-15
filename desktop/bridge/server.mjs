@@ -540,7 +540,10 @@ async function boot() {
             case 'continueRun':
               await bridge.continueRun(
                 String(params.followUp ?? ''),
-                typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : undefined,
+                {
+                  ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
+                  ...(params.targetId ? { targetId: String(params.targetId) } : {}),
+                },
               );
               result = { ok: true };
               break;

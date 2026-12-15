@@ -180,8 +180,8 @@ class DesktopTransport {
     return this.rpc<{ ok: boolean }>('replyQuestion', { answer });
   }
 
-  continueRun(followUp: string, maxTokens?: number) {
-    return this.rpc<{ ok: boolean }>('continueRun', maxTokens !== undefined ? { followUp, maxTokens } : { followUp });
+  continueRun(followUp: string, options: { maxTokens?: number; targetId?: string } = {}) {
+    return this.rpc<{ ok: boolean }>('continueRun', { followUp, ...options });
   }
 
   sendFromUser(content: string, targetId?: string) {
