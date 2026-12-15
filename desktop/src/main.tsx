@@ -1,7 +1,13 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import './styles/app.css';
+import './styles/dock.css';
+import './styles/motion.css';
 import { App } from './App';
+import { applyTheme, readStoredTheme } from './lib/theme';
+
+// Apply the saved accent before the first paint so the window never flashes the default color.
+applyTheme(readStoredTheme());
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

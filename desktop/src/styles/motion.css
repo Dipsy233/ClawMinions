@@ -1,0 +1,318 @@
+/*
+ * Crisp, non-sticky motion layer.
+ * Transitions stay in 90-180ms using GPU-friendly properties (transform, opacity, color, border)
+ * so every click, hover, and room switch feels immediate and fluid without drag.
+ */
+:root {
+  --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-snap: cubic-bezier(0.25, 1, 0.5, 1);
+  --t-press: 85ms;
+  --t-fast: 115ms;
+  --t-ui: 165ms;
+}
+
+/* Interactive surfaces: crisp hover color/border transitions (never transition: all). */
+.dock-btn,
+.icon-btn,
+.pane-tool-btn,
+.back-btn,
+.team-chip,
+.team-chip-dm,
+.slash-btn,
+.mention-pill,
+.preview-btn,
+.step-pill,
+.play-btn,
+.pill-btn,
+.tab,
+.sr-action,
+.sr-new-btn,
+.theme-opt,
+.rail-list .li,
+.rail-foot button,
+.ws-run-row,
+.choice,
+.send-pill,
+.answer-send,
+.stop-pill,
+.scroll-bottom-pill,
+.standby-tile,
+.stat-pill,
+.ask-banner,
+.chat-bubble-act,
+.chat-bubble-corner-hint,
+.chat-av-btn,
+.trace-title,
+.trace-foot-btn,
+.dd-item,
+.picker-row,
+.cmd-item,
+.mention-item,
+.fetch-btn,
+.star-btn,
+.scope-btn,
+.mini-tab,
+.pcard,
+.rail-search,
+.inbar {
+  transition:
+    background-color var(--t-fast) var(--ease-snap),
+    border-color var(--t-fast) var(--ease-snap),
+    color var(--t-fast) var(--ease-snap),
+    box-shadow var(--t-fast) var(--ease-snap),
+    transform var(--t-press) var(--ease-snap);
+}
+
+/* Tactile micro-press on clickable controls so actions register immediately. */
+:is(
+  .dock-btn,
+  .icon-btn,
+  .pane-tool-btn,
+  .back-btn,
+  .team-chip,
+  .slash-btn,
+  .mention-pill,
+  .step-pill,
+  .play-btn,
+  .pill-btn,
+  .sr-action,
+  .sr-new-btn,
+  .send-pill,
+  .answer-send,
+  .stop-pill,
+  .scroll-bottom-pill,
+  .fetch-btn,
+  .chat-bubble-act
+):active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+:is(.rail-list .li, .choice, .standby-tile, .theme-opt):active:not(:disabled) {
+  transform: scale(0.988);
+}
+
+.standby-tile:hover {
+  transform: translateY(-1px);
+}
+
+/* Active edge indicator pills (NavDock + LeftRail). */
+.dock-btn::before,
+.rail-list .li::before {
+  transition:
+    transform var(--t-ui) var(--ease-out),
+    opacity var(--t-fast) ease;
+}
+
+/* NavDock tooltips: tiny hover-in intent delay, instant exit so sweeping feels razor-sharp. */
+.dock-btn[data-tip]::after {
+  transition:
+    opacity var(--t-fast) var(--ease-out) 0ms,
+    transform var(--t-fast) var(--ease-out) 0ms;
+}
+
+.dock-btn[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+  transition-delay: 80ms;
+}
+
+/* Sliding workspace history drawer (open & close without layout reflow). */
+aside.session-rail {
+  transition:
+    transform var(--t-ui) var(--ease-out),
+    opacity var(--t-fast) ease,
+    visibility var(--t-ui) linear;
+}
+
+/* Divider grip feedback. */
+#divider::before {
+  transition:
+    background-color var(--t-fast) ease,
+    height var(--t-fast) var(--ease-out);
+}
+
+/* Disable transitions while dragging the resizer so movement stays 1:1 with the pointer. */
+body.resizing,
+body.resizing * {
+  transition: none !important;
+}
+
+/* Toggle switch thumb glide in CompactModal. */
+.compact-settings input[role="switch"],
+.compact-settings input[role="switch"]::before {
+  transition:
+    background-color var(--t-fast) ease,
+    transform var(--t-ui) var(--ease-out);
+}
+
+/* Bubble action buttons float smoothly alongside the bubble. */
+.chat-bubble-actions {
+  transform: translateX(3px);
+  transition:
+    opacity var(--t-fast) var(--ease-out),
+    transform var(--t-fast) var(--ease-out);
+}
+
+.is-user .chat-bubble-actions {
+  transform: translateX(-3px);
+}
+
+.chat-msg:is(:hover, :focus-within) .chat-bubble-actions {
+  transform: translateX(0);
+}
+
+/* Directional entrances (GPU-composited only, short durations). */
+@keyframes roomIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+@keyframes msgInLeft {
+  from {
+    opacity: 0;
+    transform: translate(-6px, 4px);
+  }
+}
+
+@keyframes msgInRight {
+  from {
+    opacity: 0;
+    transform: translate(6px, 4px);
+  }
+}
+
+@keyframes drawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+@keyframes popRight {
+  from {
+    opacity: 0;
+    transform: translateX(-6px) scale(0.96);
+  }
+}
+
+@keyframes popUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+}
+
+@keyframes popDown {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@keyframes modalBackdropIn {
+  from { opacity: 0; }
+}
+
+@keyframes modalCardIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.975);
+  }
+}
+
+@keyframes badgePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.65);
+  }
+  70% {
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes livePulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 58%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--g) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 0%, transparent);
+  }
+}
+
+@keyframes askBeacon {
+  0%, 100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--y) 36%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--y) 0%, transparent);
+  }
+}
+
+/* Apply entrances. */
+.feed-col {
+  animation: roomIn 140ms var(--ease-out);
+}
+
+.chat-msg.is-agent.is-pop {
+  animation: msgInLeft var(--t-ui) var(--ease-out);
+}
+
+.chat-msg.is-user.is-pop {
+  animation: msgInRight var(--t-ui) var(--ease-out);
+}
+
+.app-shell.with-panel #work {
+  animation: drawerIn var(--t-ui) var(--ease-out);
+}
+
+.dock-pop {
+  transform-origin: left bottom;
+  animation: popRight 135ms var(--ease-out);
+}
+
+.cmd-popup,
+.mention-popup,
+.scroll-bottom-pill,
+.toast {
+  animation: popUp 140ms var(--ease-out);
+}
+
+.dd-menu,
+.trace-body,
+.profile-detail,
+.chat-search-bar {
+  animation: popDown 130ms var(--ease-out);
+}
+
+.modal-backdrop {
+  animation: modalBackdropIn 130ms ease-out;
+}
+
+.modal-card {
+  animation: modalCardIn 160ms var(--ease-out);
+}
+
+.rail-line .unread,
+.dock-badge {
+  animation: badgePop 180ms var(--ease-out);
+}
+
+/* Calm, high-signal live status pulses. */
+.stat-pill.run::before,
+.li .status-ring.running,
+.team-chip-dot.working,
+.ws-dot.running {
+  animation: livePulse 2s ease-out infinite;
+}
+
+.stat-pill.ask,
+.dock-dot {
+  animation: askBeacon 2.4s ease-in-out infinite;
+}

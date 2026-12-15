@@ -82,9 +82,9 @@ const DM_SYS_KEYS = new Set([
  * Room membership rules (4-room symmetric IM model):
  * - `dm` (私聊收件箱): ONLY messages between User and ANY agent (`user`, `ask`, `deliver`, `notify`, `msg(to='user')`, plus key run milestones). Never buried by internal peer chatter or tool traces!
  * - `team` (团队群聊): Complete team feed (every message, ask, delivery, milestone, and member trace).
- * - `root` / `member:<id>` (所有成员含总包，完全统一):
+ * - `root` / `member:<id>` (所有成员含领队，完全统一):
  *     1) User <-> Member messages
- *     2) Member <-> Other teammates (including 总包) peer conversations
+ *     2) Member <-> Other teammates (including 领队) peer conversations
  *     3) Member's own thinking & tool traces
  */
 export function itemBelongsToRoom(

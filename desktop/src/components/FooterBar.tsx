@@ -2,7 +2,7 @@ import React from 'react';
 import type { RunView } from '@claw-tui/model/view-model';
 import { Icon } from './Icons';
 import { fmtCacheHit, fmtElapsed, fmtTokens, totalViewTokens } from '../lib/format';
-import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS } from '../lib/demoData';
+import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
 import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
 
 export interface FooterBarProps {
@@ -59,6 +59,8 @@ export function FooterBar({
           </button>
         )}
         <div className="ft-right" title="← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索">
+          <span className={`ft-rate ${demoStep > 0 ? 'on' : ''}`}>{DEMO_TPS[demoStep]}</span>
+          <span className="ft-sep">·</span>
           <Icon name="clock" className="ico-xs" />
           {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
         </div>
@@ -75,6 +77,7 @@ export function FooterBar({
         : Math.max(0, (view.lastAt || nowMs) - view.startedAt);
   const tokTotal = totalViewTokens(view);
   const cacheHit = fmtCacheHit(view);
+  const tps = view.lastOutputRate && view.lastOutputRate.tps > 0 ? view.lastOutputRate.tps : null;
 
   return (
     <footer className="foot-bar">
@@ -87,27 +90,15 @@ export function FooterBar({
         <span>{activeProfile ? activeProfile.id : '配置模型'}</span>
         <Icon name="up" className="ico-xs" />
       </button>
-      <button className="play-btn" onClick={() => onOpenModal('runs')} title="恢复历史运行">
+      <button className="play-btn" onClick={() => onOpenModal('runs')} title="恢复历史运行 (/resume)">
         <Icon name="history" />
-        <span>历史</span>
+        <span>恢复运行</span>
       </button>
-      <button className="play-btn" onClick={() => onOpenModal('budget')} title="调整预算与并发上限">
-        <Icon name="sliders" />
-        <span>预算</span>
-      </button>
-      <button className="play-btn" onClick={() => onOpenModal('compact')} title="设置自动上下文压缩 (/compact)">
-        <Icon name="compact" />
-        <span>压缩</span>
-      </button>
-      <button className="play-btn" onClick={() => onOpenModal('resources')} title="插件 / MCP / 技能">
-        <Icon name="extensions" />
-        <span>扩展</span>
-      </button>
-      <button className="play-btn" onClick={() => onSwitchMode('demo')} title="切换至交互演示">
-        <Icon name="play" />
-        <span>Demo</span>
-      </button>
-      <div className="ft-right" title="Alt+1~9 切换对话 · Ctrl+F 搜索 · Esc 返回我的消息">
+      <div className="ft-right" title="输出速率 · 耗时 · Token · 缓存命中">
+        <span className={`ft-rate ${tps !== null ? 'on' : ''}`}>
+          {tps !== null ? `${tps >= 10 ? tps.toFixed(0) : tps.toFixed(1)} tok/s` : '-- tok/s'}
+        </span>
+        <span className="ft-sep">·</span>
         <Icon name="clock" className="ico-xs" />
         {fmtElapsed(elapsedMs)} · {fmtTokens(tokTotal)} tok
         {cacheHit !== '-' ? ` · KV ${cacheHit}` : ''}

@@ -182,7 +182,7 @@ export function ChatComposer({
                 {item.argHint && <span className="cmd-arg">{item.argHint}</span>}
                 <span className="cmd-desc">{item.desc}</span>
                 {item.badge && <span className="tagv">{item.badge}</span>}
-                {item.current && <Icon name="check" className="ico b2" />}
+                {item.current && <Icon name="check" className="ico acc" />}
               </button>
             ))}
             {members.map((m, i) => (
@@ -195,7 +195,7 @@ export function ChatComposer({
                 <Avatar face={m.face} cls={m.cls} sm />
                 <span className="mention-label" style={{ color: m.color }}>@{m.label}</span>
                 <span className="cmd-desc">{m.desc}</span>
-                {target === m.id && <Icon name="check" className="ico b2" />}
+                {target === m.id && <Icon name="check" className="ico acc" />}
               </button>
             ))}
           </div>

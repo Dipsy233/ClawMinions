@@ -201,7 +201,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
   const feedRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<ComposerHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const [tracesEnabled, setTracesEnabled] = useState(false);
+  const [tracesEnabled, setTracesEnabled] = useState(true);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [teamMemberFilter, setTeamMemberFilter] = useState<string>('');
@@ -242,7 +242,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
         face: m.face,
         cls: m.cls,
         desc: m.role,
-        aliases: m.id === 0 ? ['总包', 'orchestrator', 'root', '0'] : [m.name, String(m.id)],
+        aliases: m.id === 0 ? ['领队', 'orchestrator', 'root', '0'] : [m.name, String(m.id)],
       }));
     }
     const members = view.order
@@ -253,12 +253,12 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       return [
         {
           id: '__root__',
-          label: '总包',
+          label: '领队',
           color: rootVisFallback.color,
           face: rootVisFallback.face,
           cls: rootVisFallback.cls,
           desc: '统筹协调与交付',
-          aliases: ['总包', 'root', 'orchestrator'],
+          aliases: ['领队', 'root', 'orchestrator'],
         },
       ];
     }
@@ -266,7 +266,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       const isRoot = m.id === rId;
       const vis = resolveMemberVisual(view, m, isRoot, frame);
       const label = actorLabel(view, m.id);
-      const aliases = isRoot ? ['总包', m.name, m.id, 'root', 'orchestrator'] : [m.name, m.id];
+      const aliases = isRoot ? ['领队', m.name, m.id, 'root', 'orchestrator'] : [m.name, m.id];
       return {
         id: m.id,
         label,
@@ -666,7 +666,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
         list.push({
           t: '00:00',
           key: 'dm-goal',
-          searchText: `你 总包 ${DEMO_GOAL}`,
+          searchText: `你 领队 ${DEMO_GOAL}`,
           node: renderDemoMsg(-1, '00:00', DEMO_GOAL, { to: 0, key: 'dm-goal', clickable: true }),
         });
 
@@ -674,11 +674,11 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '00:14',
             key: 'dm-spawn',
-            searchText: '总包 组建了团队 theme nav check',
+            searchText: '领队 组建了团队 theme nav check',
             node: (
               <div className="sys-pill-row" key="dm-spawn">
                 <span>
-                  总包 组建了团队：theme、nav、check · 00:14
+                  领队 组建了团队：theme、nav、check · 00:14
                   <button
                     type="button"
                     className="sys-pill-link"
@@ -693,7 +693,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '00:14',
             key: 'dm-plan',
-            searchText: `总包 ${planText}`,
+            searchText: `领队 ${planText}`,
             node: renderDemoMsg(0, '00:14', planText, {
               key: 'dm-plan',
               clickable: true,
@@ -706,7 +706,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '01:28',
             key: 'dm-ask',
-            searchText: `总包 请示 ${askText}`,
+            searchText: `领队 请示 ${askText}`,
             node: renderDemoMsg(0, '01:28', askText, {
               variant: demoStep === 3 ? 'ask' : 'default',
               badge: '请示',
@@ -731,7 +731,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '01:29',
             key: 'dm-ans',
-            searchText: `你 总包 ${demoAnswerText}`,
+            searchText: `你 领队 ${demoAnswerText}`,
             node: renderDemoMsg(-1, '01:29', demoAnswerText, { to: 0, key: 'dm-ans', clickable: true }),
           });
           list.push({
@@ -770,7 +770,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '02:04',
             key: 'dm-del',
-            searchText: `总包 交付 ${DEMO_LONG_DELIVERY}`,
+            searchText: `领队 交付 ${DEMO_LONG_DELIVERY}`,
             node: renderDemoMsg(0, '02:04', DEMO_LONG_DELIVERY, {
               variant: 'deliver',
               badge: '交付',
@@ -801,12 +801,14 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
             }),
           });
         });
+
+        list.sort((a, b) => a.t.localeCompare(b.t));
       } else if (safeDemoRoom === 'team') {
         // Complete team feed: EVERYTHING chronologically!
         list.push({
           t: '00:00',
           key: 'tm-goal',
-          searchText: `你 总包 ${DEMO_GOAL}`,
+          searchText: `你 领队 ${DEMO_GOAL}`,
           actors: [0],
           node: renderDemoMsg(-1, '00:00', DEMO_GOAL, { to: 0, key: 'tm-goal', clickable: true }),
         });
@@ -866,11 +868,11 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '00:14',
             key: 'tm-join',
-            searchText: '总包 邀请 theme nav check 加入群聊',
+            searchText: '领队 邀请 theme nav check 加入群聊',
             actors: [0, 1, 2, 3],
             node: (
               <div className="sys-pill-row" key="tm-join">
-                <span>总包 邀请 theme、nav、check 加入群聊 · 00:14</span>
+                <span>领队 邀请 theme、nav、check 加入群聊 · 00:14</span>
               </div>
             ),
           });
@@ -895,7 +897,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '01:28',
             key: 'tm-ask',
-            searchText: `总包 请示 ${askText}`,
+            searchText: `领队 请示 ${askText}`,
             actors: [0],
             node: renderDemoMsg(0, '01:28', askText, {
               toUser: true,
@@ -912,7 +914,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '01:29',
             key: 'tm-ans',
-            searchText: `你 总包 ${demoAnswerText}`,
+            searchText: `你 领队 ${demoAnswerText}`,
             actors: [0],
             node: renderDemoMsg(-1, '01:29', demoAnswerText, {
               to: 0,
@@ -959,7 +961,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           list.push({
             t: '02:04',
             key: 'tm-del',
-            searchText: `总包 交付 ${DEMO_LONG_DELIVERY}`,
+            searchText: `领队 交付 ${DEMO_LONG_DELIVERY}`,
             actors: [0],
             node: renderDemoMsg(0, '02:04', DEMO_LONG_DELIVERY, {
               toUser: true,
@@ -996,7 +998,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
 
         list.sort((a, b) => a.t.localeCompare(b.t));
       } else {
-        // Unified Member Room (BOTH 总包 `root` AND crew `1`/`2`/`3`!):
+        // Unified Member Room (BOTH 领队 `root` AND crew `1`/`2`/`3`!):
         // User <-> Member + Member <-> Peers (`协作`) + Member's own traces
         const id = safeDemoRoom === 'root' ? 0 : Number(safeDemoRoom);
 
@@ -1011,7 +1013,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
             list.push({
               t: '00:14',
               key: 'r-plan',
-              searchText: `总包 ${planText}`,
+              searchText: `领队 ${planText}`,
               node: renderDemoMsg(0, '00:14', planText, { key: 'r-plan' }),
             });
           }
@@ -1019,7 +1021,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
             list.push({
               t: '01:28',
               key: 'r-ask',
-              searchText: `总包 请示 ${askText}`,
+              searchText: `领队 请示 ${askText}`,
               node: renderDemoMsg(0, '01:28', askText, {
                 variant: demoStep === 3 ? 'ask' : 'default',
                 badge: '请示',
@@ -1049,7 +1051,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
             list.push({
               t: '02:04',
               key: 'r-del',
-              searchText: `总包 交付 ${DEMO_LONG_DELIVERY}`,
+              searchText: `领队 交付 ${DEMO_LONG_DELIVERY}`,
               node: renderDemoMsg(0, '02:04', DEMO_LONG_DELIVERY, {
                 variant: 'deliver',
                 badge: '交付',
@@ -1104,7 +1106,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           }
         }
 
-        // Peer messages involving this member (including 总包!)
+        // Peer messages involving this member (including 领队!)
         ms.filter((a) => a[1] === id || a[2] === id).forEach(([_, a, b, t, s], idx) => {
           list.push({
             t,
@@ -1357,7 +1359,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     const shouldPop = item.seq > baseline;
 
     if (item.kind === 'user') {
-      // In `dm` and `team`, show who you addressed (`→ 总包` / `→ 成员`); in specific member room hide redundant recipient
+      // In `dm` and `team`, show who you addressed (`→ 领队` / `→ 成员`); in specific member room hide redundant recipient
       const showUserRcpt = (safeLiveRoom === 'dm' || safeLiveRoom === 'team') && Boolean(item.to || rId);
       const rcpt = showUserRcpt ? resolveRecipient(item.to ?? rId) : {};
       return (
@@ -1438,6 +1440,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
                   ? 'peer'
                   : 'default';
 
+    const isErr = item.kind === 'err';
     const badge =
       item.kind === 'ask'
         ? '请示'
@@ -1445,17 +1448,18 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
           ? '交付'
           : item.kind === 'notify'
             ? '进展'
-            : item.kind === 'err'
-              ? '异常'
+            : isErr
+              ? (fromId ? actorLabel(view, fromId) : undefined)
               : item.kind === 'warn'
                 ? '提醒'
                 : isPeerInMemberRoom
                   ? '协作'
                   : undefined;
 
-    const canClickSender = Boolean(senderRoom && senderRoom !== safeLiveRoom);
+    const canClickSender = Boolean(!isErr && senderRoom && senderRoom !== safeLiveRoom);
     const canClickRcpt = Boolean(rcpt.roomId && rcpt.roomId !== safeLiveRoom);
     const canMention = Boolean(
+      !isErr &&
       (safeLiveRoom === 'dm' || safeLiveRoom === 'team') &&
         view.status !== 'waiting' &&
         fromId &&
@@ -1466,8 +1470,8 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       <ChatBubble
         key={keyStr}
         role="agent"
-        senderName={actorLabel(view, fromId)}
-        senderColor={vis.color}
+        senderName={isErr ? 'ERROR' : actorLabel(view, fromId)}
+        senderColor={isErr ? 'var(--r)' : vis.color}
         avatarFace={vis.face}
         avatarCls={vis.cls}
         avatarDim={vis.dimmed}
@@ -1587,7 +1591,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
                   {r.minions ? ` · ${r.minions} 人` : ''}
                 </div>
               </div>
-              <span className="b2 mono" style={{ fontSize: 12 }}>继续</span>
+              <span className="acc mono" style={{ fontSize: 12 }}>继续</span>
             </button>
           ))}
         </div>

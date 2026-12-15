@@ -8,7 +8,9 @@
   min-height: 0;
   position: relative;
   container: conversation / inline-size;
-  background: var(--paper);
+  background:
+    radial-gradient(color-mix(in srgb, var(--fg) 3.5%, transparent) 1px, transparent 1px) 0 0 / 22px 22px,
+    var(--paper);
 }
 
 .pane-head,
@@ -32,6 +34,7 @@
   height: var(--chat-head);
   gap: 11px;
   padding: 0 var(--gutter);
+  background: color-mix(in srgb, var(--bar) 88%, var(--paper));
   border-bottom: 1px solid var(--line);
 }
 
@@ -77,7 +80,7 @@
 
 .team-activity-bar:hover .meta,
 .team-activity-bar:hover {
-  color: var(--b2);
+  color: var(--accent);
 }
 
 .pane-head-actions {
@@ -134,12 +137,20 @@
   color: var(--fg);
 }
 
+.pane-tool-btn,
+.team-chip,
+.slash-btn,
+.mention-pill {
+  border: 1px solid transparent;
+}
+
 .pane-tool-btn.on,
 .team-chip.on,
 .slash-btn.on,
 .mention-pill.on {
-  color: var(--b2);
-  background: var(--sel);
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
 }
 
 .team-members-strip,
@@ -199,7 +210,7 @@
 }
 
 .chat-search-bar:focus-within {
-  border-bottom-color: var(--accent);
+  border-bottom-color: var(--line2);
 }
 
 .chat-search-close {
@@ -232,8 +243,14 @@
 }
 
 .ask-banner {
-  background: var(--sel);
-  color: var(--b2);
+  background: color-mix(in srgb, var(--y) 13%, var(--bar));
+  border-bottom-color: color-mix(in srgb, var(--y) 36%, var(--line));
+  color: var(--y);
+  font-weight: 550;
+}
+
+.ask-banner:hover {
+  background: color-mix(in srgb, var(--y) 20%, var(--bar));
 }
 
 .ask-banner span {
@@ -267,11 +284,13 @@
 .team-chip-dm,
 .inbar-ro button,
 .preview-btn {
-  color: var(--b2);
+  color: var(--accent);
+  font-weight: 550;
 }
 
-.inline-link {
-  margin-left: 6px;
+.inline-link,
+.sys-pill-link {
+  margin-left: 8px;
 }
 
 .inline-link:hover,
@@ -288,16 +307,18 @@
   bottom: 12px;
   right: var(--gutter);
   height: 32px;
-  padding-inline: 13px;
-  color: var(--b2);
+  padding-inline: 14px;
+  color: var(--accent);
+  font-weight: 600;
   background: var(--elev);
-  border: 1px solid var(--line2);
-  box-shadow: 0 4px 15px #0003;
+  border: 1px solid var(--accent-line);
+  box-shadow: 0 6px 20px #00000088;
   border-radius: 16px;
 }
 
 .scroll-bottom-pill:hover {
   background: var(--sel);
+  border-color: var(--accent);
 }
 
 /* New session and recent work. */
@@ -336,15 +357,18 @@
 
 .standby-tile {
   display: grid;
-  gap: 2px;
-  padding: 12px;
+  gap: 4px;
+  padding: 13px 14px;
   font-size: 13px;
+  font-weight: 550;
   background: var(--bar);
-  border-radius: 8px;
+  border: 1px solid var(--line2);
+  border-radius: 10px;
 }
 
 .standby-tile:hover {
-  background: var(--sel);
+  background: var(--elev);
+  border-color: var(--accent-line);
 }
 
 .standby-tile span {
@@ -369,14 +393,14 @@
   flex-direction: column;
   gap: 10px;
   border: 1px solid var(--line2);
-  border-radius: 12px;
+  border-radius: 13px;
   padding: 13px 14px 10px;
   background: var(--bar);
-  transition: border-color 120ms;
+  box-shadow: 0 4px 18px #00000044;
 }
 
 .inbar:focus-within {
-  border-color: var(--accent);
+  border-color: var(--line2);
 }
 
 .inbar textarea {
@@ -391,7 +415,7 @@
   background: transparent;
   color: var(--fg);
   font: 14px/1.65 var(--sans);
-  caret-color: var(--b2);
+  caret-color: var(--accent);
   overflow-wrap: anywhere;
 }
 
@@ -442,31 +466,36 @@
 .send-pill,
 .answer-send {
   height: 33px;
-  padding-inline: 15px;
-  color: #fff;
+  padding-inline: 16px;
+  color: var(--accent-ink);
   background: var(--accent);
-  font-weight: 600;
+  border: 1px solid transparent;
+  font-weight: 700;
 }
 
 .send-pill:not(:disabled):hover,
 .answer-send:not(:disabled):hover {
   background: var(--accent-hover);
+  color: var(--accent-ink);
 }
 
 /* Inline replies share the same editor and take only the height they need. */
 .answer-card {
-  padding-top: 9px;
-  gap: 8px;
+  padding-top: 10px;
+  gap: 9px;
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 4%, var(--bar));
 }
 
 .answer-lead {
-  color: var(--b2);
+  color: var(--accent);
   font-size: 13px;
+  font-weight: 600;
   gap: 6px;
 }
 
 .answer-lead strong {
-  font-weight: 500;
+  font-weight: 650;
 }
 
 .preview-btn {
@@ -505,19 +534,21 @@
 }
 
 .choice.on {
-  background: var(--sel);
+  background: var(--accent-soft);
   border-color: var(--accent);
   color: var(--fg);
+  font-weight: 550;
 }
 
 .choice.on kbd {
   background: var(--accent);
-  color: white;
+  color: var(--accent-ink);
+  font-weight: 700;
 }
 
 .choice .ico {
   margin-left: auto;
-  color: var(--b2);
+  color: var(--accent);
 }
 
 .answer-foot {
@@ -564,12 +595,13 @@
 
 .cmd-item.hi,
 .mention-item.on {
-  background: var(--sel);
+  background: var(--accent-soft);
 }
 
 .cmd-name {
-  color: var(--b2);
+  color: var(--accent);
   font-family: var(--mono);
+  font-weight: 600;
 }
 
 .cmd-arg,

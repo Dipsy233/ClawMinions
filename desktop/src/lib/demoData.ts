@@ -17,7 +17,7 @@ export interface DemoMember {
 }
 
 export const DEMO_CREW: DemoMember[] = [
-  { id: 0, name: '总包', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', role: '分解目标、组队协调并向你交付' },
+  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', role: '分解目标、组队协调并向你交付' },
   { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
   { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', role: '修复窄屏导航溢出并接入主题开关' },
   { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
@@ -26,6 +26,14 @@ export const DEMO_CREW: DemoMember[] = [
 export const DEMO_PHASES = ['① 需求', '② 组队', '③ 首版', '④ 问你', '⑤ 验证', '⑥ 交付'] as const;
 export const DEMO_TIMES = ['00:00', '00:14', '01:02', '01:28', '01:46', '02:04'] as const;
 export const DEMO_TOKENS = ['0', '3.4k', '12.6k', '16.7k', '19.2k', '23.8k'] as const;
+export const DEMO_TPS = ['--', '64 tok/s', '86 tok/s', '58 tok/s', '79 tok/s', '72 tok/s'] as const;
+/** Simulated per-member context window occupancy (%) across the 6 demo phases. */
+export const DEMO_CONTEXT_PCT: readonly (readonly number[])[] = [
+  [6, 14, 18, 22, 26, 31],
+  [0, 12, 46, 48, 52, 54],
+  [0, 10, 42, 64, 73, 76],
+  [0, 5, 34, 58, 82, 88],
+];
 export const DEMO_GOAL = '给官网加个暗色模式，默认跟随系统，也能手动切换。顺便修一下手机上的导航。';
 export const DEMO_CHOICES = ['收起品牌文字', '开关放进菜单'] as const;
 export const DEMO_PLAN = '我让 theme 和 nav 并行实现，接好后由 check 验证窄屏布局与测试。';

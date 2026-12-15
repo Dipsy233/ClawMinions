@@ -22,6 +22,7 @@ import {
 } from '../lib/format';
 import {
   DEMO_CREW,
+  DEMO_CONTEXT_PCT,
   DEMO_FILES,
   DEMO_GOAL,
   DEMO_LONG_DELIVERY,
@@ -34,11 +35,12 @@ import {
   getDemoMessages,
   isDemoWorking,
 } from '../lib/demoData';
-import type { AppMode, DrawerTab } from '../types/bridge';
+import type { AppMode, DrawerTab, ModelProfileInfo } from '../types/bridge';
 
 export interface LeftRailProps {
   mode: AppMode;
   view: RunView;
+  profiles: ModelProfileInfo[];
   touchedFiles: TouchedFileEntry[];
   room: string;
   unreadByRoom: Record<string, number>;
@@ -59,6 +61,12 @@ export interface LeftRailProps {
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
+interface MemberContextInfo {
+  percent: number;
+  known: boolean;
+  tooltip: string;
+}
+
 interface RoomRow {
   id: string;
   name: string;
@@ -70,9 +78,65 @@ interface RoomRow {
   asking?: boolean;
   model?: string;
   aliases?: string;
+  context?: MemberContextInfo;
 }
 
-function liveRooms(view: RunView, items: ConvItem[], frame: number): RoomRow[] {
+const CTX_RING_R = 6.5;
+const CTX_RING_C = 2 * Math.PI * CTX_RING_R;
+
+function resolveMemberContext(
+  lastInput: number,
+  model: string | undefined,
+  profiles: ModelProfileInfo[],
+): MemberContextInfo {
+  const active = profiles.find((p) => p.active) ?? profiles[0];
+  const windowTokens =
+    (model ? active?.models?.[model]?.contextWindowTokens : undefined) ??
+    (active?.defaultModel ? active.models?.[active.defaultModel]?.contextWindowTokens : undefined);
+
+  if (windowTokens && windowTokens > 0) {
+    const percent = Math.max(0, Math.min(100, Math.round((lastInput / windowTokens) * 100)));
+    return {
+      percent,
+      known: true,
+      tooltip: `上下文占用 ${percent}%（${fmtTokens(lastInput)} / ${fmtTokens(windowTokens)}）`,
+    };
+  }
+  return {
+    percent: 0,
+    known: false,
+    tooltip:
+      lastInput > 0
+        ? `当前上下文 ${fmtTokens(lastInput)}（在模型配置中填写上下文窗口可显示占比）`
+        : '上下文 0%（未配置上下文窗口）',
+  };
+}
+
+function ContextRing({ context }: { context: MemberContextInfo }) {
+  const { percent, known, tooltip } = context;
+  const level = !known || percent === 0 ? 'is-idle' : percent >= 85 ? 'is-high' : percent >= 60 ? 'is-warn' : 'is-ok';
+  const offset = CTX_RING_C * (1 - (known ? percent : 0) / 100);
+  return (
+    <span className={`ctx-ring ${level}`} title={tooltip} aria-label={tooltip}>
+      <svg className="ctx-ring-svg" viewBox="0 0 18 18" aria-hidden="true">
+        <circle className="ctx-ring-track" cx="9" cy="9" r={CTX_RING_R} />
+        {known && percent > 0 && (
+          <circle
+            className="ctx-ring-fill"
+            cx="9"
+            cy="9"
+            r={CTX_RING_R}
+            strokeDasharray={CTX_RING_C}
+            strokeDashoffset={offset}
+          />
+        )}
+      </svg>
+      <span className="ctx-ring-pct">{known ? `${percent}%` : '--'}</span>
+    </span>
+  );
+}
+
+function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[], frame: number): RoomRow[] {
   const root = rootId(view);
   const peers = view.order.filter((id) => id !== root && view.members[id]);
   const question = view.status === 'waiting' ? view.question : undefined;
@@ -117,8 +181,8 @@ function liveRooms(view: RunView, items: ConvItem[], frame: number): RoomRow[] {
     const last = latest(room, activity);
     rows.push({
       id: room,
-      name: isRoot ? '总包' : member!.name,
-      aliases: isRoot ? `orchestrator ${id ?? ''}` : id,
+      name: isRoot ? '领队' : member!.name,
+      aliases: isRoot ? `orchestrator 总包 ${id ?? ''}` : id,
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
       model: member?.model,
       status,
@@ -126,6 +190,7 @@ function liveRooms(view: RunView, items: ConvItem[], frame: number): RoomRow[] {
       activity,
       time: asking ? clock.format(question!.at) : last.time,
       preview: asking ? question!.text : member?.status === 'failed' ? activity : last.preview,
+      context: resolveMemberContext(member?.usage.lastInput ?? 0, member?.model, profiles),
     });
   }
   return rows;
@@ -140,11 +205,11 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
   const delivery = DEMO_LONG_DELIVERY.split('\n', 1)[0]!;
   const dm = [
     { preview: `你：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
-    { preview: `总包：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `总包：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `总包：${ask}`, time: DEMO_TIMES[3] },
+    { preview: `领队：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `领队：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `领队：${ask}`, time: DEMO_TIMES[3] },
     { preview: `nav：${update}`, time: '01:43' },
-    { preview: `总包：${delivery}`, time: DEMO_TIMES[5] },
+    { preview: `领队：${delivery}`, time: DEMO_TIMES[5] },
   ][step]!;
   const rows: RoomRow[] = [{
     id: 'dm', name: '我的消息', aliases: '私聊 收件箱 给我', avatar: { kind: 'dm' },
@@ -156,7 +221,7 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
     rows.push({
       id: 'team', name: '团队群聊', avatar: { kind: 'group' },
       preview: step === 3 || step === 5
-        ? `总包 → 你：${step === 3 ? ask : delivery}`
+        ? `领队 → 你：${step === 3 ? ask : delivery}`
         : `${crew[team[1]]!.name} → ${crew[team[2]]!.name}：${team[4]}`,
       time: step === 3 || step === 5 ? DEMO_TIMES[step] : team[3],
     });
@@ -178,11 +243,18 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
         : `${crew[last[1]]!.name}：${last[4]}`;
     }
     const blink = working && (frame + m.id * 5) % 16 === 0;
+    const demoPct = DEMO_CONTEXT_PCT[m.id]?.[step] ?? 0;
+    const demoUsed = Math.round((demoPct / 100) * 128_000);
     rows.push({
-      id: m.root ? 'root' : String(m.id), name: m.name, aliases: m.root ? 'orchestrator' : undefined,
+      id: m.root ? 'root' : String(m.id), name: m.name, aliases: m.root ? 'orchestrator 总包' : undefined,
       avatar: { face: blink ? `-${m.face.slice(1, -1)}-` : m.face, cls: m.cls },
       model: m.model, activity, asking, preview, time,
       status: working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle',
+      context: {
+        percent: demoPct,
+        known: true,
+        tooltip: `上下文占用 ${demoPct}%（${fmtTokens(demoUsed)} / 128k）`,
+      },
     });
   }
   for (const row of rows) {
@@ -234,7 +306,7 @@ export function RailSearch({ label, query, onChange, onEnter }: {
 }
 
 export function LeftRail({
-  mode, view, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
+  mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
   demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, frame, nowMs,
   onSelectRoom, onSelectLiveFile, onSelectDemoFile,
 }: LeftRailProps) {
@@ -244,12 +316,13 @@ export function LeftRail({
   const items = useMemo(() => mode === 'live' ? dedupeViewItems(view.items) : [],
     [mode, view.items, view.items.length, view.seq]);
   const demo = mode === 'demo';
-  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps, frame) : liveRooms(view, items, frame);
+  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps, frame) : liveRooms(view, items, profiles, frame);
   const needle = query.trim().toLowerCase();
   const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases]
     .some((field) => field?.toLowerCase().includes(needle)));
   const chats = matches.filter((row) => !row.status);
   const members = matches.filter((row) => row.status);
+  const workingCount = members.filter((row) => row.status === 'running' || row.status === 'retry').length;
   const files = demo ? (demoStep >= 2 ? DEMO_FILES : []) : touchedFiles;
   const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
     (view.status === 'running' ? nowMs : view.lastAt) - view.startedAt);
@@ -287,6 +360,7 @@ export function LeftRail({
         </span>
         <span className="rail-line">
           <span className="nm">{row.name}</span>
+          {row.context && <ContextRing context={row.context} />}
           {row.time && <span className="tm">{row.time}</span>}
         </span>
         <span className="rail-line">
@@ -312,6 +386,7 @@ export function LeftRail({
         {members.length > 0 && (
           <div className="grp">
             成员 <span>{members.length}</span>
+            {workingCount > 0 && <em className="grp-live">{workingCount} 工作中</em>}
           </div>
         )}
         {members.map(renderRoom)}

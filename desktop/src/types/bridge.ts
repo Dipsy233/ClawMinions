@@ -127,6 +127,12 @@ export interface LimitsConfig {
   snapshot?: string;
   maxSteps?: number;
   maxStalledSteps?: number;
+  commandTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  streamIdleTimeoutMs?: number;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  maxRetryDelayMs?: number;
 }
 
 export interface GitChangedFile {

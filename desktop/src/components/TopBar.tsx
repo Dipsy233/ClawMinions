@@ -11,19 +11,14 @@ export interface TopBarProps {
   workspacePath: string;
   view: RunView;
   demoStep: number;
-  sessionsOpen: boolean;
-  railOpen: boolean;
   panelOpen: boolean;
   hasFiles: boolean;
   tauriAvailable: boolean;
   bridgeConnected: boolean;
   bridgeError?: string | null;
-  onToggleSessions: () => void;
-  onToggleRail: () => void;
   onTogglePanel: () => void;
   onPickWorkspace: () => void;
   onNewSession: () => void;
-  onOpenModels: () => void;
   onJumpToAsker?: () => void;
   onMaximizedChange?: (maximized: boolean) => void;
 }
@@ -34,19 +29,14 @@ export function TopBar({
   workspacePath,
   view,
   demoStep,
-  sessionsOpen,
-  railOpen,
   panelOpen,
   hasFiles,
   tauriAvailable,
   bridgeConnected,
   bridgeError,
-  onToggleSessions,
-  onToggleRail,
   onTogglePanel,
   onPickWorkspace,
   onNewSession,
-  onOpenModels,
   onJumpToAsker,
   onMaximizedChange,
 }: TopBarProps) {
@@ -120,14 +110,14 @@ export function TopBar({
   };
 
   const rId = rootId(view);
-  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '总包';
+  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '领队';
 
   let statusCls = 'idle';
   let statusLabel = '待命';
 
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? '总包在等你回复' : demoStep === 5 ? '已交付' : '执行中';
+    statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已交付' : '执行中';
   } else {
     switch (view.status) {
       case 'running':
@@ -169,31 +159,8 @@ export function TopBar({
   return (
     <header className="top-bar" data-tauri-drag-region>
       <div className="brand" data-tauri-drag-region>
-        <button
-          type="button"
-          className={`session-toggle ${sessionsOpen ? 'on' : ''}`}
-          onClick={onToggleSessions}
-          title={sessionsOpen ? '收起历史会话' : '历史会话与工作区 (/sessions)'}
-          aria-label="历史会话与工作区"
-          aria-expanded={sessionsOpen}
-        >
-          <Icon name="menu" />
-        </button>
-        <svg className="claw" viewBox="0 0 28 28" aria-hidden="true">
-          <path fill="currentColor" d="M2 10a8 8 0 0 1 8-8h8a8 8 0 0 1 8 8v6a8 8 0 0 1-8 8h-7l-5 3v-4a8 8 0 0 1-4-7z" />
-          <path fill="none" stroke="white" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" d="m7 10 2 6 3-5m4 0 3 5 2-6" />
-        </svg>
         <b data-tauri-drag-region>ClawMinions</b>
         {mode === 'demo' && <span className="ver" data-tauri-drag-region>DEMO</span>}
-        <button
-          className={`rail-toggle ${railOpen ? 'on' : ''}`}
-          onClick={onToggleRail}
-          aria-label="对话与成员列表"
-          aria-expanded={railOpen}
-          title={railOpen ? '收起对话与成员列表' : '展开对话与成员列表'}
-        >
-          <Icon name="rail" />
-        </button>
       </div>
 
       <div className="crumb" data-tauri-drag-region>
@@ -236,17 +203,6 @@ export function TopBar({
       )}
 
       <div className="hd-actions" data-tauri-drag-region>
-        {mode === 'live' && (
-          <button
-            className="icon-btn"
-            onClick={onOpenModels}
-            title="管理与切换本机模型配置"
-            aria-label="模型配置"
-          >
-            <Icon name="model" />
-            <span>模型配置</span>
-          </button>
-        )}
         {mode === 'live' && (view.order.length > 0 || view.items.length > 0) && (
           <button
             className="icon-btn"

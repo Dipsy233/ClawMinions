@@ -140,7 +140,11 @@ export function ChatBubble({
     if (isClamped || !target.closest('pre, code')) setExpanded(isClamped);
   };
 
-  const avatar = isUser ? <Avatar kind="you" /> : <Avatar face={avatarFace} cls={avatarCls} dim={avatarDim} />;
+  const avatar = isUser
+    ? <Avatar kind="you" />
+    : variant === 'err'
+      ? <Avatar kind="err" />
+      : <Avatar face={avatarFace} cls={avatarCls} dim={avatarDim} />;
   const timestamp = <time className="chat-msg-time">{time}</time>;
   const variantCls = variant === 'default' ? '' : variant;
 
@@ -194,12 +198,12 @@ export function ChatBubble({
             {overflows && (
               <button
                 type="button"
-                className="chat-bubble-corner-hint"
+                className={`chat-bubble-corner-hint ${expanded ? 'is-expanded' : ''}`}
                 onClick={() => setExpanded(!expanded)}
                 aria-expanded={expanded}
                 aria-label={expanded ? '收起' : '展开全文'}
+                title={expanded ? '收起' : '展开全文'}
               >
-                {expanded ? '收起' : '展开全文'}
                 <Icon name={expanded ? 'up' : 'down'} className="ico-xs" />
               </button>
             )}

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { initialView, type RunView } from '@claw-tui/model/view-model';
+import { initialView, type ConvItem, type RunView } from '@claw-tui/model/view-model';
 import { reduce, rootId, syncPricingView } from '@claw-tui/adapter/reduce';
 import { hydrateFromState } from '@claw-tui/adapter/state';
 import type { Prices } from '@claw-tui/adapter/raw-event';
 import { TopBar } from './components/TopBar';
+import { NavDock } from './components/NavDock';
 import { SessionRail } from './components/SessionRail';
 import { LeftRail } from './components/LeftRail';
 import { ChatPane, type DemoFollowUp } from './components/ChatPane';
@@ -13,6 +14,7 @@ import { CompactModal } from './components/CompactModal';
 import { Modals } from './components/Modals';
 import { ModelConfigModal } from './components/ModelConfigModal';
 import { isTauriRuntime, transport } from './lib/transport';
+import { isDmSoundEnabled, playDmChime, setDmSoundEnabled } from './lib/sound';
 import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { collectTouchedFiles } from './lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
@@ -34,6 +36,21 @@ import type {
 
 const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
 const NARROW_WINDOW = '(max-width: 1024px)';
+
+const isIncomingDmAlert = (item: ConvItem): boolean =>
+  item.kind === 'ask' ||
+  item.kind === 'deliver' ||
+  item.kind === 'notify' ||
+  (item.kind === 'msg' && item.to === 'user');
+
+const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
+  limits: { maxConcurrent: 4, maxTokens: 0, maxMinions: 0 },
+  requestTimeoutMs: 300_000,
+  streamIdleTimeoutMs: 90_000,
+  maxRetries: 2,
+  retryBaseDelayMs: 1_000,
+  maxRetryDelayMs: 30_000,
+};
 
 function readKnownWorkspaces(): string[] {
   try {
@@ -110,7 +127,8 @@ export function App() {
   const [globalModelsDir, setGlobalModelsDir] = useState('');
   const [projectModelsDir, setProjectModelsDir] = useState('');
   const [profiles, setProfiles] = useState<ModelProfileInfo[]>([]);
-  const [limits, setLimits] = useState<LimitsConfig>({});
+  const [limits, setLimits] = useState<LimitsConfig>(DEFAULT_DESKTOP_LIMITS);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(isDmSoundEnabled);
   const [resources, setResources] = useState<ResourceStatusSummary | null>(null);
   const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
   const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
@@ -300,6 +318,7 @@ export function App() {
         if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
         scheduleViewFlush();
       } else if (frameMsg.type === 'events_batch') {
+        const prevItemCount = viewRef.current.items.length;
         for (const ev of frameMsg.events) {
           reduce(viewRef.current, ev, pricesRef.current);
         }
@@ -309,11 +328,14 @@ export function App() {
               ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
               : -1;
           setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
+        } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
+          playDmChime();
         }
         scheduleViewFlush();
       } else if (frameMsg.type === 'background_runs') {
         setRunningRunIds(frameMsg.runningRunIds ?? []);
       } else if (frameMsg.type === 'event') {
+        const prevItemCount = viewRef.current.items.length;
         reduce(viewRef.current, frameMsg.event, pricesRef.current);
         if (frameMsg.replay) {
           const maxSeq =
@@ -321,6 +343,8 @@ export function App() {
               ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
               : -1;
           setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
+        } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
+          playDmChime();
         }
         scheduleViewFlush();
         if (
@@ -507,6 +531,7 @@ export function App() {
         demoTimerRef.current = null;
       }
       if (n < demoStep) setSeenDemoStepByRoom({});
+      if (n > demoStep && (n === 1 || n === 3 || n === 4 || n === 5)) playDmChime();
       if (n === 0) setRoom((current) => ['root', 'ledger'].includes(current) ? current : 'dm');
       setDemoStep(n);
       if (n >= 4) {
@@ -555,7 +580,7 @@ export function App() {
 
       if (modal && e.key !== 'Escape') return;
 
-      // Alt+1..9 quick room switching: 1=我的消息, 2=团队群聊, 3=总包, 4..9=其他成员
+      // Alt+1..9 quick room switching: 1=我的消息, 2=团队群聊, 3=领队, 4..9=其他成员
       if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
         const num = Number(e.key);
         if (num === 1) {
@@ -829,11 +854,30 @@ export function App() {
     }
   };
 
+  const handleToggleSound = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      setDmSoundEnabled(next);
+      if (next) playDmChime(true);
+      showToast(next ? '已开启私聊提示音' : '已静音私聊提示音');
+      return next;
+    });
+  }, [showToast]);
+
   const handleUpdateLimits = async (patch: LimitsConfig, persist: boolean) => {
+    if (!tauriAvailable) {
+      setLimits((prev) => ({
+        ...prev,
+        ...patch,
+        limits: { ...prev.limits, ...patch.limits },
+      }));
+      showToast('预览模式已暂存请求重试与预算设置（桌面实机中将写入 limits.json）');
+      return;
+    }
     try {
       const next = await transport.updateLimitsConfig(patch, persist);
       setLimits(next);
-      showToast(persist ? '预算配置已更新并写入 limits.json' : '预算配置已在当前会话生效');
+      showToast(persist ? '运行与请求重试设置已保存至 limits.json' : '运行与请求重试设置已在当前会话生效');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
@@ -1072,6 +1116,8 @@ export function App() {
   }, [previewFile, touchedFiles, loadLivePreviewFile]);
 
   const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
+  const unreadTotal = Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0);
+  const hasPendingAsk = mode === 'demo' ? demoStep === 3 : view.status === 'waiting' && Boolean(view.question);
 
   return (
     <div
@@ -1082,21 +1128,32 @@ export function App() {
         }
       }}
     >
+      <NavDock
+        mode={mode}
+        tauriAvailable={tauriAvailable}
+        railOpen={railVisible}
+        sessionsOpen={sessionsOpen}
+        unreadTotal={unreadTotal}
+        hasPendingAsk={hasPendingAsk}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
+        onToggleRail={toggleRail}
+        onToggleSessions={handleToggleSessions}
+        onOpenModal={(k) => setModal(k)}
+        onSwitchMode={handleSwitchMode}
+      />
+
       <TopBar
         mode={mode}
         projectName={projectName}
         workspacePath={workspacePath}
         view={view}
         demoStep={demoStep}
-        sessionsOpen={sessionsOpen}
-        railOpen={railVisible}
         panelOpen={panelOpen}
         hasFiles={hasFiles}
         tauriAvailable={tauriAvailable}
         bridgeConnected={bridgeConnected}
         bridgeError={bridgeError}
-        onToggleSessions={handleToggleSessions}
-        onToggleRail={toggleRail}
         onTogglePanel={() => {
           setPanelOpen((prev) => {
             const next = !prev;
@@ -1112,7 +1169,6 @@ export function App() {
         }}
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
-        onOpenModels={() => setModal('models')}
         onJumpToAsker={() => {
           setSessionsOpen(false);
           setRoom('dm');
@@ -1148,6 +1204,7 @@ export function App() {
           demoFollowUps={demoFollowUps}
           mode={mode}
           view={view}
+          profiles={profiles}
           touchedFiles={touchedFiles}
           room={room}
           unreadByRoom={unreadByRoom}
@@ -1336,6 +1393,8 @@ export function App() {
         limits={limits}
         resources={resources}
         pluginCommands={pluginCommands}
+        soundEnabled={soundEnabled}
+        onToggleSound={handleToggleSound}
         onClose={() => setModal(null)}
         onResumeRun={handleResumeRun}
         onDeleteRun={(runId, dir) => handleDeleteSession(workspacePath, runId, dir)}

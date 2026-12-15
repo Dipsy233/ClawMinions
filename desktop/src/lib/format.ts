@@ -67,7 +67,7 @@ export function actorLabel(view: RunView, id: string | undefined): string {
   if (!id) return '?';
   if (id === 'user' || id === 'you') return '你';
   if (id === 'system') return '系统';
-  if (id === rootId(view)) return '总包';
+  if (id === rootId(view)) return '领队';
   return view.members[id]?.name ?? id;
 }
 
