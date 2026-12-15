@@ -14,11 +14,11 @@
 
 ## 核心特性
 
-- **船队协同编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `org.spawn_team` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，再按成员追加能力；同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、下游点对点返工闭环（`org.send` + `org.wait`）与 `stepBack` 休眠。入口无需中转结果：持有 `org.complete` 的成员可直接向用户交付。
+- **船队协同编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `spawn_team` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，再按成员追加能力；同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、下游点对点返工闭环（`send` + `wait`）与 `stepBack` 休眠。入口无需中转结果：持有 `"user"` 联系权的成员可通过 `send({ to: "user", content })` 直接向用户回复，全员空闲即自然收敛完成。
 - **事件驱动与低开销调度**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；本地通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
-- **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写、可选 `git-shadow` 零重复拷贝快照回退，以及绑定在 `org.complete` 上的 `AcceptanceGate` 客观验收门禁。
-- **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini` 四种原生协议，支持可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
-- **开箱即用的终端、桌面端与诊断工具**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令`、多行粘贴折叠、中英文及多套配色主题）、基于 **Tauri v2 + React 19** 的独立桌面端前端（[desktop/README.md](desktop/README.md)，支持图形化模型配置中心、按目录分组的会话栏、`/` 斜杠命令、产物预览/Diff/追溯抽屉与免 Key 交互演示），并支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
+- **零拷贝协作与轻量兜底**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）；提供同目录临时文件原子写与模糊匹配编辑回退、可选 `git-shadow` 零重复拷贝快照回退，以及程序级 `AcceptanceGate` 客观验收门禁。
+- **多协议模型混编与模块化插件**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini` 四种原生协议，支持实时思考/文本分片流、可选按需单价配置、云端 KV 缓存计费、思考参数封装与凭据脱敏）、零依赖 `stdio` / HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 技能按需加载，以及统一模块化插件宿主 `ClawPlugin`（支持能力、`/` 命令、模型切换联动、`ModelAdapter`、`Runner` 中间件、快照后端、事件/状态监听与自定义 TUI 宿主，支持 `/reload` 热重载）。
+- **开箱即用的终端、桌面端与诊断工具**：提供零依赖交互式 TUI（默认滚动对话流 + 全套 `/` 命令，支持 `--dashboard` 全屏四面板、`@文件` 补全、`!命令` 快捷方式、多行粘贴折叠、中英文及多套配色主题）、基于 **Tauri v2 + React 19** 的独立桌面端前端（[desktop/README.md](desktop/README.md)，支持图形化模型配置中心、后台多会话并发与历史会话切换、四房间 IM 协同聊天与可折叠思考/工具卡片、`/` 斜杠命令、产物预览/Diff/追溯抽屉与免 Key 交互演示），并支持跨进程 `resume` 断点续跑与 `trace --html` 离线并发甘特图分析。
 
 ```mermaid
 flowchart TB
@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 138 项单元测试
+npm run check    # 运行类型检查与 150 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
 ```
@@ -90,7 +90,7 @@ npm run dist:install
 ├── settings.json     # 记录当前激活模型组与插件 / MCP / Skill 启停状态
 ├── plugins/          # 自定义插件（*.mjs/*.js 或子目录，支持工具、斜杠命令与钩子）
 ├── mcp/              # MCP 服务配置（单服务 *.json(c) 或 mcp.json，支持 ${ENV} 变量插值）
-└── skills/           # 技能目录（skills/<name>/SKILL.md，按需由 skill.load 或 /skill:<name> 加载）
+└── skills/           # 技能目录（skills/<name>/SKILL.md，按需由 skill 或 /skill:<name> 加载）
 ```
 
 > 若存在旧版单文件 `claw.config.local.json`，首次启动会自动迁移至 `models/default.json` 与 `limits.json`。自动化脚本或确定性运行也可显式传入 `--config <path>`（参考 [claw.config.example.json](claw.config.example.json)），跳过目录自动扫描。
@@ -142,7 +142,7 @@ clawminions trace latest --html report.html
 ## 当前边界与限制
 
 - **提供 CLI / TUI、桌面端前端与 TypeScript SDK**：核心包提供 CLI / TUI 与 TypeScript SDK，并配套 [`desktop/`](desktop/README.md) 独立 **Tauri v2 桌面端应用**（通过 NDJSON 桥接 `CliTuiHost`；仍不内置托管浏览器 Web UI 服务或远程多租户调度，提供离线 HTML 泳道报告 `trace --html`）。
-- **编排软边界而非 OS 沙箱**：能力授权与 `writablePaths` 用于降低上下文噪音和避免并发写冲突，不替代操作系统或容器级权限隔离；`workspace.shell` 与外部网络副作用无法通过文件快照撤销。
+- **编排软边界而非 OS 沙箱**：能力授权与 `writablePaths` 用于降低上下文噪音和避免并发写冲突，不替代操作系统或容器级权限隔离；`shell` 与外部网络副作用无法通过文件快照撤销。
 - **原生四大模型协议 + 插件扩展**：内置 `OpenAIAdapter` 原生支持 `openai-chat`（默认）、`openai-responses`、`anthropic-messages` 与 `google-gemini` 四种 HTTP/SSE 协议；其余私有协议或外部 CLI 执行器可通过 `ClawPlugin` 注册自定义 `ModelAdapter` 或 `Runner`。
 
 ---

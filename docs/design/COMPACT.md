@@ -34,13 +34,13 @@
 
 1. 从尾部倒序保留近期原文，包含最近一条 assistant 和其后的全部消息。切点落在工具结果中时向前扩至对应 assistant。原始历史与工具配对不变。
 2. 从上次边界开始按完整组读取历史。遇到结构化多模态部件、孤立或缺失的工具结果时停在该组之前。限制摘要输入和输出合计在窗口估算的 95% 内。一次处理能放下的连续前缀。
-3. 用当前成员模型发送一次无工具请求。输入包括上一版摘要和新进入区间的历史，剔除推理块与附加的运行状态，长工具参数和结果只取首尾。摘要保留决策、承诺、操作结果、失败尝试和产物引用。旧观察可能过时，可用 `workspace.read` 的 `force:true` 重新取回当前文件内容。
+3. 用当前成员模型发送一次无工具请求。输入包括上一版摘要和新进入区间的历史，剔除推理块与附加的运行状态，长工具参数和结果只取首尾。摘要保留决策、承诺、操作结果、失败尝试和产物引用。旧观察可能过时，可用 `read`（`workspace.read`）的 `force:true` 重新取回当前文件内容。
 4. 对普通请求保留原系统前缀，依次附上首条委派、真人来信及来源未知的旧 `user` 原文、冻结摘要、最近历史和新消息。真人来源由 `ChatMessage.source` 记录。`bodyLength` 标识附加状态之前的正文边界。两者只在内部历史中使用。重建尾态时刷新门禁和队伍信息。
 5. 仅在候选请求估算变小时提交新摘要。每次摘要后重新检查取消、预算和新来信。摘要为空、含工具调用、被截断或请求失败时保留原投影，本次唤醒不再发起摘要。摘要不会成为普通回复或邮箱消息。
 
 ## 保存与诊断
 
-`Minion.compact` 保存版本、原历史排他边界 `end`、对应前缀 SHA-256 和一份 `summary`。`checkpoint` 与 `RunnerResult` 通过 [Runtime](../../src/core/runtime/index.ts) 的 revision 校验共同提交历史与压缩状态。跨 wake 和 `hydrate` 后校验前缀再复用，历史重置同步清除。`org.list` 不返回历史和压缩状态。完整历史仍随 `state.json` 保存，内存与磁盘占用可能继续增长。
+`Minion.compact` 保存版本、原历史排他边界 `end`、对应前缀 SHA-256 和一份 `summary`。`checkpoint` 与 `RunnerResult` 通过 [Runtime](../../src/core/runtime/index.ts) 的 revision 校验共同提交历史与压缩状态。跨 wake 和 `hydrate` 后校验前缀再复用，历史重置同步清除。`members`（`org.list`）不返回历史和压缩状态。完整历史仍随 `state.json` 保存，内存与磁盘占用可能继续增长。
 
 在 `events.jsonl` 中查找 `context.compact` 可以得到 `before`、`after`、`applied`、`end` 和 `reason`。摘要请求使用 `model.complete` / `model.error` 的 `data.purpose=compact`，费用按普通模型事件入账。输入超窗时激进折叠和摘要共用一次普通请求重试机会。输出截断继续使用分块重试路径。
 

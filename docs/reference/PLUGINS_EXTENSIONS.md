@@ -19,14 +19,14 @@ ClawMinions 采用「薄内核 + 平权端口注入」架构：内置功能与�
 | :--- | :--- | :--- |
 | 给 Agent 增加可调用业务工具（HTTP API、数据库、内部脚手架） | `api.addCapability(cap, opts?)` | 带 `bundle` 时默认 `deferred: true`（未激活前 **0 Schema Token**）；受 `delegable` 与 `context.invoke` 统一鉴权 |
 | 复用现成的标准外部工具服务 | `~/.clawminions/mcp/*.json`（MCP） | 零代码配置 `stdio` 或 Streamable HTTP，自动归入 `bundle:<server>` 延迟激活 |
-| 沉淀团队工作流规范、审查清单、领域 SOP | `~/.clawminions/skills/<name>/SKILL.md` | 静态提示词仅向持有 `skill.load` 的协调节点展示一行简介；正文按需加载，不污染一线成员上下文 |
+| 沉淀团队工作流规范、审查清单、领域 SOP | `~/.clawminions/skills/<name>/SKILL.md` | 静态提示词仅向持有 `skill`（`skill.load`）的协调节点展示一行简介；正文按需加载，不污染一线成员上下文 |
 | 在终端交互界面增加自定义 `/命令` 或快捷动作 | `api.addCommand(cmd)` | 自动出现在 `/` 候选菜单与 `/help` 中，支持读写当前运行预算、发通知或返回文本并注入会话提示 |
 | 切换 `/model` 时自动联动切换配套预算或环境策略 | `api.onModelSwitch(listener)` | 读取模型组 `models/<profile>.json` 中的自定义 `meta` 字段，动态调用 `setLimits` / `loadLimitsFile` |
 | 对接非 OpenAI 兼容的私有大模型协议、录制回放或网关签名 | `api.setModelAdapter(factory)` | 替换 `ModelAdapter`，完全接管请求序列化、云端缓存字段解析与重试，保留上层 `LlmRunner` 与多智能体编排 |
 | 将特定成员/别名路由给外部 CLI 执行器或加审计拦截 | `api.setRunner(factory)` | 洋葱圈中间件链式包装默认 `Runner`，可按 `ctx.minion.model` 或 `ctx.minion.name` 分流执行策略 |
-| 自定义工作区快照与回滚存储（如 Btrfs/ZFS/对象存储快照） | `api.addSnapshotMode(mode, factory)` | 注册后即可通过 `--snapshot <mode>` 或 `limits.json` 的 `"snapshot"` 启用，无缝对接 `org.snapshot`/`diff`/`restore` |
+| 自定义工作区快照与回滚存储（如 Btrfs/ZFS/对象存储快照） | `api.addSnapshotMode(mode, factory)` | 注册后即可通过 `--snapshot <mode>` 或 `limits.json` 的 `"snapshot"` 启用，无缝对接 `snapshot`/`diff`/`restore` |
 | 将运行事件流与状态实时推送到外部监控、Webhook 或桌面端 | `api.onEvent(fn)` / `api.onState(fn)` | 异常自动隔离（插件抛错绝不中断主运行时）；`onState` 直接接收内存快照，无需重复读取磁盘 |
-| 定制终端配色/颜文字头像，或替换为自定义桌面/Web IPC 前端 | `createTuiPlugin(skin)` / `api.setTuiHost(host)` | 基于 `CliRuntimeBridge` 完整控制启动、澄清回复、多轮追单、插话、模型/预算/压缩配置切换与热重载 |
+| 定制终端配色/颜文字头像，或替换为自定义桌面/Web IPC 前端 | `createTuiPlugin(skin)` / `api.setTuiHost(host)` | 基于 `CliRuntimeBridge` 控制启动、澄清回复、多轮追单、插话、后台多会话切换、模型/预算/压缩配置切换与热重载 |
 
 ---
 
@@ -184,8 +184,8 @@ export interface ModelSwitchContext {
 | :--- | :--- | :--- |
 | `Capability` | `execute(args: JsonObject, ctx: CapabilityContext): Promise<unknown>` | 1. 运行时**无通用 JSON Schema 校验器**，`execute` 内必须在信任边界自行校验参数类型与范围；<br>2. 只读无副作用工具设 `readOnly: true`，`LlmRunner` 会在同一轮内自动并发执行连续只读调用；<br>3. 必须响应 `ctx.signal` 中断；若需组合调用其他能力，走 `ctx.runtime` 端口，严禁导入具体 `Runtime` 类。 |
 | `ModelAdapter` | `complete(req: ModelRequest): Promise<ModelResponse>` | 1. `req.model` 是用户配置的**内部模型别名**（如 `planner`），非云端原始 model ID；<br>2. 响应必须返回 `role: 'assistant'` 的 `ChatMessage` 及真实 `Usage`（若云端返回缓存命中/写入 Token，填入 `cachedInputTokens` / `cacheWriteInputTokens`；云端未返回时**保持 `undefined`**，勿伪造 `0`）；<br>3. 底层请求须绑定 `req.signal` 取消。 |
-| `Runner` | `run(ctx: RunnerContext): Promise<RunnerResult>` | 1. **不可变历史**：禁止原地 push 修改 `ctx.history`，返回全新数组；<br>2. **工具配对完整**：`assistant.toolCalls` 中每个 `id` 在后续消息中必须有对应的 `role: 'tool', toolCallId`（含被 `org.ask_user` / `org.complete` 中途打断时未执行调用的补齐）；<br>3. 普通文本返回只是休眠让出，真正完成任务必须经授权调用 `ctx.invoke('org.complete', { output })`。 |
-| `SnapshotAdapter` | `capture(label?, signal?)`<br>`diff(id, signal?)`<br>`restore(id, signal?)` | 仅负责工作区文件级捕获、差异摘要与回滚（注意排除 `.git`、`.claw`、`.clawminions` 状态目录）；成员对话历史的重置由上层 `org.restore` 调用 `Runtime.resetHistory` 完成。 |
+| `Runner` | `run(ctx: RunnerContext): Promise<RunnerResult>` | 1. **不可变历史**：禁止原地 push 修改 `ctx.history`，返回全新数组；<br>2. **工具配对完整**：`assistant.toolCalls` 中每个 `id` 在后续消息中必须有对应的 `role: 'tool', toolCallId`（含中途打断时未执行调用的补齐）；<br>3. 普通文本返回只是休眠让出，内建工作流通过向 `"user"` 发送 `send`（全员 `idle` 自然收敛）交付，或由宿主调用 `Runtime.complete`。 |
+| `SnapshotAdapter` | `capture(label?, signal?)`<br>`diff(id, signal?)`<br>`restore(id, signal?)` | 仅负责工作区文件级捕获、差异摘要与回滚（注意排除 `.git`、`.claw`、`.clawminions` 状态目录）；成员对话历史的重置由上层 `restore` 调用 `Runtime.resetHistory` 完成。 |
 | `CliTuiHost` | `(bridge: CliRuntimeBridge) => Promise<void>` | 接收 [`CliRuntimeBridge`](../../src/host/index.ts)，订阅 `onEvent` / `onState` 并在用户退出界面时 resolve Promise；CLI 会在 Promise 结束后自动触发合作式收尾与账本汇总。 |
 
 ---
@@ -194,7 +194,7 @@ export interface ModelSwitchContext {
 
 ### 示例 A：模块化能力包（按需延迟激活 + 只读并发）
 
-将一组领域工具设上相同 `bundle` 字段放入 `~/.clawminions/plugins/deploy-kit.mjs`：默认不占用任何初始系统提示词 Schema Token，协调节点既可调用 `cap.activate({ bundle: "deploy" })` 自用，也可通过 `capabilities: ["bundle:deploy"]` 一键转授给专职子成员：
+将一组领域工具设上相同 `bundle` 字段放入 `~/.clawminions/plugins/deploy-kit.mjs`：默认不占用任何初始系统提示词 Schema Token，协调节点既可调用 `activate_tools({ bundle: "deploy" })` 自用，也可通过 `capabilities: ["bundle:deploy"]` 一键转授给专职子成员：
 
 ```js
 // ~/.clawminions/plugins/deploy-kit.mjs
@@ -370,7 +370,7 @@ test('my plugin registers capabilities, commands, and cleans up on dispose', asy
 
 ### 第 2 层：Runtime + LlmRunner 编排集成测试
 
-使用模拟 `ModelAdapter`（可通过 `api.setModelAdapter` 或直接传入 `new LlmRunner(fakeAdapter)`）验证你的插件能力在多智能体委派、`cap.activate` 延迟加载、门禁校验与 `org.complete` 交付链路中的真实协作行为。
+使用模拟 `ModelAdapter`（可通过 `api.setModelAdapter` 或直接传入 `new LlmRunner(fakeAdapter)`）验证你的插件能力在多智能体委派、`activate_tools` 延迟加载、门禁校验与向 `"user"` 发送 `send` 交付链路中的真实协作行为。
 
 ### 第 3 层：CLI 端到端黑盒/桥接验证（`main` + `--plugin`）
 
@@ -384,10 +384,10 @@ test('my plugin registers capabilities, commands, and cleans up on dispose', asy
 
 - `connectMcpCapabilities(servers, options?)` 支持 `stdio`（`command`/`args?`/`env?`/`cwd?`）与 Streamable HTTP（`url`/`headers?`）两类服务端；
 - 自动扫描 `~/.clawminions/mcp/` 与 `<workspace>/.clawminions/mcp/` 下的 `mcp.json` 与 `*.json`（支持 `${ENV}` 环境变量插值与 `tolerant` 容错连接状态汇总）；
-- 所有 MCP 工具默认按服务名归入 `bundle` 并以 `deferred: true` 挂载——未调用 `cap.activate` 或通过 `"bundle:<name>"` 委派前，**零工具 Schema Token 开销**。
+- 所有 MCP 工具默认按服务名归入 `bundle` 并以 `deferred: true` 挂载——未调用 `activate_tools` 或通过 `"bundle:<name>"` 委派前，**零工具 Schema Token 开销**。
 
 ### 6.2 按需加载 `SKILL.md`（`src/capabilities/skills/index.ts`）
 
 - `discoverSkills` 扫描 `~/.clawminions/skills/` 与 `<workspace>/.clawminions/skills/` 下的 `skills/<name>/SKILL.md`（或 `<name>.md`），仅解析 YAML frontmatter 的 `name` 与 `description`；
-- 仅当存在已启用技能时注册只读能力 `skill.load`（`createSkillCapability`）；
-- `LlmRunner` 仅在持有 `skill.load` 的成员静态系统提示词末尾列出技能名称与简介（不破坏 KV 前缀缓存，不向无关叶子成员注入噪音）；完整正文在模型调用 `skill.load(name)` 或用户在 TUI 中触发 `/skill:<name> <task>` 时按需读取。
+- 仅当存在已启用技能时注册只读能力 `skill`（`createSkillCapability`，兼容旧名 `skill.load`）；
+- `LlmRunner` 仅在持有 `skill` 的成员静态系统提示词末尾列出技能名称与简介（不破坏 KV 前缀缓存，不向无关叶子成员注入噪音）；完整正文在模型调用 `skill(name)` 或用户在 TUI 中触发 `/skill:<name> <task>` 时按需读取。

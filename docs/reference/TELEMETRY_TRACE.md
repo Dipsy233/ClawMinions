@@ -10,7 +10,7 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 
 | 文件 | 写入方式 / 内容 |
 | --- | --- |
-| `.claw/runs/<runId>/events.jsonl` | 每条 `emit` 同步追加一行 JSON（带 `runId`，缺 `timestamp` 时补 ISO 时间）；供 `clawminions trace` 分析 |
+| `.claw/runs/<runId>/events.jsonl` | 每条持久化 `emit` 同步追加一行 JSON（带 `runId`，缺 `timestamp` 时补 ISO 时间；`ephemeral: true` 的实时流式事件仅转发 `observer` 不落盘）；供 `clawminions trace` 分析 |
 | `.claw/runs/<runId>/run.log` | 带时间戳的人类可读事件流（模型步数、Token/缓存、工具调用/错误、组织变更、澄清提问） |
 | `.claw/runs/<runId>/state.json` | JSON 先写 `state.json.tmp` 再 `rename` 原子替换（CLI/Runtime 经 `persistStateAsync` 异步非阻塞刷盘并立即触发 `onPersistState`，SDK 亦保留同步 `persistState`）；含组织、历史、状态、`waitStates`、`lastReplies`、`acceptanceGate`、`touchedByMinion`、`queuedMessages`（前 100 条预览）、`deadLetters`、`budget`，支持 `clawminions resume` 跨进程恢复 |
 | `.claw/runs/<runId>/summary.json` | `finish()` 写入当前 `FileTelemetry` 实例的汇总；`summary()` 只返回结构化克隆与当前 `elapsedMs` |
@@ -29,13 +29,13 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 | --- | --- |
 | Runtime 生命周期 | `runtime.start`（`goal`/`limits`/`resumedFrom?`/`continuedFromPhase?`）；`runtime.complete`（`output`）；`runtime.stop`（`reason`）；`runtime.deadlock`（`wakeup`）；`runtime.persistence_error`（`error`） |
 | Runtime 组织与预算 | `minion.spawn`（含根成员 `parentId:null`，带 `name`/`model`/`parentId`/`spawnedBy?`/`capabilities`/`writablePaths?`/`contacts?`/`start?`/`waitFor?`/`waitMode?`/`initialMessage?`/`instructionsPreview`）；`minion.configure`（`actorId`/`fields`）；`minion.wait`（`pending`/`mode?`，单改等待模式后若仍需等待也会更新，省略 `mode` 表示 `all`）；`wait.settled`（`settledBy`/`mode`/`stillActive?`）；`minion.retire`（`actorId`/`retiredIds?`/`undelivered`/`inProgress`）；`budget.minions`；`budget.warning`（`used`/`warnTokens`/`maxTokens`）；`budget.tokens`（`used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`） |
-| Runtime 邮箱 / 用户 | `mailbox.connect`（`leftId`/`rightId`）；`mailbox.send`（`to`/`messageId`/`content`/`metadata`）；`user.question`（`question`/`interrupted`）；`user.resume`（`answer`/`resumedPeers`）；`user.notify`（`message`）；`history.reset`（`actorId`/`lesson`）；`mailbox.dead_letter`（`messageId`/`from`/`reason`） |
+| Runtime 邮箱 / 用户 | `mailbox.connect`（`leftId`/`rightId`）；`mailbox.send`（`to`/`messageId`/`content`/`metadata`）；`user.message`（`messageId`/`content`）；`user.question`（`question`/`interrupted`）；`user.resume`（`answer`/`resumedPeers`）；`user.notify`（`message`）；`history.reset`（`actorId`/`lesson`）；`mailbox.dead_letter`（`messageId`/`from`/`reason`） |
 | Runtime turn | `minion.wake`（`messages`/`concurrent`）；`minion.turn`（`durationMs`、Runner 返回 `usage`）；`minion.error`（`error`/`handedBack`）；`minion.sleep`（`durationMs`） |
 | Compact | `context.compact` 记录 `before`、`after` 估算 token、`end`、`applied` 和 `reason`。摘要的 `model.complete` / `model.error` / `model.retry` 带 `data.purpose=compact`，按普通请求计费 |
-| LlmRunner | `model.complete`（`durationMs`/`usage` 含可选 `cachedInputTokens`/`reasoningTokens`，`data.step`/`toolCount`/`promptCharacters`/`toolDescriptionCharacters`/`requestBytes`/`attempts`）；`model.retry`（`attempt`/`maxRetries`/`delayMs`/`error`/`status?`/`kind?`）；`model.error`（`error`/`aborted`/`status?`/`kind?`）；`tool.start`（`name`/`toolCallId`/`arguments`/`target?`）；`tool.complete` / `tool.error`（`name`/`toolCallId`/`arguments`/`target?`/`error`/`aborted`）；`tool.skipped`（`name`/`toolCallId`/`arguments` 前 1000 字符）；`runner.yield`（`reason`/`steps`） |
+| LlmRunner | `model.start` / `model.delta`（均带 `ephemeral: true`，仅直推实时前端不写盘，含 `step`/`requestId`/`kind`/`delta`）；`model.complete`（`durationMs`/`usage` 含可选 `cachedInputTokens`/`reasoningTokens`，`data.step`/`requestId`/`toolCount`/`promptCharacters`/`toolDescriptionCharacters`/`reasoning?`/`contentPreview?`/`requestBytes`/`attempts`）；`model.retry`（`attempt`/`maxRetries`/`delayMs`/`error`/`status?`/`kind?`）；`model.error`（`requestId?`/`error`/`aborted`/`status?`/`kind?`）；`tool.start`（`name`/`toolCallId`/`arguments` 前 1200 字符/`target?`）；`tool.complete` / `tool.error`（`name`/`toolCallId`/`arguments`/`resultPreview?`/`exitCode?`/`target?`/`error`/`aborted`）；`tool.skipped`（`name`/`toolCallId`/`arguments` 前 1000 字符）；`runner.yield`（`reason`/`steps`） |
 | 工作区 / 门禁 / 快照 | `workspace.denied`（`path`/`writablePaths`）；`workspace.conflict`（`path`/`lastWriter`/`expectedVersion`/`actualVersion`）；`gate.set`、`gate.passed`、`gate.rejected`（`count`/`failures`）；`snapshot.created` / `snapshot.restored`（`snapshotId`/`targetId`） |
 
-`RuntimeEvent` 允许 `timestamp`/`minionId`/`model` 等通用字段；并非每种事件均携带全部字段。`LlmRunner` 的 `model.complete` 使用**请求开始时捕获的模型别名**，防止运行中 `org.configure` 修改模型名导致历史 usage 归因错位。`tool.*` 属于 `LlmRunner` 观测；自定义 `Runner` 若直接调用 `context.invoke()` 而未发出标准事件，则不会自动产生工具耗时统计。
+`RuntimeEvent` 允许 `timestamp`/`minionId`/`model`/`ephemeral` 等通用字段；并非每种事件均携带全部字段。`LlmRunner` 的 `model.complete` 使用**请求开始时捕获的模型别名**，防止运行中 `configure` 修改模型名导致历史 usage 归因错位。`tool.*` 属于 `LlmRunner` 观测；自定义 `Runner` 若直接调用 `context.invoke()` 而未发出标准事件，则不会自动产生工具耗时统计。
 
 ---
 
@@ -83,8 +83,8 @@ CLI 每次实际启动运行时生成 `runId`（形如 `2026-12-01T12-00-00-000Z
 
 - 并发成员泳道时间线与峰值并发统计。文本的 `model/wall` 是模型耗时总和除以墙钟时间（保留原 `speedup` 字段兼容性），不是相对串行运行实测的提速倍数。
 - 多成员报告新增 `team`（文本及 HTML 的 `Team` 行），按事件流先后分析，不要求升级已有归档：
-  - `rootTokenSharePct`：入口在所有成员输入与输出 Token 总和中占比，不做缓存折价。`workspaceCallsBeforeFirstSpawn` / `readsBeforeFirstSpawn`：首次创建非入口成员前，入口成功的 `workspace.*` 调用数及其中的 `workspace.read` 次数。入口或建队事件缺失时相关指标可为空。
-  - `sharedReadTargets`：被不同成员成功读取的不同 `workspace.read` 目标标签数，含范围，忽略缺失或达到 120 字符截断上限的标签。不解析 Shell，不判断内容是否变化，也不等同于浪费。
+  - `rootTokenSharePct`：入口在所有成员输入与输出 Token 总和中占比，不做缓存折价。`workspaceCallsBeforeFirstSpawn` / `readsBeforeFirstSpawn`：首次创建非入口成员前，入口成功的工作区工具调用数（`read`/`write`/`edit`/`ls`/`search`/`shell` 及旧名 `workspace.*`）及其中的读取次数。入口或建队事件缺失时相关指标可为空。
+  - `sharedReadTargets`：被不同成员成功读取的不同 `read` / `workspace.read` 目标标签数，含范围，忽略缺失或达到 120 字符截断上限的标签。不解析 Shell，不判断内容是否变化，也不等同于浪费。
   - `peerMessages`：非入口成员间、排除自发及直接上下级关系的 `mailbox.send` 事件数；`waitsSettled`：`wait.settled` 事件数（不含立即返回的 `settled`）；`deliveredBy`：`runtime.complete` 成员 ID。无横向消息不代表没有协作。
 - 耗时 Top 5 瓶颈步骤排行；流式逐行读取事件，在线保留前五名，在文件末尾统一按最早有效时间戳校准。报告仍保存泳道区间及缓存告警；非法 JSON 报告文件和行号。
 - 模型 KV 前缀缓存命中量骤降告警（同成员上次上报 ≥ 1,000 且本次低于上次的 80%；连续报零不重复告警）

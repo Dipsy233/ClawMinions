@@ -16,7 +16,7 @@
 - `drainMessages?()`：唤醒内实时拉取新入队消息；
 - `checkpoint?(history, text?, compact?)` 同步保存历史与可选压缩状态，`null` 清除旧状态，省略则沿用。`RunnerResult.compact` 遵循相同规则。详见 [Compact](../design/COMPACT.md)。
 - `teamSummary?()`：存在其他存活成员时返回单行同伴态势摘要（含状态、`waiting:` 依赖目标、`user-contact` 用户联系端点标记、`contact` 连通标记（对方未持有 `send` 时为 `contact:no-send`；超过 12 人时优先展示正在等待自己的人及联系人）、`scope:` 可写领地及已改 `files:`）；
-- `awaitedBy?()`：返回正在通过 `waitFor` / `org.wait` 等待当前成员完工的下游队友列表（用于消除冗余 `org.send` 误唤醒）；
+- `awaitedBy?()`：返回正在通过 `waitFor` / `wait` 等待当前成员完工的下游队友列表（用于消除冗余 `send` 误唤醒）；
 - `capacityStatus?()`：仅向当前可建队的成员提供全队并发占用（含自己）、有限的剩余创建和唤醒配额，以及预警前加权 Token 消耗区间（每 25% 一档）。不预留配额、不触发预警；`LlmRunner` 在每次唤醒时仅首次和内容变化时追加到消息尾部；
 - `budgetStatus?()`：跨过 `warnTokens` 后返回实时剩余 Token 提示（接近上限时按近期消耗提示可能是最后一次请求，而非承诺必停；未超预警线前返回 `undefined`）；
 - `availableModels?`、`modelHints?`、`deferredBundles?`、`availableSkills?`、`acceptanceGate?`。
@@ -60,10 +60,10 @@ new Runtime({
 `maxConcurrent` 默认 4；每个 minion 最多一个 active Promise。预留并发槽后、取信前复核可调度状态；同批成员若已被改为等待则保留邮件、退回预占的 turn。取消等待且邮箱有消息时立即通知调度器使用空闲槽。`maxTurns` 默认 `0`（不限制；设为正整数时在启动新 wake 前检查，已启动的 wake 会完成）。
 
 - **建队、默认小队互通与待命**：`spawn` 默认连接 `manager`（缺省为操作方，决定 `parentId` 与失败通知路由）与子成员，并连接 `spec.contacts` 与存活 `waitFor` 依赖目标；`start: 'standby'` 保持 `idle` 0-Token 待命直至收到消息。`spawnTeam(actorId, specs, { stepBack?, linkPeers?, brief?, gate?, onCreated? })` 原子创建整支团队，默认将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 仅连上级、`contacts` 与 `waitFor`），可选将公共航令 `brief` 注入每位成员，支持批内成员任意顺序前向引用 `contacts`/`manager`/`waitFor`；`stepBack: true` 让调用方跳过尾随模型步立即休眠并释放并发槽位。
-- **聚合等待、点对点返工与竞速**：`org.wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `org.send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `org.send` 发起返工并在同轮调用 `org.wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `org.retire` 取消慢分支。
+- **聚合等待、点对点返工与竞速**：`wait(minionIds?, mode?)` 与 `MinionSpec.waitFor` / `waitMode` 将等待者置为显式 `waiting` 状态（修复多级递归等待时上级误唤醒）。`mode: 'all'`（默认）待全部目标汇报或结束后一次性带汇总回复与 `touchedFiles` 唤醒（一次性无 `send` 叶子自动透传末轮回复，上限 1500 字）；下游整合/验收成员发现问题可直接向已连通的上游负责人 `send` 发起返工并在同轮调用 `wait([peer])` 0-Token 休眠等待重修完成；`mode: 'any'` 首个目标落定即唤醒并附 `[Still active: ...]`，便于渐进整合或配合 `retire` 取消慢分支。
 - **预载登记**：`SpawnOptions` 和继承它的 `SpawnTeamOptions` 支持宿主内部 `onCreated(id, index)`。所有校验通过后、发送首次消息前按输入次序同步登记，单人成员索引为 0。此回调只登记已经准备的状态，不做 I/O、不得抛错。不能在等待持久化的 `spawn` / `spawnTeam` 返回后才登记，因为成员可能已唤醒。
-- **按接收人结算**：每个成员只保留最新一轮文本回复及其接收人集合。同轮已收过该成员直接消息的接收人、已收到聚合回复的等待者和通过 `org.wait` 取走闲置成员回复的调用者，均不再重复领取该轮闲置回复；其他调用者仍能读取。新一轮替换回复，`resetHistory` 清除。快照 `lastReplies[id].recipients` 保存非空接收人集合；旧快照仅有 `delivered` 时保守沿用全局已读状态。
-- **等待环**：`spawnTeam`、`org.wait` 和 `configure` 共用等待图检查。沿反向依赖传播可结束状态，`all` 要求所有分支可结束，`any` 只需一条独立出口。封闭环在创建成员或修改门禁、等待状态之前拒绝。解析引用后，等待图校验耗时和空间均为 O(成员数 + 依赖边数)。管理关系仍禁止成环。
+- **按接收人结算**：每个成员只保留最新一轮文本回复及其接收人集合。同轮已收过该成员直接消息的接收人、已收到聚合回复的等待者和通过 `wait` 取走闲置成员回复的调用者，均不再重复领取该轮闲置回复；其他调用者仍能读取。新一轮替换回复，`resetHistory` 清除。快照 `lastReplies[id].recipients` 保存非空接收人集合；旧快照仅有 `delivered` 时保守沿用全局已读状态。
+- **等待环**：`spawnTeam`、`wait` 和 `configure` 共用等待图检查。沿反向依赖传播可结束状态，`all` 要求所有分支可结束，`any` 只需一条独立出口。封闭环在创建成员或修改门禁、等待状态之前拒绝。解析引用后，等待图校验耗时和空间均为 O(成员数 + 依赖边数)。管理关系仍禁止成环。
 - **热重配**：`configure(..., { contacts })` 替换可选双向边，保留直属上下级及任一端仍在依赖另一端的已有连接。重设 `waitFor` 自动连通新目标，按新一轮等待处理（默认 `all`）；已退役目标立即算作落定，提前完工的 `idle` 目标由 `reconcileIdleWaiters` 在调度空闲时结算。`waitFor: []` 取消等待，不丢弃邮箱内容。
 - **原地切换**：只传 `waitMode` 不重建等待，保留已收消息、已落定目标及未完成依赖，不重发启动消息。切为 `any` 且已有目标汇报或落定时立即结算；切为 `all` 需通过等待环检查。无活跃等待时单独传 `waitMode` 报错。
 
@@ -71,9 +71,9 @@ new Runtime({
 
 能力注册由 `CapabilityRegistry` 完成：注册名必须非空且唯一，支持可选 `aliases` 做向后兼容的旧名归一（绝不发送给模型）；grant 必须引用已注册能力（或 `"bundle:<name>"` 自动展开）、名称不能重复、`delegable` 必须为 boolean、`deferred` 可选。标记 `deferred: true` 的能力已由成员持有且可转授，但在调用 `activateCapabilities`（`activate_tools`）前不进入其工具 schema。`invoke` 每次重新检查当前 actor 的 grant，因此能力被 configure 收回后下一次调用立即拒绝并列出当前持有工具。
 
-`spawn` / `spawnTeam` 要求 actor 持有相应能力，并要求子 spec 的每一项 grant 都由 actor 以 `delegable: true` 持有；不可转授或未注册能力会拒绝，不能通过把自身 `delegable` 改写为 true 放大权限。`configure` 同理（若 `patch.capabilities` 存在，按新集合检查），且只能操作自己或祖先链上的后代。`retire` 要求 `org.retire`，只能操作自己或自己管理的后代；默认只裁撤目标本人，传 `{ recursive: true }` 时一并递归裁撤其所有存活后代（含跨已退役中间节点的后代），状态改为 `retired`，abort 活跃执行，删除 mailbox 和连接，返回汇总的 `undelivered`、`inProgress` 与 `retiredIds` 并记为 dead letter。根被裁撤会停止 runtime。退休 minion 不会被复活，但仍保留在 `list()` 和 `get(id)` 中。
+`spawn` / `spawnTeam` 要求 actor 持有相应能力，并要求子 spec 的每一项 grant 都由 actor 以 `delegable: true` 持有；不可转授或未注册能力会拒绝，不能通过把自身 `delegable` 改写为 true 放大权限。`configure` 同理（若 `patch.capabilities` 存在，按新集合检查），且只能操作自己或祖先链上的后代。`retire` 要求 `retire`，只能操作自己或自己管理的后代；默认只裁撤目标本人，传 `{ recursive: true }` 时一并递归裁撤其所有存活后代（含跨已退役中间节点的后代），状态改为 `retired`，abort 活跃执行，删除 mailbox 和连接，返回汇总的 `undelivered`、`inProgress` 与 `retiredIds` 并记为 dead letter。根被裁撤会停止 runtime。退休 minion 不会被复活，但仍保留在 `list()` 和 `get(id)` 中。
 
-`setGate(actorId, gate)` 仅允许持有可转授 `org.complete` 的管理者设置或清除 `AcceptanceGate`（非可转授叶节点无法清除门禁；二级管理者设置的门禁与根管理者门禁按拥有者合并叠加，二级管理者传 `null` 仅清除自身子门禁而不覆盖根门禁）。`connect` 需要 `org.connect`；`send` 需要 `org.send`；`askUser`、`complete`、`resetHistory` 分别需要 `org.ask_user`、`org.complete`、`org.restore`。管理边界是祖先链，不是名称或固定角色。直接调用 RuntimePort 也经过同样授权，不存在 root 隐式万能旁路。
+`setGate(actorId, gate)` 仅允许持有可转授 `org.complete` 的管理者设置或清除 `AcceptanceGate`（非可转授叶节点无法清除门禁；二级管理者设置的门禁与根管理者门禁按拥有者合并叠加，二级管理者传 `null` 仅清除自身子门禁而不覆盖根门禁）。`connect` 需要 `connect`；`send` 需要 `send`；`RuntimePort` 上的 `askUser`、`complete`、`resetHistory` 分别检查 `org.ask_user`、`org.complete`、`restore`（均支持对应旧名/新名解析）。管理边界是祖先链，不是名称或固定角色。直接调用 RuntimePort 也经过同样授权，不存在 root 隐式万能旁路。
 
 ## 预算、KV 缓存加权、死锁与停止
 
@@ -91,10 +91,10 @@ new Runtime({
 所有限制必须为整数；`maxConcurrent` 至少为 1，其余各项均可为 `0`（不限制 / 关闭）。
 
 - **KV Prefix Cache 加权预算**：账本 `usage.totalTokens` 保持 100% 原始精确统计；而 `warnTokens` / `maxTokens` 预算折算时，将服务商报告的 `cachedInputTokens` 按 `0.2x` 权重计入（未缓存输入与输出按 `1.0x` 计），避免多轮活体组织在热上下文缓存重放时被过早触发硬停。
-- **退居二线预警路由**：达到 `warnTokens` 时，若初始成员已下放 `org.complete` 并休眠，预警直达活跃/等待中的交付负责人而不误唤醒初始成员；若初始成员正在 `org.wait` 等待子成员，预警先直达运行中子成员并排队待其落定后一并送达。
+- **退居二线预警路由**：达到 `warnTokens` 时，若初始成员已将 `"user"` 联系权（或程序级 `org.complete`）下放并休眠，预警直达活跃/等待中的用户回复负责人而不误唤醒初始成员；若初始成员正在 `wait` 等待子成员，预警先直达运行中子成员并排队待其落定后一并送达。
 - **预算与死锁停止**：超过 lifetime minion 配额时 spawn 抛出并发出 `budget.minions`。turn/token/deadlock 限额触发时停止 runtime（不作为 spawn/send 错误抛出）。无可调度消息且未完成时，drive 先投递系统 deadlock 消息给 root，消息附带非根、未退役成员（最多 20 个）的状态、排队数和最后回复或错误；额度用尽后以 `reason: 'deadlock'` 停止。`maxTokens` 是软边界：达到后发 `budget.tokens`，`yieldRequested()` 返回 `maxTokens`，进行中的 wake 不被 abort，已收到响应里的工具照常执行，所有 wake 结束后以 `reason: 'maxTokens'` 停止。超出量以当时在途请求为限。
 
-唤醒失败与停滞让出：Runner 返回 `error`（内置 LlmRunner 在重试耗尽后如此）或非根成员因 `yieldReason: 'stalled' | 'error_loop'` 被迫停步时，Runtime 提交返回的部分历史，把成员置为 `failed` 并通知最近的存活上级（不提前误唤醒无关下游 `waitFor` 交付成员）；若设置了 `maxSteps > 0` 且成员返回 `yieldReason: 'max_steps'`，下游 `waitFor` / `org.wait` 结算消息会显式附带 `[incomplete wake: paused at max_steps ...]` 标记。Runner 抛错时没有历史可提交，本次消息被放回队首，同一消息最多交还 3 次，第 3 次失败转为 dead letter。root 失败仍停止 runtime。
+唤醒失败与停滞让出：Runner 返回 `error`（内置 LlmRunner 在重试耗尽后如此）或非根成员因 `yieldReason: 'stalled' | 'error_loop'` 被迫停步时，Runtime 提交返回的部分历史，把成员置为 `failed` 并通知最近的存活上级（不提前误唤醒无关下游 `waitFor` 交付成员）；若设置了 `maxSteps > 0` 且成员返回 `yieldReason: 'max_steps'`，下游 `waitFor` / `wait` 结算消息会显式附带 `[incomplete wake: paused at max_steps ...]` 标记。Runner 抛错时没有历史可提交，本次消息被放回队首，同一消息最多交还 3 次，第 3 次失败转为 dead letter。root 失败仍停止 runtime。
 
 ## 历史、usage 与取消协议
 
@@ -104,9 +104,9 @@ new Runtime({
 
 ## 状态持久化与 telemetry
 
-每次状态变化若提供 `persistState`，顺序写入包含：`goal`、`rootId`、`status`、`minions`（含 history/status/contacts/writablePaths）、`waitStates`、`acceptanceGate`、`touchedByMinion`、`turns`、全局 `usage`、`usageByMinion`、`pendingMessages`、`queuedMessages`（前 100 条预览，正文截到 300 字符）、`deadLetters`、`limits`、`budget`（tokenWarned/tokensExhausted/budgetTokens）、`deadlockWakeups`、`output`、`question`、`askingActor`、`interrupted`、`reason`。持久化异常不会向 runner 抛出；发出 `runtime.persistence_error`，将 runtime 停止并 abort。
+每次状态变化若提供 `persistState`，顺序写入包含：`goal`、`rootId`、`status`、`minions`（含 history/status/contacts/writablePaths）、`waitStates`、`acceptanceGate`、`touchedByMinion`、`turns`、全局 `usage`、`usageByMinion`、`pendingMessages`、`queuedMessages`（前 100 条预览，正文截到 300 字符）、`deadLetters`、`limits`、`budget`（tokenWarned/tokensExhausted/budgetTokens）、`deadlockWakeups`、`lastUserResponder`、`userMessages`、`output`、`question`、`askingActor`、`interrupted`、`reason`。持久化异常不会向 runner 抛出；发出 `runtime.persistence_error`，将 runtime 停止并 abort。
 
-所有事件默认补 ISO `timestamp`（调用方提供的 timestamp 会保留）。核心事件包括 `runtime.start`/`runtime.complete`/`runtime.stop`/`runtime.resume`、`minion.spawn`（含根成员）/ `configure` / `wait` / `wait.settled` / `retire` / `wake` / `turn` / `sleep` / `error`、`mailbox.connect`/`send`、`user.question`（含 `interrupted`）/ `user.resume`（含 `answer`/`resumedPeers`）、`history.reset`、`runtime.deadlock`、`budget.minions`/`warning`/`tokens`（每次模型计费后同步 `used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`）、`mailbox.dead_letter` 和 `runtime.persistence_error`。Runner 事件保留显式 `model`（请求时 alias），强制当前 minionId；usage 位于 `model.complete`，时长在 `durationMs`，附加计量在 `data`。Telemetry 异常被吞掉，不能破坏调度。
+所有事件默认补 ISO `timestamp`（调用方提供的 timestamp 会保留）。核心事件包括 `runtime.start`/`runtime.complete`/`runtime.stop`/`runtime.resume`、`minion.spawn`（含根成员）/ `configure` / `wait` / `wait.settled` / `retire` / `wake` / `turn` / `sleep` / `error`、`mailbox.connect`/`send`、`user.message`、`user.question`（含 `interrupted`）/ `user.resume`（含 `answer`/`resumedPeers`）、`history.reset`、`runtime.deadlock`、`budget.minions`/`warning`/`tokens`（每次模型计费后同步 `used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`）、`mailbox.dead_letter` 和 `runtime.persistence_error`。Runner 事件保留显式 `model`（请求时 alias），强制当前 minionId；usage 位于 `model.complete`，时长在 `durationMs`，附加计量在 `data`。Telemetry 异常被吞掉，不能破坏调度。
 
 ## 允许与拒绝的边界
 
