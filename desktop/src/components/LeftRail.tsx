@@ -61,6 +61,7 @@ export interface LeftRailProps {
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
 interface MemberContextInfo {
+  label: string;
   percent: number;
   known: boolean;
   tooltip: string;
@@ -89,25 +90,26 @@ function resolveMemberContext(
   profiles: ModelProfileInfo[],
 ): MemberContextInfo {
   const active = profiles.find((p) => p.active) ?? profiles[0];
-  const windowTokens =
-    (model ? active?.models?.[model]?.contextWindowTokens : undefined) ??
-    (active?.defaultModel ? active.models?.[active.defaultModel]?.contextWindowTokens : undefined);
+  const alias = model || active?.defaultModel;
+  const windowTokens = alias ? active?.models?.[alias]?.contextWindowTokens : undefined;
 
   if (windowTokens && windowTokens > 0) {
     const percent = Math.max(0, Math.min(100, Math.round((lastInput / windowTokens) * 100)));
     return {
+      label: `${percent}%`,
       percent,
       known: true,
       tooltip: `上下文占用 ${percent}%（${fmtTokens(lastInput)} / ${fmtTokens(windowTokens)}）`,
     };
   }
   return {
+    label: lastInput > 0 ? fmtTokens(lastInput) : '--',
     percent: 0,
     known: false,
     tooltip:
       lastInput > 0
         ? `当前上下文 ${fmtTokens(lastInput)}（在模型配置中填写上下文窗口可显示占比）`
-        : '上下文 0%（未配置上下文窗口）',
+        : '上下文占用未知（尚无输入用量，未配置上下文窗口）',
   };
 }
 
@@ -130,7 +132,7 @@ function ContextRing({ context }: { context: MemberContextInfo }) {
           />
         )}
       </svg>
-      <span className="ctx-ring-pct">{known ? `${percent}%` : '--'}</span>
+      <span className="ctx-ring-pct">{context.label}</span>
     </span>
   );
 }
@@ -250,6 +252,7 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
       model: m.model, activity, asking, preview, time,
       status: working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle',
       context: {
+        label: `${demoPct}%`,
         percent: demoPct,
         known: true,
         tooltip: `上下文占用 ${demoPct}%（${fmtTokens(demoUsed)} / 128k）`,

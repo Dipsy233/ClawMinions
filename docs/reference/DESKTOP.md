@@ -62,7 +62,11 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 **数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
 
-**重构候选**：`App`（1405 行）仍是单体，改前先看文件内顶层分组注释。
+**上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
+
+**重连契约**：`lib/bridgeSession.ts` 在断连或开始切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后先通过 `switchSessionToRun` 恢复原会话。会话快照到达且恢复 RPC 成功后才开放发送；失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
+
+**重构候选**：`App` 仍是单体，改前先看文件内顶层分组注释。
 
 ### 模型配置模块（`components/model-form/`）
 
@@ -124,7 +128,8 @@ cd desktop
 npm run typecheck                                    # tsc --noEmit，覆盖 @claw-view 别名
 npm run build                                        # tsc + vite build
 cd ..
-node --test desktop/bridge/directed-messaging.test.mjs   # 桥接 3 项回归
+node --test desktop/bridge/directed-messaging.test.mjs desktop/bridge/reconnect.test.mjs   # 消息与重连回归
+node --import tsx --test tests/cli/reconnect.test.ts       # 历史 running 会话恢复/跟进
 ```
 
-桌面端**没有**组件级单测；改动桥接或 `reduce` 消费方式时，必须跑上面第 3 条回归，并手动验证 `npm run tauri:dev`。
+桌面端**没有**组件级单测；改动桥接或 `reduce` 消费方式时，必须跑上面的桥接与会话恢复回归，并手动验证 `npm run tauri:dev`。

@@ -125,9 +125,10 @@ export async function readSseResponse(
     }
     buffer += decoder.decode();
     const tail = buffer.replace(/\r$/, '');
-    if (!done && tail.startsWith('data:')) acc.onData(tail.slice(5), eventName);
-    if (done) await reader.cancel().catch(() => {});
+    if (!done && tail.startsWith('data:')) done = acc.onData(tail.slice(5), eventName);
   } finally {
+    // Stop the body on terminal frames and parser errors as well as normal EOF.
+    await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
   return acc.finalize();

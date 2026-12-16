@@ -111,6 +111,7 @@ export function createOpenAIChatSseAccumulator(
   let usage: unknown;
   const toolCalls = new Map<number, { id: string; type: string; function: { name: string; arguments: string } }>();
   let chunks = 0;
+  let ended = false;
   let sawToken = false;
   const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
 
@@ -118,7 +119,7 @@ export function createOpenAIChatSseAccumulator(
     onData(data: string): boolean {
       const trimmed = data.trim();
       if (!trimmed) return false;
-      if (trimmed === '[DONE]') return true;
+      if (trimmed === '[DONE]') { ended = true; return true; }
       let chunk: unknown;
       try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
       if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
@@ -162,6 +163,7 @@ export function createOpenAIChatSseAccumulator(
     },
     finalize(): JsonObject {
       if (chunks === 0) throw new Error('Model stream ended without data');
+      if (!ended && !finishReason) throw new ModelRequestError('Model stream ended before completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       const calls = [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, tc]) => tc);
       const message: JsonObject = {
         role,

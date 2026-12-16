@@ -18,6 +18,8 @@ export type Actor = {
   controller?: AbortController;
   suspended?: boolean;
   claimed?: Message[];
+  /** Claimed messages not yet represented by a persisted history checkpoint. */
+  uncheckpointed?: Message[];
   wakeYield?: string;
   waitingFor?: Set<string>;
   waitTargets?: string[];

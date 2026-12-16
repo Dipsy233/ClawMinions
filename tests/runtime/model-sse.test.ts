@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { OpenAIAdapter, ModelRequestError } from '../../src/adapters/llm/index.js';
+import { readSseResponse, assembleSseText } from '../../src/adapters/llm/transport.js';
+
+const frame = (value: unknown): string => `data: ${JSON.stringify(value)}\n\n`;
+const chatDelta = frame({ choices: [{ delta: { content: 'partial' } }] });
+const anthropicDelta = frame({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial' } });
+const responsesDelta = frame({ type: 'response.output_text.delta', delta: 'partial' });
+const geminiDelta = frame({ candidates: [{ content: { parts: [{ text: 'partial' }] } }] });
+const streamResponse = (text: string): Response => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
+
+for (const [protocol, text] of [
+  ['openai-chat', chatDelta],
+  ['anthropic-messages', anthropicDelta],
+  ['openai-responses', responsesDelta],
+  ['google-gemini', geminiDelta],
+] as const) {
+  test(`${protocol}: EOF after a delta is a retryable connection failure`, async () => {
+    await assert.rejects(readSseResponse(streamResponse(text), protocol), (error: any) => {
+      assert.equal(error.retryable, true);
+      assert.equal(error.kind, 'connection');
+      return true;
+    });
+    assert.throws(() => assembleSseText(text, protocol), /ended before/);
+  });
+}
+
+test('partial tool arguments cannot be returned as a successful completion', async () => {
+  const text = frame({ choices: [{ delta: { tool_calls: [{ index: 0, id: 'c1', function: { name: 'write', arguments: '{"path":"a' } }] } }] });
+  await assert.rejects(readSseResponse(streamResponse(text), 'openai-chat'), /ended before completion/);
+});
+
+test('Chat accepts finish_reason without DONE and preserves trailing usage', async () => {
+  const text = chatDelta + frame({ choices: [{ delta: {}, finish_reason: 'stop' }] })
+    + frame({ choices: [], usage: { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 } });
+  const result = await readSseResponse(streamResponse(text), 'openai-chat');
+  assert.deepEqual(result.usage, { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 });
+  assert.equal((result.choices as any[])[0].message.content, 'partial');
+  await readSseResponse(streamResponse(chatDelta + 'data: [DONE]'), 'openai-chat');
+});
+
+test('Anthropic requires message_stop, not merely stop_reason', async () => {
+  const text = anthropicDelta + frame({ type: 'message_delta', delta: { stop_reason: 'end_turn' } });
+  await assert.rejects(readSseResponse(streamResponse(text), 'anthropic-messages'), /message_stop/);
+  const result = await readSseResponse(streamResponse(text + frame({ type: 'message_stop' })), 'anthropic-messages');
+  assert.equal(result.stop_reason, 'end_turn');
+});
+
+test('Responses accepts native completed/done/incomplete terminal events without DONE', async () => {
+  for (const type of ['response.completed', 'response.done', 'response.incomplete']) {
+    const response = { status: type === 'response.incomplete' ? 'incomplete' : 'completed', output: [] };
+    const result = await readSseResponse(streamResponse(responsesDelta + frame({ type, response })), 'openai-responses');
+    assert.equal(result.status, response.status);
+  }
+  await assert.rejects(readSseResponse(streamResponse(responsesDelta + 'data: [DONE]\n\n'), 'openai-responses'), /response completion/);
+  await assert.rejects(readSseResponse(streamResponse(frame({ type: 'response.failed', response: { error: { message: 'fixture failed' } } })), 'openai-responses'), /fixture failed/);
+});
+
+test('Gemini accepts finishReason and prompt blocking feedback without DONE', async () => {
+  for (const finishReason of ['STOP', 'MAX_TOKENS', 'SAFETY']) {
+    const result = await readSseResponse(streamResponse(geminiDelta + frame({ candidates: [{ finishReason }] })), 'google-gemini');
+    assert.equal((result.candidates as any[])[0].finishReason, finishReason);
+  }
+  const result = await readSseResponse(streamResponse(frame({ promptFeedback: { blockReason: 'SAFETY' } })), 'google-gemini');
+  assert.deepEqual(result.promptFeedback, { blockReason: 'SAFETY' });
+});
+
+test('terminal frame and parser errors cancel an otherwise open body', async () => {
+  for (const [protocol, text, fails] of [
+    ['openai-chat', chatDelta + 'data: [DONE]', false],
+    ['anthropic-messages', frame({ type: 'message_stop' }), false],
+    ['openai-responses', frame({ type: 'response.completed', response: { status: 'completed', output: [] } }), false],
+    ['openai-chat', frame({ error: { message: 'fixture error' } }), true],
+  ] as const) {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new TextEncoder().encode(text + '\n\n')); },
+      cancel() { cancelled = true; },
+    });
+    const pending = readSseResponse(new Response(body), protocol);
+    if (fails) await assert.rejects(pending, /fixture error/);
+    else await pending;
+    assert.equal(cancelled, true);
+    assert.equal(body.locked, false);
+  }
+});
+
+test('adapter retries premature EOF and returns only the complete attempt', async t => {
+  let calls = 0;
+  const server = createServer((req, res) => {
+    req.resume();
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    calls++;
+    res.end(calls !== 2 ? chatDelta : frame({ choices: [{ delta: { content: 'complete' }, finish_reason: 'stop' }] }));
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', apiKey: 'fixture-key', baseUrl: `http://127.0.0.1:${address.port}` } }, {
+    maxRetries: 1, retryBaseDelayMs: 1, maxRetryDelayMs: 1,
+  });
+  const retries: unknown[] = [];
+  const result = await adapter.complete({ model: 'm', messages: [], capabilities: [], onRetry: event => { retries.push(event); } });
+  assert.equal(calls, 2);
+  assert.equal(retries.length, 1);
+  assert.equal(result.attempts, 2);
+  assert.equal(result.message.content, 'complete');
+  await assert.rejects(adapter.complete({ model: 'm', messages: [], capabilities: [] }),
+    (error: unknown) => error instanceof ModelRequestError && error.kind === 'connection' && error.retryable && error.attempts === 2);
+  assert.equal(calls, 4, 'premature EOF retries stop at the configured limit');
+});

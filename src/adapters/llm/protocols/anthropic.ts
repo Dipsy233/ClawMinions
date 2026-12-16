@@ -308,6 +308,7 @@ export function createAnthropicSseAccumulator(
   onDelta?: (delta: ModelStreamDelta) => void,
 ): ProtocolSseAccumulator {
   let chunks = 0;
+  let ended = false;
   let sawToken = false;
   const markToken = (): void => { if (!sawToken) { sawToken = true; onFirstToken?.(); } };
   let stopReason: string | null = null;
@@ -380,12 +381,14 @@ export function createAnthropicSseAccumulator(
         }
         mergeUsage(chunk.usage);
       } else if (type === 'message_stop') {
+        ended = true;
         return true;
       }
       return false;
     },
     finalize(): JsonObject {
       if (chunks === 0) throw new Error('Model stream ended without data');
+      if (!ended) throw new ModelRequestError('Model stream ended before message_stop', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       const content: JsonObject[] = [];
       for (const [, b] of [...blocks.entries()].sort((a, b) => a[0] - b[0])) {
         if (b.type === 'text') {

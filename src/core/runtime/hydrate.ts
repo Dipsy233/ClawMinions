@@ -98,6 +98,28 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         }
       }
     }
+    // Replay uncheckpointed in-flight messages before later queued mail. Source receipts
+    // also tolerate snapshots that contain a message in both history and claimedMessages.
+    if (snapshot.claimedMessages && typeof snapshot.claimedMessages === 'object' && !Array.isArray(snapshot.claimedMessages)) {
+      for (const [id, list] of Object.entries(snapshot.claimedMessages as Record<string, unknown>)) {
+        const actor = runtime.actors.get(id);
+        if (!actor || actor.minion.status === 'retired' || !Array.isArray(list)) continue;
+        const seen = new Set([
+          ...actor.minion.history.flatMap(message => message.source ? [message.source.id] : []),
+          ...runtime.mail.peek(id).map(message => message.id),
+        ]);
+        const replay: Message[] = [];
+        for (const message of list as Message[]) {
+          const match = message.id?.match(/^message-(\d+)$/);
+          if (match) maxMsgNum = Math.max(maxMsgNum, Number(match[1]));
+          if (seen.has(message.id)) continue;
+          seen.add(message.id);
+          replay.push(structuredClone(message));
+        }
+        runtime.mail.requeue(id, replay);
+        if (runtime.mail.pending(id) && actor.minion.status === 'idle') actor.minion.status = 'queued';
+      }
+    }
     // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
     if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
       for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
@@ -129,6 +151,16 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     }
     runtime.nextId = typeof snapshot.nextId === 'number' ? Math.max(snapshot.nextId, maxMinionNum + 1) : maxMinionNum + 1;
     runtime.nextMessage = typeof snapshot.nextMessage === 'number' ? Math.max(snapshot.nextMessage, maxMsgNum + 1) : maxMsgNum + 1;
+    // A running wake with checkpointed mail still has unfinished work. Give it a
+    // continuation wake instead of exposing it as idle to its dependants.
+    for (const raw of minions) {
+      const actor = runtime.actors.get(raw.id)!;
+      if (raw.status !== 'running' || actor.waitingFor?.size || runtime.mail.pending(raw.id)) continue;
+      runtime.mail.enqueue({ id: `message-${runtime.nextMessage++}`, from: 'system', to: raw.id,
+        content: 'Resumed interrupted wake from its persisted history. Continue the unfinished work.',
+        timestamp: new Date().toISOString() });
+      actor.minion.status = 'queued';
+    }
     if (typeof snapshot.turns === 'number' && Number.isSafeInteger(snapshot.turns) && snapshot.turns >= 0) runtime.turns = snapshot.turns;
     if (typeof snapshot.deadlockWakeups === 'number' && Number.isSafeInteger(snapshot.deadlockWakeups)) runtime.deadlockWakeups = snapshot.deadlockWakeups;
     if (snapshot.usage && typeof snapshot.usage === 'object') {

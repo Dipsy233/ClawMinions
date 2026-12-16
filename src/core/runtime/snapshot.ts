@@ -80,6 +80,10 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
       .map(id => [id, mail.peek(id)] as const)
       .filter(([, msgs]) => msgs.length > 0),
   );
+  const claimedMessages = Object.fromEntries(
+    [...actors].filter(([, actor]) => actor.uncheckpointed?.length)
+      .map(([id, actor]) => [id, structuredClone(actor.uncheckpointed!)]),
+  );
   const waitStates = waitStatesSnapshot(actors);
   const touchedByMinion = touchedByMinionSnapshot([...actors.keys()], input.filesOf);
   const lastReplies = lastRepliesSnapshot(actors);
@@ -90,6 +94,7 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
     usage: { ...input.usage }, usageByMinion: Object.fromEntries([...input.actorUsage].map(([id, usage]) => [id, { ...usage }])),
     pendingMessages: Object.fromEntries([...actors.keys()].map(id => [id, mail.pending(id)])),
     queuedMessages: queued,
+    ...(Object.keys(claimedMessages).length ? { claimedMessages } : {}),
     ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
     ...(Object.keys(waitStates).length ? { waitStates } : {}),
     ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),

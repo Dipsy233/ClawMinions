@@ -1839,3 +1839,160 @@ test('error_loop child suspends to wake manager without waking downstream waitFo
   assert.match(seenAnswers.get('asker-2') ?? '', /Use PostgreSQL and strict mode/);
   assert.equal(finisherSawFullLongReply, true, 'Runtime.hydrate must preserve full >500-char lastReply rather than 240-char note');
 });
+
+// Capture the durable state while a wake is still in flight, before normal cleanup.
+async function flushRecoveryState(): Promise<void> {
+  await new Promise<void>(resolve => setImmediate(resolve));
+}
+
+test('crash recovery replays the original task before the first history checkpoint', async () => {
+  let saved!: JsonObject;
+  let crash!: JsonObject;
+  const runtime = new Runtime({ workspace: '.', capabilities: [],
+    persistState: async snapshot => { saved = structuredClone(snapshot); },
+    runner: { run: async ctx => {
+      await flushRecoveryState();
+      crash = structuredClone(saved);
+      runtime.stop('simulate process exit');
+      return {};
+    } },
+  });
+  await runtime.start({ name: 'root', model: 'test', instructions: 'Follow task', capabilities: [], initialMessage: 'original task' });
+  await runtime.run();
+  let delivered: Message[] = [];
+  const recovered = Runtime.hydrate(crash, { workspace: '.', capabilities: [], runner: { run: async ctx => {
+    delivered = [...ctx.messages];
+    recovered.stop('verified');
+    return {};
+  } } });
+  await recovered.continueRun();
+  assert.deepEqual(delivered.map(message => message.content), ['original task']);
+  assert.equal(delivered[0]!.id, 'message-0');
+});
+
+test('crash recovery preserves messages claimed by drainMessages before later queued mail', async () => {
+  let saved!: JsonObject;
+  let crash!: JsonObject;
+  const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
+  const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
+  const runtime = new Runtime({ workspace: '.', capabilities,
+    persistState: async snapshot => { saved = structuredClone(snapshot); },
+    runner: { run: async ctx => {
+      runtime.connect(ctx.minion.id, ctx.minion.id, ctx.minion.id);
+      runtime.send(ctx.minion.id, ctx.minion.id, 'drained task', undefined, { yield: false });
+      assert.equal(ctx.drainMessages()[0]!.content, 'drained task');
+      runtime.send(ctx.minion.id, ctx.minion.id, 'queued task', undefined, { yield: false });
+      await flushRecoveryState();
+      crash = structuredClone(saved);
+      runtime.stop('simulate process exit');
+      return {};
+    } },
+  });
+  await runtime.start({ name: 'root', model: 'test', instructions: 'Follow task', capabilities: grants, initialMessage: 'first task' });
+  await runtime.run();
+  let delivered: Message[] = [];
+  const recovered = Runtime.hydrate(crash, { workspace: '.', capabilities, runner: { run: async ctx => {
+    delivered = [...ctx.messages];
+    recovered.stop('verified');
+    return {};
+  } } });
+  await recovered.continueRun();
+  assert.deepEqual(delivered.map(message => message.content), ['first task', 'drained task', 'queued task']);
+  assert.equal(new Set(delivered.map(message => message.id)).size, 3);
+});
+
+for (const checkpointed of [false, true]) {
+  test(`crash recovery resumes a ${checkpointed ? 'checkpointed' : 'claimed'} worker before settling its waiter`, async () => {
+    let saved!: JsonObject;
+    let crash!: JsonObject;
+    const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
+    const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
+    const runtime = new Runtime({ workspace: '.', capabilities, limits: { maxConcurrent: 1 },
+      persistState: async snapshot => { saved = structuredClone(snapshot); },
+      runner: { run: async ctx => {
+        if (ctx.minion.name === 'root') {
+          const worker = await runtime.spawn(ctx.minion.id, { name: 'worker', model: 'test', instructions: 'Follow task', capabilities: grants, initialMessage: 'worker task' });
+          runtime.wait(ctx.minion.id, [worker.id]);
+        } else {
+          if (checkpointed) {
+            await ctx.checkpoint(ctx.messages.map(message => ({ role: 'user' as const, content: message.content, source: { id: message.id, from: message.from } })));
+            // A later compacted checkpoint must not resurrect acknowledged mail.
+            await ctx.checkpoint([{ role: 'user', content: 'summary of worker task' }]);
+          }
+          await flushRecoveryState();
+          crash = structuredClone(saved);
+          runtime.stop('simulate process exit');
+        }
+        return {};
+      } },
+    });
+    await runtime.start({ name: 'root', model: 'test', instructions: 'Delegate', capabilities: grants, initialMessage: 'delegate task' });
+    await runtime.run();
+    const order: string[] = [];
+    let workerMessages: Message[] = [];
+    const recovered = Runtime.hydrate(crash, { workspace: '.', capabilities, limits: { maxConcurrent: 1 }, runner: { run: async ctx => {
+      order.push(ctx.minion.name);
+      if (ctx.minion.name === 'worker') {
+        workerMessages = [...ctx.messages];
+        if (checkpointed) assert.equal(ctx.history[0]!.content, 'summary of worker task');
+        return { text: 'worker finished' };
+      }
+      assert.ok(ctx.messages.some(message => message.content.includes('worker finished')));
+      recovered.stop('verified');
+      return {};
+    } } });
+    await recovered.continueRun();
+    assert.deepEqual(order, ['worker', 'root']);
+    if (checkpointed) {
+      assert.equal(crash.claimedMessages, undefined);
+      assert.equal(workerMessages.length, 1);
+      assert.match(workerMessages[0]!.content, /Resumed interrupted wake/);
+    } else {
+      assert.deepEqual(workerMessages.map(message => message.content), ['worker task']);
+    }
+  });
+}
+
+test('crash recovery deduplicates claimed mail against persisted history and queued IDs', async () => {
+  const message: Message = { id: 'message-3', from: 'user', to: 'minion-0', content: 'already checkpointed', timestamp: new Date().toISOString() };
+  const queued = { ...message, id: 'message-4', content: 'queued once' };
+  const snapshot: JsonObject = { rootId: 'minion-0', status: 'running',
+    minions: [{ id: 'minion-0', name: 'root', model: 'test', instructions: 'Follow task', capabilities: [], status: 'running', history: [{ role: 'user', content: message.content, source: { id: message.id, from: message.from } }] }],
+    claimedMessages: { 'minion-0': [message, queued, queued] }, mailboxes: { 'minion-0': [queued] },
+  };
+  let delivered: Message[] = [];
+  const recovered = Runtime.hydrate(snapshot, { workspace: '.', capabilities: [], runner: { run: async ctx => {
+    delivered = [...ctx.messages];
+    recovered.stop('verified');
+    return {};
+  } } });
+  await recovered.continueRun();
+  assert.deepEqual(delivered.map(item => item.content), ['queued once']);
+});
+
+test('history reset discards old claimed recovery mail before the interrupted runner exits', async () => {
+  let saved!: JsonObject;
+  let crash!: JsonObject;
+  const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
+  const runtime = new Runtime({ workspace: '.', capabilities,
+    persistState: async snapshot => { saved = structuredClone(snapshot); },
+    runner: { run: async ctx => {
+      runtime.resetHistory(ctx.minion.id, ctx.minion.id, 'use restored work');
+      await flushRecoveryState();
+      crash = structuredClone(saved);
+      runtime.stop('simulate process exit');
+      return {};
+    } },
+  });
+  await runtime.start({ name: 'root', model: 'test', instructions: 'Follow task', capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: 'discarded task' });
+  await runtime.run();
+  assert.equal(crash.claimedMessages, undefined);
+  let delivered: Message[] = [];
+  const recovered = Runtime.hydrate(crash, { workspace: '.', capabilities, runner: { run: async ctx => {
+    delivered = [...ctx.messages];
+    recovered.stop('verified');
+    return {};
+  } } });
+  await recovered.continueRun();
+  assert.deepEqual(delivered.map(message => message.content), ['History reset after restore. Lesson: use restored work']);
+});

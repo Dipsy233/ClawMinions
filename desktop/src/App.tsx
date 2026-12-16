@@ -11,6 +11,7 @@ import { CompactModal } from './components/CompactModal';
 import { Modals } from './components/Modals';
 import { ModelConfigModal } from './components/ModelConfigModal';
 import { isTauriRuntime, transport } from './lib/transport';
+import { BridgeSession } from './lib/bridgeSession';
 import { isDmSoundEnabled, playDmChime, setDmSoundEnabled } from './lib/sound';
 import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { collectTouchedFiles } from './lib/format';
@@ -135,7 +136,7 @@ export function App() {
   const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
   const knownWsRef = useRef<string[]>(knownWorkspaces);
   knownWsRef.current = knownWorkspaces;
-  const pendingResumeRunRef = useRef<string | null>(null);
+  const bridgeSession = useRef(new BridgeSession());
 
   // Live diff & preview state
   const [selectedFilePath, setSelectedFilePath] = useState('');
@@ -270,7 +271,7 @@ export function App() {
       if (cancelled) return;
       if (frameMsg.type === 'ready') {
         const p = frameMsg.payload;
-        setBridgeConnected(true);
+        setBridgeConnected(false);
         setBridgeError(null);
         setWorkspacePath(p.workspace);
         setProjectName(p.projectName);
@@ -290,20 +291,20 @@ export function App() {
         const nextKnown = rememberWorkspace(p.workspace);
         void refreshWorkspaceGroups(nextKnown);
 
-        const pendingRun = pendingResumeRunRef.current;
-        if (pendingRun) {
-          pendingResumeRunRef.current = null;
-          void transport
-            .switchSessionToRun(pendingRun)
-            .then(() => {
-              setRoom('dm');
-              void refreshGitFiles();
-              void refreshWorkspaceGroups(nextKnown);
-            })
-            .catch((err) => {
-              showToast(err instanceof Error ? err.message : String(err), true);
-            });
-        }
+        void bridgeSession.current.restore((runId) => transport.switchSessionToRun(runId))
+          .then((restored) => {
+            if (cancelled || !restored) return;
+            setBridgeConnected(true);
+            setRoom('dm');
+            void refreshGitFiles();
+            void refreshWorkspaceGroups(nextKnown);
+          })
+          .catch((err) => {
+            if (cancelled) return;
+            const message = `恢复会话失败：${err instanceof Error ? err.message : String(err)}`;
+            setBridgeError(message);
+            showToast(message, true);
+          });
       } else if (frameMsg.type === 'session_reset') {
         resetLiveView();
       } else if (frameMsg.type === 'models_updated') {
@@ -387,6 +388,7 @@ export function App() {
     const unExit = transport.onExit(() => {
       if (cancelled) return;
       setBridgeConnected(false);
+      bridgeSession.current.disconnect();
       setBridgeError((prev) => prev || lastStderrRef.line || '后台运行时进程已退出，请点击重新连接');
     });
 
@@ -681,6 +683,8 @@ export function App() {
     try {
       setBridgeConnected(false);
       setBridgeError(null);
+      bridgeSession.current.begin(viewRef.current.runId || bridgeSession.current.pendingRun);
+      resetLiveView();
       await transport.startBridge(target);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -693,7 +697,7 @@ export function App() {
     const trimmed = targetPath.trim();
     if (!trimmed) return;
     rememberWorkspace(trimmed);
-    pendingResumeRunRef.current = resumeRunIdOrDir ?? null;
+    bridgeSession.current.begin(resumeRunIdOrDir ?? null);
     try {
       setBridgeConnected(false);
       setBridgeError(null);
@@ -706,7 +710,6 @@ export function App() {
         showToast(`已切换工作区：${trimmed}`);
       }
     } catch (err) {
-      pendingResumeRunRef.current = null;
       const msg = err instanceof Error ? err.message : String(err);
       setBridgeError(msg);
       showToast(msg, true);
@@ -785,6 +788,7 @@ export function App() {
   const handleNewSession = async () => {
     if (!tauriAvailable) return;
     try {
+      bridgeSession.current.assertReady();
       await transport.startNewSession();
       resetLiveView();
       showToast('已开启干净的新会话');
@@ -795,9 +799,13 @@ export function App() {
 
   const handleSubmitLiveInput = async (text: string, targetId?: string) => {
     try {
-      if (view.status === 'idle') {
+      bridgeSession.current.assertReady();
+      // State frames arrive before the restore response; React's batched
+      // render may still hold the previous view when the input is submitted.
+      const currentView = viewRef.current;
+      if (currentView.status === 'idle') {
         await transport.startGoal(text);
-      } else if (view.status === 'running') {
+      } else if (currentView.status === 'running') {
         await transport.sendFromUser(text, targetId);
       } else {
         await transport.continueRun(text, { targetId });
@@ -811,6 +819,7 @@ export function App() {
 
   const handleReplyLiveQuestion = async (answer: string) => {
     try {
+      bridgeSession.current.assertReady();
       await transport.replyQuestion(answer);
       return true;
     } catch (err) {
@@ -830,6 +839,7 @@ export function App() {
 
   const handleResumeRun = async (runIdOrDir: string) => {
     try {
+      bridgeSession.current.assertReady();
       await transport.switchSessionToRun(runIdOrDir);
       setRoom('dm');
       void refreshGitFiles();
@@ -973,6 +983,7 @@ export function App() {
           }
           if (arg) {
             try {
+              bridgeSession.current.assertReady();
               await transport.startNewSession(arg);
               void refreshWorkspaceGroups();
             } catch (err) {

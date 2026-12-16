@@ -368,6 +368,7 @@ export function createResponsesSseAccumulator(
     },
     finalize(): JsonObject {
       if (state.chunks === 0) throw new Error('Model stream ended without data');
+      if (!state.completedResponse) throw new ModelRequestError('Model stream ended before response completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       if (state.completedResponse && Array.isArray(state.completedResponse.output) && state.completedResponse.output.length > 0) {
         return state.completedResponse;
       }

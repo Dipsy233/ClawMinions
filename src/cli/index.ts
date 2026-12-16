@@ -666,13 +666,18 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               }
               return;
             }
+            // Historical running snapshots have no live worker in this process.
+            // Mark them stopped so the next input hydrates/resumes the run.
+            const state = loaded.state.status === 'running'
+              ? { ...loaded.state, status: 'stopped' as const }
+              : loaded.state;
             syncFocusedPointers(undefined, {
               runId: loaded.fromRunId,
               directory: loaded.directory,
-              state: loaded.state,
+              state,
             });
             for (const listener of tuiStateListeners) {
-              try { listener(loaded.state); } catch { /* isolate UI listener errors */ }
+              try { listener(state); } catch { /* isolate UI listener errors */ }
             }
           },
           listModelProfiles: buildProfileList,
@@ -937,7 +942,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }));
           },
           sendFromUser: (content, targetId) => {
-            activeSession?.runtime.sendFromUser(content, targetId);
+            if (!activeSession) throw new Error('No active session; start or resume a session before sending a message.');
+            activeSession.runtime.sendFromUser(content, targetId);
           },
           stop: reason => {
             activeSession?.runtime.stop(reason ?? 'Interrupted by user');

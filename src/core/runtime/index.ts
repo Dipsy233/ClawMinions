@@ -779,6 +779,7 @@ export class Runtime implements RuntimePort {
     target.lastYieldReason = undefined;
     target.systemGate = undefined;
     target.minion.history = [];
+    target.uncheckpointed = undefined;
     delete target.minion.compact;
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
@@ -1045,6 +1046,7 @@ export class Runtime implements RuntimePort {
     const controller = new AbortController();
     actor.controller = controller;
     actor.claimed = messages;
+    actor.uncheckpointed = messages;
     actor.wakeYield = undefined;
     clearWait(actor);
     actor.sentInWake = undefined;
@@ -1090,6 +1092,7 @@ export class Runtime implements RuntimePort {
           const incoming = runtime.mail.drain(id);
           if (incoming.length) {
             actor.claimed = [...(actor.claimed ?? []), ...incoming];
+            actor.uncheckpointed = [...(actor.uncheckpointed ?? []), ...incoming];
             runtime.changed();
           }
           return incoming;
@@ -1097,6 +1100,9 @@ export class Runtime implements RuntimePort {
         checkpoint: (history: ChatMessage[], text?: string, compact?: Minion['compact'] | null): void => {
           if (!current()) return;
           actor.minion.history = structuredClone(history);
+          // Keep receipts across later compaction checkpoints that may omit the original source.
+          const received = new Set(history.flatMap(message => message.source ? [message.source.id] : []));
+          actor.uncheckpointed = actor.uncheckpointed?.filter(message => !received.has(message.id));
           if (compact === null) delete actor.minion.compact;
           else if (compact) actor.minion.compact = structuredClone(compact);
           if (text !== undefined) actor.minion.note = clip(text, 240);
@@ -1196,7 +1202,7 @@ export class Runtime implements RuntimePort {
       if (!controller.signal.aborted) failure = { error: errorText(error), handBack: current() ? messages : [] };
       else if (this.isWaiting() && id !== this.askingActor && !this.askingActors.includes(id) && current()) this.mail.requeue(id, messages);
     } finally {
-      if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.wakeYield = undefined; }
+      if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.uncheckpointed = undefined; actor.wakeYield = undefined; }
       if (failure) this.fail(actor, failure.error, failure.handBack);
       if (actor.minion.status !== 'retired') {
         if (!failure && !controller.signal.aborted && !actor.suspended && this.mail.pending(id) > 0) {
