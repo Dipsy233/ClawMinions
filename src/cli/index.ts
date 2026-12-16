@@ -32,112 +32,22 @@ import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } fro
 import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
 import { parseCliArgs, hasHelpOrVersion } from './args.js';
 
+import {
+  DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, loadPrimeInstructions, type MainOptions,
+} from './prompt.js';
+import { help } from './help.js';
+import { formatEventLine } from './event-log.js';
+import { buildProfileList as buildProfileListView } from './profiles-view.js';
+import { buildResourceStatus as buildResourceStatusView } from './resource-status.js';
+import { loadHydratedState } from './resume.js';
+import { formatRunSummary } from './summary.js';
+import { createSessionObserver } from './session-observer.js';
+import { createRunSession } from './session-factory.js';
+import type { DeferredSession, LiveSession } from './session-types.js';
+
+export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, type MainOptions } from './prompt.js';
+
 const CLI_VERSION = '0.1.0';
-
-/** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. First get a brief overview of the goal and workspace structure—do not read all project details yourself. Then either handle simple work directly, or design and launch a team to do it.
-
-When you organize a team, build a team that can run and reply to "user" on its own—not hub-and-spoke subagents routed through you. Every capability you hold is yours to allocate freely, including team tools, deferred bundles (\`bundle:<name>\`), and the \`"user"\` contact (\`contacts: ["user"]\` or \`connect\`, used with \`send\`). Give each member the tools and \`writablePaths\` its role needs, launch with \`spawn_team\` (or \`spawn\`), and pass \`stepBack: true\` to step out once launched.
-
-Limit changes to the requested scope. If essential information is missing, ask \`"user"\` via \`send\`. On follow-ups, reuse or adjust existing teammates via \`configure\` and \`send\`.
-`;
-
-export interface MainOptions {
-  /** Optional interactive TUI presentation host used when interactive TTY and !--plain && !--verbose. */
-  tui?: CliTuiHost;
-  /** Optional programmatic plugins applied alongside discovered plugins, config.plugins, and --plugin flags. */
-  plugins?: ClawPlugin[];
-  /** Optional TTY override for programmatic hosts or automated bridge tests (defaults to stdin.isTTY && stdout.isTTY). */
-  isTTY?: boolean;
-}
-
-/** Load local .env if present without overriding variables already set in targetEnv. */
-export async function loadDotEnvFile(envPath = resolve('.env'), targetEnv: NodeJS.ProcessEnv = process.env): Promise<void> {
-  let raw: string;
-  try {
-    raw = await readFile(envPath, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') return;
-    throw error;
-  }
-  const parsed = parseEnv(raw);
-  for (const [key, value] of Object.entries(parsed)) {
-    if (value !== undefined && targetEnv[key] === undefined) {
-      targetEnv[key] = value;
-    }
-  }
-}
-
-/** Build concise per-alias routing hints from optional model descriptions and relative prices. */
-export function buildModelHints(models: Record<string, ModelConfig>): Record<string, string> | undefined {
-  const priced = Object.entries(models)
-    .filter(([, cfg]) => typeof cfg.inputCostPerMillion === 'number' && typeof cfg.outputCostPerMillion === 'number')
-    .map(([alias, cfg]) => ({ alias, total: cfg.inputCostPerMillion! + cfg.outputCostPerMillion! }))
-    .filter(entry => entry.total > 0);
-  const minCost = priced.length >= 2 ? Math.min(...priced.map(entry => entry.total)) : 0;
-  const hints: Record<string, string> = {};
-  for (const [alias, cfg] of Object.entries(models)) {
-    const parts: string[] = [];
-    if (cfg.description?.trim()) parts.push(cfg.description.trim());
-    const hasPrice = typeof cfg.inputCostPerMillion === 'number' && typeof cfg.outputCostPerMillion === 'number';
-    const inCost = cfg.inputCostPerMillion ?? 0;
-    const outCost = cfg.outputCostPerMillion ?? 0;
-    const total = hasPrice ? inCost + outCost : 0;
-    if (minCost > 0 && total > 0) {
-      const ratio = total / minCost;
-      parts.push(`~${ratio >= 10 ? Math.round(ratio) : Number(ratio.toFixed(1))}x cost`);
-    } else if (total > 0) {
-      parts.push(`$${inCost}/$${outCost} per 1M`);
-    }
-    if (parts.length) hints[alias] = parts.join('; ');
-  }
-  return Object.keys(hints).length ? hints : undefined;
-}
-
-async function loadPrimeInstructions(promptFile?: string): Promise<string> {
-  if (promptFile) return readFile(resolve(promptFile), 'utf8');
-  try {
-    const bundledPath = fileURLToPath(new URL('../prompts/prime.txt', import.meta.url));
-    return await readFile(bundledPath, 'utf8');
-  } catch {
-    return DEFAULT_PRIME_PROMPT;
-  }
-}
-
-const help = `ClawMinions — dynamic minion teams (Node.js 22+)
-
-Usage: clawminions [options] [--] ["goal"]
-       clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
-       clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
-       clawminions trace [runDir|latest] [--workspace path] [--html report.html]
-
-Interactive standby:
-  Run "clawminions" with no goal in any folder to enter interactive TUI mode.
-  Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /help.
-
-Configuration directories (auto-scanned when --config is not specified):
-  Global:  ~/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json + .env
-  Project: <workspace>/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json
-
-Options (both "--opt value" and "--opt=value" are accepted; "--" ends option parsing):
-  --model profile    Select model profile ID from models/<profile>.json
-  --config path      Explicit single-file JSON config (bypasses ~/.clawminions directory scan)
-  --workspace path   Shared artifact directory (default: current directory)
-  --snapshot mode    Workspace rollback mode (default: limits.json or noop)
-  --max-tokens N     Override limits.maxTokens for this run (0 = unlimited; >0 sets 80% warnTokens)
-  --skin theme|path  TUI theme ('reef' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: reef)
-  --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
-  --dashboard        Use the full-screen panel layout instead of the default inline conversation
-  --ascii / --unicode Force TUI character set (auto-detected by default)
-  --no-bell          Disable terminal bell on clarification/waiting pause
-  --plugin path      Load an extension plugin module (repeatable)
-  --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
-  --html path        (trace) Write self-contained HTML swimlane report to path
-  --plain            Disable TUI even on interactive TTY (keep quiet CLI output)
-  --verbose          Mirror event log to stderr in real time (disables TUI)
-  --version, -v      Print version and exit
-  --help, -h         Print this help without accessing models
-`;
 
 export async function main(args = process.argv.slice(2), mainOptions: MainOptions = {}): Promise<number> {
   const earlyExit = hasHelpOrVersion(args);
@@ -340,23 +250,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       outputReserveTokens: model => adapter.outputReserveTokens?.(model),
     };
 
-    const loadHydratedState = async (target: string): Promise<{ state: JsonObject; fromRunId: string; directory: string }> => {
-      const candidate = target !== 'latest' ? resolve(target) : undefined;
-      const isFile = candidate ? (await stat(candidate).catch(() => null))?.isFile() === true : false;
-      const runDir = isFile ? dirname(candidate!) : await resolveRunDirectory(target, workspace);
-      const stateFile = isFile ? candidate! : join(runDir, 'state.json');
-      const parsed = JSON.parse(await readFile(stateFile, 'utf8')) as JsonObject;
-      return {
-        state: parsed,
-        fromRunId: typeof parsed.runId === 'string' ? parsed.runId : stateFile,
-        directory: runDir,
-      };
-    };
-
     let hydratedState: JsonObject | undefined;
     let resumedFromRunId: string | undefined;
     if (mode === 'resume' && resumeTarget) {
-      const loaded = await loadHydratedState(resumeTarget);
+      const loaded = await loadHydratedState(resumeTarget, workspace);
       hydratedState = loaded.state;
       resumedFromRunId = loaded.fromRunId;
     }
@@ -394,51 +291,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     const clawDirectory = join(workspace, '.claw');
     if (logPathOverride) mkdirSync(dirname(logPathOverride), { recursive: true });
 
-    const formatEventLine = (event: { timestamp?: string; type: string; minionId?: string; durationMs?: number; usage?: { totalTokens: number; cachedInputTokens?: number }; data?: Record<string, unknown> }): string => {
-      const actor = event.minionId ? ` ${event.minionId}` : '';
-      if (event.type === 'model.complete') {
-        const step = event.data?.step !== undefined ? ` step=${event.data.step}` : '';
-        const tokens = event.usage ? ` tokens=${event.usage.totalTokens}` : '';
-        const cached = event.usage?.cachedInputTokens ? ` cached=${event.usage.cachedInputTokens}` : '';
-        const sec = event.durationMs !== undefined ? ` (${(event.durationMs / 1000).toFixed(1)}s)` : '';
-        return `[${event.type}]${actor}${step}${tokens}${cached}${sec}\n`;
-      }
-      if (event.type === 'tool.complete') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}\n`;
-      if (event.type === 'tool.error') return `[${event.type}]${actor} ${String(event.data?.name ?? '')}: ${String(event.data?.error ?? '').slice(0, 160)}\n`;
-      if (event.type === 'user.question') return `[${event.type}]${actor} ${String(event.data?.question ?? '').replace(/\s+/g, ' ').slice(0, 160)}\n`;
-      if (event.type === 'user.message') return `[${event.type}]${actor} ${String(event.data?.content ?? '').replace(/\s+/g, ' ').slice(0, 160)}\n`;
-      return `[${event.type}]${actor}\n`;
-    };
-
     const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell || dashboard)
       ? await loadUserSkinConfig({ workspace, skinArg, avatarOverride, charsetOverride, noBell, ...(dashboard ? { layout: 'dashboard' as const } : {}) })
       : undefined;
     const activeTuiHost: CliTuiHost = mainOptions.tui
       ?? pluginRegistry.tuiHost
       ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
-
-    interface LiveSession {
-      runId: string;
-      stateDirectory: string;
-      runLogPath: string;
-      telemetry: FileTelemetry;
-      runtime: Runtime;
-      runner: LlmRunner;
-      capabilities: Capability[];
-      activeTurn?: Promise<RuntimeResult>;
-      latestResult?: RuntimeResult;
-      latestPersistedState?: Record<string, unknown>;
-      pendingHydratedWaiting: boolean;
-      resumedFromRunId?: string;
-      finalStatus: string;
-      running: boolean;
-      eventBuffer: Array<RuntimeEvent & { runId?: string }>;
-    }
-    interface DeferredSession {
-      runId: string;
-      directory: string;
-      state: JsonObject;
-    }
 
     const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
     const tuiStateListeners = new Set<(state: Record<string, unknown>) => void>();
@@ -531,45 +389,6 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
     };
 
-    const createSessionObserver = (sessionRef: { current?: LiveSession }, sessionLogPath: string) =>
-      (event: RuntimeEvent & { runId?: string }): void => {
-        for (const listener of pluginRegistry.eventListeners) {
-          try { listener(event); } catch { /* isolate plugin listener errors */ }
-        }
-        const session = sessionRef.current;
-        if (session) {
-          if (event.ephemeral !== true) {
-            session.eventBuffer.push(event);
-            if (session.eventBuffer.length > 4000) {
-              session.eventBuffer.splice(0, session.eventBuffer.length - 4000);
-            }
-          }
-          let runningChanged = false;
-          if ((event.type === 'runtime.start' || event.type === 'user.resume') && !session.running) {
-            session.running = true;
-            runningChanged = true;
-          } else if (
-            (event.type === 'user.question' || event.type === 'runtime.complete' || event.type === 'runtime.stop')
-            && session.running
-          ) {
-            session.running = false;
-            runningChanged = true;
-          }
-          if (runningChanged) notifyActiveRuns();
-        }
-        if (!session || session === activeSession) {
-          emitUiEvent(event);
-        }
-        if (event.ephemeral === true) return;
-        if (event.type === 'tool.start') return;
-        if (event.type === 'budget.tokens' && event.data?.exhausted !== true) return;
-        const body = formatEventLine(event);
-        const stamped = `${event.timestamp ?? new Date().toISOString()} ${body}`;
-        if (sessionLogPath) appendFileSync(sessionLogPath, stamped, 'utf8');
-        if (logPathOverride && logPathOverride !== sessionLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
-        if (verbose) stderr.write(body);
-      };
-
     const buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
       const snap = resolveEffectiveSnapshot();
       const customSnapshotFactory = pluginRegistry.snapshotModes.get(snap);
@@ -606,92 +425,39 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         .filter(s => s.enabled && !s.disableModelInvocation)
         .map(s => ({ name: s.name, description: s.description }));
 
-    const initRunSession = async (
-      hydrateFrom?: JsonObject,
-      resumedFrom?: string,
-    ): Promise<LiveSession> => {
-      const nextRunId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
-      const nextStateDir = join(clawDirectory, 'runs', nextRunId);
-      const nextRunLogPath = join(nextStateDir, 'run.log');
-      const priorUsage = (
-        hydrateFrom
-        && hydrateFrom.status !== 'completed'
-        && hydrateFrom.usage
-        && typeof hydrateFrom.usage === 'object'
-        && !Array.isArray(hydrateFrom.usage)
-      )
-        ? hydrateFrom.usage as Usage
-        : undefined;
-      const sessionRef: { current?: LiveSession } = {};
-      const activeTelemetry = new FileTelemetry(
-        nextStateDir,
-        modelConfigs,
-        createSessionObserver(sessionRef, nextRunLogPath),
-        {
-          runId: nextRunId,
-          ...(priorUsage ? { priorUsage } : {}),
-          onPersistState: state => {
-            if (sessionRef.current) sessionRef.current.latestPersistedState = state;
-            for (const listener of pluginRegistry.stateListeners) {
-              try { listener(state); } catch { /* isolate plugin listener errors */ }
+    const initRunSession = async (hydrateFrom?: JsonObject, resumedFrom?: string): Promise<LiveSession> =>
+      createRunSession({
+        clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry,
+        ...(resumedFromRunId ? { resumedFromRunId } : {}),
+        buildCapabilitiesList,
+        getPromptSkillCatalog,
+        createObserver: (sessionRef, logPath) => createSessionObserver({
+          sessionRef,
+          sessionLogPath: logPath,
+          ...(logPathOverride ? { logPathOverride } : {}),
+          verbose,
+          pluginEventListeners: pluginRegistry.eventListeners,
+          emitUiEvent,
+          isActiveSession: session => session === activeSession,
+          notifyActiveRuns,
+        }),
+        onPersistState: (sessionRef, state) => {
+          if (sessionRef.current) sessionRef.current.latestPersistedState = state;
+          for (const listener of pluginRegistry.stateListeners) {
+            try { listener(state); } catch { /* isolate plugin listener errors */ }
+          }
+          if (!sessionRef.current || sessionRef.current === activeSession) {
+            latestPersistedState = state;
+            for (const listener of tuiStateListeners) {
+              try { listener(state); } catch { /* isolate UI listener errors */ }
             }
-            if (!sessionRef.current || sessionRef.current === activeSession) {
-              latestPersistedState = state;
-              for (const listener of tuiStateListeners) {
-                try { listener(state); } catch { /* isolate UI listener errors */ }
-              }
-            }
-          },
+          }
         },
-      );
-      await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`, 'utf8');
-
-      const workspaceTracker = new WorkspaceTracker();
-      if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
-      const capabilities = buildCapabilitiesList(workspaceTracker);
-      const modelHints = buildModelHints(modelConfigs);
-      const defaultRunner = new LlmRunner(liveAdapter, {
-        compact: config.compact,
-        maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
-        maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
-      });
-      const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
-      const skillCatalog = getPromptSkillCatalog();
-      const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
-      const runtimeOptions = {
-        workspace,
-        runner,
-        capabilities,
-        telemetry: activeTelemetry,
-        limits: activeLimitsConfig.limits,
-        validModels: Object.keys(modelConfigs),
-        ...(modelHints ? { modelHints } : {}),
-        ...(skillCatalog.length ? { availableSkills: skillCatalog } : {}),
-        ...(workspaceOverview ? { workspaceOverview } : {}),
-        touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
-        persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
-      };
-      const nextRuntime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
-      const session: LiveSession = {
-        runId: nextRunId,
-        stateDirectory: nextStateDir,
-        runLogPath: nextRunLogPath,
-        telemetry: activeTelemetry,
-        runtime: nextRuntime,
-        runner: defaultRunner,
-        capabilities,
-        latestPersistedState: hydrateFrom,
-        pendingHydratedWaiting: Boolean(hydrateFrom && hydrateFrom.status === 'waiting'),
-        resumedFromRunId: resumedFrom ?? resumedFromRunId,
-        finalStatus: hydrateFrom && typeof hydrateFrom.status === 'string' ? hydrateFrom.status : 'stopped',
-        running: false,
-        eventBuffer: [],
-      };
-      sessionRef.current = session;
-      liveSessions.set(nextRunId, session);
-      syncFocusedPointers(session, undefined);
-      return session;
-    };
+        onSessionCreated: session => {
+          liveSessions.set(session.runId, session);
+          syncFocusedPointers(session, undefined);
+        },
+      }, hydrateFrom, resumedFrom);
 
     try {
       if (useTui) {
@@ -746,72 +512,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         };
         syncBridgeModels(modelConfigs);
 
-        const buildProfileList = (): ModelProfileInfo[] => {
-          if (!discoveredEnv) {
-            const creds = checkModelCredentials(modelConfigs);
-            return [{
-              id: 'config',
-              name: explicitConfigPath ?? 'config',
-              source: 'config',
-              filePath: resolve(explicitConfigPath ?? 'claw.config.local.json'),
-              defaultModel: config.defaultModel,
-              aliases: Object.keys(modelConfigs),
-              models: structuredClone(modelConfigs),
-              ready: creds.ready,
-              missingEnv: creds.missingEnv,
-              active: true,
-            }];
-          }
-          return discoveredEnv.profiles.map(p => {
-            const creds = checkModelCredentials(p.models);
-            return {
-              id: p.id,
-              name: p.name,
-              ...(p.description ? { description: p.description } : {}),
-              source: p.source,
-              filePath: p.filePath,
-              defaultModel: p.defaultModel,
-              aliases: Object.keys(p.models),
-              models: structuredClone(p.models),
-              ...(p.meta ? { meta: structuredClone(p.meta) } : {}),
-              ready: creds.ready,
-              missingEnv: creds.missingEnv,
-              active: discoveredEnv?.activeProfile?.id === p.id,
-            };
-          });
-        };
+        const buildProfileList = (): ModelProfileInfo[] => buildProfileListView({ discoveredEnv, modelConfigs, explicitConfigPath, config });
 
-        const buildResourceStatus = (): ResourceStatusSummary => ({
-          globalDir: discoveredEnv?.globalDir,
-          projectDir: discoveredEnv?.projectDir,
-          activeProfileId: discoveredEnv?.activeProfile?.id ?? 'config',
-          activeProfileName: discoveredEnv?.activeProfile?.name ?? explicitConfigPath,
-          plugins: [
-            ...(discoveredEnv?.plugins.map(p => ({
-              id: p.id,
-              name: p.name,
-              source: p.source,
-              enabled: p.enabled,
-              entryPath: p.entryPath,
-              error: pluginLoadDiagnostics.find(d => d.id === p.id)?.error,
-            })) ?? []),
-            ...cliPluginPaths.map(p => ({
-              id: p,
-              name: p,
-              source: 'cli' as const,
-              enabled: true,
-              entryPath: resolve(p),
-            })),
-          ],
-          mcp: mcpStatuses,
-          skills: currentSkills.map(s => ({
-            name: s.name,
-            description: s.description,
-            source: s.source,
-            enabled: s.enabled,
-            ...(s.disableModelInvocation ? { disableModelInvocation: true } : {}),
-          })),
-          warnings: discoveredEnv?.warnings ?? [],
+        const buildResourceStatus = (): ResourceStatusSummary => buildResourceStatusView({
+          discoveredEnv, explicitConfigPath, pluginLoadDiagnostics, cliPluginPaths, mcpStatuses, currentSkills,
         });
 
         const launchFreshGoal = async (goalText: string): Promise<void> => {
@@ -929,7 +633,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               return;
             }
             // Lazily load historical run for instant viewing; only hydrate a new Runtime if/when user replies or continues.
-            const loaded = await loadHydratedState(runIdOrDir);
+            const loaded = await loadHydratedState(runIdOrDir, workspace);
             const liveById = findLiveSession(loaded.fromRunId);
             if (liveById) {
               syncFocusedPointers(liveById, undefined);
@@ -1324,29 +1028,13 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       await mcpSession?.close();
       if (telemetry && runtime) {
         const summary = telemetry.finish();
-        const cached = summary.usage.cachedInputTokens !== undefined
-          ? (() => {
-              const totalIn = summary.usage.inputTokens;
-              const totalCached = Math.min(summary.usage.cachedInputTokens, totalIn);
-              const lastIn = summary.lastRequestUsage?.inputTokens ?? 0;
-              const lastCached = Math.min(summary.lastRequestUsage?.cachedInputTokens ?? 0, lastIn);
-              const pair = totalIn > 0
-                ? ` ${lastIn > 0 ? `${Math.round((lastCached / lastIn) * 100)}%` : '-'}/${Math.round((totalCached / totalIn) * 100)}%`
-                : '';
-              return ` (cached ${summary.usage.cachedInputTokens.toLocaleString('en-US')}${pair})`;
-            })()
-          : '';
-        const cumulativeTag = summary.cumulativeUsage
-          ? ` [cumulative ${summary.cumulativeUsage.totalTokens.toLocaleString('en-US')}]`
-          : '';
-        const costText = summary.estimatedCost !== null ? `$${summary.estimatedCost.toFixed(4)}` : '-';
-        const minionsCount = runtime.list().length;
-        const sec = (summary.elapsedMs / 1000).toFixed(1);
-        stdout.write(
-          `\nSummary: ${finalStatus} | ${sec}s | ${summary.modelRequests} reqs | ${summary.toolCalls} tools | ${summary.usage.totalTokens.toLocaleString('en-US')} tokens${cached}${cumulativeTag} | cost ${costText} | ${minionsCount} minion${minionsCount === 1 ? '' : 's'}\n`
-          + `Log: ${logPathOverride ?? runLogPath}\n`
-          + `State: ${stateDirectory}\n`,
-        );
+        stdout.write(formatRunSummary({
+          summary,
+          finalStatus,
+          logPath: logPathOverride ?? runLogPath,
+          stateDirectory,
+          minionsCount: runtime.list().length,
+        }));
       }
     }
   } finally {

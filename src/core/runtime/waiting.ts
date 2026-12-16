@@ -1,0 +1,95 @@
+import type { WaitMode } from '../types/index.js';
+import { ACTIVE_WAIT_STATUSES, clip, type Actor } from './actor.js';
+
+export function isWaitingOnPeers(actor: Actor): boolean {
+  return Boolean(actor.waitingFor && actor.waitingFor.size > 0);
+}
+
+/** Targets that already finished (idle, not suspended, no queued mail) before a waiter was armed. */
+export function findIdleWaitTargets(actors: Map<string, Actor>, pending: (id: string) => number): Set<string> {
+  const idleTargets = new Set<string>();
+  for (const waiter of actors.values()) {
+    if (!waiter.waitingFor?.size) continue;
+    for (const targetId of waiter.waitingFor) {
+      const target = actors.get(targetId);
+      if (target && target.minion.status === 'idle' && !target.suspended && pending(targetId) === 0) {
+        idleTargets.add(targetId);
+      }
+    }
+  }
+  return idleTargets;
+}
+
+export function planWaitTargets(
+  waitActors: Actor[],
+  _waitMode: WaitMode | undefined,
+  forceAwaitNext: boolean,
+): { pendingWait: string[]; earlySettled: Actor[] } {
+  const pendingWait: string[] = [];
+  const earlySettled: Actor[] = [];
+  for (const target of waitActors) {
+    if ((forceAwaitNext && target.minion.status !== 'retired') || ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
+    else earlySettled.push(target);
+  }
+  return { pendingWait, earlySettled };
+}
+
+export interface WaitSettlement {
+  mode: WaitMode;
+  settledPeers: Actor[];
+  stillActiveIds: string[];
+  settledBy: string[];
+}
+
+/** Compute which targets settled vs remain active for a waiter, without mutating its wait state. */
+export function computeSettlement(waiter: Actor, actors: Map<string, Actor>): WaitSettlement {
+  const targets = waiter.waitTargets ?? [];
+  const reported = waiter.waitReported ?? new Set<string>();
+  const mode: WaitMode = waiter.waitMode === 'any' ? 'any' : 'all';
+  const unreported = targets
+    .filter(id => !reported.has(id))
+    .map(id => actors.get(id))
+    .filter((peer): peer is Actor => Boolean(peer));
+  const settledPeers = unreported.filter(peer => !ACTIVE_WAIT_STATUSES.has(peer.minion.status));
+  const stillActiveIds = targets.filter(id => {
+    if (reported.has(id)) return false;
+    const peer = actors.get(id);
+    return Boolean(peer && ACTIVE_WAIT_STATUSES.has(peer.minion.status));
+  });
+  const settledBy = [...new Set([...reported, ...settledPeers.map(peer => peer.minion.id)])];
+  return { mode, settledPeers, stillActiveIds, settledBy };
+}
+
+export function formatSettledReplies(
+  peers: Actor[],
+  recipientId: string,
+  touchedOf: (minionId: string) => string | undefined,
+): string[] {
+  const summaries: string[] = [];
+  for (const peer of peers) {
+    peer.replyRecipients?.add(recipientId);
+    const body = peer.lastReply && (!peer.lastSentSummary || peer.lastReply.length >= peer.lastSentSummary.length)
+      ? peer.lastReply
+      : (peer.lastSentSummary ?? peer.lastReply ?? peer.minion.note);
+    const touched = touchedOf(peer.minion.id);
+    const touchedTag = touched ? ` [files touched: ${touched}]` : '';
+    const yieldTag = peer.lastYieldReason
+      ? ` [incomplete wake: paused at ${peer.lastYieldReason} — verify workspace state or message ${peer.minion.id} to continue]`
+      : '';
+    summaries.push(
+      body
+        ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
+        : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
+    );
+  }
+  return summaries;
+}
+
+export function formatStillActive(ids: string[], actors: Map<string, Actor>): string {
+  if (!ids.length) return '';
+  const labels = ids.map(id => {
+    const peer = actors.get(id);
+    return peer ? `${id} "${clip(peer.minion.name, 30)}" (${peer.minion.status})` : id;
+  });
+  return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
+}

@@ -6,7 +6,7 @@
 
 ## 1. 源码地图
 
-核心代码共 **50 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 30 个文件，逐文件索引见 [TUI 参考](reference/TUI.md#2-模块分层srctui-30-个文件)）：
+核心代码共 **124 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 39 个文件，逐文件索引见 [TUI 参考](reference/TUI.md)）：
 
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
@@ -14,24 +14,23 @@
 | [`src/core/types/index.ts`](../src/core/types/index.ts) | 纯边界类型与端口 | 共享类型与 `RuntimePort`/`Runner`/`ModelAdapter`/`Telemetry`/`SnapshotAdapter` |
 | [`src/core/capability/index.ts`](../src/core/capability/index.ts) | `CapabilityRegistry` | 注册、别名归一、`bundle:<name>` 展开、延迟激活与授权校验 |
 | [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | 双向联系拓扑、FIFO 队列、批量消费与清理 |
-| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 成员状态、调度并发、等待拓扑、递归退役、预算、`hydrate`/`continueRun` |
-| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`, `buildSystemPrompt` | 工具循环、流式增量、有界只读并发 + 写屏障、静态前缀与固定步长折叠 |
+| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 成员状态、调度并发、等待拓扑、递归退役、预算、`hydrate`/`continueRun`；内部子模块 `actor`/`limits`/`gates`/`spec`/`waiting`/`hydrate`/`snapshot`/`wait-graph`/`team-summary`/`notices` |
+| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`, `buildSystemPrompt` | 对外 barrel；实现分为 `runner.ts`（循环）/`prompt.ts`（提示词）/`wire.ts`（参数修复与历史折叠）/`compact.ts`（压缩） |
 | [`src/runners/llm-loop/compact.ts`](../src/runners/llm-loop/compact.ts) | 成员级压缩规划与摘要 | 窗口/次数触发检查、完整工具组切分、增量摘要与 SHA-256 校验 |
-| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter` (`MultiProtocolAdapter`) | `fetch` 传输、指数退避重试、SSE 空闲超时、凭据掩码与 `preflight` |
-| [`src/adapters/llm/protocols.ts`](../src/adapters/llm/protocols.ts) | 四协议编解码器 | `openai-chat`/`openai-responses`/`anthropic-messages`/`google-gemini` |
-| [`src/adapters/snapshot/index.ts`](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter` | `noop` 与零重复拷贝 `git-shadow`（非 Git 目录回退本地备份） |
+| [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter` (`MultiProtocolAdapter`) | `fetch` 传输、指数退避重试、SSE 空闲超时、凭据掩码与 `preflight`；SSE 读取与响应工具在 `transport.ts` |
+| [`src/adapters/llm/protocols/`](../src/adapters/llm/protocols/index.ts) | 四协议编解码器 | `index.ts` 统一分发 + `shared.ts` 公共编解码辅助 + `openai-chat`/`responses`/`anthropic`/`gemini` 四协议子模块 |
+| [`src/adapters/snapshot/index.ts`](../src/adapters/snapshot/index.ts) | `createSnapshotAdapter` | 对外入口；`local.ts` 快照/恢复/GC、`git.ts` 私有 index 与 blob 读写、`files.ts` 遍历/哈希/排除、`types.ts` 清单类型 |
 | [`src/adapters/telemetry/index.ts`](../src/adapters/telemetry/index.ts) | `FileTelemetry`, `LedgerSummary` | JSONL 事件（过滤 `ephemeral`）、原子状态落盘、费用与缓存汇总 |
-| [`src/capabilities/org/index.ts`](../src/capabilities/org/index.ts) | `createOrgCapabilities` 等 | 8 个扁平组织工具 + 可选 `snapshot/diff/restore`、`activate_tools`、`notify_user` |
-| [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities`, `WorkspaceTracker` | 6 个工作区工具、`writablePaths` 拦截、CAS 冲突检测与 Delta Read |
-| [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 零依赖 `stdio` / Streamable HTTP MCP 桥接（默认 `deferred`） |
+| [`src/capabilities/org/index.ts`](../src/capabilities/org/index.ts) | `createOrgCapabilities` 等 | 对外 barrel；`schemas.ts` 参数 Schema、`seed.ts` 授权/seedFiles 归一、`tools.ts` 组织/快照/发现/通知工具 |
+| [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities`, `WorkspaceTracker` | 对外 barrel；`tools.ts` 工具装配、`text.ts` 有界输出、`fs.ts` 路径/原子写/队列、`snapshot.ts` Git 统计、`read.ts` 切片读取、`edit.ts` 编辑算法、`shell.ts` 执行、`tracker.ts` CAS、`path-scope.ts` 写域 |
+| [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 能力包装与错误隔离；`transport.ts` 承载 `stdio` / Streamable HTTP 客户端，`types.ts` 配置与状态类型（默认 `deferred`） |
 | [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
-| [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost` | 扩展宿主（能力、斜杠命令、`onModelSwitch`、适配器/Runner 钩子与热重载） |
-| [`src/cli/config.ts`](../src/cli/config.ts) | `loadConfig`, `parseJsonc`, `parseLimitsConfig` | JSONC 解析与 `--config` / `limits.json` / `compact.json` 校验 |
-| [`src/cli/home.ts`](../src/cli/home.ts) | `loadClawEnvironment`, `listRecentRuns` | `~/.clawminions` + `<workspace>/.clawminions` 自动发现与旧配置迁移 |
-| [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | 并发泳道、团队协作指标、KV 缓存骤降告警与离线 HTML 报告 |
-| [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | CLI 入口（`run`/`resume`/`watch`/`trace`/待命）、`buildModelHints` |
+| [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost` | 扩展宿主 barrel；接口聚合在 `host/types.ts`，实现位于 `host/plugins.ts` |
+| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`extensions`（插件/MCP 发现）、`environment`；`cli/config.ts` 与 `cli/home.ts` 为兼容 re-export shim |
+| [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
+| [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | CLI 组合根（`run`/`resume`/`watch`/`trace`/待命）；`prompt.ts` 提示词/env、`help.ts` 帮助文本、`event-log.ts` 日志行、`summary.ts` 汇总页脚、`profiles-view.ts`/`resource-status.ts` 视图投影、`resume.ts` 状态加载、`session-types.ts`/`session-observer.ts`/`session-factory.ts` 会话生命周期 |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
-| [`src/tui/`](../src/tui/index.ts)（30 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
+| [`src/tui/`](../src/tui/index.ts)（39 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
 - `tests/`（12 个测试文件共 **154** 项测试）：覆盖清单见 [TESTING.md](reference/TESTING.md)。

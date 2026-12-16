@@ -1,0 +1,299 @@
+import { phrase, type Phrase, type RunView } from '../model/view-model.js';
+import type { ReduceContext } from './reduce-context.js';
+import { classifyError, friendlyActivity, parseCapabilityGrants, rootId, str, strList, summarizeToolArgs } from './reduce-utils.js';
+
+export function handleRuntimeStart(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'completed';
+  if (wasCompleted) {
+    v.round++;
+    v.budget.used = 0;
+    v.budget.warned = false;
+    v.budget.exhausted = false;
+    v.gate = undefined;
+  } else if (v.items.length === 0) {
+    v.startedAt = at;
+    v.lastAt = at;
+  }
+  v.status = 'running';
+  if (typeof d.resumedFrom === 'string') v.resumedFrom = d.resumedFrom;
+  if (d.limits && typeof d.limits === 'object' && !Array.isArray(d.limits)) {
+    const lim = d.limits as Record<string, unknown>;
+    if (typeof lim.maxTokens === 'number') v.budget.max = lim.maxTokens;
+    if (typeof lim.warnTokens === 'number') v.budget.warn = lim.warnTokens;
+    v.limits = { ...v.limits, ...(lim as RunView['limits']) };
+  }
+  if (typeof d.goal === 'string' && d.goal.trim()) {
+    const goal = d.goal.trim();
+    v.goal = goal;
+    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
+    if (!lastUser || lastUser.text !== goal) {
+      push('user', goal, { from: 'user', to: id });
+    }
+  }
+  if (m && v.order.length === 1) m.parentId = null;
+}
+
+export function handleMinionSpawn(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (!m) return;
+  const parentId = typeof d.parentId === 'string' ? d.parentId : null;
+  m.parentId = parentId;
+  if (typeof d.spawnedBy === 'string') m.spawnedBy = d.spawnedBy;
+  m.createdAt = at;
+  if (typeof d.name === 'string' && d.name.trim()) m.name = d.name.trim();
+  if (typeof d.model === 'string' && d.model.trim()) m.model = d.model.trim();
+  const caps = parseCapabilityGrants(d.capabilities);
+  if (caps.length) m.capabilities = caps;
+  const wp = strList(d.writablePaths);
+  if (wp.length) m.writablePaths = wp;
+  const contacts = strList(d.contacts);
+  if (contacts.length) m.contacts = contacts;
+  if (typeof d.instructions === 'string') m.instructions = d.instructions;
+  else if (typeof d.instructionsPreview === 'string' && !m.instructions) m.instructions = d.instructionsPreview;
+
+  const waitFor = strList(d.waitFor);
+  if (waitFor.length) {
+    m.status = 'waiting';
+    m.waitState = {
+      waitingFor: waitFor,
+      waitTargets: [...waitFor],
+      waitReported: [],
+      mode: d.waitMode === 'any' ? 'any' : 'all',
+    };
+    m.activity = phrase('act.waitN', { n: waitFor.length });
+  } else if (d.start === 'standby') {
+    m.status = 'idle';
+    m.activity = phrase('act.rest');
+  }
+
+  if (!parentId && typeof d.initialMessage === 'string' && d.initialMessage.trim()) {
+    const goal = d.initialMessage.trim();
+    if (!v.goal) v.goal = goal;
+    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
+    if (!lastUser || lastUser.text !== goal) {
+      push('user', goal, { from: 'user', to: id });
+    }
+  }
+  if (v.status === 'idle') v.status = 'running';
+  const by = typeof d.spawnedBy === 'string' ? d.spawnedBy : (parentId ?? id);
+  say('sys', parentId
+    ? phrase('evt.join', { '@who': id!, '@by': by!, model: m.model ? ` (${m.model})` : '' })
+    : phrase('evt.rootStart', { '@who': id! }), { from: by, subjectId: id });
+}
+
+export function handleMinionConfigure(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+say('sys', phrase('evt.configure', { fields: strList(d.fields).join(', ') || 'spec' }), {
+    from: typeof d.actorId === 'string' ? d.actorId : undefined,
+    subjectId: id,
+  });
+}
+
+export function handleMinionWait(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (!m) return;
+  const pending = strList(d.pending);
+  m.status = 'waiting';
+  m.waitState = {
+    waitingFor: pending,
+    waitTargets: [...pending],
+    waitReported: [],
+    mode: d.mode === 'any' ? 'any' : 'all',
+  };
+  m.activity = phrase(m.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: pending.length });
+}
+
+export function handleWaitSettled(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m) {
+    m.waitState = undefined;
+    if (m.status === 'waiting') m.status = 'queued';
+  }
+}
+
+export function handleMinionRetire(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m) {
+    m.status = 'retired';
+    m.activity = undefined;
+    m.waitState = undefined;
+    delete v.activeWakes[m.id];
+  }
+  const actor = typeof d.actorId === 'string' ? d.actorId : undefined;
+  say('sys', actor ? phrase('evt.leave', { '@by': actor, '@who': id ?? '?' }) : phrase('evt.leaveSelf', { '@who': id ?? '?' }), {
+    from: actor,
+    subjectId: id,
+  });
+}
+
+export function handleMinionWake(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m) {
+    m.status = 'running';
+    m.stepBack = false;
+    m.waitState = undefined;
+    // The first mate gets a playful variant; `seed` keeps it stable for the whole wake.
+    m.activity = m.id === rootId(v) ? phrase('act.busy', { seed: v.seq }) : phrase('act.think');
+    v.activeWakes[m.id] = relEnd;
+    v.peakConcurrent = Math.max(v.peakConcurrent, Object.keys(v.activeWakes).length);
+  }
+}
+
+export function handleRunnerYield(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m && d.reason === 'stepped_back') {
+    m.stepBack = true;
+  }
+}
+
+export function handleMinionSleep(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m) {
+    const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - (e.durationMs ?? 0));
+    delete v.activeWakes[m.id];
+    m.liveThink = undefined;
+    m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: 'wake' });
+    if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
+      m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
+      m.activity = m.stepBack ? phrase('act.helmIdle') : undefined;
+    }
+  }
+}
+
+export function handleMinionError(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (m) {
+    m.status = 'failed';
+    m.liveThink = undefined;
+    m.lastError = str(d.error);
+    m.activity = phrase('act.failed');
+    delete v.activeWakes[m.id];
+  }
+  push('err', str(d.error), { from: id });
+}
+
+export function handleUserQuestion(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.status = 'waiting';
+  const interrupted = strList(d.interrupted);
+  if (m) {
+    m.status = 'waiting';
+    m.activity = phrase('act.askUser');
+  }
+  const qText = str(d.question);
+  v.question = { actorId: id, text: qText, at, interrupted };
+  push('ask', qText, { from: id });
+}
+
+export function handleUserResume(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.status = 'running';
+  const prevAsker = v.question?.actorId ?? id;
+  v.question = undefined;
+  if (prevAsker && v.members[prevAsker]?.status === 'waiting') {
+    v.members[prevAsker]!.status = 'queued';
+    v.members[prevAsker]!.activity = undefined;
+  }
+  if (typeof d.answer === 'string' && d.answer.trim()) {
+    const ans = d.answer.trim();
+    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
+    if (!lastUser || lastUser.text !== ans) {
+      push('user', ans, { from: 'user', to: prevAsker });
+    }
+  }
+}
+
+export function handleUserMessage(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+const content = str(d.content);
+  if (content) {
+    v.deliveryActorId = id;
+    v.deliveryOutput = content;
+    push('deliver', content, { from: id });
+  }
+}
+
+export function handleRuntimeComplete(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.status = 'completed';
+  v.question = undefined;
+  v.deliveryActorId = id;
+  v.deliveryOutput = str(d.output);
+  for (const mm of Object.values(v.members)) {
+    if (mm.status === 'running' || mm.status === 'queued') {
+      mm.status = mm.requests > 0 ? 'done' : 'idle';
+      mm.activity = undefined;
+    }
+  }
+  if (m) m.status = 'done';
+  if (!v.items.some(it => it.kind === 'deliver' && it.from === id && it.text === v.deliveryOutput)) {
+    push('deliver', v.deliveryOutput, { from: id });
+  }
+}
+
+export function handleRuntimeStop(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.status = 'stopped';
+  v.stopReason = str(d.reason);
+  say('err', phrase('evt.stop', { reason: v.stopReason }));
+}
+
+export function handleRuntimeDeadlock(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.deadlockWakeups = Number(d.wakeup ?? v.deadlockWakeups + 1);
+  say('warn', phrase('evt.deadlock', { '@who': rootId(v) ?? '?', n: v.deadlockWakeups }));
+}
+
+export function handleBudgetWarning(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+v.budget.warned = true;
+  if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
+  if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
+  if (typeof d.used === 'number') v.budget.used = d.used;
+  say('warn', phrase('evt.budgetWarn', { used: str(d.used), max: str(d.maxTokens) }));
+}
+
+export function handleBudgetTokens(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
+  if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
+  if (typeof d.used === 'number') v.budget.used = d.used;
+  v.budget.exhausted = d.exhausted === true || (Boolean(v.budget.max && v.budget.max > 0) && v.budget.used >= v.budget.max!);
+}
+
+export function handleSnapshotCreated(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+if (typeof d.snapshotId === 'string' && !v.snapshots.includes(d.snapshotId)) {
+    v.snapshots.push(d.snapshotId);
+  }
+  say('sys', phrase('evt.snapshot', { id: str(d.snapshotId) }), { from: id });
+}
+
+export function handleSnapshotRestored(ctx: ReduceContext): void {
+  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+say('warn', phrase('evt.restore', { id: str(d.snapshotId) }), { from: id });
+}
+
+export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
+  'runtime.start': handleRuntimeStart,
+  'minion.spawn': handleMinionSpawn,
+  'minion.configure': handleMinionConfigure,
+  'minion.wait': handleMinionWait,
+  'wait.settled': handleWaitSettled,
+  'minion.retire': handleMinionRetire,
+  'minion.wake': handleMinionWake,
+  'runner.yield': handleRunnerYield,
+  'minion.sleep': handleMinionSleep,
+  'minion.error': handleMinionError,
+  'user.question': handleUserQuestion,
+  'user.resume': handleUserResume,
+  'user.message': handleUserMessage,
+  'runtime.complete': handleRuntimeComplete,
+  'runtime.stop': handleRuntimeStop,
+  'runtime.deadlock': handleRuntimeDeadlock,
+  'budget.warning': handleBudgetWarning,
+  'budget.tokens': handleBudgetTokens,
+  'snapshot.created': handleSnapshotCreated,
+  'snapshot.restored': handleSnapshotRestored,
+};

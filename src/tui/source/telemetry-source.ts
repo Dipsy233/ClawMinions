@@ -1,8 +1,8 @@
 import { open, readFile, stat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { loadClawEnvironment } from '../../cli/home.js';
-import { parseJsonc } from '../../cli/config.js';
+import { loadClawEnvironment } from '../../config/environment.js';
+import { parseJsonc } from '../../config/schema.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 

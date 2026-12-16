@@ -1,0 +1,55 @@
+import type { AcceptanceGate, Message, Minion, RuntimeLimits, Usage, WaitMode } from '../types/index.js';
+
+export const ORG_CAP_NAMES = new Set([
+  'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait',
+  'snapshot', 'diff', 'restore', 'notify_user',
+]);
+export const isOrgCap = (name: string): boolean => ORG_CAP_NAMES.has(name) || name.startsWith('org.');
+
+export const USER_CONTACT_ID = 'user';
+
+/**
+ * suspended: the last wake failed; the minion sleeps until it receives a new message.
+ * claimed: messages taken by the running wake (returned as in-progress work if it is retired).
+ */
+export type Actor = {
+  minion: Minion;
+  revision: number;
+  controller?: AbortController;
+  suspended?: boolean;
+  claimed?: Message[];
+  wakeYield?: string;
+  waitingFor?: Set<string>;
+  waitTargets?: string[];
+  waitReported?: Set<string>;
+  waitMode?: WaitMode;
+  lastReply?: string;
+  lastSentSummary?: string;
+  lastYieldReason?: string;
+  /** Per-consumer receipts for the latest plain reply. Undefined means no replayable reply. */
+  replyRecipients?: Set<string>;
+  sentInWake?: Set<string>;
+  /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
+  systemGate?: AcceptanceGate | null;
+};
+
+export const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+
+export const DEFAULT_RUNTIME_LIMITS: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
+  maxMinions: 0, maxConcurrent: 4, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
+};
+
+/** Statuses that still count as active work when a waiter checks whether its targets settled. */
+export const ACTIVE_WAIT_STATUSES = new Set(['running', 'queued', 'waiting']);
+/** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
+export const MAX_DELIVERY_ATTEMPTS = 3;
+
+export const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
+export const clip = (text: string, size: number): string => text.length > size ? `${text.slice(0, size)}…` : text;
+
+export function clearWait(actor: Actor): void {
+  actor.waitingFor = undefined;
+  actor.waitTargets = undefined;
+  actor.waitReported = undefined;
+  actor.waitMode = undefined;
+}

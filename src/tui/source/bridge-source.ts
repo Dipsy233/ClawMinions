@@ -1,5 +1,5 @@
-import type { ClawLimitsConfig } from '../../cli/config.js';
-import type { RecentRunSummary } from '../../cli/home.js';
+import type { ClawLimitsConfig } from '../../config/types.js';
+import type { RecentRunSummary } from '../../config/types.js';
 import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';

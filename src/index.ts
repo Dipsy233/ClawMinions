@@ -96,7 +96,7 @@ export {
   type ClawConfig,
   type ClawLimitsConfig,
   type ModelDefaults,
-} from './cli/config.js';
+} from './config/schema.js';
 export {
   checkModelCredentials,
   discoverMcpServers,
@@ -120,7 +120,7 @@ export {
   type DiscoveredPlugin,
   type ModelProfile,
   type RecentRunSummary,
-} from './cli/home.js';
+} from './config/index.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
 export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';
 export {

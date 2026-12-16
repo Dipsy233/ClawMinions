@@ -1,0 +1,106 @@
+import { randomBytes } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { FileTelemetry } from '../adapters/telemetry/index.js';
+import { buildWorkspaceOverview, WorkspaceTracker } from '../capabilities/workspace/index.js';
+import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
+import { Runtime } from '../core/runtime/index.js';
+import type { ClawConfig, ClawLimitsConfig } from '../config/index.js';
+import type { PluginRegistry } from '../host/index.js';
+import { LlmRunner } from '../runners/llm-loop/index.js';
+import { buildModelHints } from './prompt.js';
+import type { LiveSession } from './session-types.js';
+
+export interface RunSessionInitHost {
+  clawDirectory: string;
+  workspace: string;
+  config: ClawConfig;
+  activeLimitsConfig: ClawLimitsConfig;
+  modelConfigs: Record<string, ModelConfig>;
+  liveAdapter: ModelAdapter;
+  pluginRegistry: PluginRegistry;
+  resumedFromRunId?: string;
+  buildCapabilitiesList(tracker: WorkspaceTracker): Capability[];
+  getPromptSkillCatalog(): Array<{ name: string; description: string }>;
+  createObserver(sessionRef: { current?: LiveSession }, logPath: string): (event: RuntimeEvent & { runId?: string }) => void;
+  onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;
+  onSessionCreated(session: LiveSession): void;
+}
+
+/** Create a fresh (or hydrated) LiveSession with telemetry, workspace tracker, runner, runtime, and observers. */
+export async function createRunSession(
+  host: RunSessionInitHost,
+  hydrateFrom?: JsonObject,
+  resumedFrom?: string,
+): Promise<LiveSession> {
+  const { clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry } = host;
+  const nextRunId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+  const nextStateDir = join(clawDirectory, 'runs', nextRunId);
+  const nextRunLogPath = join(nextStateDir, 'run.log');
+  const priorUsage = (
+    hydrateFrom
+    && hydrateFrom.status !== 'completed'
+    && hydrateFrom.usage
+    && typeof hydrateFrom.usage === 'object'
+    && !Array.isArray(hydrateFrom.usage)
+  )
+    ? hydrateFrom.usage as Usage
+    : undefined;
+  const sessionRef: { current?: LiveSession } = {};
+  const activeTelemetry = new FileTelemetry(
+    nextStateDir,
+    modelConfigs,
+    host.createObserver(sessionRef, nextRunLogPath),
+    {
+      runId: nextRunId,
+      ...(priorUsage ? { priorUsage } : {}),
+      onPersistState: state => host.onPersistState(sessionRef, state),
+    },
+  );
+  await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`, 'utf8');
+
+  const workspaceTracker = new WorkspaceTracker();
+  if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
+  const capabilities = host.buildCapabilitiesList(workspaceTracker);
+  const modelHints = buildModelHints(modelConfigs);
+  const defaultRunner = new LlmRunner(liveAdapter, {
+    compact: config.compact,
+    maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
+    maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
+  });
+  const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
+  const skillCatalog = host.getPromptSkillCatalog();
+  const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
+  const runtimeOptions = {
+    workspace,
+    runner,
+    capabilities,
+    telemetry: activeTelemetry,
+    limits: activeLimitsConfig.limits,
+    validModels: Object.keys(modelConfigs),
+    ...(modelHints ? { modelHints } : {}),
+    ...(skillCatalog.length ? { availableSkills: skillCatalog } : {}),
+    ...(workspaceOverview ? { workspaceOverview } : {}),
+    touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
+    persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
+  };
+  const nextRuntime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
+  const session: LiveSession = {
+    runId: nextRunId,
+    stateDirectory: nextStateDir,
+    runLogPath: nextRunLogPath,
+    telemetry: activeTelemetry,
+    runtime: nextRuntime,
+    runner: defaultRunner,
+    capabilities,
+    latestPersistedState: hydrateFrom,
+    pendingHydratedWaiting: Boolean(hydrateFrom && hydrateFrom.status === 'waiting'),
+    resumedFromRunId: resumedFrom ?? host.resumedFromRunId,
+    finalStatus: hydrateFrom && typeof hydrateFrom.status === 'string' ? hydrateFrom.status : 'stopped',
+    running: false,
+    eventBuffer: [],
+  };
+  sessionRef.current = session;
+  host.onSessionCreated(session);
+  return session;
+}

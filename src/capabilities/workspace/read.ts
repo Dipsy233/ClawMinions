@@ -1,0 +1,105 @@
+import { createReadStream } from 'node:fs';
+import { StringDecoder } from 'node:string_decoder';
+import type { CapabilityContext } from '../../core/types/index.js';
+import { isPathAllowedByScope, matchesPathPattern } from './path-scope.js';
+import { BoundedText, WAIT_HINT, checkAbort, integer, lineChunks, notFound } from './text.js';
+import { localPath } from './fs.js';
+import { fingerprint, type WorkspaceSliceRef } from './tracker.js';
+
+export function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void {
+  const scope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
+  if (scope?.length && !isPathAllowedByScope(relPosixPath, scope)) {
+    ctx.emit?.({
+      type: 'workspace.denied',
+      minionId: ctx.minionId,
+      data: { path: relPosixPath, writablePaths: [...scope] },
+    });
+    throw new Error(
+      `Write scope violation: "${relPosixPath}" is outside your assigned writablePaths [${scope.join(', ')}]. Stay within your scope, coordinate with the peer owning that path, or ask your manager to expand writablePaths.`,
+    );
+  }
+  const gate = ctx.runtime?.getGate?.();
+  if (gate?.protectedPaths?.length && gate.protectedPaths.some(pat => matchesPathPattern(relPosixPath, pat))) {
+    ctx.emit?.({
+      type: 'workspace.denied',
+      minionId: ctx.minionId,
+      data: { path: relPosixPath, writablePaths: scope ? [...scope] : [], protectedPaths: [...gate.protectedPaths] },
+    });
+    throw new Error(
+      `Protected path violation: "${relPosixPath}" is locked by acceptance gate protectedPaths [${gate.protectedPaths.join(', ')}] and must not be modified.`,
+    );
+  }
+}
+
+/** Read a bounded, 1-based line-numbered slice of a workspace file (used by workspace.read and org.spawn seedFiles). */
+export async function readWorkspaceSlice(
+  workspace: string,
+  ref: WorkspaceSliceRef,
+  options: { limit?: number; signal: AbortSignal },
+): Promise<{ path: string; resolvedPath: string; startLine: number; endLine: number; content: string; truncated: boolean }> {
+  checkAbort(options.signal);
+  return renderSlice(await localPath(workspace, ref.path), ref, options);
+}
+
+// Decode the exact bytes hashed for CAS, without splitting UTF-8 characters or building a giant line array.
+async function* decodeChunks(bytes: Buffer, signal: AbortSignal): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8');
+  for (let i = 0; i < bytes.length; i += 65536) {
+    checkAbort(signal);
+    yield decoder.write(bytes.subarray(i, i + 65536));
+  }
+  yield decoder.end();
+}
+
+/** Resolve and fingerprint once. Callers can skip decoding altogether on an unchanged slice. */
+export async function prepareTrackedRead(workspace: string, ref: WorkspaceSliceRef, signal: AbortSignal) {
+  checkAbort(signal);
+  const resolvedPath = await localPath(workspace, ref.path);
+  const { digest, bytes } = await fingerprint(resolvedPath, signal);
+  checkAbort(signal);
+  return {
+    resolvedPath, digest,
+    read: (limit: number) => renderSlice(resolvedPath, ref, { limit, signal }, bytes),
+  };
+}
+
+export async function renderSlice(file: string, ref: WorkspaceSliceRef, options: { limit?: number; signal: AbortSignal }, bytes?: Buffer) {
+  checkAbort(options.signal);
+  const start = integer(ref.startLine, 1, 'startLine');
+  const end = integer(ref.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+  if (end < start) throw new Error('endLine must be >= startLine');
+  const limit = integer(options.limit, 16000, 'limit');
+  const output = new BoundedText(limit);
+  let line = 1;
+  let atLineStart = true;
+  let lastEmitted = 0;
+  const stream = bytes ? decodeChunks(bytes, options.signal) : createReadStream(file, { encoding: 'utf8', signal: options.signal });
+  try {
+    for await (const chunk of lineChunks(stream)) {
+      const parts = chunk.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        const hasNewline = i < parts.length - 1;
+        const segment = hasNewline ? parts[i]!.replace(/\r$/, '') : parts[i]!;
+        if (!segment.length && !hasNewline) continue;
+        if (line >= start && line <= end) {
+          if (atLineStart) output.add(`${line}| `);
+          lastEmitted = line;
+          if (segment.length > 0) output.add(segment);
+          if (hasNewline) output.add('\n');
+        }
+        atLineStart = hasNewline;
+        if (hasNewline) line++;
+      }
+      if (line > end) break;
+    }
+  } catch (error) { notFound(error, ref.path); }
+  const seenLines = atLineStart ? line - 1 : line;
+  return {
+    path: ref.path,
+    resolvedPath: file,
+    startLine: start,
+    endLine: lastEmitted || Math.min(seenLines, end),
+    content: output.text('Use startLine/endLine for a narrower range.'),
+    truncated: output.truncated,
+  };
+}

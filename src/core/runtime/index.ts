@@ -1,59 +1,26 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import { assertResolvable, type WaitGraph } from './wait-graph.js';
+import {
+  ACTIVE_WAIT_STATUSES, MAX_DELIVERY_ATTEMPTS, USER_CONTACT_ID, clearWait, clip, errorText, isOrgCap, zeroUsage,
+  type Actor,
+} from './actor.js';
+import { addUsageTo, budgetTokensOf, mergeRuntimeLimits, resolveRuntimeLimits } from './limits.js';
+import { canActorOwnGate, gateEventData, mergeAcceptanceGates } from './gates.js';
+import { validateMinionSpec } from './spec.js';
+import { buildTeamSummary, formatAwaitedBy } from './team-summary.js';
+import { capacityStatusText, delivererBudgetNotice, rosterText, runnerBudgetStatus, workerBudgetNotice } from './notices.js';
+import { buildRuntimeStateSnapshot } from './snapshot.js';
+import { restoreRuntimeState, type RuntimeHydrationState } from './hydrate.js';
+import {
+  computeSettlement, findIdleWaitTargets, formatSettledReplies, formatStillActive, isWaitingOnPeers, planWaitTargets,
+} from './waiting.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
   RuntimeOptions, RuntimePort, RuntimeResult, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
-const ORG_CAP_NAMES = new Set([
-  'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait',
-  'snapshot', 'diff', 'restore', 'notify_user',
-]);
-const isOrgCap = (name: string): boolean => ORG_CAP_NAMES.has(name) || name.startsWith('org.');
-
-export const USER_CONTACT_ID = 'user';
-
-/**
- * suspended: the last wake failed; the minion sleeps until it receives a new message.
- * claimed: messages taken by the running wake (returned as in-progress work if it is retired).
- */
-type Actor = {
-  minion: Minion;
-  revision: number;
-  controller?: AbortController;
-  suspended?: boolean;
-  claimed?: Message[];
-  wakeYield?: string;
-  waitingFor?: Set<string>;
-  waitTargets?: string[];
-  waitReported?: Set<string>;
-  waitMode?: WaitMode;
-  lastReply?: string;
-  lastSentSummary?: string;
-  lastYieldReason?: string;
-  /** Per-consumer receipts for the latest plain reply. Undefined means no replayable reply. */
-  replyRecipients?: Set<string>;
-  sentInWake?: Set<string>;
-  /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
-  systemGate?: AcceptanceGate | null;
-};
-const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-const defaults: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
-  maxMinions: 0, maxConcurrent: 4, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
-};
-const ACTIVE_WAIT_STATUSES = new Set(['running', 'queued', 'waiting']);
-/** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
-const MAX_DELIVERY_ATTEMPTS = 3;
-const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
-const clip = (text: string, size: number): string => text.length > size ? `${text.slice(0, size)}…` : text;
-
-function clearWait(actor: Actor): void {
-  actor.waitingFor = undefined;
-  actor.waitTargets = undefined;
-  actor.waitReported = undefined;
-  actor.waitMode = undefined;
-}
+export { USER_CONTACT_ID } from './actor.js';
 
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
 export class Runtime implements RuntimePort {
@@ -105,16 +72,7 @@ export class Runtime implements RuntimePort {
     if (options.validModels?.length) this.validModels = new Set(options.validModels);
     if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
     if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
-    const supplied = Object.fromEntries(Object.entries(options.limits ?? {}).filter(([, value]) => value !== undefined));
-    const merged = { ...defaults, ...supplied } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
-    const defaultWarn = merged.maxTokens > 0 ? Math.floor(merged.maxTokens * 0.8) : 0;
-    this.limits = { ...merged, warnTokens: merged.warnTokens ?? defaultWarn };
-    for (const [key, value] of Object.entries(this.limits)) {
-      const minimum = key === 'maxConcurrent' ? 1 : 0;
-      if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
-        throw new Error(`Invalid runtime limit ${key}: ${value}`);
-      }
-    }
+    this.limits = resolveRuntimeLimits(options.limits);
   }
 
   get rootId(): string { return this.root; }
@@ -146,27 +104,7 @@ export class Runtime implements RuntimePort {
       }
     }
     if (patch.limits) {
-      const nextMaxTokens = patch.limits.maxTokens ?? this.limits.maxTokens;
-      const nextWarnTokens = patch.limits.warnTokens !== undefined
-        ? patch.limits.warnTokens
-        : patch.limits.maxTokens !== undefined
-          ? (nextMaxTokens > 0 ? Math.floor(nextMaxTokens * 0.8) : 0)
-          : this.limits.warnTokens;
-      const candidate: Required<RuntimeLimits> = {
-        maxMinions: patch.limits.maxMinions ?? this.limits.maxMinions,
-        maxConcurrent: patch.limits.maxConcurrent ?? this.limits.maxConcurrent,
-        maxTurns: patch.limits.maxTurns ?? this.limits.maxTurns,
-        maxTokens: nextMaxTokens,
-        warnTokens: nextWarnTokens,
-        maxDeadlockWakeups: patch.limits.maxDeadlockWakeups ?? this.limits.maxDeadlockWakeups,
-      };
-      for (const [key, value] of Object.entries(candidate)) {
-        const minimum = key === 'maxConcurrent' ? 1 : 0;
-        if (!Number.isFinite(value) || !Number.isInteger(value) || value < minimum) {
-          throw new Error(`Invalid runtime limit ${key}: ${value}`);
-        }
-      }
-      Object.assign(this.limits, candidate);
+      Object.assign(this.limits, mergeRuntimeLimits(this.limits, patch.limits));
       const used = this.budgetTokens();
       this.tokensExhausted = this.limits.maxTokens > 0 && used >= this.limits.maxTokens;
       this.tokenWarned = this.limits.warnTokens > 0 && used >= this.limits.warnTokens;
@@ -723,35 +661,7 @@ export class Runtime implements RuntimePort {
   }
 
   private mergedGate(): AcceptanceGate | undefined {
-    if (this.gatesByOwner.size === 0) return undefined;
-    if (this.gatesByOwner.size === 1) {
-      const only = this.gatesByOwner.values().next().value!;
-      return structuredClone(only);
-    }
-    const requiredFiles: string[] = [];
-    const forbiddenPatterns: string[] = [];
-    const protectedPaths: string[] = [];
-    const protectedDigests: Record<string, string> = {};
-    const commands: string[] = [];
-    const ordered = this.gatesByOwner.has(this.root)
-      ? [this.gatesByOwner.get(this.root)!, ...[...this.gatesByOwner.entries()].filter(([k]) => k !== this.root).map(([, g]) => g)]
-      : [...this.gatesByOwner.values()];
-    for (const g of ordered) {
-      for (const f of g.requiredFiles ?? []) if (!requiredFiles.includes(f)) requiredFiles.push(f);
-      for (const p of g.forbiddenPatterns ?? []) if (!forbiddenPatterns.includes(p)) forbiddenPatterns.push(p);
-      for (const p of g.protectedPaths ?? []) if (!protectedPaths.includes(p)) protectedPaths.push(p);
-      for (const [rel, hash] of Object.entries(g.protectedDigests ?? {})) {
-        if (!(rel in protectedDigests)) protectedDigests[rel] = hash;
-      }
-      if (g.command && !commands.includes(g.command)) commands.push(g.command);
-    }
-    return {
-      ...(requiredFiles.length ? { requiredFiles } : {}),
-      ...(forbiddenPatterns.length ? { forbiddenPatterns } : {}),
-      ...(protectedPaths.length ? { protectedPaths } : {}),
-      ...(Object.keys(protectedDigests).length ? { protectedDigests } : {}),
-      ...(commands.length ? { command: commands.join(' && ') } : {}),
-    };
+    return mergeAcceptanceGates(this.gatesByOwner, this.root);
   }
 
   getGate(): AcceptanceGate | undefined {
@@ -759,8 +669,7 @@ export class Runtime implements RuntimePort {
   }
 
   private assertCanOwnGate(actorId: string, actor: Actor): void {
-    const canOwnGate = actorId === this.root || actor.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
-    if (!canOwnGate) {
+    if (!canActorOwnGate(actorId, actor, this.root)) {
       throw new Error('Only a delegating supervisor (delegable org.complete) may set or clear the acceptance gate');
     }
   }
@@ -772,18 +681,10 @@ export class Runtime implements RuntimePort {
     } else {
       this.gatesByOwner.set(actorId, structuredClone(gate));
     }
-    const effective = this.mergedGate();
     this.emit({
       type: 'gate.set',
       minionId: actorId,
-      data: effective
-        ? {
-            ...(effective.requiredFiles?.length ? { requiredFiles: effective.requiredFiles } : {}),
-            ...(effective.forbiddenPatterns?.length ? { forbiddenPatterns: effective.forbiddenPatterns } : {}),
-            ...(effective.protectedPaths?.length ? { protectedPaths: effective.protectedPaths } : {}),
-            ...(effective.command ? { command: effective.command } : {}),
-          }
-        : { cleared: true },
+      data: gateEventData(this.mergedGate()),
     });
   }
 
@@ -918,161 +819,7 @@ export class Runtime implements RuntimePort {
       ? snapshot.limits as RuntimeLimits
       : {};
     const runtime = new Runtime({ ...options, limits: { ...savedLimits, ...options.limits } });
-    runtime.root = snapshot.rootId;
-    const minions = snapshot.minions as Minion[];
-    let maxMinionNum = -1;
-    const savedReplies = (snapshot.lastReplies && typeof snapshot.lastReplies === 'object' && !Array.isArray(snapshot.lastReplies))
-      ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; recipients?: string[]; yieldReason?: string }>
-      : undefined;
-    for (const raw of minions) {
-      const idMatch = raw.id.match(/^minion-(\d+)$/);
-      if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
-      const expandedCaps = runtime.registry.expandGrants(raw.capabilities);
-      runtime.registry.validate(expandedCaps);
-      const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
-      const minion: Minion = {
-        ...structuredClone(raw),
-        capabilities: expandedCaps,
-        status,
-        history: structuredClone(raw.history ?? []),
-      };
-      const savedReply = savedReplies?.[minion.id];
-      const actor: Actor = {
-        minion,
-        revision: 0,
-        suspended: status === 'failed',
-        lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
-        ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
-        ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),
-        // Old snapshots only recorded a global delivered bit; don't replay consumed replies.
-        replyRecipients: Array.isArray(savedReply?.recipients) ? new Set(savedReply.recipients)
-          : savedReply?.delivered === false ? new Set() : undefined,
-      };
-      runtime.actors.set(minion.id, actor);
-      if (status !== 'retired') runtime.mail.add(minion.id);
-      runtime.actorUsage.set(minion.id, zeroUsage());
-    }
-    // Restore bidirectional mailbox links among live minions (and external "user" endpoint).
-    for (const raw of minions) {
-      const actor = runtime.actors.get(raw.id);
-      if (!actor || actor.minion.status === 'retired') continue;
-      for (const peerId of raw.contacts ?? []) {
-        if (peerId === USER_CONTACT_ID) {
-          runtime.mail.connect(raw.id, USER_CONTACT_ID);
-          continue;
-        }
-        const peer = runtime.actors.get(peerId);
-        if (peer && peer.minion.status !== 'retired') runtime.mail.connect(raw.id, peerId);
-      }
-    }
-    if (runtime.root && runtime.actors.get(runtime.root)?.minion.status !== 'retired' && !runtime.mail.connected(runtime.root, USER_CONTACT_ID)) {
-      runtime.mail.connect(runtime.root, USER_CONTACT_ID);
-    }
-    // Restore queued messages if present (full mailboxQueues preferred; fallback ignores clipped preview).
-    let maxMsgNum = -1;
-    if (snapshot.mailboxes && typeof snapshot.mailboxes === 'object' && !Array.isArray(snapshot.mailboxes)) {
-      for (const [id, list] of Object.entries(snapshot.mailboxes as Record<string, unknown>)) {
-        const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || !Array.isArray(list)) continue;
-        for (const msg of list as Message[]) {
-          const mMatch = msg.id?.match(/^message-(\d+)$/);
-          if (mMatch) maxMsgNum = Math.max(maxMsgNum, Number(mMatch[1]));
-          runtime.mail.enqueue(structuredClone(msg));
-          if (actor.minion.status === 'idle') actor.minion.status = 'queued';
-        }
-      }
-    }
-    // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
-    if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
-      for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
-        const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || !rawWait || typeof rawWait !== 'object') continue;
-        const wf = Array.isArray(rawWait.waitingFor)
-          ? rawWait.waitingFor.filter((x): x is string => typeof x === 'string' && runtime.actors.has(x) && runtime.actors.get(x)!.minion.status !== 'retired')
-          : [];
-        if (!wf.length) continue;
-        actor.waitingFor = new Set(wf);
-        actor.waitTargets = Array.isArray(rawWait.waitTargets)
-          ? rawWait.waitTargets.filter((x): x is string => typeof x === 'string')
-          : [...wf];
-        actor.waitReported = new Set(
-          Array.isArray(rawWait.waitReported) ? rawWait.waitReported.filter((x): x is string => typeof x === 'string') : [],
-        );
-        actor.waitMode = rawWait.waitMode === 'any' ? 'any' : undefined;
-        actor.minion.status = 'waiting';
-      }
-    }
-    if (snapshot.acceptanceGatesByOwner && typeof snapshot.acceptanceGatesByOwner === 'object' && !Array.isArray(snapshot.acceptanceGatesByOwner)) {
-      for (const [ownerId, g] of Object.entries(snapshot.acceptanceGatesByOwner as Record<string, unknown>)) {
-        if (g && typeof g === 'object' && !Array.isArray(g)) {
-          runtime.gatesByOwner.set(ownerId, structuredClone(g as AcceptanceGate));
-        }
-      }
-    } else if (snapshot.acceptanceGate && typeof snapshot.acceptanceGate === 'object' && !Array.isArray(snapshot.acceptanceGate)) {
-      runtime.gatesByOwner.set(runtime.root, structuredClone(snapshot.acceptanceGate as AcceptanceGate));
-    }
-    runtime.nextId = typeof snapshot.nextId === 'number' ? Math.max(snapshot.nextId, maxMinionNum + 1) : maxMinionNum + 1;
-    runtime.nextMessage = typeof snapshot.nextMessage === 'number' ? Math.max(snapshot.nextMessage, maxMsgNum + 1) : maxMsgNum + 1;
-    if (typeof snapshot.turns === 'number' && Number.isSafeInteger(snapshot.turns) && snapshot.turns >= 0) runtime.turns = snapshot.turns;
-    if (typeof snapshot.deadlockWakeups === 'number' && Number.isSafeInteger(snapshot.deadlockWakeups)) runtime.deadlockWakeups = snapshot.deadlockWakeups;
-    if (snapshot.usage && typeof snapshot.usage === 'object') {
-      const u = snapshot.usage as Partial<Usage>;
-      runtime.usage.inputTokens = u.inputTokens ?? 0;
-      runtime.usage.outputTokens = u.outputTokens ?? 0;
-      runtime.usage.totalTokens = u.totalTokens ?? 0;
-      if (typeof u.cachedInputTokens === 'number') runtime.usage.cachedInputTokens = u.cachedInputTokens;
-      if (typeof u.cacheWriteInputTokens === 'number') runtime.usage.cacheWriteInputTokens = u.cacheWriteInputTokens;
-      if (typeof u.reasoningTokens === 'number') runtime.usage.reasoningTokens = u.reasoningTokens;
-    }
-    if (snapshot.usageByMinion && typeof snapshot.usageByMinion === 'object') {
-      for (const [id, u] of Object.entries(snapshot.usageByMinion as Record<string, Usage>)) {
-        if (runtime.actorUsage.has(id) && u) runtime.actorUsage.set(id, structuredClone(u));
-      }
-    }
-    if (snapshot.touchedByMinion && typeof snapshot.touchedByMinion === 'object' && !Array.isArray(snapshot.touchedByMinion)) {
-      for (const [id, list] of Object.entries(snapshot.touchedByMinion as Record<string, unknown>)) {
-        if (!runtime.actors.has(id) || !Array.isArray(list)) continue;
-        const files = list.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()));
-        if (files.length) runtime.priorTouched.set(id, new Set(files));
-      }
-    }
-    const status = snapshot.status;
-    runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
-    if (Array.isArray(snapshot.askingActors)) {
-      for (const id of snapshot.askingActors) {
-        if (typeof id === 'string' && runtime.actors.has(id) && !runtime.askingActors.includes(id)) {
-          runtime.askingActors.push(id);
-        }
-      }
-    }
-    if (typeof snapshot.askingActor === 'string') {
-      runtime.askingActor = snapshot.askingActor;
-      if (!runtime.askingActors.includes(snapshot.askingActor)) runtime.askingActors.unshift(snapshot.askingActor);
-    } else if (runtime.askingActors.length) {
-      runtime.askingActor = runtime.askingActors[0];
-    }
-    if (runtime.phase === 'waiting') {
-      for (const askerId of runtime.askingActors) {
-        const asking = runtime.actors.get(askerId);
-        if (asking && asking.minion.status !== 'retired') asking.minion.status = 'waiting';
-      }
-    }
-    if (typeof snapshot.goal === 'string') runtime.goal = snapshot.goal;
-    if (typeof snapshot.question === 'string') runtime.question = snapshot.question;
-    if (typeof snapshot.output === 'string') runtime.output = snapshot.output;
-    if (typeof snapshot.reason === 'string') runtime.reason = snapshot.reason;
-    if (typeof snapshot.lastUserResponder === 'string' && runtime.actors.has(snapshot.lastUserResponder)) {
-      runtime.lastUserResponder = snapshot.lastUserResponder;
-    }
-    if (Array.isArray(snapshot.userMessages)) {
-      runtime.userMessages = structuredClone(snapshot.userMessages as typeof runtime.userMessages);
-    }
-    if (Array.isArray(snapshot.interrupted)) {
-      for (const id of snapshot.interrupted) if (typeof id === 'string') runtime.interrupted.add(id);
-    }
-    const usedBudget = runtime.budgetTokens();
-    runtime.tokensExhausted = runtime.limits.maxTokens > 0 && usedBudget >= runtime.limits.maxTokens;
-    runtime.tokenWarned = runtime.limits.warnTokens > 0 && usedBudget >= runtime.limits.warnTokens;
+    restoreRuntimeState(runtime as unknown as RuntimeHydrationState, snapshot);
     return runtime;
   }
 
@@ -1355,85 +1102,37 @@ export class Runtime implements RuntimePort {
           if (text !== undefined) actor.minion.note = clip(text, 240);
           runtime.changed();
         },
-        teamSummary: (): string | undefined => {
-          if (!actor.minion.capabilities.some(g => isOrgCap(this.registry.resolveName(g.name)))) return undefined;
-          const peers = [...runtime.actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
-          if (!peers.length) return undefined;
-          // Keep local dependencies visible even when a later team joins a large run.
-          const visible = peers.length <= 12 ? peers : [
-            ...peers.filter(p => p.waitingFor?.has(id)),
-            ...peers.filter(p => !p.waitingFor?.has(id) && runtime.mail.connected(id, p.minion.id)),
-            ...peers.filter(p => !p.waitingFor?.has(id) && !runtime.mail.connected(id, p.minion.id)),
-          ].slice(0, 12);
-          const items = visible.map(other => {
-            const { minion } = other;
-            const pending = runtime.mail.pending(minion.id);
-            const parts: string[] = [minion.status];
-            if (other.waitingFor?.size) {
-              const waitNames = [...other.waitingFor]
-                .slice(0, 3)
-                .map(wid => clip(runtime.actors.get(wid)?.minion.name ?? wid, 20));
-              parts.push(`waiting:${waitNames.join('+')}${other.waitingFor.size > 3 ? `+${other.waitingFor.size - 3}` : ''}`);
-            }
-            if (pending) parts.push(`${pending} queued`);
-            if (minion.id !== runtime.root && (runtime.mail.connected(minion.id, USER_CONTACT_ID) || minion.capabilities.some(g => g.name === 'org.complete'))) {
-              parts.push('user-contact');
-            }
-            if (runtime.mail.connected(id, minion.id)) {
-              parts.push(minion.capabilities.some(g => runtime.registry.resolveName(g.name) === 'send') ? 'contact' : 'contact:no-send');
-            }
-            if (minion.writablePaths?.length) {
-              parts.push(`scope: ${minion.writablePaths.slice(0, 2).join(', ')}${minion.writablePaths.length > 2 ? ` +${minion.writablePaths.length - 2}` : ''}`);
-            }
-            const files = runtime.filesOf(minion.id);
-            if (files.length) parts.push(`files: ${files.slice(0, 3).join(', ')}${files.length > 3 ? ` +${files.length - 3}` : ''}`);
-            return `${minion.id} "${clip(minion.name, 30)}" (${parts.join(', ')})`;
-          });
-          if (peers.length > 12) items.push(`+${peers.length - 12} more`);
-          return items.join(', ');
-        },
-        awaitedBy: (): string[] | undefined => {
-          const waiters = [...runtime.actors.values()]
-            .filter(other => other.minion.id !== id && other.minion.status !== 'retired' && other.waitingFor?.has(id))
-            .map(({ minion }) => `${minion.id} "${clip(minion.name, 30)}"`);
-          return waiters.length ? waiters : undefined;
-        },
-        capacityStatus: (): string | undefined => {
-          if (!actor.minion.capabilities.some(g => !g.deferred && (runtime.registry.resolveName(g.name) === 'spawn' || runtime.registry.resolveName(g.name) === 'spawn_team'))) return undefined;
-          const { maxConcurrent, maxMinions, maxTurns, maxTokens } = runtime.limits;
-          const limits = [`${runtime.active.size}/${maxConcurrent} concurrent slots in use (including you)`];
-          if (maxMinions) limits.push(`remaining member creations: ${Math.max(0, maxMinions - runtime.actors.size)}`);
-          if (maxTurns) limits.push(`remaining wakes: ${Math.max(0, maxTurns - runtime.turns)}`);
-          if (maxTokens && !runtime.tokenWarned) {
-            // Stable bands avoid adding an updated status to every request. Exact warnings are separate.
-            const band = Math.min(3, Math.floor(runtime.budgetTokens() * 4 / maxTokens));
-            limits.push(`${band * 25}–${(band + 1) * 25}% of ${maxTokens} weighted tokens used`);
-          }
-          return `Team capacity: ${limits.join('; ')}.`;
-        },
-        budgetStatus: (): string | undefined => {
-          if (!runtime.tokenWarned) return undefined;
-          const used = runtime.budgetTokens();
-          const max = runtime.limits.maxTokens;
-          if (max <= 0) {
-            return `Budget notice: ${used} tokens used (crossed soft warning threshold ${runtime.limits.warnTokens}; no hard token cap).`;
-          }
-          const remaining = Math.max(0, max - used);
-          const stepEst = Math.max(actorStepTokens, runtime.lastRequestTokens);
-          const isFinalCall = stepEst > 0 && remaining <= Math.ceil(stepEst * 1.5);
-          const canReplyUser = (runtime.mail.connected(id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => runtime.registry.resolveName(g.name) === 'send'))
-            || actor.minion.capabilities.some(g => g.name === 'org.complete');
-          if (isFinalCall) {
-            const urgent = canReplyUser
-              ? 'if ready to reply to the user, send your final reply to "user" via send now; for a subtask, return your summary to waiters'
-              : 'return your final summary immediately without tool calls';
-            return `Budget critical (${used}/${max} tokens used, ${remaining} left; this may be the last request): ${urgent}.`;
-          }
-          const action = canReplyUser
-            ? 'converge now and send your final reply to "user" via send when ready'
-            : 'converge now and return your final summary';
-          return `Budget critical: ${used}/${max} tokens used (${remaining} left) — ${action}.`;
-        },
+        teamSummary: (): string | undefined => buildTeamSummary({
+          actor,
+          actors: runtime.actors,
+          root: runtime.root,
+          pending: minionId => runtime.mail.pending(minionId),
+          connected: (leftId, rightId) => runtime.mail.connected(leftId, rightId),
+          resolveName: name => runtime.registry.resolveName(name),
+          filesOf: minionId => runtime.filesOf(minionId),
+        }),
+        awaitedBy: (): string[] | undefined => formatAwaitedBy(runtime.actors, id),
+        capacityStatus: (): string | undefined => capacityStatusText({
+          canSpawn: actor.minion.capabilities.some(g => !g.deferred && (runtime.registry.resolveName(g.name) === 'spawn' || runtime.registry.resolveName(g.name) === 'spawn_team')),
+          active: runtime.active.size,
+          maxConcurrent: runtime.limits.maxConcurrent,
+          maxMinions: runtime.limits.maxMinions,
+          maxTurns: runtime.limits.maxTurns,
+          maxTokens: runtime.limits.maxTokens,
+          turns: runtime.turns,
+          actorsCount: runtime.actors.size,
+          tokenWarned: runtime.tokenWarned,
+          budgetTokens: runtime.budgetTokens(),
+        }),
+        budgetStatus: (): string | undefined => runnerBudgetStatus({
+          tokenWarned: runtime.tokenWarned,
+          used: runtime.budgetTokens(),
+          warnTokens: runtime.limits.warnTokens,
+          maxTokens: runtime.limits.maxTokens,
+          stepEst: Math.max(actorStepTokens, runtime.lastRequestTokens),
+          canReplyUser: (runtime.mail.connected(id, USER_CONTACT_ID) && actor.minion.capabilities.some(g => runtime.registry.resolveName(g.name) === 'send'))
+            || actor.minion.capabilities.some(g => g.name === 'org.complete'),
+        }),
         ...(this.validModels ? { availableModels: [...this.validModels] } : {}),
         ...(this.modelHints ? { modelHints: { ...this.modelHints } } : {}),
         ...(this.availableSkills?.length ? { availableSkills: this.availableSkills.map(s => ({ ...s })) } : {}),
@@ -1539,20 +1238,11 @@ export class Runtime implements RuntimePort {
   }
 
   private isWaitingOnPeers(actor: Actor): boolean {
-    return Boolean(actor.waitingFor && actor.waitingFor.size > 0);
+    return isWaitingOnPeers(actor);
   }
   /** Settle waitFor targets that had already finished (idle, 0 queued messages) before org.configure armed the waiter. */
   private reconcileIdleWaiters(): boolean {
-    const idleTargets = new Set<string>();
-    for (const waiter of this.actors.values()) {
-      if (!waiter.waitingFor?.size) continue;
-      for (const targetId of waiter.waitingFor) {
-        const target = this.actors.get(targetId);
-        if (target && target.minion.status === 'idle' && !target.suspended && this.mail.pending(targetId) === 0) {
-          idleTargets.add(targetId);
-        }
-      }
-    }
+    const idleTargets = findIdleWaitTargets(this.actors, targetId => this.mail.pending(targetId));
     if (!idleTargets.size) return false;
     for (const targetId of idleTargets) this.notifyWaiters(targetId, 'idle');
     this.changed();
@@ -1573,43 +1263,16 @@ export class Runtime implements RuntimePort {
     return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
   }
   private formatSettledReplies(peers: Actor[], recipientId: string): string[] {
-    const summaries: string[] = [];
-    for (const peer of peers) {
-      peer.replyRecipients?.add(recipientId);
-      const body = peer.lastReply && (!peer.lastSentSummary || peer.lastReply.length >= peer.lastSentSummary.length)
-        ? peer.lastReply
-        : (peer.lastSentSummary ?? peer.lastReply ?? peer.minion.note);
-      const touched = this.formatTouched(peer.minion.id);
-      const touchedTag = touched ? ` [files touched: ${touched}]` : '';
-      const yieldTag = peer.lastYieldReason
-        ? ` [incomplete wake: paused at ${peer.lastYieldReason} — verify workspace state or message ${peer.minion.id} to continue]`
-        : '';
-      summaries.push(
-        body
-          ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
-          : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
-      );
-    }
-    return summaries;
+    return formatSettledReplies(peers, recipientId, id => this.formatTouched(id));
   }
   private formatStillActive(ids: string[]): string {
-    if (!ids.length) return '';
-    const labels = ids.map(id => {
-      const peer = this.actors.get(id);
-      return peer ? `${id} "${clip(peer.minion.name, 30)}" (${peer.minion.status})` : id;
-    });
-    return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
+    return formatStillActive(ids, this.actors);
   }
   private emitWait(actor: Actor, pending: string[]): void {
     this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending, ...(actor.waitMode ? { mode: actor.waitMode } : {}) } });
   }
   private armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
-    const pendingWait: string[] = [];
-    const earlySettled: Actor[] = [];
-    for (const target of waitActors) {
-      if ((forceAwaitNext && target.minion.status !== 'retired') || ACTIVE_WAIT_STATUSES.has(target.minion.status)) pendingWait.push(target.minion.id);
-      else earlySettled.push(target);
-    }
+    const { pendingWait, earlySettled } = planWaitTargets(waitActors, waitMode, forceAwaitNext);
     // A replacement prompt is not a report from a peer in the previous wait.
     clearWait(actor);
     if (prompt !== undefined && senderId !== undefined) this.enqueue(senderId, actor.minion.id, prompt);
@@ -1631,20 +1294,7 @@ export class Runtime implements RuntimePort {
     }
   }
   private settleWaiter(waiter: Actor, fallbackDetail?: string): void {
-    const targets = waiter.waitTargets ?? [];
-    const reported = waiter.waitReported ?? new Set<string>();
-    const mode: WaitMode = waiter.waitMode === 'any' ? 'any' : 'all';
-    const unreported = targets
-      .filter(id => !reported.has(id))
-      .map(id => this.actors.get(id))
-      .filter((peer): peer is Actor => Boolean(peer));
-    const settledPeers = unreported.filter(peer => !ACTIVE_WAIT_STATUSES.has(peer.minion.status));
-    const stillActiveIds = targets.filter(id => {
-      if (reported.has(id)) return false;
-      const peer = this.actors.get(id);
-      return Boolean(peer && ACTIVE_WAIT_STATUSES.has(peer.minion.status));
-    });
-    const settledBy = [...new Set([...reported, ...settledPeers.map(peer => peer.minion.id)])];
+    const { mode, settledPeers, stillActiveIds, settledBy } = computeSettlement(waiter, this.actors);
     clearWait(waiter);
     if (waiter.minion.status === 'retired' || waiter.suspended) return;
     this.emit({
@@ -1712,18 +1362,7 @@ export class Runtime implements RuntimePort {
   }
   /** Compact member summary so a deadlock notice is actionable without an extra org.list request. */
   private roster(): string {
-    const members = [...this.actors.values()].filter(actor => actor.minion.id !== this.root && actor.minion.status !== 'retired');
-    if (!members.length) return '';
-    const lines = members.slice(0, 20).map(({ minion, suspended, waitingFor, lastYieldReason }) => {
-      const pending = this.mail.pending(minion.id);
-      const waitingInfo = waitingFor?.size ? `waiting on [${[...waitingFor].join(', ')}]` : '';
-      const yieldInfo = lastYieldReason ? `paused (${lastYieldReason})` : '';
-      const replyInfo = minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet';
-      const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
-      return `- ${minion.id} "${clip(minion.name, 40)}" ${minion.status}${pending ? `, ${pending} queued` : ''}; ${detail}`;
-    });
-    if (members.length > 20) lines.push(`- ... ${members.length - 20} more (members)`);
-    return `\nMembers:\n${lines.join('\n')}`;
+    return rosterText({ actors: this.actors, root: this.root, pending: minionId => this.mail.pending(minionId) });
   }
   private deadLetter(message: Message, reason: string): void {
     this.deadLetters.push({ message: structuredClone(message), reason });
@@ -1825,27 +1464,7 @@ export class Runtime implements RuntimePort {
     return target;
   }
   private validateSpec(spec: MinionSpec): void {
-    if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {
-      throw new Error('Minion requires a name, model and instructions');
-    }
-    if (spec.name.trim().toLowerCase() === USER_CONTACT_ID) {
-      throw new Error(`Minion name "${USER_CONTACT_ID}" is reserved for the external user contact`);
-    }
-    if (spec.brief !== undefined && typeof spec.brief !== 'string') {
-      throw new Error('Minion brief must be a string');
-    }
-    if (spec.writablePaths !== undefined) {
-      if (!Array.isArray(spec.writablePaths) || spec.writablePaths.some(p => typeof p !== 'string' || !p.trim())) {
-        throw new Error('Minion writablePaths must be an array of nonempty strings');
-      }
-    }
-    if (spec.waitMode !== undefined && spec.waitMode !== 'all' && spec.waitMode !== 'any') {
-      throw new Error(`Invalid waitMode "${String(spec.waitMode)}"; expected "all" or "any"`);
-    }
-    if (this.validModels && !this.validModels.has(spec.model)) {
-      throw new Error(`Unknown model alias "${spec.model}". Configured aliases: ${[...this.validModels].join(', ')}`);
-    }
-    this.registry.validate(spec.capabilities);
+    validateMinionSpec(spec, { registry: this.registry, validModels: this.validModels });
   }
   private isWaiting(): boolean { return this.phase === 'waiting'; }
   private assertRunning(): void {
@@ -1888,35 +1507,18 @@ export class Runtime implements RuntimePort {
   private abortActive(reason: string): void {
     for (const actor of this.actors.values()) actor.controller?.abort(reason);
   }
-  /** Provider KV-cached input tokens cost ~0.1x and near-zero prefill compute; weight at 0.2x so warm multi-turn / prefix-cached teams are not penalized as uncached tokens while still bounding loops. */
-  private static readonly CACHED_TOKEN_WEIGHT = 0.2;
   private budgetTokensOf(usage: Usage): number {
-    const total = Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 ? usage.totalTokens : 0;
-    const rawCached = typeof usage.cachedInputTokens === 'number' && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens > 0
-      ? usage.cachedInputTokens
-      : 0;
-    const cached = Math.min(rawCached, usage.inputTokens > 0 ? usage.inputTokens : total);
-    if (cached <= 0) return total;
-    return Math.max(0, total - cached) + Math.ceil(cached * Runtime.CACHED_TOKEN_WEIGHT);
+    return budgetTokensOf(usage);
   }
   private budgetTokens(): number {
-    return this.budgetTokensOf(this.usage);
+    return budgetTokensOf(this.usage);
   }
   private addUsage(id: string, usage: Usage): void {
     const actor = this.actorUsage.get(id)!;
-    const stepBudget = this.budgetTokensOf(usage);
+    const stepBudget = budgetTokensOf(usage);
     if (Number.isFinite(stepBudget) && stepBudget > 0) this.lastRequestTokens = stepBudget;
-    for (const key of ['inputTokens', 'outputTokens', 'totalTokens'] as const) {
-      const amount = usage[key];
-      if (Number.isFinite(amount) && amount >= 0) { this.usage[key] += amount; actor[key] += amount; }
-    }
-    for (const key of ['cachedInputTokens', 'cacheWriteInputTokens', 'reasoningTokens'] as const) {
-      const amount = usage[key];
-      if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) {
-        this.usage[key] = (this.usage[key] ?? 0) + amount;
-        actor[key] = (actor[key] ?? 0) + amount;
-      }
-    }
+    addUsageTo(this.usage, usage);
+    addUsageTo(actor, usage);
     this.checkBudget();
   }
   /** Soft token limit: warn the initial minion once, then drain at the limit instead of aborting in-flight steps. */
@@ -1960,11 +1562,7 @@ export class Runtime implements RuntimePort {
           ? delegatedDeliverers
           : (rootActor && rootActor.minion.status !== 'retired' ? [rootActor] : []);
         const deliveryIds = new Set(deliveryTargets.map(actor => actor.minion.id));
-        const notice = maxTokens <= 0
-          ? `Token budget notice: ${used} tokens used (crossed soft warning threshold ${warnTokens}; no hard token cap). Converge cleanly when ready.`
-          : critical
-            ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${this.lastRequestTokens}). Your next request is likely the FINAL model call before stop — send your final reply to "user" via send IN THIS SAME REPLY.`
-            : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now and send your final reply to "user" via send.`;
+        const notice = delivererBudgetNotice({ used, warnTokens, maxTokens, remaining, lastRequestTokens: this.lastRequestTokens, critical });
         for (const deliverer of deliveryTargets) {
           // If the deliverer is currently awaiting active peers, queue the notice without waking it prematurely;
           // active workers below are alerted immediately and the deliverer will see this notice the moment they settle.
@@ -1981,9 +1579,7 @@ export class Runtime implements RuntimePort {
             const action = isAwaited || !hasSend
               ? 'reply concisely without tool calls to finish this wake'
               : 'report your result via send with yield:true';
-            const workerNotice = maxTokens > 0
-              ? `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`
-              : `Token budget notice: ${used} team tokens used (soft warning threshold ${warnTokens}). Converge cleanly and ${action}.`;
+            const workerNotice = workerBudgetNotice({ used, warnTokens, maxTokens, remaining, action });
             this.enqueue('system', actor.minion.id, workerNotice, { transientNotice: true });
           }
         }
@@ -1995,64 +1591,19 @@ export class Runtime implements RuntimePort {
     catch { /* Observability must not crash or recursively emit into the scheduler. */ }
   }
   private buildStateSnapshot(): JsonObject {
-    const preview = (message: Message) => ({ id: message.id, from: message.from, to: message.to, content: clip(message.content, 300) });
-    const queued = [...this.actors.keys()].flatMap(id => this.mail.peek(id)).slice(0, 100).map(preview);
-    const mailboxes = Object.fromEntries(
-      [...this.actors.keys()]
-        .map(id => [id, this.mail.peek(id)] as const)
-        .filter(([, msgs]) => msgs.length > 0),
-    );
-    const waitStates = Object.fromEntries(
-      [...this.actors.entries()]
-        .filter(([, a]) => a.waitingFor && a.waitingFor.size > 0)
-        .map(([id, a]) => [id, {
-          waitingFor: [...a.waitingFor!],
-          ...(a.waitTargets ? { waitTargets: [...a.waitTargets] } : {}),
-          ...(a.waitReported?.size ? { waitReported: [...a.waitReported] } : {}),
-          ...(a.waitMode === 'any' ? { waitMode: 'any' } : {}),
-        }]),
-    );
-    const touchedByMinion = Object.fromEntries(
-      [...this.actors.keys()]
-        .map(id => [id, this.filesOf(id)] as const)
-        .filter(([, files]) => files.length > 0),
-    );
-    const lastReplies = Object.fromEntries(
-      [...this.actors.entries()]
-        .filter(([, a]) => Boolean(a.lastReply || a.lastSentSummary || a.lastYieldReason))
-        .map(([id, a]) => [id, {
-          ...(a.lastReply ? { reply: a.lastReply } : {}),
-          ...(a.lastSentSummary ? { sentSummary: a.lastSentSummary } : {}),
-          ...(a.lastYieldReason ? { yieldReason: a.lastYieldReason } : {}),
-          delivered: !a.replyRecipients || a.replyRecipients.size > 0,
-          ...(a.replyRecipients?.size ? { recipients: [...a.replyRecipients] } : {}),
-        }]),
-    );
-    const effectiveGate = this.mergedGate();
-    const persistScopedGates = this.gatesByOwner.size > 1 || (this.gatesByOwner.size === 1 && !this.gatesByOwner.has(this.root));
-    return {
-      rootId: this.root, status: this.phase, ...(this.goal ? { goal: this.goal } : {}), minions: this.list(), turns: this.turns,
-      nextId: this.nextId, nextMessage: this.nextMessage,
-      usage: { ...this.usage }, usageByMinion: Object.fromEntries([...this.actorUsage].map(([id, usage]) => [id, { ...usage }])),
-      pendingMessages: Object.fromEntries([...this.actors.keys()].map(id => [id, this.mail.pending(id)])),
-      queuedMessages: queued,
-      ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
-      ...(Object.keys(waitStates).length ? { waitStates } : {}),
-      ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
-      ...(Object.keys(lastReplies).length ? { lastReplies } : {}),
-      ...(effectiveGate ? { acceptanceGate: effectiveGate } : {}),
-      ...(persistScopedGates ? { acceptanceGatesByOwner: Object.fromEntries([...this.gatesByOwner.entries()].map(([k, g]) => [k, structuredClone(g)])) } : {}),
-      deadLetters: this.deadLetters.map(({ message, reason }) => ({ ...preview(message), reason })),
-      limits: { ...this.limits }, budget: { tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted, budgetTokens: this.budgetTokens() },
-      deadlockWakeups: this.deadlockWakeups,
-      ...(this.askingActor ? { askingActor: this.askingActor } : {}),
-      ...(this.askingActors.length > 1 ? { askingActors: [...this.askingActors] } : {}),
-      ...(this.interrupted.size ? { interrupted: [...this.interrupted] } : {}),
-      ...(this.lastUserResponder ? { lastUserResponder: this.lastUserResponder } : {}),
-      ...(this.userMessages.length ? { userMessages: structuredClone(this.userMessages) } : {}),
+    return buildRuntimeStateSnapshot({
+      root: this.root, status: this.phase, goal: this.goal, minions: this.list(),
+      turns: this.turns, nextId: this.nextId, nextMessage: this.nextMessage,
+      usage: this.usage, actorUsage: this.actorUsage, mail: this.mail, actors: this.actors,
+      filesOf: id => this.filesOf(id), gatesByOwner: this.gatesByOwner, effectiveGate: this.mergedGate(),
+      deadLetters: this.deadLetters, limits: this.limits, tokenWarned: this.tokenWarned,
+      tokensExhausted: this.tokensExhausted, budgetTokens: this.budgetTokens(), deadlockWakeups: this.deadlockWakeups,
+      askingActor: this.askingActor, askingActors: this.askingActors, interrupted: this.interrupted,
+      lastUserResponder: this.lastUserResponder, userMessages: this.userMessages,
       output: this.output, question: this.question, reason: this.reason,
-    };
+    });
   }
+
   /** Coalesce bursts of synchronous/in-flight state mutations so only the latest snapshot is serialized & flushed. */
   private changed(): void {
     if (!this.options.persistState) return;

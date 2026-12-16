@@ -1,0 +1,80 @@
+import type {
+  JsonObject, ModelConfig, ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta,
+} from '../../../core/types/index.js';
+import type { ProtocolSseAccumulator } from './shared.js';
+export { normalizeModelProtocol, SUPPORTED_MODEL_PROTOCOLS } from '../model-protocol.js';
+export {
+  ModelRequestError, NON_RETRYABLE_BODY, applyProtocolHeaders, assertNoProviderError, buildWireMaps,
+  classifyHttpErrorKind, isObject, redactSecrets, resolveProtocolEndpoint, retryableStatus,
+  type ProtocolSseAccumulator,
+} from './shared.js';
+import { buildOpenAIResponsesBody, createResponsesSseAccumulator, parseOpenAIResponsesPayload } from './responses.js';
+import { anthropicOutputLimit, buildAnthropicMessagesBody, createAnthropicSseAccumulator, parseAnthropicPayload } from './anthropic.js';
+export { anthropicOutputLimit };
+import { buildGoogleGeminiBody, createGeminiSseAccumulator, parseGoogleGeminiPayload } from './gemini.js';
+import { buildOpenAIChatBody, createOpenAIChatSseAccumulator, parseOpenAIChatPayload } from './openai-chat.js';
+
+// ============================================================================
+// Unified Protocol Codec Dispatch
+// ============================================================================
+
+export function buildProtocolRequestBody(
+  protocol: ModelProtocol,
+  config: ModelConfig,
+  request: ModelRequest,
+  toWire: Map<string, string>,
+  lastUserIndex: number,
+  useStream: boolean,
+): JsonObject {
+  const effectiveThinking = config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
+    ? config.thinkingLevel
+    : undefined;
+  switch (protocol) {
+    case 'openai-chat':
+      return buildOpenAIChatBody(config, request, toWire, lastUserIndex, useStream, effectiveThinking);
+    case 'openai-responses':
+      return buildOpenAIResponsesBody(config, request, toWire, lastUserIndex, useStream, effectiveThinking);
+    case 'anthropic-messages':
+      return buildAnthropicMessagesBody(config, request, toWire, lastUserIndex, useStream, effectiveThinking);
+    case 'google-gemini':
+      return buildGoogleGeminiBody(config, request, toWire, lastUserIndex, effectiveThinking);
+  }
+}
+
+export function createProtocolSseAccumulator(
+  protocol: ModelProtocol,
+  secret?: string,
+  onFirstToken?: () => void,
+  onDelta?: (delta: ModelStreamDelta) => void,
+): ProtocolSseAccumulator {
+  switch (protocol) {
+    case 'openai-chat':
+      return createOpenAIChatSseAccumulator(secret, onFirstToken, onDelta);
+    case 'openai-responses':
+      return createResponsesSseAccumulator(secret, onFirstToken, onDelta);
+    case 'anthropic-messages':
+      return createAnthropicSseAccumulator(secret, onFirstToken, onDelta);
+    case 'google-gemini':
+      return createGeminiSseAccumulator(secret, onFirstToken, onDelta);
+  }
+}
+
+export function parseProtocolPayload(
+  protocol: ModelProtocol,
+  payload: JsonObject,
+  names: Map<string, string>,
+  attempts: number,
+  requestBytes?: number,
+  secret?: string,
+): ModelResponse {
+  switch (protocol) {
+    case 'openai-chat':
+      return parseOpenAIChatPayload(payload, names, attempts, requestBytes);
+    case 'openai-responses':
+      return parseOpenAIResponsesPayload(payload, names, attempts, requestBytes, secret);
+    case 'anthropic-messages':
+      return parseAnthropicPayload(payload, names, attempts, requestBytes, secret);
+    case 'google-gemini':
+      return parseGoogleGeminiPayload(payload, names, attempts, requestBytes, secret);
+  }
+}

@@ -1,6 +1,6 @@
 # 模型适配与 LLM 执行器参考
 
-实现：[`src/adapters/llm/index.ts`](../../src/adapters/llm/index.ts)、[`src/adapters/llm/protocols.ts`](../../src/adapters/llm/protocols.ts)、[`src/runners/llm-loop/index.ts`](../../src/runners/llm-loop/index.ts)。接口类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
+实现：[`src/adapters/llm/index.ts`](../../src/adapters/llm/index.ts)、[`src/adapters/llm/protocols/`](../../src/adapters/llm/protocols/index.ts)、[`src/runners/llm-loop/index.ts`](../../src/runners/llm-loop/index.ts)（`runner.ts`/`prompt.ts`/`wire.ts`/`compact.ts`）。接口类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
 
 ---
 

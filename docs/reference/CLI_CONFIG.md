@@ -1,6 +1,6 @@
 # CLI、构建分发与配置参考
 
-实现：[`src/cli/index.ts`](../../src/cli/index.ts)、[`src/cli/config.ts`](../../src/cli/config.ts)、[`src/cli/home.ts`](../../src/cli/home.ts)。
+实现：[`src/cli/index.ts`](../../src/cli/index.ts)（组合根）、[`src/config/`](../../src/config/index.ts)（配置与环境发现）；`src/cli/config.ts` 与 `src/cli/home.ts` 为兼容 re-export shim。
 
 ---
 
