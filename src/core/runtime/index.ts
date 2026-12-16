@@ -1,5 +1,6 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
+import { assertResolvable, type WaitGraph } from './wait-graph.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
   RuntimeOptions, RuntimePort, RuntimeResult, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
@@ -52,41 +53,6 @@ function clearWait(actor: Actor): void {
   actor.waitTargets = undefined;
   actor.waitReported = undefined;
   actor.waitMode = undefined;
-}
-
-type WaitGraph = Map<string, { deps: string[]; mode?: WaitMode }>;
-
-/** Propagate reachable exits once per edge. An any-wait needs one exit; all needs every exit. */
-function assertResolvable(waits: WaitGraph): void {
-  const dependents = new Map<string, string[]>();
-  const remaining = new Map<string, number>();
-  const ready: string[] = [];
-  for (const [id, { deps, mode }] of waits) {
-    let needed = mode === 'any' ? 1 : deps.length;
-    for (const dep of deps) {
-      if (!waits.has(dep)) {
-        needed--;
-        continue;
-      }
-      const peers = dependents.get(dep);
-      if (peers) peers.push(id);
-      else dependents.set(dep, [id]);
-    }
-    if (needed > 0) remaining.set(id, needed);
-    else ready.push(id);
-  }
-  for (const id of ready) {
-    for (const peer of dependents.get(id) ?? []) {
-      const needed = remaining.get(peer);
-      if (needed === undefined) continue;
-      if (needed > 1) remaining.set(peer, needed - 1);
-      else {
-        remaining.delete(peer);
-        ready.push(peer);
-      }
-    }
-  }
-  if (remaining.size) throw new Error(`Cyclic waitFor relationship involving "${remaining.keys().next().value}"`);
 }
 
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
