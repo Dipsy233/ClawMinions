@@ -24,18 +24,18 @@ import {
   WORD_PACKS,
   renderInlineItem,
   type AvatarProvider,
-} from '../src/tui/index.js';
-import { renderInlineTranscript, runInlineApp } from '../src/tui/ui/inline.js';
-import { TelemetrySource } from '../src/tui/source/telemetry-source.js';
-import { MockSource } from '../src/tui/source/mock-source.js';
-import { buildForest, flattenForest, traceWaitChain } from '../src/tui/model/tree.js';
-import { renderTopBar } from '../src/tui/ui/top-bar.js';
-import { renderSquadStrip } from '../src/tui/ui/format.js';
-import { renderChatPanel } from '../src/tui/ui/chat-panel.js';
-import { renderTreePanel } from '../src/tui/ui/tree-panel.js';
-import { FileTelemetry } from '../src/adapters/telemetry/index.js';
-import { renderStatsPanel } from '../src/tui/ui/stats-panel.js';
-import { renderExitReceipt } from '../src/tui/ui/receipt.js';
+} from '../../src/tui/index.js';
+import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
+import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
+import { MockSource } from '../../src/tui/source/mock-source.js';
+import { buildForest, flattenForest, traceWaitChain } from '../../src/tui/model/tree.js';
+import { renderTopBar } from '../../src/tui/ui/top-bar.js';
+import { renderSquadStrip } from '../../src/tui/ui/format.js';
+import { renderChatPanel } from '../../src/tui/ui/chat-panel.js';
+import { renderTreePanel } from '../../src/tui/ui/tree-panel.js';
+import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
+import { renderStatsPanel } from '../../src/tui/ui/stats-panel.js';
+import { renderExitReceipt } from '../../src/tui/ui/receipt.js';
 
 const execFileAsync = promisify(execFile);
 

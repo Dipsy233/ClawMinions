@@ -89,10 +89,15 @@ function formatBytes(bytes) {
 if (!skipCheck) {
   const tCheck = performance.now();
   process.stdout.write('\n==> [1/5] Typecheck & unit tests\n');
-  const testFiles = readdirSync(join(rootDir, 'tests'))
-    .filter(f => f.endsWith('.test.ts'))
-    .sort()
-    .map(f => join('tests', f));
+  const collectTests = dir =>
+    readdirSync(dir, { withFileTypes: true })
+      .flatMap(entry => {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) return collectTests(full);
+        return entry.name.endsWith('.test.ts') ? [full] : [];
+      })
+      .sort();
+  const testFiles = collectTests(join(rootDir, 'tests')).map(f => relative(rootDir, f));
   try {
     execFileSync(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json'], {
       cwd: rootDir,

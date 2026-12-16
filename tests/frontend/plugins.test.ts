@@ -22,10 +22,10 @@ import {
   type ClawConfig,
   type ClawPlugin,
   type ModelAdapter,
-} from '../src/index.js';
-import { BridgeSource } from '../src/tui/source/bridge-source.js';
-import { Store, stripAnsi } from '../src/tui/index.js';
-import { runInlineApp } from '../src/tui/ui/inline.js';
+} from '../../src/index.js';
+import { BridgeSource } from '../../src/tui/source/bridge-source.js';
+import { Store, stripAnsi } from '../../src/tui/index.js';
+import { runInlineApp } from '../../src/tui/ui/inline.js';
 
 const baseConfig: ClawConfig = {
   defaultModel: 'planner',

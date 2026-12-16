@@ -4,10 +4,10 @@ import { mkdtemp, readFile, readdir, writeFile, rm, mkdir, access, symlink } fro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { BoundedText, buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import { createSnapshotAdapter } from '../src/adapters/snapshot/index.js';
-import type { CapabilityContext } from '../src/core/types/index.js';
+import { BoundedText, buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { createSnapshotAdapter } from '../../src/adapters/snapshot/index.js';
+import type { CapabilityContext } from '../../src/core/types/index.js';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) { const dir = await mkdtemp(join(tmpdir(), 'claw-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
 const git = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();

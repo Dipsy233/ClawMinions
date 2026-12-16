@@ -13,13 +13,13 @@ import {
   normalizeModelProtocol,
   redactSecrets,
   resolveProtocolEndpoint,
-} from '../src/adapters/llm/index.js';
-import { FileTelemetry } from '../src/adapters/telemetry/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import { validateModelsMap } from '../src/cli/config.js';
-import { Runtime } from '../src/core/runtime/index.js';
-import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../src/runners/llm-loop/index.js';
-import type { Capability, ChatMessage, ModelAdapter, RunnerContext } from '../src/core/types/index.js';
+} from '../../src/adapters/llm/index.js';
+import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { validateModelsMap } from '../../src/config/schema.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../../src/runners/llm-loop/index.js';
+import type { Capability, ChatMessage, ModelAdapter, RunnerContext } from '../../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
   return { minion: { id: 'm0', name: 'arbitrary', instructions: 'Be useful', model: 'cheap-custom', capabilities: [], status: 'running', history: [] }, messages: [{ id: 'msg', from: 'user', to: 'm0', content: 'Read file', timestamp: new Date().toISOString() }], history: [], capabilities: [{ name: 'workspace.read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } }], workspace: process.cwd(), signal: new AbortController().signal, invoke, emit: () => {} };

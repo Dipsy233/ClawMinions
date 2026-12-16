@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Runtime, USER_CONTACT_ID } from '../src/core/runtime/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import type { JsonObject, Runner, RuntimeEvent } from '../src/core/types/index.js';
+import { Runtime, USER_CONTACT_ID } from '../../src/core/runtime/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import type { JsonObject, Runner, RuntimeEvent } from '../../src/core/types/index.js';
 
 test('user-as-contact: peer crew shares "user" contact, completes naturally on idle without cancelling peers, and routes follow-ups back to responder', async () => {
   const events: RuntimeEvent[] = [];

@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CapabilityRegistry } from '../src/core/capability/index.js';
-import { Runtime } from '../src/core/runtime/index.js';
-import { createWorkspaceCapabilities, WorkspaceTracker } from '../src/capabilities/workspace/index.js';
-import { createDiscoveryCapability, createOrgCapabilities } from '../src/capabilities/org/index.js';
-import { createSkillCapability } from '../src/capabilities/skills/index.js';
-import { LlmRunner, buildSystemPrompt } from '../src/runners/llm-loop/index.js';
-import type { CapabilityContext, ModelAdapter, ModelRequest, ModelResponse, Runner, RunnerContext, RunnerResult } from '../src/core/types/index.js';
+import { CapabilityRegistry } from '../../src/core/capability/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import { createDiscoveryCapability, createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { createSkillCapability } from '../../src/capabilities/skills/index.js';
+import { LlmRunner, buildSystemPrompt } from '../../src/runners/llm-loop/index.js';
+import type { CapabilityContext, ModelAdapter, ModelRequest, ModelResponse, Runner, RunnerContext, RunnerResult } from '../../src/core/types/index.js';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) {
   const dir = await mkdtemp(join(tmpdir(), 'claw-ergo-'));

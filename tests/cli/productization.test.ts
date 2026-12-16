@@ -22,16 +22,16 @@ import {
   parseJsonc,
   parseModelProfileObject,
   resolveSkin,
-} from '../src/index.js';
+} from '../../src/index.js';
 import {
   createStyler,
   renderMarkdownLines,
   Store,
   stripAnsi,
-} from '../src/tui/index.js';
-import { KeyParser, LineEditor } from '../src/tui/term/keys.js';
-import { BridgeSource } from '../src/tui/source/bridge-source.js';
-import { runInlineApp } from '../src/tui/ui/inline.js';
+} from '../../src/tui/index.js';
+import { KeyParser, LineEditor } from '../../src/tui/term/keys.js';
+import { BridgeSource } from '../../src/tui/source/bridge-source.js';
+import { runInlineApp } from '../../src/tui/ui/inline.js';
 
 test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config, scans models/limits/plugins/mcp/skills, and lazily checks keys', async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-home-'));

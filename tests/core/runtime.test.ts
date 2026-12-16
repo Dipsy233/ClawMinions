@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Runtime } from '../src/core/runtime/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import type { MinionSpec, Runner } from '../src/core/types/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import type { MinionSpec, Runner } from '../../src/core/types/index.js';
 const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
 const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
 const spec = (name = 'root', extra: Partial<MinionSpec> = {}): MinionSpec => ({ name, instructions: 'No predefined role', model: 'custom', capabilities: grants, initialMessage: 'begin', ...extra });
@@ -205,7 +205,7 @@ test('contact reconfiguration replaces links and lifetime minion budget survives
 });
 
 test('changing only waitMode preserves partial reports, releases immediately and never replays the initial message', async () => {
-  const events: import('../src/core/types/index.js').RuntimeEvent[] = [];
+  const events: import('../../src/core/types/index.js').RuntimeEvent[] = [];
   const runtime = new Runtime({ ...opts({ run: async () => ({}) }), telemetry: { emit: e => events.push(e) } });
   const root = await runtime.start(spec());
   const a = await runtime.spawn(root.id, spec('a'));
@@ -251,7 +251,7 @@ test('batch and live waits admit races with an exit but reject closing the last 
 });
 
 test('request-time model alias remains attributed after mid-request configuration', async () => {
-  const events: import('../src/core/types/index.js').RuntimeEvent[] = [];
+  const events: import('../../src/core/types/index.js').RuntimeEvent[] = [];
   let runtime: Runtime;
   runtime = new Runtime({ ...opts({ run: async ctx => {
     const requestedModel = ctx.minion.model;
@@ -419,7 +419,7 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
   const { mkdtemp, rm, mkdir, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { createDiscoveryCapability } = await import('../src/capabilities/org/index.js');
+  const { createDiscoveryCapability } = await import('../../src/capabilities/org/index.js');
   const dir = await mkdtemp(join(tmpdir(), 'claw-strict-org-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'docs'), { recursive: true });

@@ -244,7 +244,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
     ui: { preset: 'ocean', ascii: false },
   }), 'utf8');
 
-  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../../src/cli/index.js');
 
   const seenEvents: Array<{ type: string; data?: Record<string, unknown> }> = [];
   const seenStates: Array<Record<string, unknown>> = [];
@@ -346,7 +346,7 @@ test('multi-session switching keeps background sessions running and hydrates his
     models: { fast: { model: 'fixture', baseUrl: `http://127.0.0.1:${addr.port}/v1` } },
   }), 'utf8');
 
-  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../../src/cli/index.js');
 
   let runDirA = '';
   let runDirB = '';
@@ -430,7 +430,7 @@ test('CLI bridge forwards continueRun targetId to a completed warm member and ex
   };`);
   const configPath = join(dir, 'config.json');
   await writeFile(configPath, JSON.stringify({ defaultModel: 'fast', models: { fast: { model: 'fixture', baseUrl: 'http://127.0.0.1:1/v1' } }, snapshot: 'noop' }));
-  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../src/cli/index.js');
+  const { main } = await import(new URL(`file:///${resolve('dist/cli/index.js').replace(/\\/g, '/')}`).href) as typeof import('../../src/cli/index.js');
   const outputs: unknown[] = [];
   const code = await main(['--config', configPath, '--workspace', dir, '--plugin', pluginFile, 'boot'], {
     isTTY: true,

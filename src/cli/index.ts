@@ -22,13 +22,13 @@ import {
   type ModelProfileInfo, type ResourceStatusSummary,
 } from '../host/index.js';
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
-import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
+import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from '../config/schema.js';
 import {
   checkModelCredentials, getGlobalClawDir, getProjectClawDir, listRecentRuns, loadClawEnvironment,
   loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, migrateLegacyWorkspaceState,
   saveLimitsPatch, saveSettingsPatch,
   type DiscoveredEnvironment,
-} from './home.js';
+} from '../config/index.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
 import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
 import { parseCliArgs, hasHelpOrVersion } from './args.js';

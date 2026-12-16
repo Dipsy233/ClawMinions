@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Runtime } from '../src/core/runtime/index.js';
-import { LlmRunner } from '../src/runners/llm-loop/index.js';
-import { createOrgCapabilities } from '../src/capabilities/org/index.js';
-import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext } from '../src/core/types/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext } from '../../src/core/types/index.js';
 
 // Failure, budget and pause semantics. Names/models are arbitrary fixtures, not roles.
 // Local RuntimePort test stubs for optional pause-on-question / hard-complete Runtime methods.
@@ -12,7 +12,7 @@ const legacyRuntimePortCaps = [
     name: 'org.ask_user',
     description: 'Pause and ask user',
     parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
-    execute: async (args: JsonObject, ctx: import('../src/core/types/index.js').CapabilityContext) => {
+    execute: async (args: JsonObject, ctx: import('../../src/core/types/index.js').CapabilityContext) => {
       ctx.runtime.askUser(ctx.minionId, String(args.question ?? ''));
       return { waiting: true };
     },
@@ -21,7 +21,7 @@ const legacyRuntimePortCaps = [
     name: 'org.complete',
     description: 'Complete run',
     parameters: { type: 'object', properties: { output: { type: 'string' } }, required: ['output'] },
-    execute: async (args: JsonObject, ctx: import('../src/core/types/index.js').CapabilityContext) => {
+    execute: async (args: JsonObject, ctx: import('../../src/core/types/index.js').CapabilityContext) => {
       ctx.runtime.complete(ctx.minionId, String(args.output ?? ''));
       return { completed: true };
     },
