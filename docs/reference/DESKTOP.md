@@ -42,7 +42,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
 | 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`、`ChatComposer`、`SessionRail`、`CollapsibleTrace` |
-| 配置面板 | `ModelConfigModal`（1640 行）、`FetchedModelPickerDialog`、`CompactModal`、`Modals`、`FormSelects` |
+| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`Modals`、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`Icons`、`MarkdownText` |
 
@@ -61,7 +61,20 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 **数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
 
-**重构候选**：`ModelConfigModal`（1640 行）与 `App`（1405 行）仍是单体，改前先看文件内顶层分组注释。
+**重构候选**：`App`（1405 行）仍是单体，改前先看文件内顶层分组注释。
+
+### 模型配置模块（`components/model-form/`）
+
+`ModelConfigModal.tsx` 曾是 1640 行单体，现已按职责拆为 4 个模块：
+
+| 文件 | 行数 | 职责 |
+| :--- | ---: | :--- |
+| [`ModelConfigModal.tsx`](../../desktop/src/components/ModelConfigModal.tsx) | 362 | **编排层**：子视图切换、草稿、busy/确认状态、拉取模型缓存 |
+| [`model-form/draft.ts`](../../desktop/src/components/model-form/draft.ts) | 478 | 协议目录、选项表、草稿类型、JSON 文档 ↔ 表单的纯转换 |
+| [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 205 | 已保存配置列表与切换/编辑/复制/删除入口 |
+| [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 687 | 新建/编辑表单（基础连接、别名覆盖、全局高级选项） |
+
+**可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。
 
 ---
 

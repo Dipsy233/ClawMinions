@@ -11,7 +11,8 @@
   - **`scripts/` 按用途分组**：`build/`（编译产物）、`package/`（发行包）、`install/`、`dev/`（基准），`desktop/scripts/` 同步镜像；新增统一入口 `npm run pack -- --target=cli|release|desktop|all`；`desktop/package.json` 补 `esbuild` 依赖使子包自洽；
   - **`tests/` 按 `src/` 分层**：`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`；
   - **删除死壳**：`src/cli/config.ts` 与 `src/cli/home.ts`（纯 re-export，仅测试在用）；
-  - **拆分 `desktop/src/components/ChatPane.tsx`（1690 → 361 行）**：按职责拆为 `chat/types.ts`（共享类型与纯判定）、`chat/RoomShell.tsx`（房间骨架）、`chat/DemoRoom.tsx`（演示数据投影）、`chat/LiveRoom.tsx`（实时视图投影）、`chat/LiveAnswer.tsx`（待答输入框）。两者均返回同一个 `Conversation` 对象，新增房间类型无需改骨架；拆分后 Vite 产物 hash 与拆分前完全一致，证明渲染输出未变。
+  - **拆分 `desktop/src/components/ChatPane.tsx`（1690 → 361 行）**：按职责拆为 `chat/types.ts`（共享类型与纯判定）、`chat/RoomShell.tsx`（房间骨架）、`chat/DemoRoom.tsx`（演示数据投影）、`chat/LiveRoom.tsx`（实时视图投影）、`chat/LiveAnswer.tsx`（待答输入框）。两者均返回同一个 `Conversation` 对象，新增房间类型无需改骨架；拆分后 Vite 产物 hash 与拆分前完全一致，证明渲染输出未变；
+  - **拆分 `desktop/src/components/ModelConfigModal.tsx`（1640 → 362 行）**：按职责拆为 `model-form/draft.ts`（协议目录与 JSON↔表单纯转换，无 React 依赖）、`model-form/ProfileListView.tsx`（配置列表）、`model-form/ProfileFormView.tsx`（新建/编辑表单）。两个视图均为受控组件，草稿由编排层持有；`draft.ts` 的转换函数可直接单测。
 - **统一项目目录与运行存储治理**：
   - 项目运行数据统一写入 `<workspace>/.clawminions/`（配置、`runs/`、`snapshots/`、`latest.json`、`ui.json`），不再生成第二个 `.claw/` 文件夹；旧 `.claw/` 在启动时自动无损迁移，冲突文件备份到 `.clawminions/.legacy/`，只读命令/桌面端兼容未迁移数据回退；
   - `resume`、等待答复与 TUI 历史会话追问复用原 `runs/<runId>/` 目录并累计 `summary.json` 账本、追加 `events.jsonl`/`run.log`，消除重复时间戳运行目录与重复历史占用；
