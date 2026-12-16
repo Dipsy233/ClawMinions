@@ -7,10 +7,11 @@
 - **仓库结构重整（面向后续接手的 Agent 与贡献者）**：
   - **抽出前端无关视图层 `src/shared/view/`**：`RunView`、`reduce*`、`Store`、`state.json` 水合从 `src/tui/model|adapter|state` 上提。此前桌面端只能通过 `@claw-tui/model/view-model` 等深路径引用终端前端内部文件，改一次 TUI 内部结构就会编译失败；现在 `src/tui/` 与 `desktop/` 统一从 `src/shared/view/index.ts` 导入（桌面端经 `@claw-view` 别名），边界单向且可校验；
   - **`src/shared/` 纳入文档体系**：新增 [docs/reference/SHARED.md](docs/reference/SHARED.md) 登记 `jsonc`/`workspace-paths`/`run-locator`/`plugin-entry` 与视图层职责，并在实现契约中新增第 4 条红线；
-  - **新增桌面端代码结构文档 [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md)**：三进程链路、NDJSON 协议、30 个前端文件分层与别名边界（此前 11k 行桌面端只有面向用户的 README）；
+  - **新增桌面端代码结构文档 [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md)**：三进程链路、NDJSON 协议、前端文件分层与别名边界（此前 11k 行桌面端只有面向用户的 README）；
   - **`scripts/` 按用途分组**：`build/`（编译产物）、`package/`（发行包）、`install/`、`dev/`（基准），`desktop/scripts/` 同步镜像；新增统一入口 `npm run pack -- --target=cli|release|desktop|all`；`desktop/package.json` 补 `esbuild` 依赖使子包自洽；
   - **`tests/` 按 `src/` 分层**：`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`；
-  - **删除死壳**：`src/cli/config.ts` 与 `src/cli/home.ts`（纯 re-export，仅测试在用）。
+  - **删除死壳**：`src/cli/config.ts` 与 `src/cli/home.ts`（纯 re-export，仅测试在用）；
+  - **拆分 `desktop/src/components/ChatPane.tsx`（1690 → 361 行）**：按职责拆为 `chat/types.ts`（共享类型与纯判定）、`chat/RoomShell.tsx`（房间骨架）、`chat/DemoRoom.tsx`（演示数据投影）、`chat/LiveRoom.tsx`（实时视图投影）、`chat/LiveAnswer.tsx`（待答输入框）。两者均返回同一个 `Conversation` 对象，新增房间类型无需改骨架；拆分后 Vite 产物 hash 与拆分前完全一致，证明渲染输出未变。
 - **统一项目目录与运行存储治理**：
   - 项目运行数据统一写入 `<workspace>/.clawminions/`（配置、`runs/`、`snapshots/`、`latest.json`、`ui.json`），不再生成第二个 `.claw/` 文件夹；旧 `.claw/` 在启动时自动无损迁移，冲突文件备份到 `.clawminions/.legacy/`，只读命令/桌面端兼容未迁移数据回退；
   - `resume`、等待答复与 TUI 历史会话追问复用原 `runs/<runId>/` 目录并累计 `summary.json` 账本、追加 `events.jsonl`/`run.log`，消除重复时间戳运行目录与重复历史占用；

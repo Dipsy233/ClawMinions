@@ -1,0 +1,128 @@
+import type React from 'react';
+import type { ConvItem, RunView } from '@claw-view';
+import type { FeedEntry } from '../../lib/chatModel';
+import type { Draft } from '../ChatComposer';
+import type {
+  AppMode,
+  LimitsConfig,
+  ModelProfileInfo,
+  PluginCommandInfo,
+  RecentRunSummary,
+  ResourceStatusSummary,
+} from '../../types/bridge';
+import type { TouchedFileEntry } from '../../lib/format';
+
+/** One scripted demo follow-up message shown in the offline demo rooms. */
+export interface DemoFollowUp {
+  t: string;
+  text: string;
+  room: string;
+  toIdx?: number;
+}
+
+/** Props accepted by {@link ChatPane}; also the contract every room renderer receives. */
+export interface ChatPaneProps {
+  mode: AppMode;
+  view: RunView;
+  room: string;
+  touchedFiles: TouchedFileEntry[];
+  frame: number;
+  nowMs: number;
+  workspacePath: string;
+  profiles: ModelProfileInfo[];
+  recentRuns: RecentRunSummary[];
+  limits: LimitsConfig;
+  resources: ResourceStatusSummary | null;
+  pluginCommands: PluginCommandInfo[];
+  tauriAvailable: boolean;
+  bridgeError?: string | null;
+  onReconnectBridge?: () => void;
+  // Demo state
+  demoStep: number;
+  demoOption: number;
+  demoOpted: number;
+  demoDraft: string;
+  demoAnswerText: string;
+  demoFollowUps: DemoFollowUp[];
+  // Handlers
+  onSelectRoom: (room: string) => void;
+  onOpenLiveFile: (path: string) => void;
+  onOpenDemoFile: (idx: number) => void;
+  onOpenPreview: () => void;
+  onSelectDemoOption: (idx: number) => void;
+  onChangeDemoDraft: (v: string) => void;
+  onSubmitDemoAnswer: () => void;
+  onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
+  // Live handlers
+  onSubmitLiveInput: (text: string, targetId?: string) => Promise<boolean>;
+  onRunSlashCommand: (cmdLine: string) => Promise<void>;
+  onReplyLiveQuestion: (answer: string) => Promise<boolean>;
+  onStopLiveRun: () => Promise<void>;
+  onResumeRun: (runIdOrDir: string) => Promise<void>;
+  onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
+  onSwitchMode: (mode: AppMode) => void;
+}
+
+/** A member row shown in a room header. */
+export interface RoomMember {
+  id: string;
+  name: string;
+  room: string;
+  working: boolean;
+  retired?: boolean;
+}
+
+/** Layout-agnostic description of one conversation surface. */
+export interface Conversation {
+  name: string;
+  subtitle: string;
+  avatar: React.ReactNode;
+  members: RoomMember[];
+  profile?: React.ReactNode;
+  pending?: string;
+  answering: boolean;
+  count: number;
+  content: React.ReactNode;
+  feedback?: React.ReactNode;
+  composer: React.ReactNode;
+}
+
+/** Per-room draft storage shared across room switches. */
+export interface DraftStore {
+  drafts: Map<string, Draft>;
+  draftKey: string;
+}
+
+export function isFileEditTool(item: ConvItem): boolean {
+  const n = (item.toolName || '').replace(/^workspace\./, '');
+  if (n === 'write' || n === 'edit') return true;
+  return /^(?:workspace\.)?(?:write|edit)\b/.test(item.text);
+}
+
+export function extractEditedFilePath(item: ConvItem): string | undefined {
+  if (!isFileEditTool(item)) return undefined;
+  if (item.toolTarget) {
+    const clean = item.toolTarget.split(':')[0]?.trim();
+    if (clean && !clean.includes(' ')) return clean;
+  }
+  const m = item.text.match(/^(?:workspace\.)?(?:write|edit)\s+([^\s:]+)/);
+  return m?.[1];
+}
+
+export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem): boolean {
+  if (!prev || prev.kind !== 'item') return false;
+  const p = prev.item;
+  if (p.kind !== curr.kind) return false;
+  if (curr.kind !== 'msg' && curr.kind !== 'user' && curr.kind !== 'notify') return false;
+  if (p.from !== curr.from || p.to !== curr.to) return false;
+  return Math.abs(curr.at - p.at) <= 120_000;
+}
+
+export const clock = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/** Re-exported so room renderers and tests can reach the view model through one entry. */
+export type { RunView, ConvItem, FeedEntry };

@@ -24,7 +24,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 ---
 
-## 2. 前端分层（`desktop/src/`，30 文件 / 约 11k 行）
+## 2. 前端分层（`desktop/src/`，35 文件 / 约 11k 行）
 
 | 层 | 文件 | 职责 |
 | :--- | :--- | :--- |
@@ -41,12 +41,27 @@ Node 桥接 (desktop/bridge/server.mjs)
 | 分组 | 组件 |
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
-| 会话与聊天 | `ChatPane`（1690 行，IM 主视图）、`ChatBubble`、`ChatComposer`、`SessionRail`、`CollapsibleTrace` |
+| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`、`ChatComposer`、`SessionRail`、`CollapsibleTrace` |
 | 配置面板 | `ModelConfigModal`（1640 行）、`FetchedModelPickerDialog`、`CompactModal`、`Modals`、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`Icons`、`MarkdownText` |
 
-**三个超大文件是已知的重构候选**（`ChatPane` 1690 / `ModelConfigModal` 1640 / `App` 1405 行）。改动它们前先看文件内的顶层函数分组注释，不要整体通读。
+### 聊天模块（`components/chat/`）
+
+`ChatPane.tsx` 曾是一个 1690 行的单体文件，现已按职责拆为 6 个模块：
+
+| 文件 | 行数 | 职责 |
+| :--- | ---: | :--- |
+| [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | 361 | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
+| [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | 128 | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
+| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 153 | 房间骨架：头部、成员筛选条、搜索条、滚动区、未读浮标 |
+| [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 743 | 离线演示数据 → `Conversation` 的纯投影 |
+| [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 531 | 实时 `RunView` → `Conversation` 的纯投影 |
+| [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 34 | 待答问题的输入框（仅持有本地草稿） |
+
+**数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
+
+**重构候选**：`ModelConfigModal`（1640 行）与 `App`（1405 行）仍是单体，改前先看文件内顶层分组注释。
 
 ---
 
