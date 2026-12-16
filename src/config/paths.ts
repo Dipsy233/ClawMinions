@@ -2,11 +2,27 @@ import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseJsonc } from '../shared/jsonc.js';
+import { workspaceStateDir } from '../shared/workspace-paths.js';
 
 export const getGlobalClawDir = (env: NodeJS.ProcessEnv = process.env): string =>
   env.CLAWMINIONS_DIR?.trim() ? resolve(env.CLAWMINIONS_DIR.trim()) : join(homedir(), '.clawminions');
 
-export const getProjectClawDir = (workspace: string): string => join(resolve(workspace), '.clawminions');
+export const getProjectClawDir = (workspace: string): string => workspaceStateDir(workspace);
+
+export {
+  LEGACY_WORKSPACE_STATE_DIR,
+  WORKSPACE_STATE_DIR,
+  legacyWorkspaceLatestFile,
+  legacyWorkspaceRunsDir,
+  legacyWorkspaceStateDir,
+  workspaceExperimentsDir,
+  workspaceLatestFile,
+  workspaceRunsDir,
+  workspaceSnapshotsDir,
+  workspaceStateDir,
+  workspaceStyleTipFile,
+  workspaceUiFile,
+} from '../shared/workspace-paths.js';
 
 export const isJsonConfigFile = (name: string): boolean => {
   const lower = name.toLowerCase();

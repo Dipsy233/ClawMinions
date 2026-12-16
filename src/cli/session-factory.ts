@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FileTelemetry } from '../adapters/telemetry/index.js';
+import { FileTelemetry, type LedgerSummary } from '../adapters/telemetry/index.js';
 import { buildWorkspaceOverview, WorkspaceTracker } from '../capabilities/workspace/index.js';
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
 import { Runtime } from '../core/runtime/index.js';
-import type { ClawConfig, ClawLimitsConfig } from '../config/index.js';
+import { pruneOldRuns, type ClawConfig, type ClawLimitsConfig } from '../config/index.js';
 import type { PluginRegistry } from '../host/index.js';
 import { LlmRunner } from '../runners/llm-loop/index.js';
 import { buildModelHints } from './prompt.js';
@@ -25,6 +25,19 @@ export interface RunSessionInitHost {
   createObserver(sessionRef: { current?: LiveSession }, logPath: string): (event: RuntimeEvent & { runId?: string }) => void;
   onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;
   onSessionCreated(session: LiveSession): void;
+  runsMaxCount?: number;
+  getProtectedRunDirectories?: () => string[];
+}
+
+async function loadSeedSummary(runDirectory: string, runId: string): Promise<LedgerSummary | undefined> {
+  try {
+    const parsed = JSON.parse(await readFile(join(runDirectory, 'summary.json'), 'utf8')) as LedgerSummary;
+    if (!parsed || typeof parsed !== 'object') return undefined;
+    if (parsed.runId && parsed.runId !== runId) return undefined;
+    return parsed;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Create a fresh (or hydrated) LiveSession with telemetry, workspace tracker, runner, runtime, and observers. */
@@ -32,13 +45,19 @@ export async function createRunSession(
   host: RunSessionInitHost,
   hydrateFrom?: JsonObject,
   resumedFrom?: string,
+  resumeTarget?: { directory: string; runId: string },
 ): Promise<LiveSession> {
   const { clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry } = host;
-  const nextRunId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
-  const nextStateDir = join(clawDirectory, 'runs', nextRunId);
+  const resumeDir = hydrateFrom && resumeTarget ? resumeTarget.directory : undefined;
+  const nextRunId = resumeDir && resumeTarget
+    ? resumeTarget.runId
+    : `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
+  const nextStateDir = resumeDir ?? join(clawDirectory, 'runs', nextRunId);
   const nextRunLogPath = join(nextStateDir, 'run.log');
+  const seedSummary = resumeDir ? await loadSeedSummary(nextStateDir, nextRunId) : undefined;
   const priorUsage = (
-    hydrateFrom
+    !seedSummary
+    && hydrateFrom
     && hydrateFrom.status !== 'completed'
     && hydrateFrom.usage
     && typeof hydrateFrom.usage === 'object'
@@ -53,11 +72,19 @@ export async function createRunSession(
     host.createObserver(sessionRef, nextRunLogPath),
     {
       runId: nextRunId,
+      ...(seedSummary ? { seedSummary } : {}),
       ...(priorUsage ? { priorUsage } : {}),
       onPersistState: state => host.onPersistState(sessionRef, state),
     },
   );
   await writeFile(join(clawDirectory, 'latest.json'), `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`, 'utf8');
+  if (!resumeDir && host.runsMaxCount !== undefined && host.runsMaxCount > 0) {
+    await pruneOldRuns(workspace, {
+      maxRuns: host.runsMaxCount,
+      keepRunIds: [nextRunId],
+      keepDirectories: [...(host.getProtectedRunDirectories?.() ?? []), nextStateDir],
+    }).catch(() => {});
+  }
 
   const workspaceTracker = new WorkspaceTracker();
   if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);

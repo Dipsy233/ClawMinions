@@ -115,7 +115,7 @@ export interface WatchTuiOptions {
 }
 
 /**
- * Watch a live/historical `.claw/runs/<runId>` directory or run the built-in `"mock"` showcase.
+ * Watch a live/historical `.clawminions/runs/<runId>` directory or run the built-in `"mock"` showcase.
  */
 export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
   const skinCfg = await loadUserSkinConfig({

@@ -219,7 +219,7 @@ export function Modals({
             <>
               {recentRuns.length === 0 ? (
                 <div className="d mono" style={{ fontSize: 12 }}>
-                  当前工作区尚无 .claw/runs 历史运行记录。
+                  当前工作区尚无 .clawminions/runs 历史运行记录。
                 </div>
               ) : (
                 recentRuns.map((r) => {

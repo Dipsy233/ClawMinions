@@ -7,6 +7,7 @@ import type { DiscoveredMcpEntry, DiscoveredPlugin } from './extensions.js';
 import { discoverMcpServers, discoverPlugins } from './extensions.js';
 import { loadMergedLimits } from './limits.js';
 import { getGlobalClawDir, getProjectClawDir, isRecord, readJsonOptional } from './paths.js';
+import { legacyWorkspaceRunsDir, workspaceRunsDir } from '../shared/workspace-paths.js';
 import { discoverModelProfiles, type ModelProfile } from './profiles.js';
 import { ensureClawHomeScaffold } from './scaffold.js';
 import { loadCompact, loadMergedSettings, type ClawSettings } from './settings.js';
@@ -128,9 +129,14 @@ async function readStateHeadMeta(statePath: string, fileSize: number): Promise<{
   };
 }
 
-/** List recent `.claw/runs/<runId>` entries in a workspace for interactive `/resume`. */
+/** List recent `.clawminions/runs/<runId>` entries (with legacy `.claw/runs` fallback) for interactive `/resume`. */
 export async function listRecentRuns(workspace: string, maxCount = 12): Promise<RecentRunSummary[]> {
-  const runsRoot = join(resolve(workspace), '.claw', 'runs');
+  const roots = [workspaceRunsDir(workspace), legacyWorkspaceRunsDir(workspace)];
+  let runsRoot = roots[0]!;
+  for (const root of roots) {
+    const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+    if (entries.length > 0) { runsRoot = root; break; }
+  }
   const entries = await readdir(runsRoot, { withFileTypes: true }).catch(() => []);
   const dirs = entries.filter(e => e.isDirectory()).map(e => e.name).sort().reverse().slice(0, maxCount * 2);
   const inspected = await Promise.all(dirs.map(async (name): Promise<RecentRunSummary | null> => {

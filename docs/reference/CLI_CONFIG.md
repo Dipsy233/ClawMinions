@@ -8,7 +8,7 @@
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/*.test.ts`（154 项） |
+| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/*.test.ts`（155 项） |
 | `npm run build` | 清 `dist/` → `tsc` → 复制 `src/prompts` → `esbuild` 单文件 `dist/bundle/clawminions.mjs` |
 | `npm run build:release` | 构建并生成免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/build.ps1`） |
@@ -40,6 +40,7 @@
    - `compact.json`：自动压缩配置（见 [COMPACT.md](../design/COMPACT.md)）。
    - `settings.json`：记录 `activeModelProfile`、`disabledPlugins`/`disabledMcp`/`disabledSkills`、`promptFile`。
    - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。
+   - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
 2. **显式单文件模式（`--config <path>`）**：仅加载指定文件（参考 [claw.config.example.json](../../claw.config.example.json)）与 `--plugin`，不扫描全局目录，确保黑盒脚本确定性。
 
 | 配置项 | 默认值 | 说明 |
@@ -50,7 +51,8 @@
 | `maxOutputChars` / `commandTimeoutMs` | `16000` / `120000` | 工作区输出截断基数与 shell 默认超时（ms） |
 | `requestTimeoutMs` / `streamIdleTimeoutMs` | `300000` / `90000` | 单次模型请求总超时与 SSE 流空闲假死超时（ms） |
 | `maxRetries` / `retryBaseDelayMs` / `maxRetryDelayMs` | `2` / `1000` / `30000` | 瞬时故障重试次数与退避上限（ms） |
-| `snapshot` / `snapshotMaxCount` | `'noop'` / `20` | 快照模式与最多保留目录数（`0` 关闭自动淘汰） |
+| `snapshot` / `snapshotMaxCount` | `'noop'` / `20` | 快照模式与 `.clawminions/snapshots` 最多保留目录数（`0` 关闭自动淘汰） |
+| `runsMaxCount` | `0`（不限） | `.clawminions/runs` 最多保留运行目录数（`0` 关闭自动淘汰；当前/受保护运行永不删除） |
 | `promptFile` | 内置 `prompts/prime.txt`（缺失回退 `DEFAULT_PRIME_PROMPT`） | `--config` 模式相对进程 cwd 解析；目录模式 `settings.json` 相对对应配置目录解析 |
 
-多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns` 对 >256 KiB 的 `state.json` 仅读取前 8 KiB 头部元数据供快速切换会话。
+多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns` 对 >256 KiB 的 `state.json` 仅读取前 8 KiB 头部元数据供快速切换会话。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。

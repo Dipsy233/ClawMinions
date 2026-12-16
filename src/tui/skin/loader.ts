@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { parseJsonc } from '../../shared/jsonc.js';
+import { workspaceUiFile } from '../../shared/workspace-paths.js';
 import type {
   AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiLayout, UiSkin, UserSkinConfig,
 } from './types.js';
@@ -155,7 +156,7 @@ export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' 
 /**
  * Load user skin configuration in priority order (lowest -> highest):
  * 1. ~/.clawminions/ui.json (user global preference)
- * 2. <workspace>/.claw/ui.json & <workspace>/.clawminions/ui.json (workspace preference)
+ * 2. <workspace>/.clawminions/ui.json (workspace preference; legacy .claw/ui.json still readable)
  * 3. inlineConfig (from claw.config.json -> "ui")
  * 4. Explicit --skin <reef|pink|yellow|green|file.json> & CLI flags
  */
@@ -173,10 +174,11 @@ export async function loadUserSkinConfig(options: {
   const globalCfg = await readJsonOptional(userUiConfigPath());
   if (globalCfg) layers.push(globalCfg as UserSkinConfig);
 
-  const wsClawUi = await readJsonOptional(join(options.workspace, '.claw', 'ui.json'));
-  if (wsClawUi) layers.push(wsClawUi as UserSkinConfig);
+  // Legacy <workspace>/.claw/ui.json remains readable until migrated; unified .clawminions wins.
+  const wsLegacyUi = await readJsonOptional(join(options.workspace, '.claw', 'ui.json'));
+  if (wsLegacyUi) layers.push(wsLegacyUi as UserSkinConfig);
 
-  const wsProjectUi = await readJsonOptional(join(options.workspace, '.clawminions', 'ui.json'));
+  const wsProjectUi = await readJsonOptional(workspaceUiFile(options.workspace));
   if (wsProjectUi) layers.push(wsProjectUi as UserSkinConfig);
 
   if (options.inlineConfig) {

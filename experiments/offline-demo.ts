@@ -10,13 +10,13 @@ import type { CapabilityGrant, Runner, RunnerContext } from '../src/core/types/i
 // These policies are deterministic fixtures, NOT production role/workflow logic.
 // They prove mechanisms offline; they say nothing about live-model task quality.
 const modes = ['single', 'dynamic', 'recursive'] as const;
-const base = resolve(process.argv[2] ?? `.claw/experiments/${new Date().toISOString().replace(/[:.]/g, '-')}`);
+const base = resolve(process.argv[2] ?? `.clawminions/experiments/${new Date().toISOString().replace(/[:.]/g, '-')}`);
 await mkdir(base, { recursive: true });
 const results = [];
 for (const mode of modes) {
   const workspace = join(base, mode);
   await mkdir(workspace, { recursive: true });
-  const telemetry = new FileTelemetry(join(workspace, '.claw'));
+  const telemetry = new FileTelemetry(join(workspace, '.clawminions', 'runs', 'demo'));
   const capabilities = [...createWorkspaceCapabilities(), ...createOrgCapabilities(createSnapshotAdapter(workspace, 'noop'))];
   let started = false;
   const received = new Set<string>();
@@ -50,7 +50,7 @@ for (const mode of modes) {
         }
       } else {
         for (const message of ctx.messages) if (message.content.startsWith('ready:')) received.add(message.from);
-        if (received.size >= (mode === 'dynamic' ? 2 : 1)) await invoke(ctx, 'send', { to: 'user', content: `${mode} collaboration finished; inspect workspace artifacts and .claw ledger.`, yield: true });
+        if (received.size >= (mode === 'dynamic' ? 2 : 1)) await invoke(ctx, 'send', { to: 'user', content: `${mode} collaboration finished; inspect workspace artifacts and .clawminions/runs/demo ledger.`, yield: true });
       }
       return {};
     },

@@ -3,7 +3,7 @@
 实现入口：[offline-demo.ts](offline-demo.ts)。用脚本化 `Runner` 驱动生产 `Runtime`、工作区/组织能力、`noop` 快照与 `FileTelemetry`（**不调 LLM，不需要 API Key**）。
 
 ```powershell
-npm run demo                          # 默认写入 .claw/experiments/<timestamp>/
+npm run demo                          # 默认写入 .clawminions/experiments/<timestamp>/
 npm run demo -- ./tmp/claw-experiment # 可指定输出目录
 ```
 

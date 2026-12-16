@@ -122,7 +122,7 @@ export interface UiSkin {
 
 /**
  * JSON-serializable & programmatic customization schema.
- * Supported in `claw.config.local.json -> "ui"`, `.claw/ui.json`, `~/.clawminions/ui.json`, or `--skin <path>`.
+ * Supported in `claw.config.local.json -> "ui"`, `.clawminions/ui.json`, `~/.clawminions/ui.json`, or `--skin <path>`.
  */
 export interface UserSkinConfig {
   /** UI language ('zh' | 'en'); default 'zh'. Display only. */

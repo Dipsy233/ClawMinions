@@ -24,6 +24,7 @@ export const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
   retryBaseDelayMs: 1_000,
   maxRetryDelayMs: 30_000,
   snapshot: 'noop',
+  runsMaxCount: 0,
 };
 
 export const EXAMPLE_LIMITS_TEXT = `{
@@ -48,7 +49,8 @@ export const EXAMPLE_LIMITS_TEXT = `{
   "maxRetries": 2,
   "retryBaseDelayMs": 1000,
   "maxRetryDelayMs": 30000,
-  "snapshot": "noop"
+  "snapshot": "noop",
+  "runsMaxCount": 0
 }
 `;
 

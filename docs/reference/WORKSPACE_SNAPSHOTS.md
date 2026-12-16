@@ -35,7 +35,7 @@
 
 - **`noop`**：仅内存生成校验 `noop-<UUID>`，不读写工作区；CLI 在 `noop` 模式下不注册 `snapshot`/`diff`/`restore` 工具。
 - **`git-shadow`**：
-  - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.claw/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 命令上限 30s、stdout 16 MiB。
+  - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.clawminions/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 命令上限 30s、stdout 16 MiB。
   - 非 Git 目录或子目录回退文件备份（`kind: 'backup'`）；按 `maxSnapshots`（默认 20，`0` 关闭）自动淘汰最旧快照目录。
   - **排除规则**：固定跳过 `.git`/`.claw`/`.clawminions`、`node_modules`/`dist`/`build`/`coverage`/`.next`/`.turbo`/`.cache`/`.venv`/`venv`/`__pycache__`/`.pytest_cache`/`.mypy_cache`、`.claw-tmp-*`、`.env*`（`.env.example` 除外）、`*.pem`/`*.key`/`*.log`/`*.tsbuildinfo`、`claw.config.local.json` 及 `exclude` 额外项。
   - **`restore(id, signal?, paths?)`**：校验 `manifest.json` 与 SHA-256 后还原；传 `paths` 时仅局部恢复指定路径，不删除工作区其他新增文件；`diff(id)` 返回最多 14,000 字符的 `A/M/D` 路径摘要。外部 shell/网络副作用不可回滚。

@@ -12,7 +12,7 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 1. **统一成员模型**：所有节点使用同一种 `Minion` 数据结构与调度器，无内置特权类。
 2. **能力平权与可转授（Capability-as-Delegation）**：执行工具与组织工具同经 `CapabilityRegistry` 鉴权；节点只能向下转授自己持有且 `delegable: true` 的能力（包括 `spawn_team`、`"user"` 联系权与 `deferred` 能力包）。
 3. **默认休眠与异步邮箱（Sleep-by-Default）**：有消息才唤醒、回复即休眠（0 Token），同成员绝不重入，不同成员按 `maxConcurrent` 并发。
-4. **共享工作区与透明账本（Artifact-First）**：成员直读/直写共享工作区（配合 `writablePaths` 写边界与 `WorkspaceTracker` CAS 防踩踏），成员间传路径/行号引用而非复抄大段文本；运行时在 `.claw/runs/<runId>/` 落盘事件与账本。
+4. **共享工作区与透明账本（Artifact-First）**：成员直读/直写共享工作区（配合 `writablePaths` 写边界与 `WorkspaceTracker` CAS 防踩踏），成员间传路径/行号引用而非复抄大段文本；运行时在 `.clawminions/runs/<runId>/` 落盘事件与账本（`resume`/追问复用同一运行目录）。
 
 ---
 
@@ -42,9 +42,9 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 | 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |
 | 终端界面（`inline`/`dashboard`）、`/` 命令、皮肤 | [docs/reference/TUI.md](docs/reference/TUI.md) |
 | CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
-| `.claw/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
+| `.clawminions/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | `ClawPluginAPI`、MCP 桥接、`SKILL.md` 扩展 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
-| 测试覆盖清单（154 项 + 3 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
+| 测试覆盖清单（155 项 + 3 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
 | Tauri v2 + React 19 桌面端前端与桥接 | [desktop/README.md](desktop/README.md) |
 
 ---
@@ -56,7 +56,7 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 3. **验证命令**（修改后必跑）：
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 154 项单元测试
+npm run check                                           # tsc 类型检查（src/）+ 155 项单元测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归（改 desktop/ 或 runtime 时必跑）

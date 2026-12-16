@@ -61,9 +61,9 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 154 unit tests
+npm run check    # Run TypeScript typecheck + 155 unit tests
 npm run build    # Compile dist/ and single-file bundle
-npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
+npm run demo     # Run offline deterministic demo (no API key required; writes to .clawminions/experiments/)
 ```
 
 ### Option C: Build Standalone Distributable Package
@@ -135,7 +135,7 @@ clawminions trace latest --html report.html
 
 Inside the interactive TUI, type `/` to open the command palette (`/model`, `/budget`, `/stop`, `/new`, `/resume`, `/plugins`, `/mcp`, `/skills`, `/reload`, `/trace`, `/style` (`ship` / `plain`), `/language` (`en` / `zh`), `/theme`, etc.).
 
-Each run records structured events (`events.jsonl`), human-readable logs (`run.log`), checkpoint state (`state.json`), and aggregated metrics (`summary.json`) under `<workspace>/.claw/runs/<runId>/`.
+Each run records structured events (`events.jsonl`), human-readable logs (`run.log`), checkpoint state (`state.json`), and aggregated metrics (`summary.json`) under `<workspace>/.clawminions/runs/<runId>/`.
 
 ---
 

@@ -1,5 +1,6 @@
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { workspaceStyleTipFile } from '../../shared/workspace-paths.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { RunSource } from '../source/types.js';
 import type { ConvItem, RunView } from '../model/view-model.js';
@@ -220,10 +221,11 @@ export function renderInlineTranscript(v: RunView, skin: UiSkin, st: Styler, wid
 }
 
 export async function shouldShowStyleTip(workspace: string): Promise<boolean> {
-  const marker = join(workspace, '.claw', '.style-tip');
-  if (await stat(marker).catch(() => undefined)) return false;
+  const marker = workspaceStyleTipFile(workspace);
+  const legacyMarker = join(workspace, '.claw', '.style-tip');
+  if (await stat(marker).catch(() => undefined) || await stat(legacyMarker).catch(() => undefined)) return false;
   try {
-    await mkdir(join(workspace, '.claw'), { recursive: true });
+    await mkdir(dirname(marker), { recursive: true });
     await writeFile(marker, new Date().toISOString() + '\n', 'utf8');
   } catch { /* read-only workspace: show the tip every time */ }
   return true;

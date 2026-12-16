@@ -201,11 +201,11 @@ test('atomic workspace writes clean up temp files and zero-copy git-shadow prese
   await new Promise(resolve => setTimeout(resolve, 15));
   const s3 = await adapter.capture('third');
 
-  // Verify zero duplicate file-* backups inside .claw/snapshots/<s3> when workspace is a Git root!
-  const snapFiles = await readdir(join(dir, '.claw', 'snapshots', s3));
+  // Verify zero duplicate file-* backups inside .clawminions/snapshots/<s3> when workspace is a Git root!
+  const snapFiles = await readdir(join(dir, '.clawminions', 'snapshots', s3));
   assert.deepEqual(snapFiles, ['manifest.json'], 'git-shadow in Git root must store only manifest.json without duplicate file-* copies');
   // Verify maxSnapshots:2 pruned oldest snapshot s1 while keeping s2 and s3!
-  const retained = (await readdir(join(dir, '.claw', 'snapshots'))).sort();
+  const retained = (await readdir(join(dir, '.clawminions', 'snapshots'))).sort();
   assert.deepEqual(retained, [s2, s3].sort());
 
   // Mutate tracked CRLF file and excluded custom-cache, then restore s3

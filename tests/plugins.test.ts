@@ -208,7 +208,7 @@ test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --
   assert.match(cliOut, /MOD:architect/);
   assert.match(cliOut, /310 tokens \(cached 160 71%\/62%\) \| cost - \| 1 minion/);
 
-  const latest = JSON.parse(await readFile(join(ws, '.claw', 'latest.json'), 'utf8')) as { directory: string };
+  const latest = JSON.parse(await readFile(join(ws, '.clawminions', 'latest.json'), 'utf8')) as { directory: string };
   const summary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
   assert.equal(summary.pricingConfigured, false);
   assert.equal(summary.estimatedCost, null);

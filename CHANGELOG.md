@@ -2,6 +2,13 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x` / `v0.1.x`）。
 
+## Unreleased
+
+- **统一项目目录与运行存储治理**：
+  - 项目运行数据统一写入 `<workspace>/.clawminions/`（配置、`runs/`、`snapshots/`、`latest.json`、`ui.json`），不再生成第二个 `.claw/` 文件夹；旧 `.claw/` 在启动时自动无损迁移，冲突文件备份到 `.clawminions/.legacy/`，只读命令/桌面端兼容未迁移数据回退；
+  - `resume`、等待答复与 TUI 历史会话追问复用原 `runs/<runId>/` 目录并累计 `summary.json` 账本、追加 `events.jsonl`/`run.log`，消除重复时间戳运行目录与重复历史占用；
+  - 新增可选 `runsMaxCount`（默认 `0` 关闭）自动清理最旧非活动运行目录，启用时保留当前/受保护会话。
+
 ## 0.1.0 (2026-12-05)
 
 - **双层配置中心（`~/.clawminions` + 项目 `.clawminions`）与四大扩展目录自动扫描**：

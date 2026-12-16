@@ -12,9 +12,12 @@ import {
   buildSystemPrompt,
   createSkillCapability,
   ensureClawHomeScaffold,
+  listRecentRuns,
   loadClawEnvironment,
   loadConfig,
   main,
+  migrateLegacyWorkspaceState,
+  pruneOldRuns,
   OpenAIAdapter,
   parseJsonc,
   parseModelProfileObject,
@@ -284,8 +287,8 @@ Always include an Overview section.
   const cliPromise = main(['--workspace', workspace], {
     isTTY: true,
     tui: async bridge => {
-      // Verify no .claw/runs directory was created yet on zero-arg standby entry!
-      await assert.rejects(access(join(workspace, '.claw', 'runs')));
+      // Verify no .clawminions/runs directory was created yet on zero-arg standby entry!
+      await assert.rejects(access(join(workspace, '.clawminions', 'runs')));
       const source = new BridgeSource(bridge);
       storeRef = new Store(source.prices, 0);
       const skin = resolveSkin({ language: 'en', style: 'plain' }, { WT_SESSION: '1', NO_COLOR: '1' });
@@ -583,4 +586,46 @@ test('profile and single-file config inherit top-level apiKey/baseUrl/protocol/h
     }, join(dir, 'bad.json'), 'global', {}),
     /HTTP\(S\)/,
   );
+});
+
+test('legacy .claw runtime data migrates into unified .clawminions directory and old runs prune safely', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-migrate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = join(root, 'ws');
+  const legacyRun = join(workspace, '.claw', 'runs', 'run-legacy');
+  await mkdir(legacyRun, { recursive: true });
+  await mkdir(join(workspace, '.claw', 'snapshots', 'snapshot-old'), { recursive: true });
+  await writeFile(join(legacyRun, 'state.json'), JSON.stringify({ runId: 'run-legacy', status: 'completed', goal: 'legacy goal' }), 'utf8');
+  await writeFile(join(legacyRun, 'events.jsonl'), `${JSON.stringify({ runId: 'run-legacy', type: 'runtime.start', timestamp: new Date().toISOString() })}\n`, 'utf8');
+  await writeFile(join(legacyRun, 'summary.json'), JSON.stringify({ runId: 'run-legacy', usage: { totalTokens: 7 } }), 'utf8');
+  await writeFile(join(workspace, '.claw', 'latest.json'), JSON.stringify({
+    runId: 'run-legacy',
+    directory: legacyRun,
+  }), 'utf8');
+  await writeFile(join(workspace, '.claw', 'ui.json'), JSON.stringify({ theme: 'legacy' }), 'utf8');
+  // Pre-existing unified ui.json wins while the legacy conflict is preserved under .legacy/.
+  await mkdir(join(workspace, '.clawminions'), { recursive: true });
+  await writeFile(join(workspace, '.clawminions', 'ui.json'), JSON.stringify({ theme: 'current' }), 'utf8');
+
+  assert.equal(await migrateLegacyWorkspaceState(workspace), true);
+  assert.equal(await migrateLegacyWorkspaceState(workspace), false, 'migration is idempotent');
+  assert.equal(existsSync(join(workspace, '.claw')), false);
+  assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-legacy', 'state.json')));
+  assert.ok(existsSync(join(workspace, '.clawminions', 'snapshots', 'snapshot-old')));
+  assert.equal(JSON.parse(await readFile(join(workspace, '.clawminions', 'ui.json'), 'utf8')).theme, 'current');
+  assert.equal(JSON.parse(await readFile(join(workspace, '.clawminions', '.legacy', 'ui.json'), 'utf8')).theme, 'legacy');
+  const latest = JSON.parse(await readFile(join(workspace, '.clawminions', 'latest.json'), 'utf8'));
+  assert.equal(latest.directory, join(workspace, '.clawminions', 'runs', 'run-legacy'));
+  const recent = await listRecentRuns(workspace);
+  assert.equal(recent[0]?.runId, 'run-legacy');
+  assert.equal(recent[0]?.directory, join(workspace, '.clawminions', 'runs', 'run-legacy'));
+
+  for (const name of ['run-1', 'run-2', 'run-3']) {
+    await mkdir(join(workspace, '.clawminions', 'runs', name), { recursive: true });
+  }
+  const removed = await pruneOldRuns(workspace, { maxRuns: 2, keepDirectories: [join(workspace, '.clawminions', 'runs', 'run-1')] });
+  assert.deepEqual(removed.sort(), ['run-2']);
+  assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-legacy')));
+  assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-3')));
+  assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-1')));
 });

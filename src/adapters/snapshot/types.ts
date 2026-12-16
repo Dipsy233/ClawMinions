@@ -19,7 +19,7 @@ export interface Manifest {
 }
 
 export interface SnapshotAdapterOptions {
-  /** Max snapshot directories kept in .claw/snapshots before oldest are pruned. Default 20; 0 disables auto-GC. */
+  /** Max snapshot directories kept in .clawminions/snapshots before oldest are pruned. Default 20; 0 disables auto-GC. */
   maxSnapshots?: number;
   /** Additional path segment names excluded from capture, diff, and restore. */
   exclude?: string[];

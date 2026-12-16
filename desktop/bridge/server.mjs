@@ -163,7 +163,7 @@ async function listGitChangedFiles(workspace) {
     if (filePath.includes(' -> ')) {
       filePath = filePath.split(' -> ').pop().trim().replace(/^"|"$/g, '');
     }
-    if (!filePath || filePath.startsWith('.claw/')) continue;
+    if (!filePath || filePath.startsWith('.claw/') || filePath.startsWith('.clawminions/')) continue;
     let op = 'M';
     if (code.includes('?') || code.includes('A')) op = 'A';
     else if (code.includes('D')) op = 'D';
@@ -244,11 +244,20 @@ function sameWorkspace(a, b) {
 }
 
 function safeResolveRunDir(workspaceDir, runId, explicitDirectory) {
-  const runsRoot = resolve(workspaceDir, '.claw', 'runs');
-  const candidate = explicitDirectory ? resolve(explicitDirectory) : resolve(runsRoot, String(runId ?? '').trim());
-  const rel = relative(runsRoot, candidate);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes('/') || rel.includes('\\')) {
-    throw new Error(`Invalid run directory outside .claw/runs: "${candidate}"`);
+  const runsRoots = [
+    resolve(workspaceDir, '.clawminions', 'runs'),
+    resolve(workspaceDir, '.claw', 'runs'),
+  ];
+  const id = String(runId ?? '').trim();
+  const candidate = explicitDirectory
+    ? resolve(explicitDirectory)
+    : (runsRoots.map(root => resolve(root, id)).find(dir => existsSync(dir)) ?? resolve(runsRoots[0], id));
+  const inside = runsRoots.some(runsRoot => {
+    const rel = relative(runsRoot, candidate);
+    return rel && !rel.startsWith('..') && !isAbsolute(rel) && !rel.includes('/') && !rel.includes('\\');
+  });
+  if (!inside) {
+    throw new Error(`Invalid run directory outside .clawminions/runs: "${candidate}"`);
   }
   return candidate;
 }
@@ -633,9 +642,12 @@ async function boot() {
               if (existsSync(targetDir)) {
                 await rm(targetDir, { recursive: true, force: true });
               }
-              // Clear latest.json if it referenced the deleted run
-              const latestFile = join(targetWorkspace, '.claw', 'latest.json');
-              if (existsSync(latestFile)) {
+              // Clear latest.json if it referenced the deleted run (unified or legacy layout)
+              for (const latestFile of [
+                join(targetWorkspace, '.clawminions', 'latest.json'),
+                join(targetWorkspace, '.claw', 'latest.json'),
+              ]) {
+                if (!existsSync(latestFile)) continue;
                 try {
                   const latest = JSON.parse(await readFile(latestFile, 'utf8'));
                   const latestMatch =

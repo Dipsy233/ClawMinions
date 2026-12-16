@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **154 项**（12 个 `tests/*.test.ts` 文件）+ **3 项**桌面桥接独立回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **155 项**（12 个 `tests/*.test.ts` 文件）+ **3 项**桌面桥接独立回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 
 ---
 
@@ -15,9 +15,9 @@
 | [`tests/composition.test.ts`](../../tests/composition.test.ts) | 20 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活、`writablePaths` 拦截、`seedFiles`、`trace`、`scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
 | [`tests/compact.test.ts`](../../tests/compact.test.ts) | 10 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、增量摘要、跨进程校验与四协议限额 |
 | [`tests/tui.test.ts`](../../tests/tui.test.ts) | 7 | 4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
-| [`tests/cli.test.ts`](../../tests/cli.test.ts) | 6 | 编译后 CLI 本地 HTTP 端到端、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.claw` |
+| [`tests/cli.test.ts`](../../tests/cli.test.ts) | 6 | 编译后 CLI 本地 HTTP 端到端、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions`、`resume` 复用运行目录并累计账本 |
 | [`tests/plugins.test.ts`](../../tests/plugins.test.ts) | 5 | `loadPluginModule` / `PluginRegistry`、子目录清单、LIFO 清理、`setModelAdapter`/`setRunner`/`addSnapshotMode`、`/reload` 热重载 |
-| [`tests/productization.test.ts`](../../tests/productization.test.ts) | 5 | 双层目录发现、旧配置迁移、顶层凭据继承、`/model` 联动 `onModelSwitch`、`/skill:<name>`、单文件 bundle 交付与粘贴折叠/`@文件` |
+| [`tests/productization.test.ts`](../../tests/productization.test.ts) | 6 | 双层目录发现、旧配置与 `.claw` 运行目录迁移、运行 GC、顶层凭据继承、`/model` 联动 `onModelSwitch`、`/skill:<name>`、单文件 bundle 交付与粘贴折叠/`@文件` |
 | [`tests/user-contact.test.ts`](../../tests/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/ergonomic-tools.test.ts`](../../tests/ergonomic-tools.test.ts) | 5 | 无点号短名与旧别名兼容、`edit` 模糊匹配与 `"N\| "` 误粘检测、`spawn_team` 省略 `capabilities`、`send({ to })` 与未授权自纠提示 |
 | [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`maxTokens` 透传 |
@@ -27,7 +27,7 @@
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 154 项测试
+npm run check                                           # tsc 类型检查（src/）+ 155 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/bench-scale.mjs                            # build 后运行离线微基准（含 3000 人链式 wait）

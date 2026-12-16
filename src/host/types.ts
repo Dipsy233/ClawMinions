@@ -88,7 +88,7 @@ export interface CliRuntimeBridge {
   readonly workspace: string;
   /** Execute a user-requested shell command from the interactive UI. */
   runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
-  /** Current run ledger directory (.claw/runs/<runId>). */
+  /** Current run ledger directory (.clawminions/runs/<runId>). */
   readonly runDir: string;
   /** Optional free-form UI personalization block from claw.config.json ("ui"). */
   readonly uiConfig?: Record<string, unknown>;

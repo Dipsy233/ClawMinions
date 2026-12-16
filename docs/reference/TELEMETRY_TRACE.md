@@ -4,17 +4,17 @@
 
 ---
 
-## 1. 运行产物（`.claw/runs/<runId>/`）
+## 1. 运行产物（`.clawminions/runs/<runId>/`）
 
-每次实际启动 CLI 创建独立 `<runId>` 目录（无目标待命模式不创建空目录）：
+每次新的逻辑任务创建一个 `<runId>` 目录（无目标待命模式不创建空目录）；`resume`、澄清答复或 TUI 历史会话追问会复用原目录并追加事件/日志、原子更新状态与累计账本，不产生重复运行目录。配置 `runsMaxCount > 0`（默认 `0` 关闭）时自动淘汰最旧的非活动运行：
 
 | 文件 | 作用 |
 | :--- | :--- |
 | `events.jsonl` | 同步追加 JSON 事件流（`ephemeral: true` 的 `model.start`/`model.delta` 仅推送 `observer` 不落盘） |
 | `run.log` | 带时间戳的人类可读事件日志 |
 | `state.json` | 临时文件原子替换（CLI 使用非阻塞 `persistStateAsync` + `onPersistState` 内存回调）；供 `resume` 恢复 |
-| `summary.json` | `finish()` 写入当前实例的 `LedgerSummary` |
-| `.claw/latest.json` | `{ runId, directory }`，指向最近一次 CLI 运行 |
+| `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`（续跑时以 `seedSummary` 合并历史计数） |
+| `.clawminions/latest.json` | `{ runId, directory }`，指向最近一次 CLI 运行（含续跑聚焦的运行） |
 
 > [!WARNING]
 > 运行产物包含目标原文、历史消息与工具输出，不是脱敏或防篡改审计日志。
@@ -39,6 +39,6 @@
 
 ## 3. `LedgerSummary` 与轨迹诊断（`trace`）
 
-- **`FileTelemetry` 计数规则**：构造 `new FileTelemetry(dir, prices?, observer?, { runId?, priorUsage?, onPersistState? })`（支持 `setPrices` 热更新）。`usage` 仅累加带 `usage` 的 `model.*` 事件；跨进程续跑未完成任务时记录 `priorUsage` 与 `cumulativeUsage`；`lastRequestUsage` 记录最近一次非错误且 `inputTokens > 0` 请求用于对比即时/累计缓存命中率。仅在涉及模型均设置 `inputCostPerMillion` 与 `outputCostPerMillion` 时计算 `estimatedCost`（否则为 `null`）；设置 `cachedInputCostPerMillion` 时计算 `savedCacheCost`。
+- **`FileTelemetry` 计数规则**：构造 `new FileTelemetry(dir, prices?, observer?, { runId?, priorUsage?, seedSummary?, onPersistState? })`（支持 `setPrices` 热更新）。`usage` 仅累加带 `usage` 的 `model.*` 事件；同目录续跑传入 `seedSummary` 合并历史计数；跨进程传入 `priorUsage` 时额外输出 `cumulativeUsage`；`lastRequestUsage` 记录最近一次非错误且 `inputTokens > 0` 请求用于对比即时/累计缓存命中率。仅在涉及模型均设置 `inputCostPerMillion` 与 `outputCostPerMillion` 时计算 `estimatedCost`（否则为 `null`）；设置 `cachedInputCostPerMillion` 时计算 `savedCacheCost`。
 - **与 `Runtime` 预算差异**：`Runtime` 预算优先扣减 `model.complete`/`model.error` 中的 `usage`，仅当单次 wake 无模型事件时回退 `RunnerResult.usage`。自定义 Runner 若不发 `model.*` 事件，则 `FileTelemetry` Token 记为 `0`。
 - **`clawminions trace [runDir|latest] [--html report.html]`**：零依赖流式解析 `events.jsonl`（结合同目录 `summary.json` 计价），输出并发泳道、`speedup`（`modelMs / wallMs`）、Top 5 瓶颈步、KV 缓存骤降告警（上次 ≥1000 且本次 <80%），以及多成员 `team` 指标（`rootTokenSharePct`、`workspaceCallsBeforeFirstSpawn`、`readsBeforeFirstSpawn`、`sharedReadTargets`、`peerMessages`、`waitsSettled`、`deliveredBy`）。

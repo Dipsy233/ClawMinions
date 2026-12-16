@@ -39,7 +39,7 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
     return { code, stdout, stderr };
   };
   const first = await runCli();
-  const firstLatest = JSON.parse(await readFile(join(dir, '.claw', 'latest.json'), 'utf8'));
+  const firstLatest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
   const { code, stdout, stderr } = await runCli();
   assert.equal(first.code, 0, `stdout=${first.stdout}\nstderr=${first.stderr}`);
   assert.equal(code, 0, `stdout=${stdout}\nstderr=${stderr}`);
@@ -51,9 +51,9 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   assert.equal(await readFile(join(dir, 'delivery.txt'), 'utf8'), 'offline HTTP artifact');
   assert.equal(requests.length, 4); assert.ok(requests.every(r => r.model === 'provider-fixture'));
   assert.ok(requests[1].messages.some((message: any) => message.role === 'tool' && message.tool_call_id === 'e2e-1'));
-  assert.deepEqual((await readdir(join(dir, '.claw', 'runs'))).sort(), [firstLatest.runId, JSON.parse(await readFile(join(dir, '.claw', 'latest.json'), 'utf8')).runId].sort());
-  const latest = JSON.parse(await readFile(join(dir, '.claw', 'latest.json'), 'utf8'));
-  assert.match(latest.runId, /^\d{4}-/); assert.equal(latest.directory, join(dir, '.claw', 'runs', latest.runId));
+  assert.deepEqual((await readdir(join(dir, '.clawminions', 'runs'))).sort(), [firstLatest.runId, JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8')).runId].sort());
+  const latest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
+  assert.match(latest.runId, /^\d{4}-/); assert.equal(latest.directory, join(dir, '.clawminions', 'runs', latest.runId));
   const runLog = await readFile(join(latest.directory, 'run.log'), 'utf8');
   assert.match(runLog, /\[model\.complete\] minion-0/);
   assert.match(runLog, /\[tool\.complete\] minion-0 write/);
@@ -87,6 +87,20 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   const resumedReq = requests.at(-2);
   assert.ok(resumedReq.messages.some((m: any) => /Create an artifact and deliver/.test(m.content ?? '')), 'resumed run must keep prior history');
   assert.ok(resumedReq.messages.some((m: any) => /Refine the artifact/.test(m.content ?? '')), 'resumed run must deliver follow-up instruction');
+  // Resume continues the same logical run directory instead of spawning another timestamped folder.
+  assert.deepEqual((await readdir(join(dir, '.clawminions', 'runs'))).sort(), [firstLatest.runId, latest.runId].sort());
+  const latestAfterResume = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
+  assert.equal(latestAfterResume.runId, latest.runId);
+  assert.equal(latestAfterResume.directory, latest.directory);
+  const resumedState = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
+  const resumedSummary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
+  assert.equal(resumedState.runId, latest.runId);
+  assert.equal(resumedSummary.runId, latest.runId);
+  assert.equal(resumedSummary.modelRequests, 4, 'resumed ledger accumulates prior model requests');
+  assert.equal(resumedSummary.usage.totalTokens, 52, 'resumed ledger accumulates prior usage');
+  const resumedEvents = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.ok(resumedEvents.length > events.length, 'resumed events append to the same events.jsonl');
+  assert.ok(resumedEvents.every((event: any) => event.runId === latest.runId));
 
   // CLI trace outputs terminal swimlane report and generates self-contained HTML.
   const htmlOut = join(dir, 'trace.html');
@@ -107,7 +121,7 @@ test('CLI checks every alias credential before creating run files', { timeout: 2
   let stderr = ''; child.stderr.on('data', data => stderr += data);
   const [code] = await once(child, 'exit');
   assert.equal(code, 1); assert.match(stderr, new RegExp(`b: environment variable ${variable} is not set`));
-  await assert.rejects(access(join(dir, '.claw')), 'no run directory before a passing preflight');
+  await assert.rejects(access(join(dir, '.clawminions')), 'no run directory before a passing preflight');
 });
 
 test('CLI supports --opt=value, "--" end-of-options for goals containing flags, and automatic .env loading without overriding env', { timeout: 25000 }, async t => {
@@ -379,7 +393,7 @@ test('multi-session switching keeps background sessions running and hydrates his
         // 4. Switch back to Session A -> instant in-memory replay, no duplicate folder created!
         replayCountA = bridge.getSessionReplayEvents!(runDirA)?.length ?? 0;
         assert.ok(replayCountA > 0, 'Live session buffer preserves background events for instant re-attach');
-        const runsRoot = join(dir, '.claw', 'runs');
+        const runsRoot = join(dir, '.clawminions', 'runs');
         dirsBeforeLazySwitch = (await readdir(runsRoot)).length;
         await bridge.switchSessionToRun!(runDirA);
         await bridge.switchSessionToRun!(runDirB);

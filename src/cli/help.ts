@@ -25,7 +25,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on clarification/waiting pause
   --plugin path      Load an extension plugin module (repeatable)
-  --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
+  --log path         Also write human-readable event log to path (always written to .clawminions/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path
   --plain            Disable TUI even on interactive TTY (keep quiet CLI output)
   --verbose          Mirror event log to stderr in real time (disables TUI)

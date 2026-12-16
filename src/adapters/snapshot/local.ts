@@ -4,6 +4,7 @@ import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
 import { HASH_CONCURRENCY, hashFile, idPattern, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
 import { git, oidPattern, writeGitBlobToFile } from './git.js';
+import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 
 /** Local path checks are accident prevention, not isolation from a hostile host process. */
@@ -28,12 +29,12 @@ export class LocalSnapshot implements SnapshotAdapter {
   private async root(): Promise<string> { return realpath(this.workspace); }
   private async storage(root: string): Promise<string> {
     // Do not allow runtime storage to be redirected through a symlink/junction.
-    for (const relative of ['.claw', '.claw/snapshots']) {
-      const full = path.join(root, relative);
+    const storage = workspaceSnapshotsDir(root);
+    for (const full of [path.dirname(storage), storage]) {
       try { if (!(await lstat(full)).isDirectory() || (await lstat(full)).isSymbolicLink()) throw new Error('Snapshot storage must be a real directory'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; await mkdir(full); }
     }
-    return path.join(root, '.claw', 'snapshots');
+    return storage;
   }
   private async pruneOldSnapshots(storage: string, keepId: string): Promise<void> {
     if (this.maxSnapshots <= 0) return;
@@ -116,7 +117,7 @@ export class LocalSnapshot implements SnapshotAdapter {
       const manifest: Manifest = { version: 1, id, ...(label === undefined ? {} : { label }), kind: isGit ? 'git-shadow' : 'backup', entries };
       if (isGit) {
         // Zero-copy Git shadow: hash workspace files concurrently in JS while batch-hashing into Git object store
-        // without duplicating every file under .claw/snapshots/, keeping real HEAD/branch/index untouched.
+        // without duplicating every file under .clawminions/snapshots/, keeping real HEAD/branch/index untouched.
         const index = path.join(directory, 'index');
         const fileEntries = entries.filter(e => e.kind === 'file');
         const hashTask = runPool(fileEntries, HASH_CONCURRENCY, async entry => {

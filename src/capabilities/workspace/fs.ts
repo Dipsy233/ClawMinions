@@ -41,14 +41,14 @@ export async function localPath(workspace: string, input: string): Promise<strin
   if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
     throw new Error(`Path "${input}" is outside workspace; use a relative path inside the workspace (e.g. "file.md", not "/file.md")`);
   }
-  if (relative.split(path.sep).some(isReservedPart)) throw new Error('Direct .git/.claw paths are not workspace artifacts');
+  if (relative.split(path.sep).some(isReservedPart)) throw new Error('Direct .git/.claw/.clawminions paths are not workspace artifacts');
   if (process.platform === 'win32' && relative.includes(':')) throw new Error('Alternate data stream paths are not supported');
   let current = target;
   for (;;) {
     try {
       const actual = await realpath(current);
       const rel = path.relative(root, actual);
-      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel.split(path.sep).some(isReservedPart)) throw new Error('Symlink resolves outside workspace or into .git/.claw');
+      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel.split(path.sep).some(isReservedPart)) throw new Error('Symlink resolves outside workspace or into .git/.claw/.clawminions');
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

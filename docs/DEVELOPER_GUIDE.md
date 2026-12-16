@@ -33,7 +33,7 @@
 | [`src/tui/`](../src/tui/index.ts)（39 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`（12 个测试文件共 **154** 项测试）：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `tests/`（12 个测试文件共 **155** 项测试）：覆盖清单见 [TESTING.md](reference/TESTING.md)。
 - `scripts/`：构建打包（`copy-assets.mjs`、`build-bundle.mjs`、`build-release.mjs`、`dist.mjs`、`build.ps1`）、安装（`install.ps1` / `install.sh`）与基准（`bench-scale.mjs`）。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`），详见 [desktop/README.md](../desktop/README.md)。
 - `experiments/`：离线确定性机制验证 [`offline-demo.ts`](../experiments/offline-demo.ts)（`npm run demo`）。
@@ -42,9 +42,9 @@
 
 ## 2. 端到端运行链路
 
-1. **CLI 解析与环境装配**（`src/cli/index.ts`）：解析 `run`/`resume`/`watch`/`trace`。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
-2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.claw/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
-3. **宿主挂载与启动**：TTY 且无 `--plain`/`--verbose` 时构建 `CliRuntimeBridge` 并挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）；以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate`）。
+1. **CLI 解析与环境装配**（`src/cli/index.ts`）：解析 `run`/`resume`/`watch`/`trace`；先将旧 `<workspace>/.claw` 运行数据一次性无损迁移至 `.clawminions/`。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
+2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.clawminions/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
+3. **宿主挂载与启动**：TTY 且无 `--plain`/`--verbose` 时构建 `CliRuntimeBridge` 并挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）；以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
 4. **邮箱调度与工具循环**（`Runtime` + `LlmRunner`）：成员有消息才唤醒、回复即休眠（0 Token），同一成员绝不重入。`LlmRunner` 保持 `messages[0]` 静态前缀保活云端 KV 缓存，尾部按需注入增量状态，流式发出 `ephemeral` `model.start`/`model.delta`，连续只读工具并发执行，写/组织工具作为顺序屏障。
 5. **协作与自然收敛**：成员通过 `spawn`/`spawn_team` 动态组队、`writablePaths` 隔离写域、`WorkspaceTracker` CAS 防踩踏、`wait`/`waitFor` 聚合结果、`"user"` 联系人直接向用户回复或提问。全员归于 `idle` 且存在 `"user"` 消息即 `completed`，后续追问通过 `continueRun` 路由回最近答复者或指定 `targetId`。
 
@@ -54,5 +54,5 @@
 
 - **无内置浏览器 Web 控制面**：仅提供终端 TUI、独立 Tauri 桌面端与 `trace --html` 离线报告；不做远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
-- **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.claw/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 154 项测试与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
+- **验证分级**：仓内 155 项测试与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

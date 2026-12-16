@@ -8,7 +8,7 @@
 
 1. **内核极薄**：[`src/core/`](../src/core/runtime/index.ts) 只保留纯调度、能力授权与邮箱原语，**严禁**导入模型 SDK、文件系统、子进程或 Git。
 2. **端口倒置**：外部效应全部通过 [`src/core/types/index.ts`](../src/core/types/index.ts) 声明的接口（`Runner`、`ModelAdapter`、`Telemetry`、`SnapshotAdapter`）注入；能力通过 `RuntimePort`（`context.invoke`）操作组织，禁止绕过 `CapabilityRegistry`。
-3. **UI 与模型层隔离**：`src/tui/` 与 `desktop/` 的航海隐喻、主题、语言包仅作用于前端显示，绝不进入模型上下文或 `.claw` 账本。
+3. **UI 与模型层隔离**：`src/tui/` 与 `desktop/` 的航海隐喻、主题、语言包仅作用于前端显示，绝不进入模型上下文或 `.clawminions` 账本。
 
 ---
 
@@ -27,7 +27,7 @@
 ## 3. 统一验收入口
 
 ```powershell
-npm run check                                   # tsc 类型检查 + 154 项单元测试
+npm run check                                   # tsc 类型检查 + 155 项单元测试
 npm run build                                   # 编译 dist/、复制提示词并打单文件 bundle
 npm run demo                                    # 确定性离线机制验证
 node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归

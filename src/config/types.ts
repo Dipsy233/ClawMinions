@@ -20,8 +20,10 @@ export interface ClawLimitsConfig {
   maxRetryDelayMs?: number;
   /** Built-in ('noop' | 'git-shadow') or plugin-registered workspace snapshot mode. */
   snapshot?: string;
-  /** Max retained snapshot directories in .claw/snapshots (default 20; 0 disables auto-GC). */
+  /** Max retained snapshot directories in .clawminions/snapshots (default 20; 0 disables auto-GC). */
   snapshotMaxCount?: number;
+  /** Max retained run directories in .clawminions/runs (default 0 = unlimited/disabled). */
+  runsMaxCount?: number;
   /** Additional path segment names excluded from git-shadow snapshots. */
   snapshotExclude?: string[];
 }

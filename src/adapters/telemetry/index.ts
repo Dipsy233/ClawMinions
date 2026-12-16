@@ -90,6 +90,8 @@ export interface FileTelemetryOptions {
   runId?: string;
   /** Optional prior usage from a hydrated unfinished run so summary.json also reports cumulativeUsage. */
   priorUsage?: Usage;
+  /** Cumulative ledger seed when appending a continuation into the same run directory. */
+  seedSummary?: LedgerSummary;
   /** Optional in-memory listener invoked immediately on each state snapshot (avoids re-reading disk in TUI/plugins). */
   onPersistState?: (state: JsonObject) => void;
 }
@@ -101,6 +103,7 @@ export class FileTelemetry implements Telemetry {
   private prices: Record<string, PriceConfig>;
   private readonly runId?: string;
   private readonly priorUsage?: Usage;
+  private priorElapsedMs = 0;
   private readonly onPersistState?: (state: JsonObject) => void;
   private asyncPersistChain: Promise<void> = Promise.resolve();
   private costAcc = 0;
@@ -118,12 +121,54 @@ export class FileTelemetry implements Telemetry {
   constructor(readonly directory: string, prices: Record<string, PriceConfig> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
     this.prices = { ...prices };
     this.runId = options.runId;
+    if (options.seedSummary) this.applySeedSummary(options.seedSummary);
     if (options.priorUsage && options.priorUsage.totalTokens > 0) {
       this.priorUsage = structuredClone(options.priorUsage);
     }
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
     mkdirSync(directory, { recursive: true });
+  }
+  /** Merge a previous summary.json ledger so resumed continuations keep one cumulative run ledger. */
+  private applySeedSummary(seed: LedgerSummary): void {
+    const copyUsage = (usage: Usage | undefined): Usage => {
+      const base = zero();
+      if (usage) add(base, usage);
+      return base;
+    };
+    const copyUsageMap = (map: Record<string, Usage> | undefined): Record<string, Usage> => {
+      const out: Record<string, Usage> = {};
+      for (const [key, usage] of Object.entries(map ?? {})) out[key] = copyUsage(usage);
+      return out;
+    };
+    this.priorElapsedMs = Number.isFinite(seed.elapsedMs) ? Math.max(0, seed.elapsedMs) : 0;
+    this.ledger.modelMs = seed.modelMs ?? 0;
+    this.ledger.toolMs = seed.toolMs ?? 0;
+    this.ledger.maxConcurrent = seed.maxConcurrent ?? 0;
+    this.ledger.turns = seed.turns ?? 0;
+    this.ledger.modelRequests = seed.modelRequests ?? 0;
+    this.ledger.failedModelRequests = seed.failedModelRequests ?? 0;
+    this.ledger.modelRetries = seed.modelRetries ?? 0;
+    this.ledger.requestsByMinion = { ...(seed.requestsByMinion ?? {}) };
+    this.ledger.requestsByModel = { ...(seed.requestsByModel ?? {}) };
+    this.ledger.requestBytes = seed.requestBytes ?? 0;
+    this.ledger.toolCalls = seed.toolCalls ?? 0;
+    this.ledger.toolsSkipped = seed.toolsSkipped ?? 0;
+    this.ledger.errors = seed.errors ?? 0;
+    this.ledger.restores = seed.restores ?? 0;
+    this.ledger.usage = copyUsage(seed.usage);
+    this.ledger.byMinion = copyUsageMap(seed.byMinion);
+    this.ledger.byModel = copyUsageMap(seed.byModel);
+    this.ledger.promptCharacters = seed.promptCharacters ?? 0;
+    this.ledger.toolDescriptionCharacters = seed.toolDescriptionCharacters ?? 0;
+    if (seed.lastRequestUsage) this.ledger.lastRequestUsage = structuredClone(seed.lastRequestUsage);
+    this.ledger.completed = false;
+    this.pricedUsageEvents = seed.pricingConfigured ? this.ledger.modelRequests : 0;
+    this.unpricedUsageEvents = seed.pricingConfigured ? 0 : this.ledger.modelRequests;
+    this.costAcc = typeof seed.estimatedCost === 'number' && Number.isFinite(seed.estimatedCost) ? seed.estimatedCost : 0;
+    const cachePricingConfigured = seed.savedCacheCost !== null && seed.savedCacheCost !== undefined;
+    this.unpricedCacheEvents = cachePricingConfigured ? 0 : this.ledger.modelRequests;
+    this.savedCacheAcc = typeof seed.savedCacheCost === 'number' && Number.isFinite(seed.savedCacheCost) ? seed.savedCacheCost : 0;
   }
   setPrices(prices: Record<string, PriceConfig>): void {
     this.prices = { ...prices };
@@ -259,7 +304,7 @@ export class FileTelemetry implements Telemetry {
     return structuredClone({
       ...this.ledger,
       ...(this.priorUsage ? { priorUsage: this.priorUsage, cumulativeUsage } : {}),
-      elapsedMs: Date.now() - this.started,
+      elapsedMs: this.priorElapsedMs + (Date.now() - this.started),
       pricingConfigured,
       estimatedCost: pricingConfigured ? this.costAcc : null,
       savedCacheCost: cachePricingConfigured ? this.savedCacheAcc : null,

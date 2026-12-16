@@ -50,6 +50,7 @@
   "retryBaseDelayMs": 1000,
   "maxRetryDelayMs": 30000,
   "snapshot": "noop",
+  "runsMaxCount": 0,
   "ui": {
     "theme": "pink",
     "avatar": "kaomoji"

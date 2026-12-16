@@ -33,7 +33,7 @@ const CONFIG_KEYS = new Set([
   'defaultModel', 'models', ...MODEL_DEFAULT_KEYS,
   'limits', 'maxSteps', 'maxStalledSteps', 'maxOutputChars',
   'commandTimeoutMs', 'requestTimeoutMs', 'streamIdleTimeoutMs', 'maxRetries',
-  'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'snapshotExclude',
+  'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshot', 'snapshotMaxCount', 'runsMaxCount', 'snapshotExclude',
   'promptFile', 'mcpServers', 'plugins', 'ui', 'compact',
 ]);
 export const MODEL_KEYS = new Set([
@@ -44,7 +44,7 @@ export const MODEL_KEYS = new Set([
 export const LIMIT_KEYS = new Set(['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens']);
 export const RUNTIME_EXEC_KEYS = [
   'maxSteps', 'maxStalledSteps', 'maxOutputChars', 'commandTimeoutMs', 'requestTimeoutMs',
-  'streamIdleTimeoutMs', 'maxRetries', 'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshotMaxCount',
+  'streamIdleTimeoutMs', 'maxRetries', 'retryBaseDelayMs', 'maxRetryDelayMs', 'snapshotMaxCount', 'runsMaxCount',
 ] as const;
 const LIMITS_FILE_KEYS = new Set([
   'limits', ...LIMIT_KEYS, ...RUNTIME_EXEC_KEYS, 'snapshot', 'snapshotExclude',
@@ -54,7 +54,7 @@ export const MCP_KEYS = new Set([
 ]);
 const ZERO_ALLOWED = new Set([
   'maxMinions', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens',
-  'maxSteps', 'maxStalledSteps', 'maxRetries', 'snapshotMaxCount',
+  'maxSteps', 'maxStalledSteps', 'maxRetries', 'snapshotMaxCount', 'runsMaxCount',
 ]);
 
 export function assertStringMap(value: unknown, label: string): void {

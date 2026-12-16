@@ -241,7 +241,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         return { edited: true, replacements: totalReplacements, lines: countLines(current) };
       });
     }),
-    make('ls', 'list', 'List workspace directory entries (skips .git/.claw and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
+    make('ls', 'list', 'List workspace directory entries (skips .git/.claw/.clawminions and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
       const rawPath = typeof args.path === 'string' && args.path.trim() ? args.path : '.';
       const root = await localPath(ctx.workspace, rawPath);
       const output = new BoundedText(limit);

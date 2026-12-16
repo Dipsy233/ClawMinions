@@ -1,6 +1,6 @@
 # 终端界面与 CLI 交互前端参考
 
-零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)），通过 [`CliRuntimeBridge`](../../src/host/index.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.claw` 账本。**
+零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)），通过 [`CliRuntimeBridge`](../../src/host/index.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.clawminions` 账本。**
 
 ---
 
@@ -8,7 +8,7 @@
 
 - 核心导出（`exports["./tui"]`）：`launchCliTui`、`watchRunTui`、`createTuiPlugin`、`loadUserSkinConfig`、`resolveSkin`、`saveUserPreference`、`registerTheme`、`Store`、`reduce`、`hydrateFromState`、`WORD_PACKS`、`buildWords`、`renderMarkdownLines`。
 - **自动挂载与降级**：交互式 TTY 且未传 `--plain`/`--verbose` 时启用 TUI（优先级：`mainOptions.tui` → 插件 `setTuiHost` → `launchCliTui`）；非 TTY、`--plain` 或 `--verbose` 退化为静默纯文本。`CliRuntimeBridge` 在 `onEvent` 订阅前缓冲帧 0 事件并回放，支持 `/new`/`/resume` 多会话后台保活与退出清理；处于待命或切换至未恢复历史会话（`!activeSession`）时退出返回 `0`，未完成任务被中止返回 `2`。
-- **`clawminions watch [runDir|latest|mock]`**：只读观察（不调用 `preflight()`，不创建 `.claw/runs/`）。`TelemetrySource` 每 200ms 增量轮询 `events.jsonl`/`state.json`（每块 ≤64 KiB）；`MockSource` 内置免 Key 双轮演示（支持 `--speed N` 与 `--dump inline|chat|tree|stats|diff|receipt`）。
+- **`clawminions watch [runDir|latest|mock]`**：只读观察（不调用 `preflight()`，不创建 `.clawminions/runs/`）。`TelemetrySource` 每 200ms 增量轮询 `events.jsonl`/`state.json`（每块 ≤64 KiB）；`MockSource` 内置免 Key 双轮演示（支持 `--speed N` 与 `--dump inline|chat|tree|stats|diff|receipt`）。
 
 ---
 
@@ -29,4 +29,4 @@
 
 - **`inline`（默认）**：正文/提问/交付写入滚动区，高噪音 `act`/`think` 过滤进底部「小队实时脉搏」。空输入 `Esc` 或 `/stop` 仅中止当前轮不退出；`Ctrl+C` 运行中连按两次退出。内置 20 个 `/` 命令（`/model`、`/budget`、`/stop`、`/new`、`/resume`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace`、`/crew`、`/stats`、`/files`、`/group`、`/dashboard`、`/style`、`/language`、`/theme`、`/help`、`/exit`）+ `/skill:<name>` + 插件命令；`/model`、`/budget`、`/resume`、`/style`、`/language`、`/theme` 按 `Enter` 展开选项菜单（`/plugins`、`/mcp`、`/skills` 输入空格或前缀后展开动态候选项）。
 - **`dashboard`（`--dashboard` 或浮层）**：`chat` / `tree` / `stats` / `diff` 四面板，仅在真实交付者 `deliveryActorId` 旁标 `⚑`；`stepBack` 后根成员展示为「掌舵 / at helm」。
-- **皮肤层叠优先级**（后者覆盖前）：`~/.clawminions/ui.json` → `<workspace>/.claw/ui.json` → `<workspace>/.clawminions/ui.json` → `config.ui` → CLI 参数；缺省由 `resolveSkin` 回退环境变量（`CLAW_THEME` / `CLAW_AVATAR` / `CLAW_LANG` / `CLAW_STYLE`）及默认值（`reef` / `kaomoji` / `zh` / `ship` / `inline`）。
+- **皮肤层叠优先级**（后者覆盖前）：`~/.clawminions/ui.json` → `<workspace>/.claw/ui.json`（旧版兼容） → `<workspace>/.clawminions/ui.json` → `config.ui` → CLI 参数；缺省由 `resolveSkin` 回退环境变量（`CLAW_THEME` / `CLAW_AVATAR` / `CLAW_LANG` / `CLAW_STYLE`）及默认值（`reef` / `kaomoji` / `zh` / `ship` / `inline`）。

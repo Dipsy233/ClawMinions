@@ -61,9 +61,9 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 154 项单元测试
+npm run check    # 运行类型检查与 155 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
-npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .claw/experiments/）
+npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .clawminions/experiments/）
 ```
 
 ### 方式 C：构建免安装独立发行包（含 Windows `clawminions.exe`）
@@ -135,7 +135,7 @@ clawminions trace latest --html report.html
 
 交互界面内输入 `/` 可呼出命令选择器，包括 `/model`、`/budget`、`/stop`、`/new`、`/resume`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace`、`/style`（`ship` / `plain`）、`/language`（`zh` / `en`）、`/theme` 等。
 
-每次运行会在工作区 `.claw/runs/<runId>/` 下记录结构化事件（`events.jsonl`）、可读日志（`run.log`）、断点状态（`state.json`）与汇总统计（`summary.json`）。
+每次运行会在工作区 `.clawminions/runs/<runId>/` 下记录结构化事件（`events.jsonl`）、可读日志（`run.log`）、断点状态（`state.json`）与汇总统计（`summary.json`）。
 
 ---
 

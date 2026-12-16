@@ -24,8 +24,9 @@ import {
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
 import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from './config.js';
 import {
-  checkModelCredentials, getGlobalClawDir, listRecentRuns, loadClawEnvironment,
-  loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, saveLimitsPatch, saveSettingsPatch,
+  checkModelCredentials, getGlobalClawDir, getProjectClawDir, listRecentRuns, loadClawEnvironment,
+  loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, migrateLegacyWorkspaceState,
+  saveLimitsPatch, saveSettingsPatch,
   type DiscoveredEnvironment,
 } from './home.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
@@ -56,6 +57,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
 
   const parsed = parseCliArgs(args);
   const { mode, configPath: explicitConfigPath, modelProfile: requestedModelProfile, workspace, snapshotMode, maxTokensOverride, logPathOverride, htmlPath, skinArg, avatarOverride, charsetOverride, noBell, watchSpeed, dumpPanel, dashboard, verbose, plain, pluginPaths: cliPluginPaths, positional } = parsed;
+
+  // Merge legacy `<workspace>/.claw` runtime data into `<workspace>/.clawminions` on mutating CLI entries.
+  if (mode === 'run' || mode === 'resume') {
+    await migrateLegacyWorkspaceState(workspace).catch(() => {});
+  }
 
   if (mode === 'watch') {
     await watchRunTui({
@@ -131,6 +137,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         maxRetryDelayMs: config.maxRetryDelayMs,
         snapshot: config.snapshot,
         snapshotMaxCount: config.snapshotMaxCount,
+        runsMaxCount: config.runsMaxCount,
         snapshotExclude: config.snapshotExclude,
       }]);
     } else {
@@ -252,10 +259,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
 
     let hydratedState: JsonObject | undefined;
     let resumedFromRunId: string | undefined;
+    let resumedDirectory: string | undefined;
     if (mode === 'resume' && resumeTarget) {
       const loaded = await loadHydratedState(resumeTarget, workspace);
       hydratedState = loaded.state;
       resumedFromRunId = loaded.fromRunId;
+      resumedDirectory = loaded.directory;
     }
 
     // Connect MCP servers (strict in --config mode; fault-tolerant in auto-discovered directory mode).
@@ -288,7 +297,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     };
     await connectActiveMcp();
 
-    const clawDirectory = join(workspace, '.claw');
+    const clawDirectory = getProjectClawDir(workspace);
     if (logPathOverride) mkdirSync(dirname(logPathOverride), { recursive: true });
 
     const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell || dashboard)
@@ -425,10 +434,16 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         .filter(s => s.enabled && !s.disableModelInvocation)
         .map(s => ({ name: s.name, description: s.description }));
 
-    const initRunSession = async (hydrateFrom?: JsonObject, resumedFrom?: string): Promise<LiveSession> =>
+    const initRunSession = async (
+      hydrateFrom?: JsonObject,
+      resumedFrom?: string,
+      resumeTarget?: { directory: string; runId: string },
+    ): Promise<LiveSession> =>
       createRunSession({
         clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry,
         ...(resumedFromRunId ? { resumedFromRunId } : {}),
+        ...(activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: activeLimitsConfig.runsMaxCount } : {}),
+        getProtectedRunDirectories: () => [...liveSessions.values()].map(session => session.stateDirectory),
         buildCapabilitiesList,
         getPromptSkillCatalog,
         createObserver: (sessionRef, logPath) => createSessionObserver({
@@ -457,7 +472,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           liveSessions.set(session.runId, session);
           syncFocusedPointers(session, undefined);
         },
-      }, hydrateFrom, resumedFrom);
+      }, hydrateFrom, resumedFrom, resumeTarget);
 
     try {
       if (useTui) {
@@ -485,7 +500,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
 
         // Initialize session immediately unless entering zero-arg standby
         if (!isStandbyEntry) {
-          const initialSession = await initRunSession(hydratedState, resumedFromRunId);
+          const resumePointer = hydratedState && resumedDirectory && resumedFromRunId
+            ? { directory: resumedDirectory, runId: resumedFromRunId }
+            : undefined;
+          const initialSession = await initRunSession(hydratedState, resumedFromRunId, resumePointer);
           initialSession.pendingHydratedWaiting = Boolean(hydratedState && !goal && hydratedState.status === 'waiting');
         } else {
           finalStatus = 'completed';
@@ -553,7 +571,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           if (activeSession) return activeSession;
           if (!deferredSession) return undefined;
           const target = deferredSession;
-          const hydrated = await initRunSession(target.state, target.runId);
+          const hydrated = await initRunSession(
+            target.state,
+            target.runId,
+            { directory: target.directory, runId: target.runId },
+          );
           hydrated.pendingHydratedWaiting = target.state.status === 'waiting';
           return hydrated;
         };
@@ -962,7 +984,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
 
       // Non-TUI / --plain / --verbose execution path
-      const initialized = await initRunSession(hydratedState);
+      const resumePointer = hydratedState && resumedDirectory && resumedFromRunId
+        ? { directory: resumedDirectory, runId: resumedFromRunId }
+        : undefined;
+      const initialized = await initRunSession(hydratedState, resumedFromRunId, resumePointer);
       const activeRuntime = initialized.runtime;
       stopListener = () => activeRuntime.stop('Interrupted by user');
       process.once('SIGINT', stopListener);

@@ -3,6 +3,8 @@ import { join, resolve } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import { loadClawEnvironment } from '../../config/environment.js';
 import { parseJsonc } from '../../config/schema.js';
+import { resolveLatestRunDir } from '../../shared/run-locator.js';
+import { legacyWorkspaceStateDir, workspaceStateDir } from '../../shared/workspace-paths.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -101,20 +103,19 @@ export async function resolveWatchRunDir(arg: string | undefined, workspace: str
   if (arg && arg !== 'latest') {
     const abs = resolve(arg);
     if (await stat(join(abs, 'events.jsonl')).catch(() => undefined)) return abs;
-    if (await stat(join(abs, '.claw', 'events.jsonl')).catch(() => undefined)) return join(abs, '.claw');
-    try {
-      const latest = JSON.parse(await readFile(join(abs, '.claw', 'latest.json'), 'utf8')) as { directory: string };
-      return resolve(latest.directory);
-    } catch {
-      return abs;
+    for (const dir of [workspaceStateDir(abs), legacyWorkspaceStateDir(abs)]) {
+      if (await stat(join(dir, 'events.jsonl')).catch(() => undefined)) return dir;
+      try {
+        const latest = JSON.parse(await readFile(join(dir, 'latest.json'), 'utf8')) as { directory?: string };
+        if (latest.directory) return resolve(latest.directory);
+      } catch { /* try next layout */ }
     }
+    return abs;
   }
-  const latestPath = join(workspace, '.claw', 'latest.json');
   try {
-    const latest = JSON.parse(await readFile(latestPath, 'utf8')) as { directory: string };
-    return resolve(latest.directory);
+    return await resolveLatestRunDir(workspace);
   } catch {
-    return join(workspace, '.claw');
+    return join(workspaceStateDir(workspace));
   }
 }
 

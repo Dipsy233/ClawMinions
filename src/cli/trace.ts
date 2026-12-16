@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type { LedgerSummary } from '../adapters/telemetry/index.js';
 import type { JsonObject, Minion, RuntimeEvent } from '../core/types/index.js';
 
@@ -10,19 +10,7 @@ import type { BottleneckStep, CacheDrop, MinionTrace, TraceReport, TraceSpan } f
 export type { BottleneckStep, CacheDrop, MinionTrace, TraceReport, TraceSpan } from './trace-types.js';
 import { fmtSec } from './trace-render.js';
 export { renderTraceHtml, renderTraceText } from './trace-render.js';
-
-export async function resolveRunDirectory(target: string | undefined, workspace: string): Promise<string> {
-  if (!target || target === 'latest') {
-    const latestPath = join(resolve(workspace), '.claw', 'latest.json');
-    const latest = JSON.parse(await readFile(latestPath, 'utf8')) as { directory?: string; runId?: string };
-    if (latest.directory) return resolve(latest.directory);
-    if (latest.runId) return join(resolve(workspace), '.claw', 'runs', latest.runId);
-    throw new Error(`Invalid latest.json at ${latestPath}`);
-  }
-  const abs = resolve(target);
-  const info = await stat(abs);
-  return info.isFile() ? dirname(abs) : abs;
-}
+export { resolveRunDirectory } from '../shared/run-locator.js';
 
 async function readOptionalJson<T>(filePath: string): Promise<T | undefined> {
   try { return JSON.parse(await readFile(filePath, 'utf8')) as T; }
@@ -144,6 +132,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     if (type === 'runtime.complete') { status = 'completed'; deliveredBy = id; }
     else if (type === 'runtime.stop') status = 'stopped';
     else if (type === 'user.question') status = 'waiting';
+    else if (type === 'runtime.start' || type === 'runtime.resume') status = 'running';
     if (type.includes('error') || type.includes('failed')) errors++;
     if (type === 'model.retry') retries++;
 

@@ -387,7 +387,7 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   assert.match(plain, /Members/, 'overlay rendered in the new language/style');
   assert.match(plain, /语言: 中文/, 'picker selection applied');
   assert.match(plain, /── 账单 ──/, 'compact receipt after exit, in the language picked last');
-  assert.ok((await stat(join(dir, '.claw', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
+  assert.ok((await stat(join(dir, '.clawminions', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });
 
 test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt when model pricing or cloud cache is unset', () => {
