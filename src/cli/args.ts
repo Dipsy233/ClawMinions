@@ -1,9 +1,8 @@
 import { resolve } from 'node:path';
-import type { CharsetMode } from '../tui/index.js';
-import type { PanelId } from '../tui/ui/top-bar.js';
 
 export type CliMode = 'run' | 'resume' | 'watch' | 'trace';
-export type DumpPanel = PanelId | 'receipt' | 'inline';
+export type CliCharset = 'ascii' | 'unicode';
+export type DumpPanel = 'chat' | 'tree' | 'stats' | 'diff' | 'receipt' | 'inline';
 
 export interface ParsedCliArgs {
   mode: CliMode;
@@ -16,7 +15,7 @@ export interface ParsedCliArgs {
   htmlPath?: string;
   skinArg?: string;
   avatarOverride?: string;
-  charsetOverride?: CharsetMode;
+  charsetOverride?: CliCharset;
   noBell: boolean;
   watchSpeed?: number;
   dumpPanel?: DumpPanel;
