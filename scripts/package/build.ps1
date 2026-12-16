@@ -10,7 +10,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = Split-Path -Parent $PSScriptRoot
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $NodeArgs = @((Join-Path $RepoRoot "scripts\dist.mjs"))
 if ($SkipCheck) { $NodeArgs += "--skip-check" }
 if ($SkipSmoke) { $NodeArgs += "--skip-smoke" }

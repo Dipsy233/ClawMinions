@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 before(() => {
   execFileSync(process.execPath, ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.json'], { cwd: process.cwd() });
-  execFileSync(process.execPath, ['scripts/copy-assets.mjs'], { cwd: process.cwd() });
+  execFileSync(process.execPath, ['scripts/build/copy-assets.mjs'], { cwd: process.cwd() });
 });
 
 test('built CLI uses real local HTTP adapter through file tool and final delivery with transparent per-run ledger', { timeout: 30000 }, async t => {

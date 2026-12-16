@@ -8,16 +8,17 @@ import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const repoRoot = resolve(desktopDir, '..');
 const resDir = join(desktopDir, 'src-tauri', 'resources');
 
 const args = process.argv.slice(2);
 const embedNode = !args.includes('--no-embed-node');
 
-const esbuildPath = join(repoRoot, 'node_modules', 'esbuild', 'lib', 'main.js');
-if (!existsSync(esbuildPath)) {
-  throw new Error(`esbuild not found at ${esbuildPath}. Run "npm install" in the repository root first.`);
+const esbuildPath = [join(repoRoot, 'node_modules', 'esbuild', 'lib', 'main.js'), join(desktopDir, 'node_modules', 'esbuild', 'lib', 'main.js')]
+  .find(candidate => existsSync(candidate));
+if (!esbuildPath) {
+  throw new Error('esbuild not found in the repository root or desktop/ node_modules. Run "npm install" first.');
 }
 
 const { build } = await import(pathToFileURL(esbuildPath).href);

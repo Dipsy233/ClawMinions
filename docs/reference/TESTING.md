@@ -30,7 +30,7 @@
 npm run check                                           # tsc 类型检查（src/）+ 155 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
-node scripts/bench-scale.mjs                            # build 后运行离线微基准（含 3000 人链式 wait）
+node scripts/dev/bench-scale.mjs                            # build 后运行离线微基准（含 3000 人链式 wait）
 node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归
 ```
 

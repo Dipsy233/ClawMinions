@@ -13,7 +13,7 @@ import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync,
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const repoRoot = resolve(desktopDir, '..');
 const pkg = JSON.parse(readFileSync(join(desktopDir, 'package.json'), 'utf8'));
 const version = pkg.version || '0.1.0';

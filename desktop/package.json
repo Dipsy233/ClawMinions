@@ -9,13 +9,13 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "prepare:resources": "node scripts/prepare-resources.mjs",
-    "package": "node scripts/build-desktop.mjs",
-    "package:slim": "node scripts/build-desktop.mjs --no-embed-node",
-    "package:installer": "node scripts/build-desktop.mjs --installer",
+    "prepare:resources": "node scripts/build/prepare-resources.mjs",
+    "package": "node scripts/package/build-desktop.mjs",
+    "package:slim": "node scripts/package/build-desktop.mjs --no-embed-node",
+    "package:installer": "node scripts/package/build-desktop.mjs --installer",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "node scripts/prepare-resources.mjs && tauri build"
+    "tauri:build": "node scripts/build/prepare-resources.mjs && tauri build"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
@@ -29,6 +29,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",
+    "esbuild": "^0.28.2",
     "typescript": "^5.9.0",
     "vite": "^6.3.5"
   }

@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = "Stop"
 
-$RepoRoot = Split-Path -Parent $PSScriptRoot
+$RepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $ClawHome = if ($env:CLAWMINIONS_DIR) { $env:CLAWMINIONS_DIR } else { Join-Path $HOME ".clawminions" }
 $BinDir = Join-Path $ClawHome "bin"
 

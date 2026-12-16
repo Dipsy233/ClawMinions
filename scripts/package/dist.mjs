@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
 const version = pkg.version ?? '0.1.0';
 const isWin = process.platform === 'win32';
@@ -142,7 +142,7 @@ execFileSync(process.execPath, [join(rootDir, 'scripts', 'build-bundle.mjs')], {
 process.stdout.write(`    done (${((performance.now() - tBuild) / 1000).toFixed(1)}s)\n`);
 
 // 3. Build standalone release directory & archive
-const releaseArgs = [join(rootDir, 'scripts', 'build-release.mjs')];
+const releaseArgs = [join(rootDir, 'scripts', 'package', 'build-release.mjs')];
 if (noArchive) releaseArgs.push('--no-archive');
 if (compilerArg) releaseArgs.push(compilerArg);
 if (outFlag) releaseArgs.push(`--out=${outFlag}`);

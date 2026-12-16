@@ -340,7 +340,7 @@ Always include an Overview section.
 });
 
 test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via CLAWMINIONS_DIR without --config', { timeout: 25000 }, async t => {
-  execFileSync(process.execPath, ['scripts/build-bundle.mjs'], { cwd: process.cwd() });
+  execFileSync(process.execPath, ['scripts/build/build-bundle.mjs'], { cwd: process.cwd() });
   const root = await mkdtemp(join(tmpdir(), 'claw-bundle-e2e-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const globalDir = join(root, 'clawhome');
