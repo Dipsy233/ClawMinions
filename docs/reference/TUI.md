@@ -1,6 +1,8 @@
 # 终端界面与 CLI 交互前端参考
 
-零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)），通过 [`CliRuntimeBridge`](../../src/host/index.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.clawminions` 账本。**
+零运行时依赖终端前端（[`src/tui/`](../../src/tui/index.ts)，28 个文件），通过 [`CliRuntimeBridge`](../../src/host/index.ts) 与 `CliTuiHost` 接入。**所有文案、主题、头像与布局均只用于前端展示，绝不进入模型上下文或 `.clawminions` 账本。**
+
+> 运行状态数据层（`RunView`、`reduce`、`Store`、`state.json` 水合）已移至前端无关的 [`src/shared/view/`](../../src/shared/view/index.ts)，由终端与桌面端共用。详见 [SHARED.md](SHARED.md)。
 
 ---
 
@@ -12,14 +14,14 @@
 
 ---
 
-## 2. 模块分层（`src/tui/` 共 39 个文件）
+## 2. 模块分层（`src/tui/` 共 28 个文件）
 
 | 分层 | 文件 | 职责 |
 | :--- | :--- | :--- |
 | 入口 | [`index.ts`](../../src/tui/index.ts) | 公共导出、`launchCliTui`、`watchRunTui` 与 `--dump` |
 | 终端底座 | [`term/ansi.ts`](../../src/tui/term/ansi.ts), [`term/width.ts`](../../src/tui/term/width.ts), [`term/keys.ts`](../../src/tui/term/keys.ts), [`term/inline-screen.ts`](../../src/tui/term/inline-screen.ts), [`term/screen.ts`](../../src/tui/term/screen.ts) | 色深检测、CJK/Emoji 精确列宽、字素级 `LineEditor`（粘贴折叠/历史/`@文件`）、`inline` 滚动区驱屏与 `dashboard` 差分全屏（CSI 2026 + OSC 7501） |
-| 皮肤文案 | [`skin/types.ts`](../../src/tui/skin/types.ts), [`skin/presets.ts`](../../src/tui/skin/presets.ts), [`skin/loader.ts`](../../src/tui/skin/loader.ts), [`i18n/words.ts`](../../src/tui/i18n/words.ts) | 4 套主题（`reef` 默认 / `pink` / `yellow` / `green`）、4 种头像（`kaomoji` 默认 / `claw` / `minimal` / `none`）、`zh`/`en` × `ship`/`plain` 语言无关 `Phrase` 文案包 |
-| 状态模型 | [`model/view-model.ts`](../../src/tui/model/view-model.ts), [`model/tree.ts`](../../src/tui/model/tree.ts), [`adapter/raw-event.ts`](../../src/tui/adapter/raw-event.ts), [`adapter/reduce.ts`](../../src/tui/adapter/reduce.ts), [`adapter/reduce-context.ts`](../../src/tui/adapter/reduce-context.ts), [`adapter/reduce-utils.ts`](../../src/tui/adapter/reduce-utils.ts), [`adapter/reduce-lifecycle.ts`](../../src/tui/adapter/reduce-lifecycle.ts), [`adapter/reduce-model.ts`](../../src/tui/adapter/reduce-model.ts), [`adapter/reduce-tools.ts`](../../src/tui/adapter/reduce-tools.ts), [`adapter/reduce-org.ts`](../../src/tui/adapter/reduce-org.ts), [`adapter/state.ts`](../../src/tui/adapter/state.ts), [`state/store.ts`](../../src/tui/state/store.ts) | `RunView`、阻塞链 `traceWaitChain`、事件归约（含 `model.delta` 流与 `tool.start` 原地更新）、`state.json` 水合与 50–60ms 节流容器 |
+| 皮肤文案 | [`skin/types.ts`](../../src/tui/skin/types.ts), [`skin/presets.ts`](../../src/tui/skin/presets.ts), [`skin/loader.ts`](../../src/tui/skin/loader.ts), [`i18n/words.ts`](../../src/tui/i18n/words.ts) | 4 套主题（`reef` 默认 / `pink` / `yellow` / `green`）、4 种头像（`kaomoji` 默认 / `claw` / `minimal` / `none`）、`zh`/`en` × `ship`/`plain` 语言无关 `Phrase` 文案包。**`skin/presets` 与 `i18n/words` 同时被桌面端复用** |
+| 终端专有模型 | [`model/tree.ts`](../../src/tui/model/tree.ts) | 成员森林构建与折叠（依赖 `GlyphSet`，属终端展示层；通用 `RunView` 在 `src/shared/view/`） |
 | 数据源 | [`source/types.ts`](../../src/tui/source/types.ts), [`source/bridge-source.ts`](../../src/tui/source/bridge-source.ts), [`source/telemetry-source.ts`](../../src/tui/source/telemetry-source.ts), [`source/mock-source.ts`](../../src/tui/source/mock-source.ts) | `RunSource` 统一接口、同进程桥接、200ms 只读轮询与离线 Mock |
 | 视图控制 | [`ui/inline.ts`](../../src/tui/ui/inline.ts), [`ui/inline-render.ts`](../../src/tui/ui/inline-render.ts), [`ui/inline-suggestions.ts`](../../src/tui/ui/inline-suggestions.ts), [`ui/inline-commands.ts`](../../src/tui/ui/inline-commands.ts), [`ui/markdown.ts`](../../src/tui/ui/markdown.ts), [`ui/controller.ts`](../../src/tui/ui/controller.ts), [`ui/top-bar.ts`](../../src/tui/ui/top-bar.ts), [`ui/format.ts`](../../src/tui/ui/format.ts), [`ui/chat-panel.ts`](../../src/tui/ui/chat-panel.ts), [`ui/tree-panel.ts`](../../src/tui/ui/tree-panel.ts), [`ui/stats-panel.ts`](../../src/tui/ui/stats-panel.ts), [`ui/diff-panel.ts`](../../src/tui/ui/diff-panel.ts), [`ui/receipt.ts`](../../src/tui/ui/receipt.ts) | `inline` 对话流 + `/` 命令 + 脉搏条、Markdown 排版、四面板 `dashboard`（`Tab`/`Shift+Tab` 切换）、`git diff`/前 120 行预览与退出回执 |
 

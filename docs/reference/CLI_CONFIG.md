@@ -1,19 +1,26 @@
 # CLI、构建分发与配置参考
 
-实现：[`src/cli/index.ts`](../../src/cli/index.ts)（组合根）、[`src/config/`](../../src/config/index.ts)（配置与环境发现）；`src/cli/config.ts` 与 `src/cli/home.ts` 为兼容 re-export shim。
+实现：[`src/cli/index.ts`](../../src/cli/index.ts)（组合根）、[`src/config/`](../../src/config/index.ts)（配置与环境发现）。
 
 ---
 
 ## 1. 构建与安装脚本
 
+脚本按用途分组在 `scripts/` 下：`build/`（编译产物）、`package/`（发行包）、`install/`（安装）、`dev/`（基准）。统一入口为 `npm run pack`。
+
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/*.test.ts`（155 项） |
-| `npm run build` | 清 `dist/` → `tsc` → 复制 `src/prompts` → `esbuild` 单文件 `dist/bundle/clawminions.mjs` |
-| `npm run build:release` | 构建并生成免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
-| `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/build.ps1`） |
+| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（155 项，按层分目录） |
+| `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
+| `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标） |
+| `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
+| `npm run pack -- --target=desktop` | Tauri 桌面端便携版（转调 `desktop/scripts/package/build-desktop.mjs`） |
+| `npm run pack -- --target=all` | `release` + `desktop` 全量 |
+| `npm run build:release` | 构建后直接调 `scripts/package/build-release.mjs` |
+| `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |
 | `npm start -- ...` | `tsx src/cli/index.ts` 开发直跑 |
 | `npm run demo -- [dir]` | 运行 `experiments/offline-demo.ts` 离线机制演示 |
+| `node scripts/dev/bench-scale.mjs` | build 后离线微基准 |
 
 ---
 

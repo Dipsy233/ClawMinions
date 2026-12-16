@@ -66,7 +66,7 @@ export default {
 };
 ```
 
-测试参考 [`tests/plugins.test.ts`](../../tests/plugins.test.ts)：用 `PluginRegistry` + `loadPluginModule` 做单测，结合假 `ModelAdapter` + `Runtime` 做集成验证，或调 `main(['--plugin', ...])` 做 CLI 端到端测试。
+测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)：用 `PluginRegistry` + `loadPluginModule` 做单测，结合假 `ModelAdapter` + `Runtime` 做集成验证，或调 `main(['--plugin', ...])` 做 CLI 端到端测试。
 
 ---
 

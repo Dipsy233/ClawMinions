@@ -10,13 +10,13 @@ ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6
 
 ```powershell
 # 1. 标准打包（默认内置 Node 运行时，解压即用，无需目标电脑安装 Node.js）
-pwsh ./desktop/scripts/build-desktop.ps1
+pwsh ./desktop/scripts/package/build-desktop.ps1
 
 # 2. 轻量打包（不内置 Node.exe，体积约 10MB，复用本机 Node.js）
-pwsh ./desktop/scripts/build-desktop.ps1 -Slim
+pwsh ./desktop/scripts/package/build-desktop.ps1 -Slim
 
 # 3. 同时生成 Windows NSIS 安装包（ClawMinions_*_x64-setup.exe）+ 绿色便携版
-pwsh ./desktop/scripts/build-desktop.ps1 -Installer
+pwsh ./desktop/scripts/package/build-desktop.ps1 -Installer
 ```
 
 也可以在 `desktop/` 目录通过 npm 脚本调用：

@@ -35,17 +35,19 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 | :--- | :--- |
 | 初次上手：源码地图、调用链、系统边界 | [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) |
 | 跨模块硬边界、授权/预算/取消不变量 | [docs/IMPLEMENTATION_CONTRACT.md](docs/IMPLEMENTATION_CONTRACT.md) |
+| 共享工具与视图数据层 | [docs/reference/SHARED.md](docs/reference/SHARED.md) |
 | 核心调度、邮箱、等待拓扑、预算与 `hydrate` | [docs/reference/CORE.md](docs/reference/CORE.md) |
 | 组织工具（`spawn`/`spawn_team`/`configure`/`send`/`wait`） | [docs/reference/ORG_CAPABILITIES.md](docs/reference/ORG_CAPABILITIES.md) |
 | 模型适配器（4 协议 SSE）、`LlmRunner`、KV 缓存保活 | [docs/reference/MODELS.md](docs/reference/MODELS.md) |
 | 工作区文件工具、CAS、`writablePaths`、`git-shadow` | [docs/reference/WORKSPACE_SNAPSHOTS.md](docs/reference/WORKSPACE_SNAPSHOTS.md) |
 | 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |
 | 终端界面（`inline`/`dashboard`）、`/` 命令、皮肤 | [docs/reference/TUI.md](docs/reference/TUI.md) |
+| 桌面端（Tauri v2）代码结构、NDJSON 协议、前端分层 | [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md) |
 | CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
 | `.clawminions/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | `ClawPluginAPI`、MCP 桥接、`SKILL.md` 扩展 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
 | 测试覆盖清单（155 项 + 3 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
-| Tauri v2 + React 19 桌面端前端与桥接 | [desktop/README.md](desktop/README.md) |
+| Tauri v2 + React 19 桌面端使用与打包 | [desktop/README.md](desktop/README.md) |
 
 ---
 
@@ -58,6 +60,7 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 ```powershell
 npm run check                                           # tsc 类型检查（src/）+ 155 项单元测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
+npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / all）
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归（改 desktop/ 或 runtime 时必跑）
 ```

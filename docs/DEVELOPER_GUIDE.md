@@ -6,7 +6,7 @@
 
 ## 1. 源码地图
 
-核心代码共 **124 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 39 个文件，逐文件索引见 [TUI 参考](reference/TUI.md)）：
+核心代码共 **126 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 16 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
 
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
@@ -26,16 +26,17 @@
 | [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 能力包装与错误隔离；`transport.ts` 承载 `stdio` / Streamable HTTP 客户端，`types.ts` 配置与状态类型（默认 `deferred`） |
 | [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
 | [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost` | 扩展宿主 barrel；接口聚合在 `host/types.ts`，实现位于 `host/plugins.ts` |
-| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`extensions`（插件/MCP 发现）、`environment`；`cli/config.ts` 与 `cli/home.ts` 为兼容 re-export shim |
+| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`extensions`（插件/MCP 发现）、`environment`、`workspace-state` |
 | [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
 | [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | CLI 组合根（`run`/`resume`/`watch`/`trace`/待命）；`prompt.ts` 提示词/env、`help.ts` 帮助文本、`event-log.ts` 日志行、`summary.ts` 汇总页脚、`profiles-view.ts`/`resource-status.ts` 视图投影、`resume.ts` 状态加载、`session-types.ts`/`session-observer.ts`/`session-factory.ts` 会话生命周期 |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
-| [`src/tui/`](../src/tui/index.ts)（39 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
+| [`src/shared/`](../src/shared/view/index.ts)（16 文件） | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `RunView`, `reduce`, `Store` | 跨模块零副作用工具（`jsonc`/`workspace-paths`/`run-locator`/`plugin-entry`）+ **前端无关视图数据层** `shared/view/`；终端与桌面端共用，详见 [SHARED.md](reference/SHARED.md) |
+| [`src/tui/`](../src/tui/index.ts)（28 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`（12 个测试文件共 **155** 项测试）：覆盖清单见 [TESTING.md](reference/TESTING.md)。
-- `scripts/`：构建打包（`copy-assets.mjs`、`build-bundle.mjs`、`build-release.mjs`、`dist.mjs`、`build.ps1`）、安装（`install.ps1` / `install.sh`）与基准（`bench-scale.mjs`）。
-- `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`），详见 [desktop/README.md](../desktop/README.md)。
+- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **155** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
+- `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `experiments/`：离线确定性机制验证 [`offline-demo.ts`](../experiments/offline-demo.ts)（`npm run demo`）。
 
 ---
