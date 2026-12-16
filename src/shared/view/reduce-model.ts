@@ -1,5 +1,5 @@
 import { hasCachedPrice, hasModelPrice, type Prices, type RawUsage } from './raw-event.js';
-import { phrase, type Member, type RunView } from '../model/view-model.js';
+import { phrase, type Member, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { classifyError, str } from './reduce-utils.js';
 

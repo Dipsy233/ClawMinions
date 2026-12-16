@@ -1,4 +1,4 @@
-import { isMemberCostKnown, type Member, type RunView } from './view-model.js';
+import { isMemberCostKnown, type Member, type RunView } from '../../shared/view/view-model.js';
 import type { GlyphSet } from '../skin/types.js';
 
 export interface TreeNode {

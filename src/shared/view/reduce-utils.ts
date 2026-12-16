@@ -1,6 +1,6 @@
 import {
   emptyUsage, phrase, type CapabilityGrantView, type Member, type Phrase, type RunView,
-} from '../model/view-model.js';
+} from './view-model.js';
 
 export const str = (v: unknown): string =>
   typeof v === 'string' ? v : v == null ? '' : JSON.stringify(v);

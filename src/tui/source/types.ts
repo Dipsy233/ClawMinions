@@ -1,7 +1,7 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
-import type { Prices, RawEvent } from '../adapter/raw-event.js';
+import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 
 export interface RunSource {
   readonly label: string;

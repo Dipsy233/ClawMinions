@@ -1,6 +1,6 @@
-import type { ConvItem, Member, RunView } from '../model/view-model.js';
+import type { ConvItem, Member, RunView } from '../../shared/view/view-model.js';
 import { buildForest, flattenForest } from '../model/tree.js';
-import { rootId } from '../adapter/reduce.js';
+import { rootId } from '../../shared/view/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';

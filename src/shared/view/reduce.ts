@@ -1,5 +1,5 @@
 import { type Prices, type RawEvent } from './raw-event.js';
-import { type ConvItem, type ItemKind, type Phrase, type RunView } from '../model/view-model.js';
+import { type ConvItem, type ItemKind, type Phrase, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { ensureMember } from './reduce-utils.js';
 import { lifecycleHandlers } from './reduce-lifecycle.js';

@@ -1,4 +1,4 @@
-import { isRunCacheSavedKnown, isRunCostKnown, type RunView } from '../model/view-model.js';
+import { isRunCacheSavedKnown, isRunCostKnown, type RunView } from '../../shared/view/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, t } from './format.js';

@@ -11,6 +11,7 @@ export default defineConfig({
   clearScreen: false,
   resolve: {
     alias: {
+      '@claw-view': resolve(repoRoot, 'src/shared/view/index.ts'),
       '@claw-tui': resolve(repoRoot, 'src/tui'),
     },
   },
@@ -18,7 +19,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     fs: {
-      allow: [rootDir, resolve(repoRoot, 'src/tui')],
+      allow: [rootDir, resolve(repoRoot, 'src/tui'), resolve(repoRoot, 'src/shared/view')],
     },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],

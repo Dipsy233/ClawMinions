@@ -1,4 +1,4 @@
-import { phrase, type Phrase } from '../model/view-model.js';
+import { phrase, type Phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { classifyError, friendlyActivity, parseCapabilityGrants, rootId, str, strList, summarizeToolArgs } from './reduce-utils.js';
 

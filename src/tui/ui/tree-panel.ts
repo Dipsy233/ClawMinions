@@ -1,8 +1,8 @@
-import { isMemberCacheSavedKnown, isMemberCostKnown, type Member, type RunView } from '../model/view-model.js';
+import { isMemberCacheSavedKnown, isMemberCostKnown, type Member, type RunView } from '../../shared/view/view-model.js';
 import {
   subtreeCost, subtreeCostKnown, subtreeTokens, traceWaitChain, type FlatTreeRow, type TreeFilter,
 } from '../model/tree.js';
-import { rootId } from '../adapter/reduce.js';
+import { rootId } from '../../shared/view/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';

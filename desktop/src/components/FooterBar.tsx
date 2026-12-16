@@ -1,5 +1,5 @@
 import React from 'react';
-import type { RunView } from '@claw-tui/model/view-model';
+import type { RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { fmtCacheHit, fmtElapsed, fmtTokens, totalViewTokens } from '../lib/format';
 import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';

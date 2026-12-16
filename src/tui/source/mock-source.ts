@@ -1,5 +1,5 @@
-import type { CapabilityGrantView } from '../model/view-model.js';
-import type { RawEvent } from '../adapter/raw-event.js';
+import type { CapabilityGrantView } from '../../shared/view/view-model.js';
+import type { RawEvent } from '../../shared/view/raw-event.js';
 import type { RunSource } from './types.js';
 
 type Ev = RawEvent | ((input: string) => RawEvent);

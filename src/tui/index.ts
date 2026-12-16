@@ -1,5 +1,5 @@
 import type { ClawPlugin, CliRuntimeBridge, CliTuiHost } from '../host/index.js';
-import { Store } from './state/store.js';
+import { Store } from '../shared/view/index.js';
 import { BridgeSource } from './source/bridge-source.js';
 import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';
 import { MockSource } from './source/mock-source.js';
@@ -56,13 +56,24 @@ export {
   type KaomojiOptions,
 } from './skin/presets.js';
 export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords } from './skin/loader.js';
-export { Store } from './state/store.js';
-export { reduce, summarizeToolArgs, syncPricingView } from './adapter/reduce.js';
-export { hasCachedPrice, hasModelPrice, type ModelPrice, type Prices, type RawEvent, type RawUsage } from './adapter/raw-event.js';
+// Re-exported from the shared view layer so existing `@clawminions/tui` consumers keep working.
 export {
-  isMemberCacheSavedKnown, isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
-} from './model/view-model.js';
-export { hydrateFromState } from './adapter/state.js';
+  hasCachedPrice,
+  hasModelPrice,
+  hydrateFromState,
+  isMemberCacheSavedKnown,
+  isMemberCostKnown,
+  isRunCacheSavedKnown,
+  isRunCostKnown,
+  reduce,
+  Store,
+  summarizeToolArgs,
+  syncPricingView,
+  type ModelPrice,
+  type Prices,
+  type RawEvent,
+  type RawUsage,
+} from '../shared/view/index.js';
 export { createStyler, detectColorDepth, Styler } from './term/ansi.js';
 export { joinColumns, padLeft, padRight, stripAnsi, truncateAnsi, visWidth, wrapAnsi } from './term/width.js';
 

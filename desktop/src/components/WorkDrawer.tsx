@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { RunView } from '@claw-tui/model/view-model';
-import { rootId } from '@claw-tui/adapter/reduce';
+import { type RunView, rootId } from '@claw-view';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { MarkdownText } from './MarkdownText';

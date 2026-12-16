@@ -1,5 +1,4 @@
-import type { ConvItem, RunView } from '@claw-tui/model/view-model';
-import { rootId } from '@claw-tui/adapter/reduce';
+import { type ConvItem, type RunView, rootId } from '@claw-view';
 import { actorLabel, renderPhrase } from './format';
 
 export type FeedEntry =

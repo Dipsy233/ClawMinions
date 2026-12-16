@@ -1,5 +1,5 @@
 import type { RecentRunSummary } from '../../config/types.js';
-import type { Store } from '../state/store.js';
+import type { Store } from '../../shared/view/store.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { listThemeNames, lookupTheme } from '../skin/presets.js';

@@ -1,7 +1,7 @@
 import {
   isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
   type Member, type RunView, type SpanView,
-} from '../model/view-model.js';
+} from '../../shared/view/view-model.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { RunView } from '@claw-tui/model/view-model';
+import type { RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { RailSearch } from './LeftRail';
 import { fmtTokens } from '../lib/format';

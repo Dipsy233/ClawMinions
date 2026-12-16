@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import type { RunView } from '@claw-tui/model/view-model';
-import { rootId } from '@claw-tui/adapter/reduce';
+import { type RunView, rootId } from '@claw-view';
 import { Icon } from './Icons';
 import { actorLabel } from '../lib/format';
 import type { AppMode } from '../types/bridge';

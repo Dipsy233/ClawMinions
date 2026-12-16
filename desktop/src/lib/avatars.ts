@@ -1,5 +1,5 @@
 import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '@claw-tui/skin/presets';
-import type { Member, RunView } from '@claw-tui/model/view-model';
+import type { Member, RunView } from '@claw-view';
 
 const MEMBER_CLASSES = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] as const;
 const MEMBER_COLORS = [

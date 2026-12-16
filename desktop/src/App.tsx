@@ -1,8 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { initialView, type ConvItem, type RunView } from '@claw-tui/model/view-model';
-import { reduce, rootId, syncPricingView } from '@claw-tui/adapter/reduce';
-import { hydrateFromState } from '@claw-tui/adapter/state';
-import type { Prices } from '@claw-tui/adapter/raw-event';
+import { initialView, type ConvItem, type RunView, reduce, rootId, syncPricingView, hydrateFromState, type Prices } from '@claw-view';
 import { TopBar } from './components/TopBar';
 import { NavDock } from './components/NavDock';
 import { SessionRail } from './components/SessionRail';

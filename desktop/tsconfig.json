@@ -19,6 +19,7 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
+      "@claw-view": ["../src/shared/view/index.ts"],
       "@claw-tui/*": ["../src/tui/*"]
     }
   },

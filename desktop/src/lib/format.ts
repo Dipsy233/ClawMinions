@@ -2,11 +2,11 @@ import { buildWords, tr } from '@claw-tui/i18n/words';
 import {
   isMemberCostKnown,
   isRunCostKnown,
+  rootId,
   type Member,
   type Phrase,
   type RunView,
-} from '@claw-tui/model/view-model';
-import { rootId } from '@claw-tui/adapter/reduce';
+} from '@claw-view';
 
 const WORDS = buildWords('zh', 'plain');
 

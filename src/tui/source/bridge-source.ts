@@ -1,7 +1,7 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
-import type { Prices, RawEvent } from '../adapter/raw-event.js';
+import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 import type { RunSource } from './types.js';
 
 export class BridgeSource implements RunSource {

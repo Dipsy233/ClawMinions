@@ -1,7 +1,7 @@
-import { initialView, type RunView } from '../model/view-model.js';
-import type { Prices, RawEvent } from '../adapter/raw-event.js';
-import { reduce, syncPricingView } from '../adapter/reduce.js';
-import { hydrateFromState } from '../adapter/state.js';
+import { initialView, type RunView } from './view-model.js';
+import type { Prices, RawEvent } from './raw-event.js';
+import { reduce, syncPricingView } from './reduce.js';
+import { hydrateFromState } from './state.js';
 
 export interface Snapshot {
   view: RunView;

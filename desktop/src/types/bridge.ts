@@ -1,4 +1,4 @@
-import type { Prices, RawEvent } from '@claw-tui/adapter/raw-event';
+import type { Prices, RawEvent } from '@claw-view';
 
 export type ModelProtocol =
   | 'openai-chat'

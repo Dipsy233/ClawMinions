@@ -5,7 +5,7 @@ import { loadClawEnvironment } from '../../config/environment.js';
 import { parseJsonc } from '../../config/schema.js';
 import { resolveLatestRunDir } from '../../shared/run-locator.js';
 import { legacyWorkspaceStateDir, workspaceStateDir } from '../../shared/workspace-paths.js';
-import type { Prices, RawEvent } from '../adapter/raw-event.js';
+import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 import type { RunSource } from './types.js';
 
 export class TelemetrySource implements RunSource {

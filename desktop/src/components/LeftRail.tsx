@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ConvItem, MemberStatus, RunView } from '@claw-tui/model/view-model';
-import { rootId } from '@claw-tui/adapter/reduce';
+import { type ConvItem, type MemberStatus, type RunView, rootId } from '@claw-view';
 import { Avatar, type AvatarProps } from './Avatar';
 import type { DemoFollowUp } from './ChatPane';
 import { Icon } from './Icons';

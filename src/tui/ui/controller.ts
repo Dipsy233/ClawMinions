@@ -1,4 +1,4 @@
-import type { Store } from '../state/store.js';
+import type { Store } from '../../shared/view/store.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
@@ -10,7 +10,7 @@ import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
 import { DifferentialScreen } from '../term/screen.js';
 import { truncateAnsi } from '../term/width.js';
 import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
-import { rootId } from '../adapter/reduce.js';
+import { rootId } from '../../shared/view/reduce.js';
 import { actorName, renderSquadStrip, t } from './format.js';
 import { PANELS, renderTopBar, type PanelId } from './top-bar.js';
 import { buildConvListIds, renderChatPanel, SIDEBAR_MIN_WIDTH, type MemberSortMode } from './chat-panel.js';
@@ -18,7 +18,7 @@ import { renderTreePanel } from './tree-panel.js';
 import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
-import type { RunView } from '../model/view-model.js';
+import type { RunView } from '../../shared/view/view-model.js';
 
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
 const AVATAR_CYCLE = ['kaomoji', 'claw', 'minimal', 'none'] as const;
