@@ -3,10 +3,10 @@
  * One-command packaging script for ClawMinions Desktop (Tauri v2).
  *
  * Usage:
- *   node desktop/scripts/build-desktop.mjs                  # Portable folder + ZIP (embeds Node runtime)
- *   node desktop/scripts/build-desktop.mjs --no-embed-node  # Slim portable build (~10MB, uses system node)
- *   node desktop/scripts/build-desktop.mjs --installer      # Also build OS installer (NSIS on Windows)
- *   node desktop/scripts/build-desktop.mjs --no-archive     # Skip creating .zip / .tar.gz archive
+ *   node desktop/scripts/package/build-desktop.mjs                  # Portable folder + ZIP (embeds Node runtime)
+ *   node desktop/scripts/package/build-desktop.mjs --no-embed-node  # Slim portable build (~10MB, uses system node)
+ *   node desktop/scripts/package/build-desktop.mjs --installer      # Also build OS installer (NSIS on Windows)
+ *   node desktop/scripts/package/build-desktop.mjs --no-archive     # Skip creating .zip / .tar.gz archive
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -53,7 +53,7 @@ if (!existsSync(join(desktopDir, 'node_modules'))) {
 runStep(
   `打包运行时资源 (embedNode=${embedNode})`,
   process.execPath,
-  [join(desktopDir, 'scripts', 'prepare-resources.mjs'), ...(embedNode ? [] : ['--no-embed-node'])],
+  [join(desktopDir, 'scripts', 'build', 'prepare-resources.mjs'), ...(embedNode ? [] : ['--no-embed-node'])],
   desktopDir,
 );
 

@@ -27,7 +27,7 @@ if (args.includes('--help') || args.includes('-h')) {
   process.stdout.write(`ClawMinions automated build & release pipeline
 
 Usage:
-  node scripts/dist.mjs [options]
+  node scripts/package/dist.mjs [options]
   npm run dist [-- options]
 
 Options:
@@ -129,12 +129,12 @@ execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], {
   stdio: 'inherit',
   windowsHide: true,
 });
-execFileSync(process.execPath, [join(rootDir, 'scripts', 'copy-assets.mjs')], {
+execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'copy-assets.mjs')], {
   cwd: rootDir,
   stdio: 'inherit',
   windowsHide: true,
 });
-execFileSync(process.execPath, [join(rootDir, 'scripts', 'build-bundle.mjs')], {
+execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'build-bundle.mjs')], {
   cwd: rootDir,
   stdio: 'inherit',
   windowsHide: true,
@@ -208,12 +208,12 @@ if (doInstall) {
       '-ExecutionPolicy',
       'Bypass',
       '-File',
-      join(rootDir, 'scripts', 'install.ps1'),
+      join(rootDir, 'scripts', 'install', 'install.ps1'),
       '-StageDir',
       stageDir,
     ]);
   } else {
-    runStep('[+] Install to ~/.clawminions/bin', 'sh', [join(rootDir, 'scripts', 'install.sh'), '--stage-dir', stageDir]);
+    runStep('[+] Install to ~/.clawminions/bin', 'sh', [join(rootDir, 'scripts', 'install', 'install.sh'), '--stage-dir', stageDir]);
   }
 }
 

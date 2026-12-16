@@ -547,13 +547,17 @@ async function boot() {
               result = { ok: true };
               break;
             case 'continueRun':
-              await bridge.continueRun(
+              // The host promise covers the entire turn; acknowledge submission without
+              // keeping the composer locked until the model finishes replying.
+              void bridge.continueRun(
                 String(params.followUp ?? ''),
                 {
                   ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
                   ...(params.targetId ? { targetId: String(params.targetId) } : {}),
                 },
-              );
+              ).catch((err) => {
+                emitFrame({ type: 'bridge_error', error: err instanceof Error ? err.message : String(err) });
+              });
               result = { ok: true };
               break;
             case 'sendFromUser':

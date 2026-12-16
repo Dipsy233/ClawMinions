@@ -19,6 +19,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 关键点：
 
 - **前端不直接跑 Agent**。它通过 Tauri IPC 调用 Rust，Rust 拉起 Node 子进程，Node 侧挂载一个自定义 `CliTuiHost` 到 `main()` 的待命模式上。
+- `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
 - **stdout 专用于 NDJSON**。`server.mjs` 顶部把 `console.log`/`console.info` 重定向到 stderr，避免污染协议帧。
 - **`server.mjs` 的 `switch` 是 RPC 的唯一事实来源**（`ping`/`startGoal`/`switchSessionToRun`/`saveModelProfile`/`getFileDiff`/`exportTraceReport` 等）。新增能力必须同时改三处：`server.mjs` 的 case、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
 

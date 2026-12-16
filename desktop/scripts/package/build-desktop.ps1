@@ -3,9 +3,9 @@
 .SYNOPSIS
   一键打包 ClawMinions Tauri 桌面版（Windows 绿色便携版 / 可选 NSIS 安装包）
 .EXAMPLE
-  pwsh ./desktop/scripts/build-desktop.ps1
-  pwsh ./desktop/scripts/build-desktop.ps1 -Slim
-  pwsh ./desktop/scripts/build-desktop.ps1 -Installer
+  pwsh ./desktop/scripts/package/build-desktop.ps1
+  pwsh ./desktop/scripts/package/build-desktop.ps1 -Slim
+  pwsh ./desktop/scripts/package/build-desktop.ps1 -Installer
 #>
 param(
   [switch]$Slim,

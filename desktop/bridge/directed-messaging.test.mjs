@@ -74,15 +74,22 @@ test('member rooms remain writable after completion or stop; retired members sta
   assert.doesNotMatch(memberRoom('completed', 'idle', false), /<textarea/);
 });
 
-test('NDJSON bridge forwards follow-up target and budget, plus live-note target', { timeout: 10000 }, async (t) => {
+test('NDJSON bridge acknowledges follow-ups before completion, forwards targets, and reports turn failures', { timeout: 10000 }, async (t) => {
   const sdk = join(scratch, 'sdk.mjs');
   await writeFile(sdk, `export async function main(argv, options) {
     const emit = data => process.stdout.write(JSON.stringify(data) + String.fromCharCode(10));
+    let rejectTurn;
     await options.tui({
       workspace: argv[1], models: [],
       onEvent: () => () => {}, onState: () => () => {},
-      continueRun: async (content, options) => emit({type:'captured',method:'continueRun',content,options}),
-      sendFromUser: (content, targetId) => emit({type:'captured',method:'sendFromUser',content,targetId}),
+      continueRun: async (content, options) => {
+        emit({type:'captured',method:'continueRun',content,options});
+        await new Promise((resolve, reject) => { rejectTurn = reject; });
+      },
+      sendFromUser: (content, targetId) => {
+        emit({type:'captured',method:'sendFromUser',content,targetId});
+        rejectTurn(new Error('Turn failed after submission'));
+      },
     });
   }`);
   const child = spawn(process.execPath, [join(desktopDir, 'bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
@@ -111,4 +118,9 @@ test('NDJSON bridge forwards follow-up target and budget, plus live-note target'
     type: 'captured', method: 'sendFromUser', content: 'live hello', targetId: 'minion-1',
   });
   assert.equal((await waitFor(frame => frame.id === 'live')).ok, true);
+  assert.deepEqual(await waitFor(frame => frame.type === 'bridge_error'), {
+    type: 'bridge_error', error: 'Turn failed after submission',
+  });
+  child.stdin.write(JSON.stringify({ id: 'ping', method: 'ping' }) + '\n');
+  assert.equal((await waitFor(frame => frame.id === 'ping')).ok, true);
 });

@@ -32,7 +32,7 @@ const stageDir = join(releaseRoot, `clawminions-${targetTag}`);
 const bundlePath = resolve(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 
 if (!existsSync(bundlePath)) {
-  execFileSync(process.execPath, [resolve(rootDir, 'scripts', 'build-bundle.mjs')], { cwd: rootDir, stdio: 'inherit' });
+  execFileSync(process.execPath, [resolve(rootDir, 'scripts', 'build', 'build-bundle.mjs')], { cwd: rootDir, stdio: 'inherit' });
 }
 
 try {
