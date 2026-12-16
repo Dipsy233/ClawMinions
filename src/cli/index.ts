@@ -29,8 +29,8 @@ import {
   type DiscoveredEnvironment,
 } from './home.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
-import { launchCliTui, loadUserSkinConfig, watchRunTui, type CharsetMode } from '../tui/index.js';
-import type { PanelId } from '../tui/ui/top-bar.js';
+import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
+import { parseCliArgs, hasHelpOrVersion } from './args.js';
 
 const CLI_VERSION = '0.1.0';
 
@@ -104,11 +104,6 @@ async function loadPrimeInstructions(promptFile?: string): Promise<string> {
   }
 }
 
-const VALUE_OPTIONS = new Set([
-  '--config', '--model', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin',
-  '--skin', '--avatar', '--speed', '--dump',
-]);
-
 const help = `ClawMinions — dynamic minion teams (Node.js 22+)
 
 Usage: clawminions [options] [--] ["goal"]
@@ -145,98 +140,12 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
 `;
 
 export async function main(args = process.argv.slice(2), mainOptions: MainOptions = {}): Promise<number> {
-  const preDashEnd = args.indexOf('--');
-  const preDash = preDashEnd >= 0 ? args.slice(0, preDashEnd) : args;
-  if (preDash.includes('--help') || preDash.includes('-h')) { stdout.write(help); return 0; }
-  if (preDash.includes('--version') || preDash.includes('-v')) { stdout.write(`clawminions v${CLI_VERSION}\n`); return 0; }
+  const earlyExit = hasHelpOrVersion(args);
+  if (earlyExit === 'help') { stdout.write(help); return 0; }
+  if (earlyExit === 'version') { stdout.write(`clawminions v${CLI_VERSION}\n`); return 0; }
 
-  const mode = args[0] === 'trace'
-    ? 'trace'
-    : args[0] === 'watch'
-      ? 'watch'
-      : args[0] === 'resume'
-        ? 'resume'
-        : 'run';
-  const rawArgs = mode === 'run' ? args : args.slice(1);
-  let explicitConfigPath: string | undefined;
-  let requestedModelProfile: string | undefined;
-  let workspace = process.cwd();
-  let snapshotMode: string | undefined;
-  let maxTokensOverride: number | undefined;
-  let logPathOverride: string | undefined;
-  let htmlPath: string | undefined;
-  let skinArg: string | undefined;
-  let avatarOverride: string | undefined;
-  let charsetOverride: CharsetMode | undefined;
-  let noBell = false;
-  let watchSpeed: number | undefined;
-  let dumpPanel: PanelId | 'receipt' | 'inline' | undefined;
-  let dashboard = false;
-  let verbose = false;
-  let plain = false;
-  let optionsEnded = false;
-  const cliPluginPaths: string[] = [];
-  const positional: string[] = [];
-
-  for (let index = 0; index < rawArgs.length; index++) {
-    const arg = rawArgs[index]!;
-    if (optionsEnded) { positional.push(arg); continue; }
-    if (arg === '--') { optionsEnded = true; continue; }
-    if (arg === '--verbose') { verbose = true; continue; }
-    if (arg === '--plain') { plain = true; continue; }
-    if (arg === '--ascii') { charsetOverride = 'ascii'; continue; }
-    if (arg === '--unicode') { charsetOverride = 'unicode'; continue; }
-    if (arg === '--no-bell') { noBell = true; continue; }
-    if (arg === '--dashboard') { dashboard = true; continue; }
-    if (arg.startsWith('--verbose=')) {
-      const flag = arg.slice('--verbose='.length);
-      if (flag === 'true' || flag === '1') { verbose = true; continue; }
-      if (flag === 'false' || flag === '0') { verbose = false; continue; }
-      throw new Error('--verbose accepts true or false');
-    }
-    if (arg.startsWith('--plain=')) {
-      const flag = arg.slice('--plain='.length);
-      if (flag === 'true' || flag === '1') { plain = true; continue; }
-      if (flag === 'false' || flag === '0') { plain = false; continue; }
-      throw new Error('--plain accepts true or false');
-    }
-    const eq = arg.startsWith('--') ? arg.indexOf('=') : -1;
-    const optName = eq >= 0 ? arg.slice(0, eq) : arg;
-    if (VALUE_OPTIONS.has(optName)) {
-      let value: string | undefined;
-      if (eq >= 0) {
-        value = arg.slice(eq + 1);
-        if (!value) throw new Error(`${optName} needs a value`);
-      } else {
-        value = rawArgs[++index];
-        if (!value || value.startsWith('--')) throw new Error(`${optName} needs a value`);
-      }
-      if (optName === '--config') explicitConfigPath = value;
-      if (optName === '--model') requestedModelProfile = value.trim();
-      if (optName === '--workspace') workspace = resolve(value);
-      if (optName === '--snapshot') snapshotMode = value.trim();
-      if (optName === '--log') logPathOverride = resolve(value);
-      if (optName === '--html') htmlPath = resolve(value);
-      if (optName === '--plugin') cliPluginPaths.push(value);
-      if (optName === '--skin') skinArg = value.trim();
-      if (optName === '--avatar') avatarOverride = value.trim();
-      if (optName === '--speed') watchSpeed = Math.max(0.1, Number(value) || 1);
-      if (optName === '--dump') {
-        if (!['chat', 'tree', 'stats', 'diff', 'receipt', 'inline'].includes(value)) {
-          throw new Error('--dump must be inline, chat, tree, stats, diff, or receipt');
-        }
-        dumpPanel = value as PanelId | 'receipt' | 'inline';
-      }
-      if (optName === '--max-tokens') {
-        const parsed = Number(value);
-        if (!Number.isSafeInteger(parsed) || parsed < 0) throw new Error('--max-tokens must be a nonnegative integer (0 = unlimited)');
-        maxTokensOverride = parsed;
-      }
-      continue;
-    }
-    if (arg.startsWith('--')) throw new Error(`Unknown option: ${arg}`);
-    positional.push(arg);
-  }
+  const parsed = parseCliArgs(args);
+  const { mode, configPath: explicitConfigPath, modelProfile: requestedModelProfile, workspace, snapshotMode, maxTokensOverride, logPathOverride, htmlPath, skinArg, avatarOverride, charsetOverride, noBell, watchSpeed, dumpPanel, dashboard, verbose, plain, pluginPaths: cliPluginPaths, positional } = parsed;
 
   if (mode === 'watch') {
     await watchRunTui({
