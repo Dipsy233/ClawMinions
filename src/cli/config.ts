@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { normalizeModelProtocol } from '../adapters/llm/index.js';
+import { normalizeModelProtocol } from '../adapters/llm/model-protocol.js';
 import type { McpServerConfig } from '../capabilities/mcp/index.js';
 import type { CompactConfig, JsonObject, ModelConfig, RuntimeLimits } from '../core/types/index.js';
 

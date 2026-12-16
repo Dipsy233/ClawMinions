@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { normalizeModelProtocol, SUPPORTED_MODEL_PROTOCOLS } from './model-protocol.js';
+export { normalizeModelProtocol, SUPPORTED_MODEL_PROTOCOLS } from './model-protocol.js';
 import type {
   CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelErrorKind,
   ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
@@ -7,46 +9,6 @@ import type {
 export const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-export const SUPPORTED_MODEL_PROTOCOLS: readonly ModelProtocol[] = [
-  'openai-chat',
-  'openai-responses',
-  'anthropic-messages',
-  'google-gemini',
-];
-
-/**
- * Normalize compact or hyphenated protocol aliases from `models.*.protocol`.
- * Omitted protocol defaults to `'openai-chat'` for 100% backward compatibility.
- */
-export function normalizeModelProtocol(raw?: string): ModelProtocol {
-  if (raw === undefined) return 'openai-chat';
-  if (typeof raw !== 'string' || !raw.trim()) {
-    throw new Error('Model protocol must be a nonempty string');
-  }
-  const key = raw.trim().toLowerCase().replace(/[\s_/-]+/g, '');
-  switch (key) {
-    case 'openaichat':
-    case 'openaicompletions':
-    case 'openaichatcompletions':
-    case 'chatcompletions':
-      return 'openai-chat';
-    case 'openairesponses':
-    case 'responses':
-      return 'openai-responses';
-    case 'anthropicmessages':
-    case 'anthropic':
-      return 'anthropic-messages';
-    case 'googlegemini':
-    case 'googlegenerativeai':
-    case 'gemini':
-    case 'google':
-      return 'google-gemini';
-    default:
-      throw new Error(
-        `Unsupported model protocol "${raw}". Supported protocols: openai-chat (openaichat), openai-responses (openairesponses), anthropic-messages (anthropicmessages), google-gemini (gemini)`,
-      );
-  }
-}
 
 /** Provider function names cannot contain dots (our capability names can). */
 const SAFE_WIRE_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
