@@ -18,7 +18,7 @@ export class BridgeSession {
     return this.resumeRun;
   }
 
-  async restore(switchSession: (runId: string) => Promise<unknown>): Promise<boolean> {
+  async restore(switchSession: (runId: string) => Promise<unknown>, validateSnapshot?: () => void): Promise<boolean> {
     const generation = this.generation;
     const runId = this.resumeRun;
     try {
@@ -28,6 +28,7 @@ export class BridgeSession {
       throw error;
     }
     if (generation !== this.generation) return false;
+    validateSnapshot?.();
     this.resumeRun = null;
     this.ready = true;
     return true;

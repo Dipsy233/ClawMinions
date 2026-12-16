@@ -17,6 +17,9 @@ import {
   memberStatusText,
   renderPhrase,
 } from '../../lib/format';
+import { FeedEntry as FeedRow } from './FeedEntry';
+import { DeliveryEvidence, testCommand } from './DeliveryEvidence';
+import { ProcessGroup } from './ProcessGroup';
 import { LiveAnswer } from './LiveAnswer';
 import {
   canGroupLiveBubbles,
@@ -65,8 +68,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     tracesEnabled, expandedTraces, toggleTrace, scrollToBottom, messageComposer,
   } = input;
   const {
-    view, frame, nowMs, profiles, recentRuns, limits, resources, pluginCommands,
-    workspacePath, tauriAvailable, bridgeError, onReconnectBridge,
+    view, profiles, recentRuns, limits, resources, pluginCommands,
+    workspacePath, tauriAvailable, disconnected,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion, onStopLiveRun,
     onResumeRun, onOpenModal, onSubmitLiveInput, onRunSlashCommand, onSwitchMode,
   } = props;
@@ -74,7 +77,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const rId = rootId(view);
 
   const rootMember = rId ? view.members[rId] : undefined;
-  const rootVis = resolveMemberVisual(view, rootMember, true, frame);
+  const rootVis = resolveMemberVisual(view, rootMember, true);
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
   const allMembers = view.order
     .map((id) => view.members[id])
@@ -93,7 +96,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return { name: '你', color: 'var(--y)' };
     }
     const targetMember = view.members[toId];
-    const vis = resolveMemberVisual(view, targetMember, toId === rId, frame);
+    const vis = resolveMemberVisual(view, targetMember, toId === rId);
     return {
       name: actorLabel(view, toId),
       color: vis.color,
@@ -109,7 +112,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const senderId = item.from;
     const sender = senderId ? view.members[senderId] : undefined;
     const isSenderRoot = Boolean(senderId && senderId === rId);
-    const senderVis = resolveMemberVisual(view, sender, isSenderRoot, frame);
+    const senderVis = resolveMemberVisual(view, sender, isSenderRoot);
     const shouldPop = item.seq > baseline;
     const jumpRoom = memberRoomOf(senderId);
 
@@ -130,7 +133,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           detailText={item.text}
           durationMs={item.durationMs}
           startedAt={item.startedAt ?? item.at}
-          nowMs={nowMs}
           onJumpAgent={
             opts.showAgent && jumpRoom && jumpRoom !== safeLiveRoom
               ? () => onSelectRoom(jumpRoom)
@@ -166,7 +168,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         exitCode={item.exitCode}
         durationMs={item.durationMs}
         startedAt={item.startedAt ?? item.at}
-        nowMs={nowMs}
         diffFilePath={diffPath}
         onOpenDiff={diffPath ? onOpenLiveFile : undefined}
         onJumpAgent={
@@ -264,7 +265,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const fromId = item.from;
     const sender = fromId ? view.members[fromId] : undefined;
     const isSenderRoot = Boolean(fromId && fromId === rId);
-    const vis = resolveMemberVisual(view, sender, isSenderRoot, frame);
+    const vis = resolveMemberVisual(view, sender, isSenderRoot);
     const senderRoom = memberRoomOf(fromId);
 
     const isPeerInMemberRoom = Boolean(
@@ -345,6 +346,10 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
         time={time}
         variant={variant}
+        evidence={item.kind === 'deliver' ? <DeliveryEvidence
+          files={[...new Set((isSenderRoot ? allMembers : sender ? [sender] : []).flatMap(m => m.touchedFiles))]}
+          checks={view.items.filter(trace => trace.seq < item.seq && (isSenderRoot || trace.from === fromId) && Boolean(testCommand(trace)))}
+          onOpenFile={onOpenLiveFile} /> : undefined}
         badge={badge}
         text={bodyText}
         grouped={grouped}
@@ -358,6 +363,9 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     name: actorLabel(view, m.id),
     room: memberRoomOf(m.id)!,
     working: m.status === 'running' || m.status === 'retry',
+    activity: m.waitState?.waitingFor.length ? `等待 ${m.waitState.waitingFor.map(id => actorLabel(view, id)).join('、')} 的反馈` : memberStatusText(view, m),
+    state: m.status,
+    lastAt: m.lastAt,
     retired: m.status === 'retired',
   }));
   const workers = members.filter((m) => m.working);
@@ -365,7 +373,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const asker = pending && actorLabel(view, pending.actorId ?? rId);
   const answering = !!pending && (inbox || group || safeLiveRoom === getAskerMemberRoomId(view));
   const member = currentMemberObj;
-  const visual = member ? resolveMemberVisual(view, member, member.id === rId, frame) : rootVis;
+  const visual = member ? resolveMemberVisual(view, member, member.id === rId) : rootVis;
   const profile = member && (
     <>
       {member.instructions && <div>{member.instructions}</div>}
@@ -408,16 +416,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         </div>
       </div>
 
-      {bridgeError && (
-        <div className="form-err" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ flex: 1 }}>桥接连接异常：{bridgeError}</span>
-          {onReconnectBridge && (
-            <button type="button" className="play-btn" onClick={onReconnectBridge}>
-              重新连接
-            </button>
-          )}
-        </div>
-      )}
+      {!activeProfile?.ready && tauriAvailable && <div className="onboarding" aria-label="开始使用">
+        <strong>准备好工作区和模型，即可开始协作</strong>
+        <span>① 工作区 {workspacePath ? '✓ 已选择' : '· 正在读取'}</span>
+        <button onClick={() => onOpenModal('models')}>② 配置模型 →</button>
+        <span>③ 在下方输入任务目标</span>
+      </div>}
 
       <div className="standby-grid">
         <button className="standby-tile" onClick={() => onOpenModal('models')}>
@@ -463,6 +467,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   );
 
   function liveComposer() {
+    if (disconnected) return messageComposer(member?.id ?? rId ?? '__root__', '连接恢复后可发送，仍可编辑草稿…');
     if (answering && pending) {
       // A question is shared across the inbox, team, and the asking member's room.
       const key = JSON.stringify([workspacePath, view.runId, pending.actorId, pending.at, pending.text]);
@@ -508,16 +513,44 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     pending: asker,
     answering,
     count: liveFeedEntries.length,
-    content: showStandby ? standby : liveFeedEntries.length ? liveFeedEntries.map(renderLiveEntry) : null,
+    keys: liveFeedEntries.map(entry => entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key),
+    content: showStandby ? standby : null,
+    renderPage: (start, end) => {
+      const rows: React.ReactNode[] = [];
+      const completedTrace = (entry: FeedEntry | undefined) => entry?.kind === 'item' &&
+        (entry.item.kind === 'think' || entry.item.kind === 'act') && entry.item.status === 'done';
+      for (let i = start; i < Math.min(end, liveFeedEntries.length); i++) {
+        const entry = liveFeedEntries[i]!;
+        const key = entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key;
+        let last = i;
+        // Search keeps one navigable row per result. Errors and active tools stay visible.
+        if (!searchQuery.trim() && completedTrace(entry)) {
+          while (last + 1 < Math.min(end, liveFeedEntries.length) && completedTrace(liveFeedEntries[last + 1])) last++;
+        }
+        if (last > i) {
+          const batch = liveFeedEntries.slice(i, last + 1);
+          const tools = batch.filter(e => e.kind === 'item' && e.item.kind === 'act').length;
+          const groupKey = `process_${key}`;
+          const offset = i;
+          rows.push(<FeedRow key={key} entryKey={key} expanded={expandedTraces[`bubble_${key}`]} onToggle={() => toggleTrace(`bubble_${key}`)}><ProcessGroup tools={tools} thoughts={batch.length - tools}
+            members={batch.flatMap(e => e.kind === 'item' && e.item.from ? [actorLabel(view, e.item.from)] : [])}
+            open={Boolean(expandedTraces[groupKey])} onToggle={() => toggleTrace(groupKey)}>
+            {() => batch.map((e, j) => <React.Fragment key={e.kind === 'item' ? e.item.seq : e.key}>{renderLiveEntry(e, offset + j)}</React.Fragment>)}
+          </ProcessGroup></FeedRow>);
+          i = last;
+        } else rows.push(<FeedRow key={key} entryKey={key} expanded={expandedTraces[`bubble_${key}`]} onToggle={() => toggleTrace(`bubble_${key}`)}>{renderLiveEntry(entry, i)}</FeedRow>);
+      }
+      return rows;
+    },
     feedback: feedback.length ? feedback.map((worker) => {
       const m = view.members[worker.id]!;
       const key = `live_${worker.id}`;
       return (
         <CollapsibleTrace
           key={key} kind="think" status="running" agentName={worker.name}
-          agentColor={resolveMemberVisual(view, m, worker.id === rId, frame).color}
+          agentColor={resolveMemberVisual(view, m, worker.id === rId).color}
           summary={memberStatusText(view, m)} detailText={m.liveThink || memberStatusText(view, m)}
-          startedAt={m.lastAt} nowMs={nowMs} onJumpAgent={() => onSelectRoom(worker.room)}
+          startedAt={m.lastAt} onJumpAgent={() => onSelectRoom(worker.room)}
           open={Boolean(expandedTraces[key])} onToggleOpen={() => toggleTrace(key)} indented={false}
         />
       );

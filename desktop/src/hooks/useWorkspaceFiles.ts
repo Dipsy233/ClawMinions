@@ -1,0 +1,80 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { transport } from '../lib/transport';
+import type { FileDiffPayload, WorkspaceFilePayload } from '../types/bridge';
+
+// Request generations isolate selections, workspace resets and component lifetimes.
+export function useWorkspaceFiles(enabled: boolean, notify: (message: string, error: boolean) => void) {
+  const diffRequest = useRef(0);
+  const previewRequest = useRef(0);
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const previewCache = useRef(new Map<string, { at: number; file: WorkspaceFilePayload }>());
+  const [selectedFilePath, setSelectedFilePath] = useState('');
+  const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
+  const [fileDiffLoading, setFileDiffLoading] = useState(false);
+  const [previewFile, setPreviewFile] = useState<WorkspaceFilePayload | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState('');
+  const clearFiles = useCallback(() => {
+    diffRequest.current++;
+    previewRequest.current++;
+    previewCache.current.clear();
+    setSelectedFilePath('');
+    setFileDiff(null);
+    setPreviewFile(null);
+    setPreviewError('');
+    setFileDiffLoading(false);
+    setPreviewLoading(false);
+  }, []);
+  useEffect(() => {
+    if (!enabled) clearFiles();
+    return () => { diffRequest.current++; previewRequest.current++; };
+  }, [enabled, clearFiles]);
+  const loadLiveFileDiff = useCallback(async (path: string) => {
+    if (!enabled || !path) return;
+    const id = ++diffRequest.current;
+    setSelectedFilePath(path);
+    setFileDiff(null);
+    setFileDiffLoading(true);
+    try {
+      const result = await transport.getFileDiff(path);
+      if (id === diffRequest.current) setFileDiff(result);
+    } catch (error) {
+      if (id === diffRequest.current) setFileDiff({ path, op: 'M', isDiff: false, lines: [`读取差异失败: ${String(error)}`] });
+    } finally {
+      if (id === diffRequest.current) setFileDiffLoading(false);
+    }
+  }, [enabled]);
+  const loadLivePreviewFile = useCallback(async (path: string, refresh = false) => {
+    if (!enabled || !path) return;
+    const id = ++previewRequest.current;
+    setPreviewError('');
+    const cached = previewCache.current.get(path);
+    if (!refresh && cached && Date.now() - cached.at < 5000) {
+      setPreviewFile(cached.file);
+      setPreviewLoading(false);
+      return;
+    }
+    setPreviewLoading(true);
+    try {
+      const result = await transport.readWorkspaceFile(path);
+      if (id === previewRequest.current) {
+        // Keep at most eight small previews; workspace resets invalidate the whole cache.
+        previewCache.current.delete(path);
+        previewCache.current.set(path, { at: Date.now(), file: result });
+        if (previewCache.current.size > 8) previewCache.current.delete(previewCache.current.keys().next().value!);
+        setPreviewFile(result);
+      }
+    } catch (error) {
+      if (id === previewRequest.current) {
+        const message = `读取 ${path} 失败: ${String(error)}`;
+        setPreviewFile(null);
+        setPreviewError(message);
+        notifyRef.current(message, true);
+      }
+    } finally {
+      if (id === previewRequest.current) setPreviewLoading(false);
+    }
+  }, [enabled]);
+  return { selectedFilePath, fileDiff, fileDiffLoading, previewFile, previewLoading, previewError, clearFiles, loadLiveFileDiff, loadLivePreviewFile };
+}

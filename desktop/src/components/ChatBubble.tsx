@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
+import { useEntryExpansion } from './chat/FeedEntry';
 import { MarkdownText } from './MarkdownText';
 
 export interface ChatBubbleProps {
@@ -22,6 +23,7 @@ export interface ChatBubbleProps {
   text: string;
   /** Optional custom content (e.g. text + inline action button); if omitted, renders trimmed MarkdownText */
   children?: React.ReactNode;
+  evidence?: React.ReactNode;
   /** Play a short entry animation on mount */
   animatePop?: boolean;
   /** Compact style inside dense lists */
@@ -109,6 +111,7 @@ export function ChatBubble({
   badge,
   text,
   children,
+  evidence,
   animatePop = false,
   compact = false,
   grouped = false,
@@ -121,7 +124,10 @@ export function ChatBubble({
   const clampHeight = variant === 'deliver' ? DELIVER_CLAMP_HEIGHT : DEFAULT_CLAMP_HEIGHT;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflows, setOverflows] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [internalExpanded, setInternalExpanded] = useState(false);
+  const entryExpansion = useEntryExpansion();
+  const expanded = entryExpansion?.open ?? internalExpanded;
+  const setExpanded = (value: boolean) => { if (entryExpansion) { if (value !== expanded) entryExpansion.toggle(); } else setInternalExpanded(value); };
 
   useLayoutEffect(() => {
     const el = contentRef.current!;
@@ -235,6 +241,7 @@ export function ChatBubble({
             {cleanedText && <MessageCopyButton content={cleanedText} label="复制消息内容" iconOnly />}
           </div>
         </div>
+        {evidence}
       </div>
     </div>
   );

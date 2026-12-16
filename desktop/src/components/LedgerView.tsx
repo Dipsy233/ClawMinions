@@ -25,11 +25,13 @@ export interface LedgerViewProps {
   view: RunView;
   touchedFiles: TouchedFileEntry[];
   demoStep: number;
-  frame: number;
-  nowMs: number;
+  active: boolean;
 }
 
-export function LedgerView({ mode, view, touchedFiles, demoStep, frame, nowMs }: LedgerViewProps) {
+import { useClock } from '../hooks/useClock';
+
+export function LedgerView({ mode, view, touchedFiles, demoStep, active }: LedgerViewProps) {
+  const nowMs = useClock(active);
   if (mode === 'demo') {
     const lanes: Array<[number, string, string, Array<[string, number]>]> = [
       [0, '2.1k', '$0.04', [['var(--y)', 16], ['var(--ghost)', 46], ['var(--b2)', 14], ['var(--y)', 12]]],
@@ -138,7 +140,7 @@ export function LedgerView({ mode, view, touchedFiles, demoStep, frame, nowMs }:
         <div className="kpi-tag">准</div>
         <div className="kpi-items">
           <div><span>模型请求</span><b>{reqs}</b></div>
-          <div><span>改动文件</span><b>{touchedFiles.length}</b></div>
+          <div title="当前 Git 工作区的变更，可能包含已有修改"><span>Git 变更文件</span><b>{touchedFiles.filter(file => file.gitChanged !== false).length}</b></div>
           <div><span>重试/冲突</span><b className={rework > 0 ? 'o' : ''}>{rework}</b></div>
           <div><span>验收门禁</span><b className={gateCls}>{gateText}</b></div>
         </div>
@@ -170,7 +172,7 @@ export function LedgerView({ mode, view, touchedFiles, demoStep, frame, nowMs }:
             const m = view.members[id];
             if (!m) return null;
             const isRoot = id === rId;
-            const vis = resolveMemberVisual(view, m, isRoot, frame);
+            const vis = resolveMemberVisual(view, m, isRoot);
             const wakeSpans = m.spans.filter((s) => s.kind === 'wake' || s.kind === 'model');
             const activeStart = view.activeWakes[id];
             return (

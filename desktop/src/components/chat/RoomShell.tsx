@@ -1,20 +1,15 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { Icon } from '../Icons';
+import type { MessageFilter } from '../../lib/chatModel';
 import type { Conversation } from './types';
 
-/**
- * Presentational room shell: header, member filter strip, in-room search bar,
- * scroll container and the unread pill.
- *
- * Holds no state and knows nothing about demo vs live data; the caller supplies
- * the already-built {@link Conversation} plus the few shell-level controls.
- */
 export interface RoomShellProps {
   data: Conversation;
   inbox: boolean;
   group: boolean;
   status: string;
   hasActivity: boolean;
+  disconnected: boolean;
   searchOpen: boolean;
   searchQuery: string;
   onSearchQuery: (value: string) => void;
@@ -25,6 +20,10 @@ export interface RoomShellProps {
   onToggleTraces: () => void;
   profileExpanded: boolean;
   onToggleProfile: () => void;
+  overviewExpanded: boolean;
+  onToggleOverview: () => void;
+  typeFilter: MessageFilter;
+  onTypeFilter: (value: MessageFilter) => void;
   teamMemberFilter: string;
   onTeamMemberFilter: (id: string) => void;
   onSelectRoom: (room: string) => void;
@@ -33,120 +32,111 @@ export interface RoomShellProps {
   scrollToBottom: () => void;
   away: boolean;
   unread: number;
+  start: number;
+  end: number;
+  onLoadOlder: () => void;
+  match: number;
+  onNavigate: (delta: number) => void;
 }
 
-export function RoomShell(props: RoomShellProps) {
-  const {
-    data, inbox, group, status, hasActivity,
-    searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
-    tracesEnabled, onToggleTraces, profileExpanded, onToggleProfile,
-    teamMemberFilter, onTeamMemberFilter, onSelectRoom,
-    feedRef, onScroll, scrollToBottom, away, unread,
-  } = props;
-  const { members, name, profile, pending, answering } = data;
-  const filtered = members.find((m) => m.id === teamMemberFilter);
+const labels: Record<string, string> = { running: '执行', retry: '重试', waiting: '等待', queued: '排队', idle: '休眠', done: '完成', failed: '失败', retired: '已离开' };
 
-  return (
-    <section id="chat" aria-label={name}>
-        <div className="pane-head">
-          {!inbox && (
-            <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}>
-              <Icon name="back" />
-            </button>
-          )}
-          {data.avatar}
-          <div className="chat-title">
-            <strong className="name" title={name}>{name}</strong>
-            {hasActivity ? (
-              <button type="button" className="team-activity-bar" title={`${status}，点击查看`}
-                onClick={() => onSelectRoom(members.length > 1 ? 'team' : 'root')}>
-                <span className="team-chip-dot working" />
-                <span className="meta">{status}</span><Icon name="right" className="ico-xs" />
-              </button>
-            ) : <span className="meta" title={status}>{status}</span>}
-          </div>
-          <div className="pane-head-actions">
-            {profile && (
-              <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`}
-                title="成员资料" aria-expanded={profileExpanded} onClick={onToggleProfile}>
-                <Icon name="user" /><span>资料</span>
-              </button>
-            )}
-            {!inbox && (
-              <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`}
-                title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}>
-                <Icon name="terminal" /><span>过程</span>
-              </button>
-            )}
-            <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`}
-              title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen}
-              onClick={() => (searchOpen ? onCloseSearch() : onOpenSearch())}>
-              <Icon name="search" />
-            </button>
-          </div>
-        </div>
-        {profileExpanded && <div className="profile-detail">{profile}</div>}
-        {group && members.length > 0 && (
-          <div className="team-members-strip" aria-label="按成员筛选消息">
-            <button type="button" className={`team-chip ${!filtered ? 'on' : ''}`}
-              aria-pressed={!filtered} onClick={() => onTeamMemberFilter('')}>全部</button>
-            {members.map((m) => (
-              <button type="button" key={m.id} aria-pressed={filtered === m}
-                className={`team-chip ${filtered === m ? 'on' : ''} ${m.retired ? 'gone' : ''}`}
-                title={`筛选 ${m.name} 的消息`} onClick={() => onTeamMemberFilter(filtered === m ? '' : m.id)}>
-                <span className={`team-chip-dot ${m.working ? 'working' : ''}`} />{m.name}
-              </button>
-            ))}
-            {filtered && (
-              <button className="team-chip-dm" onClick={() => onSelectRoom(filtered.room)}>
-                查看 {filtered.name} <Icon name="right" className="ico-xs" />
-              </button>
-            )}
-          </div>
-        )}
-        {searchOpen && (
-          <div className="chat-search-bar">
-            <Icon name="search" />
-            <input
-              ref={searchInputRef} type="search" autoFocus value={searchQuery} aria-label="搜索聊天记录"
-              placeholder={inbox ? '搜索消息或成员' : '搜索消息、成员或工具调用'}
-              onChange={(e) => onSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  onCloseSearch();
-                }
-              }}
-            />
-            {searchQuery && <span aria-live="polite">{data.count} 条</span>}
-            <button type="button" className="chat-search-close" title="关闭搜索 (Esc)" onClick={onCloseSearch}>
-              <Icon name="x" />
-            </button>
-          </div>
-        )}
-        {pending && !answering && (
-          <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}>
-            <Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" />
-          </button>
-        )}
-        <div className="feed-wrap">
-          <div className="scroll" id="feed" ref={feedRef} onScroll={onScroll}>
-            <div className="feed-col">
-              {data.content}
-              {data.feedback}
-              {!data.count && !data.content && !data.feedback && (
-                <div className="sys-pill-row"><span>{searchQuery ? '没有匹配的聊天记录' : '暂无消息'}</span></div>
-              )}
-            </div>
-          </div>
-          {away && (
-            <button className="scroll-bottom-pill" onClick={scrollToBottom}>
-              <Icon name="down" /> {unread > 0 ? `${unread} 条新消息` : '回到底部'}
-            </button>
-          )}
-        </div>
-        <div id="reply">{data.composer}</div>
-    </section>
-  );
+export function RoomShell(props: RoomShellProps) {
+  const { data, inbox, group, status, hasActivity, disconnected,
+    searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
+    tracesEnabled, onToggleTraces, profileExpanded, onToggleProfile, overviewExpanded, onToggleOverview,
+    typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter, onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
+    start, end, onLoadOlder, match, onNavigate } = props;
+  const { members, name, profile, pending, answering } = data;
+  const filtered = members.find(m => m.id === teamMemberFilter);
+  const content = useRef<HTMLDivElement>(null);
+  const searching = Boolean(searchQuery.trim());
+  // Use DOM marks only within rendered messages; Markdown stays cached and source text remains intact.
+  useLayoutEffect(() => {
+    const node = content.current!;
+    const needle = searchQuery.trim().toLowerCase();
+    if (!needle) return;
+    // CSS Custom Highlight paints matches without modifying React-owned text nodes.
+    const ranges: Range[] = [];
+    let current: Node | null;
+    const all = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    while ((current = all.nextNode())) {
+      const lower = (current.textContent ?? '').toLowerCase();
+      let from = 0;
+      let at: number;
+      while ((at = lower.indexOf(needle, from)) >= 0) {
+        const range = new Range(); range.setStart(current, at); range.setEnd(current, at + needle.length);
+        ranges.push(range); from = at + needle.length;
+      }
+    }
+    const css = CSS as typeof CSS & { highlights?: Map<string, unknown> };
+    const HighlightType = (window as unknown as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
+    if (HighlightType) css.highlights?.set('message-search', new HighlightType(...ranges));
+    return () => { css.highlights?.delete('message-search'); };
+  }, [data, searchQuery, start, end]);
+  useLayoutEffect(() => {
+    if (!searching) return;
+    const entry = content.current?.querySelectorAll<HTMLElement>('[data-entry]')[match - start];
+    entry?.scrollIntoView({ block: 'center' });
+    content.current?.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    entry?.setAttribute('aria-current', 'true');
+    return () => entry?.removeAttribute('aria-current');
+  }, [searching, match, start, data.keys[match]]);
+  const active = members.filter(m => !m.retired);
+  const counts = active.reduce<Record<string, number>>((sum, m) => { const label = labels[m.state] ?? m.state; sum[label] = (sum[label] ?? 0) + 1; return sum; }, {});
+  return <section id="chat" aria-label={name}>
+    <div className="pane-head">
+      {!inbox && <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}><Icon name="back" /></button>}
+      {data.avatar}
+      <div className="chat-title"><strong className="name" title={name}>{name}</strong>
+        {hasActivity ? <button type="button" className="team-activity-bar" title={`${status}，点击查看`} onClick={() => onSelectRoom(members.length > 1 ? 'team' : 'root')}>
+          <span className="team-chip-dot working" /><span className="meta">{status}</span><Icon name="right" className="ico-xs" />
+        </button> : <span className="meta" title={status}>{status}</span>}
+      </div>
+      <div className="pane-head-actions">
+        {members.length > 1 && <button className={`pane-tool-btn ${overviewExpanded ? 'on' : ''}`} aria-expanded={overviewExpanded} title="团队概览" onClick={onToggleOverview}><Icon name="group" /><span>团队</span></button>}
+        {profile && <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`} title="成员资料" aria-expanded={profileExpanded} onClick={onToggleProfile}><Icon name="user" /><span>资料</span></button>}
+        {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
+        <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => searchOpen ? onCloseSearch() : onOpenSearch()}><Icon name="search" /></button>
+      </div>
+    </div>
+    {overviewExpanded && members.length > 1 && <div className="team-overview" aria-label="团队运行概览">
+      <div className="overview-summary"><strong>{active.length} 位成员</strong><span>{disconnected ? '连接已断开，以下是最后收到的状态' : Object.entries(counts).map(([label, count]) => `${count} ${label}`).join(' · ')}</span></div>
+      <div className="overview-members">{members.map(m => <button key={m.id} className={m.retired ? 'gone' : ''} onClick={() => onSelectRoom(m.room)}>
+        <strong><span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />{m.name}<small>{labels[m.state] ?? m.state}</small></strong>
+        <span title={m.activity}>{m.state === 'idle' ? '已休眠 · 收到新消息后自动唤醒' : m.activity}</span>
+        {m.lastAt && <time title={new Date(m.lastAt).toLocaleString()}>最近活动 {new Date(m.lastAt).toLocaleTimeString('zh-CN', { hour12: false })}</time>}
+      </button>)}</div>
+    </div>}
+    {profileExpanded && <div className="profile-detail">{profile}</div>}
+    {group && members.length > 0 && <div className="team-members-strip" aria-label="按成员筛选消息">
+      <button className={`team-chip ${!filtered ? 'on' : ''}`} aria-pressed={!filtered} onClick={() => onTeamMemberFilter('')}>全部</button>
+      {members.map(m => <button key={m.id} aria-pressed={filtered === m} className={`team-chip ${filtered === m ? 'on' : ''} ${m.retired ? 'gone' : ''}`} title={`筛选 ${m.name} 的消息`} onClick={() => onTeamMemberFilter(filtered === m ? '' : m.id)}>
+        <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />{m.name}
+      </button>)}
+      {filtered && <button className="team-chip-dm" onClick={() => onSelectRoom(filtered.room)}>查看 {filtered.name}<Icon name="right" className="ico-xs" /></button>}
+    </div>}
+    {searchOpen && <div className="chat-search-bar"><Icon name="search" />
+      <input ref={searchInputRef} type="search" autoFocus value={searchQuery} aria-label="搜索聊天记录" placeholder={inbox ? '搜索消息或成员' : '搜索消息、成员或工具调用'} onChange={e => onSearchQuery(e.target.value)} onKeyDown={e => {
+        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCloseSearch(); }
+        if (e.key === 'Enter') { e.preventDefault(); onNavigate(e.shiftKey ? -1 : 1); }
+      }} />
+      <select aria-label="按消息类型筛选" value={typeFilter} onChange={e => onTypeFilter(e.target.value as MessageFilter)}>
+        <option value="">全部类型</option><option value="message">消息</option><option value="deliver">交付</option><option value="trace">执行过程</option><option value="system">系统与错误</option>
+      </select>
+      {members.length > 1 && !group && <select aria-label="按成员筛选" value={teamMemberFilter} onChange={e => onTeamMemberFilter(e.target.value)}><option value="">全部成员</option>{members.map(m => <option key={m.id} value={m.id}>{m.name}</option>)}</select>}
+      {searching && <><span aria-live="polite">{data.count ? match + 1 : 0} / {data.count}</span><button disabled={!data.count} title="上一条 (Shift+Enter)" onClick={() => onNavigate(-1)}>↑</button><button disabled={!data.count} title="下一条 (Enter)" onClick={() => onNavigate(1)}>↓</button></>}
+      <button type="button" className="chat-search-close" title="关闭搜索 (Esc)" onClick={onCloseSearch}><Icon name="x" /></button>
+    </div>}
+    {pending && !answering && <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}><Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" /></button>}
+    <div className="feed-wrap"><div className="scroll" id="feed" ref={feedRef} onScroll={onScroll}>
+      <div className="feed-col" ref={content}>
+        {!searching && start > 0 && <button className="load-history" onClick={onLoadOlder}>↑ 加载更早的 {Math.min(100, start)} 条消息</button>}
+        {data.content}{data.renderPage?.(start, end)}{data.feedback}
+        {!data.count && !data.content && !data.feedback && <div className="sys-pill-row"><span>{searching ? '没有匹配的聊天记录' : '暂无消息'}</span></div>}
+      </div>
+    </div>{away && !searching && <button className="scroll-bottom-pill" onClick={scrollToBottom}><Icon name="down" />{unread > 0 ? `${unread} 条新消息` : '回到底部'}</button>}</div>
+    <div id="reply">{data.composer}</div>
+  </section>;
 }

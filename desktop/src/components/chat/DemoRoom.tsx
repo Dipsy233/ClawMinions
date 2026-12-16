@@ -19,6 +19,8 @@ import {
   isDemoWorking,
   type DemoTraceItem,
 } from '../../lib/demoData';
+import { ProcessGroup } from './ProcessGroup';
+import { FeedEntry } from './FeedEntry';
 import type { ChatPaneProps, Conversation } from './types';
 
 /**
@@ -35,6 +37,7 @@ export interface DemoRoomInput {
   inbox: boolean;
   group: boolean;
   searchQuery: string;
+  typeFilter: import('../../lib/chatModel').MessageFilter;
   teamMemberFilter: string;
   tracesEnabled: boolean;
   expandedTraces: Record<string, boolean>;
@@ -50,7 +53,7 @@ export interface DemoRoomInput {
 
 export function buildDemoConversation(input: DemoRoomInput): Conversation {
   const {
-    props, safeDemoRoom, inbox, group, searchQuery, teamMemberFilter,
+    props, safeDemoRoom, inbox, group, searchQuery, teamMemberFilter, typeFilter,
     tracesEnabled, expandedTraces, toggleTrace, scrollToBottom, messageComposer,
     composerRef, showTraces, activeRoom,
   } = input;
@@ -693,9 +696,14 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
     }
 
     return list.filter((entry) => {
-      if (safeDemoRoom === 'team' && teamMemberFilter) {
+      if (teamMemberFilter) {
         const idxFilter = Number(teamMemberFilter);
-        if (!entry.actors?.includes(idxFilter)) return false;
+        if (entry.actors ? !entry.actors.includes(idxFilter) : !entry.searchText.includes(DEMO_CREW[idxFilter]?.name ?? ' ')) return false;
+      }
+      if (typeFilter) {
+        const node = React.isValidElement(entry.node) ? entry.node.props as { kind?: string; variant?: string; className?: string } : {};
+        const category = node.kind === 'think' || node.kind === 'tool' ? 'trace' : node.variant === 'deliver' ? 'deliver' : node.className === 'sys-pill-row' ? 'system' : 'message';
+        if (category !== typeFilter) return false;
       }
       if (needle && !entry.searchText.toLowerCase().includes(needle)) return false;
       return true;
@@ -703,12 +711,14 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
   })();
 
   const members = DEMO_CREW.slice(0, demoStep >= 1 ? DEMO_CREW.length : 1).map((m) => ({
+    activity: DEMO_STATES[m.id]?.[demoStep] ?? '已休眠，收到新消息后自动唤醒',
+    state: isDemoWorking(demoStep, m.id) ? 'running' : demoStep === 5 ? 'done' : 'idle',
     id: String(m.id), name: m.name, room: demoRoomForMemberIdx(m.id), working: isDemoWorking(demoStep, m.id),
   }));
   const pending = demoStep === 3 ? DEMO_CREW[0]!.name : undefined;
   const answering = !!pending && (inbox || group || activeRoom === 'root');
   const choices = DEMO_CHOICES.map((label, i) => ({ key: i ? 'B' : 'A', label }));
-  const feedback = group && tracesEnabled && !needle
+  const feedback = group && tracesEnabled && !needle && (!typeFilter || typeFilter === 'trace')
     ? demoDockTraces.filter((t) => !teamMemberFilter || teamMemberFilter === String(t.from))
     : [];
   return {
@@ -730,7 +740,29 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
     pending,
     answering,
     count: demoNodes.length,
-    content: demoNodes.length ? demoNodes.map((n) => n.node) : null,
+    keys: demoNodes.map(n => n.key),
+    renderPage: (start, end) => {
+      const rows: React.ReactNode[] = [];
+      const traceKind = (n: DemoFeedNode | undefined) => {
+        if (!n || !React.isValidElement(n.node)) return undefined;
+        const p = n.node.props as { kind?: string; status?: string };
+        return p.status === 'done' && (p.kind === 'tool' || p.kind === 'think') ? p.kind : undefined;
+      };
+      for (let i = start; i < Math.min(end, demoNodes.length); i++) {
+        const n = demoNodes[i]!;
+        let last = i;
+        if (!needle && traceKind(n)) while (last + 1 < Math.min(end, demoNodes.length) && traceKind(demoNodes[last + 1])) last++;
+        const row = (node: React.ReactNode) => <FeedEntry key={n.key} entryKey={n.key} expanded={expandedTraces[`bubble_${n.key}`]} onToggle={() => toggleTrace(`bubble_${n.key}`)}>{node}</FeedEntry>;
+        if (last > i) {
+          const batch = demoNodes.slice(i, last + 1);
+          const tools = batch.filter(n => traceKind(n) === 'tool').length;
+          const key = `process_${n.key}`;
+          rows.push(row(<ProcessGroup tools={tools} thoughts={batch.length - tools} members={batch.flatMap(n => (n.actors ?? []).map(id => DEMO_CREW[id]?.name ?? String(id)))} open={Boolean(expandedTraces[key])} onToggle={() => toggleTrace(key)}>{() => batch.map(n => <React.Fragment key={n.key}>{n.node}</React.Fragment>)}</ProcessGroup>));
+          i = last;
+        } else rows.push(row(n.node));
+      }
+      return rows;
+    },
     feedback: feedback.length ? feedback.map((t) => renderDemoTrace(t, `dock_${t.from}_${t.time}`, true, false)) : null,
     composer: answering ? (
       <AnswerComposer

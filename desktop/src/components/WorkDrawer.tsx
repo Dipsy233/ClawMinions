@@ -3,6 +3,8 @@ import { type RunView, rootId } from '@claw-view';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { MarkdownText } from './MarkdownText';
+import { CodeBlock } from './CodeBlock';
+import { FileChanges } from './FileChanges';
 import { resolveMemberVisual } from '../lib/avatars';
 import { actorLabel, fmtRelTime, renderPhrase, type TouchedFileEntry } from '../lib/format';
 import {
@@ -24,7 +26,8 @@ export interface WorkDrawerProps {
   fileDiffLoading: boolean;
   previewFile: WorkspaceFilePayload | null;
   previewLoading: boolean;
-  frame: number;
+  previewError?: string;
+  onFindMessages: (path: string) => void;
   // Demo state
   demoStep: number;
   demoOption: number;
@@ -39,7 +42,7 @@ export interface WorkDrawerProps {
   onClose: () => void;
   onSelectLiveFile: (path: string) => void;
   onRefreshLiveDiff: () => void;
-  onLoadPreviewFile: (path: string) => void;
+  onLoadPreviewFile: (path: string, refresh?: boolean) => void;
   onExportTrace: () => void;
   // Demo controls
   onSelectDemoFile: (idx: number) => void;
@@ -47,6 +50,27 @@ export interface WorkDrawerProps {
   onToggleDemoWide: (wide: boolean) => void;
   onToggleDemoDay: () => void;
   onToggleDemoMenu: () => void;
+}
+
+function DiffPatch({ lines }: { lines: string[] }) {
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const chunks: React.ReactNode[] = [];
+  for (let i = 0; i < lines.length;) {
+    const start = i;
+    if (lines[i]?.startsWith(' ')) {
+      while (i < lines.length && lines[i]?.startsWith(' ')) i++;
+      const count = i - start;
+      if (count > 4 && !expanded.has(start)) {
+        chunks.push(<button key={`fold-${start}`} className="diff-context pill-btn" onClick={() => setExpanded(old => new Set([...old, start]))}>展开 {count} 行未修改上下文</button>);
+        continue;
+      }
+    } else i++;
+    for (let j = start; j < i; j++) {
+      const line = lines[j]!;
+      chunks.push(<span key={j} className={line.startsWith('@@') ? 'hunk' : line.startsWith('+') && !line.startsWith('+++') ? 'plus' : line.startsWith('-') && !line.startsWith('---') ? 'minus' : ''}>{line || ' '}</span>);
+    }
+  }
+  return <pre>{chunks}</pre>;
 }
 
 const LANDSCAPE_DARK = buildRidgelineLandscapeSvg(false);
@@ -63,7 +87,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
     fileDiffLoading,
     previewFile,
     previewLoading,
-    frame,
+    previewError,
+    onFindMessages,
     demoStep,
     demoOption,
     demoOpted,
@@ -86,6 +111,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
     onToggleDemoMenu,
   } = props;
 
+  const [source, setSource] = useState(false);
+  const [copyStatus, setCopyStatus] = useState('复制路径');
   const [liveWide, setLiveWide] = useState(true);
   const [liveUrl, setLiveUrl] = useState('');
   const [activeIframeUrl, setActiveIframeUrl] = useState('');
@@ -367,6 +394,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
           </div>
         )}
 
+        {!activeIframeUrl && previewFile && <div className="tools">
+          <button className="pill-btn" onClick={() => onLoadPreviewFile(previewFile.path, true)}>刷新文件</button>
+          <button className={`pill-btn ${source ? 'on' : ''}`} aria-pressed={source} onClick={() => setSource(v => !v)}>{source ? '查看预览' : '查看源码'}</button>
+          <button className="pill-btn" onClick={async () => { try { await navigator.clipboard.writeText(previewFile.path); setCopyStatus('已复制'); } catch { setCopyStatus('复制失败'); } }}>{copyStatus}</button>
+        </div>}
         <div className="canvas">
           {activeIframeUrl ? (
             <div className={`surface ${liveWide ? 'wide' : ''}`}>
@@ -378,21 +410,13 @@ export function WorkDrawer(props: WorkDrawerProps) {
             </div>
           ) : previewLoading ? (
             <div className="d mono">读取预览文件中…</div>
+          ) : previewError ? (
+            <div role="alert" className="r" style={{ padding: 16 }}>{previewError}</div>
           ) : previewFile ? (
-            isHtml ? (
+            source ? <div className="source-preview"><CodeBlock key={previewFile.path} text={previewFile.content} language={previewFile.path.split('.').pop()} numbered /></div> : isHtml || isSvg ? (
               <div className={`surface ${liveWide ? 'wide' : ''}`}>
-                <iframe
-                  srcDoc={previewFile.content}
-                  title={previewFile.path}
-                  sandbox="allow-scripts"
-                />
+                <iframe srcDoc={previewFile.content} title={previewFile.path} sandbox="allow-scripts" />
               </div>
-            ) : isSvg ? (
-              <div
-                className={`surface ${liveWide ? 'wide' : ''}`}
-                style={{ padding: 16, display: 'grid', placeItems: 'center' }}
-                dangerouslySetInnerHTML={{ __html: previewFile.content }}
-              />
             ) : isMarkdown ? (
               <div className={`surface ${liveWide ? 'wide' : ''}`} style={{ padding: 16 }}>
                 <div className="mono d" style={{ fontSize: 11.5, marginBottom: 10 }}>
@@ -405,16 +429,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 <div className="mono d" style={{ fontSize: 11.5, marginBottom: 8 }}>
                   {previewFile.path} · {previewFile.size} bytes
                 </div>
-                <pre
-                  style={{
-                    margin: 0,
-                    font: '12px/1.65 var(--mono)',
-                    whiteSpace: 'pre-wrap',
-                    color: 'var(--fg)',
-                  }}
-                >
-                  {previewFile.content}
-                </pre>
+                <CodeBlock key={previewFile.path} text={previewFile.content} language={previewFile.path.split('.').pop()} numbered />
               </div>
             )
           ) : (
@@ -479,7 +494,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
     const activeEntry = touchedFiles.find((f) => f.path === selectedFilePath) ?? touchedFiles[0];
     const ownerMember = activeEntry?.ownerId ? view.members[activeEntry.ownerId] : undefined;
     const ownerVis = ownerMember
-      ? resolveMemberVisual(view, ownerMember, ownerMember.id === rId, frame)
+      ? resolveMemberVisual(view, ownerMember, ownerMember.id === rId)
       : null;
 
     return (
@@ -490,27 +505,19 @@ export function WorkDrawer(props: WorkDrawerProps) {
           </div>
         ) : (
           <>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-              {touchedFiles.map((f) => (
-                <button
-                  key={f.path}
-                  className={`pill-btn mono ${activeEntry?.path === f.path ? 'on' : ''}`}
-                  onClick={() => onSelectLiveFile(f.path)}
-                  title={f.path}
-                >
-                  {f.name}
-                </button>
-              ))}
-            </div>
+            <FileChanges view={view} files={touchedFiles} selected={activeEntry?.path ?? ''} onSelect={onSelectLiveFile} />
             {activeEntry && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 {ownerVis && ownerMember && (
                   <>
                     <Avatar face={ownerVis.face} cls={ownerVis.cls} sm />
-                    <b style={{ color: ownerVis.color }}>{actorLabel(view, ownerMember.id)}</b>
+                    <b style={{ color: ownerVis.color }}>{actorLabel(view, ownerMember.id)} · 操作记录</b>
                   </>
                 )}
                 <span className="mono d">{activeEntry.path}</span>
+                <button className="pill-btn" onClick={async () => { try { await navigator.clipboard.writeText(activeEntry.path); setCopyStatus('已复制'); } catch { setCopyStatus('复制失败'); } }}>{copyStatus}</button>
+                <button className="pill-btn" onClick={() => onFindMessages(activeEntry.path)}>关联消息</button>
+                <button className="pill-btn" onClick={() => { onLoadPreviewFile(activeEntry.path); onSelectTab('preview'); }}>预览</button>
                 <button
                   className="pill-btn"
                   style={{ marginLeft: 'auto' }}
@@ -527,24 +534,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 正在加载变更差异…
               </div>
             ) : (
-              <pre>
-                {(fileDiff?.lines ?? ['(请选择文件查看差异)']).map((l, idx) => (
-                  <span
-                    key={idx}
-                    className={
-                      l.startsWith('@@')
-                        ? 'hunk'
-                        : l.startsWith('+') && !l.startsWith('+++')
-                          ? 'plus'
-                          : l.startsWith('-') && !l.startsWith('---')
-                            ? 'minus'
-                            : ''
-                    }
-                  >
-                    {l || ' '}
-                  </span>
-                ))}
-              </pre>
+              <>
+              {fileDiff?.isDiff && <div className="diff-stats"><span className="g">+{fileDiff.additions ?? fileDiff.lines.filter(l => l.startsWith('+') && !l.startsWith('+++')).length}</span><span className="r">−{fileDiff.deletions ?? fileDiff.lines.filter(l => l.startsWith('-') && !l.startsWith('---')).length}</span><small>{fileDiff.truncated ? '差异已截断 · 可在预览中查看文件' : '当前 Git 差异'}</small></div>}
+              {fileDiff && !fileDiff.isDiff && <p className="change-note">当前文件内容预览（无可展示的 Git 文本差异）{fileDiff.truncated ? ' · 内容已截断，请打开预览查看' : ''}</p>}
+              <DiffPatch key={fileDiff?.path ?? ''} lines={fileDiff?.lines ?? ['(请选择文件查看差异)']} />
+              </>
             )}
           </>
         )}
@@ -610,7 +604,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
         ) : (
           liveTraceNodes.map((n) => {
             const member = n.actorId ? view.members[n.actorId] : undefined;
-            const vis = member ? resolveMemberVisual(view, member, member.id === rId, frame) : null;
+            const vis = member ? resolveMemberVisual(view, member, member.id === rId) : null;
             const tone = n.isUser ? 'var(--y)' : vis?.color ?? 'var(--mute)';
             return (
               <div className="trace" key={n.key} style={{ '--tone': tone } as React.CSSProperties}>

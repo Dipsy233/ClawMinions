@@ -145,6 +145,9 @@ export interface FileDiffPayload {
   op: 'A' | 'M' | 'D';
   isDiff: boolean;
   lines: string[];
+  truncated?: boolean;
+  additions?: number;
+  deletions?: number;
 }
 
 export interface WorkspaceFilePayload {

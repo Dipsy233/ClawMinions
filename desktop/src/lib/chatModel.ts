@@ -12,7 +12,16 @@ export type FeedEntry =
       memberIds: string[];
     };
 
+export type MessageFilter = '' | 'message' | 'deliver' | 'trace' | 'system';
+export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, ''> {
+  if (kind === 'think' || kind === 'act') return 'trace';
+  if (kind === 'deliver') return 'deliver';
+  if (kind === 'sys' || kind === 'warn' || kind === 'err') return 'system';
+  return 'message';
+}
+
 export interface RoomFeedOptions {
+  typeFilter?: MessageFilter;
   showTraces?: boolean;
   memberFilter?: string;
   searchQuery?: string;
@@ -69,6 +78,40 @@ export function dedupeViewItems(items: ConvItem[]): ConvItem[] {
     out.push(item);
   }
   return out;
+}
+
+/** Collapse a successful send only when every recipient has exact visible message evidence.
+ * Messages have no call ID, so consume each evidence row once; never infer by time.
+ */
+export function redundantSendSeqs(items: ConvItem[], evidence: ConvItem[]): Set<number> {
+  const hidden = new Set<number>();
+  const available = new Map<string, number[]>();
+  const key = (from: string, to: string, text: string) => JSON.stringify([from, to, text]);
+  for (const item of evidence) {
+    if ((item.kind !== 'msg' && item.kind !== 'deliver') || !item.from) continue;
+    const to = item.kind === 'deliver' ? 'user' : item.to;
+    if (!to) continue;
+    const k = key(item.from, to, item.text);
+    const rows = available.get(k) ?? [];
+    rows.push(item.seq);
+    available.set(k, rows);
+  }
+  for (const item of items) {
+    if (item.kind !== 'act' || item.status !== 'done' || !item.from ||
+      !['send', 'org.send'].includes(item.toolName ?? '') || !item.toolArgs) continue;
+    try {
+      const args = JSON.parse(item.toolArgs) as { to?: unknown; content?: unknown };
+      const result = JSON.parse(item.toolResult ?? '{}') as { queued?: unknown };
+      if (result.queued !== true || typeof args.content !== 'string') continue;
+      const recipients = typeof args.to === 'string' ? [args.to] : args.to;
+      if (!Array.isArray(recipients) || !recipients.length || recipients.some(to => typeof to !== 'string' || !to)) continue;
+      const keys = [...new Set(recipients as string[])].map(to => key(item.from!, to, args.content as string));
+      if (!keys.every(k => (available.get(k)?.length ?? 0) > 0)) continue;
+      keys.forEach(k => available.get(k)!.shift());
+      hidden.add(item.seq);
+    } catch { /* Missing or malformed evidence keeps the trace visible. */ }
+  }
+  return hidden;
 }
 
 const DM_SYS_KEYS = new Set([
@@ -232,14 +275,20 @@ export function buildRoomFeed(
   room: string,
   options: RoomFeedOptions = {},
 ): FeedEntry[] {
-  const { showTraces = true, memberFilter = '', searchQuery = '' } = options;
+  const { showTraces = true, memberFilter = '', searchQuery = '', typeFilter = '' } = options;
   const rId = rootId(view);
   const needle = searchQuery.trim().toLowerCase();
   const deduped = dedupeViewItems(view.items);
 
+  const evidence = deduped.filter(item => itemBelongsToRoom(item, room, rId) &&
+    (!memberFilter || itemMatchesMemberFilter(item, memberFilter)) &&
+    (!typeFilter || messageCategory(item.kind) === typeFilter));
+  const hiddenSends = redundantSendSeqs(deduped, evidence);
   const filtered: ConvItem[] = [];
   for (const item of deduped) {
+    if (hiddenSends.has(item.seq)) continue;
     if (!itemBelongsToRoom(item, room, rId)) continue;
+    if (typeFilter && messageCategory(item.kind) !== typeFilter) continue;
     if (!showTraces && (item.kind === 'think' || item.kind === 'act')) continue;
     if (memberFilter && !itemMatchesMemberFilter(item, memberFilter)) continue;
     if (needle && !itemMatchesSearch(view, item, needle)) continue;

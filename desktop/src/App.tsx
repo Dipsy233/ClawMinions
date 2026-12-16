@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { initialView, type ConvItem, type RunView, reduce, rootId, syncPricingView, hydrateFromState, type Prices } from '@claw-view';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ConvItem, reduce, rootId, syncPricingView, hydrateFromState } from '@claw-view';
 import { TopBar } from './components/TopBar';
+import { CommandPalette } from './components/CommandPalette';
+import { PaneGrip } from './components/PaneGrip';
+import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
 import { NavDock } from './components/NavDock';
 import { SessionRail } from './components/SessionRail';
 import { LeftRail } from './components/LeftRail';
@@ -9,9 +12,13 @@ import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
 import { Modals } from './components/Modals';
-import { ModelConfigModal } from './components/ModelConfigModal';
+const ModelConfigModal = lazy(() => import('./components/ModelConfigModal').then(module => ({ default: module.ModelConfigModal })));
 import { isTauriRuntime, transport } from './lib/transport';
 import { BridgeSession } from './lib/bridgeSession';
+import { useBridgeConnection } from './hooks/useBridgeConnection';
+import { useRunView } from './hooks/useRunView';
+import { useToast } from './hooks/useToast';
+import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { isDmSoundEnabled, playDmChime, setDmSoundEnabled } from './lib/sound';
 import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { collectTouchedFiles } from './lib/format';
@@ -33,7 +40,9 @@ import type {
 } from './types/bridge';
 
 const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
-const NARROW_WINDOW = '(max-width: 1024px)';
+const NARROW_WINDOW = '(max-width: 1099px)';
+const COMPACT_WINDOW = '(max-width: 1399px)';
+const ONBOARDING_KEY = 'clawminions.desktop.onboardingDismissed';
 
 const isIncomingDmAlert = (item: ConvItem): boolean =>
   item.kind === 'ask' ||
@@ -81,19 +90,38 @@ export function App() {
 
   // History is opened on demand so it never takes space away from the conversation.
   const [sessionsOpen, setSessionsOpen] = useState(false);
-  const [railOpen, setRailOpen] = useState(true);
+  const [onboarding, setOnboarding] = useState(() => {
+    try { return localStorage.getItem(ONBOARDING_KEY) !== 'true'; } catch { return true; }
+  });
+  const dismissOnboarding = () => {
+    setOnboarding(false);
+    try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch { /* storage unavailable */ }
+  };
+  const paneTrigger = useRef<HTMLElement | null>(null);
+  const rememberPaneTrigger = () => { paneTrigger.current = document.activeElement as HTMLElement | null; };
+  const closePanes = () => {
+    setPanelOpen(false); setRailOpen(false);
+    paneTrigger.current?.focus();
+  };
+  const [railOpen, setRailOpen] = useState(() => !window.matchMedia(NARROW_WINDOW).matches);
+  const [palette, setPalette] = useState<'commands' | 'sessions' | null>(null);
+  const [fileSearch, setFileSearch] = useState<{ path: string } | null>(null);
   const [panelOpen, setPanelOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_WINDOW).matches);
   const railVisible = railOpen && !(narrow && panelOpen);
 
   useEffect(() => {
     const query = window.matchMedia(NARROW_WINDOW);
-    const updateWidth = () => setNarrow(query.matches);
+    const compact = window.matchMedia(COMPACT_WINDOW);
+    const updateWidth = () => { setNarrow(query.matches); setRailOpen(!query.matches); };
+    const updateDrawer = () => { if (compact.matches) setPanelOpen(false); };
     query.addEventListener('change', updateWidth);
-    return () => query.removeEventListener('change', updateWidth);
+    compact.addEventListener('change', updateDrawer);
+    return () => { query.removeEventListener('change', updateWidth); compact.removeEventListener('change', updateDrawer); };
   }, []);
 
   const toggleRail = () => {
+    rememberPaneTrigger();
     if (narrow && panelOpen) setPanelOpen(false);
     setRailOpen(!railVisible);
   };
@@ -101,17 +129,13 @@ export function App() {
   const [room, setRoom] = useState<string>('dm');
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [modal, setModal] = useState<ModalKind>(null);
-  const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null);
+  const { toast, showToast } = useToast();
 
-  // Animation ticker (240ms spinner & kaomoji blink)
-  const [frame, setFrame] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [connectionPhase, setConnectionPhase] = useState('正在连接');
+  const [taskError, setTaskError] = useState('');
 
   // Live bridge state
-  const viewRef = useRef<RunView>(initialView());
-  const pricesRef = useRef<Prices>({});
-  const [viewTick, setViewTick] = useState(0);
-  const flushTimerRef = useRef<number | null>(null);
+  const { viewRef, pricesRef, viewTick, scheduleViewFlush, clearView } = useRunView();
 
   // Per-room read tracking for authentic IM unread badges
   const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
@@ -137,13 +161,10 @@ export function App() {
   const knownWsRef = useRef<string[]>(knownWorkspaces);
   knownWsRef.current = knownWorkspaces;
   const bridgeSession = useRef(new BridgeSession());
+  const snapshotReceived = useRef(false);
 
-  // Live diff & preview state
-  const [selectedFilePath, setSelectedFilePath] = useState('');
-  const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
-  const [fileDiffLoading, setFileDiffLoading] = useState(false);
-  const [previewFile, setPreviewFile] = useState<WorkspaceFilePayload | null>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
+  const { selectedFilePath, fileDiff, fileDiffLoading, previewFile, previewLoading, previewError, clearFiles,
+    loadLiveFileDiff, loadLivePreviewFile } = useWorkspaceFiles(tauriAvailable, showToast);
 
   // Built-in Demo state (mirrors desktop_prototype_v6.2.html)
   const [demoStep, setDemoStep] = useState(3);
@@ -159,32 +180,15 @@ export function App() {
   const [demoFollowUps, setDemoFollowUps] = useState<DemoFollowUp[]>([]);
   const demoTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((text: string, err = false) => {
-    setToast({ text, err });
-  }, []);
-
-  useEffect(() => {
-    if (!toast) return;
-    const id = window.setTimeout(() => setToast(null), 4200);
-    return () => window.clearTimeout(id);
-  }, [toast]);
-
-  const scheduleViewFlush = useCallback(() => {
-    if (flushTimerRef.current !== null) return;
-    flushTimerRef.current = window.setTimeout(() => {
-      flushTimerRef.current = null;
-      setViewTick((t) => t + 1);
-    }, 40);
-  }, []);
-
   const resetLiveView = useCallback(() => {
-    viewRef.current = initialView();
-    syncPricingView(viewRef.current, pricesRef.current);
-    setViewTick((t) => t + 1);
+    clearView();
     setRoom('dm');
     setSeenSeqByRoom({});
     setReplayFloorSeq(-1);
-  }, []);
+    setTaskError('');
+    setFileSearch(null);
+    clearFiles();
+  }, [clearFiles, clearView]);
 
   const refreshGitFiles = useCallback(async () => {
     if (!tauriAvailable) return;
@@ -222,57 +226,23 @@ export function App() {
     [tauriAvailable],
   );
 
-  const loadLiveFileDiff = useCallback(
-    async (path: string) => {
-      if (!tauriAvailable || !path) return;
-      setSelectedFilePath(path);
-      setFileDiffLoading(true);
-      try {
-        const res = await transport.getFileDiff(path);
-        setFileDiff(res);
-      } catch (err) {
-        setFileDiff({
-          path,
-          op: 'M',
-          isDiff: false,
-          lines: [`读取差异失败: ${err instanceof Error ? err.message : String(err)}`],
-        });
-      } finally {
-        setFileDiffLoading(false);
-      }
+  const lastStderrRef = useRef('');
+  useBridgeConnection({
+    enabled: tauriAvailable,
+    onWorkspace: setWorkspacePath,
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBridgeError(msg);
+      showToast(msg, true);
     },
-    [tauriAvailable],
-  );
-
-  const loadLivePreviewFile = useCallback(
-    async (path: string) => {
-      if (!tauriAvailable || !path) return;
-      setPreviewLoading(true);
-      try {
-        const res = await transport.readWorkspaceFile(path);
-        setPreviewFile(res);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), true);
-      } finally {
-        setPreviewLoading(false);
-      }
-    },
-    [tauriAvailable, showToast],
-  );
-
-  // Connect to Tauri bridge on mount
-  useEffect(() => {
-    if (!tauriAvailable) return;
-    let cancelled = false;
-
-    const lastStderrRef = { line: '' };
-
-    const unFrame = transport.onFrame((frameMsg) => {
-      if (cancelled) return;
+    onFrame: (frameMsg, isCurrent) => {
       if (frameMsg.type === 'ready') {
         const p = frameMsg.payload;
         setBridgeConnected(false);
         setBridgeError(null);
+        lastStderrRef.current = '';
+        const pending = bridgeSession.current.pendingRun;
+        setConnectionPhase(pending ? `正在恢复会话 · ${pending}` : '正在连接');
         setWorkspacePath(p.workspace);
         setProjectName(p.projectName);
         setGlobalModelsDir(p.globalModelsDir ?? '');
@@ -291,16 +261,19 @@ export function App() {
         const nextKnown = rememberWorkspace(p.workspace);
         void refreshWorkspaceGroups(nextKnown);
 
-        void bridgeSession.current.restore((runId) => transport.switchSessionToRun(runId))
+        snapshotReceived.current = false;
+        void bridgeSession.current.restore((runId) => transport.switchSessionToRun(runId), () => {
+          if (pending && !snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
+        })
           .then((restored) => {
-            if (cancelled || !restored) return;
+            if (!isCurrent() || !restored) return;
             setBridgeConnected(true);
             setRoom('dm');
             void refreshGitFiles();
             void refreshWorkspaceGroups(nextKnown);
           })
           .catch((err) => {
-            if (cancelled) return;
+            if (!isCurrent()) return;
             const message = `恢复会话失败：${err instanceof Error ? err.message : String(err)}`;
             setBridgeError(message);
             showToast(message, true);
@@ -370,52 +343,23 @@ export function App() {
         }
       } else if (frameMsg.type === 'state') {
         hydrateFromState(viewRef.current, frameMsg.state);
+        snapshotReceived.current = true;
         scheduleViewFlush();
       } else if (frameMsg.type === 'bridge_error') {
-        setBridgeError(frameMsg.error);
-        showToast(frameMsg.error, true);
+        setTaskError(frameMsg.error);
       }
-    });
-
-    const unErr = transport.onStderr((line) => {
-      lastStderrRef.line = line;
-      if (line.includes('fatal error') || line.includes('Error:')) {
-        setBridgeError(line);
-        showToast(line, true);
-      }
-    });
-
-    const unExit = transport.onExit(() => {
-      if (cancelled) return;
+    },
+    onStderr: (line) => {
+      lastStderrRef.current = line;
+      if (line.includes('fatal error') || line.includes('Error:')) showToast(line, true);
+    },
+    onExit: () => {
       setBridgeConnected(false);
       bridgeSession.current.disconnect();
-      setBridgeError((prev) => prev || lastStderrRef.line || '后台运行时进程已退出，请点击重新连接');
-    });
-
-    void (async () => {
-      try {
-        await transport.init();
-        const defWs = await transport.getDefaultWorkspace();
-        if (cancelled) return;
-        setWorkspacePath(defWs);
-        setBridgeError(null);
-        await transport.startBridge(defWs);
-      } catch (err) {
-        if (!cancelled) {
-          const msg = err instanceof Error ? err.message : String(err);
-          setBridgeError(msg);
-          showToast(msg, true);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      unFrame();
-      unErr();
-      unExit();
-    };
-  }, [tauriAvailable, scheduleViewFlush, resetLiveView, refreshGitFiles, rememberWorkspace, refreshWorkspaceGroups, showToast]);
+      setConnectionPhase('连接已断开');
+      setBridgeError(prev => prev || lastStderrRef.current || '后台运行时进程已退出，请点击重新连接');
+    },
+  });
 
   // View snapshot bound to viewTick
   const view = useMemo(() => {
@@ -500,20 +444,8 @@ export function App() {
     return out;
   }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, demoStep, seenDemoStepByRoom]);
 
-  // Only tick spinner & elapsed timer when work is actually active (avoids idle re-renders)
-  const shouldTick =
-    mode === 'demo'
-      ? demoStep !== 3 && demoStep !== 5
-      : view.status === 'running' || (tauriAvailable && !bridgeConnected && !bridgeError);
-
-  useEffect(() => {
-    if (!shouldTick) return;
-    const id = window.setInterval(() => {
-      setFrame((f) => f + 1);
-      setNowMs(Date.now());
-    }, 240);
-    return () => window.clearInterval(id);
-  }, [shouldTick]);
+  const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
+  const active = !disconnected && mode === 'live' && view.status === 'running';
 
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
 
@@ -568,16 +500,29 @@ export function App() {
     };
   }, [mode, demoPlaying, demoStep, goDemoStep]);
 
-  // Keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+  // The hook owns a single listener; its callback always sees the latest UI state.
+  useKeyboardShortcuts((e) => {
       if (e.isComposing || e.defaultPrevented) return;
+      if (modal || palette || document.querySelector('[role="dialog"]')) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'k' || (key === 'f' && e.shiftKey)) {
+          setSessionsOpen(false);
+          if (key === 'f') void refreshWorkspaceGroups();
+          setPalette(key === 'k' ? 'commands' : 'sessions');
+        } else if (key === 'b') toggleRail();
+        else if (key === 'j') togglePanel();
+        else if (key === ',') setModal('budget');
+        else if (key === 'l') document.querySelector<HTMLTextAreaElement>('#reply textarea')?.focus();
+        else if (key === 'n' && mode === 'live') void handleNewSession();
+        else return;
+        e.preventDefault();
+        return;
+      }
       if (sessionsOpen) {
         if (e.key === 'Escape') setSessionsOpen(false);
         return;
       }
-
-      if (modal && e.key !== 'Escape') return;
 
       // Alt+1..9 quick room switching: 1=我的消息, 2=团队群聊, 3=领队, 4..9=其他成员
       if (e.altKey && !e.ctrlKey && !e.metaKey && /^[1-9]$/.test(e.key)) {
@@ -619,18 +564,14 @@ export function App() {
 
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
-      const isInput = target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA');
+      const isInput = target && (target.matches('input, textarea, select') || target.isContentEditable);
 
       if (e.key === 'Escape') {
-        if (modal) {
-          setModal(null);
-          return;
-        }
         if (isInput) {
           target.blur();
           return;
         }
-        if (panelOpen) setPanelOpen(false);
+        if (panelOpen || (narrow && railVisible)) closePanes();
         else if (room !== 'dm') setRoom('dm');
         return;
       }
@@ -651,39 +592,19 @@ export function App() {
           if (panelOpen) setDrawerTab('preview');
         }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, modal, room, panelOpen, sessionsOpen, demoStep, goDemoStep]);
-
-  // Resizer for right drawer
-  const onDividerPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    document.body.classList.add('resizing');
-  };
-  const onDividerPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-    // The CSS clamp also applies after a window resize or rail toggle.
-    const width = Math.round(window.innerWidth - e.clientX);
-    document.documentElement.style.setProperty('--drawer-width', `${width}px`);
-  };
-  const onDividerLostCapture = () => {
-    document.body.classList.remove('resizing');
-  };
-  const onDividerDoubleClick = () => {
-    document.documentElement.style.removeProperty('--drawer-width');
-  };
+  });
 
   /* ---------------- Live Actions ---------------- */
-  const handleReconnectBridge = async () => {
-    if (!tauriAvailable) return;
-    const target = workspacePath || (await transport.getDefaultWorkspace());
-    if (!target) return;
+  const handleReconnectBridge = async (fresh = false) => {
+    if (!tauriAvailable || !bridgeError) return;
+    setConnectionPhase('正在重新连接');
+    setBridgeConnected(false);
+    setBridgeError(null);
+    bridgeSession.current.begin(fresh ? null : bridgeSession.current.pendingRun || viewRef.current.runId || null);
     try {
-      setBridgeConnected(false);
-      setBridgeError(null);
-      bridgeSession.current.begin(viewRef.current.runId || bridgeSession.current.pendingRun);
+      await transport.init();
+      const target = workspacePath || (await transport.getDefaultWorkspace());
+      if (!target) throw new Error('未找到工作区');
       resetLiveView();
       await transport.startBridge(target);
     } catch (err) {
@@ -702,9 +623,9 @@ export function App() {
       setBridgeConnected(false);
       setBridgeError(null);
       resetLiveView();
-      setSelectedFilePath('');
-      setFileDiff(null);
-      setPreviewFile(null);
+      setConnectionPhase('正在切换工作区');
+      setWorkspacePath(trimmed);
+      setGitFiles([]);
       await transport.startBridge(trimmed);
       if (!resumeRunIdOrDir) {
         showToast(`已切换工作区：${trimmed}`);
@@ -717,9 +638,11 @@ export function App() {
   };
 
   const handlePickWorkspace = async () => {
-    const picked = await transport.pickWorkspaceFolder(workspacePath);
+    let picked: string | null;
+    try { picked = await transport.pickWorkspaceFolder(workspacePath); }
+    catch (error) { showToast(error instanceof Error ? error.message : String(error), true); return; }
     if (!picked) return;
-    if (sameWorkspacePath(picked, workspacePath)) {
+    if (sameWorkspacePath(picked, workspacePath) && bridgeConnected) {
       void refreshWorkspaceGroups();
       return;
     }
@@ -802,6 +725,7 @@ export function App() {
       bridgeSession.current.assertReady();
       // State frames arrive before the restore response; React's batched
       // render may still hold the previous view when the input is submitted.
+      setTaskError('');
       const currentView = viewRef.current;
       if (currentView.status === 'idle') {
         await transport.startGoal(text);
@@ -840,10 +764,18 @@ export function App() {
   const handleResumeRun = async (runIdOrDir: string) => {
     try {
       bridgeSession.current.assertReady();
-      await transport.switchSessionToRun(runIdOrDir);
+      bridgeSession.current.begin(runIdOrDir);
+      setBridgeConnected(false);
+      setConnectionPhase('正在切换会话');
+      snapshotReceived.current = false;
+      await bridgeSession.current.restore(id => transport.switchSessionToRun(id), () => {
+        if (!snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
+      });
+      setBridgeConnected(bridgeSession.current.ready);
       setRoom('dm');
       void refreshGitFiles();
     } catch (err) {
+      if (!bridgeSession.current.ready) setBridgeError(err instanceof Error ? err.message : String(err));
       showToast(err instanceof Error ? err.message : String(err), true);
     }
   };
@@ -1112,13 +1044,21 @@ export function App() {
   };
 
   const autoPickLivePreviewFile = useCallback(() => {
-    if (previewFile || touchedFiles.length === 0) return;
+    if (previewFile || previewError || touchedFiles.length === 0) return;
     const preferred =
       touchedFiles.find((f) => /\.(html?|svg)$/i.test(f.path)) ??
       touchedFiles.find((f) => /\.(md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path));
     if (preferred) void loadLivePreviewFile(preferred.path);
-  }, [previewFile, touchedFiles, loadLivePreviewFile]);
+  }, [previewFile, previewError, touchedFiles, loadLivePreviewFile]);
 
+  function togglePanel() {
+    rememberPaneTrigger();
+    if (!panelOpen && mode === 'live') {
+      if (drawerTab === 'diff' && !selectedFilePath && touchedFiles[0]) void loadLiveFileDiff(touchedFiles[0].path);
+      if (drawerTab === 'preview') autoPickLivePreviewFile();
+    }
+    setPanelOpen(!panelOpen);
+  }
   const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
   const unreadTotal = Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0);
   const hasPendingAsk = mode === 'demo' ? demoStep === 3 : view.status === 'waiting' && Boolean(view.question);
@@ -1158,19 +1098,9 @@ export function App() {
         tauriAvailable={tauriAvailable}
         bridgeConnected={bridgeConnected}
         bridgeError={bridgeError}
-        onTogglePanel={() => {
-          setPanelOpen((prev) => {
-            const next = !prev;
-            if (next && mode === 'live') {
-              if (drawerTab === 'diff' && !selectedFilePath && touchedFiles[0]) {
-                void loadLiveFileDiff(touchedFiles[0].path);
-              } else if (drawerTab === 'preview') {
-                autoPickLivePreviewFile();
-              }
-            }
-            return next;
-          });
-        }}
+        taskError={taskError}
+        onTogglePanel={togglePanel}
+        onCommands={() => setPalette('commands')}
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
         onJumpToAsker={() => {
@@ -1180,7 +1110,25 @@ export function App() {
         onMaximizedChange={setWindowMaximized}
       />
 
+      <div className="workbench">
+        {disconnected ? <div className={`connection-bar ${bridgeError ? 'failed' : ''}`} role="status">
+          <span title={bridgeError || connectionPhase}>{bridgeError || `${connectionPhase}…`}</span>
+          {bridgeError && <>
+            {bridgeSession.current.pendingRun && <button onClick={() => void handleReconnectBridge(true)}>返回工作区</button>}
+            <button onClick={() => void handleReconnectBridge()}>重新连接</button>
+          </>}
+        </div> : mode === 'live' && taskError && <div className="connection-bar failed" role="alert">
+          <span title={taskError}>执行失败：{taskError}</span><button onClick={() => setTaskError('')}>关闭</button>
+        </div>}
+      {onboarding && <div className="connection-bar onboarding-bar" role="region" aria-label="首次使用引导">
+        <span>{tauriAvailable ? '开始协作：选择工作区，配置模型，再输入任务。' : '欢迎体验工作台：先浏览演示，再在桌面应用中配置工作区和模型。'}</span>
+        {tauriAvailable && <button onClick={() => void handlePickWorkspace()}>选择工作区</button>}
+        <button onClick={() => setModal('models')}>模型配置</button>
+        <button onClick={() => { handleSwitchMode('demo'); goDemoStep(0, true); }}>体验演示</button>
+        <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
+      </div>}
       <main className="workspace-grid">
+        {narrow && (railVisible || panelOpen) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
         <SessionRail
           mode={mode}
           view={view}
@@ -1219,20 +1167,22 @@ export function App() {
           demoAnswerText={demoAnswerText}
           demoOpted={demoOpted}
           demoFileIdx={demoFileIdx}
-          frame={frame}
-          nowMs={nowMs}
-          onSelectRoom={setRoom}
+          active={active}
+          onSelectRoom={id => { setRoom(id); if (narrow) setRailOpen(false); }}
           onSelectLiveFile={handleOpenLiveFile}
           onSelectDemoFile={handleOpenDemoFile}
         />
 
+        {railVisible && !narrow && <PaneGrip side="rail" />}
         <ChatPane
           mode={mode}
           view={view}
+          revision={viewTick}
           room={room}
           touchedFiles={touchedFiles}
-          frame={frame}
-          nowMs={nowMs}
+          disconnected={disconnected}
+          fileSearch={fileSearch}
+          onFileSearchHandled={() => setFileSearch(null)}
           workspacePath={workspacePath}
           profiles={profiles}
           recentRuns={recentRuns}
@@ -1240,8 +1190,6 @@ export function App() {
           resources={resources}
           pluginCommands={pluginCommands}
           tauriAvailable={tauriAvailable}
-          bridgeError={bridgeError}
-          onReconnectBridge={() => void handleReconnectBridge()}
           demoStep={demoStep}
           demoOption={demoOption}
           demoOpted={demoOpted}
@@ -1285,7 +1233,9 @@ export function App() {
           onSwitchMode={handleSwitchMode}
         />
 
-        <WorkDrawer
+        {panelOpen && <WorkDrawer
+          key={workspacePath}
+          onFindMessages={path => { setRoom('team'); setFileSearch({ path }); if (narrow) setPanelOpen(false); }}
           mode={mode}
           view={view}
           tab={drawerTab}
@@ -1295,7 +1245,7 @@ export function App() {
           fileDiffLoading={fileDiffLoading}
           previewFile={previewFile}
           previewLoading={previewLoading}
-          frame={frame}
+          previewError={previewError}
           demoStep={demoStep}
           demoOption={demoOption}
           demoOpted={demoOpted}
@@ -1314,14 +1264,14 @@ export function App() {
               autoPickLivePreviewFile();
             }
           }}
-          onClose={() => setPanelOpen(false)}
+          onClose={() => { setPanelOpen(false); paneTrigger.current?.focus(); }}
           onSelectLiveFile={handleOpenLiveFile}
           onRefreshLiveDiff={() => {
             void refreshGitFiles();
             const target = selectedFilePath || touchedFiles[0]?.path;
             if (target) void loadLiveFileDiff(target);
           }}
-          onLoadPreviewFile={(p) => void loadLivePreviewFile(p)}
+          onLoadPreviewFile={(p: string, refresh?: boolean) => void loadLivePreviewFile(p, refresh)}
           onExportTrace={() => void handleExportTrace()}
           onSelectDemoFile={handleOpenDemoFile}
           onToggleDemoOld={(v) => {
@@ -1334,22 +1284,15 @@ export function App() {
           }}
           onToggleDemoDay={() => setDemoDay((v) => !v)}
           onToggleDemoMenu={() => setDemoMenu((v) => !v)}
-        />
-
-        <div
-          id="divider"
-          title="拖动调整宽度 · 双击还原"
-          onPointerDown={onDividerPointerDown}
-          onPointerMove={onDividerPointerMove}
-          onLostPointerCapture={onDividerLostCapture}
-          onDoubleClick={onDividerDoubleClick}
-        />
+        />}
+        {panelOpen && !narrow && <PaneGrip side="drawer" />}
       </main>
+      </div>
 
       <FooterBar
         mode={mode}
         view={view}
-        nowMs={nowMs}
+        active={active}
         profiles={profiles}
         tauriAvailable={tauriAvailable}
         demoStep={demoStep}
@@ -1378,7 +1321,7 @@ export function App() {
         onSwitchMode={handleSwitchMode}
       />
 
-      <ModelConfigModal
+      {modal === 'models' && <Suspense fallback={<div className="toast" role="status">正在打开模型配置…</div>}><ModelConfigModal
         open={modal === 'models'}
         profiles={profiles}
         globalModelsDir={globalModelsDir}
@@ -1388,7 +1331,7 @@ export function App() {
         onSwitchProfile={handleSwitchProfile}
         onReloadResources={handleReloadResources}
         onNotify={showToast}
-      />
+      /></Suspense>}
 
       {modal === 'compact' && <CompactModal key={workspacePath} onClose={() => setModal(null)} onSaved={showToast} />}
       <Modals
@@ -1408,7 +1351,10 @@ export function App() {
         onRunSlashCommand={handleRunSlashCommand}
       />
 
-      {toast && <div className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
+      {palette && <CommandPalette sessions={palette === 'sessions'} groups={workspaceGroups}
+        onClose={() => setPalette(null)} onCommand={handleRunSlashCommand}
+        onSelect={(ws, id) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id); }} />}
+      {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
     </div>
   );
 }

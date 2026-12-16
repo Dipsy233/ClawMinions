@@ -29,6 +29,7 @@ interface ChatComposerProps {
   defaultTarget: string;
   placeholder?: string;
   commandsOnly: boolean;
+  disconnected?: boolean;
   onCommand: (command: string) => Promise<void>;
   onSend: (text: string, target: string) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -46,7 +47,7 @@ function useAutosize(value: string) {
 
 export function ChatComposer({
   ref, draft: initialDraft, onDraft: saveDraft, context, recipients, defaultTarget, placeholder,
-  commandsOnly, onCommand, onSend, onStop,
+  commandsOnly, disconnected, onCommand, onSend, onStop,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState(initialDraft);
   const onDraft = (value: Draft) => {
@@ -79,7 +80,7 @@ export function ChatComposer({
   const open = count > 0;
   const selected = Math.min(highlight, count - 1);
   const canSend = !sending && !!text.trim() && (
-    text.trim().startsWith('/') || (!commandsOnly && (!recipients || !!recipient))
+    text.trim().startsWith('/') || (!disconnected && !commandsOnly && (!recipients || !!recipient))
   );
 
   useLayoutEffect(() => {
@@ -146,7 +147,7 @@ export function ChatComposer({
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const enter = e.key === 'Enter' && !e.shiftKey;
     if (open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
       e.preventDefault();
@@ -242,7 +243,7 @@ export function ChatComposer({
         >
           <Icon name="slash" /> 命令
         </button>
-        <span className="composer-hint">Enter 发送 · Shift+Enter 换行</span>
+        <span className="composer-hint">{disconnected ? '等待恢复连接 · 草稿已保留' : 'Enter 发送 · Shift+Enter 换行'}</span>
         {onStop && <button className="stop-pill" onClick={() => void onStop()}>停止</button>}
         <button className="send-pill" disabled={!canSend} onClick={() => void send()}>
           发送 <Icon name="send" />
@@ -310,7 +311,7 @@ export function AnswerComposer({
           placeholder={selected ? '补充说明（可选）' : '输入你的回复…'}
           onChange={(e) => onNote(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
               e.preventDefault();
               void send();
             }

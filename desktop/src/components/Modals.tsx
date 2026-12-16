@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
 import { Icon } from './Icons';
 import { DESKTOP_SLASH_COMMANDS } from '../lib/slashCommands';
@@ -64,6 +65,25 @@ export function Modals({
   const [maxRetryDelaySecStr, setMaxRetryDelaySecStr] = useState(String(msToSec(limits.maxRetryDelayMs, RETRY_DEFAULTS.maxRetryDelaySec)));
   const [busy, setBusy] = useState(false);
   const [confirmRunId, setConfirmRunId] = useState<string | null>(null);
+  const [discard, setDiscard] = useState(false);
+  const [error, setError] = useState('');
+  const budgetDirty = open === 'budget' && (
+    maxTokensStr !== String(limits.limits?.maxTokens ?? 0)
+    || maxConcurrentStr !== String(limits.limits?.maxConcurrent ?? 4)
+    || maxMinionsStr !== String(limits.limits?.maxMinions ?? 0)
+    || maxRetriesStr !== String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries)
+    || reqTimeoutSecStr !== String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec))
+    || idleTimeoutSecStr !== String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec))
+    || retryBaseDelayStr !== String(limits.retryBaseDelayMs ?? RETRY_DEFAULTS.retryBaseDelayMs)
+    || maxRetryDelaySecStr !== String(msToSec(limits.maxRetryDelayMs, RETRY_DEFAULTS.maxRetryDelaySec))
+  );
+  const requestClose = () => {
+    if (busy) return;
+    if (budgetDirty) setDiscard(true);
+    else onClose();
+  };
+
+  useEffect(() => { setDiscard(false); setError(''); }, [open]);
 
   useEffect(() => {
     if (open === 'budget') {
@@ -98,7 +118,9 @@ export function Modals({
   };
 
   const handleSaveLimits = async (persist: boolean) => {
+    if (busy) return;
     setBusy(true);
+    setError('');
     try {
       const maxTokens = Math.max(0, Math.floor(Number(maxTokensStr) || 0));
       const maxConcurrent = Math.max(1, Math.floor(Number(maxConcurrentStr) || 4));
@@ -126,14 +148,15 @@ export function Modals({
         persist,
       );
       onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className={`modal-card ${open === 'budget' ? 'settings-card' : ''}`} onClick={(e) => e.stopPropagation()}>
+    <><Dialog title={title} className={open === 'budget' ? 'settings-card' : ''} onClose={requestClose}>
         <div className="modal-head">
           <strong>{title}</strong>
           <span style={{ flex: 1 }} />
@@ -209,7 +232,7 @@ export function Modals({
               <span>热重载</span>
             </button>
           )}
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" aria-label="关闭" disabled={busy} onClick={requestClose}>
             <Icon name="x" />
           </button>
         </div>
@@ -609,8 +632,14 @@ export function Modals({
               )}
             </>
           )}
+          {error && <div className="form-err" role="alert">{error}</div>}
         </div>
+    </Dialog>
+    {discard && <Dialog nested title="放弃未保存的运行设置" onClose={() => setDiscard(false)}>
+      <div className="modal-head"><strong>运行设置尚未保存</strong></div>
+      <div className="modal-body"><p>关闭将放弃此次修改。你也可以继续编辑并保存设置。</p>
+        <div className="discard-actions"><button className="play-btn" data-initial-focus onClick={() => setDiscard(false)}>继续编辑</button><button className="play-btn" onClick={() => { setDiscard(false); onClose(); }}>放弃修改</button></div>
       </div>
-    </div>
+    </Dialog>}</>
   );
 }

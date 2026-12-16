@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
+    "test:e2e": "playwright test",
     "prepare:resources": "node scripts/build/prepare-resources.mjs",
     "package": "node scripts/package/build-desktop.mjs",
     "package:slim": "node scripts/package/build-desktop.mjs --no-embed-node",
@@ -21,11 +22,14 @@
     "@tauri-apps/api": "^2.5.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.2.0",
+    "prismjs": "^1.30.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@tauri-apps/cli": "^2.5.0",
+    "@types/prismjs": "^1.26.6",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.4.1",

@@ -20,7 +20,11 @@ function hashSeed(text: string): number {
   return h >>> 0;
 }
 
+let cachedSeed: string | undefined;
+let cachedPool: number[] = [];
+
 function shuffledPool(seed: string): number[] {
+  if (cachedSeed === seed) return cachedPool;
   const len = DEFAULT_KAOMOJI_FACES.length;
   const indices = Array.from({ length: len }, (_, i) => i);
   let state = hashSeed(seed || 'clawminions') || 1;
@@ -36,6 +40,8 @@ function shuffledPool(seed: string): number[] {
     indices[i] = indices[j]!;
     indices[j] = tmp;
   }
+  cachedSeed = seed;
+  cachedPool = indices;
   return indices;
 }
 
@@ -50,28 +56,16 @@ export function resolveMemberVisual(
   view: RunView,
   member: Member | undefined,
   isRoot: boolean,
-  frame: number,
 ): MemberVisual {
   if (isRoot) {
-    let face = DEFAULT_ROOT_FACE;
-    if (member?.status === 'running' && frame % 16 === 0) {
-      face = '-ᴗ-';
-    }
+    const face = DEFAULT_ROOT_FACE;
     return { face, cls: 'aroot', color: 'var(--y)', dimmed: false };
   }
   const orderIdx = member ? Math.max(0, view.order.indexOf(member.id) - 1) : 0;
   const pool = shuffledPool(view.runId || 'clawminions');
   const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
-  let face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
+  const face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
   const active = member?.status === 'running' || member?.status === 'retry';
-  if (active && (frame + (orderIdx + 1) * 5) % 16 === 0) {
-    const chars = [...face];
-    if (chars.length >= 3) {
-      chars[0] = '-';
-      chars[chars.length - 1] = '-';
-      face = chars.join('');
-    }
-  }
   const cls = MEMBER_CLASSES[orderIdx % MEMBER_CLASSES.length]!;
   const color = MEMBER_COLORS[orderIdx % MEMBER_COLORS.length]!;
   const dimmed = !active && (member?.status === 'idle' || member?.status === 'done' || member?.status === 'retired');

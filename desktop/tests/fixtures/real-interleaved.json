@@ -1,0 +1,2159 @@
+[
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:55:23.609Z",
+    "type": "minion.turn",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "durationMs": 13309,
+    "usage": {
+      "inputTokens": 97190,
+      "outputTokens": 139,
+      "totalTokens": 97329,
+      "cachedInputTokens": 94141,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:55:23.610Z",
+    "type": "minion.sleep",
+    "minionId": "minion-1",
+    "durationMs": 13310,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:03.090Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 39696.14389999991,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_e4e2d58df9564a6294535d6bd408da68",
+      "arguments": "{\"command\":\"echo replay-2\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:09.978Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:09.978Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "model.complete",
+    "durationMs": 6882.833800000022,
+    "usage": {
+      "inputTokens": 55177,
+      "outputTokens": 72,
+      "totalTokens": 55249,
+      "cachedInputTokens": 49785,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 9
+    },
+    "data": {
+      "content": "回放已记录思考 4"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:09.981Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_ee9ec246a68b49508bd808874c69c410",
+      "arguments": "{\"command\":\"echo replay-5\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:10.540Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 559.5432000000728,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_ee9ec246a68b49508bd808874c69c410",
+      "arguments": "{\"command\":\"echo replay-6\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.364Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.365Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "model.complete",
+    "durationMs": 8820.241900000023,
+    "usage": {
+      "inputTokens": 55337,
+      "outputTokens": 360,
+      "totalTokens": 55697,
+      "cachedInputTokens": 54128,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 8"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.366Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "runner.yield",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.378Z",
+    "type": "minion.turn",
+    "minionId": "minion-6",
+    "model": "gpt-6.1-sol",
+    "durationMs": 127278,
+    "usage": {
+      "inputTokens": 512492,
+      "outputTokens": 2253,
+      "totalTokens": 514745,
+      "cachedInputTokens": 451952,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 19
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.379Z",
+    "type": "wait.settled",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.379Z",
+    "type": "mailbox.send",
+    "minionId": "system",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 12"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.379Z",
+    "type": "minion.sleep",
+    "minionId": "minion-6",
+    "durationMs": 127279,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:19.384Z",
+    "type": "minion.wake",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.622Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.622Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 7228.431199999992,
+    "usage": {
+      "inputTokens": 49684,
+      "outputTokens": 275,
+      "totalTokens": 49959,
+      "cachedInputTokens": 48512,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 16"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.624Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_30708b39198445ee8ce3ac538c3890b5",
+      "arguments": "{\"command\":\"echo replay-17\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.624Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "user",
+      "content": "回放真实消息边界 18"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.625Z",
+    "type": "user.message",
+    "minionId": "minion-1",
+    "data": {
+      "content": "回放真实消息边界 19"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:26.641Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 16.805999999982305,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_30708b39198445ee8ce3ac538c3890b5",
+      "arguments": "{\"command\":\"echo replay-20\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.295Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.295Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 3647.8527999999933,
+    "usage": {
+      "inputTokens": 49979,
+      "outputTokens": 41,
+      "totalTokens": 50020,
+      "cachedInputTokens": 48660,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 22"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.298Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "runner.yield",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.313Z",
+    "type": "minion.turn",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "durationMs": 10929,
+    "usage": {
+      "inputTokens": 99663,
+      "outputTokens": 316,
+      "totalTokens": 99979,
+      "cachedInputTokens": 97172,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.314Z",
+    "type": "minion.sleep",
+    "minionId": "minion-1",
+    "durationMs": 10930,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:56:30.319Z",
+    "type": "runtime.complete",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:07.582Z",
+    "type": "runtime.start",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:07.583Z",
+    "type": "mailbox.send",
+    "minionId": "user",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 28"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:07.583Z",
+    "type": "runtime.resume",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:07.600Z",
+    "type": "minion.wake",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.124Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.124Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 6508.108400000026,
+    "usage": {
+      "inputTokens": 50432,
+      "outputTokens": 95,
+      "totalTokens": 50527,
+      "cachedInputTokens": 49976,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 32"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.130Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_0dc368e6e9d440368b3524b2507d0dbc",
+      "arguments": "{\"command\":\"echo replay-33\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.130Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "user",
+      "content": "回放真实消息边界 34"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.130Z",
+    "type": "user.message",
+    "minionId": "minion-1",
+    "data": {
+      "content": "回放真实消息边界 35"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:14.155Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 28.11040000000503,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_0dc368e6e9d440368b3524b2507d0dbc",
+      "arguments": "{\"command\":\"echo replay-36\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.849Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.850Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 10687.230499999947,
+    "usage": {
+      "inputTokens": 50547,
+      "outputTokens": 390,
+      "totalTokens": 50937,
+      "cachedInputTokens": 47571,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 38"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.852Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_14d2cde232f74be9b38a18da6ea256c7",
+      "arguments": "{\"command\":\"echo replay-39\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.854Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-2",
+      "content": "回放真实消息边界 40"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.868Z",
+    "type": "minion.wake",
+    "minionId": "minion-2",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.879Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 26.663199999951757,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_14d2cde232f74be9b38a18da6ea256c7",
+      "arguments": "{\"command\":\"echo replay-42\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.881Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_670a3225a0f7470e9a63ea2ebe261da0",
+      "arguments": "{\"command\":\"echo replay-43\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.882Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-5",
+      "content": "回放真实消息边界 44"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.882Z",
+    "type": "minion.wake",
+    "minionId": "minion-5",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.890Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 8.039999999920838,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_670a3225a0f7470e9a63ea2ebe261da0",
+      "arguments": "{\"command\":\"echo replay-46\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.893Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_6da35d2e4bca47d9903a12f4d9fa497f",
+      "arguments": "{\"command\":\"echo replay-47\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.895Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-6",
+      "content": "回放真实消息边界 48"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.895Z",
+    "type": "minion.wake",
+    "minionId": "minion-6",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.908Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 15.023600000073202,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_6da35d2e4bca47d9903a12f4d9fa497f",
+      "arguments": "{\"command\":\"echo replay-50\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:24.910Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_0697042e20184e4a9786e035a0bd2582",
+      "arguments": "{\"command\":\"echo replay-51\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:25.056Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 145.69369999994524,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_0697042e20184e4a9786e035a0bd2582",
+      "arguments": "{\"command\":\"echo replay-52\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.216Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.216Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 4340.398099999991,
+    "usage": {
+      "inputTokens": 17733,
+      "outputTokens": 105,
+      "totalTokens": 17838,
+      "cachedInputTokens": 16256,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 54"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.218Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_48318810464e45d4b7dec3b4c4e6e35d",
+      "arguments": "{\"command\":\"echo replay-55\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.416Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 198.22360000002664,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_48318810464e45d4b7dec3b4c4e6e35d",
+      "arguments": "{\"command\":\"echo replay-56\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.518Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.519Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 4455.883499999996,
+    "usage": {
+      "inputTokens": 52167,
+      "outputTokens": 39,
+      "totalTokens": 52206,
+      "cachedInputTokens": 50816,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 58"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.521Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "read",
+      "toolCallId": "call_661ccdd72f0342549dc8552db3bda611",
+      "arguments": "{\"command\":\"echo replay-59\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:29.544Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 22.75150000001304,
+    "data": {
+      "name": "read",
+      "toolCallId": "call_661ccdd72f0342549dc8552db3bda611",
+      "arguments": "{\"command\":\"echo replay-60\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.516Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.517Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 3967.4349999999395,
+    "usage": {
+      "inputTokens": 53370,
+      "outputTokens": 37,
+      "totalTokens": 53407,
+      "cachedInputTokens": 52096,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 62"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.518Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "wait",
+      "toolCallId": "call_e2a2c57a1950417ba88004aa0ed6ed81",
+      "arguments": "{\"command\":\"echo replay-63\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.519Z",
+    "type": "minion.wait",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.534Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 15.7455000000773,
+    "data": {
+      "name": "wait",
+      "toolCallId": "call_e2a2c57a1950417ba88004aa0ed6ed81",
+      "arguments": "{\"command\":\"echo replay-65\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.537Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "runner.yield",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.538Z",
+    "type": "minion.turn",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "durationMs": 25938,
+    "usage": {
+      "inputTokens": 206516,
+      "outputTokens": 561,
+      "totalTokens": 207077,
+      "cachedInputTokens": 200459,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.539Z",
+    "type": "minion.sleep",
+    "minionId": "minion-1",
+    "durationMs": 25939,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.748Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.749Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 8862.56389999995,
+    "usage": {
+      "inputTokens": 65824,
+      "outputTokens": 244,
+      "totalTokens": 66068,
+      "cachedInputTokens": 50654,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 70"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.749Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_95e04169738244a89d3d7e1d7d282efc",
+      "arguments": "{\"command\":\"echo replay-71\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.768Z",
+    "type": "mailbox.send",
+    "minionId": "user",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 72"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.768Z",
+    "type": "minion.wake",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.807Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.808Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 4386.514300000039,
+    "usage": {
+      "inputTokens": 19252,
+      "outputTokens": 82,
+      "totalTokens": 19334,
+      "cachedInputTokens": 17664,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 75"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:33.809Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_778899fad9534a4e8e718760e0bbac65",
+      "arguments": "{\"command\":\"echo replay-76\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.045Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 235.5891999999294,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_778899fad9534a4e8e718760e0bbac65",
+      "arguments": "{\"command\":\"echo replay-77\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.423Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 673.4422000000486,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_95e04169738244a89d3d7e1d7d282efc",
+      "arguments": "{\"command\":\"echo replay-78\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.424Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_a0e9a44d183d4770be276c0c40b06043",
+      "arguments": "{\"command\":\"echo replay-79\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.425Z",
+    "type": "mailbox.send",
+    "minionId": "minion-5",
+    "data": {
+      "to": "minion-2",
+      "content": "回放真实消息边界 80"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.426Z",
+    "type": "mailbox.send",
+    "minionId": "minion-5",
+    "data": {
+      "to": "minion-6",
+      "content": "回放真实消息边界 81"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:34.440Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 15.641500000027008,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_a0e9a44d183d4770be276c0c40b06043",
+      "arguments": "{\"command\":\"echo replay-82\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:36.755Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:36.756Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "model.complete",
+    "durationMs": 11851.163700000034,
+    "usage": {
+      "inputTokens": 56134,
+      "outputTokens": 190,
+      "totalTokens": 56324,
+      "cachedInputTokens": 51128,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 84"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:36.758Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_4125885bd92346e1a079e9208cd35cf1",
+      "arguments": "{\"command\":\"echo replay-85\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.275Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 517.5368999999482,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_4125885bd92346e1a079e9208cd35cf1",
+      "arguments": "{\"command\":\"echo replay-86\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.276Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_03f7517383c6486abfd3256a2dfcf284",
+      "arguments": "{\"command\":\"echo replay-87\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.277Z",
+    "type": "mailbox.send",
+    "minionId": "minion-6",
+    "data": {
+      "to": "minion-2",
+      "content": "回放真实消息边界 88"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.292Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 14.969900000025518,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_03f7517383c6486abfd3256a2dfcf284",
+      "arguments": "{\"command\":\"echo replay-89\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.830Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.830Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 3781.1228999999585,
+    "usage": {
+      "inputTokens": 20303,
+      "outputTokens": 90,
+      "totalTokens": 20393,
+      "cachedInputTokens": 19200,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 91"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:37.831Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_8139e30037fa4db1a7170d4ac0ca5154",
+      "arguments": "{\"command\":\"echo replay-92\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:38.101Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 269.607699999935,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_8139e30037fa4db1a7170d4ac0ca5154",
+      "arguments": "{\"command\":\"echo replay-93\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:39.173Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:39.173Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 4730.413699999917,
+    "usage": {
+      "inputTokens": 67117,
+      "outputTokens": 111,
+      "totalTokens": 67228,
+      "cachedInputTokens": 51692,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 95"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:39.175Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_3a89a9ec4c0f4ae2969426a35988a5f5",
+      "arguments": "{\"command\":\"echo replay-96\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:39.177Z",
+    "type": "mailbox.send",
+    "minionId": "minion-5",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 97"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:39.193Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 18.45299999997951,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_3a89a9ec4c0f4ae2969426a35988a5f5",
+      "arguments": "{\"command\":\"echo replay-98\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.107Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.107Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 6330.250699999975,
+    "usage": {
+      "inputTokens": 53852,
+      "outputTokens": 96,
+      "totalTokens": 53948,
+      "cachedInputTokens": 53367,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 100"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.109Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_c41597d60d0b4da6bad329993138f662",
+      "arguments": "{\"command\":\"echo replay-101\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.109Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "user",
+      "content": "回放真实消息边界 102"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.110Z",
+    "type": "user.message",
+    "minionId": "minion-1",
+    "data": {
+      "content": "回放真实消息边界 103"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:40.126Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 16.699199999915436,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_c41597d60d0b4da6bad329993138f662",
+      "arguments": "{\"command\":\"echo replay-104\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:43.338Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:43.338Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 5231.584399999934,
+    "usage": {
+      "inputTokens": 22701,
+      "outputTokens": 94,
+      "totalTokens": 22795,
+      "cachedInputTokens": 16362,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 8
+    },
+    "data": {
+      "content": "回放已记录思考 106"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:43.341Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_eda0745fbb4149a687c7acad5a1450a9",
+      "arguments": "{\"command\":\"echo replay-107\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:43.605Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 264.3726000000024,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_eda0745fbb4149a687c7acad5a1450a9",
+      "arguments": "{\"command\":\"echo replay-108\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:46.180Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:46.181Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 6985.239699999918,
+    "usage": {
+      "inputTokens": 67248,
+      "outputTokens": 106,
+      "totalTokens": 67354,
+      "cachedInputTokens": 67072,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 110"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:46.183Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_04933764166c420889504d3670b8aec0",
+      "arguments": "{\"command\":\"echo replay-111\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:46.519Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 336.7480000000214,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_04933764166c420889504d3670b8aec0",
+      "arguments": "{\"command\":\"echo replay-112\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:47.075Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:47.075Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 3464.54580000008,
+    "usage": {
+      "inputTokens": 24543,
+      "outputTokens": 76,
+      "totalTokens": 24619,
+      "cachedInputTokens": 22656,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 114"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:47.077Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_dc7c250ed5504019bc61f355ce81608d",
+      "arguments": "{\"command\":\"echo replay-115\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:47.350Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 272.70349999994505,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_dc7c250ed5504019bc61f355ce81608d",
+      "arguments": "{\"command\":\"echo replay-116\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.232Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.232Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "model.complete",
+    "durationMs": 10934.716000000015,
+    "usage": {
+      "inputTokens": 56760,
+      "outputTokens": 321,
+      "totalTokens": 57081,
+      "cachedInputTokens": 56131,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 118"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.234Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_e8782940ae1d4081aabc5c8a9b20f624",
+      "arguments": "{\"command\":\"echo replay-119\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.235Z",
+    "type": "mailbox.send",
+    "minionId": "minion-6",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 120"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.237Z",
+    "type": "mailbox.send",
+    "minionId": "minion-6",
+    "data": {
+      "to": "minion-2",
+      "content": "回放真实消息边界 121"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.238Z",
+    "type": "mailbox.send",
+    "minionId": "minion-6",
+    "data": {
+      "to": "minion-5",
+      "content": "回放真实消息边界 122"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.254Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 19.647699999972247,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_e8782940ae1d4081aabc5c8a9b20f624",
+      "arguments": "{\"command\":\"echo replay-123\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.255Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_09954909964e4ec1b2ed6b470d929b1f",
+      "arguments": "{\"command\":\"echo replay-124\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.641Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 385.02330000000075,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_09954909964e4ec1b2ed6b470d929b1f",
+      "arguments": "{\"command\":\"echo replay-125\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.866Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.867Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 8734.924099999946,
+    "usage": {
+      "inputTokens": 54500,
+      "outputTokens": 314,
+      "totalTokens": 54814,
+      "cachedInputTokens": 52164,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 127"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.869Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_d823b4adbb2141d69625591bb9f92622",
+      "arguments": "{\"command\":\"echo replay-128\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.871Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-2",
+      "content": "回放真实消息边界 129"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.886Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 17.241800000076182,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_d823b4adbb2141d69625591bb9f92622",
+      "arguments": "{\"command\":\"echo replay-130\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.887Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_a6a67843b6624575a1ef6020c2ef89a3",
+      "arguments": "{\"command\":\"echo replay-131\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.888Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-5",
+      "content": "回放真实消息边界 132"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.890Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 1.9079999999376014,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_a6a67843b6624575a1ef6020c2ef89a3",
+      "arguments": "{\"command\":\"echo replay-133\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.892Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_36762c6da404431390c7a80b1726e713",
+      "arguments": "{\"command\":\"echo replay-134\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.893Z",
+    "type": "mailbox.send",
+    "minionId": "minion-1",
+    "data": {
+      "to": "minion-6",
+      "content": "回放真实消息边界 135"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:48.894Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 2.5204000000376254,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_36762c6da404431390c7a80b1726e713",
+      "arguments": "{\"command\":\"echo replay-136\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:51.522Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:51.522Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 4167.027000000002,
+    "usage": {
+      "inputTokens": 27396,
+      "outputTokens": 108,
+      "totalTokens": 27504,
+      "cachedInputTokens": 20300,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 20
+    },
+    "data": {
+      "content": "回放已记录思考 138"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:51.524Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_96815d9f1a0c4bf9aff945fdaaf1fffb",
+      "arguments": "{\"command\":\"echo replay-139\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:51.773Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 248.0733000000473,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_96815d9f1a0c4bf9aff945fdaaf1fffb",
+      "arguments": "{\"command\":\"echo replay-140\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:52.454Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:52.454Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 5932.084700000007,
+    "usage": {
+      "inputTokens": 69044,
+      "outputTokens": 97,
+      "totalTokens": 69141,
+      "cachedInputTokens": 63313,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 13
+    },
+    "data": {
+      "content": "回放已记录思考 142"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:52.456Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_6015cfdfb5e14f89a6f03c57efbf42b7",
+      "arguments": "{\"command\":\"echo replay-143\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:52.747Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 291.79019999993034,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_6015cfdfb5e14f89a6f03c57efbf42b7",
+      "arguments": "{\"command\":\"echo replay-144\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.778Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.778Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "model.complete",
+    "durationMs": 5876.347500000033,
+    "usage": {
+      "inputTokens": 55241,
+      "outputTokens": 37,
+      "totalTokens": 55278,
+      "cachedInputTokens": 53849,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 146"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.781Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.start",
+    "data": {
+      "name": "wait",
+      "toolCallId": "call_49a16b48fb7f4eb2b9c135bca1d3a550",
+      "arguments": "{\"command\":\"echo replay-147\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.782Z",
+    "type": "minion.wait",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.802Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "tool.complete",
+    "durationMs": 18.052300000097603,
+    "data": {
+      "name": "wait",
+      "toolCallId": "call_49a16b48fb7f4eb2b9c135bca1d3a550",
+      "arguments": "{\"command\":\"echo replay-149\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.805Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-1",
+    "type": "runner.yield",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.806Z",
+    "type": "minion.turn",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "durationMs": 21038,
+    "usage": {
+      "inputTokens": 163593,
+      "outputTokens": 447,
+      "totalTokens": 164040,
+      "cachedInputTokens": 159380,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:54.807Z",
+    "type": "minion.sleep",
+    "minionId": "minion-1",
+    "durationMs": 21039,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.017Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.017Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "model.complete",
+    "durationMs": 8370.355900000082,
+    "usage": {
+      "inputTokens": 62505,
+      "outputTokens": 185,
+      "totalTokens": 62690,
+      "cachedInputTokens": 56757,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 40
+    },
+    "data": {
+      "content": "回放已记录思考 154"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.019Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.start",
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_e7b897664fed458e884f3491e8ab3800",
+      "arguments": "{\"command\":\"echo replay-155\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.230Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-6",
+    "type": "tool.complete",
+    "durationMs": 210.52690000005532,
+    "data": {
+      "name": "shell",
+      "toolCallId": "call_e7b897664fed458e884f3491e8ab3800",
+      "arguments": "{\"command\":\"echo replay-156\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.254Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.255Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 5478.266900000046,
+    "usage": {
+      "inputTokens": 28226,
+      "outputTokens": 150,
+      "totalTokens": 28376,
+      "cachedInputTokens": 22698,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 0
+    },
+    "data": {
+      "content": "回放已记录思考 158"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.256Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_b464dae031c4477fba4024878cb11c23",
+      "arguments": "{\"command\":\"echo replay-159\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.258Z",
+    "type": "mailbox.send",
+    "minionId": "minion-2",
+    "data": {
+      "to": "minion-6",
+      "content": "回放真实消息边界 160"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.259Z",
+    "type": "mailbox.send",
+    "minionId": "minion-2",
+    "data": {
+      "to": "minion-5",
+      "content": "回放真实消息边界 161"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T13:59:57.261Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "tool.complete",
+    "durationMs": 3.933100000023842,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_b464dae031c4477fba4024878cb11c23",
+      "arguments": "{\"command\":\"echo replay-162\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:00.739Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:00.739Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 7988.215099999914,
+    "usage": {
+      "inputTokens": 71569,
+      "outputTokens": 54,
+      "totalTokens": 71623,
+      "cachedInputTokens": 67114,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 31
+    },
+    "data": {
+      "content": "回放已记录思考 164"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:00.740Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "read",
+      "toolCallId": "call_9589a9f4093847989fc426c36cfebf32",
+      "arguments": "{\"command\":\"echo replay-165\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:00.759Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 17.98389999999199,
+    "data": {
+      "name": "read",
+      "toolCallId": "call_9589a9f4093847989fc426c36cfebf32",
+      "arguments": "{\"command\":\"echo replay-166\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.942Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.943Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "model.complete",
+    "durationMs": 8677.982599999988,
+    "usage": {
+      "inputTokens": 28804,
+      "outputTokens": 200,
+      "totalTokens": 29004,
+      "cachedInputTokens": 17730,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 14
+    },
+    "data": {
+      "content": "回放已记录思考 168"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.944Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-2",
+    "type": "runner.yield",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.955Z",
+    "type": "minion.turn",
+    "minionId": "minion-2",
+    "model": "gpt-6.1-sol",
+    "durationMs": 41087,
+    "usage": {
+      "inputTokens": 188958,
+      "outputTokens": 905,
+      "totalTokens": 189863,
+      "cachedInputTokens": 152866,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 42
+    },
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.956Z",
+    "type": "wait.settled",
+    "minionId": "minion-1",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.956Z",
+    "type": "mailbox.send",
+    "minionId": "system",
+    "data": {
+      "to": "minion-1",
+      "content": "回放真实消息边界 172"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.956Z",
+    "type": "minion.sleep",
+    "minionId": "minion-2",
+    "durationMs": 41088,
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:05.961Z",
+    "type": "minion.wake",
+    "minionId": "minion-1",
+    "model": "gpt-6.1-sol",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:08.311Z",
+    "type": "budget.tokens",
+    "data": {}
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:08.311Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "model.complete",
+    "durationMs": 7549.558899999945,
+    "usage": {
+      "inputTokens": 73523,
+      "outputTokens": 193,
+      "totalTokens": 73716,
+      "cachedInputTokens": 65821,
+      "cacheWriteInputTokens": 0,
+      "reasoningTokens": 26
+    },
+    "data": {
+      "content": "回放已记录思考 176"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:08.312Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.start",
+    "data": {
+      "name": "send",
+      "toolCallId": "call_8423490a9cea44c790f1f39a46852b04",
+      "arguments": "{\"command\":\"echo replay-177\"}",
+      "result": "sanitized recorded output"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:08.314Z",
+    "type": "mailbox.send",
+    "minionId": "minion-5",
+    "data": {
+      "to": "minion-6",
+      "content": "回放真实消息边界 178"
+    }
+  },
+  {
+    "runId": "qa-original-run",
+    "timestamp": "2026-12-16T14:00:08.330Z",
+    "model": "gpt-6.1-sol",
+    "minionId": "minion-5",
+    "type": "tool.complete",
+    "durationMs": 17.266200000070967,
+    "data": {
+      "name": "send",
+      "toolCallId": "call_8423490a9cea44c790f1f39a46852b04",
+      "arguments": "{\"command\":\"echo replay-179\"}",
+      "result": "sanitized recorded output"
+    }
+  }
+]

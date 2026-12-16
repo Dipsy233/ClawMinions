@@ -30,6 +30,9 @@ export interface ProfileFormViewProps {
   setDraft: React.Dispatch<React.SetStateAction<ProfileFormDraft>>;
   formError: string;
   busy: boolean;
+  connectionResult: string;
+  fetchError: string;
+  onTestConnection: () => void;
   showKey: boolean;
   onToggleKey: () => void;
   fetchedModels: FetchedRemoteModel[];
@@ -47,6 +50,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
   const {
     draft, setDraft, formError, busy, showKey, onToggleKey,
     fetchedModels, fetchingModels, onFetchModels, onOpenPicker,
+    connectionResult, fetchError, onTestConnection,
     onSave, onCancel, onUpdateAlias, onRemoveAlias, onProtocolChange,
   } = props;
 
@@ -71,13 +75,17 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
   return (
     <>
-      <div className="modal-body model-form-body">
-        {formError && <div className="form-err">{formError}</div>}
+      <div className="modal-body model-form-body" aria-busy={busy}>
+        <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+        {formError && <div className="form-err" role="alert">{formError}</div>}
+        {fetchError && <div className="form-err" role="alert">{fetchError}</div>}
+        {connectionResult && <div className="compact-note" role="status">{connectionResult}</div>}
 
         {/* Section 1: Basic Connection */}
         <div className="fsec">
           <div className="fsec-head">
             <strong>基础连接</strong>
+            <button type="button" className="fetch-btn" disabled={busy || fetchingModels || !draft.baseUrl.trim()} onClick={onTestConnection} title="测试模型列表接口，不发送推理请求">{fetchingModels ? '测试中…' : '测试连接'}</button>
             <span className="d mono" style={{ fontSize: 11.5 }}>
               所有模型别名默认继承此处的接口与凭证
             </span>
@@ -275,7 +283,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                           setDraft((p) => ({ ...p, defaultModel: row.alias.trim() }));
                         }
                       }}
-                      title="设为默认入口模型 (defaultModel)"
+                      title="设为此模型组的默认入口；启用模型组后，新任务将使用此别名"
                     >
                       <Icon name="star" />
                       <span>{isDef ? '默认入口' : '设为默认'}</span>
@@ -656,6 +664,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             </div>
           )}
         </div>
+        </fieldset>
       </div>
 
       <div className="model-form-foot">
@@ -670,7 +679,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             disabled={busy}
             onClick={() => onSave(false)}
           >
-            仅保存
+            {busy ? '处理中…' : '仅保存'}
           </button>
           <button
             type="button"

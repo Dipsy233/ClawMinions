@@ -51,8 +51,7 @@ export interface LeftRailProps {
   demoOpted: number;
   demoFollowUps: DemoFollowUp[];
   demoFileIdx: number;
-  frame: number;
-  nowMs: number;
+  active: boolean;
   onSelectRoom: (room: string) => void;
   onSelectLiveFile: (path: string) => void;
   onSelectDemoFile: (idx: number) => void;
@@ -137,7 +136,7 @@ function ContextRing({ context }: { context: MemberContextInfo }) {
   );
 }
 
-function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[], frame: number): RoomRow[] {
+function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[]): RoomRow[] {
   const root = rootId(view);
   const peers = view.order.filter((id) => id !== root && view.members[id]);
   const question = view.status === 'waiting' ? view.question : undefined;
@@ -172,7 +171,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     const isRoot = id === root;
     const member = id ? view.members[id] : undefined;
     const room = isRoot ? 'root' : `member:${id}`;
-    const visual = resolveMemberVisual(view, member, isRoot, frame);
+    const visual = resolveMemberVisual(view, member, isRoot);
     const asking = room === askerRoom;
     let status = member?.status ?? 'idle';
     if (asking) status = 'waiting';
@@ -197,7 +196,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   return rows;
 }
 
-function demoRooms(step: number, answer: string, opted: number, followUps: DemoFollowUp[], frame: number): RoomRow[] {
+function demoRooms(step: number, answer: string, opted: number, followUps: DemoFollowUp[]): RoomRow[] {
   const crew = DEMO_CREW.slice(0, step === 0 ? 1 : DEMO_CREW.length);
   const messages = getDemoMessages(step, answer);
   const ask = DEMO_QUESTION;
@@ -243,12 +242,11 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
         ? `→ ${crew[last[2]]!.name}：${last[4]}`
         : `${crew[last[1]]!.name}：${last[4]}`;
     }
-    const blink = working && (frame + m.id * 5) % 16 === 0;
     const demoPct = DEMO_CONTEXT_PCT[m.id]?.[step] ?? 0;
     const demoUsed = Math.round((demoPct / 100) * 128_000);
     rows.push({
       id: m.root ? 'root' : String(m.id), name: m.name, aliases: m.root ? 'orchestrator 总包' : undefined,
-      avatar: { face: blink ? `-${m.face.slice(1, -1)}-` : m.face, cls: m.cls },
+      avatar: { face: m.face, cls: m.cls },
       model: m.model, activity, asking, preview, time,
       status: working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle',
       context: {
@@ -309,7 +307,7 @@ export function RailSearch({ label, query, onChange, onEnter }: {
 
 export function LeftRail({
   mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
-  demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, frame, nowMs,
+  demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, active: running,
   onSelectRoom, onSelectLiveFile, onSelectDemoFile,
 }: LeftRailProps) {
   const [query, setQuery] = useState('');
@@ -318,7 +316,7 @@ export function LeftRail({
   const items = useMemo(() => mode === 'live' ? dedupeViewItems(view.items) : [],
     [mode, view.items, view.items.length, view.seq]);
   const demo = mode === 'demo';
-  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps, frame) : liveRooms(view, items, profiles, frame);
+  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps) : liveRooms(view, items, profiles);
   const needle = query.trim().toLowerCase();
   const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases]
     .some((field) => field?.toLowerCase().includes(needle)));
@@ -327,7 +325,7 @@ export function LeftRail({
   const workingCount = members.filter((row) => row.status === 'running' || row.status === 'retry').length;
   const files = demo ? (demoStep >= 2 ? DEMO_FILES : []) : touchedFiles;
   const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
-    (view.status === 'running' ? nowMs : view.lastAt) - view.startedAt);
+    (running ? Date.now() : view.lastAt) - view.startedAt);
   const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
   const stats = demo ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
     : `用时 ${fmtElapsed(elapsedMs)} · 并行 ${speedup.toFixed(1)}x · ${fmtRunCost(view)}`;
@@ -357,7 +355,7 @@ export function LeftRail({
         onClick={() => open(row.id)}
       >
         <span className="avw">
-          <Avatar {...row.avatar} />
+          <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}><Avatar {...row.avatar} /></span>
           {row.status && <span className={`status-ring ${row.status}`} role="img" aria-label={row.activity} />}
         </span>
         <span className="rail-line">

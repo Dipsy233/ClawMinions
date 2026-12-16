@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useClock } from '../hooks/useClock';
 import { Icon, type IconName } from './Icons';
 import { MessageCopyButton } from './ChatBubble';
 
@@ -150,7 +151,8 @@ export function CollapsibleTrace({
 
   const isThink = kind === 'think';
   const toolPres = isThink ? null : classifyTool(toolName);
-  const durLabel = fmtTraceDuration(durationMs, startedAt, nowMs, status === 'running');
+  const clock = useClock(status === 'running' && !!startedAt && !nowMs);
+  const durLabel = fmtTraceDuration(durationMs, startedAt, nowMs ?? clock, status === 'running');
   const readableArgs = !isOpen || isThink ? '' : formatReadableArgs(detailText, toolPres?.isShell);
 
   const kindLabel = isThink

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Icon, type IconName } from './Icons';
-import { readStoredTheme, saveTheme, THEMES, type ThemeId } from '../lib/theme';
+import { readStoredTheme, saveTheme, THEMES, type ThemeId, APPEARANCES, readStoredAppearance, saveAppearance, type Appearance } from '../lib/theme';
 import type { AppMode, ModalKind } from '../types/bridge';
 
 export interface NavDockProps {
@@ -78,6 +78,7 @@ export function NavDock({
 }: NavDockProps) {
   const [theme, setTheme] = useState<ThemeId>(readStoredTheme);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [appearance, setAppearance] = useState<Appearance>(readStoredAppearance);
   const themeRef = useRef<HTMLDivElement>(null);
   const live = mode === 'live';
 
@@ -87,8 +88,12 @@ export function NavDock({
       if (!themeRef.current?.contains(event.target as Node)) setThemeOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setThemeOpen(false);
+      if (event.key === 'Escape') {
+        setThemeOpen(false);
+        themeRef.current?.querySelector<HTMLButtonElement>('.dock-btn')?.focus();
+      }
     };
+    themeRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')?.focus();
     window.addEventListener('pointerdown', onPointer);
     window.addEventListener('keydown', onKey);
     return () => {
@@ -170,7 +175,21 @@ export function NavDock({
             onClick={() => setThemeOpen(!themeOpen)}
           />
           {themeOpen && (
-            <div className="dock-pop" role="menu" aria-label="配色主题">
+            <div className="dock-pop" role="menu" aria-label="配色主题" onKeyDown={event => {
+              if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+              event.preventDefault();
+              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+              const current = items.indexOf(document.activeElement as HTMLButtonElement);
+              const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+                : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+              items[index]?.focus();
+            }}>
+              <div className="dock-pop-title">外观</div>
+              {APPEARANCES.map(item => <button key={item.id} type="button" role="menuitemradio"
+                aria-checked={appearance === item.id} className={`theme-opt ${appearance === item.id ? 'on' : ''}`}
+                onClick={() => { setAppearance(item.id); saveAppearance(item.id); }}>
+                <span>{item.label}</span>{appearance === item.id && <Icon name="check" className="ico-xs" />}
+              </button>)}
               <div className="dock-pop-title">配色主题</div>
               {THEMES.map((item) => (
                 <button

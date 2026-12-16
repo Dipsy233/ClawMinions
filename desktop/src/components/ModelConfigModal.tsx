@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import React, { useEffect, useState } from 'react';
 import { Icon } from './Icons';
 import { FetchedModelPickerDialog } from './FetchedModelPickerDialog';
@@ -49,6 +50,15 @@ export function ModelConfigModal({
 }: ModelConfigModalProps) {
   const [subView, setSubView] = useState<'list' | 'form'>('list');
   const [draft, setDraft] = useState<ProfileFormDraft>(() => makeBlankForm());
+  const [baseline, setBaseline] = useState('');
+  const [discard, setDiscard] = useState<'close' | 'back' | null>(null);
+  const dirty = subView === 'form' && JSON.stringify(draft) !== baseline;
+  const requestLeave = (action: 'close' | 'back') => {
+    if (busy || fetchingModels) return;
+    if (dirty) setDiscard(action);
+    else if (action === 'close') onClose();
+    else setSubView('list');
+  };
   const [showKey, setShowKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -59,6 +69,8 @@ export function ModelConfigModal({
   const [fetchedEndpoint, setFetchedEndpoint] = useState<string>('');
   const [fetchingModels, setFetchingModels] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [fetchError, setFetchError] = useState('');
+  const [connectionResult, setConnectionResult] = useState('');
 
   useEffect(() => {
     if (!open) {
@@ -66,15 +78,27 @@ export function ModelConfigModal({
       setConfirmDeleteId(null);
       setFormError('');
       setPickerOpen(false);
+      setDiscard(null);
     }
   }, [open]);
+
+  useEffect(() => {
+    setFetchedModels([]);
+    setFetchedEndpoint('');
+    setFetchError('');
+    setConnectionResult('');
+  }, [draft.protocol, draft.baseUrl, draft.apiKey, draft.apiKeyEnv, draft.keyMode, draft.headersJson]);
 
   if (!open) return null;
 
   const openCreateForm = () => {
-    setDraft(makeBlankForm());
+    const blank = makeBlankForm();
+    setDraft(blank);
+    setBaseline(JSON.stringify(blank));
     setFetchedModels([]);
     setFetchedEndpoint('');
+    setConnectionResult('');
+    setFetchError('');
     setShowKey(false);
     setFormError('');
     setSubView('form');
@@ -90,7 +114,9 @@ export function ModelConfigModal({
     try {
       const res = await transport.getModelProfileRaw(profile.id);
       const scope = res.source === 'project' ? 'project' : 'global';
-      setDraft(rawToFormDraft(res.id, scope, res.raw, asCopy));
+      const next = rawToFormDraft(res.id, scope, res.raw, asCopy);
+      setDraft(next);
+      setBaseline(JSON.stringify(next));
       setFetchedModels([]);
       setFetchedEndpoint('');
       setShowKey(false);
@@ -111,15 +137,14 @@ export function ModelConfigModal({
       setFormError('请先填写接口地址 (Base URL) 再获取模型列表');
       return;
     }
+    if (busy || fetchingModels) return;
     setFetchingModels(true);
     setFormError('');
+    setFetchError('');
+    setConnectionResult('');
+    if (openDialogAfter) setPickerOpen(true);
     try {
-      let parsedHeaders: Record<string, string> | undefined;
-      try {
-        parsedHeaders = parseOptionalStringMap(draft.headersJson, '全局请求头');
-      } catch {
-        parsedHeaders = undefined;
-      }
+      const parsedHeaders = parseOptionalStringMap(draft.headersJson, '全局请求头');
       const res = await transport.fetchRemoteModels({
         protocol: draft.protocol,
         baseUrl: draft.baseUrl.trim(),
@@ -129,15 +154,16 @@ export function ModelConfigModal({
       });
       setFetchedModels(res.models);
       setFetchedEndpoint(res.endpointUsed);
+      setConnectionResult(`连接成功：${res.endpointUsed} · 返回 ${res.models.length} 个模型。此测试仅验证模型列表接口，不会发起模型推理。`);
       if (res.models.length === 0) {
-        onNotify(`连接成功（${res.endpointUsed}），但上游未返回模型条目`, true);
+        onNotify(`连接成功（${res.endpointUsed}），但上游未返回模型条目`);
       } else {
         onNotify(`已拉取 ${res.models.length} 个模型，可在下拉框直接选择`);
         if (openDialogAfter) setPickerOpen(true);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      setFormError(`获取模型列表失败：${msg}`);
+      setFetchError(`连接 / 模型列表请求失败：${msg}`);
     } finally {
       setFetchingModels(false);
     }
@@ -193,6 +219,7 @@ export function ModelConfigModal({
   };
 
   const handleSaveForm = async (activate: boolean) => {
+    if (busy || fetchingModels) return;
     if (!tauriAvailable) {
       onNotify('保存本机配置文件需要在 Tauri 桌面环境中运行', true);
       return;
@@ -276,18 +303,20 @@ export function ModelConfigModal({
     });
     setFetchedModels([]);
     setFetchedEndpoint('');
+    setConnectionResult('');
+    setFetchError('');
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal-card model-mgr-card" onClick={(e) => e.stopPropagation()}>
+    <>
+      <Dialog title="模型配置" className="model-mgr-card" onClose={() => requestLeave('close')}>
         {/* Header */}
         <div className="modal-head">
           {subView === 'form' && (
             <button
               type="button"
               className="icon-btn"
-              onClick={() => setSubView('list')}
+              onClick={() => requestLeave('back')}
               title="返回列表"
             >
               <Icon name="back" />
@@ -300,7 +329,7 @@ export function ModelConfigModal({
               : '修改后需保存才生效'}
           </span>
           <div className="grow" />
-          <button type="button" className="icon-btn" onClick={onClose} title="关闭">
+          <button type="button" className="icon-btn" onClick={() => requestLeave('close')} title="关闭" disabled={busy || fetchingModels}>
             <Icon name="x" />
           </button>
         </div>
@@ -331,7 +360,10 @@ export function ModelConfigModal({
             draft={draft}
             setDraft={setDraft}
             formError={formError}
-            busy={busy}
+            busy={busy || fetchingModels}
+            connectionResult={connectionResult}
+            fetchError={fetchError}
+            onTestConnection={() => void handleFetchModels(false)}
             showKey={showKey}
             onToggleKey={() => setShowKey((v) => !v)}
             fetchedModels={fetchedModels}
@@ -339,24 +371,30 @@ export function ModelConfigModal({
             onFetchModels={() => void handleFetchModels(true)}
             onOpenPicker={() => setPickerOpen(true)}
             onSave={(activate) => void handleSaveForm(activate)}
-            onCancel={() => setSubView('list')}
+            onCancel={() => requestLeave('back')}
             onUpdateAlias={updateAlias}
             onRemoveAlias={removeAlias}
             onProtocolChange={handleProtocolChange}
           />
         )}
-      </div>
-
+      </Dialog>
+      {discard && <Dialog nested title="保留未保存修改" onClose={() => setDiscard(null)}>
+        <div className="modal-head"><strong>有未保存的模型配置</strong></div>
+        <div className="modal-body"><p>继续编辑可以保留这些修改。放弃后将恢复已保存的配置。</p>
+          <div className="discard-actions"><button className="play-btn" data-initial-focus onClick={() => setDiscard(null)}>继续编辑</button><button className="play-btn" onClick={() => { const action = discard; setDiscard(null); if (action === 'close') onClose(); else setSubView('list'); }}>放弃修改</button></div>
+        </div>
+      </Dialog>}
       <FetchedModelPickerDialog
         open={pickerOpen}
         models={fetchedModels}
         endpointUsed={fetchedEndpoint}
         existingModelIds={draft.aliases.map((a) => a.model)}
         fetching={fetchingModels}
+        error={fetchError}
         onRefresh={() => void handleFetchModels(false)}
         onApply={handleApplyPickedModels}
         onClose={() => setPickerOpen(false)}
       />
-    </div>
+    </>
   );
 }

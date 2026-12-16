@@ -35,6 +35,7 @@ export function DropdownSelect({
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
         setOpen(false);
       }
@@ -52,6 +53,8 @@ export function DropdownSelect({
       <button
         type="button"
         className={`dd-trigger ${open ? 'open' : ''}`}
+        aria-haspopup="listbox"
+        aria-expanded={open}
         disabled={disabled}
         onClick={() => setOpen((v) => !v)}
       >
@@ -76,6 +79,8 @@ export function DropdownSelect({
               <button
                 type="button"
                 key={opt.value}
+                role="option"
+                aria-selected={active}
                 className={`dd-item ${active ? 'on' : ''}`}
                 onClick={() => {
                   onChange(opt.value);

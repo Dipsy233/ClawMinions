@@ -15,6 +15,8 @@ export interface TopBarProps {
   tauriAvailable: boolean;
   bridgeConnected: boolean;
   bridgeError?: string | null;
+  taskError?: string;
+  onCommands: () => void;
   onTogglePanel: () => void;
   onPickWorkspace: () => void;
   onNewSession: () => void;
@@ -33,6 +35,8 @@ export function TopBar({
   tauriAvailable,
   bridgeConnected,
   bridgeError,
+  taskError,
+  onCommands,
   onTogglePanel,
   onPickWorkspace,
   onNewSession,
@@ -117,6 +121,12 @@ export function TopBar({
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
     statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已交付' : '执行中';
+  } else if (tauriAvailable && !bridgeConnected) {
+    statusCls = bridgeError ? 'stop' : 'idle';
+    statusLabel = bridgeError ? '连接已断开' : '连接中';
+  } else if (taskError) {
+    statusCls = 'stop';
+    statusLabel = '执行失败';
   } else {
     switch (view.status) {
       case 'running':
@@ -136,13 +146,7 @@ export function TopBar({
         statusLabel = '已停止';
         break;
       default:
-        if (tauriAvailable && bridgeError) {
-          statusCls = 'stop';
-          statusLabel = '连接异常';
-        } else {
-          statusCls = 'idle';
-          statusLabel = tauriAvailable ? (bridgeConnected ? '待命' : '连接中') : '预览模式';
-        }
+        statusLabel = tauriAvailable ? '待命' : '预览模式';
         break;
     }
   }
@@ -202,6 +206,7 @@ export function TopBar({
       )}
 
       <div className="hd-actions" data-tauri-drag-region>
+        <button className="command-trigger" onClick={onCommands} title="命令面板 (Ctrl+K)"><Icon name="search" /><kbd>Ctrl K</kbd></button>
         {mode === 'live' && (view.order.length > 0 || view.items.length > 0) && (
           <button
             className="icon-btn"

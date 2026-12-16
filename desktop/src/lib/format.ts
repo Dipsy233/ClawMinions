@@ -134,6 +134,10 @@ export interface TouchedFileEntry {
   name: string;
   dir: string;
   ownerId?: string;
+  ownerIds?: string[];
+  /** Current Git status and runtime operation records are separate evidence. */
+  gitChanged?: boolean;
+  currentInputTouched?: boolean;
   op: 'A' | 'M' | 'D';
 }
 
@@ -144,6 +148,15 @@ export function collectTouchedFiles(
   const byPath = new Map<string, TouchedFileEntry>();
   const gitMap = new Map(gitFiles.map((g) => [g.path.replace(/\\/g, '/'), g.op]));
 
+  const lastInput = [...view.items].reverse().find(item => item.kind === 'user')?.seq ?? -1;
+  const currentPaths = new Set<string>();
+  for (const item of view.items) {
+    if (item.seq <= lastInput || item.kind !== 'act' || item.status !== 'done' || !/^(workspace\.)?(write|edit)$/.test(item.toolName ?? '')) continue;
+    try {
+      const args = JSON.parse(item.toolArgs || '{}');
+      if (typeof args.path === 'string') currentPaths.add(args.path.replace(/\\/g, '/'));
+    } catch { /* Historical records may have no structured arguments. */ }
+  }
   for (const id of view.order) {
     const m = view.members[id];
     if (!m) continue;
@@ -154,7 +167,10 @@ export function collectTouchedFiles(
         path: normalized,
         name: slash >= 0 ? normalized.slice(slash + 1) : normalized,
         dir: slash >= 0 ? normalized.slice(0, slash + 1) : '',
-        ownerId: m.id,
+        ownerId: byPath.get(normalized)?.ownerId ?? m.id,
+        ownerIds: [...(byPath.get(normalized)?.ownerIds ?? []), m.id],
+        gitChanged: gitMap.has(normalized),
+        currentInputTouched: currentPaths.has(normalized),
         op: gitMap.get(normalized) ?? 'M',
       });
     }
@@ -169,6 +185,8 @@ export function collectTouchedFiles(
       name: slash >= 0 ? normalized.slice(slash + 1) : normalized,
       dir: slash >= 0 ? normalized.slice(0, slash + 1) : '',
       op: g.op,
+      gitChanged: true,
+      currentInputTouched: currentPaths.has(normalized),
     });
   }
 

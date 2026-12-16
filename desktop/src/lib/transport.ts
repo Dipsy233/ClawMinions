@@ -83,6 +83,8 @@ class DesktopTransport {
   }
 
   dispose(): void {
+    for (const waiter of this.pending.values()) waiter.reject(new Error('Desktop transport disposed'));
+    this.pending.clear();
     for (const un of this.unlisteners) un();
     this.unlisteners = [];
     this.initialized = false;
@@ -164,7 +166,13 @@ class DesktopTransport {
         },
       });
     });
-    await invoke('bridge_send', { message: { id, method, params } });
+    // Attach rejection handling before IPC can fail or an exit can reject waiters.
+    void invoke('bridge_send', { message: { id, method, params } }).catch((error: unknown) => {
+      const waiter = this.pending.get(id);
+      if (!waiter) return;
+      this.pending.delete(id);
+      waiter.reject(error instanceof Error ? error : new Error(String(error)));
+    });
     return promise;
   }
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { useClock } from '../hooks/useClock';
 import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { fmtCacheHit, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
@@ -8,7 +9,7 @@ import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
 export interface FooterBarProps {
   mode: AppMode;
   view: RunView;
-  nowMs: number;
+  active: boolean;
   profiles: ModelProfileInfo[];
   tauriAvailable: boolean;
   // Demo props
@@ -24,7 +25,7 @@ export interface FooterBarProps {
 export function FooterBar({
   mode,
   view,
-  nowMs,
+  active,
   profiles,
   tauriAvailable,
   demoStep,
@@ -34,6 +35,7 @@ export function FooterBar({
   onOpenModal,
   onSwitchMode,
 }: FooterBarProps) {
+  const nowMs = useClock(active);
   if (mode === 'demo') {
     return (
       <footer className="foot-bar">

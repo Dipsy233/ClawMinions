@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import { Dialog } from './Dialog';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Icon } from './Icons';
 import type { FetchedRemoteModel } from '../types/bridge';
 
@@ -15,6 +16,7 @@ export interface FetchedModelPickerDialogProps {
   endpointUsed?: string;
   existingModelIds: string[];
   fetching: boolean;
+  error?: string;
   onRefresh: () => void;
   onApply: (selected: FetchedRemoteModel[]) => void;
   onClose: () => void;
@@ -26,6 +28,7 @@ export function FetchedModelPickerDialog({
   endpointUsed,
   existingModelIds,
   fetching,
+  error,
   onRefresh,
   onApply,
   onClose,
@@ -33,6 +36,10 @@ export function FetchedModelPickerDialog({
   const [query, setQuery] = useState('');
   const [chatOnly, setChatOnly] = useState(true);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (open) { setQuery(''); setSelected(new Set()); }
+  }, [open]);
 
   const existingSet = useMemo(
     () => new Set(existingModelIds.map((id) => id.trim()).filter(Boolean)),
@@ -72,8 +79,7 @@ export function FetchedModelPickerDialog({
   };
 
   return (
-    <div className="modal-backdrop sub-modal" onClick={onClose}>
-      <div className="modal-card picker-card" onClick={(e) => e.stopPropagation()}>
+    <Dialog nested title="选择远程模型" className="picker-card" onClose={onClose}>
         <div className="modal-head">
           <strong>从上游批量选择模型</strong>
           <span className="tagv">{models.length} 个可用</span>
@@ -88,7 +94,7 @@ export function FetchedModelPickerDialog({
             <Icon name="refresh" />
             <span>{fetching ? '拉取中…' : '刷新'}</span>
           </button>
-          <button type="button" className="icon-btn" onClick={onClose}>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭模型选择">
             <Icon name="x" />
           </button>
         </div>
@@ -100,7 +106,8 @@ export function FetchedModelPickerDialog({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="搜索模型 ID 或提供方…"
-              autoFocus
+              data-initial-focus
+              aria-label="搜索远程模型"
             />
             {query && (
               <button type="button" className="d" onClick={() => setQuery('')}>
@@ -124,10 +131,10 @@ export function FetchedModelPickerDialog({
           </div>
         )}
 
-        <div className="picker-list">
-          {visible.length === 0 ? (
+        <div className="picker-list" aria-busy={fetching}>
+          {fetching ? <div className="dd-empty" role="status">正在连接上游并获取模型列表…</div> : error ? <div className="form-err" role="alert">{error} 可点击刷新重试。</div> : visible.length === 0 ? (
             <div className="dd-empty" style={{ padding: 28 }}>
-              未匹配到模型，可关闭「仅对话模型」或修改关键词
+              {models.length === 0 ? '连接成功，上游返回的模型列表为空。可手动填写模型 ID，或刷新重试。' : '未匹配到模型，可关闭「仅对话模型」或修改关键词'}
             </div>
           ) : (
             visible.map((m) => {
@@ -173,14 +180,13 @@ export function FetchedModelPickerDialog({
             <button
               type="button"
               className="send-pill"
-              disabled={selected.size === 0}
+              disabled={fetching || Boolean(error) || !models.some(m => selected.has(m.id))}
               onClick={handleApply}
             >
               加入已选 ({selected.size})
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </Dialog>
   );
 }

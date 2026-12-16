@@ -1,0 +1,72 @@
+import { test, expect } from '@playwright/test';
+import { mockBridge, emitFrame, exitBridge, calls } from './mockBridge';
+
+test('onboarding dismiss persists and command palette restores focus', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.goto('/');
+  await page.getByRole('button', { name: '关闭首次使用引导', exact: true }).click();
+  await page.reload();
+  await expect(page.locator('.onboarding-bar')).toHaveCount(0);
+  const trigger = page.getByTitle('命令面板 (Ctrl+K)');
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: '命令面板', exact: true });
+  await expect(dialog).toBeVisible();
+  await page.getByRole('textbox', { name: '命令面板', exact: true }).fill('不存在的命令');
+  await expect(dialog).toContainText('没有匹配的命令');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('search counts navigates highlights and restores full conversation', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTitle('团队群聊', { exact: true }).click();
+  const before = await page.locator('[data-entry]').count();
+  await page.keyboard.press('Control+f');
+  const search = page.getByRole('searchbox', { name: '搜索聊天记录' });
+  await search.fill('导航');
+  await expect(page.locator('.chat-search-bar [aria-live]')).toContainText('/');
+  await expect(page.locator('[data-entry][aria-current]')).toHaveCount(1);
+  const first = await page.locator('[data-entry][aria-current]').getAttribute('data-entry');
+  await search.press('Enter');
+  await expect.poll(() => page.locator('[data-entry][aria-current]').getAttribute('data-entry')).not.toBe(first);
+  expect(await page.evaluate(() => (CSS as any).highlights.has('message-search'))).toBe(true);
+  await search.press('Escape');
+  await expect(search).toHaveCount(0);
+  await expect(page.locator('[data-entry]')).toHaveCount(before);
+  expect(await page.evaluate(() => (CSS as any).highlights.has('message-search'))).toBe(false);
+});
+
+for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
+  test(`workspace fits ${width}x${height} and artifact tabs remain reachable`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.goto('/');
+    await expect(page.locator('#chat')).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.getByRole('button', { name: '产物', exact: true }).click();
+    await expect(page.locator('#work')).toBeVisible();
+    for (const name of ['预览', '变更', '追溯']) {
+      await page.locator('#work').getByRole('button', { name, exact: true }).click();
+      await expect(page.locator('#work')).toBeVisible();
+    }
+    await page.screenshot({ path: `test-results/workbench-${width}x${height}.png` });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
+test('native boundary mock: task error stays connected and reconnect restores original run', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await expect(page.locator('#chat')).toBeVisible();
+  await expect(page.locator('body')).toContainText('离线验收任务');
+  await emitFrame(page, { type: 'bridge_error', error: 'QA任务失败' });
+  await expect(page.locator('body')).toContainText('QA任务失败');
+  await expect(page.getByRole('button', { name: /重新连接/ })).toHaveCount(0);
+  await exitBridge(page);
+  await page.getByRole('button', { name: /重新连接/ }).click();
+  await expect.poll(async () => (await calls(page)).filter(c => c.method === 'switchSessionToRun').length).toBe(1);
+  expect((await calls(page)).find(c => c.method === 'switchSessionToRun')?.params.runIdOrDir).toBe('qa-original-run');
+  expect((await calls(page)).some(c => ['startGoal','startNewSession'].includes(c.method))).toBe(false);
+});

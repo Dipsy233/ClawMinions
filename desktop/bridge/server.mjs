@@ -100,38 +100,48 @@ const MIME_MAP = {
 
 async function getFileDiff(workspace, relPath) {
   const full = safeResolveWorkspacePath(workspace, relPath);
-  const diffOut = await runGit(workspace, ['diff', '--no-color', '--unified=3', '--', relPath]);
+  // HEAD includes staged and unstaged edits. New repositories have no HEAD yet.
+  const head = await runGit(workspace, ['rev-parse', '--verify', 'HEAD']);
+  const diffOut = head?.trim()
+    ? await runGit(workspace, ['diff', '--no-color', '--unified=3', 'HEAD', '--', relPath])
+    : ''; // Without a baseline, the current file is the complete addition.
   if (diffOut && diffOut.trim()) {
-    const lines = diffOut.replace(/\r\n/g, '\n').split('\n').slice(0, 600);
-    const isAdded = lines.some((l) => l.startsWith('new file mode'));
-    const isDeleted = lines.some((l) => l.startsWith('deleted file mode'));
+    const allLines = diffOut.replace(/\r\n/g, '\n').split('\n');
+    const lines = allLines.slice(0, 600);
+    const isAdded = allLines.some((l) => l.startsWith('new file mode'));
+    const isDeleted = allLines.some((l) => l.startsWith('deleted file mode'));
     return {
       path: relPath,
       op: isAdded ? 'A' : isDeleted ? 'D' : 'M',
       isDiff: true,
       lines,
+      truncated: allLines.length > lines.length,
+      additions: allLines.filter(l => l.startsWith('+') && !l.startsWith('+++')).length,
+      deletions: allLines.filter(l => l.startsWith('-') && !l.startsWith('---')).length,
     };
   }
+  const status = await runGit(workspace, ['status', '--porcelain', '--', relPath]);
+  const isUntracked = Boolean(status?.startsWith('??') || (!head?.trim() && status?.trim()));
   try {
     const st = await stat(full);
-    if (!st.isFile()) {
-      return { path: relPath, op: 'M', isDiff: false, lines: ['(Not a regular file)'] };
-    }
+    if (!st.isFile()) throw new Error(`"${relPath}" is not a regular file`);
+    if (st.size > 1024 * 1024) throw new Error(`"${relPath}" exceeds 1 MiB preview limit`);
     const raw = await readFile(full, 'utf8');
-    const preview = raw.replace(/\r\n/g, '\n').split('\n').slice(0, 300);
+    const normalized = raw.replace(/\r\n/g, '\n');
+    const allLines = normalized ? normalized.replace(/\n$/, '').split('\n') : [];
+    const preview = allLines.slice(0, 300);
     return {
       path: relPath,
-      op: 'A',
-      isDiff: false,
-      lines: preview.map((line) => `+${line}`),
+      op: isUntracked ? 'A' : 'M',
+      isDiff: isUntracked,
+      lines: isUntracked ? preview.map((line) => `+${line}`) : preview,
+      truncated: allLines.length > preview.length,
+      additions: isUntracked ? allLines.length : 0,
+      deletions: 0,
     };
-  } catch {
-    return {
-      path: relPath,
-      op: 'D',
-      isDiff: false,
-      lines: [`(File not found on disk: ${relPath})`],
-    };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { path: relPath, op: 'D', isDiff: false, lines: [`(File not found on disk: ${relPath})`] };
   }
 }
 

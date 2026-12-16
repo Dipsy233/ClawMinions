@@ -1,3 +1,4 @@
+import { Dialog } from './Dialog';
 import { useEffect, useState } from 'react';
 import { transport, isTauriRuntime } from '../lib/transport';
 import type { CompactConfig, CompactSettings } from '../types/bridge';
@@ -12,6 +13,18 @@ export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSave
   const [draft, setDraft] = useState<Partial<CompactConfig>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [pending, setPending] = useState<'close' | 'global' | 'project' | null>(null);
+  const dirty = Boolean(settings) && JSON.stringify(draft) !== JSON.stringify(settings?.[scope] ?? {});
+  const leave = (action: 'close' | 'global' | 'project') => {
+    if (busy) return;
+    if (action === 'close') onClose();
+    else { setScope(action); setDraft(settings?.[action] ?? {}); setError(''); }
+  };
+  const requestLeave = (action: 'close' | 'global' | 'project') => {
+    if (busy) return;
+    if (dirty) setPending(action);
+    else leave(action);
+  };
   const project = scope === 'project';
   const value = { ...defaults, ...settings?.global, ...draft };
   const valid = Number.isInteger(value.thresholdPercent) && value.thresholdPercent >= 1 && value.thresholdPercent <= 100
@@ -49,12 +62,11 @@ export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSave
   };
 
   return (
-    <div className="modal-backdrop" onClick={busy ? undefined : onClose}>
-      <section className="modal-card compact-settings" role="dialog" aria-modal="true" aria-labelledby="compact-title" onClick={e => e.stopPropagation()}>
+    <><Dialog title="上下文压缩" className="compact-settings" onClose={() => requestLeave('close')}>
         <div className="modal-head">
           <strong id="compact-title">上下文压缩</strong><code className="d">/compact</code>
           <span style={{ flex: 1 }} />
-          <button className="icon-btn" aria-label="关闭" disabled={busy} onClick={onClose}><Icon name="x" /></button>
+          <button className="icon-btn" aria-label="关闭" disabled={busy} onClick={() => requestLeave('close')}><Icon name="x" /></button>
         </div>
         <div className="modal-body">
           {!settings && !error && <span role="status">正在读取压缩设置…</span>}
@@ -63,7 +75,7 @@ export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSave
               {(['project', 'global'] as const).map(key => (
                 <button key={key} className={`play-btn ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
                   disabled={busy || (key === 'project' && settings.projectFile === settings.globalFile)}
-                  onClick={() => { if (key !== scope) { setScope(key); setDraft(settings[key]); setError(''); } }}>
+                  onClick={() => { if (key !== scope) requestLeave(key); }}>
                   {key === 'project' ? '当前项目' : '全局默认'}
                 </button>
               ))}
@@ -97,13 +109,18 @@ export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSave
             <div className="compact-note mono">{project ? settings.projectFile : settings.globalFile}</div>
             <div className="compact-actions">
               <span className="compact-note" style={{ flex: 1 }}>成员下次唤醒时生效</span>
-              <button className="play-btn" disabled={busy} onClick={onClose}>取消</button>
+              <button className="play-btn" disabled={busy} onClick={() => requestLeave('close')}>取消</button>
               <button className="send-pill" disabled={!valid || busy} onClick={() => void save()}>{busy ? '保存中…' : project ? '保存项目设置' : '保存全局设置'}</button>
             </div>
           </>}
           {error && <div className="r" role="alert">{error}</div>}
         </div>
-      </section>
-    </div>
+    </Dialog>
+    {pending && <Dialog nested title="放弃未保存的压缩设置" onClose={() => setPending(null)}>
+      <div className="modal-head"><strong>压缩设置尚未保存</strong></div>
+      <div className="modal-body"><p>继续编辑可保留修改，放弃后将恢复已保存的设置。</p>
+        <div className="discard-actions"><button className="play-btn" data-initial-focus onClick={() => setPending(null)}>继续编辑</button><button className="play-btn" onClick={() => { const action = pending; setPending(null); leave(action); }}>放弃修改</button></div>
+      </div>
+    </Dialog>}</>
   );
 }

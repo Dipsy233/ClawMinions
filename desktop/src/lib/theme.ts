@@ -36,4 +36,45 @@ export function saveTheme(theme: ThemeId): void {
   } catch {
     /* storage can be unavailable in locked-down webviews; the theme still applies for this session */
   }
+
+}
+
+export const APPEARANCES = [
+  { id: 'dark', label: '深色' },
+  { id: 'light', label: '浅色' },
+  { id: 'system', label: '跟随系统' },
+] as const;
+export type Appearance = (typeof APPEARANCES)[number]['id'];
+const APPEARANCE_KEY = 'clawminions.desktop.appearance';
+
+export function readStoredAppearance(): Appearance {
+  try {
+    const value = localStorage.getItem(APPEARANCE_KEY);
+    return APPEARANCES.some(item => item.id === value) ? value as Appearance : 'dark';
+  } catch { return 'dark'; }
+}
+
+export function applyAppearance(appearance: Appearance): void {
+  document.documentElement.dataset.appearance = appearance === 'system'
+    ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : appearance;
+}
+
+export function saveAppearance(appearance: Appearance): void {
+  applyAppearance(appearance);
+  try { localStorage.setItem(APPEARANCE_KEY, appearance); } catch { /* Session-only appearance. */ }
+}
+
+/** Install once at the composition root; hidden windows spend no work on decorative motion. */
+export function watchDisplayPreferences(): () => void {
+  const scheme = matchMedia('(prefers-color-scheme: light)');
+  const updateScheme = () => applyAppearance(readStoredAppearance());
+  const updateVisibility = () => { document.documentElement.dataset.background = String(document.hidden); };
+  scheme.addEventListener('change', updateScheme);
+  document.addEventListener('visibilitychange', updateVisibility);
+  updateScheme();
+  updateVisibility();
+  return () => {
+    scheme.removeEventListener('change', updateScheme);
+    document.removeEventListener('visibilitychange', updateVisibility);
+  };
 }

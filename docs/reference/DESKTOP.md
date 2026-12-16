@@ -25,17 +25,17 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 ---
 
-## 2. 前端分层（`desktop/src/`，35 文件 / 约 11k 行）
+## 2. 前端分层（`desktop/src/`）
 
 | 层 | 文件 | 职责 |
 | :--- | :--- | :--- |
-| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx)（1405 行） | React 挂载点；`App.tsx` 是**唯一的状态容器与编排层**：持有 `RunView`、订阅 NDJSON 事件、分发 `reduce`、驱动全部子组件 |
+| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx) | React 挂载点与应用编排：处理桥接帧投影、会话动作、模式与面板接线；生命周期与局部状态由 `hooks/` 管理 |
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `server.mjs` 对齐） |
-| 传输 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts) | Tauri `invoke` 封装、事件订阅、断线重连与命令队列 |
+| 传输 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC；退出、IPC 发送失败时立即拒绝待处理请求 |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts) | `RunView` → IM 会话/消息列表的投影（房间划分、未读数、消息合并） |
 | 静态资源 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、免 Key 演示数据 |
 | 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-tui/i18n/words`） |
-| 组件 | [`components/`](../../desktop/src/components/)（20 文件） | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
+| 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
 
 ### 组件分组
 
@@ -64,9 +64,22 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 **上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
-**重连契约**：`lib/bridgeSession.ts` 在断连或开始切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后先通过 `switchSessionToRun` 恢复原会话。会话快照到达且恢复 RPC 成功后才开放发送；失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
+**重连契约**：`lib/bridgeSession.ts` 在断连或开始切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后先通过 `switchSessionToRun` 恢复原会话。会话快照到达（缺快照明确失败）且恢复 RPC 成功后才开放发送；同工作区切换会话期间同样关闭门禁；失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
 
-**重构候选**：`App` 仍是单体，改前先看文件内顶层分组注释。
+### 工作台状态与性能边界
+
+- `hooks/useBridgeConnection.ts` 只管理桥接启动与订阅生命周期，帧投影仍由 App 组织；回调引用保持最新，卸载后异步恢复不再更新 UI。
+- `hooks/useRunView.ts` 持有原地变更的 `RunView` 和价格引用，40ms 合并发布 revision；消费者不得只按 RunView 对象引用 memo。重置与卸载会取消待刷新定时器。
+- `hooks/useToast.ts` 和 `useKeyboardShortcuts.ts` 管理提示计时及单一全局键盘监听；存在 `role="dialog"` 时让出键盘处理，避免同时关闭下层面板。
+- `hooks/useRoomHistory.ts` 保存每个工作区、运行与房间的草稿、收件人、搜索/成员/类型过滤、展开项和滚动锚点；历史消息按 100 条分段挂载，搜索索引仍覆盖整段会话。此机制不等于任意规模虚拟滚动压测结论。
+- `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
+- `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换工作区/卸载后忽略旧响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
+- `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 支持命令与跨工作区会话搜索。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
+- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。
+
+### 产物与真实证据
+
+文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 可选 `truncated/additions/deletions` 提供完整统计与截断说明（diff 最多 600 行，原文回退 300 行，完整预览上限 1MiB）。预览支持代码行号/高亮/复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
 
 ### 模型配置模块（`components/model-form/`）
 
@@ -132,4 +145,4 @@ node --test desktop/bridge/directed-messaging.test.mjs desktop/bridge/reconnect.
 node --import tsx --test tests/cli/reconnect.test.ts       # 历史 running 会话恢复/跟进
 ```
 
-桌面端**没有**组件级单测；改动桥接或 `reduce` 消费方式时，必须跑上面的桥接与会话恢复回归，并手动验证 `npm run tauri:dev`。
+浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证演示交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

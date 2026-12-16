@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { memo } from 'react';
+import { CodeBlock } from './CodeBlock';
 
 function renderInline(text: string): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
@@ -25,7 +26,7 @@ function renderInline(text: string): React.ReactNode[] {
 }
 
 /** Lightweight, XSS-safe Markdown renderer for LLM messages, deliveries, and .md previews. */
-export function MarkdownText({ text }: { text: string }) {
+export const MarkdownText = memo(function MarkdownText({ text }: { text: string }) {
   const lines = text.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
   let i = 0;
@@ -36,6 +37,7 @@ export function MarkdownText({ text }: { text: string }) {
 
     // Fenced code block
     if (line.trimStart().startsWith('```')) {
+      const language = line.trim().slice(3).trim();
       const codeLines: string[] = [];
       i++;
       while (i < lines.length && !lines[i]!.trimStart().startsWith('```')) {
@@ -44,9 +46,7 @@ export function MarkdownText({ text }: { text: string }) {
       }
       if (i < lines.length) i++;
       blocks.push(
-        <pre key={key++}>
-          <code>{codeLines.join('\n')}</code>
-        </pre>,
+        <CodeBlock key={key++} text={codeLines.join('\n')} language={language} />,
       );
       continue;
     }
@@ -122,4 +122,4 @@ export function MarkdownText({ text }: { text: string }) {
   }
 
   return <div className="md">{blocks}</div>;
-}
+});

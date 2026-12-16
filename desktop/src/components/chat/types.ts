@@ -26,8 +26,10 @@ export interface ChatPaneProps {
   view: RunView;
   room: string;
   touchedFiles: TouchedFileEntry[];
-  frame: number;
-  nowMs: number;
+  revision: number;
+  disconnected: boolean;
+  fileSearch: { path: string } | null;
+  onFileSearchHandled: () => void;
   workspacePath: string;
   profiles: ModelProfileInfo[];
   recentRuns: RecentRunSummary[];
@@ -35,8 +37,6 @@ export interface ChatPaneProps {
   resources: ResourceStatusSummary | null;
   pluginCommands: PluginCommandInfo[];
   tauriAvailable: boolean;
-  bridgeError?: string | null;
-  onReconnectBridge?: () => void;
   // Demo state
   demoStep: number;
   demoOption: number;
@@ -70,6 +70,9 @@ export interface RoomMember {
   room: string;
   working: boolean;
   retired?: boolean;
+  activity: string;
+  state: string;
+  lastAt?: number;
 }
 
 /** Layout-agnostic description of one conversation surface. */
@@ -82,7 +85,9 @@ export interface Conversation {
   pending?: string;
   answering: boolean;
   count: number;
-  content: React.ReactNode;
+  content?: React.ReactNode;
+  keys: string[];
+  renderPage?: (start: number, end: number) => React.ReactNode;
   feedback?: React.ReactNode;
   composer: React.ReactNode;
 }
@@ -101,12 +106,15 @@ export function isFileEditTool(item: ConvItem): boolean {
 
 export function extractEditedFilePath(item: ConvItem): string | undefined {
   if (!isFileEditTool(item)) return undefined;
-  if (item.toolTarget) {
-    const clean = item.toolTarget.split(':')[0]?.trim();
-    if (clean && !clean.includes(' ')) return clean;
+  if (item.toolArgs) {
+    try {
+      const args = JSON.parse(item.toolArgs) as { path?: unknown };
+      if (typeof args.path === 'string' && args.path.trim()) return args.path.trim();
+    } catch { /* Older events may only contain the display target. */ }
   }
-  const m = item.text.match(/^(?:workspace\.)?(?:write|edit)\s+([^\s:]+)/);
-  return m?.[1];
+  if (item.toolTarget?.trim()) return item.toolTarget.trim().replace(/:\d+(?::\d+)?$/, '');
+  const m = item.text.match(/^(?:workspace\.)?(?:write|edit)\s+(.+)$/);
+  return m?.[1]?.trim();
 }
 
 export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem): boolean {
