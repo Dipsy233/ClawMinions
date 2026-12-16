@@ -1,0 +1,62 @@
+# AGENTS.md
+
+面向在本仓库协作开发的 AI Agent 与贡献者。**源码与测试是唯一事实来源**；开发态与运行态同样遵循**「快 · 准 · 省」**——不读多余文档、不留冗余杂物、不写过拟合补丁。
+
+---
+
+## 1. 核心理念与架构原语
+
+ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Coder / QA` 固定流水线，也不做“凡事回传主代理”的星型子代理（Hub-and-Spoke）。任务从单一入口 `orchestrator` 启动，由模型根据任务复杂度自主决策——简单任务直出，复杂任务通过 `spawn` / `spawn_team` 动态拉起自治团队并可 `stepBack: true` 在 0 Token 下休眠，成员之间点对点协同并通过 `"user"` 联系端点直接向用户回复交付。
+
+四大最小原语：
+1. **统一成员模型**：所有节点使用同一种 `Minion` 数据结构与调度器，无内置特权类。
+2. **能力平权与可转授（Capability-as-Delegation）**：执行工具与组织工具同经 `CapabilityRegistry` 鉴权；节点只能向下转授自己持有且 `delegable: true` 的能力（包括 `spawn_team`、`"user"` 联系权与 `deferred` 能力包）。
+3. **默认休眠与异步邮箱（Sleep-by-Default）**：有消息才唤醒、回复即休眠（0 Token），同成员绝不重入，不同成员按 `maxConcurrent` 并发。
+4. **共享工作区与透明账本（Artifact-First）**：成员直读/直写共享工作区（配合 `writablePaths` 写边界与 `WorkspaceTracker` CAS 防踩踏），成员间传路径/行号引用而非复抄大段文本；运行时在 `.claw/runs/<runId>/` 落盘事件与账本。
+
+---
+
+## 2. 工程红线（修改前必守）
+
+1. **内核极薄 & 依赖倒置**：`src/core/` 只做纯调度、授权校验与邮箱，**严禁**导入模型 SDK、文件系统、子进程或 Git；外部效应统一经 `src/core/types/index.ts` 端口注入。
+2. **平权鉴权**：所有工具调用经 `context.invoke()` 鉴权，禁止绕过 `CapabilityRegistry` 的隐式旁路。
+3. **UI 与模型提示词严格隔离**：`ship` 航海皮肤（`大副`/`船长`/`虾兵蟹将`）仅存在于前端展示（`src/tui/`、`desktop/`），**严禁**写入模型提示词或运行账本。
+4. **提示词极简零偏置**：`src/prompts/prime.txt` 与 `buildSystemPrompt` 只陈述客观机制与能力契约；**严禁**写死具体行业岗位模板、业务维度举例或针对黑盒题目的提示词微操。
+5. **避免防御性过度编程**：只做真实信任边界（用户输入、文件解析、外部协议、CLI 参数）校验，不堆砌冗余兜底分支。
+
+---
+
+## 3. 按任务按需阅读（不要全量通读）
+
+每个模块只有一份单一事实文档；**改哪块只读对应那一份**，不要跨文档重复抄写类型定义：
+
+| 你的改动涉及 | 只读这一份 |
+| :--- | :--- |
+| 初次上手：源码地图、调用链、系统边界 | [docs/DEVELOPER_GUIDE.md](docs/DEVELOPER_GUIDE.md) |
+| 跨模块硬边界、授权/预算/取消不变量 | [docs/IMPLEMENTATION_CONTRACT.md](docs/IMPLEMENTATION_CONTRACT.md) |
+| 核心调度、邮箱、等待拓扑、预算与 `hydrate` | [docs/reference/CORE.md](docs/reference/CORE.md) |
+| 组织工具（`spawn`/`spawn_team`/`configure`/`send`/`wait`） | [docs/reference/ORG_CAPABILITIES.md](docs/reference/ORG_CAPABILITIES.md) |
+| 模型适配器（4 协议 SSE）、`LlmRunner`、KV 缓存保活 | [docs/reference/MODELS.md](docs/reference/MODELS.md) |
+| 工作区文件工具、CAS、`writablePaths`、`git-shadow` | [docs/reference/WORKSPACE_SNAPSHOTS.md](docs/reference/WORKSPACE_SNAPSHOTS.md) |
+| 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |
+| 终端界面（`inline`/`dashboard`）、`/` 命令、皮肤 | [docs/reference/TUI.md](docs/reference/TUI.md) |
+| CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
+| `.claw/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
+| `ClawPluginAPI`、MCP 桥接、`SKILL.md` 扩展 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
+| 测试覆盖清单（154 项 + 3 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
+| Tauri v2 + React 19 桌面端前端与桥接 | [desktop/README.md](desktop/README.md) |
+
+---
+
+## 4. 开发工作流与验证
+
+1. **保持工作区干净**：动手前检查 `git status`。较大改动在独立分支或 `tmp/` worktree 开发，**合入 `main` 后立即删除临时分支、worktree 与测试日志**，禁止残留。
+2. **变更同步单点文档**：修改签名、默认值、CLI 参数、事件或测试数时，仅同步对应的单一参考文档并确保相对链接可达。
+3. **验证命令**（修改后必跑）：
+
+```powershell
+npm run check                                           # tsc 类型检查（src/）+ 154 项单元测试
+npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
+npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
+node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归（改 desktop/ 或 runtime 时必跑）
+```

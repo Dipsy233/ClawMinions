@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 150 unit tests
+npm run check    # Run TypeScript typecheck + 154 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .claw/experiments/)
 ```
@@ -154,7 +154,7 @@ Each run records structured events (`events.jsonl`), human-readable logs (`run.l
 - [Plugin & Extension Guide](docs/reference/PLUGINS_EXTENSIONS.md): `ClawPluginAPI` reference, modular templates, and plugin testing.
 - [Module References](docs/reference/CORE.md): [Core Runtime](docs/reference/CORE.md) · [Models & Tool Loop](docs/reference/MODELS.md) · [Workspace & Snapshots](docs/reference/WORKSPACE_SNAPSHOTS.md) · [TUI](docs/reference/TUI.md).
 - [Implementation Contract](docs/IMPLEMENTATION_CONTRACT.md): Cross-module invariants and verification commands.
-- [Offline Demos & Experiments](experiments/README.md): Deterministic offline checks and real-model task cards.
+- [Offline Demos](experiments/README.md): Deterministic offline mechanism checks (`npm run demo`).
 - [Desktop App Guide](desktop/README.md): Tauri v2 + React 19 desktop frontend build, packaging, and usage.
 - [CHANGELOG.md](CHANGELOG.md): Release history.
 - [LICENSE](LICENSE): MIT License.

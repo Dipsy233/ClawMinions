@@ -1,68 +1,33 @@
-# 组织与快照编排能力参考
+# 组织与快照能力参考
 
-本文以当前源码（`v0.1.0`）为准，说明内置组织能力、按需激活能力与可选工作区快照能力的工具契约及校验边界。实现入口：[`src/capabilities/org/index.ts`](../../src/capabilities/org/index.ts)、[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)。
-
----
-
-## 1. 能力装配与 Schema 边界
-
-[`createOrgCapabilities`](../../src/capabilities/org/index.ts) 默认返回 **8 个**扁平短名组织能力（`members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`wait`）；传入 `SnapshotAdapter` 时额外注册 `snapshot` / `diff` / `restore` 共 **11 个**（CLI 在 `noop` 模式下不传，避免为无效工具支付 schema Token 开销）。所有内建工具均采用无点号短名，全链路（系统提示词、工具 Schema、协议层 wire 名与授权数组）严格同名，同时通过 `Capability.aliases` 在 `CapabilityRegistry` 入口向下兼容 `org.*` / `org__*` 旧名。
-
-用户（`"user"`）作为普通邮箱联系端点接入 `Mailboxes`（启动时自动连通入口 `orchestrator`，可通过 `contacts: ["user"]` 或 `connect` 自由转授给任意成员）；成员向 `"user"` 发送 `send({ to: "user", content })` 后，全员自然归于 `idle` 即完成本轮（不强行取消进行中的队友），后续用户输入经 `continueRun` 自动路由回最近回复用户的成员（或根成员）。
-
-若已注册能力中存在 `bundle` 分组，CLI 会额外注册 `activate_tools`（`createDiscoveryCapability()`，兼容旧名 `cap.activate`）；同时提供按需可选的非阻塞通知能力 `createNotifyUserCapability()`（`notify_user`）。
-
-它们均是普通注册工具；JSON Schema 的 `additionalProperties: false` 仅用于向模型描述参数，**执行链没有通用 JSON-Schema validator**。执行函数仅做部分显式检查，组织级约束（持有权、可转授性、连通关系、管理祖先链与配额）由 `Runtime` 统一校验。
+实现：[`src/capabilities/org/index.ts`](../../src/capabilities/org/index.ts)。通过 `CapabilityRegistry` 与 `RuntimePort` 鉴权，无绕过权限校验的旁路。JSON Schema 仅用于向模型描述参数，**无通用 Schema 运行时校验器**，实际边界由执行函数与 `Runtime` 校验。
 
 ---
 
-## 2. `MinionSpec` 与授权结构
+## 1. 能力装配
 
-`MinionSpec` 的必需字段为 `name`、`instructions`、`model`、`capabilities`。授权项（`CapabilityGrant`）结构为 `{ name: string, delegable: boolean, deferred?: boolean }`（工具 Schema 亦接受能力名字符串简写，默认 `delegable: false`，并支持 `"bundle:<name>"` 整体展开）。
-
-组织工具 Schema 中可选字段包括：
-
-- `brief: string`（可选公共航令/接口契约；在 `spawn_team` 顶层传入时自动注入全队每位成员静态系统提示词首部，也可按单成员设置或在 `configure` 中更新/清空）
-- `writablePaths: string[]`（相对 POSIX 路径/glob，支持 `!` 排除项）
-- `manager: string`（指定存活后代 ID 或唯一名称接管 `parentId`、默认连通与失败通知路由）
-- `contacts: string[]`
-- `start: 'now' | 'standby'`
-- `waitFor: string[]`、`waitMode: 'all' | 'any'`（凡声明 `waitFor` 的依赖自动建立双向信箱连通，便于下游点对点打回返工）
-- `initialMessage: string`
-- `sharedCapabilities?: string[]`（仅 `spawn_team` 顶层）：统一授予不可转授的工具名，成员可省略 `capabilities`（缺省为 `[]`）或另列额外授权（同名授权自动合并升级 `delegable` 标记，不再重复报错）。仅 `stepBack` 不会分享 `"user"` 联系端点，需在选定成员的 `contacts` 中显式包含 `"user"` 并授予 `send`。信箱连通也不自动授予 `send`。
-- `linkPeers: boolean`（仅 `spawn_team`，默认 `true`：同批创建的成员自动两两建立双向信箱连通；传 `false` 仅保留上级、显式 `contacts` 与 `waitFor` 连接）
-- `seedFiles?: (string | { path, startLine?, endLine? })[]`：`spawn`、`spawn_team` 顶层与成员项皆支持。共同片段在前、个人片段在后，路径和显式行范围相同的项只注入一次。无 `waitFor` 的纯 `standby` 不接收公共片段，仍禁止携带启动消息。其余成员收到建队时的内容而非唤醒时的最新版本，变化中的资料应按需重读。
-- 每名成员独立限额：单片段正文 4,000、合计 12,000 字符（标题、截断标记另计）。同次建队中仅相同路径、范围和截断限额复用读取结果。文件进入初始消息而非系统提示词，每名接收者仍需支付上下文成本。关联 `WorkspaceTracker` 时，按成员分别登记读取时的摘要与有效范围，截断片段不能替代后续完整读取。
-
-> [!NOTE]
-> TypeScript `MinionSpec` 类型另外支持 `metadata`，但 `spawn` / `configure` 暴露给模型的 JSON Schema 未列出该字段。
+- [`createOrgCapabilities(snapshot?, options?)`](../../src/capabilities/org/index.ts)：默认注册 **8 个**无点号短名能力（`members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`wait`）；传入 `SnapshotAdapter` 时追加 `snapshot`、`diff`、`restore` 共 **11 个**（CLI 在 `noop` 模式下不传，节省 Schema Token）。通过 `Capability.aliases` 向下兼容 `org.*` / `org__*` 旧名。
+- [`createDiscoveryCapability()`](../../src/capabilities/org/index.ts)：`activate_tools`（兼容 `cap.activate`），存在 `bundle` 能力包时注册，用于激活 `deferred: true` 工具。
+- [`createNotifyUserCapability()`](../../src/capabilities/org/index.ts)：`notify_user`（兼容 `org.notify_user`），可选非阻塞通知，发出 `user.notify`。
+- 默认**不注册**旧式 `org.ask_user` / `org.complete` 工具；与用户沟通统一通过 `"user"` 联系端点 + `send` 完成。
 
 ---
 
-## 3. 能力清单与运行时约束
+## 2. 能力契约速查
 
-| 工具 | 参数 | 结果 / 约束 |
-| --- | --- | --- |
-| `members` | `id?` | `readOnly`；无 `id`：返回紧凑名单（`id`/`name`/`model`/`hasBrief?`/`writablePaths?`/`status`/`parentId`、能力名、可转授能力名、`contacts`、截断的 `note` 与 `lastError`），不含 `instructions`/`history`；有 `id`（支持唯一存活名）：该成员完整 spec（含完整 `brief`/`instructions`，去掉 `history`） |
-| `spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, stepBack?` | 返回紧凑成员视图（不回显 `instructions`）；预算耗尽后拒绝；操作方须持有 `spawn`，每项子授权须可转授，联系人须存活或为 `"user"`（前提是操作方自身已连通 `"user"`），受 lifetime `maxMinions` 额度限制；默认连向 `manager`（缺省为操作方）并自动连通 `waitFor` 目标；支持 `start:"standby"` 0-Token 待命、`waitFor`/`waitMode` 自动唤醒及 `stepBack:true` |
-| `spawn_team` | `brief?, sharedCapabilities?, seedFiles?, members[], linkPeers?, stepBack?` | 返回 `{members, peersLinked, briefShared?, steppingBack?}`；单次原子批量建队，默认自动将同批小队成员两两双向建联（`linkPeers` 默认为 `true`，传 `false` 可隔离）并自动连通 `waitFor` 上下游；顶层 `brief` 一次声明全队共享目标与接口契约（注入每位成员静态系统提示词最前部以最大化跨成员 KV 前缀缓存命中）；成员省略 `capabilities` 默认 `[]` 并自动合并去重 `sharedCapabilities`；批内成员可在 `contacts`/`manager`/`waitFor` 中任意顺序前向互指；`stepBack:true` 建队后立即结束本次唤醒休眠并释放并发槽位 |
-| `configure` | `targetId, patch`（支持 `name/brief/instructions/model/writablePaths/capabilities/contacts/addCapabilities/addWritablePaths/addContacts/waitFor/waitMode/initialMessage`） | 返回紧凑成员视图；仅限自己或后代；授权仍按**操作方**可转授子集校验；`addCapabilities`/`addWritablePaths`/`addContacts` 以增量方式合并扩权而不覆盖既有权限/领地/联系人（对无写边界限制的成员追加 `addWritablePaths` 仍保持不限；不得与对应全量字段同时传非空值）；`contacts` 替换可选连接，保留直属上下级及任一端仍在等待另一端的连接；`waitFor` 重设依赖并自动连接存活目标，`[]` 取消等待。单独传 `waitMode` 要求已有活跃等待，保留进度；已有结果时切为 `any` 立即结算 |
-| `retire` | `targetId, recursive?` | 返回 `{retired:true, retiredIds?, inProgress?, undelivered?}`：返回被裁撤成员正在处理和仍在排队的消息（每条正文截到 2000 字符）以便转派，并记为 dead letter；仅限自己或后代；中断目标并清理邮箱/联系人；默认只裁撤目标本人，`recursive:true` 时递归裁撤其全部存活后代；裁撤根会停止任务 |
-| `connect` | `leftId, rightId` | 返回 `{connected:true}`；两端须存活（支持 ID、唯一名或 `"user"`），操作方须管理至少一个端点（连接 `"user"` 须自身已连通 `"user"`）；添加双向连接 |
-| `send` | `to, content, yield?`（兼容旧 `toId`/`toIds`） | `to` 接受单个 ID/唯一名/数组或 `"user"`；单目标返回 `{queued:true, recipientStatus, yielding?}`，多播返回 `{queued:true, recipients, yielding?}`；向 `"user"` 发信发出 `user.message` 事件且不强行取消进行中的队友；支持 `yield:true` 立即休眠，自动附带发件人客观 `touchedFiles`；若发信恰好结单了正在等待自己的对方（`waitFor` / `wait`），默认自动 `yield` 休眠避免多余告别步（显式传 `yield:false` 可继续执行） |
-| `wait` | `minionIds?, mode?` | 返回 `{waiting, pending, settled?}`；等待指定成员（缺省为运行/排队/等待中或有未读末轮回复的直接子成员）落定；`mode:"all"`（默认）全部落定后批量唤醒，`mode:"any"` 首个落定即唤醒并附 `[Still active: ...]`；自动透传末轮回复与 `touchedFiles`；按调用者去重 |
-| `activate_tools` | `bundle?, names?` | 可选（仅存在 `bundle` 能力时注册）；将已持有但标记 `deferred:true` 的能力包或工具名激活，使下一步加载其完整 schema |
-| `notify_user` | `message` | 可选非阻塞通知能力（`createNotifyUserCapability`）；发出 `user.notify` 事件而不中断或等待回复 |
-| `snapshot` | `label?` | 返回 `{id}`；捕获共享工作区快照；无目标成员参数 |
-| `diff` | `snapshotId` | `readOnly`；返回 `{diff}`（A/M/D 摘要，不是完整 patch） |
-| `restore` | `snapshotId, lesson, targetId?, scope?, paths?` | 返回 `{restored:true, historyReset:true, restoredPaths?}`；`targetId` 默认操作方；默认 `scope:"all"` 恢复整个工作区并重置 CAS，传 `scope:"target"`（按 `targetId` 的 `touchedFiles`）或显式 `paths` 时仅局部恢复指定路径并只清理相关 CAS 与目标读缓存，避免误伤并行队友产物；随后重置目标历史/邮箱并投递 `lesson` |
+| 工具 | 关键参数 | 行为与约束 |
+| :--- | :--- | :--- |
+| `members` | `id?` | `readOnly`；无 `id` 返回紧凑名单（不含 `instructions`/`history`）；传 `id`/唯一名返回成员完整 spec（不含 `history`） |
+| `spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, stepBack?` | 单人建队；能力必须由操作方以 `delegable: true` 持有；默认连向 `manager`（缺省操作方）及 `waitFor`；`start:"standby"` 0-Token 待命；`stepBack:true` 建后即休眠 |
+| `spawn_team` | `brief?, sharedCapabilities?, seedFiles?, members[], linkPeers?, stepBack?` | 原子批量建队；`brief` 注入全员静态系统提示词首部；`sharedCapabilities` 授予共用不可转授工具（成员可省略 `capabilities`）；`linkPeers` 默认 `true`；成员可前向互指；仅 `stepBack` 不自动分享 `"user"` 联系权（须在 `contacts` 显式写 `"user"`） |
+| `configure` | `targetId, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（不可与对应全量非空字段混传）；`contacts` 保留直属上下级与活跃等待边；支持独立切换 `waitMode` |
+| `retire` | `targetId, recursive?` | 仅限自己或后代；默认裁撤本人，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
+| `connect` | `leftId, rightId` | 须管理至少一端（连 `"user"` 须自身已连通 `"user"`）；建立双向信箱连接 |
+| `send` | `to, content, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；自动附带客观 `touchedFiles`；若结单正在等待自己的队友，默认自动 `yield` 休眠（可传 `yield:false` 关闭） |
+| `wait` | `minionIds?, mode?` | 缺省等待未落定或有未读回复的直接子成员；`mode:"all"`（默认）或 `"any"`；自动透传末轮回复与 `touchedFiles`，按调用者去重 |
+| `activate_tools` | `bundle?, names?` | 激活已持有的 `deferred: true` 能力，使其从下一步进入模型 Schema |
+| `snapshot` / `diff` | `label?` / `snapshotId` | 仅挂载快照适配器时可用；`diff` 为 `readOnly`，返回路径级 `A/M/D` 摘要 |
+| `restore` | `snapshotId, lesson, targetId?, scope?, paths?` | 先校验管理权与恢复工作区，再重置目标历史/邮箱并投递 `lesson`；并行团队建议传 `scope:"target"` 或显式 `paths`，避免覆盖队友产物 |
 
-字符串辅助检查要求非空/非空白，但保留原文本。为兼容会填充全部可选 Schema 占位默认值（`null`、`""`、`[]`）的模型/网关，工具入口对可选字段做容错归一：`configure` 忽略空 `name`/`model`/`instructions`/`initialMessage`/`waitMode` 占位，且在目标当前无活跃等待时将 `waitFor: []` 视为无操作；`wait` 的 `minionIds: []` 回退为等待直接子成员且兼容单字符串 `minionIds`；`activate_tools` 的 `names: []` 与 `bundle` 共存时忽略空数组。错误诊断自带可行动上下文（未知成员附当前存活名单，未连通附自身 `contacts`，未授权工具附当前持有工具列表）。所有调用均须经过 `context.invoke()`，直接持有 `RuntimePort` 不代表具备绕过能力校验的特权。
-
----
-
-## 4. 快照恢复作用域边界
-
-**注意默认全局恢复与局部恢复的区别**：`snapshot` 对整个共享工作区目录抓拍；`restore` 默认（`scope:"all"`）会恢复整个共享工作区，**在并行团队中建议传 `scope:"target"` 或显式 `paths`**，仅回滚目标成员触碰的文件而不覆盖并行队友产物。其他并发成员的写入仍无全局 OS 文件锁。
-
-`noop` 模式的 `restore` 不修改任何文件，但经 `restore` 能力调用时仍会重置目标历史、发送 `lesson` 并触发 `snapshot.restored` 事件。`git-shadow` 的排除项、保留配额、Git 对象写入与非原子边界详见 [工作区与快照参考](WORKSPACE_SNAPSHOTS.md)。
+- **`seedFiles` 预载**：支持字符串路径或 `{ path, startLine?, endLine? }`，在建队时注入 `initialMessage`（单片段上限 4,000 字符、单成员合计 12,000 字符）；无 `waitFor` 的纯 `standby` 成员不收团队级 `seedFiles`；接入 `WorkspaceTracker` 时为各成员独立登记 CAS 已读版本。
+- **容错归一**：对严格 Schema 网关填充的 `""`/`[]`/`null` 占位参数（如 `configure` 空字符串、`waitFor: []`、`wait` 的 `minionIds: []` 等）自动忽略或回退，同时保留真实错误校验。

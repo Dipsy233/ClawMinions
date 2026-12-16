@@ -31,8 +31,7 @@ claw.config.local.jsonc
 .DS_Store
 Thumbs.db
 
-# Local agent notes and temp workspace
+# Local personal notes and temp workspace
 AGENT.md
-AGENTS.md
 .pi/
 tmp/

@@ -121,8 +121,8 @@ Interactive standby:
   Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /help.
 
 Configuration directories (auto-scanned when --config is not specified):
-  Global:  ~/.clawminions/{models,plugins,mcp,skills} + limits.json + settings.json + .env
-  Project: <workspace>/.clawminions/{models,plugins,mcp,skills} + limits.json + settings.json
+  Global:  ~/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json + .env
+  Project: <workspace>/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json
 
 Options (both "--opt value" and "--opt=value" are accepted; "--" ends option parsing):
   --model profile    Select model profile ID from models/<profile>.json
@@ -134,7 +134,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --avatar preset    TUI avatar preset ('kaomoji' | 'claw' | 'minimal' | 'none'; default: kaomoji)
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
   --ascii / --unicode Force TUI character set (auto-detected by default)
-  --no-bell          Disable terminal bell on org.ask_user pause
+  --no-bell          Disable terminal bell on clarification/waiting pause
   --plugin path      Load an extension plugin module (repeatable)
   --log path         Also write human-readable event log to path (always written to .claw/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path

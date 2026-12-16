@@ -1,51 +1,22 @@
-# Compact · 每个成员独立压缩上下文
+# Compact · 成员级上下文压缩
 
-[LlmRunner](../../src/runners/llm-loop/index.ts) 在发送模型请求前按成员评估上下文。全局 `~/.clawminions/compact.json` 在目录模式首次启动时生成，项目 `.clawminions/compact.json` 可逐字段覆盖。目录模式下经由桌面端（底栏「压缩」/ `/compact`，调用 `CliRuntimeBridge.getCompactConfig` / `updateCompactConfig`）保存或执行 `/reload` 重载后，会通过 `LlmRunner.setCompactConfig` 更新策略，从成员下一次唤醒起生效（正在执行的唤醒保持当前策略不变）。显式 `--config` 只读取该文件顶层的 `compact` 对象。默认值如下。
+[LlmRunner](../../src/runners/llm-loop/index.ts) 在每次普通模型请求前独立评估当前成员上下文。默认配置 `{ "enabled": true, "thresholdPercent": 90, "maxRequests": 0 }`：
 
-```json
-{
-  "enabled": true,
-  "thresholdPercent": 90,
-  "maxRequests": 0
-}
-```
+- **配置文件**：目录模式读 `~/.clawminions/compact.json` 与项目 `.clawminions/compact.json`（逐字段覆盖）；`--config` 模式读顶层 `compact`。通过桌面端 `/compact` 或 `/reload` 修改后调用 `LlmRunner.setCompactConfig`，从成员下一次唤醒生效。
+- **双触发条件**（满足任一即可尝试，休眠成员不触发）：
+  1. **窗口阈值**：声明了 `contextWindowTokens`（`W`）时，折叠后估算占用达到 `floor(min(W * thresholdPercent / 100, W - R))`（`R` 为 `outputReserveTokens`，未声明时只看百分比）。
+  2. **请求次数**：`maxRequests > 0` 时，自上次成功压缩（`requestStart`）起累计普通 `assistant` 回复达到该次数（摘要、失败与重试不计；未声明窗口时也可触发）。
 
-- `enabled` 控制自动深度压缩。关闭后仍复用已有摘要、执行轻量折叠，但超窗时也不会发起新摘要。
-- `thresholdPercent` 取 1 到 100 的整数。按窗口触发需要模型声明 `contextWindowTokens`。
-- `maxRequests` 为非负整数，0 关闭次数触发。例如设置 40 时，每个成员累计 40 次成功的普通模型回复后，在下一次请求前尝试压缩。摘要、失败请求和网络重试不计。跨唤醒和恢复时按历史中的 assistant 记录统计，成功压缩后从 `requestStart` 重新计算。即使模型未声明窗口也可使用次数触发，此时用当前估算输入量规划摘要。
+## 规划与摘要规则
 
-两种条件任一满足即可尝试压缩。近期保护区以外的历史不足时保留计数，后续重新评估。休眠成员不产生摘要请求。
-
-## 触发时机
-
-日常 Fold 在请求侧按固定步长缩短旧工具输出和大参数，重复的只读结果可以引用仍然可见的原文。深度 Compact 使用折叠后的估算占用，计入系统提示、工具 schema、历史及重放信息。文本按约 3 个 ASCII 字符或 1 个其他 UTF-16 码元计一个 token，图片按每张 1024 估算。计费仍看实际模型 usage。
-
-[规划器](../../src/runners/llm-loop/compact.ts) 以当前模型窗口 `W` 和已知输出预留 `R` 计算水位。
-
-| 参数 | 公式 | 256,000 窗口、8,192 输出预留 |
-| --- | --- | ---: |
-| 触发水位 | `floor(min(W × thresholdPercent / 100, W - R))` | 230,400 |
-| 近期原文预算 | `clamp(floor(0.10W), 4096, 20000)` | 20,000 |
-| 摘要输出上限 | `clamp(floor(0.02W), 1024, 4096)`，同时受模型上限约束 | 4,096 |
-
-近期预算、摘要预算和固定内容合计达到触发线时，跳过按窗口触发的压缩。每次摘要占用一步 `maxSteps`，至少留一步给普通请求。预算预警中跳过摘要。模型未给出输出预留时使用配置的百分比水位。
-
-## 原文与摘要
-
-1. 从尾部倒序保留近期原文，包含最近一条 assistant 和其后的全部消息。切点落在工具结果中时向前扩至对应 assistant。原始历史与工具配对不变。
-2. 从上次边界开始按完整组读取历史。遇到结构化多模态部件、孤立或缺失的工具结果时停在该组之前。限制摘要输入和输出合计在窗口估算的 95% 内。一次处理能放下的连续前缀。
-3. 用当前成员模型发送一次无工具请求。输入包括上一版摘要和新进入区间的历史，剔除推理块与附加的运行状态，长工具参数和结果只取首尾。摘要保留决策、承诺、操作结果、失败尝试和产物引用。旧观察可能过时，可用 `read`（`workspace.read`）的 `force:true` 重新取回当前文件内容。
-4. 对普通请求保留原系统前缀，依次附上首条委派、真人来信及来源未知的旧 `user` 原文、冻结摘要、最近历史和新消息。真人来源由 `ChatMessage.source` 记录。`bodyLength` 标识附加状态之前的正文边界。两者只在内部历史中使用。重建尾态时刷新门禁和队伍信息。
-5. 仅在候选请求估算变小时提交新摘要。每次摘要后重新检查取消、预算和新来信。摘要为空、含工具调用、被截断或请求失败时保留原投影，本次唤醒不再发起摘要。摘要不会成为普通回复或邮箱消息。
-
-## 保存与诊断
-
-`Minion.compact` 保存版本、原历史排他边界 `end`、对应前缀 SHA-256 和一份 `summary`。`checkpoint` 与 `RunnerResult` 通过 [Runtime](../../src/core/runtime/index.ts) 的 revision 校验共同提交历史与压缩状态。跨 wake 和 `hydrate` 后校验前缀再复用，历史重置同步清除。`members`（`org.list`）不返回历史和压缩状态。完整历史仍随 `state.json` 保存，内存与磁盘占用可能继续增长。
-
-在 `events.jsonl` 中查找 `context.compact` 可以得到 `before`、`after`、`applied`、`end` 和 `reason`。摘要请求使用 `model.complete` / `model.error` 的 `data.purpose=compact`，费用按普通模型事件入账。输入超窗时激进折叠和摘要共用一次普通请求重试机会。输出截断继续使用分块重试路径。
+1. **Token 估算**（[compact.ts](../../src/runners/llm-loop/compact.ts)）：仅用于压缩触发与规划，不参与计费。约 3 个 ASCII 字符或 1 个非 ASCII 码元计 1 token，每张图片计 1024。
+2. **近期原文保护与预算**：保留尾部近期原文（`clamp(floor(0.10W), 4096, 20000)`，至少含最近一条 `assistant` 及后续工具结果，绝不拆开工具配对）；摘要输出上限 `clamp(floor(0.02W), 1024, 4096)`（受模型 `maxTokens` 约束）。预算预警中或固定头+近期区已超阈值时跳过按窗压缩。
+3. **无工具增量摘要**：从上次边界 `end` 起读取完整工具组（遇多模态或孤立工具结果停在该组前），用当前成员模型发一次无工具请求（`data.purpose = "compact"`，计入普通预算与账本）。
+4. **投影拼接**：普通请求保留静态系统前缀 `messages[0]`，依次附加首条委派与真人来信/来源未知旧 `user` 原文（依 `ChatMessage.source` 与 `bodyLength` 识别）、冻结摘要、最近原文与新消息。
+5. **安全提交**：仅当候选估算确实变小时写入 `Minion.compact`（`{ version: 1, end, digest, summary, requestStart? }`），并随 `checkpoint` / `RunnerResult` 按 `revision` 校验提交，跨 wake 与 `hydrate` 校验前缀 SHA-256 后复用，`resetHistory` 同步清除。`events.jsonl` 记录 `context.compact`。
 
 ## 本地验证
 
-运行 `node --import tsx --test tests/compact.test.ts`。两组 256K 合成回放分别使用 232 条长文本及 800 次文件读取，验证压缩后请求估算小于 30K、原历史可用、工具配对及冻结前缀复用。另测增量更新、跨进程恢复、取消、预算、失败回退和四种协议的输出上限。
-
-具体占用取决于用户原文、近期批次长度、工具定义和摘要。超大不可分组、结构化附件或过长固定输入都可能阻止压缩。合成回放使用预设摘要，真实摘要的准确度、缓存命中和费用收益需要单独用真实任务验证。
+```powershell
+npx tsx --test tests/compact.test.ts   # 10 项测试（含 256K 合成回放与四协议摘要限额）
+```
