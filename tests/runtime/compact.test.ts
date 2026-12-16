@@ -68,7 +68,13 @@ test('automatic compact uses 90 percent by default and respects custom threshold
 
 test('per-member request threshold works without a window and resets across wakes excluding retained history', async () => {
   const events: RuntimeEvent[] = [];
-  const runner = new LlmRunner({ complete: async req => reply(req.summaryTokens ? 'summary' : '答'.repeat(3000)) }, { compact: { maxRequests: 3 } });
+  const runner = new LlmRunner({ complete: async req => {
+    if (req.summaryTokens) {
+      req.onDelta?.({ kind: 'text', text: 'compact ' });
+      req.onDelta?.({ kind: 'text', text: 'summary' });
+    }
+    return reply(req.summaryTokens ? 'summary' : '答'.repeat(3000));
+  } }, { compact: { maxRequests: 3 } });
   const ctx = context(history(2));
   ctx.history[1]!.content = '文'.repeat(9000);
   ctx.history[2]!.content = '文'.repeat(5000);
@@ -79,6 +85,10 @@ test('per-member request threshold works without a window and resets across wake
     ctx.history = ctx.minion.history = result.history!;
     ctx.minion.compact = result.compact ? structuredClone(result.compact) : undefined;
   }
+  const compactEvents = events.filter(event => event.data?.purpose === 'compact');
+  assert.equal(compactEvents.filter(event => event.type === 'model.start').length, 2);
+  assert.equal(compactEvents.filter(event => event.type === 'model.delta').map(event => event.data?.delta).join(''), 'compact summarycompact summary');
+  assert.equal(compactEvents.filter(event => event.type === 'model.complete').length, 2);
   assert.equal((await runner.run(context(history(2)))).compact, undefined);
   assert.equal((await new LlmRunner({ complete: async () => reply('done') }).run(context())).compact, undefined);
 });

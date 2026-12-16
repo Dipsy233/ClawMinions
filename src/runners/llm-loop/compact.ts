@@ -1,3 +1,4 @@
+import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT } from '../../core/types/index.js';
 import { createHash } from 'node:crypto';
 import type { ChatMessage, CompactState, ModelAdapter, ModelErrorKind, RuntimeEvent, Usage } from '../../core/types/index.js';
@@ -59,20 +60,24 @@ const instructions = `Update the earlier summary using the chronological history
 export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>>, adapter: ModelAdapter,
   model: string, step: number, signal: AbortSignal, emit: (event: RuntimeEvent) => void, account: (usage: Usage) => void) {
   const started = performance.now();
-  const data = { purpose: 'compact', step, toolCount: 0, promptCharacters: plan.messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) };
+  const data = { purpose: 'compact', step, requestId: `compact:${step}:${started}`, toolCount: 0, promptCharacters: plan.messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) };
+  const stream = createModelStream(emit, model, data);
   let response;
   try {
     response = await adapter.complete({
       model, messages: plan.messages, summaryTokens: plan.summaryTokens, capabilities: [], signal,
+      onDelta: stream.onDelta,
       onRetry: info => emit({ type: 'model.retry', model, data: { ...info, purpose: 'compact' } }),
     });
   } catch (error) {
+    stream.flush();
     const meta = error as { usage?: Usage; kind?: ModelErrorKind } | undefined;
     if (meta?.usage) account(meta.usage);
     emit({ type: 'model.error', model, durationMs: performance.now() - started, usage: meta?.usage,
       data: { ...data, error: error instanceof Error ? error.message : String(error), kind: meta?.kind ?? 'upstream', aborted: signal.aborted } });
     return;
   }
+  stream.flush();
   account(response.usage);
   emit({ type: 'model.complete', model, durationMs: performance.now() - started, usage: response.usage, data });
   const { message } = response;

@@ -189,11 +189,13 @@ export interface RunView {
     input: number;
     cached: number;
   };
-  /** Output token throughput (tokens/sec) of the latest completed model request. */
-  lastOutputRate?: {
-    output: number;
-    durationMs: number;
-    tps: number;
+  /** Team output throughput state; rates are derived with getTeamThroughput(). */
+  throughput: {
+    activeMs: number;
+    activeSince?: number;
+    windowSince?: number;
+    streamingSeen: boolean;
+    samples: Array<{ at: number; tokens: number }>;
   };
   pricing: {
     anyModelPriced: boolean;
@@ -272,6 +274,7 @@ export const initialView = (): RunView => {
     budget: { used: 0, warned: false, exhausted: false },
     cost: 0,
     savedCacheCost: 0,
+    throughput: { activeMs: 0, streamingSeen: false, samples: [] },
     pricing: {
       anyModelPriced: false,
       anyCachePriced: false,

@@ -20,7 +20,7 @@
 | `google-gemini` | `googlegemini`, `google-generative-ai`, `gemini`, `google` | `https://generativelanguage.googleapis.com/v1beta` | 补 `/models/<id>:streamGenerateContent?alt=sse`（非流式 `:generateContent`）；剥离 Schema `$schema`/`additionalProperties`；重放 `thought` 与 `thoughtSignature` |
 
 - **凭据与头**：优先 `apiKey`，为空或省略时读 `process.env[apiKeyEnv]`（不默认读 `OPENAI_API_KEY`）；自定义 `headers` 按 key 优先覆盖默认鉴权头（`Bearer` / `x-api-key` / `x-goog-api-key`）。`redactSecrets` 自动脱敏错误信息中的密钥。
-- **流式与重试**：默认 `stream: true`，文本/推理增量通过 `onDelta({ kind, text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
+- **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
 - **Wire 工具名与云端用量**：满足 `/^[a-zA-Z0-9_-]{1,64}$/` 原样发送；含 `.` 等字符先转为 `__` 短名，碰撞或超长回退 `claw_<sha256前56位>`。用量按云端返回严格归一化（`Anthropic` 自动合入缓存读写 token 到 `inputTokens`；未返回缓存字段则 `cachedInputTokens` 保持 `undefined`）。
 
 ---
@@ -35,7 +35,7 @@
 2. **折叠与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存。同 wake 重复只读大结果以原调用 ID 引用精简；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。
 3. **有界只读并发 + 写屏障**：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回。每步后调 `checkpoint()`。
 4. **流式与自愈保护**：
-   - 发 `ephemeral: true` 的 `model.start` / `model.delta`（75ms / 240 字符节流）、`tool.start`、`tool.complete`/`tool.error`/`tool.skipped`。
+   - 发 `ephemeral: true` 的 `model.start` / `model.delta`（普通与 Compact 请求共用 75ms / 240 字符节流）、`tool.start`、`tool.complete`/`tool.error`/`tool.skipped`。
    - 原生 `JSON.parse` 失败先由 `repairJsonArguments` 修复；非取消异常返回 `{ history, usage, text?, error }` 而非抛出；单次 `length` 截断先注一次分块重试自愈提示；单结果超 `32,000` 字符取头尾各 `16,000`；连续重复停滞达 `maxStalledSteps` 报 `runner.yield('stalled')`；连续全报错达 `maxConsecutiveErrorSteps`（默认 `max(maxStalledSteps + 1, 4)`）报 `error_loop`；合作式取消后仍补全未执行工具的 `tool.skipped` 与错误 tool result 保持历史合法配对。
 
 事件字段与用量单计规则见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)；测试覆盖见 [TESTING.md](TESTING.md)。

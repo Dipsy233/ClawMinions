@@ -3,12 +3,11 @@ import { dirname, join } from 'node:path';
 import { workspaceStyleTipFile } from '../../shared/workspace-paths.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { RunSource } from '../source/types.js';
-import type { ConvItem, RunView } from '../../shared/view/view-model.js';
+import { getTeamThroughput, rootId, type ConvItem, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { LineEditor } from '../term/keys.js';
 import { truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
-import { rootId } from '../../shared/view/reduce.js';
 import { actorName, fmtCacheHitPair, fmtTps, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
 import { brandGlyph, runMeters, runStatusText, shortenPath } from './top-bar.js';
 import { renderMarkdownLines } from './markdown.js';
@@ -136,7 +135,7 @@ export function renderLiveRegion(
   const cursorRow = lines.length;
   lines.push(`${prompt}${inputText}`);
 
-  // One status line: boat · run status · time · cost · budget · latest t/s · cache hit, then hint / toast.
+  // One status line: boat · run status · time · cost · budget · team t/s · cache hit, then hint / toast.
   const done = v.status === 'completed' || v.status === 'stopped' || (v.status === 'idle' && Boolean(ctx.canStart));
   const boat = st.bold(brandGlyph(v, skin, ctx.frame), 'brand');
   const members = Object.values(v.members);
@@ -144,8 +143,12 @@ export function renderLiveRegion(
   const input = members.reduce((s, m) => s + m.usage.input, 0);
   const cached = members.reduce((s, m) => s + m.usage.cached, 0);
   const hitPair = fmtCacheHitPair(cacheReported, input, cached, v.lastCacheHit?.input ?? 0, v.lastCacheHit?.cached ?? 0);
-  const tpsText = fmtTps(v.lastOutputRate?.tps);
-  const tps = tpsText !== '-' ? `  ${st.fg('working', tpsText)}` : '';
+  const rates = getTeamThroughput(v);
+  const liveTps = fmtTps(rates.realtimeTps);
+  const avgTps = fmtTps(rates.averageTps);
+  const tps = rates.averageTps !== undefined || rates.realtimeTps !== undefined
+    ? `  ${st.dim(t(skin, 'm.realtimeSpeed'))} ${st.fg('working', liveTps === '-' ? '-' : `≈${liveTps}`)}  ${st.dim(t(skin, 'm.averageSpeed'))} ${avgTps}`
+    : '';
   const cache = hitPair !== '-' ? `  ${st.dim(t(skin, 'm.hit'))} ${st.fg('done', hitPair)}` : '';
   const tail = ctx.ctrlCArmed
     ? st.bold(t(skin, 'inl.ctrlc'), 'error')

@@ -390,13 +390,14 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   assert.ok((await stat(join(dir, '.clawminions', '.style-tip')).catch(() => undefined)), 'tip shown once per project');
 });
 
-test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt when model pricing or cloud cache is unset', () => {
+test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt when model pricing or cloud cache is unset', t => {
   // 1. Default unpriced models + cloud responses without cache fields
   const store = new Store({
     planner: { description: '规划层（未设价格）' },
     worker: { description: '执行层（未设价格）' },
   }, 0);
   const t0 = Date.now() - 2_000;
+  t.mock.method(Date, 'now', () => t0 + 2000);
   const ts = (ms: number) => new Date(t0 + ms).toISOString();
 
   store.apply({
@@ -413,6 +414,7 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
     timestamp: ts(10),
     data: { parentId: null, name: 'initial' },
   });
+  store.apply({ type: 'model.delta', minionId: 'm0', timestamp: ts(500), data: { kind: 'text', delta: '甲'.repeat(100) } });
   store.apply({
     type: 'model.complete',
     minionId: 'm0',
@@ -433,7 +435,8 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   assert.match(topPlain, /00:0\d\s+-\s+预算/, 'top bar shows - when pricing is unset');
 
   const statsPlain = renderStatsPanel(view, skin, st, 108, 20).map(stripAnsi).join('\n');
-  assert.match(statsPlain, /速率 333 t\/s/, 'stats panel displays latest request output token throughput');
+  assert.match(statsPlain, /团队实时 ≈50\.0 t\/s/, 'stats panel displays estimated team throughput in the common window');
+  assert.match(statsPlain, /团队平均 150 t\/s/, 'average divides confirmed output by running wall time');
   assert.match(statsPlain, /缓存命中 -/);
   assert.match(statsPlain, /费用 未设置/);
   assert.match(statsPlain, /缓存省下 未设置/);
@@ -442,7 +445,7 @@ test('TUI displays 未设置 in stats panel and - in compact bars/tree/receipt w
   assert.doesNotMatch(statsPlain, /\$0\.00/);
 
   const inlinePlain = renderInlineTranscript(view, skin, st, 120, process.cwd()).map(stripAnsi).join('\n');
-  assert.match(inlinePlain, /333 t\/s/, 'inline CLI footer displays latest request t/s rate');
+  assert.match(inlinePlain, /团队实时 ≈50\.0 t\/s\s+团队平均 150 t\/s/, 'inline CLI footer uses the same team rates');
 
   const rows = flattenForest(buildForest(view), new Set(), skin.glyphs, 'all');
   const treePlain = renderTreePanel(view, rows, 0, new Set(), false, 'all', skin, st, 0, 108, 20).map(stripAnsi).join('\n');

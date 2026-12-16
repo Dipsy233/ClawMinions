@@ -339,7 +339,7 @@ export interface ModelRetryInfo {
   kind?: ModelErrorKind;
 }
 export interface ModelStreamDelta {
-  kind: 'thinking' | 'text';
+  kind: 'thinking' | 'text' | 'tool';
   text: string;
 }
 export interface ModelRequest {
@@ -353,7 +353,7 @@ export interface ModelRequest {
   cacheKey?: string;
   /** Called before each backoff sleep when an adapter retries a transient failure. */
   onRetry?(info: ModelRetryInfo): void;
-  /** Optional streaming callback invoked as thinking/text chunks arrive over SSE. */
+  /** Optional streaming callback for reasoning, text and generated tool name/argument chunks. */
   onDelta?(delta: ModelStreamDelta): void;
 }
 export interface ModelResponse {

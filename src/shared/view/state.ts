@@ -1,5 +1,6 @@
 import { phrase, type MemberStatus, type RunView } from './view-model.js';
 import { ensureMember, parseCapabilityGrants, strList } from './reduce.js';
+import { updateThroughputClock } from './throughput.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -18,6 +19,7 @@ const STATUS_MAP: Record<string, MemberStatus> = {
 
 export function hydrateFromState(v: RunView, state: unknown): void {
   if (!isObj(state)) return;
+  const previousStatus = v.status;
 
   if (v.lastAt === 0) {
     const now = Date.now();
@@ -171,4 +173,5 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     v.status = 'stopped';
     if (typeof state.reason === 'string') v.stopReason = state.reason;
   }
+  updateThroughputClock(v, 'state', v.lastAt, previousStatus, v.lastAt);
 }

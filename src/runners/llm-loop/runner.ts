@@ -1,7 +1,8 @@
+import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, ModelStreamDelta, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
@@ -277,28 +278,7 @@ export class LlmRunner implements Runner {
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
       const requestId = `${context.minion.id}:s${step + 1}:${Math.round(modelStarted)}`;
-      emit({ type: 'model.start', model, ephemeral: true, data: { step: step + 1, requestId } });
-      let pendingKind: ModelStreamDelta['kind'] | null = null;
-      let pendingBuf = '';
-      let deltaTimer: ReturnType<typeof setTimeout> | null = null;
-      const flushDelta = (): void => {
-        if (deltaTimer !== null) { clearTimeout(deltaTimer); deltaTimer = null; }
-        if (!pendingKind || !pendingBuf) return;
-        emit({ type: 'model.delta', model, ephemeral: true, data: { step: step + 1, requestId, kind: pendingKind, delta: pendingBuf } });
-        pendingBuf = '';
-      };
-      const onDelta = (delta: ModelStreamDelta): void => {
-        if (!delta.text) return;
-        if (pendingKind && pendingKind !== delta.kind) flushDelta();
-        const isFirst = pendingKind === null;
-        pendingKind = delta.kind;
-        pendingBuf += delta.text;
-        if (isFirst || pendingBuf.length >= 240) {
-          flushDelta();
-        } else if (deltaTimer === null) {
-          deltaTimer = setTimeout(flushDelta, 75);
-        }
-      };
+      const { onDelta, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
       let response;
       try {
         response = await this.adapter.complete({

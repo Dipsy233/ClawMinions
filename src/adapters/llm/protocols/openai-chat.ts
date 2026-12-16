@@ -152,8 +152,8 @@ export function createOpenAIChatSseAccumulator(
           if (typeof tc.id === 'string' && tc.id) { markToken(); slot.id = tc.id; }
           if (typeof tc.type === 'string' && tc.type) slot.type = tc.type;
           if (isObject(tc.function)) {
-            if (typeof tc.function.name === 'string') { if (tc.function.name) markToken(); slot.function.name += tc.function.name; }
-            if (typeof tc.function.arguments === 'string') { if (tc.function.arguments) markToken(); slot.function.arguments += tc.function.arguments; }
+            if (typeof tc.function.name === 'string') { if (tc.function.name) { markToken(); onDelta?.({ kind: 'tool', text: tc.function.name }); } slot.function.name += tc.function.name; }
+            if (typeof tc.function.arguments === 'string') { if (tc.function.arguments) { markToken(); onDelta?.({ kind: 'tool', text: tc.function.arguments }); } slot.function.arguments += tc.function.arguments; }
           }
           toolCalls.set(idx, slot);
         }

@@ -1,7 +1,7 @@
 import React from 'react';
-import type { RunView } from '@claw-view';
+import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
-import { fmtCacheHit, fmtElapsed, fmtTokens, totalViewTokens } from '../lib/format';
+import { fmtCacheHit, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
 import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
 import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
 
@@ -77,7 +77,7 @@ export function FooterBar({
         : Math.max(0, (view.lastAt || nowMs) - view.startedAt);
   const tokTotal = totalViewTokens(view);
   const cacheHit = fmtCacheHit(view);
-  const tps = view.lastOutputRate && view.lastOutputRate.tps > 0 ? view.lastOutputRate.tps : null;
+  const rates = getTeamThroughput(view, nowMs);
 
   return (
     <footer className="foot-bar">
@@ -94,9 +94,13 @@ export function FooterBar({
         <Icon name="history" />
         <span>恢复运行</span>
       </button>
-      <div className="ft-right" title="输出速率 · 耗时 · Token · 缓存命中">
-        <span className={`ft-rate ${tps !== null ? 'on' : ''}`}>
-          {tps !== null ? `${tps >= 10 ? tps.toFixed(0) : tps.toFixed(1)} tok/s` : '-- tok/s'}
+      <div className="ft-right">
+        <span className={`ft-rate ${(rates.realtimeTps ?? 0) > 0 ? 'on' : ''}`} title={TEAM_REALTIME_TPS_HINT}>
+          实时 {fmtTps(rates.realtimeTps, true)}
+        </span>
+        <span className="ft-sep">·</span>
+        <span className="ft-rate" title={TEAM_AVERAGE_TPS_HINT}>
+          平均 {fmtTps(rates.averageTps)}
         </span>
         <span className="ft-sep">·</span>
         <Icon name="clock" className="ico-xs" />

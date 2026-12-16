@@ -360,6 +360,8 @@ export function createGeminiSseAccumulator(
                 onDelta?.({ kind: part.thought === true ? 'thinking' : 'text', text: part.text });
               } else if (isObject(part.functionCall)) {
                 markToken();
+                const call = part.functionCall;
+                onDelta?.({ kind: 'tool', text: `${typeof call.name === 'string' ? call.name : ''}${JSON.stringify(call.args ?? {})}` });
               }
               parts.push(part);
             }

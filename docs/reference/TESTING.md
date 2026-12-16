@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **155 项**（12 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **3 项**桌面桥接独立回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **160 项**（13 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **3 项**桌面桥接独立回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
@@ -17,6 +17,7 @@
 | [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 20 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活、`writablePaths` 拦截、`seedFiles`、`trace`、`scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
 | [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 10 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、增量摘要、跨进程校验与四协议限额 |
 | [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 7 | 4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
+| [`tests/frontend/throughput.test.ts`](../../tests/frontend/throughput.test.ts) | 5 | 团队错峰并发同窗、启动时长与衰减、长请求无完成尖峰、等待/停止/续跑计时、最终失败用量与回放去重、分片无关估算 |
 | [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 本地 HTTP 端到端、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions`、`resume` 复用运行目录并累计账本 |
 | [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts) | 5 | `loadPluginModule` / `PluginRegistry`、子目录清单、LIFO 清理、`setModelAdapter`/`setRunner`/`addSnapshotMode`、`/reload` 热重载 |
 | [`tests/cli/productization.test.ts`](../../tests/cli/productization.test.ts) | 6 | 双层目录发现、旧配置与 `.claw` 运行目录迁移、运行 GC、顶层凭据继承、`/model` 联动 `onModelSwitch`、`/skill:<name>`、单文件 bundle 交付与粘贴折叠/`@文件` |
@@ -29,7 +30,7 @@
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 155 项测试
+npm run check                                           # tsc 类型检查（src/）+ 160 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）

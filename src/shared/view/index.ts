@@ -11,4 +11,5 @@ export * from './view-model.js';
 export * from './raw-event.js';
 export * from './reduce.js';
 export { hydrateFromState } from './state.js';
+export { getTeamThroughput, TEAM_TPS_WINDOW_MS, type TeamThroughput } from './throughput.js';
 export { Store, type Snapshot } from './store.js';

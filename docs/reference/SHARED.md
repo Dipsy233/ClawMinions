@@ -41,6 +41,7 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步 |
 | [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新 |
 | [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 组织拓扑、等待链与用户联系事件归约 |
+| [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/shared/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
 | [`view/store.ts`](../../src/shared/view/store.ts) | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
 
@@ -65,3 +66,17 @@ rg "@claw-tui/(model|adapter|state)" desktop/src
 ```
 
 两条命令都应无输出。
+
+---
+
+## 4. 团队输出吞吐（TPS）
+
+`getTeamThroughput(view, now?)` 是终端和桌面端统一的速率入口，替代最近完成请求的 `lastOutputRate`。它返回 `realtimeTps?`、`averageTps?`、`activeMs`，查询不会修改视图。
+
+- **实时团队 TPS**：所有成员在同一个最近 10 秒窗口内的可观测输出 Token 估算之和 ÷ 窗口秒数；当前运行段不足 10 秒时使用实际时长。按流式 `model.delta` 到达时间记录文本、可见思考、工具名及参数；汉字/假名/韩文约 1 Token/字符，其他字符约 1 Token/4 字符，以小数累计，避免分片边界改变结果。前端标记 `≈`。不包含不可见推理；重试中已产生的可见输出仍属于当时吞吐。
+- **整体平均 TPS**：所有成员累计 `usage.output` ÷ 累计运行秒数。包括普通请求、Compact 和带实际 usage 的失败请求；工具执行、模型等待与重试计入时间。请求进行中的用量直到最终 usage 到达才入账，因此运行中是已确认用量的阶段平均，完成后固定。
+- **运行计时**：`runtime.start`/`user.resume` 开始一段，`user.question`/`runtime.stop`/`runtime.complete` 结束一段；同一逻辑任务的多轮累计，但排除用户等待、停止和轮次间隔。回放尚未关闭的旧运行时，下一个 `runtime.start` 以此前最后事件结束旧段，避免计入离线间隔；硬退出到最后事件之后的未记录运行时间无法恢复。
+- **空闲与回放**：无新输出时实时值在 10 秒内衰减至 0；暂停、停止或完成时为 0，恢复后重新建立窗口。运行中尚未收到任何流式输出时实时值为 `undefined`（`--`）；仅有最终 usage 的非流式响应、历史事件回放不会制造实时尖峰。进行中的隐藏推理也可能表现为无可观测输出。
+- **不重复计数**：`model.complete`/`model.error` 只更新准确累计用量，不把整次输出补进实时窗口；`hydrateFromState` 沿用现有成员用量去重规则，同步终态时结束计时。缺少事件时间信息的纯状态快照不推算历史平均耗时。
+
+`RunView.throughput` 仅保存计时状态和近期样本，不进入运行账本；无需给每个成员先计算一个 TPS，也不依赖它们的请求起止时间一致。

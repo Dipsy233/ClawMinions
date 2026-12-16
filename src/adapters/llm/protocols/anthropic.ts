@@ -341,6 +341,9 @@ export function createAnthropicSseAccumulator(
       } else if (type === 'content_block_start' && isObject(chunk.content_block)) {
         const idx = typeof chunk.index === 'number' ? chunk.index : blocks.size;
         const cb = chunk.content_block;
+        if (cb.type === 'tool_use' && typeof cb.name === 'string' && cb.name) {
+          markToken(); onDelta?.({ kind: 'tool', text: cb.name });
+        }
         blocks.set(idx, {
           type: typeof cb.type === 'string' ? cb.type : 'text',
           text: typeof cb.text === 'string' ? cb.text : '',
@@ -369,7 +372,7 @@ export function createAnthropicSseAccumulator(
         if (delta.type === 'text_delta' && typeof delta.text === 'string') { if (delta.text) { markToken(); onDelta?.({ kind: 'text', text: delta.text }); } slot.text += delta.text; }
         else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') { if (delta.thinking) { markToken(); onDelta?.({ kind: 'thinking', text: delta.thinking }); } slot.thinking += delta.thinking; }
         else if (delta.type === 'signature_delta' && typeof delta.signature === 'string') slot.signature += delta.signature;
-        else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') { if (delta.partial_json) markToken(); slot.partialJson += delta.partial_json; }
+        else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') { if (delta.partial_json) { markToken(); onDelta?.({ kind: 'tool', text: delta.partial_json }); } slot.partialJson += delta.partial_json; }
         blocks.set(idx, slot);
       } else if (type === 'message_delta') {
         if (isObject(chunk.delta) && typeof chunk.delta.stop_reason === 'string') {

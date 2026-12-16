@@ -309,6 +309,8 @@ export function createResponsesSseAccumulator(
         const item = chunk.item;
         if (typeof item.id === 'string' && item.id) state.indexByItemId.set(item.id, idx);
         if (item.type === 'function_call') {
+          if (typeof item.name === 'string' && item.name) { markToken(); onDelta?.({ kind: 'tool', text: item.name }); }
+          if (typeof item.arguments === 'string' && item.arguments) { markToken(); onDelta?.({ kind: 'tool', text: item.arguments }); }
           state.calls.set(idx, {
             callId: typeof item.call_id === 'string' && item.call_id ? item.call_id : (typeof item.id === 'string' ? item.id : ''),
             itemId: typeof item.id === 'string' ? item.id : '',
@@ -326,7 +328,7 @@ export function createResponsesSseAccumulator(
         if (chunk.delta) { markToken(); onDelta?.({ kind: 'thinking', text: chunk.delta }); }
         state.reasoning += chunk.delta;
       } else if (type === 'response.function_call_arguments.delta' && typeof chunk.delta === 'string') {
-        if (chunk.delta) markToken();
+        if (chunk.delta) { markToken(); onDelta?.({ kind: 'tool', text: chunk.delta }); }
         const idx = resolveIndex(chunk);
         const slot = state.calls.get(idx) ?? { callId: '', itemId: '', name: '', arguments: '' };
         slot.arguments += chunk.delta;

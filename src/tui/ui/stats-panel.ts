@@ -1,7 +1,7 @@
 import {
-  isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
+  getTeamThroughput, isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
   type Member, type RunView, type SpanView,
-} from '../../shared/view/view-model.js';
+} from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';
@@ -106,12 +106,15 @@ export function renderStatsPanel(
       ? st.fg('done', fmtCost(v.savedCacheCost))
       : st.dim('-');
 
-  const speedText = fmtTps(v.lastOutputRate?.tps);
+  const rates = getTeamThroughput(v);
+  const speedText = fmtTps(rates.realtimeTps);
+  const averageText = fmtTps(rates.averageTps);
   const lines: string[] = [
     renderMetricGroup(t(skin, 'grp.time'), [
       [t(skin, 'm.total'), st.bold(fmtDur(wallMs))],
       [t(skin, 'm.model'), fmtSec(v.modelMs)],
-      [t(skin, 'm.speed'), speedText !== '-' ? st.bold(speedText, 'working') : st.dim('-')],
+      [t(skin, 'm.realtimeSpeed'), speedText !== '-' ? st.bold(`≈${speedText}`, 'working') : st.dim('-')],
+      [t(skin, 'm.averageSpeed'), averageText !== '-' ? st.bold(averageText) : st.dim('-')],
       [t(skin, 'm.parallel'), st.bold(speedup, 'working')],
       [t(skin, 'm.peak'), maxConc],
       [t(skin, 'm.crew'), t(skin, 'm.crewVal', { n: members.length, a: activeCount })],

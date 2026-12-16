@@ -25,7 +25,7 @@ export const fmtCost = (usd: number, digits = 2): string =>
 
 /** Format output token generation speed (e.g. `48.2 t/s` or `128 t/s`), or `-` when unavailable. */
 export const fmtTps = (tps: number | undefined): string => {
-  if (typeof tps !== 'number' || !Number.isFinite(tps) || tps <= 0) return '-';
+  if (typeof tps !== 'number' || !Number.isFinite(tps) || tps < 0) return '-';
   return tps >= 100 ? `${Math.round(tps)} t/s` : `${tps.toFixed(1)} t/s`;
 };
 

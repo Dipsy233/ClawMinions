@@ -1,5 +1,5 @@
 import React from 'react';
-import { type RunView, rootId } from '@claw-view';
+import { type RunView, getTeamThroughput, rootId } from '@claw-view';
 import { Avatar } from './Avatar';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
@@ -9,6 +9,9 @@ import {
   fmtMemberCost,
   fmtRunCost,
   fmtTokens,
+  fmtTps,
+  TEAM_AVERAGE_TPS_HINT,
+  TEAM_REALTIME_TPS_HINT,
   totalModelRequests,
   totalReworkOrRetries,
   totalViewTokens,
@@ -99,7 +102,7 @@ export function LedgerView({ mode, view, touchedFiles, demoStep, frame, nowMs }:
   const rework = totalReworkOrRetries(view);
   const tokTotal = totalViewTokens(view);
   const cacheHit = fmtCacheHit(view);
-  const tps = view.lastOutputRate ? `${view.lastOutputRate.tps.toFixed(0)} t/s` : '-';
+  const rates = getTeamThroughput(view, nowMs);
 
   const gateText = !view.gate
     ? '未设门禁'
@@ -126,7 +129,8 @@ export function LedgerView({ mode, view, touchedFiles, demoStep, frame, nowMs }:
           <div><span>并行加速</span><b className="y">{speedup.toFixed(1)}x</b></div>
           <div><span>峰值并发</span><b>{Math.max(view.peakConcurrent, view.order.length > 0 ? 1 : 0)}</b></div>
           <div><span>参与成员</span><b>{view.order.length}</b></div>
-          <div><span>输出速率</span><b className="mu">{tps}</b></div>
+          <div title={TEAM_REALTIME_TPS_HINT}><span>团队实时</span><b className="mu">{fmtTps(rates.realtimeTps, true)}</b></div>
+          <div title={TEAM_AVERAGE_TPS_HINT}><span>团队平均</span><b className="mu">{fmtTps(rates.averageTps)}</b></div>
         </div>
       </div>
 

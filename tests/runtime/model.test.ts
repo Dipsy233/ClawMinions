@@ -281,8 +281,10 @@ test('adapter reassembles SSE streamed content, chunked tool calls, usage, and r
     streamed: { model: 'fixture', baseUrl },
     plain: { model: 'fixture', baseUrl, stream: false },
   });
+  const deltas: Array<{ kind: string; text: string }> = [];
   const streamed = await adapter.complete({
     model: 'streamed',
+    onDelta: delta => deltas.push(delta),
     messages: [{ role: 'user', content: 'hi' }],
     capabilities: [{ name: 'workspace.read', description: 'read', parameters: { type: 'object' } }],
   });
@@ -291,6 +293,8 @@ test('adapter reassembles SSE streamed content, chunked tool calls, usage, and r
   assert.equal(streamed.message.content, 'Checking file.');
   assert.deepEqual(streamed.message.toolCalls, [{ id: 'call_sse_1', name: 'workspace.read', arguments: '{"path":"a.md"}' }]);
   assert.deepEqual(streamed.usage, { inputTokens: 12, outputTokens: 8, totalTokens: 20 });
+  assert.equal(deltas.filter(delta => delta.kind === 'tool').map(delta => delta.text).join(''), 'workspace__read{"path":"a.md"}');
+  assert.equal(deltas.filter(delta => delta.kind === 'thinking').map(delta => delta.text).join(''), 'thinking...');
 
   const plain = await adapter.complete({ model: 'plain', messages: [{ role: 'user', content: 'hi' }], capabilities: [] });
   assert.equal(bodies[1].stream, false);
@@ -1070,7 +1074,9 @@ test('openai-responses protocol supports SSE streaming, flat tools, reasoning re
       maxTokens: 2048,
     },
   });
+  const streamedTools: string[] = [];
   const base = context(async (_name, args) => ({ ok: true, read: args.path }));
+  base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
   const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
     ...base,
     minion: { ...base.minion, model: 'resp' },
@@ -1087,6 +1093,7 @@ test('openai-responses protocol supports SSE streaming, flat tools, reasoning re
 
   assert.equal(result.error, undefined);
   assert.equal(result.text, 'Responses done.');
+  assert.equal(streamedTools.join(''), 'workspace__read{"path":"spec.md"}', 'final item snapshots must not duplicate streamed tool arguments');
   assert.equal(requests.length, 3);
   assert.equal(requests[0]!.path, '/v1/responses');
   assert.equal(requests[0]!.auth, 'Bearer resp-key-1234');
@@ -1197,11 +1204,13 @@ test('anthropic-messages protocol handles event/data SSE, x-api-key, cache_contr
       maxTokens: 2048,
     },
   });
+  const streamedTools: string[] = [];
   const executed: string[] = [];
   const base = context(async (name, args) => {
     executed.push(`${name}:${JSON.stringify(args)}`);
     return { ok: true, name };
   });
+  base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
   const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
     ...base,
     minion: { ...base.minion, model: 'claude' },
@@ -1222,6 +1231,7 @@ test('anthropic-messages protocol handles event/data SSE, x-api-key, cache_contr
 
   assert.equal(result.error, undefined);
   assert.equal(result.text, 'Anthropic complete.');
+  assert.equal(streamedTools.join(''), 'workspace__read{"path":"readme.md"}workspace__list');
   assert.deepEqual(executed, ['workspace.read:{"path":"readme.md"}', 'workspace.list:{}']);
   assert.equal(requests[0]!.path, '/api/anthropic/v1/messages');
   assert.equal(requests[0]!.headers.xApiKey, 'sk-ant-api03-fixture1234');
@@ -1312,7 +1322,9 @@ test('google-gemini protocol streams SSE chunks, strips $schema, preserves thoug
       maxTokens: 4096,
     },
   });
+  const streamedTools: string[] = [];
   const base = context(async (_name, args) => ({ content: `loaded ${String(args.path)}` }));
+  base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
   const result = await new LlmRunner(adapter).run({
     ...base,
     minion: { ...base.minion, model: 'gem' },
@@ -1325,6 +1337,7 @@ test('google-gemini protocol streams SSE chunks, strips $schema, preserves thoug
 
   assert.equal(result.error, undefined);
   assert.equal(result.text, 'Gemini verified.');
+  assert.equal(streamedTools.join(''), 'workspace__read{"path":"index.ts"}');
   assert.equal(requests[0]!.path, '/v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse');
   assert.equal(requests[0]!.apiKeyHeader, 'AIzaSyFixtureKey1234567890');
   assert.ok(requests[0]!.body.systemInstruction.parts[0].text.length > 0);

@@ -31,6 +31,14 @@ export function fmtTokens(n: number): string {
   return String(Math.round(n));
 }
 
+export function fmtTps(tps: number | undefined, estimated = false): string {
+  if (tps === undefined || !Number.isFinite(tps) || tps < 0) return '-- tok/s';
+  return `${estimated ? '≈ ' : ''}${tps >= 100 ? tps.toFixed(0) : tps.toFixed(1)} tok/s`;
+}
+
+export const TEAM_REALTIME_TPS_HINT = '所有成员最近 10 秒可观测输出的估算吞吐；启动不足 10 秒按实际时长。包含文本、可见思考、工具名和参数；不可见推理无法实时计量，非流式响应不补入窗口。';
+export const TEAM_AVERAGE_TPS_HINT = '所有成员累计已确认输出 Token ÷ 累计运行时间。包含工具执行、模型等待与重试，排除等待用户、停止及续跑间隔；进行中的请求用量在结束后计入。';
+
 export function fmtCost(cost: number, known: boolean): string {
   if (!known) return '未设置';
   if (cost < 0.005) return '≈ $0.00';

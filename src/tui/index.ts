@@ -58,6 +58,7 @@ export {
 export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords } from './skin/loader.js';
 // Re-exported from the shared view layer so existing `@clawminions/tui` consumers keep working.
 export {
+  getTeamThroughput,
   hasCachedPrice,
   hasModelPrice,
   hydrateFromState,

@@ -6,6 +6,7 @@ import { lifecycleHandlers } from './reduce-lifecycle.js';
 import { modelHandlers, syncPricingView } from './reduce-model.js';
 import { toolHandlers } from './reduce-tools.js';
 import { orgHandlers } from './reduce-org.js';
+import { updateThroughputClock } from './throughput.js';
 
 export * from './reduce-utils.js';
 export { syncPricingView } from './reduce-model.js';
@@ -19,6 +20,8 @@ const handlers: Record<string, (ctx: ReduceContext) => void> = {
 
 export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   syncPricingView(v, prices);
+  const previousStatus = v.status;
+  const previousAt = v.lastAt;
   const at = (e.timestamp && Date.parse(e.timestamp)) || Date.now();
   if (v.lastAt === 0) {
     v.startedAt = at;
@@ -73,4 +76,5 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
 
   const ctx: ReduceContext = { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent };
   handlers[e.type]?.(ctx);
+  updateThroughputClock(v, e.type, at, previousStatus, previousAt);
 }

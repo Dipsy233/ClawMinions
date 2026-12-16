@@ -2,6 +2,7 @@ import { hasCachedPrice, hasModelPrice, type Prices, type RawUsage } from './raw
 import { phrase, type Member, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { classifyError, str } from './reduce-utils.js';
+import { recordOutputDelta } from './throughput.js';
 
 export function syncPricingView(v: RunView, prices: Prices): void {
   const entries = Object.entries(prices);
@@ -83,6 +84,7 @@ if (!m) return;
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : `${m.id}:live`;
   const deltaText = typeof d.delta === 'string' ? d.delta : '';
   if (!deltaText) return;
+  recordOutputDelta(v, at, deltaText);
   if (d.kind === 'thinking') {
     let item = findCallItem('think', reqId);
     if (!item) {
@@ -143,13 +145,6 @@ if (!m) return;
   }
   if (e.usage) {
     applyUsage(v, m, e.usage, prices, e.model ?? m.model, failed);
-    if (!failed && e.usage.outputTokens > 0 && dur > 0) {
-      v.lastOutputRate = {
-        output: e.usage.outputTokens,
-        durationMs: dur,
-        tps: e.usage.outputTokens / (dur / 1000),
-      };
-    }
     const step = Number(d.step ?? m.requests);
     const cloudCached = e.usage.cachedInputTokens;
     if (!failed && cloudCached !== undefined) {
