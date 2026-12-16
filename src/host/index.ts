@@ -70,6 +70,15 @@ export interface ModelSwitchContext {
   loadLimitsFile(path: string): Promise<ClawLimitsConfig>;
 }
 
+export interface ShellCommandResult {
+  exitCode: number | null;
+  timedOut: boolean;
+  aborted: boolean;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+}
+
 /** Interactive handle exposed by the CLI/Host to in-process TUI or Web/IPC presentation plugins. */
 export interface CliRuntimeBridge {
   /** Model alias metadata for per-tier descriptions and cost estimation. */
@@ -82,6 +91,8 @@ export interface CliRuntimeBridge {
   }>;
   /** Resolved shared workspace root path. */
   readonly workspace: string;
+  /** Execute a user-requested shell command from the interactive UI. */
+  runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
   /** Current run ledger directory (.claw/runs/<runId>). */
   readonly runDir: string;
   /** Optional free-form UI personalization block from claw.config.json ("ui"). */

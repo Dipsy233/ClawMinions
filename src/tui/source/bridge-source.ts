@@ -1,6 +1,6 @@
 import type { ClawLimitsConfig } from '../../cli/config.js';
 import type { RecentRunSummary } from '../../cli/home.js';
-import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary } from '../../host/index.js';
+import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -20,6 +20,9 @@ export class BridgeSource implements RunSource {
     this.prices = bridge.models;
     if (bridge.startGoal) {
       this.startGoal = async goal => { await bridge.startGoal!(goal); };
+    }
+    if (bridge.runCommand) {
+      this.runCommand = (command, options) => bridge.runCommand!(command, options);
     }
     if (bridge.startNewSession) {
       this.startNewSession = async goal => { await bridge.startNewSession!(goal); };
@@ -74,6 +77,7 @@ export class BridgeSource implements RunSource {
   }
 
   startGoal?: (goal: string) => Promise<void>;
+  runCommand?: (command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }) => Promise<ShellCommandResult>;
   startNewSession?: (goal?: string) => Promise<void>;
   listRecentRuns?: () => Promise<RecentRunSummary[]>;
   switchSessionToRun?: (runIdOrDir: string) => Promise<void>;

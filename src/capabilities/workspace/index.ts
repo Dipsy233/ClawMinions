@@ -1209,7 +1209,7 @@ export interface ShellRunResult {
   truncated: boolean;
 }
 
-export async function runShell(command: string, ctx: CapabilityContext, timeoutMs = 60_000, limit = 16_000): Promise<ShellRunResult> {
+export async function runShell(command: string, ctx: Pick<CapabilityContext, 'workspace' | 'signal'>, timeoutMs = 60_000, limit = 16_000): Promise<ShellRunResult> {
   checkAbort(ctx.signal);
   const resolved = resolveShell();
   return new Promise((resolve, reject) => {

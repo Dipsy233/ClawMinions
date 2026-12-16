@@ -339,6 +339,9 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   const io = { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream };
 
   const source = new MockSource({ speed: 40, autoReply: true, workspace: dir });
+  source.runCommand = async command => ({
+    exitCode: 0, timedOut: false, aborted: false, stdout: `executed:${command}\n`, stderr: '', truncated: false,
+  });
   const store = new Store(source.prices, 0);
   const skin = resolveSkin({}, { WT_SESSION: '1', NO_COLOR: '1' });
   const app = runInlineApp({ store, source, initialSkin: skin, persist: false, io });
@@ -358,6 +361,8 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   await type('\t\r');
   await type('/language en\r');
   await type('/style plain\r');
+  await type('!echo decoupled\r');
+  await until(() => stdout.data.includes('executed:echo decoupled'));
   await type('/crew\r');
   await until(() => stdout.data.includes('\x1b[?1049h'));
   await type('\x1b');

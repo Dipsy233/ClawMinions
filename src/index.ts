@@ -86,6 +86,7 @@ export {
   type PluginCommandContext,
   type PluginSlashCommand,
   type ResourceStatusSummary,
+  type ShellCommandResult,
 } from './host/index.js';
 export {
   applyModelDefaults,

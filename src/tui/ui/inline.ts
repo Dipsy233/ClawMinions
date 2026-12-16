@@ -1,6 +1,5 @@
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { runShell } from '../../capabilities/workspace/index.js';
 import type { RecentRunSummary } from '../../cli/home.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { Store } from '../state/store.js';
@@ -1010,12 +1009,8 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     pushInfoLines([`${st.bold('$ ' + shellCmd, 'brand')}`]);
     try {
       const ac = new AbortController();
-      const res = await runShell(
-        shellCmd,
-        { minionId: 'user', workspace: source.workspace, signal: ac.signal, runtime: null as never, emit: () => {} },
-        30_000,
-        6_000,
-      );
+      const res = await source.runCommand?.(shellCmd, { signal: ac.signal, timeoutMs: 30_000, outputLimit: 6_000 });
+      if (!res) throw new Error('Shell commands are unavailable in this TUI host');
       const combined = [res.stdout.trimEnd(), res.stderr.trimEnd()].filter(Boolean).join('\n');
       const lines = (combined || `(exit ${String(res.exitCode ?? 0)})`).split('\n').map(l => `  ${st.muted(l)}`);
       if (res.exitCode && res.exitCode !== 0) lines.push(`  ${st.fg('error', `(exit ${res.exitCode})`)}`);

@@ -1,6 +1,6 @@
 import type { ClawLimitsConfig } from '../../cli/config.js';
 import type { RecentRunSummary } from '../../cli/home.js';
-import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary } from '../../host/index.js';
+import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
 import type { Prices, RawEvent } from '../adapter/raw-event.js';
 
 export interface RunSource {
@@ -11,7 +11,8 @@ export interface RunSource {
   /** True when hosted inside `src/cli/index.ts` (which prints its own Summary/Log/State footer). */
   readonly hosted?: boolean;
   start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void>;
-  /** Submit initial goal when launched in zero-arg standby (`status === 'idle'`). */
+  /** Execute a user-requested shell command through the host execution port. */
+  runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
   startGoal?(goal: string): void | Promise<void>;
   /** Submit answer when status === 'waiting' (`org.ask_user`). */
   reply?(answer: string): void | Promise<void>;

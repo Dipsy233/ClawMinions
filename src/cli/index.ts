@@ -12,7 +12,7 @@ import { LlmRunner } from '../runners/llm-loop/index.js';
 import { OpenAIAdapter } from '../adapters/llm/index.js';
 import { FileTelemetry } from '../adapters/telemetry/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
-import { buildWorkspaceOverview, createWorkspaceCapabilities, WorkspaceTracker } from '../capabilities/workspace/index.js';
+import { buildWorkspaceOverview, createWorkspaceCapabilities, runShell, WorkspaceTracker } from '../capabilities/workspace/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
 import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../capabilities/mcp/index.js';
 import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
@@ -857,6 +857,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         const bridge: CliRuntimeBridge = {
           models: bridgeModels,
           workspace,
+          runCommand: (command, options) => runShell(command, { workspace, signal: options.signal }, options.timeoutMs, options.outputLimit),
           get runDir() { return stateDirectory; },
           ...(config.ui ? { uiConfig: structuredClone(config.ui) } : {}),
           onEvent: listener => {
