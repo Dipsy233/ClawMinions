@@ -37,6 +37,7 @@ export async function mockBridge(page: Page) {
         else if (method === 'getCompactConfig') respond({ global: { enabled: true, thresholdPercent: 80, maxRequests: 20 }, project: {}, globalFile: 'global.json', projectFile: 'project.json' });
         else if (method === 'getResourceStatus') respond(null);
         else if (method === 'fetchRemoteModels') respond({ models: [], endpointUsed: 'https://qa.invalid/models' });
+        else if (method === 'checkForUpdates') respond(w.__qa.updateResult ?? { status: 'not-published', currentVersion: '0.1.0', updateAvailable: false, releaseUrl: 'https://github.com/Dipsy233/ClawMinions/releases', assets: [], checkedAt: new Date().toISOString() });
         else respond();
       },
     };

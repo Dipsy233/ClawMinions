@@ -161,7 +161,8 @@ export function renderLiveRegion(
 }
 
 export function renderInlineHeader(skin: UiSkin, st: Styler, workspace: string, width: number, source?: RunSource): string[] {
-  const lines = [`${st.bold(skin.glyphs.brandIcon, 'brand')} ${st.bold('ClawMinions', 'brand')}  ${st.muted(shortenPath(workspace, Math.max(10, width - 24)))}`];
+  const versionSuffix = source?.appVersion ? ` ${st.dim(`v${source.appVersion}`)}` : '';
+  const lines = [`${st.bold(skin.glyphs.brandIcon, 'brand')} ${st.bold('ClawMinions', 'brand')}${versionSuffix}  ${st.muted(shortenPath(workspace, Math.max(10, width - 32)))}`];
   const res = source?.getResourceStatus?.();
   if (res) {
     const parts: string[] = [];

@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build (e.g. v0.2.0; defaults to package.json version)'
+        required: false
+        type: string
+      draft:
+        description: 'Create GitHub Release as draft'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+
+      - name: Resolve release version from tag
+        id: meta
+        shell: bash
+        run: |
+          RAW_TAG="${{ inputs.tag }}"
+          if [ -z "$RAW_TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+            RAW_TAG="${{ github.ref_name }}"
+          fi
+          if [ -z "$RAW_TAG" ]; then
+            RAW_TAG="v$(node -p "require('./package.json').version")"
+          fi
+          VERSION="${RAW_TAG#v}"
+          VERSION="${VERSION#V}"
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer tag/version: $RAW_TAG" >&2
+            exit 1
+          fi
+          TAG="v${VERSION}"
+          PRERELEASE="false"
+          if [[ "$VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: node scripts/package/set-version.mjs "${{ steps.meta.outputs.version }}"
+      - run: npm run check
+      - run: npm run build
+      - run: npm --prefix desktop run build
+      - run: node --test desktop/bridge/*.test.mjs
+      - run: npm run demo
+
+  build-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: node scripts/package/set-version.mjs "${{ needs.verify.outputs.version }}"
+      - run: npm run dist -- --skip-check
+      - run: npm run pack -- --target=desktop --installer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            release/clawminions-v*.zip
+            release/clawminions-desktop-v*.zip
+            release/*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [verify, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release-artifacts
+
+      - name: Generate combined SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd release-artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Extract CHANGELOG notes for ${{ needs.verify.outputs.version }}
+        id: notes
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const ver = process.env.VERSION;
+            const outPath = path.join(process.env.RUNNER_TEMP, "release-notes.md");
+            const md = fs.existsSync("CHANGELOG.md") ? fs.readFileSync("CHANGELOG.md", "utf8") : "";
+            const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const re = new RegExp(`^##\\s+v?${escaped}(?:\\s+\\([^)]*\\))?\\s*$`, "m");
+            const match = re.exec(md);
+            let hasNotes = false;
+            if (match) {
+              const start = match.index + match[0].length;
+              const rest = md.slice(start);
+              const nextHeading = rest.search(/^##\s+/m);
+              const section = (nextHeading >= 0 ? rest.slice(0, nextHeading) : rest).trim();
+              if (section) {
+                fs.writeFileSync(outPath, section + "\n", "utf8");
+                hasNotes = true;
+                console.log("Found CHANGELOG section for " + ver);
+              }
+            }
+            if (!hasNotes) {
+              console.log("No matching CHANGELOG section for " + ver + "; using generated notes.");
+            }
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `has_notes=${hasNotes}\n`);
+          '
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+
+      - name: Publish GitHub Release (with CHANGELOG notes)
+        if: steps.notes.outputs.has_notes == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: ClawMinions ${{ needs.verify.outputs.tag }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          draft: ${{ inputs.draft == true }}
+          files: release-artifacts/*
+
+      - name: Publish GitHub Release (auto-generated notes)
+        if: steps.notes.outputs.has_notes != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: ClawMinions ${{ needs.verify.outputs.tag }}
+          generate_release_notes: true
+          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          draft: ${{ inputs.draft == true }}
+          files: release-artifacts/*

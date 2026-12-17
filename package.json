@@ -59,6 +59,8 @@
     "build:bundle": "node scripts/build/build-bundle.mjs",
     "build:release": "npm run build && node scripts/package/build-release.mjs",
     "pack": "node scripts/package/pack.mjs",
+    "version:set": "node scripts/package/set-version.mjs",
+    "version:check": "node scripts/package/set-version.mjs --check",
     "dist": "node scripts/package/dist.mjs",
     "dist:install": "node scripts/package/dist.mjs --install",
     "typecheck": "tsc --noEmit -p tsconfig.json",

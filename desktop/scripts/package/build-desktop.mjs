@@ -97,7 +97,11 @@ runStep('构建前端生产产物 (Vite)', npmCmd, ['run', 'build'], desktopDir)
 
 // 5. Build Tauri release binary (and optionally OS installer)
 if (buildInstaller) {
-  const bundles = process.platform === 'win32' ? ['--bundles', 'nsis'] : [];
+  const bundles = process.platform === 'win32'
+    ? ['--bundles', 'nsis']
+    : process.platform === 'darwin'
+      ? ['--bundles', 'dmg']
+      : ['--bundles', 'deb,appimage'];
   runStep('构建 Tauri 桌面端与系统安装包', npmCmd, ['run', 'tauri', '--', 'build', ...bundles], desktopDir);
 } else {
   runStep('构建 Tauri Release 桌面可执行文件', npmCmd, ['run', 'tauri', '--', 'build', '--no-bundle'], desktopDir);
@@ -164,15 +168,21 @@ writeFileSync(
   'utf8',
 );
 
-// Copy NSIS installer to release/ if built
+// Copy OS installers to release/ if built
 const copiedInstallers = [];
 if (buildInstaller) {
-  const nsisDir = join(releaseBinDir, 'bundle', 'nsis');
-  if (existsSync(nsisDir)) {
-    for (const file of readdirSync(nsisDir)) {
-      if (file.endsWith('.exe')) {
+  const bundleRoots = [
+    { dir: join(releaseBinDir, 'bundle', 'nsis'), exts: ['.exe'] },
+    { dir: join(releaseBinDir, 'bundle', 'dmg'), exts: ['.dmg'] },
+    { dir: join(releaseBinDir, 'bundle', 'appimage'), exts: ['.AppImage'] },
+    { dir: join(releaseBinDir, 'bundle', 'deb'), exts: ['.deb'] },
+  ];
+  for (const { dir, exts } of bundleRoots) {
+    if (!existsSync(dir)) continue;
+    for (const file of readdirSync(dir)) {
+      if (exts.some(ext => file.endsWith(ext))) {
         const dest = join(releaseRoot, file);
-        copyFileSync(join(nsisDir, file), dest);
+        copyFileSync(join(dir, file), dest);
         copiedInstallers.push(dest);
       }
     }

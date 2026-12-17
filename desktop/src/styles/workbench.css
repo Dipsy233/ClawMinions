@@ -124,6 +124,7 @@ aside.session-rail { max-width: calc(100% - 24px); }
 @media (max-height: 660px) {
   .nav-dock { gap: 4px; padding-block: 4px; }
   .dock-logo { height: 28px; margin-bottom: 0; }
+  .dock-logo .brand-ship-mask { width: 28px; height: 28px; }
   .dock-group { gap: 2px; }
   .dock-btn { height: 34px; flex-shrink: 0; }
   .dock-fill { min-height: 4px; }

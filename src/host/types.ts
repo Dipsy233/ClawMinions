@@ -3,6 +3,7 @@ import type { ClawConfig, ClawLimitsConfig, RecentRunSummary } from '../config/t
 import type {
   Capability, CompactConfig, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
 } from '../core/types/index.js';
+import type { UpdateCheckResult } from '../shared/update.js';
 
 export interface ModelProfileInfo {
   id: string;
@@ -146,6 +147,10 @@ export interface CliRuntimeBridge {
   listPluginCommands?(): ReadonlyArray<PluginSlashCommand>;
   /** Execute a plugin-registered slash command. */
   runPluginCommand?(name: string, args: string, notify: (msg: string) => void): Promise<string | void>;
+  /** Current CLI/runtime semantic version. */
+  readonly appVersion?: string;
+  /** Check GitHub Releases for a newer ClawMinions version. */
+  checkForUpdates?(): Promise<UpdateCheckResult>;
 }
 
 export type CliTuiHost = (bridge: CliRuntimeBridge) => Promise<void>;

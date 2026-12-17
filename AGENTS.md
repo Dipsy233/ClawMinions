@@ -46,7 +46,7 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 | CLI 参数/退出码、双层配置与构建脚本 | [docs/reference/CLI_CONFIG.md](docs/reference/CLI_CONFIG.md) |
 | `.clawminions/runs/` 事件目录、`LedgerSummary`、`trace` | [docs/reference/TELEMETRY_TRACE.md](docs/reference/TELEMETRY_TRACE.md) |
 | `ClawPluginAPI`、MCP 桥接、`SKILL.md` 扩展 | [docs/reference/PLUGINS_EXTENSIONS.md](docs/reference/PLUGINS_EXTENSIONS.md) |
-| 测试覆盖清单（155 项 + 3 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
+| 测试覆盖清单（186 项 + 12 项桌面桥接） | [docs/reference/TESTING.md](docs/reference/TESTING.md) |
 | Tauri v2 + React 19 桌面端使用与打包 | [desktop/README.md](desktop/README.md) |
 
 ---
@@ -58,9 +58,9 @@ ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Code
 3. **验证命令**（修改后必跑）：
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 155 项单元测试
+npm run check                                           # tsc 类型检查（src/）+ 186 项单元测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run pack -- --target=cli                            # 统一打包入口（cli / release / desktop / all）
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
-node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归（改 desktop/ 或 runtime 时必跑）
+node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 12 项回归（改 desktop/ 或 runtime 时必跑）
 ```

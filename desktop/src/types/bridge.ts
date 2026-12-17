@@ -164,7 +164,35 @@ export interface PluginCommandInfo {
   argHint?: string;
 }
 
+export type UpdateCheckStatus =
+  | 'update-available'
+  | 'up-to-date'
+  | 'not-published'
+  | 'error';
+
+export interface ReleaseAssetInfo {
+  name: string;
+  downloadUrl: string;
+  size: number;
+}
+
+export interface UpdateCheckResult {
+  status: UpdateCheckStatus;
+  currentVersion: string;
+  latestVersion?: string;
+  updateAvailable: boolean;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl: string;
+  publishedAt?: string;
+  assets: ReleaseAssetInfo[];
+  checkedAt: string;
+  error?: string;
+}
+
 export interface BridgeReadyPayload {
+  appVersion?: string;
+  repoUrl?: string;
   workspace: string;
   projectName: string;
   runDir: string;
@@ -211,4 +239,4 @@ export interface CompactSettings {
   globalFile: string;
   projectFile: string;
 }
-export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'compact' | 'help';
+export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'compact' | 'help' | 'about';

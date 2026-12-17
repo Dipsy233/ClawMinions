@@ -1,4 +1,5 @@
 import type { Capability, JsonObject } from '../../core/types/index.js';
+import { APP_VERSION } from '../../shared/update.js';
 import { HttpMcpClient, StdioMcpClient } from './transport.js';
 import type { McpClient, McpServerConfig, McpServerStatus } from './types.js';
 
@@ -90,7 +91,7 @@ export async function connectMcpCapabilities(
       await client.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'clawminions', version: '0.1.0' },
+        clientInfo: { name: 'clawminions', version: APP_VERSION },
       }, options.signal);
       await client.notify('notifications/initialized');
       const serverCaps: Capability[] = [];

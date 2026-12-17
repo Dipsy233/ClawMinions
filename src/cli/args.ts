@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 
-export type CliMode = 'run' | 'resume' | 'watch' | 'trace';
+export type CliMode = 'run' | 'resume' | 'watch' | 'trace' | 'update';
 export type CliCharset = 'ascii' | 'unicode';
 export type DumpPanel = 'chat' | 'tree' | 'stats' | 'diff' | 'receipt' | 'inline';
 
@@ -22,6 +22,8 @@ export interface ParsedCliArgs {
   dashboard: boolean;
   verbose: boolean;
   plain: boolean;
+  checkOnly: boolean;
+  force: boolean;
   pluginPaths: string[];
   positional: string[];
 }
@@ -33,7 +35,15 @@ const VALUE_OPTIONS = new Set([
 
 /** Parse the CLI grammar without performing I/O or starting a runtime. */
 export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs {
-  const mode: CliMode = args[0] === 'trace' ? 'trace' : args[0] === 'watch' ? 'watch' : args[0] === 'resume' ? 'resume' : 'run';
+  const mode: CliMode = args[0] === 'trace'
+    ? 'trace'
+    : args[0] === 'watch'
+      ? 'watch'
+      : args[0] === 'resume'
+        ? 'resume'
+        : args[0] === 'update'
+          ? 'update'
+          : 'run';
   const rawArgs = mode === 'run' ? args : args.slice(1);
   const parsed: ParsedCliArgs = {
     mode,
@@ -42,6 +52,8 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
     dashboard: false,
     verbose: false,
     plain: false,
+    checkOnly: false,
+    force: false,
     pluginPaths: [],
     positional: [],
   };
@@ -56,6 +68,8 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
     if (arg === '--unicode') { parsed.charsetOverride = 'unicode'; continue; }
     if (arg === '--no-bell') { parsed.noBell = true; continue; }
     if (arg === '--dashboard') { parsed.dashboard = true; continue; }
+    if (arg === '--check') { parsed.checkOnly = true; continue; }
+    if (arg === '--force') { parsed.force = true; continue; }
     if (arg.startsWith('--verbose=')) {
       const flag = arg.slice('--verbose='.length);
       if (flag === 'true' || flag === '1') { parsed.verbose = true; continue; }
@@ -125,6 +139,7 @@ Usage: clawminions [options] [--] ["goal"]
        clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
        clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
+       clawminions update [--check] [--force]
 
 Use --help for command help. Run with no goal in a TTY to enter interactive standby.
 `;

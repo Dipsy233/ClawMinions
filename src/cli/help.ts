@@ -4,10 +4,11 @@ Usage: clawminions [options] [--] ["goal"]
        clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
        clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
        clawminions trace [runDir|latest] [--workspace path] [--html report.html]
+       clawminions update [--check] [--force]
 
 Interactive standby:
   Run "clawminions" with no goal in any folder to enter interactive TUI mode.
-  Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /help.
+  Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /update, /help.
 
 Configuration directories (auto-scanned when --config is not specified):
   Global:  ~/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json + .env
@@ -27,6 +28,8 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --plugin path      Load an extension plugin module (repeatable)
   --log path         Also write human-readable event log to path (always written to .clawminions/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path
+  --check            (update) Only check for updates without downloading
+  --force            (update) Reinstall the latest release even if already up to date
   --plain            Disable TUI even on interactive TTY (keep quiet CLI output)
   --verbose          Mirror event log to stderr in real time (disables TUI)
   --version, -v      Print version and exit

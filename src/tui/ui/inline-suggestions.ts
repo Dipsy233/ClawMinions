@@ -32,6 +32,7 @@ export const SLASH_COMMANDS: readonly SlashCommand[] = [
   { name: 'style', desc: 'cmd.style', arg: 'ship|plain' },
   { name: 'language', aliases: ['lang'], desc: 'cmd.language', arg: 'zh|en' },
   { name: 'theme', desc: 'cmd.theme', arg: listThemeNames().join('|') },
+  { name: 'update', desc: 'cmd.update' },
   { name: 'help', desc: 'cmd.help' },
   { name: 'exit', aliases: ['quit'], desc: 'cmd.exit' },
 ];

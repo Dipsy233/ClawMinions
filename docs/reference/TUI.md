@@ -29,6 +29,6 @@
 
 ## 3. 布局、`/` 命令与皮肤层叠
 
-- **`inline`（默认）**：正文/提问/交付写入滚动区，高噪音 `act`/`think` 过滤进底部「小队实时脉搏」。空输入 `Esc` 或 `/stop` 仅中止当前轮不退出；`Ctrl+C` 运行中连按两次退出。内置 20 个 `/` 命令（`/model`、`/budget`、`/stop`、`/new`、`/resume`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace`、`/crew`、`/stats`、`/files`、`/group`、`/dashboard`、`/style`、`/language`、`/theme`、`/help`、`/exit`）+ `/skill:<name>` + 插件命令；`/model`、`/budget`、`/resume`、`/style`、`/language`、`/theme` 按 `Enter` 展开选项菜单（`/plugins`、`/mcp`、`/skills` 输入空格或前缀后展开动态候选项）。
+- **`inline`（默认）**：正文/提问/交付写入滚动区，高噪音 `act`/`think` 过滤进底部「小队实时脉搏」。启动时后台静默检测 GitHub Releases，若有新版本则在滚动区提示运行 `clawminions update`（可通过 `CLAWMINIONS_NO_UPDATE_CHECK=1` 关闭）。空输入 `Esc` 或 `/stop` 仅中止当前轮不退出；`Ctrl+C` 运行中连按两次退出。内置 21 个 `/` 命令（`/model`、`/budget`、`/stop`、`/new`、`/resume`、`/plugins`、`/mcp`、`/skills`、`/reload`、`/trace`、`/crew`、`/stats`、`/files`、`/group`、`/dashboard`、`/style`、`/language`、`/theme`、`/update`、`/help`、`/exit`）+ `/skill:<name>` + 插件命令；`/model`、`/budget`、`/resume`、`/style`、`/language`、`/theme` 按 `Enter` 展开选项菜单（`/plugins`、`/mcp`、`/skills` 输入空格或前缀后展开动态候选项）。
 - **`dashboard`（`--dashboard` 或浮层）**：`chat` / `tree` / `stats` / `diff` 四面板，仅在真实交付者 `deliveryActorId` 旁标 `⚑`；`stepBack` 后根成员展示为「掌舵 / at helm」。
 - **皮肤层叠优先级**（后者覆盖前）：`~/.clawminions/ui.json` → `<workspace>/.claw/ui.json`（旧版兼容） → `<workspace>/.clawminions/ui.json` → `config.ui` → CLI 参数；缺省由 `resolveSkin` 回退环境变量（`CLAW_THEME` / `CLAW_AVATAR` / `CLAW_LANG` / `CLAW_STYLE`）及默认值（`reef` / `kaomoji` / `zh` / `ship` / `inline`）。

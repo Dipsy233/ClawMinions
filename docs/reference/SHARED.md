@@ -31,6 +31,7 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | [`workspace-paths.ts`](../../src/shared/workspace-paths.ts) | `.clawminions/` 目录布局的唯一事实来源（runs / snapshots / ui.json / style tip / 旧 `.claw` 兼容路径） |
 | [`run-locator.ts`](../../src/shared/run-locator.ts) | 由 `<workspace>` 定位最新或指定 `runId` 的运行目录 |
 | [`plugin-entry.ts`](../../src/shared/plugin-entry.ts) | 插件目录 → 入口文件解析（`*.mjs`/`*.js` 或目录内 `index`/`package.json`） |
+| [`update.ts`](../../src/shared/update.ts) | 版本号常量、SemVer 比较、GitHub Releases 更新检测与平台资产匹配（供 CLI/TUI 与桌面桥接共用） |
 | [`view/index.ts`](../../src/shared/view/index.ts) | 视图层公开 barrel，前端唯一导入点 |
 | [`view/view-model.ts`](../../src/shared/view/view-model.ts) | `RunView`/`Member`/`ConvItem`/`Phrase` 等纯数据结构与派生判定（费用是否已知、缓存是否命中） |
 | [`view/raw-event.ts`](../../src/shared/view/raw-event.ts) | `RawEvent`/`RawUsage`/`Prices`：运行时事件与计价的输入形态 |

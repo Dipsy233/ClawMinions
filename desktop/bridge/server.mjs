@@ -495,6 +495,8 @@ async function boot() {
           : [];
 
       return {
+        appVersion: bridge.appVersion ?? claw.APP_VERSION ?? '0.1.0',
+        repoUrl: claw.GITHUB_REPO_URL ?? 'https://github.com/Dipsy233/ClawMinions',
         workspace: bridge.workspace,
         projectName: basename(bridge.workspace) || bridge.workspace,
         runDir: bridge.runDir,
@@ -892,6 +894,27 @@ async function boot() {
             case 'listGitChangedFiles':
               result = await listGitChangedFiles(bridge.workspace);
               break;
+            case 'checkForUpdates': {
+              const currentVersion = typeof params.currentVersion === 'string' && params.currentVersion.trim()
+                ? params.currentVersion.trim()
+                : (bridge.appVersion ?? claw.APP_VERSION ?? '0.1.0');
+              if (typeof claw.checkForUpdates === 'function') {
+                result = await claw.checkForUpdates({ currentVersion });
+              } else if (bridge.checkForUpdates) {
+                result = await bridge.checkForUpdates();
+              } else {
+                result = {
+                  status: 'error',
+                  currentVersion,
+                  updateAvailable: false,
+                  releaseUrl: claw.GITHUB_RELEASES_URL ?? 'https://github.com/Dipsy233/ClawMinions/releases',
+                  assets: [],
+                  checkedAt: new Date().toISOString(),
+                  error: 'checkForUpdates unavailable in current bridge bundle',
+                };
+              }
+              break;
+            }
             case 'shutdown':
               if (id !== undefined) emitFrame({ type: 'response', id, ok: true, result: { ok: true } });
               finish();

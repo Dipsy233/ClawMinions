@@ -1,6 +1,7 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
+import type { UpdateCheckResult } from '../../shared/update.js';
 import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 
 export interface RunSource {
@@ -50,5 +51,9 @@ export interface RunSource {
   listPluginCommands?(): ReadonlyArray<PluginSlashCommand>;
   /** Run a plugin-registered slash command. */
   runPluginCommand?(name: string, args: string, notify: (msg: string) => void): Promise<string | void>;
+  /** Current CLI/runtime semantic version. */
+  readonly appVersion?: string;
+  /** Check GitHub Releases for a newer version. */
+  checkForUpdates?(): Promise<UpdateCheckResult>;
   stop(): void;
 }

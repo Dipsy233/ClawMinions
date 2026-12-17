@@ -20,9 +20,16 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
       - run: npm ci
+      - run: npm --prefix desktop ci
+      - run: npm run version:check
       - run: npm run check
       - run: npm run build
+      - run: npm --prefix desktop run build
+      - run: node --test desktop/bridge/*.test.mjs
       - run: npm run demo
       - run: node dist/cli/index.js --version
       - run: node dist/cli/index.js --help

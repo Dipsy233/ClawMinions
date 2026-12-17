@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 155 unit tests
+npm run check    # Run TypeScript typecheck + 186 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .clawminions/experiments/)
 ```
@@ -71,7 +71,7 @@ npm run demo     # Run offline deterministic demo (no API key required; writes t
 ```powershell
 # Full pipeline: check + build + standalone release archive + smoke test + SHA256SUMS
 npm run dist
-# Build and install into ~/.clawminions/bin (Windows also supports pwsh ./scripts/build.ps1 -Install):
+# Build and install into ~/.clawminions/bin (Windows also supports pwsh ./scripts/package/build.ps1 -Install):
 npm run dist:install
 ```
 

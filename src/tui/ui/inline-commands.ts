@@ -12,6 +12,7 @@ import type { PanelId } from './top-bar.js';
 import { nextThemeName } from './controller.js';
 import { renderHelp } from './inline-render.js';
 import { findCommand } from './inline-suggestions.js';
+import { APP_VERSION, GITHUB_REPO_URL, checkForUpdates } from '../../shared/update.js';
 
 export interface InlineCommandHost {
   source: RunSource;
@@ -322,6 +323,41 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
       host.save({ theme: name });
       host.note('what.theme', name);
       host.paint();
+      return;
+    }
+    case 'update': {
+      const zh = host.skin.words.lang === 'zh';
+      const curVer = host.source.appVersion ?? APP_VERSION;
+      host.pushInfoLines([`  ${host.st.dim(zh ? `· 正在检查更新（当前 v${curVer}）…` : `· Checking for updates (current v${curVer})…`)}`]);
+      const checker = host.source.checkForUpdates ?? (() => checkForUpdates({ currentVersion: curVer }));
+      try {
+        const res = await checker();
+        if (res.status === 'update-available' && res.latestVersion) {
+          host.pushInfoLines([
+            `  ${host.st.fg('done', '↑')} ${host.st.bold(zh ? `发现新版本 v${res.latestVersion}` : `Update available: v${res.latestVersion}`, 'done')} ${host.st.dim(`(v${res.currentVersion})`)}`,
+            `  ${host.st.dim(zh ? '· 退出后运行 clawminions update 即可自动更新' : '· Exit and run "clawminions update" to update')}`,
+            `  ${host.st.dim(`· ${res.releaseUrl}`)}`,
+            '',
+          ]);
+        } else if (res.status === 'up-to-date') {
+          host.pushInfoLines([
+            `  ${host.st.fg('done', '✓')} ${host.st.dim(zh ? `当前已是最新版本 (v${res.currentVersion})` : `Already up to date (v${res.currentVersion})`)}`,
+            '',
+          ]);
+        } else if (res.status === 'not-published') {
+          host.pushInfoLines([
+            `  ${host.st.dim(zh ? `· 当前版本 v${res.currentVersion}；GitHub 仓库 (${GITHUB_REPO_URL}) 尚未发布正式版本` : `· Current version v${res.currentVersion}; no public release published yet at ${GITHUB_REPO_URL}`)}`,
+            '',
+          ]);
+        } else {
+          host.pushInfoLines([
+            `  ${host.st.fg('retry', '!')} ${host.st.dim(zh ? `检查更新失败: ${res.error ?? '网络错误'}` : `Update check failed: ${res.error ?? 'network error'}`)}`,
+            '',
+          ]);
+        }
+      } catch (err) {
+        host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`, '']);
+      }
       return;
     }
     case 'help':

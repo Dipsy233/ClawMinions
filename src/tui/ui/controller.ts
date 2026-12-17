@@ -18,6 +18,7 @@ import { renderTreePanel } from './tree-panel.js';
 import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
+import { shouldAutoCheckUpdates } from '../../shared/update.js';
 import type { RunView } from '../../shared/view/view-model.js';
 
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
@@ -276,7 +277,9 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       paint();
     });
 
+    let exited = false;
     function finishExit(): true {
+      exited = true;
       clearTimeout(ctrlCTimer);
       clearTimeout(toastTimer);
       clearInterval(spinTimer);
@@ -442,7 +445,21 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     syncSpinTimer();
     syncTerminalSignals();
     paint();
-    if (!embedded) void source.start(store.apply, store.hydrate);
+    if (!embedded) {
+      void source.start(store.apply, store.hydrate);
+      if (source.checkForUpdates && shouldAutoCheckUpdates()) {
+        void source.checkForUpdates().then(res => {
+          if (exited || !res.updateAvailable || !res.latestVersion) return;
+          const zh = skin.words.lang === 'zh';
+          showToast(
+            zh
+              ? `发现新版本 v${res.latestVersion} · 退出后运行 clawminions update 更新`
+              : `Update v${res.latestVersion} available — run "clawminions update"`,
+          );
+          paint();
+        }).catch(() => {});
+      }
+    }
   });
 
   store.flush();

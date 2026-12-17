@@ -28,9 +28,9 @@
 ## 3. 统一验收入口
 
 ```powershell
-npm run check                                   # tsc 类型检查 + 155 项单元测试
+npm run check                                   # tsc 类型检查 + 186 项单元测试
 npm run build                                   # 编译 dist/、复制提示词并打单文件 bundle
 npm run pack -- --target=all                    # 统一打包入口：cli / release / desktop / all
 npm run demo                                    # 确定性离线机制验证
-node --test desktop/bridge/directed-messaging.test.mjs  # 桌面桥接 3 项回归
+node --test desktop/bridge/*.test.mjs           # 桌面桥接与组件 12 项回归
 ```

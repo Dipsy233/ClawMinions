@@ -45,10 +45,12 @@ import { formatRunSummary } from './summary.js';
 import { createSessionObserver } from './session-observer.js';
 import { createRunSession } from './session-factory.js';
 import type { DeferredSession, LiveSession } from './session-types.js';
+import { APP_VERSION, checkForUpdates } from '../shared/update.js';
+import { runCliUpdate } from './update.js';
 
 export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, type MainOptions } from './prompt.js';
 
-const CLI_VERSION = '0.1.0';
+const CLI_VERSION = APP_VERSION;
 
 export async function main(args = process.argv.slice(2), mainOptions: MainOptions = {}): Promise<number> {
   const earlyExit = hasHelpOrVersion(args);
@@ -56,7 +58,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
   if (earlyExit === 'version') { stdout.write(`clawminions v${CLI_VERSION}\n`); return 0; }
 
   const parsed = parseCliArgs(args);
-  const { mode, configPath: explicitConfigPath, modelProfile: requestedModelProfile, workspace, snapshotMode, maxTokensOverride, logPathOverride, htmlPath, skinArg, avatarOverride, charsetOverride, noBell, watchSpeed, dumpPanel, dashboard, verbose, plain, pluginPaths: cliPluginPaths, positional } = parsed;
+  const { mode, configPath: explicitConfigPath, modelProfile: requestedModelProfile, workspace, snapshotMode, maxTokensOverride, logPathOverride, htmlPath, skinArg, avatarOverride, charsetOverride, noBell, watchSpeed, dumpPanel, dashboard, verbose, plain, checkOnly, force, pluginPaths: cliPluginPaths, positional } = parsed;
+
+  if (mode === 'update') {
+    return runCliUpdate({ checkOnly, force });
+  }
 
   // Merge legacy `<workspace>/.claw` runtime data into `<workspace>/.clawminions` on mutating CLI entries.
   if (mode === 'run' || mode === 'resume') {
@@ -581,6 +587,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         };
 
         const bridge: CliRuntimeBridge = {
+          appVersion: CLI_VERSION,
+          checkForUpdates: () => checkForUpdates({ currentVersion: CLI_VERSION }),
           models: bridgeModels,
           workspace,
           runCommand: (command, options) => runShell(command, { workspace, signal: options.signal }, options.timeoutMs, options.outputLimit),

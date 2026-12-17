@@ -129,6 +129,26 @@ export {
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
 export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';
 export {
+  APP_VERSION,
+  GITHUB_LATEST_RELEASE_API,
+  GITHUB_RELEASES_URL,
+  GITHUB_REPO,
+  GITHUB_REPO_URL,
+  checkForUpdates,
+  compareVersions,
+  isNewerVersion,
+  mapPlatformTag,
+  normalizeVersion,
+  parseSemver,
+  selectReleaseAsset,
+  shouldAutoCheckUpdates,
+  type CheckForUpdatesOptions,
+  type ParsedSemver,
+  type ReleaseAssetInfo,
+  type UpdateCheckResult,
+  type UpdateCheckStatus,
+} from './shared/update.js';
+export {
   BUILTIN_THEMES,
   createClawAvatarProvider,
   createKaomojiAvatarProvider,

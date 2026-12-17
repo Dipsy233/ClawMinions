@@ -1,6 +1,7 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
+import type { UpdateCheckResult } from '../../shared/update.js';
 import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 import type { RunSource } from './types.js';
 
@@ -8,6 +9,7 @@ export class BridgeSource implements RunSource {
   readonly label: string;
   readonly workspace: string;
   readonly runDir: string;
+  readonly appVersion?: string;
   prices: Prices;
   readonly hosted = true;
   private unsubEvent?: () => void;
@@ -17,6 +19,7 @@ export class BridgeSource implements RunSource {
     this.workspace = bridge.workspace;
     this.runDir = bridge.runDir;
     this.label = bridge.runDir;
+    this.appVersion = bridge.appVersion;
     this.prices = bridge.models;
     if (bridge.startGoal) {
       this.startGoal = async goal => { await bridge.startGoal!(goal); };
@@ -74,6 +77,9 @@ export class BridgeSource implements RunSource {
     if (bridge.runPluginCommand) {
       this.runPluginCommand = (name, args, notify) => bridge.runPluginCommand!(name, args, notify);
     }
+    if (bridge.checkForUpdates) {
+      this.checkForUpdates = () => bridge.checkForUpdates!();
+    }
   }
 
   startGoal?: (goal: string) => Promise<void>;
@@ -92,6 +98,7 @@ export class BridgeSource implements RunSource {
   exportTraceReport?: (outputPath?: string) => Promise<string>;
   listPluginCommands?: () => ReadonlyArray<PluginSlashCommand>;
   runPluginCommand?: (name: string, args: string, notify: (msg: string) => void) => Promise<string | void>;
+  checkForUpdates?: () => Promise<UpdateCheckResult>;
 
   async start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void> {
     if (onState) this.unsubState = this.bridge.onState(onState);

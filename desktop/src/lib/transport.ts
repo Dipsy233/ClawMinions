@@ -11,6 +11,7 @@ import type {
   RawModelProfilePayload,
   RecentRunSummary,
   ResourceStatusSummary,
+  UpdateCheckResult,
   WorkspaceFilePayload,
   WorkspaceRunGroup,
 } from '../types/bridge';
@@ -128,6 +129,16 @@ class DesktopTransport {
     if (!isTauriRuntime()) return;
     const { openPath } = await import('@tauri-apps/plugin-opener');
     await openPath(path);
+  }
+
+  async openUrlExternal(url: string): Promise<void> {
+    if (!url) return;
+    if (isTauriRuntime()) {
+      const { openUrl } = await import('@tauri-apps/plugin-opener');
+      await openUrl(url);
+      return;
+    }
+    window.open(url, '_blank', 'noopener,noreferrer');
   }
 
   async startBridge(workspace: string): Promise<void> {
@@ -306,6 +317,10 @@ class DesktopTransport {
 
   listGitChangedFiles() {
     return this.rpc<GitChangedFile[]>('listGitChangedFiles');
+  }
+
+  checkForUpdates(currentVersion?: string) {
+    return this.rpc<UpdateCheckResult>('checkForUpdates', currentVersion ? { currentVersion } : {});
   }
 }
 

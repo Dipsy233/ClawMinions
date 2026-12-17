@@ -98,7 +98,7 @@ export function Modals({
     }
   }, [open, limits]);
 
-  if (!open || open === 'models') return null;
+  if (!open || open === 'models' || open === 'about') return null;
 
   const title =
     open === 'runs'

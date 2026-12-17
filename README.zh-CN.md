@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 155 项单元测试
+npm run check    # 运行类型检查与 186 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .clawminions/experiments/）
 ```
@@ -71,7 +71,7 @@ npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .cl
 ```powershell
 # 一键全量构建：类型检查 + 单测 + 编译打包 + 独立发行包 + 冒烟测试 + SHA256SUMS
 npm run dist
-# 或构建并同步安装到 ~/.clawminions/bin（Windows 亦可用 pwsh ./scripts/build.ps1 -Install）：
+# 或构建并同步安装到 ~/.clawminions/bin（Windows 亦可用 pwsh ./scripts/package/build.ps1 -Install）：
 npm run dist:install
 ```
 

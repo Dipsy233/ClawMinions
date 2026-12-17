@@ -11,6 +11,7 @@ import { ChatPane, type DemoFollowUp } from './components/ChatPane';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
+import { AboutModal } from './components/AboutModal';
 import { Modals } from './components/Modals';
 const ModelConfigModal = lazy(() => import('./components/ModelConfigModal').then(module => ({ default: module.ModelConfigModal })));
 import { isTauriRuntime, transport } from './lib/transport';
@@ -23,6 +24,7 @@ import { isDmSoundEnabled, playDmChime, setDmSoundEnabled } from './lib/sound';
 import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { collectTouchedFiles } from './lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
+import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import { DEMO_CHOICES, DEMO_TIMES, getDemoMessages } from './lib/demoData';
 import type {
   AppMode,
@@ -35,6 +37,7 @@ import type {
   PluginCommandInfo,
   RecentRunSummary,
   ResourceStatusSummary,
+  UpdateCheckResult,
   WorkspaceFilePayload,
   WorkspaceRunGroup,
 } from './types/bridge';
@@ -144,6 +147,11 @@ export function App() {
 
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState(DESKTOP_APP_VERSION);
+  const [repoUrl, setRepoUrl] = useState(GITHUB_REPO_URL);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const startupUpdateCheckedRef = useRef(false);
   const [workspacePath, setWorkspacePath] = useState('');
   const [projectName, setProjectName] = useState('');
   const [globalModelsDir, setGlobalModelsDir] = useState('');
@@ -226,6 +234,37 @@ export function App() {
     [tauriAvailable],
   );
 
+  const runUpdateCheck = useCallback(
+    async (silent: boolean, versionOverride?: string) => {
+      setCheckingUpdate(true);
+      try {
+        const res = await checkDesktopUpdates(tauriAvailable, versionOverride ?? appVersion);
+        setUpdateInfo(res);
+        if (res.updateAvailable && res.latestVersion) {
+          showToast(`发现新版本 v${res.latestVersion}，点击左下角版本按钮查看更新`);
+        } else if (!silent) {
+          if (res.status === 'up-to-date') {
+            showToast(`当前已是最新版本 (v${res.currentVersion})`);
+          } else if (res.status === 'not-published') {
+            showToast('GitHub 仓库暂未发布正式版本');
+          } else if (res.status === 'error') {
+            showToast(`检查更新失败：${res.error || '请检查网络连接'}`, true);
+          }
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [appVersion, showToast, tauriAvailable],
+  );
+
+  // Automatic silent update check on startup in standalone browser preview mode
+  useEffect(() => {
+    if (tauriAvailable || startupUpdateCheckedRef.current) return;
+    startupUpdateCheckedRef.current = true;
+    void runUpdateCheck(true);
+  }, [tauriAvailable, runUpdateCheck]);
+
   const lastStderrRef = useRef('');
   useBridgeConnection({
     enabled: tauriAvailable,
@@ -245,6 +284,12 @@ export function App() {
         setConnectionPhase(pending ? `正在恢复会话 · ${pending}` : '正在连接');
         setWorkspacePath(p.workspace);
         setProjectName(p.projectName);
+        if (p.appVersion) setAppVersion(p.appVersion);
+        if (p.repoUrl) setRepoUrl(p.repoUrl);
+        if (!startupUpdateCheckedRef.current) {
+          startupUpdateCheckedRef.current = true;
+          void runUpdateCheck(true, p.appVersion || appVersion);
+        }
         setGlobalModelsDir(p.globalModelsDir ?? '');
         setProjectModelsDir(p.projectModelsDir ?? '');
         pricesRef.current = p.models ?? {};
@@ -995,6 +1040,10 @@ export function App() {
         case 'demo':
           handleSwitchMode(mode === 'demo' ? 'live' : 'demo');
           return;
+        case 'update':
+          setModal('about');
+          void runUpdateCheck(false);
+          return;
         case 'help':
           setModal('help');
           return;
@@ -1080,6 +1129,10 @@ export function App() {
         unreadTotal={unreadTotal}
         hasPendingAsk={hasPendingAsk}
         soundEnabled={soundEnabled}
+        appVersion={appVersion}
+        hasUpdate={Boolean(updateInfo?.updateAvailable)}
+        latestVersion={updateInfo?.latestVersion}
+        aboutOpen={modal === 'about'}
         onToggleSound={handleToggleSound}
         onToggleRail={toggleRail}
         onToggleSessions={handleToggleSessions}
@@ -1334,8 +1387,23 @@ export function App() {
       /></Suspense>}
 
       {modal === 'compact' && <CompactModal key={workspacePath} onClose={() => setModal(null)} onSaved={showToast} />}
+      {modal === 'about' && (
+        <AboutModal
+          appVersion={appVersion}
+          repoUrl={repoUrl}
+          updateInfo={updateInfo}
+          checking={checkingUpdate}
+          onCheckUpdate={() => runUpdateCheck(false)}
+          onOpenExternal={(url) =>
+            transport.openUrlExternal(url).catch((err) => {
+              showToast(err instanceof Error ? err.message : String(err), true);
+            })
+          }
+          onClose={() => setModal(null)}
+        />
+      )}
       <Modals
-        open={modal === 'compact' ? null : modal}
+        open={modal === 'compact' || modal === 'about' ? null : modal}
         recentRuns={recentRuns}
         limits={limits}
         resources={resources}

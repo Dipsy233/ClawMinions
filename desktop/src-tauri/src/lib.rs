@@ -210,6 +210,7 @@ fn get_default_workspace() -> String {
             .and_then(|p| p.parent().map(|d| d.to_path_buf()));
         let cwd_lower = cwd.to_string_lossy().to_lowercase();
         let is_install_or_sys = exe_dir.as_deref() == Some(cwd.as_path())
+            || cwd == Path::new("/")
             || cwd_lower.contains("\\system32")
             || cwd_lower.contains("\\program files");
         if !is_install_or_sys {

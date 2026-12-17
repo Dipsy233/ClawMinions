@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { BrandLogo } from './BrandLogo';
 import { Icon, type IconName } from './Icons';
 import { readStoredTheme, saveTheme, THEMES, type ThemeId, APPEARANCES, readStoredAppearance, saveAppearance, type Appearance } from '../lib/theme';
 import type { AppMode, ModalKind } from '../types/bridge';
@@ -11,6 +12,10 @@ export interface NavDockProps {
   unreadTotal: number;
   hasPendingAsk: boolean;
   soundEnabled: boolean;
+  appVersion: string;
+  hasUpdate: boolean;
+  latestVersion?: string;
+  aboutOpen?: boolean;
   onToggleSound: () => void;
   onToggleRail: () => void;
   onToggleSessions: () => void;
@@ -70,6 +75,10 @@ export function NavDock({
   unreadTotal,
   hasPendingAsk,
   soundEnabled,
+  appVersion,
+  hasUpdate,
+  latestVersion,
+  aboutOpen = false,
   onToggleSound,
   onToggleRail,
   onToggleSessions,
@@ -110,24 +119,7 @@ export function NavDock({
   return (
     <nav className="nav-dock" aria-label="主导航" data-tauri-drag-region>
       <div className="dock-logo" data-tauri-drag-region aria-hidden="true">
-        <svg viewBox="0 0 28 28">
-          {/* Mast & top Jolly Roger pennant */}
-          <path fill="currentColor" d="M12.6 2.8h1.8v15.4h-1.8z" />
-          <path fill="currentColor" d="M14.2 3.1h7.2l-1.9 1.9 1.9 1.9h-7.2z" />
-          {/* Billowing square mainsail */}
-          <path fill="currentColor" d="M6.4 8.6q7.6-1.9 14.8 0-2 3.9 0 7.7-7.2-1.7-14.8 0 2.2-3.9 0-7.7z" />
-          {/* Minimalist skull emblem carved on the sail */}
-          <circle cx="13.8" cy="11.7" r="1.55" fill="var(--accent-ink)" />
-          <path fill="none" stroke="var(--accent-ink)" strokeWidth="1.25" strokeLinecap="round" d="m11.5 14.2 4.6-1.3m-4.6 0 4.6 1.3" />
-          {/* Pirate galleon hull with bowsprit */}
-          <path fill="currentColor" d="M3.2 17.7h2.4l1 1.1h14.6l1.7-2.2 2.4.7-2.1 2.7-1.6 3.2a2.4 2.4 0 0 1-2.2 1.3H8.2A2.4 2.4 0 0 1 6 23.1l-2.8-5.4z" />
-          {/* Hull portholes */}
-          <circle cx="10.2" cy="21.4" r="1" fill="var(--accent-ink)" />
-          <circle cx="14" cy="21.4" r="1" fill="var(--accent-ink)" />
-          <circle cx="17.8" cy="21.4" r="1" fill="var(--accent-ink)" />
-          {/* Sea wave */}
-          <path fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" opacity=".68" d="M4.2 26.2q3.2-1.3 6.5 0t6.6 0 6.5 0" />
-        </svg>
+        <BrandLogo />
       </div>
 
       <div className="dock-group">
@@ -215,6 +207,13 @@ export function NavDock({
           tauriAvailable && <DockButton icon="back" label="返回工作区" onClick={() => onSwitchMode('live')} />
         )}
         <DockButton icon="help" label="斜杠命令清单" onClick={() => onOpenModal('help')} />
+        <DockButton
+          icon="info"
+          label={hasUpdate && latestVersion ? `发现新版本 v${latestVersion} · 点击查看` : `版本信息 (v${appVersion})`}
+          active={aboutOpen}
+          attention={hasUpdate}
+          onClick={() => onOpenModal('about')}
+        />
       </div>
     </nav>
   );

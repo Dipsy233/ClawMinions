@@ -10,13 +10,14 @@
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（155 项，按层分目录） |
+| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（186 项，按层分目录） |
 | `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
 | `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标） |
 | `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
 | `npm run pack -- --target=desktop` | Tauri 桌面端便携版（转调 `desktop/scripts/package/build-desktop.mjs`） |
 | `npm run pack -- --target=all` | `release` + `desktop` 全量 |
 | `npm run build:release` | 构建后直接调 `scripts/package/build-release.mjs` |
+| `npm run version:set -- <ver>` / `version:check` | 同步或校验 CLI / Desktop / Tauri（`package.json`、`src/shared/update.ts`、`tauri.conf.json`、`Cargo.toml` 等）版本号 |
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |
 | `npm start -- ...` | `tsx src/cli/index.ts` 开发直跑 |
 | `npm run demo -- [dir]` | 运行 `experiments/offline-demo.ts` 离线机制演示 |
@@ -30,6 +31,7 @@
 - `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行
 - `clawminions watch [runDir|latest|mock] [...]`：只读旁路观察或离线演示（不调 `preflight`）
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
+- `clawminions update [--check] [--force]`：检测 GitHub Releases (`Dipsy233/ClawMinions`) 最新版本并自动下载解压更新（`--check` 仅检测、`--force` 强制重装；设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测）
 
 常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
 

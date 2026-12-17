@@ -17,6 +17,7 @@ import { actorName, t } from './format.js';
 import type { PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
 import { renderExitReceipt } from './receipt.js';
+import { shouldAutoCheckUpdates } from '../../shared/update.js';
 
 import { findCommand, buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
 import { runSlashCommand, type InlineCommandHost } from './inline-commands.js';
@@ -355,6 +356,19 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     const unsub = store.subscribe(() => paint());
     paint();
     void source.start(store.apply, store.hydrate);
+
+    if (source.checkForUpdates && shouldAutoCheckUpdates()) {
+      void source.checkForUpdates().then(res => {
+        if (done || !res.updateAvailable || !res.latestVersion) return;
+        const zh = skin.words.lang === 'zh';
+        const notice = zh
+          ? `↑ 发现新版本 v${res.latestVersion}（当前 v${res.currentVersion}），退出后运行 clawminions update 即可更新`
+          : `↑ Update available: v${res.latestVersion} (current v${res.currentVersion}) — run "clawminions update" to update`;
+        pending.push(`  ${st.fg('done', notice)}`, '');
+        showToast(zh ? `发现新版本 v${res.latestVersion} · clawminions update` : `Update v${res.latestVersion} available`);
+        paint();
+      }).catch(() => {});
+    }
   });
 
   store.flush();
