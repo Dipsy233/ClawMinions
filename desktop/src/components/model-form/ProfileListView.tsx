@@ -4,6 +4,10 @@ import { transport } from '../../lib/transport';
 import { protocolBadgeLabel } from './draft';
 import type { ModelProfileInfo } from '../../types/bridge';
 
+export function hasSavedProfiles(profiles: ModelProfileInfo[]): boolean {
+  return profiles.length > 0;
+}
+
 /**
  * Saved profile list: local directory banner, profile cards, and the
  * switch / edit / copy / delete actions for each entry.
@@ -34,7 +38,8 @@ export function ProfileListView({
       <div className="modal-body model-mgr-body">
         {/* Local directory bar */}
         <div className="dir-banner">
-          <div className="dir-item">
+          <div className="dir-banner-head">
+            <div className="dir-item">
             <span className="dir-tag">全局</span>
             <span className="mono dir-path" title={globalModelsDir || '~/.clawminions/models'}>
               {globalModelsDir || '~/.clawminions/models'}
@@ -49,6 +54,12 @@ export function ProfileListView({
                 <Icon name="external" />
               </button>
             )}
+            </div>
+            {hasSavedProfiles(profiles) && (
+              <button type="button" className="send-pill" disabled={busy} onClick={onCreate}>
+                + 添加配置
+              </button>
+            )}
           </div>
           {projectModelsDir && (
             <div className="dir-item">
@@ -59,6 +70,7 @@ export function ProfileListView({
             </div>
           )}
         </div>
+
 
         {profiles.length === 0 ? (
           <div className="empty-profiles">

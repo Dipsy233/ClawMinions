@@ -1,5 +1,53 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './Icons';
+
+function DropdownMenu({
+  anchorRef,
+  menuRef,
+  children,
+}: {
+  anchorRef: React.RefObject<HTMLDivElement | null>;
+  menuRef: React.RefObject<HTMLDivElement | null>;
+  children: React.ReactNode;
+}) {
+  const [style, setStyle] = useState<React.CSSProperties>({ visibility: 'hidden' });
+
+  useLayoutEffect(() => {
+    const updatePosition = () => {
+      const anchor = anchorRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom - 8;
+      const above = rect.top - 8;
+      const placeAbove = below < 180 && above > below;
+      const maxHeight = Math.max(80, Math.min(240, placeAbove ? above : below));
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - rect.width - 8));
+      setStyle({
+        position: 'fixed',
+        top: placeAbove ? Math.max(8, rect.top - maxHeight - 4) : rect.bottom + 4,
+        left,
+        width: rect.width,
+        maxHeight,
+        zIndex: 110,
+      });
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
+    document.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      document.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [anchorRef]);
+
+  return createPortal(
+    <div ref={menuRef} className="dd-menu" role="listbox" style={style} data-dropdown-popup>
+      {children}
+    </div>,
+    document.body,
+  );
+}
 
 export interface SelectOption<TMeta = unknown> {
   value: string;
@@ -24,12 +72,16 @@ export function DropdownSelect({
 }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const current = options.find((o) => o.value === value);
 
   useEffect(() => {
     if (!open) return;
     const onDocDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      if (
+        wrapRef.current && !wrapRef.current.contains(e.target as Node) &&
+        menuRef.current && !menuRef.current.contains(e.target as Node)
+      ) {
         setOpen(false);
       }
     };
@@ -72,7 +124,7 @@ export function DropdownSelect({
       </button>
 
       {open && (
-        <div className="dd-menu" role="listbox">
+        <DropdownMenu anchorRef={wrapRef} menuRef={menuRef}>
           {options.map((opt) => {
             const active = opt.value === value;
             return (
@@ -96,7 +148,7 @@ export function DropdownSelect({
               </button>
             );
           })}
-        </div>
+        </DropdownMenu>
       )}
     </div>
   );
@@ -123,6 +175,7 @@ export function ComboboxInput<TMeta = unknown>({
   const [filterMode, setFilterMode] = useState(false);
   const [hiIdx, setHiIdx] = useState(0);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const filtered = useMemo(() => {
     if (!filterMode) return options;
@@ -143,7 +196,10 @@ export function ComboboxInput<TMeta = unknown>({
   useEffect(() => {
     if (!open) return;
     const onDocDown = (e: MouseEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+      if (
+        wrapRef.current && !wrapRef.current.contains(e.target as Node) &&
+        menuRef.current && !menuRef.current.contains(e.target as Node)
+      ) {
         setOpen(false);
         setFilterMode(false);
       }
@@ -214,7 +270,7 @@ export function ComboboxInput<TMeta = unknown>({
       </div>
 
       {open && (
-        <div className="dd-menu" role="listbox">
+        <DropdownMenu anchorRef={wrapRef} menuRef={menuRef}>
           {filtered.length === 0 ? (
             <div className="dd-empty">{emptyText}</div>
           ) : (
@@ -241,7 +297,7 @@ export function ComboboxInput<TMeta = unknown>({
               );
             })
           )}
-        </div>
+        </DropdownMenu>
       )}
     </div>
   );

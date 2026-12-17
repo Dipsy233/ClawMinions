@@ -92,7 +92,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 | [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 205 | 已保存配置列表与切换/编辑/复制/删除入口 |
 | [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 687 | 新建/编辑表单（基础连接、别名覆盖、全局高级选项） |
 
-**可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。
+**可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。`ProfileListView` 在已有配置和空列表状态都提供添加入口（已有配置时按钮位于目录信息首行右侧）；`node --test desktop/bridge/model-profile-add.test.mjs` 通过 SSR 验证入口。
 
 ---
 

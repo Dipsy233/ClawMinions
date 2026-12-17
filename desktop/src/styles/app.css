@@ -1198,6 +1198,18 @@ footer.foot-bar {
   border-radius: 8px;
 }
 
+.dir-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+
+.dir-banner-head .dir-item {
+  flex: 1;
+}
+
 .dir-item {
   display: flex;
   align-items: center;

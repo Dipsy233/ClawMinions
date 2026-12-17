@@ -48,7 +48,6 @@ export const CONTEXT_PRESETS: ReadonlyArray<SelectOption> = [
   { value: '32768', label: '32K (32768)' },
   { value: '65536', label: '64K (65536)' },
   { value: '128000', label: '128K (128000)' },
-  { value: '131072', label: '128K (131072)' },
   { value: '200000', label: '200K (200000)' },
   { value: '262144', label: '256K (262144)' },
   { value: '1000000', label: '1M (1000000)' },
@@ -61,6 +60,7 @@ export const MAX_TOKENS_PRESETS: ReadonlyArray<SelectOption> = [
   { value: '16384', label: '16K (16384)' },
   { value: '32768', label: '32K (32768)' },
   { value: '65536', label: '64K (65536)' },
+  { value: '128000', label: '128K (128000)' },
 ];
 
 export const FALLBACK_MODELS_BY_PROTOCOL: Record<string, ReadonlyArray<SelectOption>> = {
@@ -259,8 +259,8 @@ export function makeBlankForm(): ProfileFormDraft {
     model: '',
     description: '',
     thinkingLevel: '',
-    contextWindowTokens: '128000',
-    maxTokens: '16384',
+    contextWindowTokens: '262144',
+    maxTokens: '128000',
   });
   return {
     mode: 'create',

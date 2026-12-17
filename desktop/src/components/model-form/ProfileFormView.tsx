@@ -369,7 +369,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                       <ComboboxInput
                         value={row.contextWindowTokens}
                         options={CONTEXT_PRESETS}
-                        placeholder="如 128000 / 200000"
+                        placeholder="如 262144 / 200000"
                         mono
                         onChange={(v) => onUpdateAlias(row.uid, { contextWindowTokens: v })}
                       />
@@ -380,7 +380,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                       <ComboboxInput
                         value={row.maxTokens}
                         options={MAX_TOKENS_PRESETS}
-                        placeholder="如 8192 / 16384"
+                        placeholder="如 128000 / 16384"
                         mono
                         onChange={(v) => onUpdateAlias(row.uid, { maxTokens: v })}
                       />
