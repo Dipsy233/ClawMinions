@@ -17,7 +17,7 @@ import {
 } from './waiting.js';
 import type {
   AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
-  RuntimeOptions, RuntimePort, RuntimeResult, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
+  RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
 export { USER_CONTACT_ID } from './actor.js';
@@ -604,7 +604,12 @@ export class Runtime implements RuntimePort {
         }
       }
     }
-    assertResolvable(pending);
+    try {
+      assertResolvable(pending);
+    } catch (error) {
+      this.emitStall('wait_cycle', { detail: errorText(error), members: [...pending.keys()] });
+      throw error;
+    }
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all'): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
@@ -1023,9 +1028,16 @@ export class Runtime implements RuntimePort {
         this.changed();
         break;
       }
-      if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) { this.stop('deadlock'); break; }
+      if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups) {
+        this.emitStall('stalled', {
+          wakeup: this.deadlockWakeups,
+          maxWakeups: this.limits.maxDeadlockWakeups,
+        });
+        this.stop('stalled (no progress after deadlock wakeup)');
+        break;
+      }
       this.deadlockWakeups++;
-      this.emit({ type: 'runtime.deadlock', minionId: this.root, data: { wakeup: this.deadlockWakeups } });
+      this.emitStall('no_delivery', { wakeup: this.deadlockWakeups });
       this.enqueue('system', this.root, `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`);
       this.changed();
     }
@@ -1591,6 +1603,9 @@ export class Runtime implements RuntimePort {
         }
       }
     }
+  }
+  private emitStall(reason: RuntimeStallReason, data: JsonObject = {}): void {
+    this.emit({ type: 'runtime.deadlock', minionId: this.root || undefined, data: { reason, ...data } });
   }
   private emit(event: RuntimeEvent): void {
     try { this.options.telemetry?.emit({ timestamp: new Date().toISOString(), ...event }); }

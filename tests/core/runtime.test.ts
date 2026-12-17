@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import type { MinionSpec, Runner } from '../../src/core/types/index.js';
+import type { MinionSpec, Runner, RuntimeEvent } from '../../src/core/types/index.js';
 const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
 const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
 const spec = (name = 'root', extra: Partial<MinionSpec> = {}): MinionSpec => ({ name, instructions: 'No predefined role', model: 'custom', capabilities: grants, initialMessage: 'begin', ...extra });
@@ -99,6 +99,39 @@ test('idle sleeps without model polling; bounded deadlock wake then stop', async
   assert.equal(result.status, 'stopped');
   assert.match(result.reason ?? '', /deadlock|idle|quiescen/i);
   assert.equal(calls, 2);
+});
+
+test('deadlock diagnostics distinguish missing delivery from stalled recovery', async () => {
+  const events: RuntimeEvent[] = [];
+  const runtime = new Runtime({
+    ...opts({ run: async () => ({}) }),
+    telemetry: { emit: event => events.push(event) },
+    limits: { maxDeadlockWakeups: 1, maxTurns: 10 },
+  });
+  await runtime.start(spec());
+  const result = await runtime.run();
+  const diagnostics = events.filter(event => event.type === 'runtime.deadlock');
+  assert.deepEqual(diagnostics.map(event => event.data?.reason), ['no_delivery', 'stalled']);
+  assert.equal(diagnostics[0]?.data?.wakeup, 1);
+  assert.equal(diagnostics[1]?.data?.maxWakeups, 1);
+  assert.match(result.reason ?? '', /^stalled .*deadlock wakeup/);
+});
+
+test('cyclic waitFor configuration emits a wait_cycle diagnostic before rejecting', async () => {
+  const events: RuntimeEvent[] = [];
+  const runtime = new Runtime({
+    ...opts({ run: async () => ({}) }),
+    telemetry: { emit: event => events.push(event) },
+  });
+  const root = await runtime.start(spec());
+  const a = await runtime.spawn(root.id, spec('a', { start: 'standby', initialMessage: undefined }));
+  const b = await runtime.spawn(root.id, spec('b', { start: 'standby', initialMessage: undefined }));
+  await runtime.configure(root.id, a.id, { waitFor: [b.id] });
+  await assert.rejects(runtime.configure(root.id, b.id, { waitFor: [a.id] }), /Cyclic waitFor relationship/);
+  const cycle = events.find(event => event.type === 'runtime.deadlock' && event.data?.reason === 'wait_cycle');
+  assert.ok(cycle);
+  assert.match(String(cycle.data?.detail), /Cyclic waitFor relationship/);
+  assert.deepEqual(cycle.data?.members, [b.id, a.id]);
 });
 
 test('user clarification resumes with retained history', async () => {

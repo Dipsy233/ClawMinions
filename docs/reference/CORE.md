@@ -36,8 +36,9 @@
 | `maxTurns` | `0` | `> 0` 时限制总 wake 次数 |
 | `maxTokens` | `0` | `> 0` 时全局 KV 加权预算上限（软边界：做完当前步骤后停止） |
 | `warnTokens` | `0`（设 `maxTokens` 时默认 `80%`） | 首次达到时向活跃/等待负责人发预警（若 `root` 已放权休眠则不误唤醒 `root`），并开启尾部剩额提示 |
-| `maxDeadlockWakeups` | `1` | 全员 `idle` 且未完成时额外唤醒 `root` 次数（带最多 20 名活跃/失败成员摘要） |
+| `maxDeadlockWakeups` | `1` | 全员 `idle` 且未完成时额外唤醒 `root` 次数；`runtime.deadlock.data.reason` 区分 `no_delivery` 与最终 `stalled`（带最多 20 名活跃/失败成员摘要） |
 
 - **KV 加权**：预算将云端命中 `cachedInputTokens` 按 `0.2x` 折算，未缓存输入与输出按 `1.0x`；账本 `usage.totalTokens` 保持原始精确值。
 - **失败与回退**：Runner 返回 `error` 或 `yieldReason: 'stalled' | 'error_loop'` 时提交部分历史、置 `failed` 并仅通知直接上级（`root` 失败停止运行）。Runner 抛错则退回消息至队首（最多 3 次，超限记 `dead_letter`）。`resetHistory` 递增 `revision`、清历史与邮箱并投递短 `lesson`，抵挡旧结果写回。`retire(..., { recursive: true })` 递归裁撤整棵子树并返回未投递/进行中消息。
+- **停滞诊断**：保留兼容的 `runtime.deadlock` 事件名，但 `data.reason` 明确区分 `wait_cycle`（等待图校验拒绝闭环）、`no_delivery`（成员已停下但尚未向用户交付）和 `stalled`（恢复唤醒后仍无进展）。
 - **持久化与事件**：`persistState` 按状态变更顺序写入完整恢复快照（含 `nextId`、`nextMessage`、`mailboxes`、`claimedMessages`、`lastReplies`、`budget` 等），持久化异常触发 `runtime.persistence_error` 并停止。领取邮箱及 `drainMessages` 后，未被 history checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩历史不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首；原 `running` 成员即使已 checkpoint，也会收到续跑唤醒，避免被等待者误认完工。恢复兼容无此字段的旧快照，但无法找回旧快照中已丢失的消息；外部副作用仍可能在崩溃后重做，不保证 exactly-once。`resetHistory` 会丢弃旧的未确认消息。全量事件字段见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)。

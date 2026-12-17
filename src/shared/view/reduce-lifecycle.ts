@@ -241,8 +241,17 @@ v.status = 'stopped';
 
 export function handleRuntimeDeadlock(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.deadlockWakeups = Number(d.wakeup ?? v.deadlockWakeups + 1);
-  say('warn', phrase('evt.deadlock', { '@who': rootId(v) ?? '?', n: v.deadlockWakeups }));
+  const reason = d.reason === 'wait_cycle' || d.reason === 'stalled' ? d.reason : 'no_delivery';
+  if (reason === 'wait_cycle') {
+    say('err', phrase('evt.waitCycle', { detail: str(d.detail) }));
+    return;
+  }
+  if (reason === 'stalled') {
+    say('err', phrase('evt.stalled'));
+    return;
+  }
+  v.deadlockWakeups = Number(d.wakeup ?? v.deadlockWakeups + 1);
+  say('warn', phrase('evt.noDelivery', { '@who': rootId(v) ?? '?', n: v.deadlockWakeups }));
 }
 
 export function handleBudgetWarning(ctx: ReduceContext): void {

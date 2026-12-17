@@ -25,7 +25,7 @@
 
 | 分类 | `type` 与关键 `data` |
 | :--- | :--- |
-| 生命周期 | `runtime.start`（`goal`/`limits`/`resumedFrom?`/`continuedFromPhase?`）、`runtime.complete`（`output`）、`runtime.stop`（`reason`）、`runtime.deadlock`（`wakeup`）、`runtime.persistence_error`（`error`） |
+| 生命周期 | `runtime.start`（`goal`/`limits`/`resumedFrom?`/`continuedFromPhase?`）、`runtime.complete`（`output`）、`runtime.stop`（`reason`）、兼容事件 `runtime.deadlock`（`reason`: `wait_cycle`/`no_delivery`/`stalled`；`wakeup?`/`maxWakeups?`/`detail?`/`members?`）、`runtime.persistence_error`（`error`） |
 | 组织与预算 | `minion.spawn`（含根成员 `parentId:null`、`name`/`model`/`capabilities`/`writablePaths?`/`contacts?`/`start?`/`waitFor?`/`waitMode?`/`initialMessage?`/`instructionsPreview`）、`minion.configure`（`actorId`/`fields`）、`minion.wait`（`pending`/`mode?`）、`wait.settled`（`settledBy`/`mode`/`stillActive?`）、`minion.retire`（`actorId`/`retiredIds?`/`undelivered`/`inProgress`）、`capability.activated`（`activated`）、`budget.minions`、`budget.warning`（`used`/`warnTokens`/`maxTokens`）、`budget.tokens`（`used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`） |
 | 邮箱与用户 | `mailbox.connect`（`leftId`/`rightId`）、`mailbox.send`（`to`/`messageId`/`content`/`touchedFiles?`/`metadata?`）、`user.message`（`messageId`/`content`）、`user.question`（`question`/`mergedQuestion?`/`interrupted`）、`user.resume`（`answer`/`resumedPeers`/`recipients?`）、`user.notify`（`message`）、`history.reset`（`actorId`/`lesson`）、`mailbox.dead_letter`（`messageId`/`from`/`reason`） |
 | 成员执行 | `minion.wake`（`messages`/`concurrent`）、`minion.turn`（`durationMs`）、`minion.error`（`error`/`handedBack`）、`minion.sleep`（`durationMs`） |

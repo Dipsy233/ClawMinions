@@ -399,6 +399,10 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   // It deliberately uses existing view fields so connection and scheduling semantics stay untouched.
   const deliveryText = (view.deliveryOutput || [...view.items].reverse().find((item) => item.kind === 'deliver' && item.text.trim())?.text || '')
     .split(/\r?\n/).map((line) => line.trim()).find(Boolean)?.slice(0, 140);
+  const stallItem = view.stopReason?.startsWith('stalled')
+    ? [...view.items].reverse().find((item) => item.phrase?.k === 'evt.stalled')
+    : undefined;
+  const stallDetail = stallItem?.phrase ? renderPhrase(view, stallItem.phrase) : undefined;
   const touchedCount = new Set(allMembers.flatMap((m) => m.touchedFiles)).size;
   const peerWait = members.find((m) => view.members[m.id]?.waitState?.waitingFor.length);
   const peerWaitMember = peerWait ? view.members[peerWait.id] : undefined;
@@ -420,7 +424,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return { tone: 'done' as const, detail: `${deliveryText || '交付已生成'} · 关联 ${touchedCount} 个文件` };
     }
     if (view.status === 'stopped') {
-      return { tone: 'stopped' as const, detail: `${view.stopReason || '运行已停止'} · 可继续此运行` };
+      const reason = stallDetail || view.stopReason || '运行已停止';
+      return { tone: 'stopped' as const, detail: `${reason} · 可继续此运行` };
     }
     if (member && view.status !== 'idle') {
       return { tone: 'idle' as const, detail: memberStatusText(view, member) };

@@ -169,6 +169,7 @@ export interface RunnerResult {
   yieldReason?: string;
 }
 export interface Runner { run(context: RunnerContext): Promise<RunnerResult> }
+export type RuntimeStallReason = 'wait_cycle' | 'no_delivery' | 'stalled';
 export interface RuntimeEvent {
   type: string;
   timestamp?: string;
@@ -190,7 +191,7 @@ export interface RuntimeLimits {
   maxTurns?: number;
   /** KV-weighted token budget cap; 0 (default) means unlimited. */
   maxTokens?: number;
-  /** Extra root wakeups when all minions go idle without completing (default 1; 0 disables). */
+  /** Extra root recovery wakeups when all minions go idle without completing (default 1; 0 disables). */
   maxDeadlockWakeups?: number;
   /** One-time wrap-up notice threshold in tokens; 0 disables. Defaults to 80% of maxTokens when maxTokens > 0, else 0. */
   warnTokens?: number;
