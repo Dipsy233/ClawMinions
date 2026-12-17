@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -113,7 +113,7 @@ test('checkForUpdates handles 404 not-published, up-to-date, update-available, a
 });
 
 test('runCliUpdate handles not-published, --check, and full archive download + install via local HTTP server', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'claw-update-test-'));
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'claw-update-test-')));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   // 1. Not published yet (404)
@@ -142,11 +142,15 @@ test('runCliUpdate handles not-published, --check, and full archive download + i
   const archiveFile = join(dir, archiveName);
 
   if (isWin) {
-    execFileSync('powershell', [
-      '-NoProfile',
-      '-Command',
-      `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archiveFile}' -Force`,
-    ], { windowsHide: true });
+    try {
+      execFileSync('tar', ['-a', '-cf', archiveFile, '-C', stageDir, '.'], { windowsHide: true });
+    } catch {
+      execFileSync('powershell', [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archiveFile}' -Force`,
+      ], { windowsHide: true });
+    }
   } else {
     execFileSync('tar', ['-czf', archiveFile, '-C', stageDir, '.']);
   }

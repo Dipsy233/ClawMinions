@@ -196,15 +196,19 @@ if (!skipArchive) {
   if (process.platform === 'win32') {
     archivePath = join(releaseRoot, `${archiveBase}.zip`);
     rmSync(archivePath, { force: true });
-    execFileSync(
-      'powershell',
-      [
-        '-NoProfile',
-        '-Command',
-        `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archivePath}' -Force`,
-      ],
-      { stdio: 'inherit', windowsHide: true },
-    );
+    try {
+      execFileSync('tar', ['-a', '-cf', archivePath, '-C', stageDir, '.'], { stdio: 'inherit', windowsHide: true });
+    } catch {
+      execFileSync(
+        'powershell',
+        [
+          '-NoProfile',
+          '-Command',
+          `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${archivePath}' -Force`,
+        ],
+        { stdio: 'inherit', windowsHide: true },
+      );
+    }
   } else {
     archivePath = join(releaseRoot, `${archiveBase}.tar.gz`);
     rmSync(archivePath, { force: true });

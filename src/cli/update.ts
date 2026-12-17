@@ -87,8 +87,12 @@ async function extractArchive(archivePath: string, destDir: string, platform: No
   const lower = archivePath.toLowerCase();
   if (lower.endsWith('.zip')) {
     if (platform === 'win32') {
-      const cmd = `Expand-Archive -LiteralPath '${escapePowerShellLiteral(archivePath)}' -DestinationPath '${escapePowerShellLiteral(destDir)}' -Force`;
-      await execFileAsync('powershell', ['-NoProfile', '-Command', cmd], { windowsHide: true, timeout: 120_000 });
+      try {
+        await execFileAsync('tar', ['-xf', archivePath, '-C', destDir], { windowsHide: true, timeout: 120_000 });
+      } catch {
+        const cmd = `Expand-Archive -LiteralPath '${escapePowerShellLiteral(archivePath)}' -DestinationPath '${escapePowerShellLiteral(destDir)}' -Force`;
+        await execFileAsync('powershell', ['-NoProfile', '-Command', cmd], { windowsHide: true, timeout: 120_000 });
+      }
     } else {
       await execFileAsync('unzip', ['-o', '-q', archivePath, '-d', destDir], { timeout: 120_000 });
     }

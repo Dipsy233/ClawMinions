@@ -233,11 +233,15 @@ if (!skipArchive) {
   if (process.platform === 'win32') {
     const zipPath = join(releaseRoot, `${archiveBase}.zip`);
     rmSync(zipPath, { force: true });
-    execFileSync('powershell', [
-      '-NoProfile',
-      '-Command',
-      `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${zipPath}' -Force`,
-    ], { stdio: 'inherit', windowsHide: true });
+    try {
+      execFileSync('tar', ['-a', '-cf', zipPath, '-C', stageDir, '.'], { stdio: 'inherit', windowsHide: true });
+    } catch {
+      execFileSync('powershell', [
+        '-NoProfile',
+        '-Command',
+        `Compress-Archive -Path '${stageDir}\\*' -DestinationPath '${zipPath}' -Force`,
+      ], { stdio: 'inherit', windowsHide: true });
+    }
     process.stdout.write(`Release archive created: ${zipPath}\n`);
   } else {
     const tarPath = join(releaseRoot, `${archiveBase}.tar.gz`);
