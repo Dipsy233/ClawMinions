@@ -157,6 +157,8 @@ export interface RunnerContext {
   initialAcceptanceGate?: Readonly<AcceptanceGate> | null;
   /** Optional concise top-level workspace overview attached once on root's initial step. */
   workspaceOverview?: string;
+  /** Optional combined global/project AGENTS.md instructions injected into the shared system prompt prefix. */
+  agentsInstructions?: string;
 }
 export interface RunnerResult {
   compact?: CompactState | null;
@@ -275,6 +277,8 @@ export interface RuntimeOptions {
   touchedFiles?: (minionId: string) => string[];
   /** Optional concise top-level workspace overview injected once on root's first wake step. */
   workspaceOverview?: string;
+  /** Optional combined global/project AGENTS.md instructions injected into every minion's shared system prompt prefix. */
+  agentsInstructions?: string;
   /** If supplied, runtime persists transparent org snapshot after state changes. */
   persistState?: (state: JsonObject) => void | Promise<void>;
 }

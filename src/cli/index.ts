@@ -448,6 +448,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       createRunSession({
         clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry,
         ...(resumedFromRunId ? { resumedFromRunId } : {}),
+        ...(discoveredEnv?.agentsInstructions ? { agentsInstructions: discoveredEnv.agentsInstructions } : {}),
         ...(activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: activeLimitsConfig.runsMaxCount } : {}),
         getProtectedRunDirectories: () => [...liveSessions.values()].map(session => session.stateDirectory),
         buildCapabilitiesList,

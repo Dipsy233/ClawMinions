@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DEFAULT_COMPACT, type CompactConfig } from '../core/types/index.js';
+import { AGENTS_FILENAME } from './agents-md.js';
 import { EXAMPLE_LIMITS_TEXT, DEFAULT_LIMITS_TEMPLATE } from './limits.js';
 import { isJsonConfigFile, isRecord, readJsonOptional } from './paths.js';
 import { EXAMPLE_MODEL_PROFILE_TEXT } from './profiles.js';
@@ -66,6 +67,10 @@ export async function ensureClawHomeScaffold(
   }
   if (!existsSync(limitsPath)) {
     await writeFile(limitsPath, EXAMPLE_LIMITS_TEXT, 'utf8');
+  }
+  const agentsPath = join(globalDir, AGENTS_FILENAME);
+  if (!existsSync(agentsPath)) {
+    await writeFile(agentsPath, '', 'utf8');
   }
   if (!importedFromLocal && existingModels.length === 0) {
     await writeFile(

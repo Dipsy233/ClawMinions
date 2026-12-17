@@ -26,6 +26,7 @@ export interface RunSessionInitHost {
   onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;
   onSessionCreated(session: LiveSession): void;
   runsMaxCount?: number;
+  agentsInstructions?: string;
   getProtectedRunDirectories?: () => string[];
 }
 
@@ -108,6 +109,7 @@ export async function createRunSession(
     ...(modelHints ? { modelHints } : {}),
     ...(skillCatalog.length ? { availableSkills: skillCatalog } : {}),
     ...(workspaceOverview ? { workspaceOverview } : {}),
+    ...(host.agentsInstructions ? { agentsInstructions: host.agentsInstructions } : {}),
     touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
     persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
   };

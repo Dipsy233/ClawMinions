@@ -182,6 +182,7 @@ export class LlmRunner implements Runner {
           deferredBundles: context.deferredBundles,
           availableSkills: context.availableSkills,
           acceptanceGate: pinnedGate,
+          agentsInstructions: context.agentsInstructions,
         }),
       };
       let gateUpdate: string | undefined;

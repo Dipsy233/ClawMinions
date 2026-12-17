@@ -629,3 +629,43 @@ test('legacy .claw runtime data migrates into unified .clawminions directory and
   assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-3')));
   assert.ok(existsSync(join(workspace, '.clawminions', 'runs', 'run-1')));
 });
+
+test('dual-layer AGENTS.md defaults to empty and merges global + project + workspace instructions', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-agents-md-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'home');
+  const workspace = join(root, 'ws');
+  await mkdir(workspace, { recursive: true });
+
+  // 1. Scaffold creates empty global AGENTS.md and leaves agentsInstructions undefined.
+  await ensureClawHomeScaffold(globalDir);
+  assert.equal(await readFile(join(globalDir, 'AGENTS.md'), 'utf8'), '');
+  const emptyEnv = await loadClawEnvironment({ workspace, globalDir, scaffold: false, env: {} });
+  assert.equal(emptyEnv.agentsInstructions, undefined);
+  assert.deepEqual(emptyEnv.agentsSources, []);
+
+  // 2. Whitespace-only files remain empty.
+  await writeFile(join(globalDir, 'AGENTS.md'), '  \n\t\n', 'utf8');
+  await mkdir(join(workspace, '.clawminions'), { recursive: true });
+  await writeFile(join(workspace, '.clawminions', 'AGENTS.md'), '\n', 'utf8');
+  const blankEnv = await loadClawEnvironment({ workspace, globalDir, scaffold: false, env: {} });
+  assert.equal(blankEnv.agentsInstructions, undefined);
+  assert.deepEqual(blankEnv.agentsSources, []);
+
+  // 3. Non-empty global, project (.clawminions), and workspace root AGENTS.md merge in order.
+  await writeFile(join(globalDir, 'AGENTS.md'), 'Global rule: keep responses concise.', 'utf8');
+  await writeFile(join(workspace, '.clawminions', 'AGENTS.md'), 'Project rule: run npm run check.', 'utf8');
+  await writeFile(join(workspace, 'AGENTS.md'), 'Workspace rule: never edit dist/.', 'utf8');
+  const loaded = await loadClawEnvironment({ workspace, globalDir, scaffold: false, env: {} });
+  assert.deepEqual(loaded.agentsSources.map(s => s.scope), ['global', 'project', 'workspace']);
+  assert.ok(loaded.agentsInstructions);
+  const gIdx = loaded.agentsInstructions.indexOf('Global rule: keep responses concise.');
+  const pIdx = loaded.agentsInstructions.indexOf('Project rule: run npm run check.');
+  const wIdx = loaded.agentsInstructions.indexOf('Workspace rule: never edit dist/.');
+  assert.ok(gIdx >= 0 && pIdx > gIdx && wIdx > pIdx);
+
+  // 4. Deduplicate when globalDir === projectDir.
+  const sameRoot = join(workspace, '.clawminions');
+  const deduped = await loadClawEnvironment({ workspace, globalDir: sameRoot, scaffold: false, env: {} });
+  assert.deepEqual(deduped.agentsSources.map(s => s.scope), ['global', 'workspace']);
+});

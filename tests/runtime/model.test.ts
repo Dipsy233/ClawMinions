@@ -1871,5 +1871,83 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
   assert.match(wakeTails[1]!, /finished/);
 });
 
+test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix when present and omit when empty', async () => {
+  const withoutAgents = buildSystemPrompt({
+    minion: { id: 'm0', name: 'root', instructions: 'Do task', model: 'm', capabilities: [], status: 'running', history: [] },
+    workspace: '/ws',
+    capabilities: [],
+  });
+  assert.doesNotMatch(withoutAgents, /AGENTS\.md/);
+
+  const blankAgents = buildSystemPrompt({
+    minion: { id: 'm0', name: 'root', instructions: 'Do task', model: 'm', capabilities: [], status: 'running', history: [] },
+    workspace: '/ws',
+    capabilities: [],
+    agentsInstructions: '   \n\t  ',
+  });
+  assert.equal(blankAgents, withoutAgents);
+
+  const seenSystems: string[] = [];
+  let rootSteps = 0;
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = String(req.messages[0]?.content ?? '');
+      seenSystems.push(sys);
+      if (sys.includes('Current actor: root')) {
+        rootSteps++;
+        if (rootSteps === 1) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [{
+                id: 'sp1',
+                name: 'spawn',
+                arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'Work', capabilities: [], initialMessage: 'go' }),
+              }],
+            },
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+          };
+        }
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{
+              id: 'u1',
+              name: 'send',
+              arguments: JSON.stringify({ to: 'user', content: 'done', yield: true }),
+            }],
+          },
+          usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+        };
+      }
+      return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+    },
+  };
+  const caps = createOrgCapabilities();
+  const rt = new Runtime({
+    workspace: process.cwd(),
+    capabilities: caps,
+    runner: new LlmRunner(adapter),
+    agentsInstructions: '[AGENTS.md (global: /home/.clawminions/AGENTS.md)]\nAlways verify.',
+  });
+  await rt.start({
+    name: 'root',
+    model: 'm',
+    instructions: 'Coordinate',
+    capabilities: caps.map(c => ({ name: c.name, delegable: true })),
+  });
+  const res = await rt.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(seenSystems.length, 3);
+  for (const sys of seenSystems) {
+    const agentsIdx = sys.indexOf('Instructions (AGENTS.md):');
+    const actorIdx = sys.indexOf('Current actor:');
+    assert.ok(agentsIdx > 0 && actorIdx > agentsIdx, 'AGENTS.md must appear in shared prefix before per-member identity');
+    assert.match(sys, /Always verify\./);
+  }
+});
+
 
 

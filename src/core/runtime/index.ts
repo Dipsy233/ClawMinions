@@ -1163,6 +1163,7 @@ export class Runtime implements RuntimePort {
         },
         ...(actor.systemGate !== undefined ? { initialAcceptanceGate: actor.systemGate } : {}),
         ...(id === this.root && this.options.workspaceOverview ? { workspaceOverview: this.options.workspaceOverview } : {}),
+        ...(this.options.agentsInstructions ? { agentsInstructions: this.options.agentsInstructions } : {}),
         invoke: async (name: string, args: JsonObject): Promise<unknown> => {
           controller.signal.throwIfAborted();
           if (name !== 'org.ask_user' || this.phase !== 'waiting') this.assertRunning();

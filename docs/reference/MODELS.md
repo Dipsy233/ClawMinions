@@ -31,7 +31,7 @@
 构造：`new LlmRunner(adapter, { compact?, maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps?, maxReadConcurrency = 8 })`（支持 `setCompactConfig`）。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
-   - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态（`acceptanceGate` 虽在签名中但由 `buildStepContext` 处理，不进 `messages[0]`）。
+   - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态（`acceptanceGate` 虽在签名中但由 `buildStepContext` 处理，不进 `messages[0]`）。
    - `buildStepContext` 仅在变化时于 wire 尾部追加门禁变更、一次性 `workspaceOverview`、团队状态、容额与低预算警告；中途 `drainMessages()` 不破坏同 wake 推理签名重放边界。
 2. **折叠与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存。同 wake 重复只读大结果以原调用 ID 引用精简；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。
 3. **有界只读并发 + 写屏障**：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回。每步后调 `checkpoint()`。

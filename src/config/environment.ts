@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { discoverSkills, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import { DEFAULT_COMPACT, type CompactConfig, type JsonObject } from '../core/types/index.js';
 import type { RecentRunSummary } from './types.js';
+import { loadAgentsInstructions, type AgentsInstructionSource } from './agents-md.js';
 import type { DiscoveredMcpEntry, DiscoveredPlugin } from './extensions.js';
 import { discoverMcpServers, discoverPlugins } from './extensions.js';
 import { loadMergedLimits } from './limits.js';
@@ -26,6 +27,8 @@ export interface DiscoveredEnvironment {
   plugins: DiscoveredPlugin[];
   mcpServers: DiscoveredMcpEntry[];
   skills: DiscoveredSkill[];
+  agentsInstructions?: string;
+  agentsSources: AgentsInstructionSource[];
   warnings: string[];
 }
 
@@ -46,7 +49,7 @@ export async function loadClawEnvironment(options: {
   }
 
   const { settings, activeProfileTargetDir } = await loadMergedSettings({ globalDir, projectDir });
-  const [compact, modelsRes, limitsRes, plugins, mcpRes, skillsRes] = await Promise.all([
+  const [compact, modelsRes, limitsRes, plugins, mcpRes, skillsRes, agentsRes] = await Promise.all([
     loadCompact(globalDir, projectDir),
     discoverModelProfiles({ globalDir, projectDir, env }),
     loadMergedLimits({ globalDir, projectDir }),
@@ -57,6 +60,7 @@ export async function loadClawEnvironment(options: {
       projectDir: join(projectDir, 'skills'),
       disabledSkills: settings.disabledSkills,
     }),
+    loadAgentsInstructions({ globalDir, projectDir, workspace: options.workspace }),
   ]);
 
   const wantedId = options.requestedProfileId?.trim() || settings.activeModelProfile;
@@ -82,6 +86,8 @@ export async function loadClawEnvironment(options: {
     plugins,
     mcpServers: mcpRes.servers,
     skills: skillsRes.skills,
+    ...(agentsRes.content ? { agentsInstructions: agentsRes.content } : {}),
+    agentsSources: agentsRes.sources,
     warnings: [...modelsRes.warnings, ...limitsRes.warnings, ...mcpRes.warnings, ...skillsRes.warnings],
   };
 }
