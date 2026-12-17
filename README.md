@@ -6,7 +6,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**ClawMinions** is a lightweight, dynamically delegated multi-agent orchestration runtime and interactive CLI built with **TypeScript / Node.js 22+** (`v0.1.0`, **zero third-party runtime dependencies**).
+**ClawMinions** is a lightweight, dynamically delegated multi-agent orchestration runtime and interactive CLI built with **TypeScript / Node.js 22+** (`v0.2.0`, **zero third-party runtime dependencies**).
 
 Give a goal to the initial entry node (Root Minion / First Mate), and it decides at runtime whether to handle the task directly or assemble a crew—assigning model aliases, `writablePaths` write boundaries, and objective `AcceptanceGate` checks while executing concurrently via an event-driven mailbox.
 

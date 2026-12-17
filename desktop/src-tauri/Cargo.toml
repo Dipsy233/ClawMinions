@@ -1,6 +1,6 @@
 [package]
 name = "clawminions-desktop"
-version = "0.1.0"
+version = "0.2.0"
 description = "ClawMinions Desktop Frontend (Tauri v2)"
 authors = ["Dipsy233"]
 edition = "2021"

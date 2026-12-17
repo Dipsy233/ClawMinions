@@ -2,9 +2,16 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x` / `v0.1.x`）。
 
-## Unreleased
+## 0.2.0 (2026-12-17)
 
-- **仓库结构重整（面向后续接手的 Agent 与贡献者）**：
+- **版本更新检测与品牌标识升级**：
+  - 新增 `clawminions update [--check] [--force]` CLI 命令、TUI 启动自动检测与 `/update` 斜杠命令，以及桌面端 `AboutModal` 版本信息与一键更新入口；
+  - 新增统一版本同步脚本 `scripts/package/set-version.mjs`（`npm run version:set` / `npm run version:check`）及 Tag 触发的 GitHub Releases 自动构建工作流（`.github/workflows/release.yml`）；
+  - 更新桌面端品牌图标（`BrandLogo` 与 `src-tauri/icons`）。
+- **Tauri v2 桌面协同工作台完善**：
+  - 完善实时团队活动折叠、交付真实测试命令证据、房间专注状态、断连重连恢复门禁与目录分组多会话切换；
+  - 优化模型配置表单下拉 Portal 与已有列表中添加配置入口。
+- **运行时与仓库结构重整（面向后续接手的 Agent 与贡献者）**：
   - **抽出前端无关视图层 `src/shared/view/`**：`RunView`、`reduce*`、`Store`、`state.json` 水合从 `src/tui/model|adapter|state` 上提。此前桌面端只能通过 `@claw-tui/model/view-model` 等深路径引用终端前端内部文件，改一次 TUI 内部结构就会编译失败；现在 `src/tui/` 与 `desktop/` 统一从 `src/shared/view/index.ts` 导入（桌面端经 `@claw-view` 别名），边界单向且可校验；
   - **`src/shared/` 纳入文档体系**：新增 [docs/reference/SHARED.md](docs/reference/SHARED.md) 登记 `jsonc`/`workspace-paths`/`run-locator`/`plugin-entry` 与视图层职责，并在实现契约中新增第 4 条红线；
   - **新增桌面端代码结构文档 [docs/reference/DESKTOP.md](docs/reference/DESKTOP.md)**：三进程链路、NDJSON 协议、前端文件分层与别名边界（此前 11k 行桌面端只有面向用户的 README）；

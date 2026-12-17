@@ -495,7 +495,7 @@ async function boot() {
           : [];
 
       return {
-        appVersion: bridge.appVersion ?? claw.APP_VERSION ?? '0.1.0',
+        appVersion: bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0',
         repoUrl: claw.GITHUB_REPO_URL ?? 'https://github.com/Dipsy233/ClawMinions',
         workspace: bridge.workspace,
         projectName: basename(bridge.workspace) || bridge.workspace,
@@ -897,7 +897,7 @@ async function boot() {
             case 'checkForUpdates': {
               const currentVersion = typeof params.currentVersion === 'string' && params.currentVersion.trim()
                 ? params.currentVersion.trim()
-                : (bridge.appVersion ?? claw.APP_VERSION ?? '0.1.0');
+                : (bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0');
               if (typeof claw.checkForUpdates === 'function') {
                 result = await claw.checkForUpdates({ currentVersion });
               } else if (bridge.checkForUpdates) {
