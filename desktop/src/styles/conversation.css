@@ -156,13 +156,31 @@
 .team-members-strip,
 .chat-search-bar,
 .ask-banner,
-.profile-detail {
+.profile-detail,
+.focus-strip {
   flex-shrink: 0;
   border-bottom: 1px solid var(--line);
   padding: 7px var(--gutter);
   color: var(--mute);
   font-size: 13px;
 }
+
+.focus-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  background: color-mix(in srgb, var(--bar) 72%, var(--paper));
+}
+.focus-strip strong { flex-shrink: 0; color: var(--fg); font-size: 12px; }
+.focus-strip .focus-detail { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.focus-strip .focus-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--dim); }
+.focus-strip.working .focus-dot { background: var(--g); box-shadow: 0 0 0 3px color-mix(in srgb, var(--g) 18%, transparent); }
+.focus-strip.waiting .focus-dot { background: var(--y); }
+.focus-strip.done .focus-dot { background: var(--b2); }
+.focus-strip.stopped .focus-dot { background: var(--r); }
+.focus-strip .focus-action { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--accent-line); border-radius: 5px; color: var(--accent); font-size: 12px; }
+.focus-strip .focus-action:hover { background: var(--accent-soft); }
 
 .team-members-strip {
   gap: 3px;

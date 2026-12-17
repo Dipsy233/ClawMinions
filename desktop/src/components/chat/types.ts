@@ -79,8 +79,11 @@ export interface RoomMember {
 export interface Conversation {
   name: string;
   subtitle: string;
-  avatar: React.ReactNode;
+  /** Short explanation of the current work state, shown above the history. */
+  statusDetail?: string;
+  statusTone?: 'working' | 'waiting' | 'done' | 'idle' | 'stopped';
   members: RoomMember[];
+  avatar: React.ReactNode;
   profile?: React.ReactNode;
   pending?: string;
   answering: boolean;

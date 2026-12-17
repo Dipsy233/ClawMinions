@@ -100,6 +100,14 @@ export function RoomShell(props: RoomShellProps) {
         <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => searchOpen ? onCloseSearch() : onOpenSearch()}><Icon name="search" /></button>
       </div>
     </div>
+    {data.statusDetail && <div className={`focus-strip ${data.statusTone ?? 'idle'}`} role="status">
+      <span className="focus-dot" aria-hidden="true" />
+      <strong>{data.statusTone === 'working' ? '工作中' : data.statusTone === 'waiting' ? '等待中' : data.statusTone === 'done' ? '已完成' : data.statusTone === 'stopped' ? '已停止' : '待命'}</strong>
+      <span className="focus-detail" title={data.statusDetail}>{data.statusDetail}</span>
+      {data.statusTone === 'waiting' && pending && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
+      {data.statusTone === 'waiting' && !pending && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看团队</button>}
+      {data.statusTone === 'done' && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>继续</button>}
+    </div>}
     {overviewExpanded && members.length > 1 && <div className="team-overview" aria-label="团队运行概览">
       <div className="overview-summary"><strong>{active.length} 位成员</strong><span>{disconnected ? '连接已断开，以下是最后收到的状态' : Object.entries(counts).map(([label, count]) => `${count} ${label}`).join(' · ')}</span></div>
       <div className="overview-members">{members.map(m => <button key={m.id} className={m.retired ? 'gone' : ''} onClick={() => onSelectRoom(m.room)}>

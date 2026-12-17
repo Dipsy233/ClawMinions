@@ -395,6 +395,39 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     </>
   );
 
+  // The focus strip turns the current run into one sentence: actor + activity or wait reason.
+  // It deliberately uses existing view fields so connection and scheduling semantics stay untouched.
+  const deliveryText = (view.deliveryOutput || [...view.items].reverse().find((item) => item.kind === 'deliver' && item.text.trim())?.text || '')
+    .split(/\r?\n/).map((line) => line.trim()).find(Boolean)?.slice(0, 140);
+  const touchedCount = new Set(allMembers.flatMap((m) => m.touchedFiles)).size;
+  const peerWait = members.find((m) => view.members[m.id]?.waitState?.waitingFor.length);
+  const peerWaitMember = peerWait ? view.members[peerWait.id] : undefined;
+  const peerWaitTargets = peerWaitMember?.waitState?.waitingFor.map((id) => actorLabel(view, id)).join('、');
+  const focus = (() => {
+    if (pending) return { tone: 'waiting' as const, detail: `${asker} 等待你的回答` };
+    if (peerWait && peerWaitTargets) {
+      const modeLabel = peerWaitMember?.waitState?.mode === 'all' ? '全部反馈' : '任一反馈';
+      return { tone: 'waiting' as const, detail: `${peerWait.name} 正在等待 ${peerWaitTargets} 的${modeLabel}` };
+    }
+    if (workers.length) {
+      const activity = workers.slice(0, 2).map((worker) => {
+        const member = view.members[worker.id];
+        return `${worker.name}：${member ? memberStatusText(view, member) : worker.activity}`;
+      }).join(' · ');
+      return { tone: 'working' as const, detail: activity };
+    }
+    if (view.status === 'completed') {
+      return { tone: 'done' as const, detail: `${deliveryText || '交付已生成'} · 关联 ${touchedCount} 个文件` };
+    }
+    if (view.status === 'stopped') {
+      return { tone: 'stopped' as const, detail: `${view.stopReason || '运行已停止'} · 可继续此运行` };
+    }
+    if (member && view.status !== 'idle') {
+      return { tone: 'idle' as const, detail: memberStatusText(view, member) };
+    }
+    return undefined;
+  })();
+
   // Running think/act items already appear in the team feed. Only supplement missing feedback.
   const feedback = group && tracesEnabled && !searchQuery.trim()
     ? workers.filter((worker) => (!teamMemberFilter || teamMemberFilter === worker.id) &&
@@ -506,6 +539,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
       : group ? `${members.length} 名成员 · ${workers.length} 人工作中`
         : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
+    statusDetail: focus?.detail,
+    statusTone: focus?.tone,
     avatar: isMemberRoom ? <Avatar face={visual.face} cls={visual.cls} dim={visual.dimmed} />
       : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,
