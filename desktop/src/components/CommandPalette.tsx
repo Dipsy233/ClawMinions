@@ -10,15 +10,15 @@ export function CommandPalette({ sessions, groups, onClose, onCommand, onSelect 
   groups: WorkspaceRunGroup[];
   onClose: () => void;
   onCommand: (value: string) => void;
-  onSelect: (workspace: string, id: string) => void;
+  onSelect: (workspace: string, id: string, sessionKey?: string) => void;
 }) {
   const [query, setQuery] = useState('');
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const needle = query.trim().toLowerCase();
   const rows = sessions ? groups.flatMap(group => group.runs.map(run => ({
-    title: run.goal || run.runId, detail: `${group.name} · ${run.runId}`, key: `${group.workspace}/${run.runId}`,
-    run: () => onSelect(group.workspace, run.runId),
+    title: run.goal || run.runId, detail: `${group.name} · ${run.runId}`, key: run.sessionKey || `${group.workspace}/${run.runId}`,
+    run: () => onSelect(group.workspace, run.runId, run.sessionKey),
   }))) : DESKTOP_SLASH_COMMANDS.map(command => ({
     title: `/${command.name}`, detail: command.desc, key: command.name,
     run: () => onCommand(`/${command.name}`),

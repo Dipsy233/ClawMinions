@@ -28,9 +28,11 @@ export interface UseChatActionsOptions {
   syncAllModelsOnProfileSwitch: boolean;
   bridgeSession: React.MutableRefObject<BridgeSession>;
   activeRunIdRef: React.MutableRefObject<string>;
+  activeSessionKeyRef: React.MutableRefObject<string>;
+  activeWorkspaceKeyRef: React.MutableRefObject<string>;
   snapshotLoadSeqRef: React.MutableRefObject<number>;
   viewRef: React.MutableRefObject<RunView>;
-  setFocusedRunId: (id: string) => void;
+  setFocusedSession: (runId: string, sessionKey?: string) => void;
   scheduleViewFlush: () => void;
   setTaskError: (msg: string) => void;
   setModal: (k: ModalKind) => void;
@@ -40,12 +42,16 @@ export interface UseChatActionsOptions {
   setLimits: React.Dispatch<React.SetStateAction<LimitsConfig>>;
   setResources: (res: ResourceStatusSummary | null) => void;
   setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
-  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string) => void;
-  syncRunSubscription: (runId: string | null, sinceSeq?: number) => void;
+  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string, fallbackSessionKey?: string) => void;
+  syncRunSubscription: (
+    runId: string | null,
+    sinceSeq?: number,
+    options?: { sessionKey?: string | null; workspaceKey?: string | null },
+  ) => void;
   resetLiveView: () => void;
   refreshWorkspaceGroups: () => Promise<void>;
   handleNewSession: () => Promise<void>;
-  handleResumeRun: (runIdOrDir: string) => Promise<void>;
+  handleResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   handlePickWorkspace: () => Promise<void>;
   handleToggleSessions: () => void;
   toggleRail: () => void;
@@ -73,9 +79,11 @@ export function useChatActions(opts: UseChatActionsOptions) {
     syncAllModelsOnProfileSwitch,
     bridgeSession,
     activeRunIdRef,
+    activeSessionKeyRef,
+    activeWorkspaceKeyRef,
     snapshotLoadSeqRef,
     viewRef,
-    setFocusedRunId,
+    setFocusedSession,
     scheduleViewFlush,
     setTaskError,
     setModal,
@@ -102,13 +110,24 @@ export function useChatActions(opts: UseChatActionsOptions) {
   } = opts;
 
   const hydrateFreshRun = useCallback(
-    async (createdId: string, loadSeq: number) => {
-      setFocusedRunId(createdId);
+    async (createdId: string, loadSeq: number, createdSessionKey?: string, createdWorkspaceKey?: string) => {
+      const targetWorkspaceKey = createdWorkspaceKey || activeWorkspaceKeyRef.current || undefined;
+      const targetSessionKey = createdSessionKey?.trim() || '';
+      setFocusedSession(createdId, targetSessionKey);
       try {
-        const snap = await transport.getRunSnapshot(createdId);
-        if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-          applyRunSnapshot(snap, createdId);
-          syncRunSubscription(snap.runId || createdId, snap.lastSeq);
+        const snap = await transport.getRunSnapshot(createdId, {
+          sessionKey: targetSessionKey || undefined,
+          workspaceKey: targetWorkspaceKey,
+        });
+        const stillFocused = targetSessionKey
+          ? activeSessionKeyRef.current === targetSessionKey || activeRunIdRef.current === createdId
+          : activeRunIdRef.current === createdId;
+        if (loadSeq === snapshotLoadSeqRef.current && stillFocused) {
+          applyRunSnapshot(snap, createdId, targetSessionKey);
+          syncRunSubscription(snap.runId || createdId, snap.lastSeq, {
+            sessionKey: snap.sessionKey || targetSessionKey || undefined,
+            workspaceKey: snap.workspaceKey || targetWorkspaceKey,
+          });
         }
       } catch {
         if (loadSeq === snapshotLoadSeqRef.current && !viewRef.current.runId) {
@@ -116,11 +135,24 @@ export function useChatActions(opts: UseChatActionsOptions) {
           scheduleViewFlush();
         }
         if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-          syncRunSubscription(createdId);
+          syncRunSubscription(createdId, undefined, {
+            sessionKey: targetSessionKey || undefined,
+            workspaceKey: targetWorkspaceKey,
+          });
         }
       }
     },
-    [activeRunIdRef, applyRunSnapshot, scheduleViewFlush, setFocusedRunId, snapshotLoadSeqRef, syncRunSubscription, viewRef],
+    [
+      activeRunIdRef,
+      activeSessionKeyRef,
+      activeWorkspaceKeyRef,
+      applyRunSnapshot,
+      scheduleViewFlush,
+      setFocusedSession,
+      snapshotLoadSeqRef,
+      syncRunSubscription,
+      viewRef,
+    ],
   );
 
   const handleSubmitLiveInput = useCallback(
@@ -130,19 +162,29 @@ export function useChatActions(opts: UseChatActionsOptions) {
         setTaskError('');
         const currentView = viewRef.current;
         const targetRunId = activeRunIdRef.current || currentView.runId || undefined;
+        const targetSessionKey = activeSessionKeyRef.current || undefined;
+        const targetWorkspaceKey = activeWorkspaceKeyRef.current || undefined;
         if (currentView.status === 'idle' || !targetRunId) {
           const loadSeq = ++snapshotLoadSeqRef.current;
-          const res = await transport.startGoal(text, { detached: true });
+          const res = await transport.startGoal(text, {
+            detached: true,
+            workspaceKey: targetWorkspaceKey,
+          });
           const createdId = res?.runId?.trim();
           if (createdId && loadSeq === snapshotLoadSeqRef.current) {
-            await hydrateFreshRun(createdId, loadSeq);
+            await hydrateFreshRun(createdId, loadSeq, res?.sessionKey, res?.workspaceKey);
           }
         } else if (currentView.status === 'running') {
-          await transport.sendFromUser(text, targetId, targetRunId);
+          await transport.sendFromUser(text, targetId, targetRunId, {
+            sessionKey: targetSessionKey,
+            workspaceKey: targetWorkspaceKey,
+          });
         } else {
           await transport.continueRun(text, {
             targetId,
             runId: targetRunId,
+            sessionKey: targetSessionKey,
+            workspaceKey: targetWorkspaceKey,
             ...(targetId ? { onlyTarget: true } : {}),
           });
         }
@@ -152,7 +194,17 @@ export function useChatActions(opts: UseChatActionsOptions) {
         return false;
       }
     },
-    [activeRunIdRef, bridgeSession, hydrateFreshRun, setTaskError, showToast, snapshotLoadSeqRef, viewRef],
+    [
+      activeRunIdRef,
+      activeSessionKeyRef,
+      activeWorkspaceKeyRef,
+      bridgeSession,
+      hydrateFreshRun,
+      setTaskError,
+      showToast,
+      snapshotLoadSeqRef,
+      viewRef,
+    ],
   );
 
   const handleReplyLiveQuestion = useCallback(
@@ -160,25 +212,31 @@ export function useChatActions(opts: UseChatActionsOptions) {
       try {
         bridgeSession.current.assertReady();
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-        await transport.replyQuestion(answer, targetRunId);
+        await transport.replyQuestion(answer, targetRunId, {
+          sessionKey: activeSessionKeyRef.current || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         return true;
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
         return false;
       }
     },
-    [activeRunIdRef, bridgeSession, showToast, viewRef],
+    [activeRunIdRef, activeSessionKeyRef, activeWorkspaceKeyRef, bridgeSession, showToast, viewRef],
   );
 
   const handleStopLiveRun = useCallback(async () => {
     try {
       const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      await transport.stopRun('Stopped by user', targetRunId);
+      await transport.stopRun('Stopped by user', targetRunId, {
+        sessionKey: activeSessionKeyRef.current || undefined,
+        workspaceKey: activeWorkspaceKeyRef.current || undefined,
+      });
       showToast('已发送合作式停止请求');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [activeRunIdRef, showToast, viewRef]);
+  }, [activeRunIdRef, activeSessionKeyRef, activeWorkspaceKeyRef, showToast, viewRef]);
 
   const resolveCurrentCompactTarget = useCallback((): string | undefined => {
     const v = viewRef.current;
@@ -196,14 +254,17 @@ export function useChatActions(opts: UseChatActionsOptions) {
     async (targetId: string) => {
       try {
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-        const res = await transport.stopMinion(targetId, 'Stopped by user', targetRunId);
+        const res = await transport.stopMinion(targetId, 'Stopped by user', targetRunId, {
+          sessionKey: activeSessionKeyRef.current || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         const label = actorLabel(viewRef.current, res.minionId || targetId);
         showToast(res.wasRunning ? `已请求停止 ${label}` : `${label} 当前未在运行`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeRunIdRef, showToast, viewRef],
+    [activeRunIdRef, activeSessionKeyRef, activeWorkspaceKeyRef, showToast, viewRef],
   );
 
   const handleRetryMinion = useCallback(
@@ -212,13 +273,16 @@ export function useChatActions(opts: UseChatActionsOptions) {
         bridgeSession.current.assertReady();
         setTaskError('');
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-        const res = await transport.retryMinion(targetId, targetRunId);
+        const res = await transport.retryMinion(targetId, targetRunId, {
+          sessionKey: activeSessionKeyRef.current || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         showToast(`已原地重试 ${actorLabel(viewRef.current, res.minionId || targetId)}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeRunIdRef, bridgeSession, setTaskError, showToast, viewRef],
+    [activeRunIdRef, activeSessionKeyRef, activeWorkspaceKeyRef, bridgeSession, setTaskError, showToast, viewRef],
   );
 
   const handleCompactMinion = useCallback(
@@ -231,7 +295,12 @@ export function useChatActions(opts: UseChatActionsOptions) {
           showToast('当前会话尚无可压缩的成员', true);
           return;
         }
-        const res = await transport.compactMinion(resolved, { runId: targetRunId, resumeAfter });
+        const res = await transport.compactMinion(resolved, {
+          runId: targetRunId,
+          resumeAfter,
+          sessionKey: activeSessionKeyRef.current || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         const label = actorLabel(viewRef.current, res.minionId || resolved);
         if (res.applied) {
           const delta =
@@ -248,7 +317,15 @@ export function useChatActions(opts: UseChatActionsOptions) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeRunIdRef, bridgeSession, resolveCurrentCompactTarget, showToast, viewRef],
+    [
+      activeRunIdRef,
+      activeSessionKeyRef,
+      activeWorkspaceKeyRef,
+      bridgeSession,
+      resolveCurrentCompactTarget,
+      showToast,
+      viewRef,
+    ],
   );
 
   const handleSwitchProfile = useCallback(
@@ -313,14 +390,17 @@ export function useChatActions(opts: UseChatActionsOptions) {
     async (outputPath?: string) => {
       try {
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-        const res = await transport.exportTraceReport(outputPath, targetRunId);
+        const res = await transport.exportTraceReport(outputPath, targetRunId, {
+          sessionKey: activeSessionKeyRef.current || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         showToast(`轨迹报告已导出：${res.path}`);
         await transport.openPathExternal(res.path);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [activeRunIdRef, showToast, viewRef],
+    [activeRunIdRef, activeSessionKeyRef, activeWorkspaceKeyRef, showToast, viewRef],
   );
 
   const handleRunSlashCommand = useCallback(
@@ -407,10 +487,13 @@ export function useChatActions(opts: UseChatActionsOptions) {
                 bridgeSession.current.assertReady();
                 const loadSeq = ++snapshotLoadSeqRef.current;
                 resetLiveView();
-                const res = await transport.startGoal(arg, { detached: true });
+                const res = await transport.startGoal(arg, {
+                  detached: true,
+                  workspaceKey: activeWorkspaceKeyRef.current || undefined,
+                });
                 const createdId = res?.runId?.trim();
                 if (createdId && loadSeq === snapshotLoadSeqRef.current) {
-                  await hydrateFreshRun(createdId, loadSeq);
+                  await hydrateFreshRun(createdId, loadSeq, res?.sessionKey, res?.workspaceKey);
                 }
                 void refreshWorkspaceGroups();
               } catch (err) {
@@ -423,7 +506,10 @@ export function useChatActions(opts: UseChatActionsOptions) {
           case 'resume':
             if (!arg) {
               if (tauriAvailable) {
-                void transport.listRecentRuns().then((r) => setRecentRuns(r)).catch(() => {});
+                void transport
+                  .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
+                  .then((r) => setRecentRuns(r))
+                  .catch(() => {});
               }
               setModal('runs');
             } else {
@@ -547,6 +633,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       showToast(`未知命令 /${head}，输入 /help 查看所有可用命令`, true);
     },
     [
+      activeWorkspaceKeyRef,
       autoPickLivePreviewFile,
       bridgeSession,
       handleCompactMinion,
@@ -555,6 +642,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       handlePickWorkspace,
       handleReloadResources,
       handleResumeRun,
+      handleRetryMinion,
       handleStopLiveRun,
       handleSubmitLiveInput,
       handleSwitchMode,
@@ -569,6 +657,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       pluginCommands,
       refreshWorkspaceGroups,
       resetLiveView,
+      resolveCurrentCompactTarget,
       runUpdateCheck,
       selectedFilePath,
       setDrawerTab,

@@ -61,7 +61,20 @@ export function sanitizeSessionSnapshot(frame) {
     if (!id) return [];
     return [{ id, name: displayName(member.name) ?? id, status: safeRunStatus(member.status) }];
   });
-  return { type: 'session_snapshot', runId: frame.runId === '' ? '' : (stateLabel(frame.runId, 128) ?? ''), status: safeRunStatus(frame.status), members };
+  const wsKey = typeof frame.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(frame.workspaceKey.trim())
+    ? frame.workspaceKey.trim()
+    : null;
+  const sk = typeof frame.sessionKey === 'string' && SESSION_KEY_RE.test(frame.sessionKey.trim())
+    ? frame.sessionKey.trim()
+    : null;
+  return {
+    type: 'session_snapshot',
+    runId: frame.runId === '' ? '' : (stateLabel(frame.runId, 128) ?? ''),
+    ...(wsKey ? { workspaceKey: wsKey } : {}),
+    ...(sk ? { sessionKey: sk } : {}),
+    status: safeRunStatus(frame.status),
+    members,
+  };
 }
 export function sanitizeFrame(frame) {
   if (!frame || !['ready', 'models_updated', 'runs_updated', 'run_deleted', 'event', 'events', 'events_batch', 'session_snapshot', 'session_reset', 'background_runs', 'bridge_error'].includes(frame.type)) return null;
@@ -86,19 +99,68 @@ export async function validateArtifactPath(workspace, path) {
 }
 
 const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const WORKSPACE_KEY_RE = /^ws_[0-9a-f]{16}$/;
+const SESSION_KEY_RE = /^(ws_[0-9a-f]{16})__([a-zA-Z0-9._-]+)$/;
+const FORBIDDEN_WORKSPACE_KEYS = new Set(['workspace', 'workspaces', 'runDir', 'outputPath', 'directory']);
 const GLOBAL_STREAM_TYPES = new Set(['runs_updated', 'models_updated', 'background_runs', 'run_deleted']);
 const SESSION_STREAM_TYPES = new Set(['event', 'events', 'events_batch', 'session_snapshot']);
-const extractFrameRunId = (frame, explicitRunId) => {
-  if (typeof explicitRunId === 'string' && explicitRunId.trim()) return explicitRunId.trim();
-  if (!frame || typeof frame !== 'object') return null;
-  if (typeof frame.runId === 'string' && frame.runId.trim()) return frame.runId.trim();
-  if (typeof frame.event?.runId === 'string' && frame.event.runId.trim()) return frame.event.runId.trim();
-  if (Array.isArray(frame.events)) {
-    for (const ev of frame.events) {
-      if (typeof ev?.runId === 'string' && ev.runId.trim()) return ev.runId.trim();
+const parseSessionKey = (value) => {
+  if (typeof value !== 'string') return null;
+  const m = value.trim().match(SESSION_KEY_RE);
+  if (!m || m[2] === '.' || m[2] === '..') return null;
+  return { workspaceKey: m[1], runId: m[2] };
+};
+const extractFrameIdentity = (frame, targetRef) => {
+  let runId = null;
+  let sessionKey = null;
+  let workspaceKey = null;
+  if (typeof targetRef === 'string' && targetRef.trim()) {
+    const parsed = parseSessionKey(targetRef);
+    if (parsed) {
+      sessionKey = targetRef.trim();
+      workspaceKey = parsed.workspaceKey;
+      runId = parsed.runId;
+    } else {
+      runId = targetRef.trim();
+    }
+  } else if (targetRef && typeof targetRef === 'object') {
+    if (typeof targetRef.sessionKey === 'string' && parseSessionKey(targetRef.sessionKey)) {
+      sessionKey = targetRef.sessionKey.trim();
+      const parsed = parseSessionKey(sessionKey);
+      workspaceKey = parsed.workspaceKey;
+      runId = parsed.runId;
+    }
+    if (!workspaceKey && typeof targetRef.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(targetRef.workspaceKey.trim())) {
+      workspaceKey = targetRef.workspaceKey.trim();
+    }
+    if (!runId && typeof targetRef.runId === 'string' && targetRef.runId.trim()) {
+      runId = targetRef.runId.trim();
     }
   }
-  return null;
+  if (frame && typeof frame === 'object') {
+    if (!sessionKey && typeof frame.sessionKey === 'string' && parseSessionKey(frame.sessionKey)) {
+      sessionKey = frame.sessionKey.trim();
+      const parsed = parseSessionKey(sessionKey);
+      if (!workspaceKey) workspaceKey = parsed.workspaceKey;
+      if (!runId) runId = parsed.runId;
+    }
+    if (!workspaceKey && typeof frame.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(frame.workspaceKey.trim())) {
+      workspaceKey = frame.workspaceKey.trim();
+    }
+    if (!runId) {
+      if (typeof frame.runId === 'string' && frame.runId.trim()) runId = frame.runId.trim();
+      else if (typeof frame.event?.runId === 'string' && frame.event.runId.trim()) runId = frame.event.runId.trim();
+      else if (Array.isArray(frame.events)) {
+        for (const ev of frame.events) {
+          if (typeof ev?.runId === 'string' && ev.runId.trim()) { runId = ev.runId.trim(); break; }
+        }
+      }
+    }
+  }
+  if (!sessionKey && workspaceKey && runId && RUN_ID_RE.test(runId) && runId !== '.' && runId !== '..') {
+    sessionKey = `${workspaceKey}__${runId}`;
+  }
+  return { runId, sessionKey, workspaceKey };
 };
 const shouldDeliverToStream = (sub, entry) => {
   if (sub.legacy) {
@@ -107,17 +169,34 @@ const shouldDeliverToStream = (sub, entry) => {
   const type = entry.frame.type;
   if (type === 'session_reset' || type === 'ready') return false;
   if (type === 'bridge_error') {
+    if (entry.sessionKey) {
+      if (sub.sessionKey) return sub.sessionKey === entry.sessionKey;
+      if (sub.runId) {
+        if (sub.workspaceKey && entry.workspaceKey) return sub.workspaceKey === entry.workspaceKey && sub.runId === entry.runId;
+        return sub.runId === entry.runId;
+      }
+      return false;
+    }
     if (entry.runId) return Boolean(sub.runId && sub.runId === entry.runId);
     return true;
   }
   if (GLOBAL_STREAM_TYPES.has(type)) return true;
   if (SESSION_STREAM_TYPES.has(type)) {
-    return Boolean(sub.runId && entry.runId && sub.runId === entry.runId);
+    if (sub.sessionKey) {
+      return Boolean(entry.sessionKey && entry.sessionKey === sub.sessionKey);
+    }
+    if (sub.runId) {
+      if (sub.workspaceKey && entry.workspaceKey) {
+        return entry.workspaceKey === sub.workspaceKey && entry.runId === sub.runId;
+      }
+      return Boolean(entry.runId && entry.runId === sub.runId);
+    }
+    return false;
   }
   return false;
 };
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
   let server, address, pairing, sequence = 0, queue = Promise.resolve();
   const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
@@ -142,20 +221,32 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     frame?.type === 'event'
     && (frame.event?.ephemeral === true || frame.event?.type === 'model.delta')
   );
-  const publish = (frame, targetRunId) => {
+  const publish = (frame, targetRef) => {
     const safe = sanitizeFrame(frame);
     if (!safe || !server?.listening) return;
-    const frameRunId = extractFrameRunId(safe, targetRunId);
+    const identity = extractFrameIdentity(safe, targetRef);
     for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
     if (isEphemeralFrame(safe)) {
-      const entry = { sequence, frame: safe, ...(frameRunId ? { runId: frameRunId } : {}) };
+      const entry = {
+        sequence,
+        frame: safe,
+        ...(identity.runId ? { runId: identity.runId } : {}),
+        ...(identity.sessionKey ? { sessionKey: identity.sessionKey } : {}),
+        ...(identity.workspaceKey ? { workspaceKey: identity.workspaceKey } : {}),
+      };
       const wire = { sequence, frame: entry.frame };
       for (const [res, sub] of streams.entries()) {
         if (shouldDeliverToStream(sub, entry)) writeEvent(res, 'frame', wire);
       }
       return;
     }
-    const entry = { sequence: ++sequence, frame: safe, ...(frameRunId ? { runId: frameRunId } : {}) };
+    const entry = {
+      sequence: ++sequence,
+      frame: safe,
+      ...(identity.runId ? { runId: identity.runId } : {}),
+      ...(identity.sessionKey ? { sessionKey: identity.sessionKey } : {}),
+      ...(identity.workspaceKey ? { workspaceKey: identity.workspaceKey } : {}),
+    };
     ring.push(entry); if (ring.length > replayLimit) ring.shift();
     const wire = { sequence: entry.sequence, frame: entry.frame };
     for (const [res, sub] of streams.entries()) {
@@ -206,34 +297,80 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       if (req.method === 'GET' && url.pathname === '/v1/snapshot') return json(res, 200, snapshot());
       if (req.method === 'GET' && url.pathname === '/v1/runs') {
         if (typeof getRunsMeta !== 'function') throw fail('NOT_FOUND', 'Runs endpoint unavailable', 404);
-        const meta = sanitize(await getRunsMeta());
+        const rawWsKey = url.searchParams.get('workspaceKey');
+        const requestedWsKey = rawWsKey ? rawWsKey.trim() : undefined;
+        if (requestedWsKey !== undefined && !WORKSPACE_KEY_RE.test(requestedWsKey)) {
+          throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
+        }
+        const meta = sanitize(await getRunsMeta({ workspaceKey: requestedWsKey }));
         return json(res, 200, { sequence, ...meta });
       }
       const runSnapshotMatch = req.method === 'GET' ? url.pathname.match(/^\/v1\/runs\/([a-zA-Z0-9._-]+)\/snapshot$/) : null;
       if (runSnapshotMatch) {
         if (typeof getRunSnapshot !== 'function') throw fail('NOT_FOUND', 'Run snapshot endpoint unavailable', 404);
-        const targetRunId = runSnapshotMatch[1];
-        if (!targetRunId || targetRunId === '.' || targetRunId === '..') throw fail('INVALID_RUN', 'Invalid run id');
-        const snap = await getRunSnapshot(targetRunId);
+        const targetId = runSnapshotMatch[1];
+        if (!targetId || targetId === '.' || targetId === '..') throw fail('INVALID_RUN', 'Invalid run id');
+        const rawWsKey = url.searchParams.get('workspaceKey');
+        const requestedWsKey = rawWsKey ? rawWsKey.trim() : undefined;
+        if (requestedWsKey !== undefined && !WORKSPACE_KEY_RE.test(requestedWsKey)) {
+          throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
+        }
+        const snap = await getRunSnapshot(targetId, { workspaceKey: requestedWsKey });
         return json(res, 200, { sequence, ...sanitize(snap) });
       }
       if (req.method === 'GET' && url.pathname === '/v1/stream') {
         if ([...streams.values()].filter(v => v.clientId === client.id).length >= 4) throw fail('STREAM_LIMIT', 'Too many event streams', 429);
+        const rawSessionKey = url.searchParams.get('sessionKey');
         const rawRunId = url.searchParams.get('runId');
-        const requestedRunId = rawRunId ? rawRunId.trim() : null;
-        if (requestedRunId !== null && (!RUN_ID_RE.test(requestedRunId) || requestedRunId === '.' || requestedRunId === '..')) {
-          throw fail('INVALID_RUN', 'Invalid run id');
+        const rawWsKey = url.searchParams.get('workspaceKey');
+        let requestedSessionKey = rawSessionKey ? rawSessionKey.trim() : null;
+        let requestedRunId = rawRunId ? rawRunId.trim() : null;
+        let requestedWsKey = rawWsKey ? rawWsKey.trim() : null;
+        if (requestedSessionKey !== null) {
+          const parsed = parseSessionKey(requestedSessionKey);
+          if (!parsed) throw fail('INVALID_SESSION', 'Invalid sessionKey');
+          if (requestedWsKey && requestedWsKey !== parsed.workspaceKey) throw fail('INVALID_SESSION', 'sessionKey does not match workspaceKey');
+          if (requestedRunId && requestedRunId !== parsed.runId) throw fail('INVALID_SESSION', 'sessionKey does not match runId');
+          requestedWsKey = parsed.workspaceKey;
+          requestedRunId = parsed.runId;
+        } else {
+          if (requestedWsKey !== null && !WORKSPACE_KEY_RE.test(requestedWsKey)) {
+            throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
+          }
+          if (requestedRunId !== null) {
+            const parsedFromRunId = parseSessionKey(requestedRunId);
+            if (parsedFromRunId) {
+              requestedSessionKey = requestedRunId;
+              requestedWsKey = parsedFromRunId.workspaceKey;
+              requestedRunId = parsedFromRunId.runId;
+            } else if (!RUN_ID_RE.test(requestedRunId) || requestedRunId === '.' || requestedRunId === '..') {
+              throw fail('INVALID_RUN', 'Invalid run id');
+            } else if (requestedWsKey) {
+              requestedSessionKey = `${requestedWsKey}__${requestedRunId}`;
+            }
+          }
         }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-        const sub = { clientId: client.id, runId: requestedRunId, legacy: false };
+        const sub = {
+          clientId: client.id,
+          runId: requestedRunId,
+          sessionKey: requestedSessionKey,
+          workspaceKey: requestedWsKey,
+          legacy: false,
+        };
         streams.set(res, sub);
         const raw = req.headers['last-event-id'] ?? url.searchParams.get('since');
         const cursor = raw === null || raw === undefined ? NaN : Number(raw);
         const oldestSequence = ring[0]?.sequence ?? (sequence + 1);
         const hasCursor = Number.isSafeInteger(cursor) && cursor > 0;
         const cursorExpired = hasCursor && (cursor < oldestSequence - 1 || cursor > sequence);
+        const syncPayload = {
+          sequence,
+          runId: requestedRunId,
+          ...(requestedSessionKey ? { sessionKey: requestedSessionKey } : {}),
+        };
         if (cursorExpired) {
-          writeEvent(res, 'resync_required', { sequence, runId: requestedRunId });
+          writeEvent(res, 'resync_required', syncPayload);
         } else {
           if (Number.isSafeInteger(cursor) && cursor >= oldestSequence - 1 && cursor <= sequence) {
             for (const entry of ring) {
@@ -242,7 +379,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
               }
             }
           }
-          writeEvent(res, 'synced', { sequence, runId: requestedRunId });
+          writeEvent(res, 'synced', syncPayload);
         }
         res.write(': connected\n\n');
         const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
@@ -278,22 +415,43 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         const execute = async () => {
           try {
             if (!clients.has(token) || client.expiresAt <= Date.now()) throw fail('UNAUTHORIZED', 'Pair this device again', 401);
-            const hasStatelessRunId = typeof params.runId === 'string' && params.runId.trim().length > 0;
-            const statelessWrite = (hasStatelessRunId && data.expectedRunId === undefined)
-              || (data.method === 'startGoal' && data.expectedRunId === undefined);
-            if (hasStatelessRunId && (!RUN_ID_RE.test(params.runId.trim()) || params.runId.trim() === '.' || params.runId.trim() === '..')) {
+            if (Object.keys(params).some((key) => FORBIDDEN_WORKSPACE_KEYS.has(key))) {
+              throw fail('FORBIDDEN_PARAM', 'Workspace overrides are forbidden', 400);
+            }
+            const hasSessionKey = typeof params.sessionKey === 'string' && params.sessionKey.trim().length > 0;
+            const hasWorkspaceKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim().length > 0;
+            const hasRunId = typeof params.runId === 'string' && params.runId.trim().length > 0;
+            if (hasSessionKey && !parseSessionKey(params.sessionKey)) {
+              throw fail('INVALID_SESSION', 'Invalid sessionKey');
+            }
+            if (hasWorkspaceKey && !WORKSPACE_KEY_RE.test(params.workspaceKey.trim())) {
+              throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
+            }
+            if (hasRunId && (!RUN_ID_RE.test(params.runId.trim()) || params.runId.trim() === '.' || params.runId.trim() === '..')) {
               throw fail('INVALID_RUN', 'Invalid run id');
             }
+            const hasStatelessTarget = hasSessionKey || hasRunId;
+            const statelessWrite = (hasStatelessTarget && data.expectedRunId === undefined)
+              || (data.method === 'startGoal' && data.expectedRunId === undefined);
             if (WRITE.has(data.method) && !statelessWrite && data.expectedRunId !== getSessionId()) {
               throw fail('SESSION_CHANGED', 'The PC session changed; refresh before sending', 409);
             }
-            if (data.method === 'getRunSnapshot' && (typeof params.runId !== 'string' || !RUN_ID_RE.test(params.runId) || params.runId === '.' || params.runId === '..')) {
-              throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            if (data.method === 'getRunSnapshot') {
+              const validTarget = hasSessionKey || (hasRunId && RUN_ID_RE.test(params.runId.trim()));
+              if (!validTarget) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
             }
-            if (data.method === 'switchSessionToRun' && (typeof params.runIdOrDir !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(params.runIdOrDir) || params.runIdOrDir === 'latest' || params.runIdOrDir === '.' || params.runIdOrDir === '..')) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
-            if (data.method === 'deleteRun' && (typeof params.runId !== 'string' || !RUN_ID_RE.test(params.runId) || params.runId === '.' || params.runId === '..')) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            if (data.method === 'switchSessionToRun') {
+              const validRunIdOrDir = typeof params.runIdOrDir === 'string' && RUN_ID_RE.test(params.runIdOrDir) && params.runIdOrDir !== 'latest' && params.runIdOrDir !== '.' && params.runIdOrDir !== '..';
+              if (!validRunIdOrDir && !hasSessionKey) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            }
+            if (data.method === 'deleteRun') {
+              const validTarget = hasSessionKey || (hasRunId && RUN_ID_RE.test(params.runId.trim()));
+              if (!validTarget) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            }
             if (['getFileDiff', 'readWorkspaceFile'].includes(data.method)) {
-              const root = typeof workspace === 'function' ? workspace() : workspace;
+              const root = typeof resolveWorkspace === 'function'
+                ? await resolveWorkspace(params)
+                : (typeof workspace === 'function' ? workspace() : workspace);
               if (!root) throw fail('ARTIFACT_UNAVAILABLE', 'Workspace artifacts unavailable', 403);
               await validateArtifactPath(root, params.path);
             }

@@ -58,7 +58,10 @@ export function isSafeLanWorkspacePath(value) {
   return true;
 }
 
-export function projectLanSessionSnapshot(raw, runId) {
+const WORKSPACE_KEY_RE = /^ws_[0-9a-f]{16}$/;
+const SESSION_KEY_RE = /^(ws_[0-9a-f]{16})__([a-zA-Z0-9._-]+)$/;
+
+export function projectLanSessionSnapshot(raw, runId, extra = {}) {
   const safeLabel = (value, max) =>
     typeof value === 'string' &&
     value.length > 0 &&
@@ -88,9 +91,17 @@ export function projectLanSessionSnapshot(raw, runId) {
     if (!id) return [];
     return [{ id, name: safeName(member.name ?? id, 64) ?? id, status: safeStatus(member.status) }];
   });
+  const wsKey = typeof extra?.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(extra.workspaceKey.trim())
+    ? extra.workspaceKey.trim()
+    : undefined;
+  const sk = typeof extra?.sessionKey === 'string' && SESSION_KEY_RE.test(extra.sessionKey.trim())
+    ? extra.sessionKey.trim()
+    : undefined;
   return {
     type: 'session_snapshot',
     runId: runId === '' ? '' : (safeLabel(runId, 128) ?? ''),
+    ...(wsKey ? { workspaceKey: wsKey } : {}),
+    ...(sk ? { sessionKey: sk } : {}),
     status: safeStatus(raw?.status),
     members,
   };
@@ -221,12 +232,13 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     return value;
   };
 
-  const safeEvent = (event, fallbackRunId) => {
+  const safeEvent = (event, fallbackRunId, artifactKey) => {
     const out = { type: event.type };
     const evRunId =
       typeof event.runId === 'string' && event.runId.trim()
         ? event.runId.trim()
         : fallbackRunId || getSessionId() || undefined;
+    const recordKey = (typeof artifactKey === 'string' && artifactKey.trim()) ? artifactKey.trim() : evRunId;
     if (evRunId) out.runId = evRunId;
     if (typeof event.seq === 'number' && Number.isSafeInteger(event.seq)) out.seq = event.seq;
     if (event.timestamp) out.timestamp = event.timestamp;
@@ -307,7 +319,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
             const path = args.path.replaceAll('\\', '/');
             if (isSafeLanWorkspacePath(path)) {
               if (event.type === 'tool.complete' && d.ok !== false) {
-                artifacts.record(evRunId, path);
+                artifacts.record(recordKey, path);
                 artifactPath = path;
               }
               argsPreview = path;
@@ -318,7 +330,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
             const path = m?.[1]?.replaceAll('\\', '/');
             if (path && isSafeLanWorkspacePath(path)) {
               if (event.type === 'tool.complete' && d.ok !== false) {
-                artifacts.record(evRunId, path);
+                artifacts.record(recordKey, path);
                 artifactPath = path;
               }
               argsPreview = path;
@@ -328,7 +340,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
             for (const key of ['path', 'file', 'filePath']) {
               const p = typeof d.result[key] === 'string' ? d.result[key].replaceAll('\\', '/') : '';
               if (p && isSafeLanWorkspacePath(p)) {
-                artifacts.record(evRunId, p);
+                artifacts.record(recordKey, p);
                 artifactPath = p;
                 argsPreview = p;
                 break;
@@ -508,6 +520,15 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         };
         if (typeof run.totalTokens === 'number' && Number.isFinite(run.totalTokens)) item.totalTokens = run.totalTokens;
         if (typeof run.minions === 'number' && Number.isFinite(run.minions)) item.minions = run.minions;
+        if (typeof run.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(run.workspaceKey.trim())) {
+          item.workspaceKey = run.workspaceKey.trim();
+        }
+        if (typeof run.workspaceName === 'string' && run.workspaceName.trim()) {
+          item.workspaceName = redact(run.workspaceName.trim()).slice(0, 128);
+        }
+        if (typeof run.sessionKey === 'string' && SESSION_KEY_RE.test(run.sessionKey.trim())) {
+          item.sessionKey = run.sessionKey.trim();
+        }
         return item;
       });
   };

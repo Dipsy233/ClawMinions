@@ -42,48 +42,61 @@ export interface FetchRemoteModelsInput {
   headers?: Record<string, string>;
 }
 
-export function createRunRpcActions(rpc: RpcInvoker, getActiveRunId: () => string) {
-  const runIdParam = (): { runId?: string } => {
-    const runId = getActiveRunId();
-    return runId ? { runId } : {};
+export interface ActiveSessionRef {
+  runId: string;
+  sessionKey?: string;
+}
+
+export function createRunRpcActions(
+  rpc: RpcInvoker,
+  getActiveTarget: () => string | ActiveSessionRef,
+) {
+  const sessionParams = (): { sessionKey?: string; runId?: string } => {
+    const raw = getActiveTarget();
+    const runId = typeof raw === 'string' ? raw.trim() : raw.runId.trim();
+    const sessionKey = typeof raw === 'string' ? '' : (raw.sessionKey?.trim() || '');
+    return {
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(runId ? { runId } : {}),
+    };
   };
 
   const reply = (answer: string) =>
-    rpc('replyQuestion', { ...runIdParam(), answer }, true);
+    rpc('replyQuestion', { ...sessionParams(), answer }, true);
 
   const stop = () =>
-    rpc('stop', runIdParam(), true);
+    rpc('stop', sessionParams(), true);
 
   const stopMinion = (targetId: string, reason?: string) =>
     rpc<{ ok: boolean; minionId: string; wasRunning: boolean }>('stopMinion', {
       targetId,
       ...(reason ? { reason } : {}),
-      ...runIdParam(),
+      ...sessionParams(),
     }, true);
 
   const retryMinion = (targetId: string) =>
     rpc<{ ok: boolean; minionId: string; runId?: string }>('retryMinion', {
       targetId,
-      ...runIdParam(),
+      ...sessionParams(),
     }, true);
 
   const compactMinion = (targetId?: string, options?: { resumeAfter?: boolean }) =>
     rpc<{ minionId: string; applied: boolean; queued?: boolean; before?: number; after?: number; reason?: string }>('compactMinion', {
       ...(targetId ? { targetId } : {}),
-      ...runIdParam(),
+      ...sessionParams(),
       ...(options?.resumeAfter === true ? { resumeAfter: true } : {}),
     }, true);
 
   const readArtifact = (path: string) =>
-    rpc<ArtifactPreview>('readWorkspaceFile', { path, ...runIdParam() }, false, true);
+    rpc<ArtifactPreview>('readWorkspaceFile', { path, ...sessionParams() }, false, true);
 
   const readDiff = (path: string) =>
-    rpc<ArtifactDiffPayload>('getFileDiff', { path, ...runIdParam() }, false, true);
+    rpc<ArtifactDiffPayload>('getFileDiff', { path, ...sessionParams() }, false, true);
 
   const listFiles = () =>
     rpc<Array<{ path: string; op?: 'A' | 'M' | 'D'; status?: string; additions?: number; deletions?: number }>>(
       'listGitChangedFiles',
-      runIdParam(),
+      sessionParams(),
       false,
       true,
     );

@@ -1,8 +1,10 @@
 /**
  * Desktop NDJSON Bridge — RPC method router.
  *
- * Keeps all desktop/shared RPC command handlers in one cohesive module while
- * server.mjs owns lifecycle, stdio framing, subscription filtering, and LAN wiring.
+ * Shared by both the long-lived multi-workspace Host (`server.mjs`) and the
+ * single-workspace Worker (`workspace-worker.mjs`). When running in Host mode,
+ * session/workspace-scoped RPCs route via `bridge.resolveEntry` / `sessionKey` /
+ * `workspaceKey` without disturbing the active PC workspace.
  */
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
@@ -30,6 +32,8 @@ export function createBridgeRpcHandler({
   sessionId,
   getSubscribedRunId,
   setSubscribedRunId,
+  getSubscribedSessionKey,
+  setSubscribedSessionKey,
   setLanSession,
   emitFrame,
   rawStdoutWrite,
@@ -42,7 +46,28 @@ export function createBridgeRpcHandler({
   loadRawRunSnapshot,
   getProfileDirs,
   readProfileDoc,
+  isWorker = false,
 }) {
+  const isHostMode = !isWorker && typeof bridge.resolveEntry === 'function';
+
+  const extractTargetSpec = (params, remote) => ({
+    sessionKey: typeof params?.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined,
+    workspaceKey: typeof params?.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
+    runId: typeof params?.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined,
+    workspace: !remote && typeof params?.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : undefined,
+    allowUnregisteredPath: !remote,
+  });
+
+  const emitScopedError = (resolved, err) => {
+    emitFrame({
+      type: 'bridge_error',
+      ...(resolved?.runId ? { runId: resolved.runId } : {}),
+      ...(resolved?.workspaceKey ? { workspaceKey: resolved.workspaceKey } : {}),
+      ...(resolved?.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+      error: err instanceof Error ? err.message : String(err),
+    });
+  };
+
   return async function handleRpc(msg, remote = false) {
     const { id, method, params = {} } = msg;
     const lan = getLan();
@@ -72,13 +97,75 @@ export function createBridgeRpcHandler({
         case 'ping':
           result = { ok: true };
           break;
+        case 'registerWorkspaces': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          if (typeof bridge.registerWorkspaces !== 'function') {
+            result = { ok: true, workspaces: [] };
+            break;
+          }
+          const reg = bridge.registerWorkspaces(Array.isArray(params.workspaces) ? params.workspaces : []);
+          if (reg.addedCount > 0) {
+            void refreshLanRecentRuns(true).catch(() => {});
+          }
+          result = { ok: true, workspaces: reg.workspaces };
+          break;
+        }
+        case 'unregisterWorkspace': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          if (typeof bridge.unregisterWorkspace !== 'function') {
+            result = { ok: true, removed: false };
+            break;
+          }
+          const res = await bridge.unregisterWorkspace({
+            workspace: typeof params.workspace === 'string' ? params.workspace : undefined,
+            workspaceKey: typeof params.workspaceKey === 'string' ? params.workspaceKey : undefined,
+          });
+          if (res.removed) {
+            void refreshLanRecentRuns(true).catch(() => {});
+          }
+          result = res;
+          break;
+        }
+        case 'selectWorkspace': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          if (typeof bridge.selectWorkspace !== 'function') {
+            throw new Error('selectWorkspace unavailable');
+          }
+          const targetWs = String(params.workspace ?? '').trim();
+          const payload = await bridge.selectWorkspace(targetWs);
+          if (params.emitReady === true) {
+            emitFrame({ type: 'ready', payload });
+          }
+          void listGitChangedFiles(payload.workspace)
+            .then((gitFiles) => {
+              emitFrame({
+                type: 'git_updated',
+                workspaceKey: payload.workspaceKey,
+                workspace: payload.workspace,
+                gitFiles,
+              });
+            })
+            .catch(() => {});
+          void refreshLanRecentRuns(true).catch(() => {});
+          result = payload;
+          break;
+        }
         case 'getSnapshot':
           result = await buildSnapshot();
           break;
         case 'getRunSnapshot': {
-          const raw = await loadRawRunSnapshot(params.runId ?? params.runIdOrDir);
+          const targetId = params.sessionKey ?? params.runId ?? params.runIdOrDir;
+          const raw = await loadRawRunSnapshot(targetId, {
+            sessionKey: params.sessionKey,
+            workspaceKey: params.workspaceKey,
+            workspace: !remote ? params.workspace : undefined,
+            allowUnregisteredPath: !remote,
+          });
           result = {
             runId: raw.runId,
+            ...(raw.workspaceKey ? { workspaceKey: raw.workspaceKey } : {}),
+            ...(raw.workspaceName ? { workspaceName: raw.workspaceName } : {}),
+            ...(raw.sessionKey ? { sessionKey: raw.sessionKey } : {}),
             runDir: raw.runDir,
             ...(raw.state ? { state: slimStateForUi(raw.state) } : {}),
             events: raw.events,
@@ -88,30 +175,88 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'subscribeRun': {
-          const rawTarget = params.runId;
-          const nextRunId = typeof rawTarget === 'string' && rawTarget.trim() ? rawTarget.trim() : null;
+          const rawSessionKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : null;
+          const rawRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : null;
+          const rawWsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : null;
+
+          let nextRunId = rawRunId;
+          let nextSessionKey = rawSessionKey;
+          let nextWsKey = rawWsKey;
+
+          if (isHostMode) {
+            if (rawSessionKey) {
+              const resolved = bridge.resolveEntry({ sessionKey: rawSessionKey, workspaceKey: rawWsKey, runId: rawRunId });
+              nextRunId = resolved.runId ?? null;
+              nextSessionKey = resolved.sessionKey ?? null;
+              nextWsKey = resolved.workspaceKey ?? null;
+            } else if (rawRunId) {
+              const parsed = bridge.parseSessionKey(rawRunId);
+              if (parsed) {
+                const resolved = bridge.resolveEntry({ sessionKey: rawRunId });
+                nextRunId = resolved.runId ?? null;
+                nextSessionKey = resolved.sessionKey ?? null;
+                nextWsKey = resolved.workspaceKey ?? null;
+              } else {
+                const resolved = bridge.resolveEntry({ workspaceKey: rawWsKey, runId: rawRunId });
+                nextRunId = resolved.runId ?? null;
+                nextSessionKey = resolved.sessionKey ?? null;
+                nextWsKey = resolved.workspaceKey ?? null;
+              }
+            } else {
+              nextRunId = null;
+              nextSessionKey = null;
+              nextWsKey = null;
+            }
+          }
+
           setSubscribedRunId(nextRunId);
+          if (typeof setSubscribedSessionKey === 'function') {
+            setSubscribedSessionKey(nextSessionKey);
+          }
+
           let resyncRequired = false;
           const sinceSeq = typeof params.sinceSeq === 'number' && Number.isSafeInteger(params.sinceSeq) && params.sinceSeq >= 0
             ? params.sinceSeq
             : null;
           if (nextRunId && sinceSeq !== null) {
-            let delta;
-            if (typeof bridge.getRunEventsSince === 'function') {
+            let delta = null;
+            if (isHostMode && typeof bridge.getRunEventsSinceForTarget === 'function') {
+              delta = await bridge.getRunEventsSinceForTarget(
+                { sessionKey: nextSessionKey, workspaceKey: nextWsKey, runId: nextRunId },
+                sinceSeq,
+              );
+            } else if (typeof bridge.getRunEventsSince === 'function') {
               delta = bridge.getRunEventsSince(nextRunId, sinceSeq);
             }
             if (Array.isArray(delta)) {
               if (delta.length > 0) {
-                rawStdoutWrite(`${JSON.stringify({ type: 'events_batch', runId: nextRunId, events: delta, replay: false })}\n`);
+                rawStdoutWrite(`${JSON.stringify({
+                  type: 'events_batch',
+                  runId: nextRunId,
+                  ...(nextWsKey ? { workspaceKey: nextWsKey } : {}),
+                  ...(nextSessionKey ? { sessionKey: nextSessionKey } : {}),
+                  events: delta,
+                  replay: false,
+                })}\n`);
               }
             } else {
               try {
-                const raw = await loadRawRunSnapshot(nextRunId);
+                const raw = await loadRawRunSnapshot(nextSessionKey || nextRunId, {
+                  sessionKey: nextSessionKey ?? undefined,
+                  workspaceKey: nextWsKey ?? undefined,
+                });
                 const missed = Array.isArray(raw.events)
                   ? raw.events.filter((ev) => typeof ev?.seq === 'number' && ev.seq > sinceSeq)
                   : [];
                 if (missed.length > 0) {
-                  rawStdoutWrite(`${JSON.stringify({ type: 'events_batch', runId: nextRunId, events: missed, replay: false })}\n`);
+                  rawStdoutWrite(`${JSON.stringify({
+                    type: 'events_batch',
+                    runId: raw.runId,
+                    ...(raw.workspaceKey ? { workspaceKey: raw.workspaceKey } : {}),
+                    ...(raw.sessionKey ? { sessionKey: raw.sessionKey } : {}),
+                    events: missed,
+                    replay: false,
+                  })}\n`);
                 } else if (computeEventsLastSeq(raw.events, raw.lastSeq) > sinceSeq) {
                   resyncRequired = true;
                 }
@@ -120,7 +265,12 @@ export function createBridgeRpcHandler({
               }
             }
           }
-          result = { ok: true, runId: getSubscribedRunId(), ...(resyncRequired ? { resyncRequired: true } : {}) };
+          result = {
+            ok: true,
+            runId: getSubscribedRunId(),
+            ...(typeof getSubscribedSessionKey === 'function' ? { sessionKey: getSubscribedSessionKey() } : {}),
+            ...(resyncRequired ? { resyncRequired: true } : {}),
+          };
           break;
         }
         case 'startGoal': {
@@ -129,131 +279,255 @@ export function createBridgeRpcHandler({
             throw new Error('Invalid goal');
           }
           const detached = remote || params.detached === true;
-          const createdRunId = await bridge.startGoal(params.goal.trim(), detached ? { detached: true } : undefined);
-          const resolvedRunId = typeof createdRunId === 'string' && createdRunId ? createdRunId : sessionId();
-          result = {
-            ok: true,
-            ...(resolvedRunId ? { runId: resolvedRunId } : {}),
-            ...(bridge.runDir ? { runDir: bridge.runDir } : {}),
-          };
+          if (isHostMode) {
+            result = await bridge.startGoal(params.goal.trim(), {
+              detached,
+              remote,
+              workspaceKey: typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
+              workspace: !remote && typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : undefined,
+              allowUnregisteredPath: !remote,
+            });
+          } else {
+            const createdRunId = await bridge.startGoal(params.goal.trim(), detached ? { detached: true } : undefined);
+            const resolvedRunId = typeof createdRunId === 'string' && createdRunId ? createdRunId : sessionId();
+            result = {
+              ok: true,
+              ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+              ...(bridge.runDir ? { runDir: bridge.runDir } : {}),
+            };
+          }
           break;
         }
-        case 'startNewSession':
+        case 'startNewSession': {
           if (!bridge.startNewSession) throw new Error('startNewSession unavailable');
           if (params.goal !== undefined && (typeof params.goal !== 'string' || params.goal.length > 20000)) {
             throw new Error('Invalid goal');
           }
-          await bridge.startNewSession(typeof params.goal === 'string' && params.goal.trim() ? params.goal.trim() : undefined);
-          result = { ok: true };
-          break;
-        case 'replyQuestion': {
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-          void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''), targetRunId)).catch((err) => {
-            emitFrame({
-              type: 'bridge_error',
-              ...(targetRunId ? { runId: targetRunId } : {}),
-              error: err instanceof Error ? err.message : String(err),
+          const trimmedGoal = typeof params.goal === 'string' && params.goal.trim() ? params.goal.trim() : undefined;
+          if (isHostMode) {
+            result = await bridge.startNewSession(trimmedGoal, {
+              remote,
+              workspaceKey: typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
+              workspace: !remote && typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : undefined,
+              allowUnregisteredPath: !remote,
             });
-          });
-          result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          } else {
+            await bridge.startNewSession(trimmedGoal);
+            result = { ok: true, ...(bridge.runDir ? { runDir: bridge.runDir } : {}) };
+          }
+          break;
+        }
+        case 'replyQuestion': {
+          const target = extractTargetSpec(params, remote);
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target).catch((err) => emitScopedError(resolved, err));
+            result = {
+              ok: true,
+              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              workspaceKey: resolved.workspaceKey,
+              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+            };
+          } else {
+            const targetRunId = target.runId;
+            void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''), targetRunId)).catch((err) => {
+              emitFrame({
+                type: 'bridge_error',
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                error: err instanceof Error ? err.message : String(err),
+              });
+            });
+            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          }
           break;
         }
         case 'continueRun': {
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-          const detached = remote || params.detached === true || Boolean(targetRunId);
-          void bridge.continueRun(
-            String(params.followUp ?? ''),
-            {
-              ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
-              ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
-              ...(params.targetId ? { targetId: String(params.targetId) } : {}),
-              ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
+          const target = extractTargetSpec(params, remote);
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            const targetRunId = resolved.runId;
+            const detached = remote || params.detached === true || Boolean(targetRunId);
+            await bridge.continueRun(
+              String(params.followUp ?? ''),
+              {
+                ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
+                ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
+                ...(params.targetId ? { targetId: String(params.targetId) } : {}),
+                ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                ...(detached ? { detached: true } : {}),
+              },
+              target,
+            ).catch((err) => emitScopedError(resolved, err));
+            result = {
+              ok: true,
               ...(targetRunId ? { runId: targetRunId } : {}),
-              ...(detached ? { detached: true } : {}),
-            },
-          ).catch((err) => {
-            emitFrame({
-              type: 'bridge_error',
-              ...(targetRunId ? { runId: targetRunId } : {}),
-              error: err instanceof Error ? err.message : String(err),
+              workspaceKey: resolved.workspaceKey,
+              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+            };
+          } else {
+            const targetRunId = target.runId;
+            const detached = remote || params.detached === true || Boolean(targetRunId);
+            void bridge.continueRun(
+              String(params.followUp ?? ''),
+              {
+                ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
+                ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
+                ...(params.targetId ? { targetId: String(params.targetId) } : {}),
+                ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                ...(detached ? { detached: true } : {}),
+              },
+            ).catch((err) => {
+              emitFrame({
+                type: 'bridge_error',
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                error: err instanceof Error ? err.message : String(err),
+              });
             });
-          });
-          result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          }
           break;
         }
         case 'sendFromUser': {
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-          bridge.sendFromUser(
-            String(params.content ?? ''),
-            params.targetId ? String(params.targetId) : undefined,
-            targetRunId,
-          );
-          result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          const target = extractTargetSpec(params, remote);
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            await bridge.sendFromUser(
+              String(params.content ?? ''),
+              params.targetId ? String(params.targetId) : undefined,
+              resolved.runId,
+              target,
+            );
+            result = {
+              ok: true,
+              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              workspaceKey: resolved.workspaceKey,
+              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+            };
+          } else {
+            const targetRunId = target.runId;
+            bridge.sendFromUser(
+              String(params.content ?? ''),
+              params.targetId ? String(params.targetId) : undefined,
+              targetRunId,
+            );
+            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          }
           break;
         }
         case 'stop': {
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-          bridge.stop(params.reason ? String(params.reason) : 'Stopped by user', targetRunId);
-          result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          const target = extractTargetSpec(params, remote);
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            await bridge.stop(params.reason ? String(params.reason) : 'Stopped by user', resolved.runId, target);
+            result = {
+              ok: true,
+              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              workspaceKey: resolved.workspaceKey,
+              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+            };
+          } else {
+            const targetRunId = target.runId;
+            bridge.stop(params.reason ? String(params.reason) : 'Stopped by user', targetRunId);
+            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          }
           break;
         }
         case 'stopMinion': {
           if (!bridge.stopMinion) throw new Error('stopMinion unavailable');
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+          const target = extractTargetSpec(params, remote);
           const targetId = String(params.targetId ?? '').trim();
           if (!targetId) throw new Error('targetId is required');
-          result = await bridge.stopMinion(
-            targetId,
-            params.reason ? String(params.reason) : 'Stopped by user',
-            targetRunId,
-          );
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            result = await bridge.stopMinion(
+              targetId,
+              params.reason ? String(params.reason) : 'Stopped by user',
+              resolved.runId,
+              target,
+            );
+          } else {
+            result = await bridge.stopMinion(
+              targetId,
+              params.reason ? String(params.reason) : 'Stopped by user',
+              target.runId,
+            );
+          }
           break;
         }
         case 'retryMinion': {
           if (!bridge.retryMinion) throw new Error('retryMinion unavailable');
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+          const target = extractTargetSpec(params, remote);
           const targetId = String(params.targetId ?? '').trim();
           if (!targetId) throw new Error('targetId is required');
-          void Promise.resolve(bridge.retryMinion(targetId, targetRunId)).catch((err) => {
-            emitFrame({
-              type: 'bridge_error',
-              ...(targetRunId ? { runId: targetRunId } : {}),
-              error: err instanceof Error ? err.message : String(err),
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            void bridge.retryMinion(targetId, resolved.runId, target).catch((err) => emitScopedError(resolved, err));
+            result = {
+              ok: true,
+              minionId: targetId,
+              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              workspaceKey: resolved.workspaceKey,
+              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+            };
+          } else {
+            const targetRunId = target.runId;
+            void Promise.resolve(bridge.retryMinion(targetId, targetRunId)).catch((err) => {
+              emitFrame({
+                type: 'bridge_error',
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                error: err instanceof Error ? err.message : String(err),
+              });
             });
-          });
-          result = { ok: true, minionId: targetId, ...(targetRunId ? { runId: targetRunId } : {}) };
+            result = { ok: true, minionId: targetId, ...(targetRunId ? { runId: targetRunId } : {}) };
+          }
           break;
         }
         case 'compactMinion': {
           if (!bridge.compactMinion) throw new Error('compactMinion unavailable');
-          const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+          const target = extractTargetSpec(params, remote);
           const targetId = typeof params.targetId === 'string' && params.targetId.trim() ? params.targetId.trim() : undefined;
-          result = await bridge.compactMinion(targetId, {
-            ...(targetRunId ? { runId: targetRunId } : {}),
-            ...(params.resumeAfter === true ? { resumeAfter: true } : {}),
-          });
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            result = await bridge.compactMinion(targetId, {
+              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              ...(params.resumeAfter === true ? { resumeAfter: true } : {}),
+            }, target);
+          } else {
+            result = await bridge.compactMinion(targetId, {
+              ...(target.runId ? { runId: target.runId } : {}),
+              ...(params.resumeAfter === true ? { resumeAfter: true } : {}),
+            });
+          }
           break;
         }
         case 'exportRunArchive': {
           if (remote) throw new Error('exportRunArchive is only available on desktop');
-          const runId = String(params.runId ?? '').trim();
+          const target = extractTargetSpec(params, remote);
+          const resolved = isHostMode ? bridge.resolveEntry(target) : { runId: target.runId, entry: { workspace: bridge.workspace } };
+          const runId = resolved.runId || String(params.runId ?? '').trim();
           if (!runId) throw new Error('runId is required');
           const explicitDir = typeof params.directory === 'string' && params.directory.trim() ? params.directory.trim() : undefined;
-          const archive = typeof bridge.exportRunArchive === 'function'
-            ? await bridge.exportRunArchive(runId, explicitDir)
-            : typeof claw.exportRunArchive === 'function'
-              ? await (async () => {
-                  if (typeof bridge.flushSession === 'function') {
-                    await bridge.flushSession(explicitDir || runId).catch(() => {});
-                  }
-                  return claw.exportRunArchive({
-                    workspace: bridge.workspace,
-                    runId,
-                    ...(explicitDir ? { directory: explicitDir } : {}),
-                    appVersion: bridge.appVersion,
-                  });
-                })()
-              : (() => { throw new Error('exportRunArchive unavailable'); })();
+          let archive;
+          if (isHostMode) {
+            archive = await bridge.exportRunArchive(runId, explicitDir, target);
+            if (archive?.archive) archive = archive.archive;
+          } else if (typeof bridge.exportRunArchive === 'function') {
+            archive = await bridge.exportRunArchive(runId, explicitDir);
+          } else if (typeof claw.exportRunArchive === 'function') {
+            if (typeof bridge.flushSession === 'function') {
+              await bridge.flushSession(explicitDir || runId).catch(() => {});
+            }
+            archive = await claw.exportRunArchive({
+              workspace: bridge.workspace,
+              runId,
+              ...(explicitDir ? { directory: explicitDir } : {}),
+              appVersion: bridge.appVersion,
+            });
+          } else {
+            throw new Error('exportRunArchive unavailable');
+          }
           const suggestedName = `${runId.replace(/[^a-zA-Z0-9._-]+/g, '-')}.clawrun.json`;
           const outputPath = typeof params.outputPath === 'string' && params.outputPath.trim() ? resolve(params.outputPath.trim()) : '';
           if (outputPath) {
@@ -284,21 +558,38 @@ export function createBridgeRpcHandler({
           if (!archivePayload || typeof archivePayload !== 'object') {
             throw new Error('archive or filePath is required');
           }
-          const summary = typeof bridge.importRunArchive === 'function'
-            ? await bridge.importRunArchive(archivePayload)
-            : typeof claw.importRunArchive === 'function'
-              ? await claw.importRunArchive({ workspace: bridge.workspace, archive: archivePayload })
-              : (() => { throw new Error('importRunArchive unavailable'); })();
+          const target = extractTargetSpec(params, remote);
+          let summary;
+          if (isHostMode) {
+            const imported = await bridge.importRunArchive(archivePayload, target);
+            summary = imported?.run ?? imported;
+          } else if (typeof bridge.importRunArchive === 'function') {
+            summary = await bridge.importRunArchive(archivePayload);
+          } else if (typeof claw.importRunArchive === 'function') {
+            summary = await claw.importRunArchive({ workspace: bridge.workspace, archive: archivePayload });
+          } else {
+            throw new Error('importRunArchive unavailable');
+          }
           await broadcastRunsUpdated();
           result = { ok: true, run: summary };
           break;
         }
-        case 'listRecentRuns':
-          result = bridge.listRecentRuns ? await bridge.listRecentRuns() : [];
+        case 'listRecentRuns': {
+          const wsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;
+          result = bridge.listRecentRuns ? await bridge.listRecentRuns(wsKey) : [];
           break;
+        }
         case 'listWorkspacesRuns':
         case 'listWorkspaceRuns': {
           const rawList = Array.isArray(params.workspaces) ? params.workspaces : [];
+          if (isHostMode && typeof bridge.listWorkspaceRuns === 'function') {
+            const { groups, newlyAdded } = await bridge.listWorkspaceRuns(rawList);
+            if (newlyAdded > 0) {
+              void refreshLanRecentRuns(true).catch(() => {});
+            }
+            result = groups;
+            break;
+          }
           const unique = [];
           const seen = new Set();
           for (const item of [bridge.workspace, ...rawList]) {
@@ -323,26 +614,77 @@ export function createBridgeRpcHandler({
         }
         case 'switchSessionToRun': {
           if (!bridge.switchSessionToRun) throw new Error('switchSessionToRun unavailable');
-          const runIdOrDir = String(params.runIdOrDir ?? 'latest');
-          const liveEvents = bridge.getSessionReplayEvents ? bridge.getSessionReplayEvents(runIdOrDir) : undefined;
-          if (liveEvents) {
-            if (liveEvents.length > 0) emitEventsBatched(liveEvents, true);
+          const target = extractTargetSpec(params, remote);
+          if (isHostMode) {
+            const resolved = bridge.resolveEntry(target);
+            const runIdOrDir = String(params.runIdOrDir ?? resolved.runId ?? 'latest');
+            const sw = await bridge.switchSessionToRun(runIdOrDir, target);
+            const focusedRunId = sw?.runId || resolved.runId || sessionId();
+            const focusedSk = sw?.sessionKey || (focusedRunId ? bridge.sessionKeyFor(resolved.workspaceKey, focusedRunId) : undefined);
+            if (resolved.workspaceKey === bridge.workspaceKey) {
+              setLanSession(projectLanSessionSnapshot({}, focusedRunId, {
+                workspaceKey: resolved.workspaceKey,
+                sessionKey: focusedSk,
+              }));
+            }
+            result = {
+              ok: true,
+              ...(sw?.runDir ? { runDir: sw.runDir } : {}),
+              ...(focusedRunId ? { runId: focusedRunId } : {}),
+              workspaceKey: resolved.workspaceKey,
+              ...(focusedSk ? { sessionKey: focusedSk } : {}),
+            };
+          } else {
+            const runIdOrDir = String(params.runIdOrDir ?? 'latest');
+            const liveEvents = bridge.getSessionReplayEvents ? bridge.getSessionReplayEvents(runIdOrDir) : undefined;
+            if (liveEvents) {
+              if (liveEvents.length > 0) emitEventsBatched(liveEvents, true, runIdOrDir);
+              await bridge.switchSessionToRun(runIdOrDir);
+              setLanSession(projectLanSessionSnapshot({}, sessionId()));
+              result = { ok: true, runDir: bridge.runDir };
+              break;
+            }
+            let resolvedDir = '';
+            if (typeof claw.resolveRunDirectory === 'function') {
+              resolvedDir = await claw.resolveRunDirectory(runIdOrDir, bridge.workspace).catch(() => '');
+            }
+            if (resolvedDir) await replayRunEvents(resolvedDir, runIdOrDir);
             await bridge.switchSessionToRun(runIdOrDir);
             setLanSession(projectLanSessionSnapshot({}, sessionId()));
-            result = { ok: true, runDir: bridge.runDir };
-            break;
+            result = { ok: true, runDir: bridge.runDir || resolvedDir };
           }
-          let resolvedDir = '';
-          if (typeof claw.resolveRunDirectory === 'function') {
-            resolvedDir = await claw.resolveRunDirectory(runIdOrDir, bridge.workspace).catch(() => '');
-          }
-          if (resolvedDir) await replayRunEvents(resolvedDir);
-          await bridge.switchSessionToRun(runIdOrDir);
-          setLanSession(projectLanSessionSnapshot({}, sessionId()));
-          result = { ok: true, runDir: bridge.runDir || resolvedDir };
           break;
         }
         case 'deleteRun': {
+          if (isHostMode && typeof bridge.deleteRunForTarget === 'function') {
+            const target = extractTargetSpec(params, remote);
+            const explicitDir = !remote && typeof params.directory === 'string' && params.directory.trim() ? params.directory.trim() : '';
+            const res = await bridge.deleteRunForTarget(target, explicitDir);
+            if (res.sessionKey) artifacts.removeRun(res.sessionKey);
+            if (res.runId) artifacts.removeRun(res.runId);
+            const curSubSk = typeof getSubscribedSessionKey === 'function' ? getSubscribedSessionKey() : null;
+            if ((curSubSk && res.sessionKey && curSubSk === res.sessionKey) || (!curSubSk && getSubscribedRunId() === res.runId && res.workspaceKey === bridge.workspaceKey)) {
+              setSubscribedRunId(null);
+              if (typeof setSubscribedSessionKey === 'function') setSubscribedSessionKey(null);
+            }
+            if (res.runId) {
+              emitFrame({
+                type: 'run_deleted',
+                runId: res.runId,
+                workspaceKey: res.workspaceKey,
+                ...(res.sessionKey ? { sessionKey: res.sessionKey } : {}),
+              });
+              void broadcastRunsUpdated().catch(() => {});
+            }
+            result = {
+              ok: true,
+              wasActive: Boolean(res.wasActive),
+              ...(res.runId ? { runId: res.runId } : {}),
+              workspaceKey: res.workspaceKey,
+              ...(res.sessionKey ? { sessionKey: res.sessionKey } : {}),
+            };
+            break;
+          }
           const targetWorkspace = typeof params.workspace === 'string' && params.workspace.trim()
             ? resolve(params.workspace.trim())
             : bridge.workspace;
@@ -444,6 +786,7 @@ export function createBridgeRpcHandler({
           const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           emitFrame({
             type: 'models_updated',
+            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
             models: bridge.models,
             profiles: nextProfiles,
             limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
@@ -468,6 +811,7 @@ export function createBridgeRpcHandler({
           const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           emitFrame({
             type: 'models_updated',
+            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
             models: bridge.models,
             profiles: nextProfiles,
             limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
@@ -487,6 +831,7 @@ export function createBridgeRpcHandler({
           const profile = await bridge.switchModelProfile(String(params.profileId ?? ''), switchOptions);
           emitFrame({
             type: 'models_updated',
+            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
             models: bridge.models,
             profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
             limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
@@ -503,6 +848,7 @@ export function createBridgeRpcHandler({
           const updated = await bridge.updateLimitsConfig(params.patch ?? {}, Boolean(params.persist));
           emitFrame({
             type: 'models_updated',
+            ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
             models: bridge.models,
             profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
             limits: updated,
@@ -512,7 +858,7 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'getCompactConfig':
-          result = bridge.getCompactConfig ? bridge.getCompactConfig() : null;
+          result = bridge.getCompactConfig ? await bridge.getCompactConfig() : null;
           break;
         case 'updateCompactConfig': {
           if (!bridge.updateCompactConfig) throw new Error('updateCompactConfig unavailable');
@@ -559,23 +905,32 @@ export function createBridgeRpcHandler({
         }
         case 'exportTraceReport': {
           if (!bridge.exportTraceReport) throw new Error('exportTraceReport unavailable');
+          const target = extractTargetSpec(params, remote);
+          const targetRunId = isHostMode ? bridge.resolveEntry(target).runId : target.runId;
           result = {
             path: await bridge.exportTraceReport(
               params.outputPath ? String(params.outputPath) : undefined,
-              typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined,
+              targetRunId,
+              target,
             ),
           };
           break;
         }
-        case 'getFileDiff':
-          result = await getFileDiff(bridge.workspace, String(params.path ?? ''));
+        case 'getFileDiff': {
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          result = await getFileDiff(ws, String(params.path ?? ''));
           break;
-        case 'readWorkspaceFile':
-          result = await readWorkspaceFile(bridge.workspace, String(params.path ?? ''));
+        }
+        case 'readWorkspaceFile': {
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          result = await readWorkspaceFile(ws, String(params.path ?? ''));
           break;
-        case 'listGitChangedFiles':
-          result = await listGitChangedFiles(bridge.workspace);
+        }
+        case 'listGitChangedFiles': {
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          result = await listGitChangedFiles(ws);
           break;
+        }
         case 'checkForUpdates': {
           const currentVersion = typeof params.currentVersion === 'string' && params.currentVersion.trim()
             ? params.currentVersion.trim()
@@ -602,7 +957,14 @@ export function createBridgeRpcHandler({
       emitFrame({ type: 'response', id, ok: true, result });
     } catch (err) {
       if (remote) throw err;
-      emitFrame({ type: 'response', id, ok: false, error: err instanceof Error ? err.message : String(err) });
+      emitFrame({
+        type: 'response',
+        id,
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+        ...(err?.code ? { code: err.code } : {}),
+        ...(err?.status ? { status: err.status } : {}),
+      });
     }
   };
 }

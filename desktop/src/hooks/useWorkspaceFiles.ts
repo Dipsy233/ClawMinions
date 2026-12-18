@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { transport } from '../lib/transport';
+import { transport, type SessionRoutingOptions } from '../lib/transport';
 import type { FileDiffPayload, WorkspaceFilePayload } from '../types/bridge';
 
 // Request generations isolate selections, workspace resets and component lifetimes.
-export function useWorkspaceFiles(enabled: boolean, notify: (message: string, error: boolean) => void) {
+export function useWorkspaceFiles(
+  enabled: boolean,
+  notify: (message: string, error: boolean) => void,
+  getRouting?: () => SessionRoutingOptions,
+) {
   const diffRequest = useRef(0);
   const previewRequest = useRef(0);
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
+  const routingRef = useRef(getRouting);
+  routingRef.current = getRouting;
   const previewCache = useRef(new Map<string, { at: number; file: WorkspaceFilePayload }>());
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
@@ -37,7 +43,7 @@ export function useWorkspaceFiles(enabled: boolean, notify: (message: string, er
     setFileDiff(null);
     setFileDiffLoading(true);
     try {
-      const result = await transport.getFileDiff(path);
+      const result = await transport.getFileDiff(path, routingRef.current?.());
       if (id === diffRequest.current) setFileDiff(result);
     } catch (error) {
       if (id === diffRequest.current) setFileDiff({ path, op: 'M', isDiff: false, lines: [`读取差异失败: ${String(error)}`] });
@@ -57,7 +63,7 @@ export function useWorkspaceFiles(enabled: boolean, notify: (message: string, er
     }
     setPreviewLoading(true);
     try {
-      const result = await transport.readWorkspaceFile(path);
+      const result = await transport.readWorkspaceFile(path, routingRef.current?.());
       if (id === previewRequest.current) {
         // Keep at most eight small previews; workspace resets invalidate the whole cache.
         previewCache.current.delete(path);

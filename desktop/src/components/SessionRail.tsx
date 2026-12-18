@@ -25,14 +25,16 @@ export interface SessionRailProps {
   mode: AppMode;
   view: RunView;
   activeWorkspace: string;
+  activeSessionKey?: string;
   groups: WorkspaceRunGroup[];
   runningRunIds: string[];
+  runningSessionKeys?: string[];
   tauriAvailable: boolean;
   onClose: () => void;
   onNewSessionInWorkspace: (workspace: string) => void;
-  onSelectSession: (workspace: string, runIdOrDir: string, runId?: string) => void;
-  onDeleteSession: (workspace: string, runId: string, directory?: string) => void;
-  onExportSession?: (workspace: string, runId: string, directory?: string) => void;
+  onSelectSession: (workspace: string, runIdOrDir: string, runId?: string, sessionKey?: string) => void;
+  onDeleteSession: (workspace: string, runId: string, directory?: string, sessionKey?: string) => void;
+  onExportSession?: (workspace: string, runId: string, directory?: string, sessionKey?: string) => void;
   onImportSession?: () => void;
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspace: string) => void;
@@ -50,7 +52,7 @@ const STATUS_LABELS: Record<string, string> = {
 };
 
 export function SessionRail({
-  mode, view, activeWorkspace, groups, runningRunIds, tauriAvailable, onClose,
+  mode, view, activeWorkspace, activeSessionKey, groups, runningRunIds, runningSessionKeys = [], tauriAvailable, onClose,
   onNewSessionInWorkspace, onSelectSession, onDeleteSession, onExportSession, onImportSession,
   onAddWorkspace, onRemoveWorkspace, onRefreshGroups,
 }: SessionRailProps) {
@@ -60,6 +62,7 @@ export function SessionRail({
   const demo = mode === 'demo';
   const canManage = !demo && tauriAvailable;
   const runningSet = new Set(runningRunIds);
+  const runningSessionSet = new Set(runningSessionKeys);
   const needle = query.trim().toLowerCase();
 
   useEffect(() => {
@@ -82,7 +85,7 @@ export function SessionRail({
 
   function select(workspace: string, run: RecentRunSummary) {
     if (demo) onClose();
-    else onSelectSession(workspace, run.directory || run.runId, run.runId);
+    else onSelectSession(workspace, run.directory || run.runId, run.runId, run.sessionKey);
   }
 
   function openFirst() {
@@ -185,9 +188,16 @@ export function SessionRail({
                     </div>
                   )}
                   {runs.map((r) => {
-                    const key = `${workspace}::${r.runId}`;
-                    const active = demo || (current && view.runId === r.runId);
-                    const background = current && !active && runningSet.has(r.runId);
+                    const key = r.sessionKey || `${workspace}::${r.runId}`;
+                    const active = demo || (
+                      activeSessionKey && r.sessionKey
+                        ? activeSessionKey === r.sessionKey
+                        : current && view.runId === r.runId
+                    );
+                    const isRunningElsewhere = r.sessionKey
+                      ? runningSessionSet.has(r.sessionKey) || (current && runningSet.has(r.runId))
+                      : current && runningSet.has(r.runId);
+                    const background = !active && isRunningElsewhere;
                     const status = background ? 'running' : active && !demo ? view.status : r.status;
                     const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                     const confirming = confirmDeleteKey === key;
@@ -216,7 +226,7 @@ export function SessionRail({
                             className="sr-action ws-run-del"
                             onClick={(e) => {
                               e.stopPropagation();
-                              onExportSession(workspace, r.runId, r.directory);
+                              onExportSession(workspace, r.runId, r.directory, r.sessionKey);
                             }}
                             title="导出会话归档 (.clawrun.json)"
                             aria-label="导出此会话"
@@ -230,7 +240,7 @@ export function SessionRail({
                             className={`sr-action ws-run-del ${confirming ? 'confirm' : ''}`}
                             onClick={() => {
                               setConfirmDeleteKey(confirming ? null : key);
-                              if (confirming) onDeleteSession(workspace, r.runId, r.directory);
+                              if (confirming) onDeleteSession(workspace, r.runId, r.directory, r.sessionKey);
                             }}
                             title={confirming ? '再次点击确认删除此会话' : '删除此会话'}
                             aria-label={confirming ? '确认删除此会话' : '删除此会话'}

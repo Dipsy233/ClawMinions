@@ -66,7 +66,7 @@ export interface ChatPaneProps {
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
   onCompactMinion?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
-  onResumeRun: (runIdOrDir: string) => Promise<void>;
+  onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
   onSwitchMode: (mode: AppMode) => void;
 }

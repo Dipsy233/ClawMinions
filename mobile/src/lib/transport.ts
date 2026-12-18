@@ -59,13 +59,13 @@ export function saveCredentials(value: Credentials | null, storage?: Pick<Storag
 
 export interface OpenRunStreamOptions {
   runId?: string | null;
+  sessionKey?: string | null;
   since?: number;
   signal: AbortSignal;
   onFrame: (frame: LanFrame, sequence?: number) => void;
-  onSynced?: (info: { sequence: number; runId?: string | null }) => void;
-  onResyncRequired?: (info: { sequence: number; runId?: string | null }) => void;
+  onSynced?: (info: { sequence: number; runId?: string | null; sessionKey?: string | null }) => void;
+  onResyncRequired?: (info: { sequence: number; runId?: string | null; sessionKey?: string | null }) => void;
 }
-
 export class LanTransport {
   constructor(readonly credentials: Credentials, private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 15000) {}
   private async request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -94,19 +94,22 @@ export class LanTransport {
 
   snapshot(signal?: AbortSignal) { return this.request<LanSnapshot>('/v1/snapshot', undefined, signal); }
 
-  runsMeta(signal?: AbortSignal) {
-    return this.request<LanRunsMeta>('/v1/runs', undefined, signal);
+  runsMeta(signal?: AbortSignal, workspaceKey?: string) {
+    const trimmed = workspaceKey?.trim();
+    const qs = trimmed ? `?workspaceKey=${encodeURIComponent(trimmed)}` : '';
+    return this.request<LanRunsMeta>(`/v1/runs${qs}`, undefined, signal);
   }
 
-  runSnapshot(runId: string, signal?: AbortSignal) {
-    return this.request<LanRunSnapshot>(`/v1/runs/${encodeURIComponent(runId)}/snapshot`, undefined, signal);
+  runSnapshot(sessionKeyOrRunId: string, signal?: AbortSignal) {
+    return this.request<LanRunSnapshot>(`/v1/runs/${encodeURIComponent(sessionKeyOrRunId)}/snapshot`, undefined, signal);
   }
 
   async rpc<T>(method: LanMethod, params: Record<string, unknown> = {}, expectedRunId?: string): Promise<T> {
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    // Stateless per-runId / startGoal / global RPCs omit expectedRunId to avoid 409 focus conflicts.
+    // Stateless per-sessionKey / per-runId / startGoal / global RPCs omit expectedRunId to avoid 409 focus conflicts.
     const stateless =
       expectedRunId === undefined
+      || (typeof params.sessionKey === 'string' && params.sessionKey.trim().length > 0)
       || (typeof params.runId === 'string' && params.runId.trim().length > 0)
       || method === 'startGoal';
     const result = await this.request<{ id: string; result: T }>('/v1/rpc', {
@@ -118,7 +121,6 @@ export class LanTransport {
     if (result.id !== id) throw new LanError('PC 响应请求标识不匹配', 'PROTOCOL', true);
     return result.result;
   }
-
   async stream(sequence: number, signal: AbortSignal, onEvent: (event: LanEvent | LanSnapshot) => void, onSynced?: (sequence: number) => void): Promise<void> {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -161,7 +163,7 @@ export class LanTransport {
   }
 
   async openStream(options: OpenRunStreamOptions): Promise<void> {
-    const { runId, since, signal, onFrame, onSynced, onResyncRequired } = options;
+    const { runId, sessionKey, since, signal, onFrame, onSynced, onResyncRequired } = options;
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -170,7 +172,11 @@ export class LanTransport {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
       const qs = new URLSearchParams();
-      if (runId && runId.trim()) qs.set('runId', runId.trim());
+      if (sessionKey && sessionKey.trim()) {
+        qs.set('sessionKey', sessionKey.trim());
+      } else if (runId && runId.trim()) {
+        qs.set('runId', runId.trim());
+      }
       if (typeof since === 'number' && Number.isSafeInteger(since) && since >= 0) qs.set('since', String(since));
       const query = qs.toString();
       const headers: Record<string, string> = {
@@ -207,11 +213,19 @@ export class LanTransport {
           if (event === 'synced') {
             const synced = JSON.parse(data);
             if (!Number.isSafeInteger(synced?.sequence) || synced.sequence < 0) throw new LanError('实时同步标记格式错误', 'PROTOCOL');
-            onSynced?.({ sequence: synced.sequence, runId: synced.runId ?? null });
+            onSynced?.({
+              sequence: synced.sequence,
+              runId: synced.runId ?? null,
+              sessionKey: synced.sessionKey ?? null,
+            });
           } else if (event === 'resync_required') {
             const info = JSON.parse(data);
             if (!Number.isSafeInteger(info?.sequence) || info.sequence < 0) throw new LanError('实时重同步标记格式错误', 'PROTOCOL');
-            onResyncRequired?.({ sequence: info.sequence, runId: info.runId ?? null });
+            onResyncRequired?.({
+              sequence: info.sequence,
+              runId: info.runId ?? null,
+              sessionKey: info.sessionKey ?? null,
+            });
           } else if (event === 'frame' || !event) {
             const parsed = JSON.parse(data);
             const unwrapped = parsed && typeof parsed === 'object' && 'frame' in parsed ? parsed.frame : parsed;
@@ -230,12 +244,24 @@ export class LanTransport {
   }
 }
 
-export function fetchRunsMeta(address: string, token: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LanRunsMeta> {
-  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runsMeta(signal);
+export function fetchRunsMeta(
+  address: string,
+  token: string,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+  workspaceKey?: string,
+): Promise<LanRunsMeta> {
+  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runsMeta(signal, workspaceKey);
 }
 
-export function fetchRunSnapshot(address: string, token: string, runId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LanRunSnapshot> {
-  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runSnapshot(runId, signal);
+export function fetchRunSnapshot(
+  address: string,
+  token: string,
+  sessionKeyOrRunId: string,
+  signal?: AbortSignal,
+  fetcher: typeof fetch = fetch,
+): Promise<LanRunSnapshot> {
+  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runSnapshot(sessionKeyOrRunId, signal);
 }
 
 export function openRunStream(
@@ -246,7 +272,6 @@ export function openRunStream(
 ): Promise<void> {
   return new LanTransport({ address: normalizeAddress(address), token }, fetcher).openStream(options);
 }
-
 export async function pairDevice(addressInput: string, code: string, clientName = 'Android', fetcher: typeof fetch = fetch): Promise<Credentials> {
   const address = normalizeAddress(addressInput);
   const controller = new AbortController();

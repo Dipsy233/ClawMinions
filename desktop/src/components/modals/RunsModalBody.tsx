@@ -7,8 +7,8 @@ export interface RunsModalBodyProps {
   busy: boolean;
   setBusy: (v: boolean) => void;
   onClose: () => void;
-  onResumeRun: (runIdOrDir: string) => Promise<void>;
-  onDeleteRun?: (runId: string, directory?: string) => Promise<void>;
+  onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
+  onDeleteRun?: (runId: string, directory?: string, sessionKey?: string) => Promise<void>;
 }
 
 export function RunsModalBody({
@@ -32,9 +32,10 @@ export function RunsModalBody({
   return (
     <>
       {recentRuns.map((r) => {
-        const isConfirm = confirmRunId === r.runId;
+        const key = r.sessionKey || r.runId;
+        const isConfirm = confirmRunId === key;
         return (
-          <div key={r.runId} className="modal-row" style={{ gap: 8 }}>
+          <div key={key} className="modal-row" style={{ gap: 8 }}>
             <button
               type="button"
               className="grow"
@@ -43,7 +44,7 @@ export function RunsModalBody({
               onClick={async () => {
                 setBusy(true);
                 try {
-                  await onResumeRun(r.directory || r.runId);
+                  await onResumeRun(r.directory || r.runId, r.sessionKey);
                   onClose();
                 } finally {
                   setBusy(false);
@@ -65,13 +66,13 @@ export function RunsModalBody({
                 onClick={async (e) => {
                   e.stopPropagation();
                   if (!isConfirm) {
-                    setConfirmRunId(r.runId);
+                    setConfirmRunId(key);
                     return;
                   }
                   setConfirmRunId(null);
                   setBusy(true);
                   try {
-                    await onDeleteRun(r.runId, r.directory);
+                    await onDeleteRun(r.runId, r.directory, r.sessionKey);
                   } finally {
                     setBusy(false);
                   }
@@ -89,7 +90,7 @@ export function RunsModalBody({
               onClick={async () => {
                 setBusy(true);
                 try {
-                  await onResumeRun(r.directory || r.runId);
+                  await onResumeRun(r.directory || r.runId, r.sessionKey);
                   onClose();
                 } finally {
                   setBusy(false);

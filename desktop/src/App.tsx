@@ -1,5 +1,5 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { hydrateFromState, reduce, rootId } from '@claw-view';
+import { hydrateFromState, reduce, rootId, syncPricingView } from '@claw-view';
 import { TopBar } from './components/TopBar';
 import { CommandPalette } from './components/CommandPalette';
 import { PaneGrip } from './components/PaneGrip';
@@ -35,6 +35,7 @@ import { actorLabel, collectTouchedFiles } from './lib/format';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import type {
   AppMode,
+  BridgeReadyPayload,
   DrawerTab,
   GitChangedFile,
   LanStatus,
@@ -44,6 +45,7 @@ import type {
   PluginCommandInfo,
   RecentRunSummary,
   ResourceStatusSummary,
+  RunSnapshotPayload,
   UpdateCheckResult,
 } from './types/bridge';
 
@@ -127,9 +129,22 @@ export function App() {
   const [switchingSession, setSwitchingSession] = useState(false);
   const [activeRunId, setActiveRunId] = useState('');
   const activeRunIdRef = useRef('');
-  const setFocusedRunId = useCallback((nextId: string) => {
-    activeRunIdRef.current = nextId;
-    setActiveRunId(nextId);
+  const [activeSessionKey, setActiveSessionKey] = useState('');
+  const activeSessionKeyRef = useRef('');
+  const [activeWorkspaceKey, setActiveWorkspaceKey] = useState('');
+  const activeWorkspaceKeyRef = useRef('');
+  const setFocusedSession = useCallback((nextRunId: string, nextSessionKey = '') => {
+    const runId = nextRunId.trim();
+    const sessionKey = nextSessionKey.trim();
+    activeRunIdRef.current = runId;
+    setActiveRunId(runId);
+    activeSessionKeyRef.current = sessionKey;
+    setActiveSessionKey(sessionKey);
+  }, []);
+  const setFocusedWorkspaceKey = useCallback((nextWorkspaceKey: string) => {
+    const wsKey = nextWorkspaceKey.trim();
+    activeWorkspaceKeyRef.current = wsKey;
+    setActiveWorkspaceKey(wsKey);
   }, []);
   const snapshotLoadSeqRef = useRef(0);
   const [appVersion, setAppVersion] = useState(DESKTOP_APP_VERSION);
@@ -151,9 +166,18 @@ export function App() {
   const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
   const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
   const [runningRunIds, setRunningRunIds] = useState<string[]>([]);
+  const [runningSessionKeys, setRunningSessionKeys] = useState<string[]>([]);
   const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
   const bridgeSession = useRef(new BridgeSession());
   const snapshotReceived = useRef(false);
+
+  const getActiveRouting = useCallback(
+    () => ({
+      sessionKey: activeSessionKeyRef.current || undefined,
+      workspaceKey: activeWorkspaceKeyRef.current || undefined,
+    }),
+    [],
+  );
 
   const {
     selectedFilePath,
@@ -165,7 +189,7 @@ export function App() {
     clearFiles,
     loadLiveFileDiff,
     loadLivePreviewFile,
-  } = useWorkspaceFiles(tauriAvailable, showToast);
+  } = useWorkspaceFiles(tauriAvailable, showToast, getActiveRouting);
 
   const demo = useDemoPlayback({ mode, room, setRoom });
   const {
@@ -195,15 +219,50 @@ export function App() {
     submitDemoFollowUp,
     computeDemoUnread,
   } = demo;
+  const applyWorkspaceReadyPayload = useCallback(
+    (p: BridgeReadyPayload) => {
+      setWorkspacePath(p.workspace);
+      setFocusedWorkspaceKey(p.workspaceKey ?? '');
+      setProjectName(p.projectName);
+      if (p.appVersion) setAppVersion(p.appVersion);
+      if (p.repoUrl) setRepoUrl(p.repoUrl);
+      setGlobalModelsDir(p.globalModelsDir ?? '');
+      setProjectModelsDir(p.projectModelsDir ?? '');
+      pricesRef.current = p.models ?? {};
+      syncPricingView(viewRef.current, pricesRef.current);
+      setProfiles(p.profiles ?? []);
+      setLimits(p.limits ?? {});
+      setResources(p.resources ?? null);
+      setPluginCommands(p.pluginCommands ?? []);
+      setRecentRuns(p.recentRuns ?? []);
+      setRunningRunIds(p.runningRunIds ?? []);
+      if (Array.isArray(p.runningSessionKeys)) {
+        setRunningSessionKeys(p.runningSessionKeys);
+      }
+      setGitFiles(p.gitFiles ?? []);
+      scheduleViewFlush();
+    },
+    [pricesRef, scheduleViewFlush, setFocusedWorkspaceKey, viewRef],
+  );
+
   const applyRunSnapshot = useCallback(
-    (snap: { runId?: string; state?: Record<string, unknown>; events?: import('@claw-view').RawEvent[]; running?: boolean }, fallbackId = '') => {
+    (snap: Partial<RunSnapshotPayload>, fallbackId = '', fallbackSessionKey = '') => {
       const resolvedRunId = (snap.runId || fallbackId || '').trim();
+      const resolvedWorkspaceKey = (snap.workspaceKey || activeWorkspaceKeyRef.current || '').trim();
+      const resolvedSessionKey = (
+        snap.sessionKey ||
+        fallbackSessionKey ||
+        (resolvedWorkspaceKey && resolvedRunId ? `${resolvedWorkspaceKey}__${resolvedRunId}` : '')
+      ).trim();
       clearView();
       setSeenSeqByRoom({});
       setTaskError('');
       setFileSearch(null);
       clearFiles();
-      setFocusedRunId(resolvedRunId);
+      if (snap.workspaceKey) {
+        setFocusedWorkspaceKey(snap.workspaceKey);
+      }
+      setFocusedSession(resolvedRunId, resolvedSessionKey);
       if (Array.isArray(snap.events)) {
         for (const ev of snap.events) {
           reduce(viewRef.current, ev, pricesRef.current);
@@ -225,32 +284,67 @@ export function App() {
       setReplayFloorSeq(maxSeq);
       scheduleViewFlush();
     },
-    [clearFiles, clearView, scheduleViewFlush, setFocusedRunId],
+    [clearFiles, clearView, pricesRef, scheduleViewFlush, setFocusedSession, setFocusedWorkspaceKey, viewRef],
   );
 
-  const syncRunSubscription = useCallback((runId: string | null, sinceSeq?: number) => {
-    if (!tauriAvailable) return;
-    void transport.subscribeRun(runId, sinceSeq)
-      .then((res) => {
-        if (res?.resyncRequired && runId && activeRunIdRef.current === runId) {
-          void transport.getRunSnapshot(runId).then((fresh) => {
-            if (activeRunIdRef.current === runId) applyRunSnapshot(fresh, runId);
-          }).catch(() => {});
-        }
-      })
-      .catch(() => { /* tolerate older bridges or mock IPC without subscribeRun */ });
-  }, [applyRunSnapshot, tauriAvailable]);
+  const syncRunSubscription = useCallback(
+    (
+      runId: string | null,
+      sinceSeq?: number,
+      options?: { sessionKey?: string | null; workspaceKey?: string | null },
+    ) => {
+      if (!tauriAvailable) return;
+      const targetSessionKey =
+        options?.sessionKey !== undefined
+          ? options.sessionKey
+          : runId
+            ? activeSessionKeyRef.current || undefined
+            : null;
+      const targetWorkspaceKey =
+        options?.workspaceKey !== undefined
+          ? options.workspaceKey
+          : activeWorkspaceKeyRef.current || undefined;
+      void transport
+        .subscribeRun(runId, sinceSeq, {
+          sessionKey: targetSessionKey,
+          workspaceKey: targetWorkspaceKey,
+        })
+        .then((res) => {
+          const matchesFocus = targetSessionKey
+            ? activeSessionKeyRef.current === targetSessionKey
+            : Boolean(runId && activeRunIdRef.current === runId);
+          if (res?.resyncRequired && matchesFocus && (runId || targetSessionKey)) {
+            void transport
+              .getRunSnapshot(runId || '', {
+                sessionKey: targetSessionKey || undefined,
+                workspaceKey: targetWorkspaceKey || undefined,
+              })
+              .then((fresh) => {
+                const stillFocused = targetSessionKey
+                  ? activeSessionKeyRef.current === targetSessionKey
+                  : Boolean(runId && activeRunIdRef.current === runId);
+                if (stillFocused) {
+                  applyRunSnapshot(fresh, runId || '', targetSessionKey || '');
+                }
+              })
+              .catch(() => {});
+          }
+        })
+        .catch(() => { /* tolerate older bridges or mock IPC without subscribeRun */ });
+    },
+    [applyRunSnapshot, tauriAvailable],
+  );
 
   const resetLiveView = useCallback(() => {
     clearView();
-    setFocusedRunId('');
+    setFocusedSession('', '');
     setRoom('dm');
     setSeenSeqByRoom({});
     setReplayFloorSeq(-1);
     setTaskError('');
     setFileSearch(null);
     clearFiles();
-  }, [clearFiles, clearView, setFocusedRunId]);
+  }, [clearFiles, clearView, setFocusedSession]);
 
   const runLanRpc = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
     if (!tauriAvailable) throw new Error('局域网访问仅支持桌面应用');
@@ -263,7 +357,9 @@ export function App() {
   const refreshGitFiles = useCallback(async () => {
     if (!tauriAvailable) return;
     try {
-      const files = await transport.listGitChangedFiles();
+      const files = await transport.listGitChangedFiles({
+        workspaceKey: activeWorkspaceKeyRef.current || undefined,
+      });
       setGitFiles(files);
     } catch {
       /* ignore non-git workspace */
@@ -274,18 +370,20 @@ export function App() {
     workspacePath,
     bridgeConnected,
     bridgeError,
-    runningRunIds,
     bridgeSession,
     activeRunIdRef,
+    activeSessionKeyRef,
+    activeWorkspaceKeyRef,
     snapshotLoadSeqRef,
     viewRef,
-    setWorkspacePath,
     setBridgePhase,
     setGitFiles,
     setRecentRuns,
     setRunningRunIds,
+    setRunningSessionKeys,
     setSwitchingSession,
     setRoom,
+    applyWorkspaceReadyPayload,
     applyRunSnapshot,
     syncRunSubscription,
     resetLiveView,
@@ -346,26 +444,25 @@ export function App() {
     snapshotReceived,
     startupUpdateCheckedRef,
     activeRunIdRef,
+    activeSessionKeyRef,
+    activeWorkspaceKeyRef,
     viewRef,
     pricesRef,
     setBridgePhase,
     setWorkspacePath,
-    setProjectName,
-    setAppVersion,
-    setRepoUrl,
-    setGlobalModelsDir,
-    setProjectModelsDir,
     setProfiles,
     setLimits,
     setResources,
     setPluginCommands,
     setRecentRuns,
     setRunningRunIds,
+    setRunningSessionKeys,
     setGitFiles,
     setRoom,
     setReplayFloorSeq,
     setTaskError,
     scheduleViewFlush,
+    applyWorkspaceReadyPayload,
     applyRunSnapshot,
     syncRunSubscription,
     resetLiveView,
@@ -535,9 +632,11 @@ export function App() {
     syncAllModelsOnProfileSwitch: preferences.syncAllModelsOnProfileSwitch,
     bridgeSession,
     activeRunIdRef,
+    activeSessionKeyRef,
+    activeWorkspaceKeyRef,
     snapshotLoadSeqRef,
     viewRef,
-    setFocusedRunId,
+    setFocusedSession,
     scheduleViewFlush,
     setTaskError,
     setModal,
@@ -687,20 +786,22 @@ export function App() {
           mode={mode}
           view={view}
           activeWorkspace={workspacePath}
+          activeSessionKey={activeSessionKey}
           groups={workspaceGroups}
           runningRunIds={runningRunIds}
+          runningSessionKeys={runningSessionKeys}
           tauriAvailable={tauriAvailable}
           onClose={() => setSessionsOpen(false)}
           onNewSessionInWorkspace={(ws) => {
             setSessionsOpen(false);
             void handleNewSessionInWorkspace(ws);
           }}
-          onSelectSession={(ws, runIdOrDir, runId) => {
+          onSelectSession={(ws, runIdOrDir, runId, sessionKey) => {
             setSessionsOpen(false);
-            void handleSelectSessionInWorkspace(ws, runIdOrDir, runId);
+            void handleSelectSessionInWorkspace(ws, runIdOrDir, runId, sessionKey);
           }}
-          onDeleteSession={(ws, runId, dir) => void handleDeleteSession(ws, runId, dir)}
-          onExportSession={(runId, dir) => void handleExportSession(runId, dir)}
+          onDeleteSession={(ws, runId, dir, sessionKey) => void handleDeleteSession(ws, runId, dir, sessionKey)}
+          onExportSession={(ws, runId, dir, sessionKey) => void handleExportSession(runId, dir, { workspace: ws, sessionKey })}
           onImportSession={() => void handleImportSession()}
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
@@ -708,7 +809,7 @@ export function App() {
         />
 
         <LeftRail
-          key={`${mode}:${activeRunId || view.runId || ''}`}
+          key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
           demoFollowUps={demoFollowUps}
           mode={mode}
           view={view}
@@ -859,7 +960,7 @@ export function App() {
         onOpenModal={(k) => {
           if (k === 'runs' && tauriAvailable) {
             void transport
-              .listRecentRuns()
+              .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
               .then((r) => setRecentRuns(r))
               .catch(() => {});
           }
@@ -940,7 +1041,7 @@ export function App() {
         onToggleSound={handleToggleSound}
         onClose={() => setModal(null)}
         onResumeRun={handleResumeRun}
-        onDeleteRun={(runId, dir) => handleDeleteSession(workspacePath, runId, dir)}
+        onDeleteRun={(runId, dir, sessionKey) => handleDeleteSession(workspacePath, runId, dir, sessionKey)}
         onUpdateLimits={handleUpdateLimits}
         onToggleResource={handleToggleResource}
         onReloadResources={handleReloadResources}
@@ -949,7 +1050,7 @@ export function App() {
 
       {palette && <CommandPalette sessions={palette === 'sessions'} groups={workspaceGroups}
         onClose={() => setPalette(null)} onCommand={handleRunSlashCommand}
-        onSelect={(ws, id) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id); }} />}
+        onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
     </div>
   );

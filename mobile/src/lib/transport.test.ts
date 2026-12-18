@@ -148,3 +148,91 @@ test('stateless runsMeta, runSnapshot, openRunStream?runId= and stateless rpc om
     await server.close();
   }
 });
+
+test('multi-workspace runsMeta?workspaceKey=, runSnapshot(sessionKey), openStream?sessionKey= and sessionKey stateless rpc', async () => {
+  const seenUrls: string[] = [];
+  let rpcPayload: Record<string, unknown> | undefined;
+  const wsKey = 'ws_0123456789abcdef';
+  const sessionKey = `${wsKey}__run-shared`;
+  const server = await fixture((req, res) => {
+    seenUrls.push(req.url || '');
+    if (req.url === `/v1/runs?workspaceKey=${wsKey}`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        sequence: 10,
+        projectName: 'ProjA',
+        activeWorkspaceKey: wsKey,
+        workspaces: [{ workspaceKey: wsKey, name: 'ProjA', active: true, runCount: 1, runningCount: 1 }],
+        recentRuns: [{ runId: 'run-shared', workspaceKey: wsKey, workspaceName: 'ProjA', sessionKey, goal: 'G', status: 'running', updatedAt: '2026-01-01T00:00:00Z' }],
+        runningRunIds: ['run-shared'],
+        runningSessionKeys: [sessionKey],
+      }));
+      return;
+    }
+    if (req.url === `/v1/runs/${encodeURIComponent(sessionKey)}/snapshot`) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        sequence: 11,
+        runId: 'run-shared',
+        workspaceKey: wsKey,
+        workspaceName: 'ProjA',
+        sessionKey,
+        state: { type: 'session_snapshot', runId: 'run-shared', workspaceKey: wsKey, sessionKey, status: 'running', members: [] },
+        events: [],
+      }));
+      return;
+    }
+    if (req.url?.startsWith('/v1/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write(`event: synced\ndata: ${JSON.stringify({ sequence: 11, runId: 'run-shared', sessionKey })}\n\n`);
+      res.write(`event: resync_required\ndata: ${JSON.stringify({ sequence: 20, runId: 'run-shared', sessionKey })}\n\n`);
+      res.end();
+      return;
+    }
+    if (req.url === '/v1/rpc') {
+      const chunks: Buffer[] = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        rpcPayload = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: rpcPayload.id, result: { ok: true } }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const client = new LanTransport({ address: server.address, token: 'tok' });
+    const meta = await client.runsMeta(undefined, wsKey);
+    assert.equal(meta.activeWorkspaceKey, wsKey);
+    assert.deepEqual(meta.runningSessionKeys, [sessionKey]);
+
+    const snap = await client.runSnapshot(sessionKey);
+    assert.equal(snap.sessionKey, sessionKey);
+    assert.equal(snap.workspaceKey, wsKey);
+
+    let syncedSessionKey: string | null | undefined;
+    let resyncSessionKey: string | null | undefined;
+    await assert.rejects(
+      client.openStream({
+        sessionKey,
+        runId: 'run-shared',
+        since: 11,
+        signal: new AbortController().signal,
+        onSynced: info => { syncedSessionKey = info.sessionKey; },
+        onResyncRequired: info => { resyncSessionKey = info.sessionKey; },
+        onFrame: () => {},
+      }),
+    );
+    assert.equal(syncedSessionKey, sessionKey);
+    assert.equal(resyncSessionKey, sessionKey);
+    assert.ok(seenUrls.some(u => u === `/v1/stream?sessionKey=${encodeURIComponent(sessionKey)}&since=11`));
+
+    await client.rpc('sendFromUser', { sessionKey, content: 'hi' }, 'stale-run');
+    assert.equal('expectedRunId' in (rpcPayload ?? {}), false);
+  } finally {
+    await server.close();
+  }
+});

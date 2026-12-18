@@ -2,7 +2,13 @@ import { useCallback, useRef, useState } from 'react';
 import type { RunView } from '@claw-view';
 import { transport } from '../lib/transport';
 import type { BridgePhase, BridgeSession } from '../lib/bridgeSession';
-import type { GitChangedFile, RecentRunSummary, RunSnapshotPayload, WorkspaceRunGroup } from '../types/bridge';
+import type {
+  BridgeReadyPayload,
+  GitChangedFile,
+  RecentRunSummary,
+  RunSnapshotPayload,
+  WorkspaceRunGroup,
+} from '../types/bridge';
 
 const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
 
@@ -34,20 +40,26 @@ export interface UseSessionManagerOptions {
   workspacePath: string;
   bridgeConnected: boolean;
   bridgeError: string | null;
-  runningRunIds: string[];
   bridgeSession: React.MutableRefObject<BridgeSession>;
   activeRunIdRef: React.MutableRefObject<string>;
+  activeSessionKeyRef: React.MutableRefObject<string>;
+  activeWorkspaceKeyRef: React.MutableRefObject<string>;
   snapshotLoadSeqRef: React.MutableRefObject<number>;
   viewRef: React.MutableRefObject<RunView>;
-  setWorkspacePath: (ws: string) => void;
   setBridgePhase: React.Dispatch<React.SetStateAction<BridgePhase>>;
   setGitFiles: (files: GitChangedFile[]) => void;
   setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
   setRunningRunIds: React.Dispatch<React.SetStateAction<string[]>>;
+  setRunningSessionKeys: React.Dispatch<React.SetStateAction<string[]>>;
   setSwitchingSession: (switching: boolean) => void;
   setRoom: React.Dispatch<React.SetStateAction<string>>;
-  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string) => void;
-  syncRunSubscription: (runId: string | null, sinceSeq?: number) => void;
+  applyWorkspaceReadyPayload: (payload: BridgeReadyPayload) => void;
+  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string, fallbackSessionKey?: string) => void;
+  syncRunSubscription: (
+    runId: string | null,
+    sinceSeq?: number,
+    options?: { sessionKey?: string | null; workspaceKey?: string | null },
+  ) => void;
   resetLiveView: () => void;
   refreshGitFiles: () => Promise<void>;
   showToast: (text: string, err?: boolean) => void;
@@ -63,18 +75,20 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
     workspacePath,
     bridgeConnected,
     bridgeError,
-    runningRunIds,
     bridgeSession,
     activeRunIdRef,
+    activeSessionKeyRef,
+    activeWorkspaceKeyRef,
     snapshotLoadSeqRef,
     viewRef,
-    setWorkspacePath,
     setBridgePhase,
     setGitFiles,
     setRecentRuns,
     setRunningRunIds,
+    setRunningSessionKeys,
     setSwitchingSession,
     setRoom,
+    applyWorkspaceReadyPayload,
     applyRunSnapshot,
     syncRunSubscription,
     resetLiveView,
@@ -86,6 +100,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
   const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceRunGroup[]>([]);
   const knownWsRef = useRef<string[]>(knownWorkspaces);
   knownWsRef.current = knownWorkspaces;
+  const workspaceSwitchSeqRef = useRef(0);
 
   const rememberWorkspace = useCallback((ws: string): string[] => {
     const trimmed = ws.trim();
@@ -126,7 +141,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         const target = workspacePath || (await transport.getDefaultWorkspace());
         if (!target) throw new Error('未找到工作区');
         resetLiveView();
-        await transport.startBridge(target);
+        await transport.startBridge(target, true);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
@@ -137,39 +152,96 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
   );
 
   const switchWorkspaceTo = useCallback(
-    async (targetPath: string, resumeRunIdOrDir?: string) => {
+    async (targetPath: string, resumeRunIdOrDir?: string, resumeSessionKey?: string) => {
       const trimmed = targetPath.trim();
       if (!trimmed) return;
-      if (workspacePath && !sameWorkspacePath(trimmed, workspacePath)) {
-        const activeCount = Math.max(
-          runningRunIds.length,
-          viewRef.current.status === 'running' ? 1 : 0,
-        );
-        if (activeCount > 0 && typeof window !== 'undefined' && typeof window.confirm === 'function') {
-          const ok = window.confirm(
-            `当前工作区有 ${activeCount} 个会话正在运行。\n切换到其他目录会停止当前工作区的后台运行（同一工作区内切换会话可保持并行）。\n\n确定切换工作区吗？`,
-          );
-          if (!ok) return;
+      const switchSeq = ++workspaceSwitchSeqRef.current;
+      const loadSeq = ++snapshotLoadSeqRef.current;
+      const nextKnown = rememberWorkspace(trimmed);
+
+      if (!bridgeConnected) {
+        // Fallback when Host is not connected yet (error/booting): boot Host directly.
+        bridgeSession.current.begin(resumeRunIdOrDir ?? null);
+        setBridgePhase({ kind: 'switching_workspace', targetWorkspace: trimmed });
+        try {
+          resetLiveView();
+          setGitFiles([]);
+          await transport.startBridge(trimmed);
+          if (!resumeRunIdOrDir) {
+            showToast(`已切换工作区：${trimmed}`);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
+          showToast(msg, true);
         }
+        return;
       }
-      rememberWorkspace(trimmed);
-      bridgeSession.current.begin(resumeRunIdOrDir ?? null);
+
+      setSwitchingSession(true);
       setBridgePhase({ kind: 'switching_workspace', targetWorkspace: trimmed });
       try {
+        const payload = await transport.selectWorkspace(trimmed);
+        if (switchSeq !== workspaceSwitchSeqRef.current) return;
         resetLiveView();
-        setWorkspacePath(trimmed);
-        setGitFiles([]);
-        await transport.startBridge(trimmed);
-        if (!resumeRunIdOrDir) {
+        applyWorkspaceReadyPayload(payload);
+        bridgeSession.current.markReadyImmediate();
+        setBridgePhase({ kind: 'ready' });
+        const targetRun = resumeRunIdOrDir?.trim() || '';
+        const targetSessionKey = resumeSessionKey?.trim() || '';
+        const targetWorkspaceKey = payload.workspaceKey || activeWorkspaceKeyRef.current || undefined;
+
+        if (targetRun || targetSessionKey) {
+          const snap = await transport.getRunSnapshot(targetRun, {
+            sessionKey: targetSessionKey || undefined,
+            workspaceKey: targetWorkspaceKey,
+          });
+          if (switchSeq !== workspaceSwitchSeqRef.current || loadSeq !== snapshotLoadSeqRef.current) return;
+          applyRunSnapshot(snap, targetRun, targetSessionKey);
+          syncRunSubscription(snap.runId || targetRun || null, snap.lastSeq, {
+            sessionKey: snap.sessionKey || targetSessionKey || undefined,
+            workspaceKey: snap.workspaceKey || targetWorkspaceKey,
+          });
+          setRoom('dm');
+          void refreshGitFiles();
+        } else {
+          setRoom('dm');
+          syncRunSubscription(null, undefined, {
+            sessionKey: null,
+            workspaceKey: targetWorkspaceKey,
+          });
           showToast(`已切换工作区：${trimmed}`);
         }
+        void refreshWorkspaceGroups(nextKnown);
       } catch (err) {
+        if (switchSeq !== workspaceSwitchSeqRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
-        setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
+        setBridgePhase({ kind: 'ready' });
         showToast(msg, true);
+      } finally {
+        if (switchSeq === workspaceSwitchSeqRef.current) {
+          setSwitchingSession(false);
+        }
       }
     },
-    [bridgeSession, rememberWorkspace, resetLiveView, runningRunIds.length, setBridgePhase, setGitFiles, setWorkspacePath, showToast, viewRef, workspacePath],
+    [
+      activeWorkspaceKeyRef,
+      applyRunSnapshot,
+      applyWorkspaceReadyPayload,
+      bridgeConnected,
+      bridgeSession,
+      refreshGitFiles,
+      refreshWorkspaceGroups,
+      rememberWorkspace,
+      resetLiveView,
+      setBridgePhase,
+      setGitFiles,
+      setRoom,
+      setSwitchingSession,
+      showToast,
+      snapshotLoadSeqRef,
+      syncRunSubscription,
+    ],
   );
 
   const handlePickWorkspace = useCallback(async () => {
@@ -195,25 +267,35 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       // Stateless switch to empty draft canvas: never emit session_reset or disturb other running sessions.
       snapshotLoadSeqRef.current++;
       resetLiveView();
-      syncRunSubscription(null);
+      syncRunSubscription(null, undefined, {
+        sessionKey: null,
+        workspaceKey: activeWorkspaceKeyRef.current || undefined,
+      });
       showToast('已开启干净的新会话');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [bridgeSession, resetLiveView, showToast, snapshotLoadSeqRef, syncRunSubscription, tauriAvailable]);
+  }, [activeWorkspaceKeyRef, bridgeSession, resetLiveView, showToast, snapshotLoadSeqRef, syncRunSubscription, tauriAvailable]);
 
   const handleResumeRun = useCallback(
-    async (runIdOrDir: string) => {
+    async (runIdOrDir: string, sessionKey?: string) => {
       const target = runIdOrDir.trim();
-      if (!target) return;
+      const targetSessionKey = sessionKey?.trim() || '';
+      if (!target && !targetSessionKey) return;
       const loadSeq = ++snapshotLoadSeqRef.current;
       try {
         bridgeSession.current.assertReady();
         setSwitchingSession(true);
-        const snap = await transport.getRunSnapshot(target);
+        const snap = await transport.getRunSnapshot(target, {
+          sessionKey: targetSessionKey || undefined,
+          workspaceKey: activeWorkspaceKeyRef.current || undefined,
+        });
         if (loadSeq !== snapshotLoadSeqRef.current) return;
-        applyRunSnapshot(snap, target);
-        syncRunSubscription(snap.runId || target, snap.lastSeq);
+        applyRunSnapshot(snap, target, targetSessionKey);
+        syncRunSubscription(snap.runId || target || null, snap.lastSeq, {
+          sessionKey: snap.sessionKey || targetSessionKey || undefined,
+          workspaceKey: snap.workspaceKey || activeWorkspaceKeyRef.current || undefined,
+        });
         setRoom('dm');
         void refreshGitFiles();
       } catch (err) {
@@ -225,7 +307,17 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         }
       }
     },
-    [applyRunSnapshot, bridgeSession, refreshGitFiles, setRoom, setSwitchingSession, showToast, snapshotLoadSeqRef, syncRunSubscription],
+    [
+      activeWorkspaceKeyRef,
+      applyRunSnapshot,
+      bridgeSession,
+      refreshGitFiles,
+      setRoom,
+      setSwitchingSession,
+      showToast,
+      snapshotLoadSeqRef,
+      syncRunSubscription,
+    ],
   );
 
   const handleNewSessionInWorkspace = useCallback(
@@ -241,38 +333,62 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
   );
 
   const handleSelectSessionInWorkspace = useCallback(
-    async (targetWs: string, runIdOrDir: string, runId?: string) => {
+    async (targetWs: string, runIdOrDir: string, runId?: string, sessionKey?: string) => {
       if (!tauriAvailable) return;
       const targetId = runId || runIdOrDir;
-      if (sameWorkspacePath(targetWs, workspacePath) && targetId && (activeRunIdRef.current === targetId || viewRef.current.runId === targetId)) {
+      const targetSessionKey = sessionKey?.trim() || '';
+      const sameWs = sameWorkspacePath(targetWs, workspacePath);
+      if (sameWs) {
+        if (targetSessionKey && activeSessionKeyRef.current && activeSessionKeyRef.current === targetSessionKey) {
+          return;
+        }
+        if (!targetSessionKey && targetId && (activeRunIdRef.current === targetId || viewRef.current.runId === targetId)) {
+          return;
+        }
+        await handleResumeRun(runId || runIdOrDir, targetSessionKey || undefined);
         return;
       }
-      if (!sameWorkspacePath(targetWs, workspacePath)) {
-        await switchWorkspaceTo(targetWs, runIdOrDir);
-        return;
-      }
-      await handleResumeRun(runId || runIdOrDir);
+      await switchWorkspaceTo(targetWs, runId || runIdOrDir, targetSessionKey || undefined);
     },
-    [activeRunIdRef, handleResumeRun, switchWorkspaceTo, tauriAvailable, viewRef, workspacePath],
+    [activeRunIdRef, activeSessionKeyRef, handleResumeRun, switchWorkspaceTo, tauriAvailable, viewRef, workspacePath],
   );
 
   const handleDeleteSession = useCallback(
-    async (targetWs: string, runId: string, directory?: string) => {
+    async (targetWs: string, runId: string, directory?: string, sessionKey?: string) => {
       if (!tauriAvailable) return;
       try {
-        const res = await transport.deleteRun(targetWs, runId, directory);
+        const res = await transport.deleteRun(targetWs, runId, directory, {
+          sessionKey: sessionKey || undefined,
+        });
         setWorkspaceGroups((prev) =>
           prev.map((g) =>
             sameWorkspacePath(g.workspace, targetWs)
-              ? { ...g, runs: g.runs.filter((r) => r.runId !== runId) }
+              ? {
+                  ...g,
+                  runs: g.runs.filter((r) =>
+                    sessionKey && r.sessionKey ? r.sessionKey !== sessionKey : r.runId !== runId,
+                  ),
+                }
               : g,
           ),
         );
+        if (sessionKey) {
+          setRunningSessionKeys((prev) => prev.filter((sk) => sk !== sessionKey));
+        }
         if (sameWorkspacePath(targetWs, workspacePath)) {
-          setRecentRuns((prev) => prev.filter((r) => r.runId !== runId));
+          setRecentRuns((prev) =>
+            prev.filter((r) => (sessionKey && r.sessionKey ? r.sessionKey !== sessionKey : r.runId !== runId)),
+          );
           setRunningRunIds((prev) => prev.filter((id) => id !== runId));
-          if (res.wasActive || viewRef.current.runId === runId) {
+          const isFocused = sessionKey && activeSessionKeyRef.current
+            ? activeSessionKeyRef.current === sessionKey
+            : res.wasActive || activeRunIdRef.current === runId || viewRef.current.runId === runId;
+          if (isFocused) {
             resetLiveView();
+            syncRunSubscription(null, undefined, {
+              sessionKey: null,
+              workspaceKey: activeWorkspaceKeyRef.current || undefined,
+            });
           }
         }
         showToast('已删除会话');
@@ -281,7 +397,21 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [refreshWorkspaceGroups, resetLiveView, setRecentRuns, setRunningRunIds, showToast, tauriAvailable, viewRef, workspacePath],
+    [
+      activeRunIdRef,
+      activeSessionKeyRef,
+      activeWorkspaceKeyRef,
+      refreshWorkspaceGroups,
+      resetLiveView,
+      setRecentRuns,
+      setRunningRunIds,
+      setRunningSessionKeys,
+      showToast,
+      syncRunSubscription,
+      tauriAvailable,
+      viewRef,
+      workspacePath,
+    ],
   );
 
   const handleRemoveWorkspace = useCallback(
@@ -290,23 +420,30 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       knownWsRef.current = next;
       setKnownWorkspaces(next);
       writeKnownWorkspaces(next);
+      if (tauriAvailable && bridgeConnected) {
+        void transport.unregisterWorkspace(targetWs).catch(() => {});
+      }
       void refreshWorkspaceGroups(next);
     },
-    [refreshWorkspaceGroups],
+    [bridgeConnected, refreshWorkspaceGroups, tauriAvailable],
   );
 
   const handleExportSession = useCallback(
-    async (runId: string, directory?: string) => {
+    async (runId: string, directory?: string, options?: { workspace?: string; sessionKey?: string }) => {
       try {
         bridgeSession.current.assertReady();
         const suggested = `${runId}.clawrun.json`;
+        const routing = {
+          ...(options?.workspace ? { workspace: options.workspace } : {}),
+          ...(options?.sessionKey ? { sessionKey: options.sessionKey } : {}),
+        };
         if (tauriAvailable) {
           const outputPath = await transport.pickSaveFile(suggested);
           if (!outputPath) return;
-          const res = await transport.exportRunArchive({ runId, directory, outputPath });
+          const res = await transport.exportRunArchive({ runId, directory, outputPath, ...routing });
           showToast(`已导出会话至 ${res.path || outputPath}`);
         } else {
-          const res = await transport.exportRunArchive({ runId, directory });
+          const res = await transport.exportRunArchive({ runId, directory, ...routing });
           if (!res.archive) return;
           const blob = new Blob([JSON.stringify(res.archive, null, 2)], { type: 'application/json' });
           const url = URL.createObjectURL(blob);
@@ -329,17 +466,21 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       bridgeSession.current.assertReady();
       const filePath = await transport.pickOpenFile();
       if (!filePath) return;
-      const summary = await transport.importRunArchive({ filePath });
+      const summary = await transport.importRunArchive({
+        filePath,
+        workspaceKey: activeWorkspaceKeyRef.current || undefined,
+      });
       const importedRunId = summary.run?.runId ?? '';
+      const importedSessionKey = summary.run?.sessionKey;
       showToast(`已导入会话：${importedRunId || '完成'}`);
       void refreshWorkspaceGroups();
       if (importedRunId) {
-        await handleResumeRun(importedRunId);
+        await handleResumeRun(importedRunId, importedSessionKey);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [bridgeSession, handleResumeRun, refreshWorkspaceGroups, showToast]);
+  }, [activeWorkspaceKeyRef, bridgeSession, handleResumeRun, refreshWorkspaceGroups, showToast]);
 
   return {
     workspaceGroups,

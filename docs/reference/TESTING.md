@@ -1,7 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **234 项**（30 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **30 项**桌面桥接与组件独立回归（7 个测试文件）+ **17 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
-
+当前自动化测试共 **234 项**（30 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **35 项**桌面桥接与组件独立回归（8 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -47,7 +46,7 @@
 | [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`maxTokens` 透传 |
 | [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 8 | LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
-
+| [`desktop/bridge/multi-workspace-host.test.mjs`](../../desktop/bridge/multi-workspace-host.test.mjs) | 5 | 长期 Host + 多工作区端到端验收：待机登记历史工作区、PC 切工作区保活 Host/LAN/SSE、PC 与手机跨工作区并行操作、跨工作区同名 `runId` 全链路隔离与 LAN 安全边界拦截 |
 ---
 
 ## 2. 本地验证命令
@@ -57,9 +56,8 @@ npm run check                                           # tsc 类型检查（src
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）
-node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 30 项回归
-npm --prefix mobile test                                # 移动端 17 项单测回归
-npm --prefix desktop run test:e2e                       # 桌面前端 Playwright 18 项回归
+node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 35 项回归
+npm --prefix mobile test                                # 移动端 19 项单测回归
 ```
 
 ---

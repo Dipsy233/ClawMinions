@@ -27,8 +27,8 @@ export interface ModalsProps {
   soundEnabled: boolean;
   onToggleSound: () => void;
   onClose: () => void;
-  onResumeRun: (runIdOrDir: string) => Promise<void>;
-  onDeleteRun?: (runId: string, directory?: string) => Promise<void>;
+  onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
+  onDeleteRun?: (runId: string, directory?: string, sessionKey?: string) => Promise<void>;
   onUpdateLimits: (patch: LimitsConfig, persist: boolean) => Promise<void>;
   onToggleResource: (kind: 'plugin' | 'mcp' | 'skill', id: string) => Promise<void>;
   onReloadResources: () => Promise<void>;

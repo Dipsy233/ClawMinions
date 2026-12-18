@@ -1,5 +1,6 @@
 import type {
   BridgeFrame,
+  BridgeReadyPayload,
   CompactSettings,
   CompactConfig,
   FetchRemoteModelsResult,
@@ -16,6 +17,22 @@ import type {
   WorkspaceFilePayload,
   WorkspaceRunGroup,
 } from '../types/bridge';
+
+export interface SessionRoutingOptions {
+  sessionKey?: string | null;
+  workspaceKey?: string | null;
+}
+
+function routingParams(options?: SessionRoutingOptions): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof options?.sessionKey === 'string' && options.sessionKey.trim()) {
+    out.sessionKey = options.sessionKey.trim();
+  }
+  if (typeof options?.workspaceKey === 'string' && options.workspaceKey.trim()) {
+    out.workspaceKey = options.workspaceKey.trim();
+  }
+  return out;
+}
 
 type FrameListener = (frame: BridgeFrame) => void;
 type ErrorListener = (message: string) => void;
@@ -165,17 +182,41 @@ class DesktopTransport {
     window.open(url, '_blank', 'noopener,noreferrer');
   }
 
-  async startBridge(workspace: string): Promise<void> {
+  async startBridge(workspace: string, forceRestart?: boolean): Promise<void> {
     if (!isTauriRuntime()) return;
     await this.init();
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('bridge_start', { workspace });
+    await invoke('bridge_start', {
+      workspace,
+      ...(forceRestart !== undefined ? { forceRestart } : {}),
+    });
   }
 
   async stopBridge(): Promise<void> {
     if (!isTauriRuntime()) return;
     const { invoke } = await import('@tauri-apps/api/core');
     await invoke('bridge_stop');
+  }
+
+  selectWorkspace(workspace: string, options: { emitReady?: boolean } = {}) {
+    return this.rpc<BridgeReadyPayload>('selectWorkspace', {
+      workspace,
+      ...(options.emitReady !== undefined ? { emitReady: options.emitReady } : {}),
+    });
+  }
+
+  registerWorkspaces(workspaces: string[]) {
+    return this.rpc<{ ok: boolean; workspaces: Array<{ workspaceKey: string; workspace: string; name: string }> }>(
+      'registerWorkspaces',
+      { workspaces },
+    );
+  }
+
+  unregisterWorkspace(workspace: string, workspaceKey?: string) {
+    return this.rpc<{ ok: boolean; removed: boolean }>('unregisterWorkspace', {
+      ...(workspace ? { workspace } : {}),
+      ...(workspaceKey ? { workspaceKey } : {}),
+    });
   }
 
   async rpc<T = unknown>(method: string, params: Record<string, unknown> = {}): Promise<T> {
@@ -211,102 +252,169 @@ class DesktopTransport {
     return promise;
   }
 
-  getRunSnapshot(runId: string) {
-    return this.rpc<RunSnapshotPayload>('getRunSnapshot', { runId });
+  getRunSnapshot(runId: string, options?: SessionRoutingOptions) {
+    return this.rpc<RunSnapshotPayload>('getRunSnapshot', {
+      ...(runId ? { runId } : {}),
+      ...routingParams(options),
+    });
   }
 
-  subscribeRun(runId: string | null, sinceSeq?: number) {
-    return this.rpc<{ ok: boolean; runId: string | null; resyncRequired?: boolean }>('subscribeRun', {
+  subscribeRun(runId: string | null, sinceSeq?: number, options?: SessionRoutingOptions) {
+    return this.rpc<{ ok: boolean; runId: string | null; sessionKey?: string | null; resyncRequired?: boolean }>('subscribeRun', {
       runId,
       ...(typeof sinceSeq === 'number' && Number.isFinite(sinceSeq) ? { sinceSeq } : {}),
+      ...(options?.sessionKey !== undefined ? { sessionKey: options.sessionKey } : {}),
+      ...(options?.workspaceKey !== undefined ? { workspaceKey: options.workspaceKey } : {}),
     });
   }
 
-  startGoal(goal: string, options: { detached?: boolean } = {}) {
-    return this.rpc<{ ok: boolean; runId?: string; runDir?: string }>('startGoal', {
+  startGoal(goal: string, options: { detached?: boolean; workspaceKey?: string | null } = {}) {
+    return this.rpc<{
+      ok: boolean;
+      runId?: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+      runDir?: string;
+    }>('startGoal', {
       goal,
       ...(options.detached ? { detached: true } : {}),
+      ...routingParams({ workspaceKey: options.workspaceKey }),
     });
   }
 
-  startNewSession(goal?: string) {
-    return this.rpc<{ ok: boolean; runDir?: string }>('startNewSession', goal ? { goal } : {});
+  startNewSession(goal?: string, options?: { workspaceKey?: string | null }) {
+    return this.rpc<{
+      ok: boolean;
+      runId?: string;
+      workspaceKey?: string;
+      sessionKey?: string;
+      runDir?: string;
+    }>('startNewSession', {
+      ...(goal ? { goal } : {}),
+      ...routingParams({ workspaceKey: options?.workspaceKey }),
+    });
   }
 
-  replyQuestion(answer: string, runId?: string) {
-    return this.rpc<{ ok: boolean; runId?: string }>('replyQuestion', {
+  replyQuestion(answer: string, runId?: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('replyQuestion', {
       answer,
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  continueRun(followUp: string, options: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean } = {}) {
-    return this.rpc<{ ok: boolean; runId?: string }>('continueRun', { followUp, ...options });
+  continueRun(
+    followUp: string,
+    options: {
+      maxTokens?: number;
+      maxTurns?: number;
+      targetId?: string;
+      onlyTarget?: boolean;
+      runId?: string;
+      detached?: boolean;
+      sessionKey?: string | null;
+      workspaceKey?: string | null;
+    } = {},
+  ) {
+    const { sessionKey, workspaceKey, ...rest } = options;
+    return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('continueRun', {
+      followUp,
+      ...rest,
+      ...routingParams({ sessionKey, workspaceKey }),
+    });
   }
 
-  sendFromUser(content: string, targetId?: string, runId?: string) {
-    return this.rpc<{ ok: boolean; runId?: string }>('sendFromUser', {
+  sendFromUser(content: string, targetId?: string, runId?: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('sendFromUser', {
       content,
       ...(targetId ? { targetId } : {}),
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  stopRun(reason?: string, runId?: string) {
-    return this.rpc<{ ok: boolean; runId?: string }>('stop', {
+  stopRun(reason?: string, runId?: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('stop', {
       ...(reason ? { reason } : {}),
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  stopMinion(targetId: string, reason?: string, runId?: string) {
+  stopMinion(targetId: string, reason?: string, runId?: string, options?: SessionRoutingOptions) {
     return this.rpc<{ ok: boolean; minionId: string; wasRunning: boolean }>('stopMinion', {
       targetId,
       ...(reason ? { reason } : {}),
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  retryMinion(targetId: string, runId?: string) {
+  retryMinion(targetId: string, runId?: string, options?: SessionRoutingOptions) {
     return this.rpc<{ ok: boolean; minionId: string; runId?: string }>('retryMinion', {
       targetId,
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  compactMinion(targetId?: string, options: { runId?: string; resumeAfter?: boolean } = {}) {
+  compactMinion(
+    targetId?: string,
+    options: { runId?: string; resumeAfter?: boolean; sessionKey?: string | null; workspaceKey?: string | null } = {},
+  ) {
     return this.rpc<{ minionId: string; applied: boolean; queued?: boolean; before?: number; after?: number; reason?: string }>('compactMinion', {
       ...(targetId ? { targetId } : {}),
       ...(options.runId ? { runId: options.runId } : {}),
       ...(options.resumeAfter === true ? { resumeAfter: true } : {}),
+      ...routingParams({ sessionKey: options.sessionKey, workspaceKey: options.workspaceKey }),
     });
   }
 
-  exportRunArchive(params: { runId: string; directory?: string; outputPath?: string }) {
-    return this.rpc<{ ok: boolean; path?: string; archive?: unknown; runId: string; suggestedName: string }>('exportRunArchive', params);
+  exportRunArchive(params: {
+    runId: string;
+    directory?: string;
+    outputPath?: string;
+    workspace?: string;
+    sessionKey?: string | null;
+    workspaceKey?: string | null;
+  }) {
+    const { sessionKey, workspaceKey, ...rest } = params;
+    return this.rpc<{ ok: boolean; path?: string; archive?: unknown; runId: string; suggestedName: string }>('exportRunArchive', {
+      ...rest,
+      ...routingParams({ sessionKey, workspaceKey }),
+    });
   }
 
-  importRunArchive(params: { filePath?: string; archive?: unknown }) {
-    return this.rpc<{ ok: boolean; run: RecentRunSummary }>('importRunArchive', params);
+  importRunArchive(params: { filePath?: string; archive?: unknown; workspaceKey?: string | null }) {
+    const { workspaceKey, ...rest } = params;
+    return this.rpc<{ ok: boolean; run: RecentRunSummary }>('importRunArchive', {
+      ...rest,
+      ...routingParams({ workspaceKey }),
+    });
   }
 
-  listRecentRuns() {
-    return this.rpc<RecentRunSummary[]>('listRecentRuns');
+  listRecentRuns(options?: { workspaceKey?: string | null }) {
+    return this.rpc<RecentRunSummary[]>('listRecentRuns', routingParams({ workspaceKey: options?.workspaceKey }));
   }
 
   listWorkspacesRuns(workspaces: string[]) {
     return this.rpc<WorkspaceRunGroup[]>('listWorkspacesRuns', { workspaces });
   }
 
-  switchSessionToRun(runIdOrDir: string) {
-    return this.rpc<{ ok: boolean; runDir: string }>('switchSessionToRun', { runIdOrDir });
+  switchSessionToRun(runIdOrDir: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ ok: boolean; runDir: string }>('switchSessionToRun', {
+      runIdOrDir,
+      ...routingParams(options),
+    });
   }
 
-  deleteRun(workspace: string, runId: string, directory?: string) {
+  deleteRun(workspace: string, runId: string, directory?: string, options?: SessionRoutingOptions) {
     return this.rpc<{ ok: boolean; wasActive: boolean }>('deleteRun', {
       workspace,
       runId,
       ...(directory ? { directory } : {}),
+      ...routingParams(options),
     });
   }
 
@@ -385,23 +493,30 @@ class DesktopTransport {
     });
   }
 
-  exportTraceReport(outputPath?: string, runId?: string) {
+  exportTraceReport(outputPath?: string, runId?: string, options?: SessionRoutingOptions) {
     return this.rpc<{ path: string }>('exportTraceReport', {
       ...(outputPath ? { outputPath } : {}),
       ...(runId ? { runId } : {}),
+      ...routingParams(options),
     });
   }
 
-  getFileDiff(path: string) {
-    return this.rpc<FileDiffPayload>('getFileDiff', { path });
+  getFileDiff(path: string, options?: SessionRoutingOptions) {
+    return this.rpc<FileDiffPayload>('getFileDiff', {
+      path,
+      ...routingParams(options),
+    });
   }
 
-  readWorkspaceFile(path: string) {
-    return this.rpc<WorkspaceFilePayload>('readWorkspaceFile', { path });
+  readWorkspaceFile(path: string, options?: SessionRoutingOptions) {
+    return this.rpc<WorkspaceFilePayload>('readWorkspaceFile', {
+      path,
+      ...routingParams(options),
+    });
   }
 
-  listGitChangedFiles() {
-    return this.rpc<GitChangedFile[]>('listGitChangedFiles');
+  listGitChangedFiles(options?: SessionRoutingOptions) {
+    return this.rpc<GitChangedFile[]>('listGitChangedFiles', routingParams(options));
   }
 
   checkForUpdates(currentVersion?: string) {

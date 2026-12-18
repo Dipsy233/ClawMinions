@@ -1,7 +1,25 @@
 import type { Prices, RawEvent } from '@claw-view';
 
 export interface Credentials { address: string; token: string; clientId?: string }
-export interface RecentRun { runId: string; goal: string; status: string; updatedAt: string; directory?: string; minions?: number; totalTokens?: number }
+export interface LanWorkspaceSummary {
+  workspaceKey: string;
+  name: string;
+  active?: boolean;
+  runCount?: number;
+  runningCount?: number;
+}
+export interface RecentRun {
+  runId: string;
+  workspaceKey?: string;
+  workspaceName?: string;
+  sessionKey?: string;
+  goal: string;
+  status: string;
+  updatedAt: string;
+  directory?: string;
+  minions?: number;
+  totalTokens?: number;
+}
 
 export type ModelProtocol =
   | 'openai-chat'
@@ -154,9 +172,12 @@ export interface UpdateCheckResult {
 export interface LanRunsMeta {
   sequence?: number;
   projectName: string;
+  activeWorkspaceKey?: string;
+  workspaces?: LanWorkspaceSummary[];
   appVersion?: string;
   recentRuns: RecentRun[];
   runningRunIds: string[];
+  runningSessionKeys?: string[];
   models?: Prices;
   profiles?: ModelProfileInfo[];
   limits?: LimitsConfig;
@@ -166,13 +187,19 @@ export interface LanRunsMeta {
 export interface LanRunSnapshot {
   sequence?: number;
   runId: string;
+  workspaceKey?: string;
+  workspaceName?: string;
+  sessionKey?: string;
   state: {
     type: 'session_snapshot';
     runId: string;
+    workspaceKey?: string;
+    sessionKey?: string;
     status: string | null;
     members: Array<{ id: string; name: string | null; status: string | null }>;
   };
   events: RawEvent[];
+  lastSeq?: number;
   touchedFiles?: string[];
   running?: boolean;
 }
@@ -183,6 +210,9 @@ export type LanFrame =
       payload: {
         runDir: string;
         projectName: string;
+        workspaceKey?: string;
+        workspaces?: LanWorkspaceSummary[];
+        runningSessionKeys?: string[];
         appVersion?: string;
         models?: Prices;
         profiles?: ModelProfileInfo[];
@@ -192,20 +222,70 @@ export type LanFrame =
       };
     }
   | { type: 'session_reset'; runDir?: string }
-  | { type: 'session_snapshot'; runId: string; status: string | null; members: Array<{ id: string; name: string | null; status: string | null }> }
-  | { type: 'event'; runId?: string; event: RawEvent; replay?: boolean }
-  | { type: 'events_batch'; runId?: string; events: RawEvent[]; replay?: boolean }
+  | {
+      type: 'session_snapshot';
+      runId: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+      status: string | null;
+      members: Array<{ id: string; name: string | null; status: string | null }>;
+    }
+  | {
+      type: 'event';
+      runId?: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+      event: RawEvent;
+      replay?: boolean;
+    }
+  | {
+      type: 'events_batch';
+      runId?: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+      events: RawEvent[];
+      replay?: boolean;
+    }
   | {
       type: 'models_updated';
+      workspaceKey?: string;
       models: Prices;
       profiles?: ModelProfileInfo[];
       limits?: LimitsConfig;
       resources?: ResourceStatusSummary | null;
     }
-  | { type: 'runs_updated'; recentRuns: RecentRun[]; runningRunIds?: string[] }
-  | { type: 'run_deleted'; runId: string }
-  | { type: 'background_runs'; runningRunIds: string[] }
-  | { type: 'bridge_error'; runId?: string; error: string; fatal?: boolean };
+  | {
+      type: 'runs_updated';
+      recentRuns: RecentRun[];
+      runningRunIds?: string[];
+      runningSessionKeys?: string[];
+      workspaces?: LanWorkspaceSummary[];
+    }
+  | {
+      type: 'run_deleted';
+      runId: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+    }
+  | {
+      type: 'background_runs';
+      runningRunIds: string[];
+      runningSessionKeys?: string[];
+      workspaceKey?: string;
+    }
+  | {
+      type: 'bridge_error';
+      runId?: string;
+      workspaceKey?: string;
+      workspaceName?: string;
+      sessionKey?: string;
+      error: string;
+      fatal?: boolean;
+    };
 export interface LanSnapshot { sequence: number; frames: LanFrame[] }
 export interface LanEvent { sequence: number; frame: LanFrame }
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';

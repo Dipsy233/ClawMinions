@@ -56,10 +56,14 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   assert.ok(snapshot.frames.some(f=>f.type==='event'));
   const readyFrame=snapshot.frames.find(f=>f.type==='ready');
   assert.ok(readyFrame && Array.isArray(readyFrame.payload.recentRuns) && readyFrame.payload.recentRuns.length===2);
-  assert.deepEqual(readyFrame.payload.recentRuns[0],{runId:'run-one',goal:'first [redacted]',status:'completed',updatedAt:'2026-01-01T00:00:00Z',totalTokens:2468,minions:2});
+  const wsKey=readyFrame.payload.recentRuns[0].workspaceKey;
+  assert.match(wsKey,/^ws_[0-9a-f]{16}$/);
+  const wsName=readyFrame.payload.recentRuns[0].workspaceName;
+  assert.ok(typeof wsName==='string' && wsName.length>0 && !wsName.includes('/') && !wsName.includes('\\'));
+  assert.deepEqual(readyFrame.payload.recentRuns[0],{runId:'run-one',workspaceKey:wsKey,workspaceName:wsName,sessionKey:`${wsKey}__run-one`,goal:'first [redacted]',status:'completed',updatedAt:'2026-01-01T00:00:00Z',totalTokens:2468,minions:2});
   assert.equal(readyFrame.payload.recentRuns[0].directory,undefined);
   const sessionSnapshot=snapshot.frames.find(f=>f.type==='session_snapshot');
-  assert.deepEqual(sessionSnapshot,{type:'session_snapshot',runId:'run-one',status:'running',members:[{id:'root',name:'Root',status:'waiting'}]});
+  assert.deepEqual(sessionSnapshot,{type:'session_snapshot',runId:'run-one',workspaceKey:wsKey,sessionKey:`${wsKey}__run-one`,status:'running',members:[{id:'root',name:'Root',status:'waiting'}]});
   assert.equal(snapshot.frames.some(f=>f.type==='state'),false);
   assert.ok(snapshot.frames.filter(f=>f.type==='event').every(f=>!Number.isNaN(Date.parse(f.event.timestamp))));
   assert.ok(snapshot.frames.some(f=>f.type==='event'&&f.event.data?.argsPreview==='report.txt'));
@@ -68,7 +72,7 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   assert.equal(runsResp.status,200);
   const runsBody=await runsResp.json();
   assert.equal(runsBody.result.length,2);
-  assert.deepEqual(runsBody.result[0],{runId:'run-one',goal:'first [redacted]',status:'completed',updatedAt:'2026-01-01T00:00:00Z',totalTokens:2468,minions:2});
+  assert.deepEqual(runsBody.result[0],{runId:'run-one',workspaceKey:wsKey,workspaceName:wsName,sessionKey:`${wsKey}__run-one`,goal:'first [redacted]',status:'completed',updatedAt:'2026-01-01T00:00:00Z',totalTokens:2468,minions:2});
   assert.equal(runsBody.result[0].directory,undefined);
   assert.equal(runsBody.result[0].authToken,undefined);
   assert.equal(runsBody.result[0].token,undefined);
@@ -82,7 +86,7 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   assert.equal((await rpc('sendFromUser',{content:'wrong'},'run-one')).status,409);
   assert.equal((await rpc('stop',{},'run-two')).status,200);
   const stopped=await (await fetch(address+'/v1/snapshot',{headers})).json();
-  assert.deepEqual(stopped.frames.find(f=>f.type==='session_snapshot'),{type:'session_snapshot',runId:'run-two',status:'stopped',members:[{id:'root',name:'Root',status:'stopped'}]});
+  assert.deepEqual(stopped.frames.find(f=>f.type==='session_snapshot'),{type:'session_snapshot',runId:'run-two',workspaceKey:wsKey,sessionKey:`${wsKey}__run-two`,status:'stopped',members:[{id:'root',name:'Root',status:'stopped'}]});
   assert.doesNotMatch(JSON.stringify(stopped),/secret-state-key|private-member-key|secret-stop-key|private prompt|private output/);
   assert.equal((await rpc('startGoal',{goal:'phone task'},'run-two')).status,200);
   assert.equal((await rpc('startGoal',{},'run-two')).status,400);

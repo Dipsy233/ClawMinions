@@ -48,8 +48,7 @@ export default function App() {
     prevQuestionKeyRef.current = conn.view.question
       ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
       : '';
-  }, [conn.view.runId]);
-
+  }, [conn.activeSessionKey || conn.view.runId]);
   // Haptic alerts when the team asks for user input or finishes delivery.
   useEffect(() => {
     const prevStatus = prevRunStatusRef.current;
@@ -116,22 +115,21 @@ export default function App() {
     navigate('history', 'forward');
   }
 
-  async function handleSelectRun(runId: string) {
-    await conn.selectSession(runId);
+  async function handleSelectRun(sessionKeyOrRunId: string) {
+    await conn.selectSession(sessionKeyOrRunId);
     setRoom('dm');
     navigate('members', 'forward');
   }
 
-  async function handleCreateRun(goal?: string) {
+  async function handleCreateRun(goal?: string, workspaceKey?: string) {
     if (goal?.trim()) {
-      await conn.startNewSession(goal.trim());
+      await conn.startNewSession(goal.trim(), workspaceKey);
     } else {
-      await conn.startNewSession();
+      await conn.startNewSession(undefined, workspaceKey);
     }
     setRoom('dm');
     navigate('members', 'forward');
   }
-
   function handleOpenRoom(nextRoom: ChatRoomId) {
     setRoom(nextRoom);
     if (latestSeq >= 0) {
@@ -167,6 +165,10 @@ export default function App() {
         {screen === 'history' && (
           <HistoryScreen
             projectName={conn.projectName}
+            activeSessionKey={conn.activeSessionKey}
+            activeWorkspaceKey={conn.activeWorkspaceKey}
+            activeWorkspaceName={conn.activeWorkspaceName}
+            workspaces={conn.workspaces}
             status={conn.status}
             canControl={conn.canControl}
             loadingRuns={conn.loadingRuns}
@@ -176,10 +178,11 @@ export default function App() {
             view={conn.view}
             recentRuns={conn.recentRuns}
             runningRunIds={conn.runningRunIds}
+            runningSessionKeys={conn.runningSessionKeys}
             onRefresh={conn.refreshSessions}
             onOpenCurrent={() => navigate('members', 'forward')}
             onSelectRun={handleSelectRun}
-            onDeleteRun={async runId => { await conn.deleteRun(runId); }}
+            onDeleteRun={async sessionKeyOrRunId => { await conn.deleteRun(sessionKeyOrRunId); }}
             onCreateRun={handleCreateRun}
             onOpenConnection={handleOpenConnection}
             onOpenSettings={handleOpenSettings}
@@ -189,7 +192,6 @@ export default function App() {
             }}
           />
         )}
-
         {screen === 'members' && (
           <MemberListScreen
             view={conn.view}
@@ -234,7 +236,7 @@ export default function App() {
 
         {screen === 'artifacts' && (
           <ArtifactsPanel
-            key={conn.view.runId || 'blank'}
+            key={conn.activeSessionKey || conn.view.runId || 'blank'}
             view={conn.view}
             readFile={conn.readArtifact}
             readDiff={conn.readDiff}
@@ -242,7 +244,6 @@ export default function App() {
             onBack={() => navigate('members', 'back')}
           />
         )}
-
         {screen === 'settings' && (
           <SettingsScreen
             settings={settings}

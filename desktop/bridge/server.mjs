@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 /**
- * ClawMinions Desktop NDJSON Bridge
+ * ClawMinions Long-Lived Desktop Host & LAN Gateway
  *
- * Mounts a custom CliTuiHost onto ClawMinions' production CLI (`main`) in zero-argument
- * interactive standby mode and bridges live RuntimeEvents, state snapshots, and RPC commands
- * over newline-delimited JSON on stdin/stdout for the Tauri v2 desktop frontend & LAN mobile host.
+ * Spawned once by Tauri for the lifetime of the desktop app.
+ * Owns:
+ *  1. Desktop NDJSON stdio transport (stdin/stdout)
+ *  2. WorkspaceHost (WorkspaceRegistry + lazy per-workspace WorkspaceWorker pool)
+ *  3. Permanent LAN HTTP/SSE Gateway (never restarts when PC switches workspaces)
+ *  4. Cross-workspace ArtifactRegistry & LanProjector
  */
 import { createInterface } from 'node:readline';
 import { existsSync } from 'node:fs';
@@ -16,7 +19,6 @@ import { createLanServer } from './lan/index.mjs';
 import {
   safeResolveRunDir,
   listGitChangedFiles,
-  readRunEventsFile,
 } from './workspace-files.mjs';
 import {
   ArtifactRegistry,
@@ -27,6 +29,12 @@ import {
 } from './lan-projector.mjs';
 import { createBridgeRpcHandler } from './rpc-handlers.mjs';
 import { createLanRpcDispatcher } from './lan-rpc.mjs';
+import {
+  createWorkspaceHost,
+  parseSessionKey,
+  RUN_ID_RE,
+  WORKSPACE_KEY_RE,
+} from './workspace-host.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -41,9 +49,16 @@ function emitFrame(frame) {
 }
 
 const REPLAY_BATCH_SIZE = 200;
-function emitEventsBatched(events, replay = true) {
+function emitEventsBatched(events, replay = true, meta = {}) {
   for (let i = 0; i < events.length; i += REPLAY_BATCH_SIZE) {
-    emitFrame({ type: 'events_batch', events: events.slice(i, i + REPLAY_BATCH_SIZE), replay });
+    emitFrame({
+      type: 'events_batch',
+      ...(meta.runId ? { runId: meta.runId } : {}),
+      ...(meta.workspaceKey ? { workspaceKey: meta.workspaceKey } : {}),
+      ...(meta.sessionKey ? { sessionKey: meta.sessionKey } : {}),
+      events: events.slice(i, i + REPLAY_BATCH_SIZE),
+      replay,
+    });
   }
 }
 
@@ -96,46 +111,38 @@ async function loadSdk(cliEntry) {
   );
 }
 
-async function replayRunEvents(runDir) {
-  const eventsPath = join(runDir, 'events.jsonl');
-  if (!existsSync(eventsPath)) return;
-  try {
-    const content = await readFile(eventsPath, 'utf8');
-    const lines = content.split(/\r?\n/);
-    const parsed = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const item = JSON.parse(trimmed);
-        if (item && typeof item === 'object' && typeof item.type === 'string') {
-          parsed.push(item);
-        }
-      } catch {
-        /* ignore malformed trailing line */
-      }
-    }
-    if (parsed.length > 0) emitEventsBatched(parsed, true);
-  } catch {
-    /* ignore unreadable events.jsonl */
-  }
-}
-
 async function boot() {
   const { workspace, cliEntry } = parseBridgeArgs(process.argv.slice(2));
   const claw = await loadSdk(cliEntry);
 
-  const desktopTuiHost = async (bridge) => {
+  const workspaceHost = createWorkspaceHost({
+    workspace,
+    cliEntry,
+    claw,
+    workerScript: resolve(__dirname, 'workspace-worker.mjs'),
+  });
+  const initialReadyPayload = await workspaceHost.start();
+
+  const runDesktopHost = async (bridge) => {
     let lan;
     let lanReady;
     let lanSession;
     let lanEvents = [];
-    // Undefined until a desktop client explicitly calls subscribeRun (keeps legacy bridge tests working).
+    // Undefined until desktop explicitly calls subscribeRun (keeps legacy bridge tests working).
     let subscribedRunId = undefined;
-    const isDesktopSubscribed = (runId) => {
-      if (subscribedRunId === undefined) return true;
+    let subscribedSessionKey = undefined;
+
+    const isDesktopSubscribed = (runId, sessionKey, workspaceKey) => {
+      if (subscribedRunId === undefined && subscribedSessionKey === undefined) {
+        // Legacy default before subscribeRun: only active workspace frames reach Desktop stdout
+        return !workspaceKey || workspaceKey === bridge.workspaceKey;
+      }
+      if (subscribedSessionKey) {
+        return Boolean(sessionKey && sessionKey === subscribedSessionKey);
+      }
       if (subscribedRunId === null) return false;
-      return Boolean(runId) && runId === subscribedRunId;
+      if (workspaceKey && workspaceKey !== bridge.workspaceKey) return false;
+      return Boolean(runId && runId === subscribedRunId);
     };
 
     const sessionId = () => basename(bridge.runDir || '') || '';
@@ -159,81 +166,84 @@ async function boot() {
     };
 
     const refreshLanRecentRuns = async (broadcast = false) => {
-      const runs = bridge.listRecentRuns ? await bridge.listRecentRuns().catch(() => []) : [];
+      const { runs, workspaces } = await bridge.listAllRecentRuns();
       const projected = projector.projectLanRecentRuns(runs);
-      if (lanReady?.payload) lanReady.payload.recentRuns = projected;
-      if (broadcast) {
-        const runningRunIds = bridge.listActiveRunIds ? bridge.listActiveRunIds() : [];
-        lan?.publish({ type: 'runs_updated', recentRuns: projected, runningRunIds });
+      const runningRunIds = bridge.listAllRunningRunIds();
+      const runningSessionKeys = bridge.listAllRunningSessionKeys();
+      if (lanReady?.payload) {
+        lanReady.payload.recentRuns = projected;
+        lanReady.payload.runningRunIds = runningRunIds;
+        lanReady.payload.runningSessionKeys = runningSessionKeys;
+        lanReady.payload.activeWorkspaceKey = bridge.workspaceKey;
+        lanReady.payload.workspaces = workspaces;
       }
-      return runs;
+      if (broadcast) {
+        lan?.publish({
+          type: 'runs_updated',
+          recentRuns: projected,
+          runningRunIds,
+          runningSessionKeys,
+          workspaces,
+        });
+      }
+      return { runs, projected, workspaces, runningRunIds, runningSessionKeys };
     };
 
     const broadcastRunsUpdated = async () => {
-      const recentRuns = await refreshLanRecentRuns(false);
-      const runningRunIds = bridge.listActiveRunIds ? bridge.listActiveRunIds() : [];
-      emitFrame({ type: 'runs_updated', recentRuns, runningRunIds });
+      const [{ runs: allRuns, projected: lanProjected, workspaces, runningRunIds: allRunningRunIds, runningSessionKeys }, activeRecentRuns] = await Promise.all([
+        refreshLanRecentRuns(false),
+        bridge.listRecentRuns().catch(() => []),
+      ]);
+      const activeRunningRunIds = bridge.listActiveRunIds();
+      // Desktop receives active workspace recentRuns + global runningSessionKeys
+      rawStdoutWrite(`${JSON.stringify({
+        type: 'runs_updated',
+        recentRuns: activeRecentRuns,
+        runningRunIds: activeRunningRunIds,
+        runningSessionKeys,
+      })}\n`);
+      // LAN receives unified multi-workspace recentRuns + workspaces summary
+      lan?.publish({
+        type: 'runs_updated',
+        recentRuns: lanProjected,
+        runningRunIds: allRunningRunIds,
+        runningSessionKeys,
+        workspaces,
+      });
+      return allRuns;
     };
 
-    const loadRawRunSnapshot = async (rawRunId) => {
-      const targetRunId = String(rawRunId ?? '').trim();
-      if (!targetRunId || targetRunId === 'latest' || targetRunId === '.' || targetRunId === '..') {
+    const loadRawRunSnapshot = async (rawTargetId, options = {}) => {
+      const targetStr = String(rawTargetId ?? '').trim();
+      const parsedFromTarget = parseSessionKey(targetStr);
+      const sessionKey = options.sessionKey
+        ? String(options.sessionKey).trim()
+        : (parsedFromTarget ? targetStr : undefined);
+      const runId = parsedFromTarget ? parsedFromTarget.runId : targetStr;
+      if (!runId || runId === 'latest' || runId === '.' || runId === '..') {
         throw Object.assign(new Error('Invalid run id'), { code: 'INVALID_RUN', status: 400 });
       }
-      if (typeof bridge.getRunSnapshot === 'function') {
-        const snap = await bridge.getRunSnapshot(targetRunId);
-        const normalizedState = snap?.state ? slimStateForUi(snap.state) : undefined;
-        const events = Array.isArray(snap?.events) ? snap.events : [];
-        artifacts.recordFromState(normalizedState, snap.runId);
-        return {
-          runId: snap.runId,
-          runDir: snap.runDir,
-          ...(normalizedState ? { state: normalizedState } : {}),
-          events,
-          lastSeq: typeof snap.lastSeq === 'number' && Number.isSafeInteger(snap.lastSeq)
-            ? snap.lastSeq
-            : computeEventsLastSeq(events),
-          running: Boolean(snap.running),
-        };
-      }
-      const liveEvents = bridge.getSessionReplayEvents ? bridge.getSessionReplayEvents(targetRunId) : undefined;
-      const runningIds = bridge.listActiveRunIds ? bridge.listActiveRunIds() : [];
-      let resolvedDir = '';
-      try {
-        resolvedDir = safeResolveRunDir(bridge.workspace, targetRunId, '');
-      } catch {
-        if (typeof claw.resolveRunDirectory === 'function') {
-          resolvedDir = await claw.resolveRunDirectory(targetRunId, bridge.workspace).catch(() => '');
-        }
-      }
-      let diskState;
-      if (resolvedDir && existsSync(join(resolvedDir, 'state.json'))) {
-        try {
-          diskState = JSON.parse(await readFile(join(resolvedDir, 'state.json'), 'utf8'));
-        } catch { /* ignore */ }
-      }
-      const events = liveEvents ?? (resolvedDir ? await readRunEventsFile(resolvedDir, targetRunId) : []);
-      if (!liveEvents && !diskState && events.length === 0) {
-        const runs = bridge.listRecentRuns ? await bridge.listRecentRuns().catch(() => []) : [];
-        if (!runs.some((r) => r.runId === targetRunId)) {
-          throw Object.assign(new Error('Run not found'), { code: 'RUN_NOT_FOUND', status: 404 });
-        }
-      }
-      const normalizedState = diskState ? slimStateForUi(diskState) : undefined;
-      artifacts.recordFromState(normalizedState, targetRunId);
-      return {
-        runId: targetRunId,
-        runDir: resolvedDir,
-        ...(normalizedState ? { state: normalizedState } : {}),
-        events,
-        lastSeq: computeEventsLastSeq(events),
-        running: runningIds.includes(targetRunId),
-      };
+      const snap = await bridge.getRunSnapshotForTarget({
+        sessionKey,
+        workspaceKey: options.workspaceKey,
+        workspace: options.workspace,
+        runId,
+        allowUnregisteredPath: Boolean(options.allowUnregisteredPath),
+      });
+      const artifactKey = snap.sessionKey || snap.runId;
+      artifacts.recordFromState(snap.state, artifactKey);
+      return snap;
     };
 
-    const buildLanRunsMeta = async () => {
-      const recentRuns = await refreshLanRecentRuns(false);
-      const runningRunIds = bridge.listActiveRunIds ? bridge.listActiveRunIds() : [];
+    const buildLanRunsMeta = async ({ workspaceKey: filterWsKey } = {}) => {
+      const { runs, workspaces } = await bridge.listAllRecentRuns(filterWsKey);
+      const projected = projector.projectLanRecentRuns(runs);
+      const runningRunIds = filterWsKey
+        ? (bridge.getEntryByKey(filterWsKey)?.worker?.runningRunIds ?? [])
+        : bridge.listAllRunningRunIds();
+      const runningSessionKeys = filterWsKey
+        ? bridge.listAllRunningSessionKeys().filter((sk) => sk.startsWith(`${filterWsKey}__`))
+        : bridge.listAllRunningSessionKeys();
       const profiles = bridge.listModelProfiles
         ? projector.projectLanProfiles(bridge.listModelProfiles())
         : (lanReady?.payload?.profiles ?? []);
@@ -243,9 +253,12 @@ async function boot() {
         : (lanReady?.payload?.resources ?? null);
       const models = projector.projectLanModels(bridge.models);
       return {
-        projectName: lanReady?.payload?.projectName ?? (basename(bridge.workspace) || bridge.workspace),
-        recentRuns: projector.projectLanRecentRuns(recentRuns),
+        projectName: bridge.workspaceName,
+        activeWorkspaceKey: bridge.workspaceKey,
+        workspaces,
+        recentRuns: projected,
         runningRunIds,
+        runningSessionKeys,
         models,
         profiles,
         limits,
@@ -253,29 +266,54 @@ async function boot() {
       };
     };
 
-    const buildLanRunSnapshot = async (rawRunId) => {
-      const targetRunId = String(rawRunId ?? '').trim();
-      if (!targetRunId || !/^[a-zA-Z0-9._-]+$/.test(targetRunId)) {
+    const buildLanRunSnapshot = async (rawTargetId, { workspaceKey: queryWsKey } = {}) => {
+      const targetStr = String(rawTargetId ?? '').trim();
+      if (!targetStr || !RUN_ID_RE.test(targetStr) || targetStr === '.' || targetStr === '..') {
         throw Object.assign(new Error('Invalid run id'), { code: 'INVALID_RUN', status: 400 });
       }
-      const runs = bridge.listRecentRuns ? await bridge.listRecentRuns().catch(() => []) : [];
-      const runningIds = bridge.listActiveRunIds ? bridge.listActiveRunIds() : [];
-      const known = runs.some((r) => r.runId === targetRunId) || runningIds.includes(targetRunId) || sessionId() === targetRunId;
+      const parsed = parseSessionKey(targetStr);
+      const resolved = bridge.resolveEntry({
+        sessionKey: parsed ? targetStr : undefined,
+        workspaceKey: queryWsKey,
+        runId: parsed ? parsed.runId : targetStr,
+        allowUnregisteredPath: false,
+      });
+      const entry = resolved.entry;
+      const targetRunId = resolved.runId;
+      const runs = await bridge.listRecentRuns(entry.workspaceKey).catch(() => []);
+      const runningIds = entry.worker ? entry.worker.runningRunIds : [];
+      const activeRunIdInEntry = basename(entry.worker?.ready?.runDir || '') || '';
+      const known = runs.some((r) => r.runId === targetRunId)
+        || runningIds.includes(targetRunId)
+        || activeRunIdInEntry === targetRunId;
       if (!known) {
         let onDisk = false;
-        try { onDisk = existsSync(safeResolveRunDir(bridge.workspace, targetRunId, '')); } catch { onDisk = false; }
+        try { onDisk = existsSync(safeResolveRunDir(entry.workspace, targetRunId, '')); } catch { onDisk = false; }
         if (!onDisk) {
           throw Object.assign(new Error('Unknown session in this workspace'), { code: 'RUN_NOT_FOUND', status: 404 });
         }
       }
-      const raw = await loadRawRunSnapshot(targetRunId);
-      const safeEvents = Array.isArray(raw.events) ? raw.events.map((ev) => projector.safeEvent(ev, raw.runId)) : [];
-      const fromState = artifacts.recordFromState(raw.state, raw.runId);
-      const fromEvents = artifacts.getForRun(raw.runId);
+      const raw = await loadRawRunSnapshot(resolved.sessionKey || targetRunId, {
+        sessionKey: resolved.sessionKey,
+        workspaceKey: entry.workspaceKey,
+        allowUnregisteredPath: false,
+      });
+      const artifactKey = raw.sessionKey || raw.runId;
+      const safeEvents = Array.isArray(raw.events)
+        ? raw.events.map((ev) => projector.safeEvent(ev, raw.runId, artifactKey))
+        : [];
+      const fromState = artifacts.recordFromState(raw.state, artifactKey);
+      const fromEvents = artifacts.getForRun(artifactKey);
       const touchedFiles = [...new Set([...fromState, ...fromEvents])].sort();
       return {
         runId: raw.runId,
-        state: projectLanSessionSnapshot(raw.state ?? {}, raw.runId),
+        workspaceKey: raw.workspaceKey,
+        workspaceName: raw.workspaceName,
+        sessionKey: raw.sessionKey,
+        state: projectLanSessionSnapshot(raw.state ?? {}, raw.runId, {
+          workspaceKey: raw.workspaceKey,
+          sessionKey: raw.sessionKey,
+        }),
         events: safeEvents,
         lastSeq: raw.lastSeq ?? computeEventsLastSeq(raw.events),
         touchedFiles,
@@ -284,13 +322,26 @@ async function boot() {
     };
 
     const MAX_LAN_HISTORY_FRAMES = 2500;
+    const recordLanHistory = (safeFrame) => {
+      lanEvents.push(safeFrame);
+      if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) {
+        lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
+      }
+    };
+
     captureLanFrame = (frame) => {
       let safe;
+      let targetRef;
       if (frame.type === 'ready') {
+        const wsKey = frame.payload.workspaceKey || bridge.workspaceKey;
+        const curRunId = basename(frame.payload.runDir || '') || '';
+        const curSk = curRunId ? bridge.sessionKeyFor(wsKey, curRunId) : undefined;
         safe = {
           type: 'ready',
           payload: {
             projectName: frame.payload.projectName,
+            workspaceKey: wsKey,
+            activeWorkspaceKey: wsKey,
             runDir: frame.payload.runDir,
             models: projector.projectLanModels(frame.payload.models),
             profiles: projector.projectLanProfiles(frame.payload.profiles),
@@ -298,24 +349,33 @@ async function boot() {
             resources: projector.projectLanResources(frame.payload.resources),
             recentRuns: projector.projectLanRecentRuns(frame.payload.recentRuns),
             runningRunIds: Array.isArray(frame.payload.runningRunIds) ? [...frame.payload.runningRunIds] : [],
+            runningSessionKeys: Array.isArray(frame.payload.runningSessionKeys) ? [...frame.payload.runningSessionKeys] : [],
           },
         };
         lanReady = safe;
         lanEvents = [];
-        lanSession ??= projectLanSessionSnapshot({}, sessionId());
+        lanSession ??= projectLanSessionSnapshot({}, curRunId, { workspaceKey: wsKey, sessionKey: curSk });
       } else if (frame.type === 'runs_updated') {
         const recentRuns = projector.projectLanRecentRuns(frame.recentRuns);
         const runningRunIds = Array.isArray(frame.runningRunIds) ? [...frame.runningRunIds] : [];
+        const runningSessionKeys = Array.isArray(frame.runningSessionKeys) ? [...frame.runningSessionKeys] : [];
         if (lanReady?.payload) {
           lanReady.payload.recentRuns = recentRuns;
           lanReady.payload.runningRunIds = runningRunIds;
+          lanReady.payload.runningSessionKeys = runningSessionKeys;
         }
-        safe = { type: 'runs_updated', recentRuns, runningRunIds };
+        safe = {
+          type: 'runs_updated',
+          recentRuns,
+          runningRunIds,
+          runningSessionKeys,
+          ...(Array.isArray(frame.workspaces) ? { workspaces: frame.workspaces } : {}),
+        };
       } else if (frame.type === 'models_updated') {
         const nextModels = projector.projectLanModels(frame.models);
         const nextProfiles = frame.profiles !== undefined ? projector.projectLanProfiles(frame.profiles) : undefined;
         const nextResources = frame.resources !== undefined ? projector.projectLanResources(frame.resources) : undefined;
-        if (lanReady?.payload) {
+        if (lanReady?.payload && (!frame.workspaceKey || frame.workspaceKey === bridge.workspaceKey)) {
           lanReady.payload.models = nextModels;
           if (frame.profiles !== undefined) lanReady.payload.profiles = nextProfiles;
           if (frame.limits !== undefined) lanReady.payload.limits = frame.limits;
@@ -323,119 +383,243 @@ async function boot() {
         }
         safe = {
           type: 'models_updated',
+          ...(frame.workspaceKey ? { workspaceKey: frame.workspaceKey } : {}),
           models: nextModels,
           ...(frame.profiles !== undefined ? { profiles: nextProfiles } : {}),
           ...(frame.limits !== undefined ? { limits: frame.limits } : {}),
           ...(nextResources !== undefined ? { resources: nextResources } : {}),
         };
       } else if (frame.type === 'background_runs') {
-        safe = { type: 'background_runs', runningRunIds: Array.isArray(frame.runningRunIds) ? [...frame.runningRunIds] : [] };
+        safe = {
+          type: 'background_runs',
+          runningRunIds: Array.isArray(frame.runningRunIds) ? [...frame.runningRunIds] : [],
+          ...(Array.isArray(frame.runningSessionKeys) ? { runningSessionKeys: [...frame.runningSessionKeys] } : {}),
+          ...(frame.workspaceKey ? { workspaceKey: frame.workspaceKey } : {}),
+        };
       } else if (frame.type === 'run_deleted') {
-        safe = { type: 'run_deleted', runId: frame.runId };
+        safe = {
+          type: 'run_deleted',
+          runId: frame.runId,
+          ...(frame.workspaceKey ? { workspaceKey: frame.workspaceKey } : {}),
+          ...(frame.sessionKey ? { sessionKey: frame.sessionKey } : {}),
+        };
       } else if (frame.type === 'event') {
-        const evRunId = (typeof frame.event?.runId === 'string' && frame.event.runId.trim()) ? frame.event.runId.trim() : (sessionId() || undefined);
-        safe = { type: 'event', ...(evRunId ? { runId: evRunId } : {}), event: projector.safeEvent(frame.event, evRunId), ...(frame.replay ? { replay: true } : {}) };
-        if (!frame.event?.ephemeral) {
-          lanEvents.push(safe);
-          if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
+        const wsKey = frame.workspaceKey || bridge.workspaceKey;
+        const evRunId = (typeof frame.runId === 'string' && frame.runId.trim())
+          ? frame.runId.trim()
+          : (typeof frame.event?.runId === 'string' && frame.event.runId.trim())
+            ? frame.event.runId.trim()
+            : (sessionId() || undefined);
+        const sk = frame.sessionKey || (evRunId ? bridge.sessionKeyFor(wsKey, evRunId) : undefined);
+        const artifactKey = sk || evRunId;
+        safe = {
+          type: 'event',
+          ...(evRunId ? { runId: evRunId } : {}),
+          ...(wsKey ? { workspaceKey: wsKey } : {}),
+          ...(sk ? { sessionKey: sk } : {}),
+          event: projector.safeEvent(frame.event, evRunId, artifactKey),
+          ...(frame.replay ? { replay: true } : {}),
+        };
+        targetRef = { runId: evRunId, workspaceKey: wsKey, sessionKey: sk };
+        if (!frame.event?.ephemeral && wsKey === bridge.workspaceKey) {
+          recordLanHistory(safe);
         }
       } else if (frame.type === 'events_batch') {
+        const wsKey = frame.workspaceKey || bridge.workspaceKey;
         const persistent = frame.events.filter((ev) => !ev?.ephemeral);
         const batchRunId = frame.runId || (typeof persistent[0]?.runId === 'string' ? persistent[0].runId : undefined) || sessionId() || undefined;
-        safe = { type: 'events_batch', ...(batchRunId ? { runId: batchRunId } : {}), events: frame.events.map((ev) => projector.safeEvent(ev, batchRunId)), ...(frame.replay ? { replay: true } : {}) };
-        if (persistent.length > 0) {
-          lanEvents.push({ type: 'events_batch', ...(batchRunId ? { runId: batchRunId } : {}), events: persistent.map((ev) => projector.safeEvent(ev, batchRunId)), ...(frame.replay ? { replay: true } : {}) });
-          if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
+        const sk = frame.sessionKey || (batchRunId ? bridge.sessionKeyFor(wsKey, batchRunId) : undefined);
+        const artifactKey = sk || batchRunId;
+        safe = {
+          type: 'events_batch',
+          ...(batchRunId ? { runId: batchRunId } : {}),
+          ...(wsKey ? { workspaceKey: wsKey } : {}),
+          ...(sk ? { sessionKey: sk } : {}),
+          events: frame.events.map((ev) => projector.safeEvent(ev, batchRunId, artifactKey)),
+          ...(frame.replay ? { replay: true } : {}),
+        };
+        targetRef = { runId: batchRunId, workspaceKey: wsKey, sessionKey: sk };
+        if (persistent.length > 0 && wsKey === bridge.workspaceKey) {
+          recordLanHistory({
+            type: 'events_batch',
+            ...(batchRunId ? { runId: batchRunId } : {}),
+            ...(wsKey ? { workspaceKey: wsKey } : {}),
+            ...(sk ? { sessionKey: sk } : {}),
+            events: persistent.map((ev) => projector.safeEvent(ev, batchRunId, artifactKey)),
+            ...(frame.replay ? { replay: true } : {}),
+          });
         }
       } else if (frame.type === 'state') {
+        const wsKey = frame.workspaceKey || bridge.workspaceKey;
         const stRunId = (typeof frame.runId === 'string' && frame.runId.trim()) ? frame.runId.trim() : (sessionId() || undefined);
-        lanSession = projectLanSessionSnapshot(frame.state, stRunId);
-        safe = lanSession;
+        const sk = frame.sessionKey || (stRunId ? bridge.sessionKeyFor(wsKey, stRunId) : undefined);
+        safe = projectLanSessionSnapshot(frame.state, stRunId, { workspaceKey: wsKey, sessionKey: sk });
+        targetRef = { runId: stRunId, workspaceKey: wsKey, sessionKey: sk };
+        if (wsKey === bridge.workspaceKey) lanSession = safe;
       } else if (frame.type === 'session_reset') {
         lanEvents = [];
         lanSession = undefined;
         safe = { type: 'session_reset' };
       } else if (frame.type === 'bridge_error') {
-        safe = { type: 'bridge_error', ...(frame.runId ? { runId: frame.runId } : {}), error: '执行失败，请在电脑端查看详情' };
+        const wsKey = frame.workspaceKey || undefined;
+        const sk = frame.sessionKey || (wsKey && frame.runId ? bridge.sessionKeyFor(wsKey, frame.runId) : undefined);
+        safe = {
+          type: 'bridge_error',
+          ...(frame.runId ? { runId: frame.runId } : {}),
+          ...(wsKey ? { workspaceKey: wsKey } : {}),
+          ...(sk ? { sessionKey: sk } : {}),
+          error: '执行失败，请在电脑端查看详情',
+        };
+        targetRef = { runId: frame.runId, workspaceKey: wsKey, sessionKey: sk };
       }
-      if (safe) lan?.publish(safe, safe.runId);
+      if (safe) lan?.publish(safe, targetRef ?? safe.runId);
     };
 
-    const hasGlobalRunHooks = typeof bridge.onRunEvent === 'function';
-    const unsubEvent = hasGlobalRunHooks
-      ? bridge.onRunEvent((event) => {
-          const evRunId = (typeof event?.runId === 'string' && event.runId.trim()) ? event.runId.trim() : sessionId();
-          const isFocused = !evRunId || !sessionId() || evRunId === sessionId();
-          const shouldEmitDesktop = isDesktopSubscribed(evRunId);
-          if (shouldEmitDesktop) {
-            if (isFocused) {
-              emitFrame({ type: 'event', runId: evRunId, event });
-            } else {
-              rawStdoutWrite(`${JSON.stringify({ type: 'event', runId: evRunId, event })}\n`);
-            }
-          }
-          if (!shouldEmitDesktop || !isFocused) {
-            const safe = { type: 'event', ...(evRunId ? { runId: evRunId } : {}), event: projector.safeEvent(event, evRunId) };
-            if (isFocused && !event?.ephemeral) {
-              lanEvents.push(safe);
-              if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
-            }
-            lan?.publish(safe, evRunId || undefined);
-          }
-          if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
-            void broadcastRunsUpdated().catch(() => {});
-          }
-        })
-      : bridge.onEvent((event) => {
-          const evRunId = (typeof event?.runId === 'string' && event.runId.trim()) ? event.runId.trim() : sessionId();
-          if (isDesktopSubscribed(evRunId)) {
-            emitFrame({ type: 'event', ...(evRunId ? { runId: evRunId } : {}), event });
-          } else {
-            const safe = { type: 'event', ...(evRunId ? { runId: evRunId } : {}), event: projector.safeEvent(event, evRunId) };
-            lan?.publish(safe, evRunId || undefined);
-          }
-          if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
-            void broadcastRunsUpdated().catch(() => {});
-          }
-        });
+    // Subscribe to all worker live streams via WorkspaceHost
+    const unsubHostFrame = bridge.onFrame((frame, wsMeta) => {
+      if (frame.type === 'events_batch') {
+        if (isDesktopSubscribed(frame.runId, frame.sessionKey, frame.workspaceKey)) {
+          rawStdoutWrite(`${JSON.stringify(frame)}\n`);
+        }
+        captureLanFrame(frame);
+        return;
+      }
+      if (frame.type === 'git_updated') {
+        if (frame.workspaceKey === bridge.workspaceKey) {
+          rawStdoutWrite(`${JSON.stringify(frame)}\n`);
+        }
+        return;
+      }
+      if (frame.type === 'bridge_error') {
+        const isUnscopedActiveError = !frame.runId && frame.workspaceKey === bridge.workspaceKey;
+        if (isUnscopedActiveError || isDesktopSubscribed(frame.runId, frame.sessionKey, frame.workspaceKey)) {
+          const out = isUnscopedActiveError
+            ? { type: 'bridge_error', error: frame.error, ...(frame.fatal ? { fatal: true } : {}) }
+            : frame;
+          rawStdoutWrite(`${JSON.stringify(out)}\n`);
+        }
+        captureLanFrame(frame);
+        return;
+      }
+      if (frame.type === 'session_reset') {
+        if (frame.workspaceKey === bridge.workspaceKey) {
+          emitFrame(frame);
+        }
+        return;
+      }
+      if (wsMeta?.workspaceKey === bridge.workspaceKey) {
+        rawStdoutWrite(`${JSON.stringify(frame)}\n`);
+      }
+    });
 
-    const unsubState = typeof bridge.onRunState === 'function'
-      ? bridge.onRunState((stateRunId, state) => {
-          const uiState = slimStateForUi(state);
-          artifacts.recordFromState(uiState, stateRunId);
-          const isFocused = !stateRunId || !sessionId() || stateRunId === sessionId();
-          const projected = projectLanSessionSnapshot(uiState, stateRunId);
-          const shouldEmitDesktop = isDesktopSubscribed(stateRunId);
-          if (shouldEmitDesktop) {
-            if (isFocused) {
-              emitFrame({ type: 'state', runId: stateRunId, state: uiState });
-            } else {
-              rawStdoutWrite(`${JSON.stringify({ type: 'state', runId: stateRunId, state: uiState })}\n`);
-            }
-          }
-          if (isFocused) lanSession = projected;
-          if (!shouldEmitDesktop || !isFocused) {
-            lan?.publish(projected, stateRunId);
-          }
-        })
-      : bridge.onState((state) => {
-          const uiState = slimStateForUi(state);
-          const curId = sessionId();
-          artifacts.recordFromState(uiState, curId);
-          if (isDesktopSubscribed(curId)) {
-            emitFrame({ type: 'state', ...(curId ? { runId: curId } : {}), state: uiState });
-          } else {
-            lanSession = projectLanSessionSnapshot(uiState, curId);
-            lan?.publish(lanSession, curId);
-          }
-        });
+    const unsubEvent = bridge.onRunEvent((event, meta) => {
+      const wsKey = meta.workspaceKey;
+      const evRunId = meta.runId || (typeof event?.runId === 'string' && event.runId.trim() ? event.runId.trim() : '');
+      const sk = meta.sessionKey || (evRunId ? bridge.sessionKeyFor(wsKey, evRunId) : undefined);
+      const artifactKey = sk || evRunId;
+      const desktopFrame = {
+        type: 'event',
+        ...(evRunId ? { runId: evRunId } : {}),
+        workspaceKey: wsKey,
+        ...(sk ? { sessionKey: sk } : {}),
+        event,
+      };
+      if (isDesktopSubscribed(evRunId, sk, wsKey)) {
+        rawStdoutWrite(`${JSON.stringify(desktopFrame)}\n`);
+      }
+      const safe = {
+        type: 'event',
+        ...(evRunId ? { runId: evRunId } : {}),
+        workspaceKey: wsKey,
+        ...(sk ? { sessionKey: sk } : {}),
+        event: projector.safeEvent(event, evRunId, artifactKey),
+      };
+      if (meta.isActiveWorkspace && !event?.ephemeral) {
+        const focusedId = sessionId();
+        if (!evRunId || !focusedId || evRunId === focusedId) {
+          recordLanHistory(safe);
+        }
+      }
+      lan?.publish(safe, { runId: evRunId || undefined, workspaceKey: wsKey, sessionKey: sk });
+      if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
+        void broadcastRunsUpdated().catch(() => {});
+      }
+    });
 
-    const unsubActiveRuns = bridge.onActiveRunsChange
-      ? bridge.onActiveRunsChange((runningRunIds) => {
-          emitFrame({ type: 'background_runs', runningRunIds });
-          void broadcastRunsUpdated().catch(() => {});
-        })
-      : () => {};
+    const unsubState = bridge.onRunState((stateRunId, state, meta) => {
+      const wsKey = meta.workspaceKey;
+      const uiState = slimStateForUi(state);
+      const resolvedRunId = stateRunId || (meta.isActiveWorkspace ? sessionId() : '');
+      const sk = meta.sessionKey || (resolvedRunId ? bridge.sessionKeyFor(wsKey, resolvedRunId) : undefined);
+      const artifactKey = sk || resolvedRunId;
+      artifacts.recordFromState(uiState, artifactKey);
+
+      const desktopFrame = {
+        type: 'state',
+        ...(resolvedRunId ? { runId: resolvedRunId } : {}),
+        workspaceKey: wsKey,
+        ...(sk ? { sessionKey: sk } : {}),
+        state: uiState,
+      };
+      if (isDesktopSubscribed(resolvedRunId, sk, wsKey)) {
+        rawStdoutWrite(`${JSON.stringify(desktopFrame)}\n`);
+      }
+
+      const projected = projectLanSessionSnapshot(uiState, resolvedRunId, {
+        workspaceKey: wsKey,
+        sessionKey: sk,
+      });
+      if (meta.isActiveWorkspace && (!resolvedRunId || !sessionId() || resolvedRunId === sessionId())) {
+        lanSession = projected;
+      }
+      lan?.publish(projected, { runId: resolvedRunId || undefined, workspaceKey: wsKey, sessionKey: sk });
+    });
+
+    const unsubActiveRuns = bridge.onActiveRunsChange((info) => {
+      rawStdoutWrite(`${JSON.stringify({
+        type: 'background_runs',
+        runningRunIds: info.activeRunningRunIds,
+        runningSessionKeys: info.runningSessionKeys,
+        workspaceKey: info.workspaceKey,
+      })}\n`);
+      lan?.publish({
+        type: 'background_runs',
+        runningRunIds: info.allRunningRunIds,
+        runningSessionKeys: info.runningSessionKeys,
+        workspaceKey: info.workspaceKey,
+      });
+      void broadcastRunsUpdated().catch(() => {});
+    });
+
+    const unsubRunsUpdated = bridge.onRunsUpdated(() => {
+      void broadcastRunsUpdated().catch(() => {});
+    });
+
+    const unsubRunDeleted = bridge.onRunDeleted((info) => {
+      if (info.sessionKey) artifacts.removeRun(info.sessionKey);
+      if (info.runId) artifacts.removeRun(info.runId);
+      emitFrame({
+        type: 'run_deleted',
+        runId: info.runId,
+        workspaceKey: info.workspaceKey,
+        ...(info.sessionKey ? { sessionKey: info.sessionKey } : {}),
+      });
+    });
+
+    const unsubResources = bridge.onResourcesChange((frame, wsMeta) => {
+      const out = {
+        type: 'models_updated',
+        workspaceKey: wsMeta.workspaceKey,
+        models: frame.models,
+        ...(frame.profiles !== undefined ? { profiles: frame.profiles } : {}),
+        ...(frame.limits !== undefined ? { limits: frame.limits } : {}),
+        ...(frame.resources !== undefined ? { resources: frame.resources } : {}),
+        ...(frame.pluginCommands !== undefined ? { pluginCommands: frame.pluginCommands } : {}),
+      };
+      if (wsMeta.workspaceKey === bridge.workspaceKey) {
+        emitFrame(out);
+      }
+    });
 
     const serializePluginCommands = () =>
       bridge.listPluginCommands
@@ -453,6 +637,7 @@ async function boot() {
         : (bridge.getResourceStatus ? bridge.getResourceStatus() : undefined);
       emitFrame({
         type: 'models_updated',
+        workspaceKey: bridge.workspaceKey,
         models: bridge.models,
         profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
         limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined,
@@ -460,12 +645,6 @@ async function boot() {
         pluginCommands: serializePluginCommands(),
       });
     };
-
-    const unsubResources = typeof bridge.onResourcesChange === 'function'
-      ? bridge.onResourcesChange((nextResources) => {
-          broadcastModelsUpdated(nextResources);
-        })
-      : () => {};
 
     const getProfileDirs = () => {
       const globalDir = typeof claw.getGlobalClawDir === 'function' ? claw.getGlobalClawDir() : resolve('.clawminions');
@@ -483,35 +662,21 @@ async function boot() {
       return typeof claw.parseJsonc === 'function' ? claw.parseJsonc(rawText) : JSON.parse(rawText);
     };
 
-    const buildSnapshot = async ({ deferGit = false } = {}) => {
-      const [recentRuns, gitFiles] = await Promise.all([
-        bridge.listRecentRuns ? bridge.listRecentRuns().catch(() => []) : Promise.resolve([]),
-        deferGit ? Promise.resolve([]) : listGitChangedFiles(bridge.workspace).catch(() => []),
-      ]);
-      const globalDir = typeof claw.getGlobalClawDir === 'function' ? claw.getGlobalClawDir() : '';
-      const projectDir = typeof claw.getProjectClawDir === 'function' ? claw.getProjectClawDir(bridge.workspace) : '';
-      return {
-        workspace: bridge.workspace,
-        projectName: basename(bridge.workspace) || bridge.workspace,
-        runDir: bridge.runDir,
-        globalModelsDir: globalDir ? join(globalDir, 'models') : '',
-        projectModelsDir: projectDir ? join(projectDir, 'models') : '',
-        models: bridge.models,
-        profiles: bridge.listModelProfiles ? bridge.listModelProfiles() : [],
-        limits: bridge.getLimitsConfig ? bridge.getLimitsConfig() : {},
-        resources: bridge.getResourceStatus ? bridge.getResourceStatus() : null,
-        pluginCommands: serializePluginCommands(),
-        recentRuns,
-        runningRunIds: bridge.listActiveRunIds ? bridge.listActiveRunIds() : [],
-        gitFiles,
-      };
-    };
+    const buildSnapshot = async () => bridge.getSnapshotPayload();
 
-    emitFrame({ type: 'ready', payload: await buildSnapshot({ deferGit: true }) });
+    // Emit initial ready frame (already loaded from initial workspace worker)
+    emitFrame({ type: 'ready', payload: initialReadyPayload });
     let closed = false;
     void listGitChangedFiles(bridge.workspace)
       .then((gitFiles) => {
-        if (!closed) emitFrame({ type: 'git_updated', gitFiles });
+        if (!closed) {
+          rawStdoutWrite(`${JSON.stringify({
+            type: 'git_updated',
+            workspaceKey: bridge.workspaceKey,
+            workspace: bridge.workspace,
+            gitFiles,
+          })}\n`);
+        }
       })
       .catch(() => {});
 
@@ -526,7 +691,10 @@ async function boot() {
         unsubEvent();
         unsubState();
         unsubActiveRuns();
+        unsubRunsUpdated();
+        unsubRunDeleted();
         unsubResources();
+        unsubHostFrame();
         captureLanFrame = () => {};
         void lan?.stop();
         resolveHost();
@@ -542,11 +710,13 @@ async function boot() {
         sessionId,
         getSubscribedRunId: () => subscribedRunId,
         setSubscribedRunId: (next) => { subscribedRunId = next; },
+        getSubscribedSessionKey: () => subscribedSessionKey,
+        setSubscribedSessionKey: (next) => { subscribedSessionKey = next; },
         setLanSession: (next) => { lanSession = next; },
         emitFrame,
         rawStdoutWrite,
         emitEventsBatched,
-        replayRunEvents,
+        replayRunEvents: async () => {},
         refreshLanRecentRuns,
         broadcastRunsUpdated,
         broadcastModelsUpdated,
@@ -554,6 +724,7 @@ async function boot() {
         loadRawRunSnapshot,
         getProfileDirs,
         readProfileDoc,
+        isWorker: false,
       });
 
       const dispatchLanRpc = createLanRpcDispatcher({
@@ -571,21 +742,30 @@ async function boot() {
 
       lan = createLanServer({
         workspace: () => bridge.workspace,
+        resolveWorkspace: (params = {}) => {
+          const target = bridge.resolveEntry({
+            sessionKey: typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined,
+            workspaceKey: typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
+            runId: typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined,
+            allowUnregisteredPath: false,
+          });
+          return target.entry.workspace;
+        },
         getSessionId: sessionId,
         getSnapshot: () => [
           lanReady && { ...lanReady, payload: { ...lanReady.payload, runDir: bridge.runDir } },
           ...lanEvents,
           lanSession,
         ].filter(Boolean),
-        getRunsMeta: () => buildLanRunsMeta(),
-        getRunSnapshot: (targetRunId) => buildLanRunSnapshot(targetRunId),
+        getRunsMeta: (opts) => buildLanRunsMeta(opts),
+        getRunSnapshot: (targetId, opts) => buildLanRunSnapshot(targetId, opts),
         dispatch: dispatchLanRpc,
       });
-      // The LAN gateway is a bridge service, not a per-session feature. Start it as
-      // soon as the desktop bridge is ready so paired mobile clients can query runs
-      // while the PC is still in standby with no focused session.
+
+      // The LAN gateway belongs to the long-lived Host. Start it once on boot so
+      // paired mobile clients survive workspace switches and can query all registered workspaces.
       void lan.start().then(() => {
-        rl.on('line', (line) => {
+        rl.on('line', async (line) => {
           const trimmed = line.trim();
           if (!trimmed) return;
           let msg;
@@ -600,7 +780,7 @@ async function boot() {
             finish();
             return;
           }
-          void handleRpc(msg);
+          void handleRpc(msg, false);
         });
       }).catch((error) => {
         emitFrame({ type: 'bridge_error', error: `LAN 服务启动失败：${error instanceof Error ? error.message : String(error)}` });
@@ -609,11 +789,11 @@ async function boot() {
     });
   };
 
-  await claw.main(['--workspace', workspace], {
-    tui: desktopTuiHost,
-    isTTY: true,
-    deferMcp: true,
-  });
+  try {
+    await runDesktopHost(workspaceHost.bridge);
+  } finally {
+    await workspaceHost.stop();
+  }
 }
 
 boot().catch((err) => {

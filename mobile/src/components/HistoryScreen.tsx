@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { RunView } from '@claw-view';
 import brandShipUrl from '../assets/brand-ship.png';
-import type { ConnectionStatus, RecentRun } from '../types/lan';
+import type { ConnectionStatus, LanWorkspaceSummary, RecentRun } from '../types/lan';
 import { Icon } from './Icons';
 
 export interface HistoryScreenProps {
   projectName: string;
+  activeSessionKey?: string;
+  activeWorkspaceKey?: string;
+  activeWorkspaceName?: string;
+  workspaces?: LanWorkspaceSummary[];
   status: ConnectionStatus;
   canControl: boolean;
   loadingRuns: boolean;
@@ -15,16 +19,16 @@ export interface HistoryScreenProps {
   view: RunView;
   recentRuns: RecentRun[];
   runningRunIds?: string[];
+  runningSessionKeys?: string[];
   onRefresh: () => Promise<void>;
   onOpenCurrent: () => void;
-  onSelectRun: (runId: string) => Promise<void>;
-  onDeleteRun: (runId: string) => Promise<void>;
-  onCreateRun: (goal?: string) => Promise<void>;
+  onSelectRun: (sessionKeyOrRunId: string) => Promise<void>;
+  onDeleteRun: (sessionKeyOrRunId: string) => Promise<void>;
+  onCreateRun: (goal?: string, workspaceKey?: string) => Promise<void>;
   onOpenConnection: () => void;
   onOpenSettings: () => void;
   onSwitchPc: () => void;
 }
-
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '待命',
   running: '执行中',
@@ -47,6 +51,10 @@ function formatRunTime(value: string): string {
 
 export function HistoryScreen({
   projectName,
+  activeSessionKey = '',
+  activeWorkspaceKey = '',
+  activeWorkspaceName = '',
+  workspaces = [],
   status,
   canControl,
   loadingRuns,
@@ -56,6 +64,7 @@ export function HistoryScreen({
   view,
   recentRuns,
   runningRunIds = [],
+  runningSessionKeys = [],
   onRefresh,
   onOpenCurrent,
   onSelectRun,
@@ -67,23 +76,65 @@ export function HistoryScreen({
 }: HistoryScreenProps) {
   const [composerOpen, setComposerOpen] = useState(false);
   const [goalDraft, setGoalDraft] = useState('');
+  const [selectedWorkspaceKey, setSelectedWorkspaceKey] = useState<string>('all');
+  const [createWorkspaceKey, setCreateWorkspaceKey] = useState<string>('');
   const [openingId, setOpeningId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [localError, setLocalError] = useState('');
 
+  const multiWorkspace = workspaces.length > 1;
+  const effectiveFilter = multiWorkspace && selectedWorkspaceKey !== 'all'
+    && workspaces.some(ws => ws.workspaceKey === selectedWorkspaceKey)
+    ? selectedWorkspaceKey
+    : 'all';
+
+  const defaultCreateWsKey = (
+    (effectiveFilter !== 'all' ? effectiveFilter : '')
+    || (activeWorkspaceKey && workspaces.some(ws => ws.workspaceKey === activeWorkspaceKey) ? activeWorkspaceKey : '')
+    || workspaces.find(ws => ws.active)?.workspaceKey
+    || workspaces[0]?.workspaceKey
+    || ''
+  );
+
+  useEffect(() => {
+    if (!composerOpen) return;
+    setCreateWorkspaceKey(prev => (prev && workspaces.some(ws => ws.workspaceKey === prev) ? prev : defaultCreateWsKey));
+  }, [composerOpen, defaultCreateWsKey, workspaces]);
+
   const busy = creating || switchingSession || openingId !== null || deletingId !== null;
   const currentRunId = view.runId || '';
-  const historyList = recentRuns.filter(run => run.runId !== currentRunId);
+  const currentSessionId = activeSessionKey || currentRunId;
 
-  async function handleSelect(runId: string) {
+  const isRunActive = (run: RecentRun) => {
+    if (activeSessionKey && run.sessionKey) return run.sessionKey === activeSessionKey;
+    return Boolean(currentRunId && run.runId === currentRunId);
+  };
+
+  const isRunBgRunning = (run: RecentRun) => {
+    if (run.sessionKey && runningSessionKeys.length > 0) {
+      return runningSessionKeys.includes(run.sessionKey);
+    }
+    return runningRunIds.includes(run.runId);
+  };
+
+  const filteredRuns = effectiveFilter === 'all'
+    ? recentRuns
+    : recentRuns.filter(run => run.workspaceKey === effectiveFilter);
+  const historyList = filteredRuns.filter(run => !isRunActive(run));
+  const totalRunningCount = runningSessionKeys.length > 0 ? runningSessionKeys.length : runningRunIds.length;
+  const currentWorkspaceLabel = activeWorkspaceName
+    || workspaces.find(ws => ws.workspaceKey === activeWorkspaceKey)?.name
+    || '';
+
+  async function handleSelect(sessionId: string) {
     if (!canControl || busy) return;
     setLocalError('');
     setConfirmDeleteId(null);
-    setOpeningId(runId);
+    setOpeningId(sessionId);
     try {
-      await onSelectRun(runId);
+      await onSelectRun(sessionId);
     } catch (reason) {
       setLocalError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -91,12 +142,12 @@ export function HistoryScreen({
     }
   }
 
-  async function handleDelete(runId: string) {
+  async function handleDelete(sessionId: string) {
     if (!canControl || busy) return;
     setLocalError('');
-    setDeletingId(runId);
+    setDeletingId(sessionId);
     try {
-      await onDeleteRun(runId);
+      await onDeleteRun(sessionId);
       setConfirmDeleteId(null);
     } catch (reason) {
       setLocalError(reason instanceof Error ? reason.message : String(reason));
@@ -109,8 +160,11 @@ export function HistoryScreen({
     if (!canControl || busy) return;
     setLocalError('');
     setCreating(true);
+    const targetWorkspaceKey = multiWorkspace
+      ? (createWorkspaceKey || defaultCreateWsKey || undefined)
+      : (activeWorkspaceKey || workspaces[0]?.workspaceKey || undefined);
     try {
-      await onCreateRun(goalText);
+      await onCreateRun(goalText, targetWorkspaceKey);
       setGoalDraft('');
       setComposerOpen(false);
     } catch (reason) {
@@ -135,10 +189,12 @@ export function HistoryScreen({
             <strong>{projectName || 'ClawMinions'}</strong>
             <small>
               {status === 'connected'
-                ? runningRunIds.length > 0
-                  ? `${runningRunIds.length} 个会话协作中`
+                ? totalRunningCount > 0
+                  ? `${totalRunningCount} 个会话协作中`
                   : recentRuns.length > 0
-                    ? `${recentRuns.length} 个历史会话 · 待命`
+                    ? multiWorkspace
+                      ? `${workspaces.length} 个工作区 · ${recentRuns.length} 个会话`
+                      : `${recentRuns.length} 个历史会话 · 待命`
                     : '工作区待命 · 新建或选择会话'
                 : status === 'unauthorized'
                   ? '配对已失效 · 需重新配对'
@@ -225,6 +281,26 @@ export function HistoryScreen({
                   <Icon name="x" className="ico-xs" />
                 </button>
               </div>
+              {multiWorkspace && (
+                <div className="workspace-picker" role="radiogroup" aria-label="选择目标工作区">
+                  {workspaces.map(ws => {
+                    const active = (createWorkspaceKey || defaultCreateWsKey) === ws.workspaceKey;
+                    return (
+                      <button
+                        key={ws.workspaceKey}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        className={`workspace-pill ${active ? 'is-active' : ''}`}
+                        disabled={creating}
+                        onClick={() => setCreateWorkspaceKey(ws.workspaceKey)}
+                      >
+                        {ws.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <textarea
                 rows={3}
                 placeholder="输入这次想完成的任务（选填，留空则进入空白会话）"
@@ -254,7 +330,7 @@ export function HistoryScreen({
           )}
         </div>
 
-        {currentRunId && (
+        {currentSessionId && (
           <section className="history-section">
             <div className="section-label">
               <span>当前打开会话</span>
@@ -272,6 +348,7 @@ export function HistoryScreen({
               <span className="session-copy">
                 <strong>{view.goal || '当前会话'}</strong>
                 <small>
+                  {multiWorkspace && currentWorkspaceLabel ? `${currentWorkspaceLabel} · ` : ''}
                   {Object.keys(view.members).length > 0
                     ? `${Object.keys(view.members).length} 位协作成员 · 点击进入成员列表`
                     : '点击进入成员列表'}
@@ -287,6 +364,35 @@ export function HistoryScreen({
             <span>历史会话</span>
             <span className="section-count">{historyList.length}</span>
           </div>
+
+          {multiWorkspace && (
+            <div className="workspace-filter-bar" role="tablist" aria-label="按工作区筛选历史会话">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveFilter === 'all'}
+                className={`workspace-pill ${effectiveFilter === 'all' ? 'is-active' : ''}`}
+                onClick={() => setSelectedWorkspaceKey('all')}
+              >
+                全部
+              </button>
+              {workspaces.map(ws => (
+                <button
+                  key={ws.workspaceKey}
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveFilter === ws.workspaceKey}
+                  className={`workspace-pill ${effectiveFilter === ws.workspaceKey ? 'is-active' : ''}`}
+                  onClick={() => setSelectedWorkspaceKey(ws.workspaceKey)}
+                >
+                  <span>{ws.name}</span>
+                  {typeof ws.runningCount === 'number' && ws.runningCount > 0 && (
+                    <i className="workspace-pill-dot" aria-hidden="true" />
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
 
           {runsError && status === 'connected' && (
             <div className="runs-error-strip" role="alert">
@@ -311,36 +417,41 @@ export function HistoryScreen({
           ) : historyList.length === 0 ? (
             <div className="empty-card">
               <Icon name="history" className="empty-ico" />
-              <strong>{currentRunId ? '没有更多历史会话' : '还没有历史会话'}</strong>
+              <strong>{currentSessionId ? '没有更多历史会话' : '还没有历史会话'}</strong>
               <p>点击上方「新建会话」即可在手机端遥控电脑开始协作。</p>
             </div>
           ) : (
             <div className="list-group">
               {historyList.map(run => {
-                const isOpening = openingId === run.runId;
-                const isDeleting = deletingId === run.runId;
-                const isConfirmDel = confirmDeleteId === run.runId;
-                const isBgRunning = runningRunIds.includes(run.runId);
+                const sessionId = run.sessionKey || run.runId;
+                const isOpening = openingId === sessionId;
+                const isDeleting = deletingId === sessionId;
+                const isConfirmDel = confirmDeleteId === sessionId;
+                const isBgRunning = isRunBgRunning(run);
                 const effStatus = isBgRunning ? 'running' : (run.status || 'idle');
                 const label = isBgRunning ? '后台运行中' : (RUN_STATUS_LABELS[run.status] ?? '历史会话');
                 const time = formatRunTime(run.updatedAt);
+                const wsTag = multiWorkspace && run.workspaceName ? run.workspaceName : '';
                 return (
-                  <div key={run.runId} className={`session-row-wrap ${isOpening ? 'is-loading' : ''}`}>
+                  <div key={sessionId} className={`session-row-wrap ${isOpening ? 'is-loading' : ''}`}>
                     <button
                       type="button"
                       className="session-card-main"
                       disabled={!canControl || busy}
-                      onClick={() => void handleSelect(run.runId)}
+                      onClick={() => void handleSelect(sessionId)}
                     >
                       <span className={`session-dot is-${effStatus}`} aria-hidden="true" />
                       <span className="session-copy">
                         <strong>{run.goal || run.runId}</strong>
-                        <small>
-                          {isOpening
-                            ? '正在切换并加载记录…'
-                            : isDeleting
-                              ? '正在删除…'
-                              : `${label}${time ? ` · ${time}` : ''}`}
+                        <small className="session-meta-line">
+                          {wsTag && <span className="session-ws-tag">{wsTag}</span>}
+                          <span>
+                            {isOpening
+                              ? '正在切换并加载记录…'
+                              : isDeleting
+                                ? '正在删除…'
+                                : `${label}${time ? ` · ${time}` : ''}`}
+                          </span>
                         </small>
                       </span>
                     </button>
@@ -351,7 +462,7 @@ export function HistoryScreen({
                             type="button"
                             className="btn-danger-sm"
                             disabled={!canControl || busy}
-                            onClick={() => void handleDelete(run.runId)}
+                            onClick={() => void handleDelete(sessionId)}
                           >
                             {isDeleting ? '删中…' : '确认'}
                           </button>
@@ -369,7 +480,7 @@ export function HistoryScreen({
                           type="button"
                           className="session-del-btn"
                           disabled={!canControl || busy}
-                          onClick={() => setConfirmDeleteId(run.runId)}
+                          onClick={() => setConfirmDeleteId(sessionId)}
                           aria-label={`删除会话 ${run.goal || run.runId}`}
                         >
                           <Icon name="trash" className="ico-xs" />

@@ -20,19 +20,18 @@ struct BridgeProcess {
 }
 
 struct BridgeState {
-    inner: Mutex<Option<BridgeProcess>>,
+    inner: Arc<Mutex<Option<BridgeProcess>>>,
     active_gen: Arc<AtomicU64>,
 }
 
 impl Default for BridgeState {
     fn default() -> Self {
         Self {
-            inner: Mutex::new(None),
+            inner: Arc::new(Mutex::new(None)),
             active_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 }
-
 #[derive(Serialize)]
 struct BridgeStatus {
     running: bool,
@@ -227,7 +226,14 @@ fn get_default_workspace() -> String {
 
 #[tauri::command]
 fn bridge_status(state: State<'_, BridgeState>) -> BridgeStatus {
-    let guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+    let is_dead = guard
+        .as_mut()
+        .map(|proc| !matches!(proc.child.try_wait(), Ok(None)))
+        .unwrap_or(false);
+    if is_dead {
+        let _ = guard.take();
+    }
     match guard.as_ref() {
         Some(proc) => BridgeStatus {
             running: true,
@@ -253,16 +259,52 @@ fn bridge_start(
     app: AppHandle,
     state: State<'_, BridgeState>,
     workspace: String,
+    force_restart: Option<bool>,
 ) -> Result<BridgeStatus, String> {
     let trimmed = workspace.trim();
     if trimmed.is_empty() || !Path::new(trimmed).is_dir() {
         return Err(format!("Workspace directory does not exist: {}", trimmed));
     }
+    let force = force_restart.unwrap_or(false);
     let (bridge_script, cli_entry, node_bin) = resolve_bridge_paths(&app)?;
 
-    let my_gen = state.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let mut guard = state.inner.lock().map_err(|_| "Bridge lock poisoned".to_string())?;
-    stop_bridge_inner(&mut guard);
+    if !force {
+        let alive = guard
+            .as_mut()
+            .map(|proc| matches!(proc.child.try_wait(), Ok(None)))
+            .unwrap_or(false);
+        if alive {
+            if let Some(proc) = guard.as_mut() {
+                if proc.workspace != trimmed {
+                    let message = serde_json::json!({
+                        "id": "_select_workspace",
+                        "method": "selectWorkspace",
+                        "params": { "workspace": trimmed, "emitReady": true },
+                    });
+                    let line = serde_json::to_string(&message).map_err(|e| e.to_string())?;
+                    writeln!(proc.stdin, "{}", line)
+                        .map_err(|e| format!("Failed selecting workspace: {}", e))?;
+                    proc.stdin
+                        .flush()
+                        .map_err(|e| format!("Failed flushing workspace selection: {}", e))?;
+                    proc.workspace = trimmed.to_string();
+                }
+                return Ok(BridgeStatus {
+                    running: true,
+                    workspace: Some(proc.workspace.clone()),
+                });
+            }
+        }
+    }
+
+    // Dead child or explicit force_restart -> clean up before respawning Host
+    if guard.is_some() {
+        state.active_gen.fetch_add(1, Ordering::SeqCst);
+        stop_bridge_inner(&mut guard);
+    }
+
+    let my_gen = state.active_gen.fetch_add(1, Ordering::SeqCst) + 1;
 
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&bridge_script)
@@ -298,6 +340,7 @@ fn bridge_start(
 
     let app_out = app.clone();
     let gen_out = Arc::clone(&state.active_gen);
+    let inner_out = Arc::clone(&state.inner);
     std::thread::spawn(move || {
         let reader = BufReader::new(stdout);
         for line in reader.lines().map_while(Result::ok) {
@@ -318,6 +361,13 @@ fn bridge_start(
             }
         }
         if gen_out.load(Ordering::SeqCst) == my_gen {
+            if let Ok(mut slot) = inner_out.lock() {
+                if gen_out.load(Ordering::SeqCst) == my_gen {
+                    if let Some(mut proc) = slot.take() {
+                        let _ = proc.child.wait();
+                    }
+                }
+            }
             let _ = app_out.emit("claw://exit", serde_json::json!({ "closed": true }));
         }
     });
@@ -347,7 +397,6 @@ fn bridge_start(
         workspace: Some(trimmed.to_string()),
     })
 }
-
 #[tauri::command]
 fn bridge_send(state: State<'_, BridgeState>, message: Value) -> Result<(), String> {
     let mut guard = state.inner.lock().map_err(|_| "Bridge lock poisoned".to_string())?;

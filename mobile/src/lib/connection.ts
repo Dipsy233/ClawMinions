@@ -20,6 +20,7 @@ import {
   applyRunsMetaToState,
   createInitialConnectionState,
   isEphemeralFrame,
+  parseSessionKey,
   StreamFlushScheduler,
   type ConnectionState,
   type StreamProjectionContext,
@@ -30,9 +31,6 @@ import {
   type FetchRemoteModelsInput,
   type SaveModelProfileInput,
 } from './connection-rpc';
-
-export type { ConnectionState } from './stream-consumer';
-
 export class LanConnection {
   private listeners = new Set<() => void>();
   private controller: AbortController | null = null;
@@ -62,7 +60,10 @@ export class LanConnection {
       mutation?: boolean,
       suppressGlobalError?: boolean,
     ) => this.rpc<T>(method, params, mutation, suppressGlobalError);
-    this.runActions = createRunRpcActions(invokeRpc, () => this.activeRunId());
+    this.runActions = createRunRpcActions(invokeRpc, () => ({
+      runId: this.activeRunId(),
+      sessionKey: this.state.activeSessionKey || undefined,
+    }));
     this.configActions = createConfigRpcActions(invokeRpc, patch => this.publish(patch));
   }
 
@@ -78,12 +79,15 @@ export class LanConnection {
     return this.state.activeRunId || this.state.view.runId || '';
   }
 
+  private activeSessionTarget(): string {
+    return this.state.activeSessionKey || this.activeRunId();
+  }
+
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
-
   private computeCanControl(status = this.state.status): boolean {
     return status === 'connected' && !this.selecting;
   }
@@ -127,7 +131,15 @@ export class LanConnection {
       if (generation !== this.generation) return;
       saveCredentials(credentials);
       saveLastAddress(credentials.address);
-      this.publish({ credentials, address: credentials.address, activeRunId: '', view: initialView() });
+      this.publish({
+        credentials,
+        address: credentials.address,
+        activeRunId: '',
+        activeSessionKey: '',
+        activeWorkspaceKey: '',
+        activeWorkspaceName: '',
+        view: initialView(),
+      });
       await this.connect();
     } catch (error) {
       if (generation === this.generation) {
@@ -138,8 +150,10 @@ export class LanConnection {
   };
 
   private openStreamForCurrentRun(generation: number, client: LanTransport, controller: AbortController, since: number) {
-    const runId = this.state.activeRunId || null;
+    const sessionKey = this.state.activeSessionKey || null;
+    const runId = sessionKey ? null : (this.state.activeRunId || null);
     void client.openStream({
+      sessionKey,
       runId,
       since,
       signal: controller.signal,
@@ -161,15 +175,23 @@ export class LanConnection {
         const ready = this.computeCanControl('connected');
         this.publish({ status: 'connected', canControl: ready, canSend: ready, switchingSession: false });
       },
-      onResyncRequired: ({ sequence, runId: resyncRunId }) => {
+      onResyncRequired: ({ sequence, runId: resyncRunId, sessionKey: resyncSessionKey }) => {
         if (generation !== this.generation) return;
         if (typeof sequence === 'number' && sequence > this.projection.sequence) this.projection.sequence = sequence;
-        const target = (resyncRunId && resyncRunId.trim()) || this.state.activeRunId;
-        if (!target || target !== this.state.activeRunId || this.resyncing) return;
+        const currentTarget = this.activeSessionTarget();
+        const incomingSessionKey = resyncSessionKey?.trim() || '';
+        const incomingRunId = resyncRunId?.trim() || '';
+        const target = incomingSessionKey || (this.state.activeSessionKey ? '' : incomingRunId) || currentTarget;
+        if (!target || this.resyncing) return;
+        const matchesCurrent = this.state.activeSessionKey
+          ? (incomingSessionKey ? incomingSessionKey === this.state.activeSessionKey : !incomingRunId || incomingRunId === this.state.activeRunId)
+          : target === this.state.activeRunId;
+        if (!matchesCurrent) return;
+        const snapshotId = this.state.activeSessionKey || target;
         this.resyncing = true;
-        void client.runSnapshot(target, controller.signal)
+        void client.runSnapshot(snapshotId, controller.signal)
           .then((snap) => {
-            if (generation !== this.generation || this.state.activeRunId !== target) return;
+            if (generation !== this.generation || this.activeSessionTarget() !== snapshotId) return;
             applyRunSnapshotToState(this.projection, snap);
             const ready = this.computeCanControl();
             this.publish({ canControl: ready, canSend: ready });
@@ -205,17 +227,22 @@ export class LanConnection {
       if (generation !== this.generation) return;
       applyRunsMetaToState(this.projection, meta);
 
-      const targetRunId = this.state.activeRunId;
-      if (targetRunId) {
+      const targetSession = this.activeSessionTarget();
+      if (targetSession) {
         try {
-          const snap = await client.runSnapshot(targetRunId, controller.signal);
+          const snap = await client.runSnapshot(targetSession, controller.signal);
           if (generation !== this.generation) return;
           applyRunSnapshotToState(this.projection, snap);
         } catch (err) {
           if (generation !== this.generation) return;
           // If the previously viewed run was deleted, fall back cleanly to blank standby.
-          if (err instanceof LanError && (err.code === 'RUN_NOT_FOUND' || err.code === 'HTTP_404')) {
-            this.state = { ...this.state, activeRunId: '', view: initialView() };
+          if (err instanceof LanError && (err.code === 'RUN_NOT_FOUND' || err.code === 'UNKNOWN_WORKSPACE' || err.code === 'HTTP_404')) {
+            this.state = {
+              ...this.state,
+              activeRunId: '',
+              activeSessionKey: '',
+              view: initialView(),
+            };
           } else {
             throw err;
           }
@@ -254,9 +281,14 @@ export class LanConnection {
     this.publish({
       credentials: null,
       activeRunId: '',
+      activeSessionKey: '',
+      activeWorkspaceKey: '',
+      activeWorkspaceName: '',
       view: initialView(),
       recentRuns: [],
       runningRunIds: [],
+      runningSessionKeys: [],
+      workspaces: [],
       runsError: null,
       projectName: '',
       profiles: [],
@@ -265,7 +297,6 @@ export class LanConnection {
       error: null,
     });
   };
-
   private async rpc<T>(
     method: LanMethod,
     params: Record<string, unknown> = {},
@@ -314,9 +345,9 @@ export class LanConnection {
     }
   };
 
-  /** Stateless session selection: loads run snapshot locally and switches SSE to ?runId= without disturbing PC focus. */
-  selectSession = async (runId: string) => {
-    const trimmed = runId.trim();
+  /** Stateless session selection: loads run snapshot locally and switches SSE to ?sessionKey= (or ?runId=) without disturbing PC focus. */
+  selectSession = async (sessionKeyOrRunId: string) => {
+    const trimmed = sessionKeyOrRunId.trim();
     if (!trimmed) throw new LanError('无效的会话 ID', 'INPUT');
     if (!this.client || this.state.status !== 'connected' || this.selecting) {
       throw new LanError('请等待当前会话就绪后再切换', 'NOT_READY');
@@ -350,11 +381,29 @@ export class LanConnection {
   };
 
   /** Switch to local blank standby without resetting or disturbing the PC screen. */
-  enterStandby = () => {
-    if (!this.state.activeRunId && !this.state.view.runId) return;
+  enterStandby = (workspaceKey?: string) => {
+    const nextWsKey = workspaceKey?.trim();
+    const matchedWs = nextWsKey
+      ? this.state.workspaces.find(w => w.workspaceKey === nextWsKey)
+      : undefined;
+    const workspacePatch = nextWsKey
+      ? { activeWorkspaceKey: nextWsKey, activeWorkspaceName: matchedWs?.name || '' }
+      : {};
+    if (!this.state.activeRunId && !this.state.activeSessionKey && !this.state.view.runId) {
+      if (nextWsKey && nextWsKey !== this.state.activeWorkspaceKey) {
+        this.publish(workspacePatch);
+      }
+      return;
+    }
     const blank = initialView();
     syncPricingView(blank, this.projection.prices);
-    this.state = { ...this.state, activeRunId: '', view: blank };
+    this.state = {
+      ...this.state,
+      activeRunId: '',
+      activeSessionKey: '',
+      ...workspacePatch,
+      view: blank,
+    };
     if (this.client && this.state.status === 'connected') {
       const client = this.client;
       this.generation++;
@@ -368,21 +417,30 @@ export class LanConnection {
     }
   };
 
-  startNewSession = async (goal?: string) => {
+  startNewSession = async (goal?: string, workspaceKey?: string) => {
     const trimmed = goal?.trim();
     if (!trimmed) {
-      this.enterStandby();
+      this.enterStandby(workspaceKey);
       return { ok: true };
     }
-    return this.startGoal(trimmed);
+    return this.startGoal(trimmed, workspaceKey);
   };
 
-  startGoal = async (goal: string) => {
+  startGoal = async (goal: string, workspaceKey?: string) => {
     const trimmed = goal.trim();
     if (!trimmed) throw new LanError('任务内容不能为空', 'INPUT');
-    const res = await this.rpc<{ ok: boolean; runId?: string }>('startGoal', { goal: trimmed }, true);
-    if (res?.runId) {
-      await this.selectSession(res.runId);
+    const resolvedWsKey = (workspaceKey ?? this.state.activeWorkspaceKey ?? '').trim();
+    const res = await this.rpc<{ ok: boolean; runId?: string; sessionKey?: string; workspaceKey?: string; workspaceName?: string }>(
+      'startGoal',
+      {
+        goal: trimmed,
+        ...(resolvedWsKey ? { workspaceKey: resolvedWsKey } : {}),
+      },
+      true,
+    );
+    const nextTarget = res?.sessionKey || res?.runId;
+    if (nextTarget) {
+      await this.selectSession(nextTarget);
     }
     return res;
   };
@@ -392,12 +450,14 @@ export class LanConnection {
     if (!trimmed) throw new LanError('消息不能为空', 'INPUT');
     const runId = this.activeRunId();
     if (!runId || this.state.view.status === 'idle') {
-      return this.startGoal(trimmed);
+      return this.startGoal(trimmed, this.state.activeWorkspaceKey || undefined);
     }
+    const sessionKey = this.state.activeSessionKey || '';
     const running = this.state.view.status === 'running';
     return this.rpc(
       running ? 'sendFromUser' : 'continueRun',
       {
+        ...(sessionKey ? { sessionKey } : {}),
         runId,
         [running ? 'content' : 'followUp']: content,
         ...(targetId ? { targetId } : {}),
@@ -407,17 +467,40 @@ export class LanConnection {
     );
   };
 
-  deleteRun = async (runId: string) => {
-    const res = await this.rpc<{ ok: boolean; wasActive?: boolean }>('deleteRun', { runId }, false, true);
-    const nextRuns = this.state.recentRuns.filter(r => r.runId !== runId);
-    if (this.state.activeRunId === runId) {
+  deleteRun = async (sessionKeyOrRunId: string) => {
+    const trimmed = sessionKeyOrRunId.trim();
+    const parsed = parseSessionKey(trimmed);
+    const matched = parsed
+      ? this.state.recentRuns.find(r => r.sessionKey === trimmed)
+      : this.state.recentRuns.find(r => r.runId === trimmed);
+    const sessionKey = parsed ? trimmed : (matched?.sessionKey?.trim() || '');
+    const runId = parsed ? parsed.runId : trimmed;
+    const res = await this.rpc<{ ok: boolean; wasActive?: boolean }>(
+      'deleteRun',
+      {
+        ...(sessionKey ? { sessionKey } : {}),
+        runId,
+      },
+      false,
+      true,
+    );
+    const nextRuns = this.state.recentRuns.filter(r => {
+      if (sessionKey && r.sessionKey) return r.sessionKey !== sessionKey;
+      return r.runId !== runId;
+    });
+    const nextRunningSessionKeys = sessionKey
+      ? this.state.runningSessionKeys.filter(sk => sk !== sessionKey)
+      : this.state.runningSessionKeys;
+    const hitActive = sessionKey && this.state.activeSessionKey
+      ? this.state.activeSessionKey === sessionKey
+      : this.state.activeRunId === runId;
+    if (hitActive) {
       this.enterStandby();
     }
-    this.publish({ recentRuns: nextRuns });
+    this.publish({ recentRuns: nextRuns, runningSessionKeys: nextRunningSessionKeys });
     void this.refreshSessions().catch(() => {});
     return res;
   };
-
   reply = (answer: string) => this.runActions.reply(answer);
   stop = () => this.runActions.stop();
   stopMinion = (targetId: string, reason?: string) => this.runActions.stopMinion(targetId, reason);

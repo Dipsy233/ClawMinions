@@ -1,9 +1,9 @@
 /**
  * Desktop NDJSON Bridge — LAN (mobile) security boundary & RPC dispatcher.
  *
- * Enforces method allowlist, workspace override denial, per-run artifact
- * allowlist checks, secret redaction, and safe response projection on top of
- * the core desktop RPC handler.
+ * Enforces method allowlist, workspace path override denial, server-side
+ * workspaceKey / sessionKey validation, per-session artifact allowlist checks,
+ * secret redaction, and safe response projection on top of the core Host RPC handler.
  */
 import { existsSync } from 'node:fs';
 import {
@@ -46,6 +46,7 @@ const LAN_ALLOWED_METHODS = new Set([
 ]);
 
 const FORBIDDEN_WORKSPACE_KEYS = new Set(['workspace', 'workspaces', 'runDir', 'outputPath', 'directory']);
+const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
 export function createLanRpcDispatcher({
   bridge,
@@ -59,6 +60,26 @@ export function createLanRpcDispatcher({
   buildLanRunSnapshot,
   readProfileDoc,
 }) {
+  const resolveLanTarget = (params = {}) => {
+    const rawSessionKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined;
+    const rawWorkspaceKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;
+    const rawRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+    if (typeof bridge.resolveEntry === 'function') {
+      return bridge.resolveEntry({
+        sessionKey: rawSessionKey,
+        workspaceKey: rawWorkspaceKey,
+        runId: rawRunId,
+        allowUnregisteredPath: false,
+      });
+    }
+    return {
+      entry: { workspace: bridge.workspace, workspaceKey: bridge.workspaceKey },
+      workspaceKey: bridge.workspaceKey,
+      runId: rawRunId,
+      sessionKey: rawSessionKey,
+    };
+  };
+
   return async function dispatchLanRpc(method, params = {}) {
     if (!LAN_ALLOWED_METHODS.has(method)) {
       const error = new Error(`Method not allowed over LAN: ${method}`);
@@ -66,40 +87,85 @@ export function createLanRpcDispatcher({
       throw error;
     }
     if (Object.keys(params).some((key) => FORBIDDEN_WORKSPACE_KEYS.has(key))) {
-      throw new Error('Workspace overrides are forbidden');
+      throw Object.assign(new Error('Workspace overrides are forbidden'), { code: 'FORBIDDEN_PARAM', status: 400 });
     }
     if (method === 'startGoal' || method === 'startNewSession') {
-      if (Object.keys(params).some((key) => key !== 'goal' && key !== 'detached')) {
-        throw new Error('Unsupported session parameters');
+      if (Object.keys(params).some((key) => key !== 'goal' && key !== 'detached' && key !== 'workspaceKey')) {
+        throw Object.assign(new Error('Unsupported session parameters'), { code: 'INVALID_PARAMS', status: 400 });
+      }
+      if (params.workspaceKey !== undefined) {
+        // Validate workspaceKey exists in registry (throws 404 UNKNOWN_WORKSPACE if unregistered)
+        resolveLanTarget({ workspaceKey: params.workspaceKey });
       }
     }
     if (method === 'listRecentRuns') {
-      return projector.projectLanRecentRuns(await refreshLanRecentRuns(false));
+      const wsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;
+      if (wsKey) {
+        resolveLanTarget({ workspaceKey: wsKey });
+        const runs = await bridge.listRecentRuns(wsKey);
+        return projector.projectLanRecentRuns(runs);
+      }
+      const { runs } = await refreshLanRecentRuns(false);
+      return projector.projectLanRecentRuns(runs);
     }
     if (method === 'getRunSnapshot') {
-      return await buildLanRunSnapshot(String(params.runId ?? params.runIdOrDir ?? ''));
+      const targetId = String(params.sessionKey ?? params.runId ?? params.runIdOrDir ?? '');
+      const wsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;
+      return await buildLanRunSnapshot(targetId, { workspaceKey: wsKey });
     }
     if (method === 'switchSessionToRun') {
-      const runId = String(params.runIdOrDir ?? '').trim();
-      const runs = await refreshLanRecentRuns(false);
-      if (!runId || !runs.some((r) => r.runId === runId)) throw new Error('Unknown session in this workspace');
-      return await handleRpc({ method, params: { runIdOrDir: runId } }, true);
+      const target = resolveLanTarget({
+        sessionKey: params.sessionKey,
+        workspaceKey: params.workspaceKey,
+        runId: typeof params.runIdOrDir === 'string' ? params.runIdOrDir : params.runId,
+      });
+      const runId = target.runId || String(params.runIdOrDir ?? '').trim();
+      const runs = await bridge.listRecentRuns(target.workspaceKey).catch(() => []);
+      if (!runId || !runs.some((r) => r.runId === runId)) {
+        throw Object.assign(new Error('Unknown session in this workspace'), { code: 'RUN_NOT_FOUND', status: 404 });
+      }
+      return await handleRpc({
+        method,
+        params: {
+          runIdOrDir: runId,
+          ...(target.sessionKey ? { sessionKey: target.sessionKey } : {}),
+          ...(target.workspaceKey ? { workspaceKey: target.workspaceKey } : {}),
+        },
+      }, true);
     }
     if (method === 'deleteRun') {
-      const runId = String(params.runId ?? '').trim();
-      if (!runId || !/^[a-zA-Z0-9._-]+$/.test(runId)) throw new Error('Invalid run id');
-      const res = await handleRpc({ method: 'deleteRun', params: { runId } }, true);
-      return { ok: Boolean(res?.ok), wasActive: Boolean(res?.wasActive) };
+      const target = resolveLanTarget(params);
+      const runId = target.runId;
+      if (!runId || !RUN_ID_RE.test(runId) || runId === '.' || runId === '..') {
+        throw Object.assign(new Error('Invalid run id'), { code: 'INVALID_RUN', status: 400 });
+      }
+      const res = await handleRpc({
+        method: 'deleteRun',
+        params: {
+          runId,
+          ...(target.sessionKey ? { sessionKey: target.sessionKey } : {}),
+          ...(target.workspaceKey ? { workspaceKey: target.workspaceKey } : {}),
+        },
+      }, true);
+      return {
+        ok: Boolean(res?.ok),
+        wasActive: Boolean(res?.wasActive),
+        ...(res?.runId ? { runId: res.runId } : {}),
+        ...(res?.workspaceKey ? { workspaceKey: res.workspaceKey } : {}),
+        ...(res?.sessionKey ? { sessionKey: res.sessionKey } : {}),
+      };
     }
     if (method === 'readWorkspaceFile' || method === 'getFileDiff') {
-      const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-      const path = await artifacts.assertAllowed(bridge.workspace, String(params.path ?? ''), targetRunId);
+      const target = resolveLanTarget(params);
+      const targetWorkspace = target.entry.workspace;
+      const scopeKey = target.sessionKey || target.runId || undefined;
+      const path = await artifacts.assertAllowed(targetWorkspace, String(params.path ?? ''), scopeKey);
       if (method === 'readWorkspaceFile') {
-        const file = await readWorkspaceFile(bridge.workspace, path);
+        const file = await readWorkspaceFile(targetWorkspace, path);
         file.content = projector.redact(file.content);
         return file;
       }
-      const diffResult = await getFileDiff(bridge.workspace, path);
+      const diffResult = await getFileDiff(targetWorkspace, path);
       const safeLines = Array.isArray(diffResult?.lines) ? diffResult.lines.map((line) => projector.redact(String(line))) : [];
       return {
         path: diffResult?.path ?? path,
@@ -112,12 +178,14 @@ export function createLanRpcDispatcher({
       };
     }
     if (method === 'listGitChangedFiles') {
-      const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
-      const files = await listGitChangedFiles(bridge.workspace);
+      const target = resolveLanTarget(params);
+      const targetWorkspace = target.entry.workspace;
+      const scopeKey = target.sessionKey || target.runId || undefined;
+      const files = await listGitChangedFiles(targetWorkspace);
       const approved = [];
       for (const file of files) {
         try {
-          await artifacts.assertAllowed(bridge.workspace, file.path, targetRunId);
+          await artifacts.assertAllowed(targetWorkspace, file.path, scopeKey);
           approved.push(file);
         } catch { /* skip non-artifact files */ }
       }
@@ -144,15 +212,15 @@ export function createLanRpcDispatcher({
     if (method === 'saveModelProfile') {
       const nextProfile = params.profile && typeof params.profile === 'object' && !Array.isArray(params.profile)
         ? structuredClone(params.profile)
-        : null;
-      if (!nextProfile) throw new Error('Invalid model profile payload');
-      if (params.keepExistingApiKey === true && typeof claw.saveModelProfileFile !== 'function') {
+        : params.profile;
+      if (params.keepExistingApiKey === true && nextProfile && typeof nextProfile === 'object') {
         const lookupId = String(params.previousId ?? params.id ?? '').trim();
         if (lookupId) {
           const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           const existing = profiles.find((p) => p.id === lookupId);
           if (existing?.filePath && existsSync(existing.filePath)) {
-            const oldDoc = await readProfileDoc(existing.filePath);
+            let oldDoc = null;
+            try { oldDoc = await readProfileDoc(existing.filePath); } catch { /* ignore */ }
             if (oldDoc && typeof oldDoc === 'object') {
               if (!nextProfile.apiKey && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && oldDoc.apiKey.trim()) {
                 nextProfile.apiKey = oldDoc.apiKey;
@@ -272,6 +340,10 @@ export function createLanRpcDispatcher({
           ? { currentVersion: params.currentVersion.trim() }
           : {},
       }, true);
+    }
+    // Validate sessionKey / workspaceKey before forwarding session write RPCs
+    if (params.sessionKey !== undefined || params.workspaceKey !== undefined) {
+      resolveLanTarget(params);
     }
     return await handleRpc({ method, params }, true);
   };

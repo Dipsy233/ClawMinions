@@ -12,6 +12,7 @@ import { playDmChime } from '../lib/sound';
 import { useBridgeConnection } from './useBridgeConnection';
 import type {
   BridgeFrame,
+  BridgeReadyPayload,
   GitChangedFile,
   LimitsConfig,
   ModelProfileInfo,
@@ -27,6 +28,13 @@ const isIncomingDmAlert = (item: ConvItem): boolean =>
   item.kind === 'notify' ||
   (item.kind === 'msg' && item.to === 'user');
 
+function matchesActiveWorkspace(activeWorkspaceKey: string, frameWorkspaceKey?: string): boolean {
+  const active = activeWorkspaceKey.trim();
+  const incoming = typeof frameWorkspaceKey === 'string' ? frameWorkspaceKey.trim() : '';
+  if (!active || !incoming) return true;
+  return active === incoming;
+}
+
 export interface UseBridgeFramesOptions {
   tauriAvailable: boolean;
   appVersion: string;
@@ -34,28 +42,31 @@ export interface UseBridgeFramesOptions {
   snapshotReceived: React.MutableRefObject<boolean>;
   startupUpdateCheckedRef: React.MutableRefObject<boolean>;
   activeRunIdRef: React.MutableRefObject<string>;
+  activeSessionKeyRef: React.MutableRefObject<string>;
+  activeWorkspaceKeyRef: React.MutableRefObject<string>;
   viewRef: React.MutableRefObject<RunView>;
   pricesRef: React.MutableRefObject<Prices>;
   scheduleViewFlush: (streamingDelta?: boolean) => void;
   setBridgePhase: React.Dispatch<React.SetStateAction<BridgePhase>>;
   setWorkspacePath: (ws: string) => void;
-  setProjectName: (name: string) => void;
-  setAppVersion: (v: string) => void;
-  setRepoUrl: (url: string) => void;
-  setGlobalModelsDir: (dir: string) => void;
-  setProjectModelsDir: (dir: string) => void;
   setProfiles: (profiles: ModelProfileInfo[]) => void;
   setLimits: (limits: LimitsConfig) => void;
   setResources: (resources: ResourceStatusSummary | null) => void;
   setPluginCommands: (cmds: PluginCommandInfo[]) => void;
   setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
   setRunningRunIds: React.Dispatch<React.SetStateAction<string[]>>;
+  setRunningSessionKeys: React.Dispatch<React.SetStateAction<string[]>>;
   setGitFiles: (files: GitChangedFile[]) => void;
   setRoom: React.Dispatch<React.SetStateAction<string>>;
   setReplayFloorSeq: React.Dispatch<React.SetStateAction<number>>;
   setTaskError: (msg: string) => void;
-  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string) => void;
-  syncRunSubscription: (runId: string | null, sinceSeq?: number) => void;
+  applyWorkspaceReadyPayload: (payload: BridgeReadyPayload) => void;
+  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string, fallbackSessionKey?: string) => void;
+  syncRunSubscription: (
+    runId: string | null,
+    sinceSeq?: number,
+    options?: { sessionKey?: string | null; workspaceKey?: string | null },
+  ) => void;
   resetLiveView: () => void;
   rememberWorkspace: (ws: string) => string[];
   refreshWorkspaceGroups: (wsListOverride?: string[]) => Promise<void>;
@@ -66,7 +77,7 @@ export interface UseBridgeFramesOptions {
 
 /**
  * Connects to the Tauri/Node desktop bridge and dispatches all incoming NDJSON frames
- * with strict per-runId focus isolation and BridgePhase lifecycle transitions.
+ * with strict per-sessionKey / per-runId focus isolation and BridgePhase lifecycle transitions.
  */
 export function useBridgeFrames(opts: UseBridgeFramesOptions) {
   const lastStderrRef = useRef('');
@@ -77,26 +88,24 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       snapshotReceived,
       startupUpdateCheckedRef,
       activeRunIdRef,
+      activeSessionKeyRef,
+      activeWorkspaceKeyRef,
       viewRef,
       pricesRef,
       scheduleViewFlush,
       setBridgePhase,
-      setWorkspacePath,
-      setProjectName,
-      setAppVersion,
-      setRepoUrl,
-      setGlobalModelsDir,
-      setProjectModelsDir,
       setProfiles,
       setLimits,
       setResources,
       setPluginCommands,
       setRecentRuns,
       setRunningRunIds,
+      setRunningSessionKeys,
       setGitFiles,
       setRoom,
       setReplayFloorSeq,
       setTaskError,
+      applyWorkspaceReadyPayload,
       applyRunSnapshot,
       syncRunSubscription,
       resetLiveView,
@@ -112,28 +121,14 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       const p = frameMsg.payload;
       lastStderrRef.current = '';
       const pending = bridgeSession.current.pendingRun;
-      setWorkspacePath(p.workspace);
-      setProjectName(p.projectName);
-      if (p.appVersion) setAppVersion(p.appVersion);
-      if (p.repoUrl) setRepoUrl(p.repoUrl);
+      applyWorkspaceReadyPayload(p);
       if (!startupUpdateCheckedRef.current) {
         startupUpdateCheckedRef.current = true;
         void runUpdateCheck(true, p.appVersion || appVersion);
       }
-      setGlobalModelsDir(p.globalModelsDir ?? '');
-      setProjectModelsDir(p.projectModelsDir ?? '');
-      pricesRef.current = p.models ?? {};
-      syncPricingView(viewRef.current, pricesRef.current);
-      setProfiles(p.profiles ?? []);
-      setLimits(p.limits ?? {});
-      setResources(p.resources ?? null);
-      setPluginCommands(p.pluginCommands ?? []);
-      setRecentRuns(p.recentRuns ?? []);
-      setRunningRunIds(p.runningRunIds ?? []);
-      setGitFiles(p.gitFiles ?? []);
-      scheduleViewFlush();
 
       const nextKnown = rememberWorkspace(p.workspace);
+      void transport.registerWorkspaces(nextKnown).catch(() => {});
       void refreshWorkspaceGroups(nextKnown);
 
       if (!pending) {
@@ -141,7 +136,10 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         bridgeSession.current.markReadyImmediate();
         setBridgePhase({ kind: 'ready' });
         setRoom('dm');
-        syncRunSubscription(activeRunIdRef.current || null);
+        syncRunSubscription(activeRunIdRef.current || null, undefined, {
+          sessionKey: activeSessionKeyRef.current || null,
+          workspaceKey: p.workspaceKey || activeWorkspaceKeyRef.current || undefined,
+        });
         return;
       }
 
@@ -149,14 +147,19 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       snapshotReceived.current = false;
       void bridgeSession.current.restore(
         async (runId) => {
-          const snap = await transport.getRunSnapshot(runId);
+          const snap = await transport.getRunSnapshot(runId, {
+            workspaceKey: p.workspaceKey || activeWorkspaceKeyRef.current || undefined,
+          });
           if (!isCurrent()) return;
           if (!snap || (!snap.state && (!Array.isArray(snap.events) || snap.events.length === 0))) {
             throw new Error('未收到会话快照，请重新连接');
           }
           snapshotReceived.current = true;
           applyRunSnapshot(snap, runId);
-          syncRunSubscription(snap.runId || runId, snap.lastSeq);
+          syncRunSubscription(snap.runId || runId, snap.lastSeq, {
+            sessionKey: snap.sessionKey || undefined,
+            workspaceKey: snap.workspaceKey || p.workspaceKey || activeWorkspaceKeyRef.current || undefined,
+          });
         },
         () => {
           if (pending && !snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
@@ -176,19 +179,40 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
           showToast(message, true);
         });
     } else if (frameMsg.type === 'git_updated') {
+      if (!matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) return;
       setGitFiles(frameMsg.gitFiles ?? []);
     } else if (frameMsg.type === 'run_deleted') {
-      setRecentRuns((prev) => prev.filter((r) => r.runId !== frameMsg.runId));
-      setRunningRunIds((prev) => prev.filter((id) => id !== frameMsg.runId));
-      if (shouldResetOnRunDeleted(activeRunIdRef.current, frameMsg.runId)) {
+      const sameWorkspace = matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey);
+      if (sameWorkspace) {
+        setRecentRuns((prev) =>
+          prev.filter((r) =>
+            frameMsg.sessionKey && r.sessionKey ? r.sessionKey !== frameMsg.sessionKey : r.runId !== frameMsg.runId,
+          ),
+        );
+        setRunningRunIds((prev) => prev.filter((id) => id !== frameMsg.runId));
+      }
+      if (frameMsg.sessionKey) {
+        setRunningSessionKeys((prev) => prev.filter((sk) => sk !== frameMsg.sessionKey));
+      }
+      if (
+        shouldResetOnRunDeleted(
+          activeRunIdRef.current,
+          frameMsg.runId,
+          activeSessionKeyRef.current,
+          frameMsg.sessionKey,
+        )
+      ) {
         resetLiveView();
       }
+      void refreshWorkspaceGroups();
     } else if (frameMsg.type === 'session_reset') {
+      if (!matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) return;
       // Legacy frame: only honor if a concrete non-empty matching runDir is provided, never hijack empty canvas.
       if (frameMsg.runDir && activeRunIdRef.current && frameMsg.runDir.includes(activeRunIdRef.current)) {
         resetLiveView();
       }
     } else if (frameMsg.type === 'models_updated') {
+      if (!matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) return;
       pricesRef.current = frameMsg.models ?? {};
       syncPricingView(viewRef.current, pricesRef.current);
       setProfiles(frameMsg.profiles ?? []);
@@ -197,14 +221,31 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
       if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
       scheduleViewFlush();
     } else if (frameMsg.type === 'runs_updated') {
-      if (Array.isArray(frameMsg.recentRuns)) setRecentRuns(frameMsg.recentRuns);
-      if (Array.isArray(frameMsg.runningRunIds)) setRunningRunIds(frameMsg.runningRunIds);
+      if (matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) {
+        if (Array.isArray(frameMsg.recentRuns)) setRecentRuns(frameMsg.recentRuns);
+        if (Array.isArray(frameMsg.runningRunIds)) setRunningRunIds(frameMsg.runningRunIds);
+      }
+      if (Array.isArray(frameMsg.runningSessionKeys)) {
+        setRunningSessionKeys(frameMsg.runningSessionKeys);
+      }
       void refreshWorkspaceGroups();
     } else if (frameMsg.type === 'background_runs') {
-      setRunningRunIds(frameMsg.runningRunIds ?? []);
+      if (matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) {
+        setRunningRunIds(frameMsg.runningRunIds ?? []);
+      }
+      if (Array.isArray(frameMsg.runningSessionKeys)) {
+        setRunningSessionKeys(frameMsg.runningSessionKeys);
+      }
     } else if (frameMsg.type === 'events_batch') {
       const frameRunId = frameMsg.runId || frameMsg.events[0]?.runId || '';
-      if (!shouldAcceptRunFrame(activeRunIdRef.current, frameRunId)) {
+      if (
+        !shouldAcceptRunFrame(
+          activeRunIdRef.current,
+          frameRunId,
+          activeSessionKeyRef.current,
+          frameMsg.sessionKey,
+        )
+      ) {
         return;
       }
       const prevItemCount = viewRef.current.items.length;
@@ -237,15 +278,24 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
           frameMsg.event.data?.name === 'edit');
 
       if (isLifecycleEvent) {
-        void refreshGitFiles();
-        void transport
-          .listRecentRuns()
-          .then((runs) => setRecentRuns(runs))
-          .catch(() => {});
+        if (matchesActiveWorkspace(activeWorkspaceKeyRef.current, frameMsg.workspaceKey)) {
+          void refreshGitFiles();
+          void transport
+            .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
+            .then((runs) => setRecentRuns(runs))
+            .catch(() => {});
+        }
         void refreshWorkspaceGroups();
       }
 
-      if (!shouldAcceptRunFrame(activeRunIdRef.current, evRunId)) {
+      if (
+        !shouldAcceptRunFrame(
+          activeRunIdRef.current,
+          evRunId,
+          activeSessionKeyRef.current,
+          frameMsg.sessionKey,
+        )
+      ) {
         return;
       }
 
@@ -274,14 +324,28 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         frameMsg.runId ||
         (typeof rawState.runId === 'string' ? rawState.runId : '') ||
         '';
-      if (!shouldAcceptRunFrame(activeRunIdRef.current, stateRunId)) {
+      if (
+        !shouldAcceptRunFrame(
+          activeRunIdRef.current,
+          stateRunId,
+          activeSessionKeyRef.current,
+          frameMsg.sessionKey,
+        )
+      ) {
         return;
       }
       hydrateFromState(viewRef.current, rawState);
       snapshotReceived.current = true;
       scheduleViewFlush();
     } else if (frameMsg.type === 'bridge_error') {
-      if (shouldSurfaceBridgeError(activeRunIdRef.current, frameMsg.runId)) {
+      if (
+        shouldSurfaceBridgeError(
+          activeRunIdRef.current,
+          frameMsg.runId,
+          activeSessionKeyRef.current,
+          frameMsg.sessionKey,
+        )
+      ) {
         setTaskError(frameMsg.error);
       }
     }

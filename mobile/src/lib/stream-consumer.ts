@@ -7,11 +7,21 @@ import type {
   LanFrame,
   LanRunSnapshot,
   LanRunsMeta,
+  LanWorkspaceSummary,
   LimitsConfig,
   ModelProfileInfo,
   RecentRun,
   ResourceStatusSummary,
 } from '../types/lan';
+
+export const SESSION_KEY_RE = /^(ws_[0-9a-f]{16})__([a-zA-Z0-9._-]+)$/;
+
+export function parseSessionKey(value?: string | null): { workspaceKey: string; runId: string } | null {
+  if (typeof value !== 'string') return null;
+  const match = SESSION_KEY_RE.exec(value.trim());
+  if (!match || !match[1] || !match[2]) return null;
+  return { workspaceKey: match[1], runId: match[2] };
+}
 
 export interface ConnectionState {
   status: ConnectionStatus;
@@ -19,10 +29,15 @@ export interface ConnectionState {
   credentials: Credentials | null;
   address: string;
   activeRunId: string;
+  activeSessionKey: string;
+  activeWorkspaceKey: string;
+  activeWorkspaceName: string;
   view: RunView;
   revision: number;
   recentRuns: RecentRun[];
   runningRunIds: string[];
+  runningSessionKeys: string[];
+  workspaces: LanWorkspaceSummary[];
   loadingRuns: boolean;
   runsError: string | null;
   switchingSession: boolean;
@@ -52,10 +67,15 @@ export function createInitialConnectionState(
     credentials,
     address: credentials?.address || fallbackAddress,
     activeRunId: '',
+    activeSessionKey: '',
+    activeWorkspaceKey: '',
+    activeWorkspaceName: '',
     view: initialView(),
     revision: 0,
     recentRuns: [],
     runningRunIds: [],
+    runningSessionKeys: [],
+    workspaces: [],
     loadingRuns: false,
     runsError: null,
     switchingSession: false,
@@ -83,12 +103,23 @@ export function applyRunsMetaToState(ctx: StreamProjectionContext, meta: LanRuns
   if (typeof meta.sequence === 'number' && Number.isSafeInteger(meta.sequence) && meta.sequence >= 0) {
     ctx.sequence = meta.sequence;
   }
+  const workspaces = Array.isArray(meta.workspaces) ? meta.workspaces : ctx.state.workspaces;
+  const activeWorkspaceKey = ctx.state.activeRunId
+    ? ctx.state.activeWorkspaceKey
+    : (meta.activeWorkspaceKey || ctx.state.activeWorkspaceKey);
+  const matchedWs = activeWorkspaceKey
+    ? workspaces.find(w => w.workspaceKey === activeWorkspaceKey)
+    : undefined;
   ctx.state = {
     ...ctx.state,
     projectName: meta.projectName || ctx.state.projectName,
+    ...(activeWorkspaceKey ? { activeWorkspaceKey } : {}),
+    ...(matchedWs?.name && !ctx.state.activeRunId ? { activeWorkspaceName: matchedWs.name } : {}),
+    workspaces,
     ...(meta.appVersion ? { appVersion: meta.appVersion } : {}),
     recentRuns: Array.isArray(meta.recentRuns) ? meta.recentRuns : ctx.state.recentRuns,
     runningRunIds: Array.isArray(meta.runningRunIds) ? meta.runningRunIds : ctx.state.runningRunIds,
+    ...(Array.isArray(meta.runningSessionKeys) ? { runningSessionKeys: meta.runningSessionKeys } : {}),
     ...(Array.isArray(meta.profiles) ? { profiles: meta.profiles } : {}),
     ...(meta.limits ? { limits: meta.limits } : {}),
     ...(meta.resources !== undefined ? { resources: meta.resources } : {}),
@@ -122,16 +153,48 @@ export function applyRunSnapshotToState(ctx: StreamProjectionContext, snap: LanR
   if (typeof snap.sequence === 'number' && Number.isSafeInteger(snap.sequence) && snap.sequence >= 0) {
     ctx.sequence = snap.sequence;
   }
+  const sessionKey = (snap.sessionKey || snap.state?.sessionKey || '').trim();
+  const parsed = parseSessionKey(sessionKey);
+  const workspaceKey = (snap.workspaceKey || snap.state?.workspaceKey || parsed?.workspaceKey || '').trim();
+  const matchedRun = sessionKey
+    ? ctx.state.recentRuns.find(r => r.sessionKey === sessionKey)
+    : ctx.state.recentRuns.find(r => r.runId === snap.runId && (!workspaceKey || r.workspaceKey === workspaceKey));
+  const matchedWs = workspaceKey
+    ? ctx.state.workspaces.find(w => w.workspaceKey === workspaceKey)
+    : undefined;
+  const workspaceName = (snap.workspaceName || matchedRun?.workspaceName || matchedWs?.name || '').trim();
   ctx.state = {
     ...ctx.state,
     activeRunId: snap.runId,
+    activeSessionKey: sessionKey,
+    activeWorkspaceKey: workspaceKey,
+    activeWorkspaceName: workspaceName,
     view,
   };
+}
+
+function matchesActiveSession(
+  activeRunId: string,
+  activeSessionKey: string,
+  frameRunId?: string,
+  frameSessionKey?: string,
+): boolean {
+  if (!activeRunId && !activeSessionKey) return false;
+  const incomingSessionKey = typeof frameSessionKey === 'string' ? frameSessionKey.trim() : '';
+  if (activeSessionKey && incomingSessionKey) {
+    return activeSessionKey === incomingSessionKey;
+  }
+  const incomingRunId = typeof frameRunId === 'string' ? frameRunId.trim() : '';
+  if (incomingRunId) {
+    return Boolean(activeRunId && activeRunId === incomingRunId);
+  }
+  return Boolean(activeRunId);
 }
 
 export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFrame): void {
   const view = ctx.state.view;
   const activeRunId = ctx.state.activeRunId;
+  const activeSessionKey = ctx.state.activeSessionKey;
   switch (frame.type) {
     case 'ready':
       if (frame.payload.models) {
@@ -144,6 +207,8 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
           ? frame.payload.recentRuns
           : ctx.state.recentRuns,
         ...(Array.isArray(frame.payload.recentRuns) && frame.payload.recentRuns.length > 0 ? { runsError: null } : {}),
+        ...(Array.isArray(frame.payload.workspaces) ? { workspaces: frame.payload.workspaces } : {}),
+        ...(Array.isArray(frame.payload.runningSessionKeys) ? { runningSessionKeys: frame.payload.runningSessionKeys } : {}),
         projectName: frame.payload.projectName || ctx.state.projectName,
         ...(frame.payload.appVersion ? { appVersion: frame.payload.appVersion } : {}),
         ...(Array.isArray(frame.payload.profiles) ? { profiles: frame.payload.profiles } : {}),
@@ -156,6 +221,8 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
         ...ctx.state,
         recentRuns: Array.isArray(frame.recentRuns) ? frame.recentRuns : ctx.state.recentRuns,
         ...(Array.isArray(frame.runningRunIds) ? { runningRunIds: frame.runningRunIds } : {}),
+        ...(Array.isArray(frame.runningSessionKeys) ? { runningSessionKeys: frame.runningSessionKeys } : {}),
+        ...(Array.isArray(frame.workspaces) ? { workspaces: frame.workspaces } : {}),
         runsError: null,
       };
       break;
@@ -173,48 +240,78 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
       ctx.state = {
         ...ctx.state,
         runningRunIds: Array.isArray(frame.runningRunIds) ? frame.runningRunIds : [],
+        ...(Array.isArray(frame.runningSessionKeys) ? { runningSessionKeys: frame.runningSessionKeys } : {}),
       };
       break;
     case 'session_snapshot':
-      if (!activeRunId || (frame.runId && frame.runId !== activeRunId)) return;
+      if (!matchesActiveSession(activeRunId, activeSessionKey, frame.runId, frame.sessionKey)) return;
       hydrateRuntimeSnapshot(view, frame);
       break;
     case 'event': {
       const evRunId = frame.runId || frame.event?.runId;
-      if (!activeRunId || (evRunId && evRunId !== activeRunId)) return;
+      if (!matchesActiveSession(activeRunId, activeSessionKey, evRunId, frame.sessionKey)) return;
       projectEvent(view, frame.event, ctx.prices);
       break;
     }
     case 'events_batch': {
       const batchRunId = frame.runId || frame.events[0]?.runId;
-      if (!activeRunId || (batchRunId && batchRunId !== activeRunId)) return;
+      if (!matchesActiveSession(activeRunId, activeSessionKey, batchRunId, frame.sessionKey)) return;
       for (const event of frame.events) projectEvent(view, event, ctx.prices);
       break;
     }
     case 'run_deleted': {
+      const deletedSessionKey = typeof frame.sessionKey === 'string' ? frame.sessionKey.trim() : '';
       const deletedId = typeof frame.runId === 'string' ? frame.runId.trim() : '';
-      if (deletedId) {
-        const nextRuns = ctx.state.recentRuns.filter(r => r.runId !== deletedId);
-        const nextRunning = ctx.state.runningRunIds.filter(id => id !== deletedId);
-        ctx.state = { ...ctx.state, recentRuns: nextRuns, runningRunIds: nextRunning };
-        if (activeRunId && activeRunId === deletedId) {
+      if (deletedSessionKey || deletedId) {
+        const nextRuns = ctx.state.recentRuns.filter(r => {
+          if (deletedSessionKey && r.sessionKey) return r.sessionKey !== deletedSessionKey;
+          return r.runId !== deletedId;
+        });
+        const nextRunningSessionKeys = deletedSessionKey
+          ? ctx.state.runningSessionKeys.filter(sk => sk !== deletedSessionKey)
+          : ctx.state.runningSessionKeys;
+        const stillRunningSameRunId = Boolean(
+          deletedSessionKey
+          && deletedId
+          && nextRunningSessionKeys.some(sk => parseSessionKey(sk)?.runId === deletedId),
+        );
+        const nextRunning = stillRunningSameRunId
+          ? ctx.state.runningRunIds
+          : ctx.state.runningRunIds.filter(id => id !== deletedId);
+        ctx.state = {
+          ...ctx.state,
+          recentRuns: nextRuns,
+          runningRunIds: nextRunning,
+          runningSessionKeys: nextRunningSessionKeys,
+        };
+        const hitActive = deletedSessionKey && activeSessionKey
+          ? activeSessionKey === deletedSessionKey
+          : Boolean(activeRunId && deletedId && activeRunId === deletedId);
+        if (hitActive) {
           ctx.onActiveRunDeleted();
         }
       }
       break;
     }
     case 'bridge_error': {
+      const errSessionKey = typeof frame.sessionKey === 'string' ? frame.sessionKey.trim() : '';
       const errRunId = typeof frame.runId === 'string' ? frame.runId.trim() : '';
-      if (errRunId && errRunId !== activeRunId) return;
+      if (errSessionKey && activeSessionKey) {
+        if (errSessionKey !== activeSessionKey) return;
+      } else if (errSessionKey && !activeSessionKey) {
+        const parsed = parseSessionKey(errSessionKey);
+        if (!activeRunId || (parsed?.runId ?? errRunId) !== activeRunId) return;
+      } else if (errRunId && errRunId !== activeRunId) {
+        return;
+      }
       ctx.state = { ...ctx.state, error: frame.error };
       break;
     }
     case 'session_reset':
-      // Stateless mobile client ignores PC focus resets; activeRunId stays isolated.
+      // Stateless mobile client ignores PC focus resets; activeSessionKey / activeRunId stays isolated.
       break;
   }
 }
-
 export class StreamFlushScheduler {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private pendingReady = false;

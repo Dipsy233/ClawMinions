@@ -465,3 +465,207 @@ test('connection forwards stopMinion, retryMinion, compactMinion with activeRunI
     globalThis.fetch = original;
   }
 });
+
+test('multi-workspace sessionKey isolates same runId frames, routes RPCs with sessionKey/workspaceKey, and isolates run_deleted', async () => {
+  const original = globalThis.fetch;
+  const wsA = 'ws_aaaaaaaaaaaaaaaa';
+  const wsB = 'ws_bbbbbbbbbbbbbbbb';
+  const skA = `${wsA}__same-run`;
+  const skB = `${wsB}__same-run`;
+  const streams: Array<{ close: () => void; url: string }> = [];
+  const rpcs: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const snapshotUrls: string[] = [];
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) {
+      return json({
+        sequence: 10,
+        projectName: 'RepoA',
+        activeWorkspaceKey: wsA,
+        workspaces: [
+          { workspaceKey: wsA, name: 'RepoA', active: true, runCount: 1, runningCount: 1 },
+          { workspaceKey: wsB, name: 'RepoB', active: false, runCount: 1, runningCount: 1 },
+        ],
+        recentRuns: [
+          { runId: 'same-run', workspaceKey: wsA, workspaceName: 'RepoA', sessionKey: skA, goal: 'Goal A', status: 'running', updatedAt: '2026-01-01T00:00:00Z' },
+          { runId: 'same-run', workspaceKey: wsB, workspaceName: 'RepoB', sessionKey: skB, goal: 'Goal B', status: 'running', updatedAt: '2026-01-01T00:01:00Z' },
+        ],
+        runningRunIds: ['same-run'],
+        runningSessionKeys: [skA, skB],
+      });
+    }
+    if (url.includes(`/v1/runs/${encodeURIComponent(skB)}/snapshot`)) {
+      snapshotUrls.push(url);
+      return json({
+        sequence: 12,
+        runId: 'same-run',
+        workspaceKey: wsB,
+        workspaceName: 'RepoB',
+        sessionKey: skB,
+        running: true,
+        state: {
+          type: 'session_snapshot',
+          runId: 'same-run',
+          workspaceKey: wsB,
+          sessionKey: skB,
+          status: 'running',
+          members: [{ id: 'minion-0', name: 'orchestrator', status: 'running' }],
+        },
+        events: [
+          { seq: 1, type: 'runtime.start', runId: 'same-run', data: { goal: 'Goal B' } },
+          { seq: 2, type: 'minion.spawn', runId: 'same-run', minionId: 'minion-0', data: { name: 'orchestrator' } },
+        ],
+      });
+    }
+    if (url.includes(`/v1/runs/${encodeURIComponent(`${wsB}__run-new`)}/snapshot`)) {
+      snapshotUrls.push(url);
+      return json({
+        sequence: 20,
+        runId: 'run-new',
+        workspaceKey: wsB,
+        workspaceName: 'RepoB',
+        sessionKey: `${wsB}__run-new`,
+        running: true,
+        state: {
+          type: 'session_snapshot',
+          runId: 'run-new',
+          workspaceKey: wsB,
+          sessionKey: `${wsB}__run-new`,
+          status: 'running',
+          members: [],
+        },
+        events: [{ seq: 1, type: 'runtime.start', runId: 'run-new', data: { goal: 'New in B' } }],
+      });
+    }
+    if (url.includes('/v1/stream')) {
+      const parsed = new URL(url);
+      const sk = parsed.searchParams.get('sessionKey');
+      const chunks = [`event: synced\ndata: ${JSON.stringify({ sequence: 12, runId: sk ? 'same-run' : null, sessionKey: sk })}\n\n`];
+      if (sk === skB) {
+        // Conflicting event from wsA with identical runId must be dropped!
+        chunks.push(
+          `event: frame\ndata: ${JSON.stringify({
+            sequence: 13,
+            frame: {
+              type: 'event',
+              runId: 'same-run',
+              workspaceKey: wsA,
+              sessionKey: skA,
+              event: {
+                seq: 3,
+                type: 'mailbox.send',
+                runId: 'same-run',
+                minionId: 'minion-0',
+                data: { from: 'minion-0', to: 'user', content: 'LEAK_FROM_WS_A' },
+              },
+            },
+          })}\n\n`,
+        );
+        // Matching event from wsB must be projected!
+        chunks.push(
+          `event: frame\ndata: ${JSON.stringify({
+            sequence: 14,
+            frame: {
+              type: 'event',
+              runId: 'same-run',
+              workspaceKey: wsB,
+              sessionKey: skB,
+              event: {
+                seq: 3,
+                type: 'mailbox.send',
+                runId: 'same-run',
+                minionId: 'minion-0',
+                data: { from: 'minion-0', to: 'user', content: 'VALID_FROM_WS_B' },
+              },
+            },
+          })}\n\n`,
+        );
+        // bridge_error & run_deleted for wsA's same-run must NOT affect active wsB session!
+        chunks.push(
+          `event: frame\ndata: ${JSON.stringify({
+            sequence: 15,
+            frame: { type: 'bridge_error', runId: 'same-run', workspaceKey: wsA, sessionKey: skA, error: 'wsA error' },
+          })}\n\n`,
+        );
+        chunks.push(
+          `event: frame\ndata: ${JSON.stringify({
+            sequence: 16,
+            frame: { type: 'run_deleted', runId: 'same-run', workspaceKey: wsA, sessionKey: skA },
+          })}\n\n`,
+        );
+      }
+      const stream = sse(chunks);
+      streams.push({ close: stream.close, url });
+      return stream.response;
+    }
+    if (url.endsWith('/v1/rpc')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      rpcs.push({ method: body.method, params: body.params });
+      if (body.method === 'startGoal') {
+        return json({
+          id: body.id,
+          result: { ok: true, runId: 'run-new', workspaceKey: wsB, workspaceName: 'RepoB', sessionKey: `${wsB}__run-new` },
+        });
+      }
+      return json({ id: body.id, result: { ok: true } });
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43121', token: 'tok' });
+  try {
+    await connection.connect();
+    await tick();
+    await tick();
+
+    assert.equal(connection.getSnapshot().workspaces.length, 2);
+    assert.deepEqual(connection.getSnapshot().runningSessionKeys, [skA, skB]);
+    assert.equal(connection.getSnapshot().activeWorkspaceKey, wsA);
+
+    await connection.selectSession(skB);
+    for (let i = 0; i < 6; i++) await tick();
+
+    const snapState = connection.getSnapshot();
+    assert.equal(snapState.activeSessionKey, skB);
+    assert.equal(snapState.activeRunId, 'same-run');
+    assert.equal(snapState.activeWorkspaceKey, wsB);
+    assert.equal(snapState.activeWorkspaceName, 'RepoB');
+    assert.ok(streams.some(s => s.url.includes(`sessionKey=${encodeURIComponent(skB)}`)));
+    // wsA event and error dropped, wsB event applied
+    assert.equal(snapState.view.items.some(i => i.text.includes('LEAK_FROM_WS_A')), false);
+    assert.equal(snapState.view.items.some(i => i.text.includes('VALID_FROM_WS_B')), true);
+    assert.equal(snapState.error, null);
+    // wsA deletion removed only wsA entry, wsB remains active and running
+    assert.deepEqual(snapState.recentRuns.map(r => r.sessionKey), [skB]);
+    assert.deepEqual(snapState.runningSessionKeys, [skB]);
+    assert.deepEqual(snapState.runningRunIds, ['same-run']);
+
+    // Session RPCs carry both sessionKey and runId
+    await connection.send('Hello B');
+    await connection.readArtifact('README.md');
+    await connection.stop();
+    assert.deepEqual(rpcs[0], { method: 'sendFromUser', params: { sessionKey: skB, runId: 'same-run', content: 'Hello B' } });
+    assert.deepEqual(rpcs[1], { method: 'readWorkspaceFile', params: { path: 'README.md', sessionKey: skB, runId: 'same-run' } });
+    assert.deepEqual(rpcs[2], { method: 'stop', params: { sessionKey: skB, runId: 'same-run' } });
+
+    // deleteRun with sessionKey passes both sessionKey & runId and resets active session
+    await connection.deleteRun(skB);
+    await tick();
+    assert.deepEqual(rpcs[3], { method: 'deleteRun', params: { sessionKey: skB, runId: 'same-run' } });
+    assert.equal(connection.getSnapshot().activeSessionKey, '');
+    assert.equal(connection.getSnapshot().activeRunId, '');
+
+    // startNewSession with explicit workspaceKey forwards workspaceKey and selects returned sessionKey
+    await connection.startNewSession('New in B', wsB);
+    await tick();
+    assert.deepEqual(rpcs[4], { method: 'startGoal', params: { goal: 'New in B', workspaceKey: wsB } });
+    assert.equal(connection.getSnapshot().activeSessionKey, `${wsB}__run-new`);
+    assert.equal(connection.getSnapshot().activeWorkspaceKey, wsB);
+    assert.ok(snapshotUrls.some(u => u.includes(encodeURIComponent(`${wsB}__run-new`))));
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
+});

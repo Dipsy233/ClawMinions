@@ -9,11 +9,10 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 | 分层 | 文件 | 职责 |
 | :--- | :--- | :--- |
 | 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx)、[`hooks/useLanConnection.ts`](src/hooks/useLanConnection.ts) | React 挂载、底部页签与会话/连接状态接线 |
-| 协议与连接 | [`types/lan.ts`](src/types/lan.ts)、[`lib/transport.ts`](src/lib/transport.ts)、[`lib/connection.ts`](src/lib/connection.ts)、[`lib/stream-consumer.ts`](src/lib/stream-consumer.ts)、[`lib/connection-rpc.ts`](src/lib/connection-rpc.ts) | LAN 配对/快照/RPC 客户端、SSE 断线重连与游标回放、per-run 无状态操作与幂等控制 |
+| 协议与连接 | [`types/lan.ts`](src/types/lan.ts)、[`lib/transport.ts`](src/lib/transport.ts)、[`lib/connection.ts`](src/lib/connection.ts)、[`lib/stream-consumer.ts`](src/lib/stream-consumer.ts)、[`lib/connection-rpc.ts`](src/lib/connection-rpc.ts) | LAN 配对/快照/RPC 客户端、SSE 断线重连与游标回放、多工作区 `sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
 | 视图投影与偏好 | [`lib/projectEvent.ts`](src/lib/projectEvent.ts)、[`lib/runtimeSnapshot.ts`](src/lib/runtimeSnapshot.ts)、[`lib/settings.ts`](src/lib/settings.ts) | `@claw-view` 事件归约适配、快照水合与本地偏好存储 |
 | 聊天界面 | [`components/ChatScreen.tsx`](src/components/ChatScreen.tsx) + [`components/chat/`](src/components/chat/)（`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`） | 房间顶栏、消息与思考/工具流、消息发送与定向回复输入 |
-| 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、历史会话列表、按 `runId` 隔离的产物预览与吞吐统计 |
-| 设置与配置中心 | [`components/SettingsScreen.tsx`](src/components/SettingsScreen.tsx) + [`components/settings/`](src/components/settings/)（`ModelsSettingsPanel.tsx`、`ModelsProfileList.tsx`、`ModelsProfileForm.tsx`、`modelDraft.ts`、`LimitsSettingsPanel.tsx`、`CompactSettingsPanel.tsx`、`ResourcesSettingsPanel.tsx`、`LocalPreferencesSections.tsx`） | 模型方案管理、预算与超时设置、Compact 配置、插件/MCP/技能启停与本地偏好 |
+| 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、多工作区筛选与历史会话列表、按 `sessionKey`/`runId` 隔离的产物预览与吞吐统计 |
 | 配对与通用原子 | [`components/ConnectScreen.tsx`](src/components/ConnectScreen.tsx)、[`components/ConnectionScreen.tsx`](src/components/ConnectionScreen.tsx)、[`components/Avatar.tsx`](src/components/Avatar.tsx)、[`components/Icons.tsx`](src/components/Icons.tsx)、[`components/MarkdownText.tsx`](src/components/MarkdownText.tsx) | 局域网扫码/配对码连接、连接状态页、头像与 Markdown 渲染 |
 
 > Android 启动图标（`android/app/src/main/res/mipmap-*`）与 Web favicon 已统一为与桌面端一致的红旗标志。
@@ -25,7 +24,7 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 在仓库根目录或 `mobile/` 目录运行：
 
 ```powershell
-# 安装依赖并运行 17 项单元测试 + TypeScript 类型检查
+# 安装依赖并运行 19 项单元测试 + TypeScript 类型检查
 npm --prefix mobile install
 npm --prefix mobile test
 npm --prefix mobile run typecheck

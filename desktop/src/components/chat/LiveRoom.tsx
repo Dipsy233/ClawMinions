@@ -521,9 +521,9 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
             <div className="d mono" style={{ fontSize: 11.5 }}>最近会话</div>
             {recentRuns.slice(0, 3).map((r) => (
               <button
-                key={r.runId}
+                key={r.sessionKey || r.runId}
                 className="modal-row"
-                onClick={() => void onResumeRun(r.directory || r.runId)}
+                onClick={() => void onResumeRun(r.directory || r.runId, r.sessionKey)}
               >
                 <div className="grow">
                   <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>

@@ -24,10 +24,18 @@ export function isBridgeLoading(phase: BridgePhase): boolean {
 export function shouldAcceptRunFrame(
   activeRunId: string,
   frameRunId: string | undefined | null,
+  activeSessionKey?: string | null,
+  frameSessionKey?: string | undefined | null,
 ): boolean {
+  const focusSession = typeof activeSessionKey === 'string' ? activeSessionKey.trim() : '';
+  const incomingSession = typeof frameSessionKey === 'string' ? frameSessionKey.trim() : '';
+  if (focusSession && incomingSession) {
+    return incomingSession === focusSession;
+  }
   const focus = activeRunId.trim();
   const incoming = typeof frameRunId === 'string' ? frameRunId.trim() : '';
-  if (!focus) return false;
+  if (!focus && !focusSession) return false;
+  if (incomingSession && !focusSession) return false;
   if (!incoming) return true;
   return incoming === focus;
 }
@@ -36,7 +44,17 @@ export function shouldAcceptRunFrame(
 export function shouldSurfaceBridgeError(
   activeRunId: string,
   errorRunId: string | undefined | null,
+  activeSessionKey?: string | null,
+  errorSessionKey?: string | undefined | null,
 ): boolean {
+  const focusSession = typeof activeSessionKey === 'string' ? activeSessionKey.trim() : '';
+  const incomingSession = typeof errorSessionKey === 'string' ? errorSessionKey.trim() : '';
+  if (incomingSession) {
+    if (focusSession) return incomingSession === focusSession;
+    const focus = activeRunId.trim();
+    const incoming = typeof errorRunId === 'string' ? errorRunId.trim() : '';
+    return Boolean(focus && incoming && incoming === focus);
+  }
   const incoming = typeof errorRunId === 'string' ? errorRunId.trim() : '';
   if (!incoming) return true;
   return incoming === activeRunId.trim();
@@ -46,7 +64,14 @@ export function shouldSurfaceBridgeError(
 export function shouldResetOnRunDeleted(
   activeRunId: string,
   deletedRunId: string | undefined | null,
+  activeSessionKey?: string | null,
+  deletedSessionKey?: string | undefined | null,
 ): boolean {
+  const focusSession = typeof activeSessionKey === 'string' ? activeSessionKey.trim() : '';
+  const deletedSession = typeof deletedSessionKey === 'string' ? deletedSessionKey.trim() : '';
+  if (focusSession && deletedSession) {
+    return focusSession === deletedSession;
+  }
   const focus = activeRunId.trim();
   const deleted = typeof deletedRunId === 'string' ? deletedRunId.trim() : '';
   return Boolean(focus && deleted && focus === deleted);

@@ -79,6 +79,9 @@ export interface LanStatus {
 
 export interface RecentRunSummary {
   runId: string;
+  workspaceKey?: string;
+  workspaceName?: string;
+  sessionKey?: string;
   directory: string;
   status: string;
   goal: string;
@@ -89,6 +92,7 @@ export interface RecentRunSummary {
 
 export interface WorkspaceRunGroup {
   workspace: string;
+  workspaceKey?: string;
   name: string;
   runs: RecentRunSummary[];
 }
@@ -203,6 +207,7 @@ export interface BridgeReadyPayload {
   appVersion?: string;
   repoUrl?: string;
   workspace: string;
+  workspaceKey?: string;
   projectName: string;
   runDir: string;
   globalModelsDir?: string;
@@ -214,11 +219,15 @@ export interface BridgeReadyPayload {
   pluginCommands?: PluginCommandInfo[];
   recentRuns: RecentRunSummary[];
   runningRunIds?: string[];
+  runningSessionKeys?: string[];
   gitFiles: GitChangedFile[];
 }
 
 export interface RunSnapshotPayload {
   runId: string;
+  workspaceKey?: string;
+  workspaceName?: string;
+  sessionKey?: string;
   runDir?: string;
   state?: Record<string, unknown>;
   events: RawEvent[];
@@ -228,17 +237,24 @@ export interface RunSnapshotPayload {
 
 export type BridgeFrame =
   | { type: 'ready'; payload: BridgeReadyPayload }
-  | { type: 'event'; runId?: string; event: RawEvent; replay?: boolean }
-  | { type: 'events_batch'; runId?: string; events: RawEvent[]; replay?: boolean }
-  | { type: 'background_runs'; runningRunIds: string[] }
-  | { type: 'runs_updated'; recentRuns?: RecentRunSummary[]; runningRunIds?: string[] }
-  | { type: 'git_updated'; gitFiles: GitChangedFile[] }
-  | { type: 'run_deleted'; runId: string }
-  | { type: 'state'; runId?: string; state: Record<string, unknown> }
-  | { type: 'session_snapshot'; runId?: string; state?: Record<string, unknown> }
-  | { type: 'session_reset'; runDir: string }
+  | { type: 'event'; runId?: string; workspaceKey?: string; sessionKey?: string; event: RawEvent; replay?: boolean }
+  | { type: 'events_batch'; runId?: string; workspaceKey?: string; sessionKey?: string; events: RawEvent[]; replay?: boolean }
+  | { type: 'background_runs'; runningRunIds: string[]; runningSessionKeys?: string[]; workspaceKey?: string }
+  | {
+      type: 'runs_updated';
+      recentRuns?: RecentRunSummary[];
+      runningRunIds?: string[];
+      runningSessionKeys?: string[];
+      workspaceKey?: string;
+    }
+  | { type: 'git_updated'; workspaceKey?: string; workspace?: string; gitFiles: GitChangedFile[] }
+  | { type: 'run_deleted'; runId: string; workspaceKey?: string; sessionKey?: string }
+  | { type: 'state'; runId?: string; workspaceKey?: string; sessionKey?: string; state: Record<string, unknown> }
+  | { type: 'session_snapshot'; runId?: string; workspaceKey?: string; sessionKey?: string; state?: Record<string, unknown> }
+  | { type: 'session_reset'; runDir: string; workspaceKey?: string }
   | {
       type: 'models_updated';
+      workspaceKey?: string;
       models: Prices;
       profiles: ModelProfileInfo[];
       limits?: LimitsConfig;
@@ -246,7 +262,7 @@ export type BridgeFrame =
       pluginCommands?: PluginCommandInfo[];
     }
   | { type: 'response'; id: string; ok: boolean; result?: unknown; error?: string }
-  | { type: 'bridge_error'; runId?: string; error: string; fatal?: boolean };
+  | { type: 'bridge_error'; runId?: string; workspaceKey?: string; sessionKey?: string; error: string; fatal?: boolean };
 
 export type AppMode = 'live' | 'demo';
 export type DrawerTab = 'preview' | 'diff' | 'trace';
