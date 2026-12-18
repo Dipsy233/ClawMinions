@@ -2,7 +2,8 @@
 
 [LlmRunner](../../src/runners/llm-loop/index.ts) 在每次普通模型请求前独立评估当前成员上下文。默认配置 `{ "enabled": true, "thresholdPercent": 90, "maxRequests": 0 }`：
 
-- **配置文件**：目录模式读 `~/.clawminions/compact.json` 与项目 `.clawminions/compact.json`（逐字段覆盖）；`--config` 模式读顶层 `compact`。通过桌面端 `/compact` 或 `/reload` 修改后调用 `LlmRunner.setCompactConfig`，从成员下一次唤醒生效。
+- **配置文件**：目录模式读 `~/.clawminions/compact.json` 与项目 `.clawminions/compact.json`（逐字段覆盖）；`--config` 模式读顶层 `compact`。通过桌面端 `/compact config`（或导航坞压缩设置）与 `/reload` 修改后调用 `LlmRunner.setCompactConfig`，从成员下一次唤醒生效。
+- **手动触发**：除自动阈值外，可通过 `Runtime.compactMinion(targetId, { resumeAfter? })`（桌面端成员菜单或 `/compact now` / `/compact @成员`）强制立即压缩空闲成员上下文（运行中成员则标记并在下一步模型请求前执行），可选 `resumeAfter: true` 在压缩完成后零污染续跑原中断/暂停的成员。
 - **双触发条件**（满足任一即可尝试，休眠成员不触发）：
   1. **窗口阈值**：声明了 `contextWindowTokens`（`W`）时，折叠后估算占用达到 `floor(min(W * thresholdPercent / 100, W - R))`（`R` 为 `outputReserveTokens`，未声明时只看百分比）。
   2. **请求次数**：`maxRequests > 0` 时，自上次成功压缩（`requestStart`）起累计普通 `assistant` 回复达到该次数（摘要、失败与重试不计；未声明窗口时也可触发）。
@@ -18,5 +19,5 @@
 ## 本地验证
 
 ```powershell
-npx tsx --test tests/compact.test.ts   # 10 项测试（含 256K 合成回放与四协议摘要限额）
+npx tsx --test tests/runtime/compact.test.ts   # 10 项测试（含 256K 合成回放与四协议摘要限额）
 ```

@@ -206,6 +206,7 @@ export function SessionRail({
                           <span className="ws-run-top">
                             <span className={`ws-dot ${status}`} />
                             <span className="ws-run-title">{title}</span>
+                            {background && <span className="ws-bg-badge">后台运行中</span>}
                           </span>
                           <span className="ws-run-meta" title={meta}>{meta}</span>
                         </button>

@@ -6,7 +6,7 @@
 
 ## 1. 源码地图
 
-核心代码共 **126 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 16 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
+核心代码共 **147 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 18 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
 
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
@@ -14,8 +14,8 @@
 | [`src/core/types/index.ts`](../src/core/types/index.ts) | 纯边界类型与端口 | 共享类型与 `RuntimePort`/`Runner`/`ModelAdapter`/`Telemetry`/`SnapshotAdapter` |
 | [`src/core/capability/index.ts`](../src/core/capability/index.ts) | `CapabilityRegistry` | 注册、别名归一、`bundle:<name>` 展开、延迟激活与授权校验 |
 | [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | 双向联系拓扑、FIFO 队列、批量消费与清理 |
-| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 成员状态、调度并发、等待拓扑、递归退役、预算、`hydrate`/`continueRun`；内部子模块 `actor`/`limits`/`gates`/`spec`/`waiting`/`hydrate`/`snapshot`/`wait-graph`/`team-summary`/`notices` |
-| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`, `buildSystemPrompt` | 对外 barrel；实现分为 `runner.ts`（循环）/`prompt.ts`（提示词）/`wire.ts`（参数修复与历史折叠）/`compact.ts`（压缩） |
+| [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 纯调度主循环与公共 Facade；内部拆为 17 个零外部依赖子模块：`context`/`actor`/`team-ops`/`executor`/`wait-coordinator`/`member-controls`/`failure-routing`/`budget-routing`/`limits`/`gates`/`spec`/`waiting`/`hydrate`/`snapshot`/`wait-graph`/`team-summary`/`notices` |
+| [`src/runners/llm-loop/index.ts`](../src/runners/llm-loop/index.ts) | `LlmRunner`, `buildSystemPrompt` | 对外 barrel；实现分为 `runner.ts`（循环）/`tool-batch.ts`（并发批执行与错误分类）/`prompt.ts`（提示词）/`wire.ts`（参数修复与历史折叠）/`compact.ts`（压缩）/`stream.ts`（流式节流） |
 | [`src/runners/llm-loop/compact.ts`](../src/runners/llm-loop/compact.ts) | 成员级压缩规划与摘要 | 窗口/次数触发检查、完整工具组切分、增量摘要与 SHA-256 校验 |
 | [`src/adapters/llm/index.ts`](../src/adapters/llm/index.ts) | `OpenAIAdapter` (`MultiProtocolAdapter`) | `fetch` 传输、指数退避重试、SSE 空闲超时、凭据掩码与 `preflight`；SSE 读取与响应工具在 `transport.ts` |
 | [`src/adapters/llm/protocols/`](../src/adapters/llm/protocols/index.ts) | 四协议编解码器 | `index.ts` 统一分发 + `shared.ts` 公共编解码辅助 + `openai-chat`/`responses`/`anthropic`/`gemini` 四协议子模块 |
@@ -26,17 +26,18 @@
 | [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 能力包装与错误隔离；`transport.ts` 承载 `stdio` / Streamable HTTP 客户端，`types.ts` 配置与状态类型（默认 `deferred`） |
 | [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
 | [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost` | 扩展宿主 barrel；接口聚合在 `host/types.ts`，实现位于 `host/plugins.ts` |
-| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`extensions`（插件/MCP 发现）、`environment`、`workspace-state` |
+| [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns`, `exportRunArchive`, `importRunArchive` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`agents-md`、`extensions`（插件/MCP 发现）、`environment`、`runs-index`、`run-archive`、`workspace-state` |
 | [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
-| [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | CLI 组合根（`run`/`resume`/`watch`/`trace`/待命）；`prompt.ts` 提示词/env、`help.ts` 帮助文本、`event-log.ts` 日志行、`summary.ts` 汇总页脚、`profiles-view.ts`/`resource-status.ts` 视图投影、`resume.ts` 状态加载、`session-types.ts`/`session-observer.ts`/`session-factory.ts` 会话生命周期 |
+| [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | 极薄 CLI 入口与组合根（`run`/`resume`/`watch`/`trace`/`update`/待命）；内聚子模块：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（交互式 `CliRuntimeBridge`）、`headless-runner.ts`（`--plain`/`--verbose` 非交互执行）、`session-manager.ts`/`session-factory.ts`/`session-observer.ts`/`session-types.ts`（多会话生命周期）、`args.ts`/`prompt.ts`/`help.ts`/`event-log.ts`/`summary.ts`/`profiles-view.ts`/`resource-status.ts`/`resume.ts`/`update.ts` |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
-| [`src/shared/`](../src/shared/view/index.ts)（16 文件） | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `RunView`, `reduce`, `Store` | 跨模块零副作用工具（`jsonc`/`workspace-paths`/`run-locator`/`plugin-entry`）+ **前端无关视图数据层** `shared/view/`；终端与桌面端共用，详见 [SHARED.md](reference/SHARED.md) |
+| [`src/shared/`](../src/shared/view/index.ts)（18 文件） | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块零副作用工具（`jsonc`/`workspace-paths`/`run-locator`/`plugin-entry`/`update`）+ **前端无关视图数据层** `shared/view/`；终端、桌面端与移动端共用，详见 [SHARED.md](reference/SHARED.md) |
 | [`src/tui/`](../src/tui/index.ts)（28 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **155** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
-- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
+- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **234** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
+- `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
 - `experiments/`：离线确定性机制验证 [`offline-demo.ts`](../experiments/offline-demo.ts)（`npm run demo`）。
 
 ---
@@ -56,4 +57,4 @@
 - **无内置浏览器 Web 控制面**：仅提供终端 TUI、独立 Tauri 桌面端与 `trace --html` 离线报告；不做远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
 - **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 155 项测试与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **验证分级**：仓内 234 项单元测试（及 30 项桌面桥接、17 项移动端、18 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

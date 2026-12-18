@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + 232 unit tests
+npm run check    # Run TypeScript typecheck + 234 unit tests
 npm run build    # Compile dist/ and single-file bundle
 npm run demo     # Run offline deterministic demo (no API key required; writes to .clawminions/experiments/)
 ```
@@ -156,5 +156,6 @@ Each run records structured events (`events.jsonl`), human-readable logs (`run.l
 - [Implementation Contract](docs/IMPLEMENTATION_CONTRACT.md): Cross-module invariants and verification commands.
 - [Offline Demos](experiments/README.md): Deterministic offline mechanism checks (`npm run demo`).
 - [Desktop App Guide](desktop/README.md): Tauri v2 + React 19 desktop frontend build, packaging, and usage.
+- [Mobile App Guide](mobile/README.md): Capacitor 7 + React 19 LAN companion mobile app structure and Android build.
 - [CHANGELOG.md](CHANGELOG.md): Release history.
 - [LICENSE](LICENSE): MIT License.

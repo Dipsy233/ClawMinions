@@ -1,6 +1,6 @@
 # Core Runtime 参考
 
-纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。实现：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)，端口与类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
+纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。实现：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)（纯调度主循环与公共 Facade，内部拆为 `context` / `actor` / `team-ops` / `executor` / `wait-coordinator` / `member-controls` / `failure-routing` / `budget-routing` / `limits` / `gates` / `spec` / `waiting` / `hydrate` / `snapshot` / `wait-graph` / `team-summary` / `notices` 共 17 个零外部依赖子模块）、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)，端口与类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
 
 ---
 
@@ -13,7 +13,9 @@
   - `sendFromUser(content, targetId?)`：运行中向存活成员（默认 `root`）非打断注入 `user` 消息，并为收件人幂等建立 `"user"` 回信联系（不授工具权）。
   - `resume(content)` / `askUser(actorId, question)`：程序级提问暂停（`phase: 'waiting'`），`resume` 将答复投递给原提问方；支持多成员并发提问合并。
   - `complete(actorId, output)` / `stop(reason?)`：程序级完成或合作式 `AbortSignal` 停止。
-  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含 `waitStates`、`lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion`），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写（`options.targetId` 可定向单成员）。
+  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含 `waitStates`、`lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion`），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写；`options.targetId` 可定向单成员，配合 `options.onlyTarget: true` 仅唤醒目标成员并挂起其他残留队列成员，不误拉起整队。
+  - **单成员精细控制**：`stopMinion(targetRef, reason?)` 仅合作式中止指定存活成员（置 `pausedByUser`/`suspended`，发 `minion.stopped`，不打断队友与全局运行）；`retryMinion(targetRef)` 对失败/暂停/截断成员清理损坏尾部并零污染原地重试（不向历史注入伪造用户消息，终态会话仅唤醒该成员）；`compactMinion(targetRef, { resumeAfter? })` 立即压缩空闲成员或标记运行中成员在下一步压缩（可选压缩后无缝续跑）。
+  - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
 
 ---
 

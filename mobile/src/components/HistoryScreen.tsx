@@ -34,14 +34,6 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   failed: '已失败',
 };
 
-function statusBadgeLabel(status: ConnectionStatus): string {
-  if (status === 'connected') return '已连接';
-  if (status === 'connecting') return '连接中';
-  if (status === 'reconnecting') return '重连中';
-  if (status === 'unauthorized') return '配对失效';
-  return '未连接';
-}
-
 function formatRunTime(value: string): string {
   if (!value) return '';
   const date = new Date(value);

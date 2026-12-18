@@ -70,6 +70,39 @@ test('findClosestLines ignores punctuation-only lines like "}" and applyTextEdit
   );
 });
 
+test('findClosestLines falls back to first/last anchors when the longest line changed and includes ±4-line context', () => {
+  const content = [
+    'export function prepareOrder() {',
+    '  const currency = "USD";',
+    '  const normalized = normalizePayload(rawInput);',
+    '  const finalizedTotal = computeFinalAmount(normalized);',
+    '  return finalizedTotal;',
+    '}',
+  ].join('\n');
+  // Longest line in oldText is completely unrelated/outdated, while first and last lines still match.
+  const needle = [
+    'export function prepareOrder() {',
+    '  const deprecatedCompletelyDifferentLongestIdentifierExpressionThatNoLongerExistsAnywhere = 42;',
+    '  return finalizedTotal;',
+    '}',
+  ].join('\n');
+
+  const closest = findClosestLines(content, needle);
+  assert.ok(closest.length > 0, 'must still match via first/last anchor lines');
+  assert.ok(closest.some(c => c.line === 1 || c.line === 5), `expected line 1 or 5, got ${JSON.stringify(closest)}`);
+
+  assert.throws(
+    () => applyTextEdit(content, needle, 'replacement', false, ''),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /oldText not found\. Closest lines:/);
+      assert.match(err.message, /Context around line (1|5):/);
+      assert.match(err.message, /1\| export function prepareOrder\(\) \{/);
+      assert.match(err.message, /5\|   return finalizedTotal;/);
+      return true;
+    },
+  );
+});
 test('applyTextEdit supports strictly unique indentation-tolerant multi-line fallback and shifts newText indentation', () => {
   const content = [
     'class Demo {',
@@ -153,4 +186,28 @@ test('shell attribution does not steal files edited by another minion or outside
   // frontend can edit frontend.ts again with zero false CAS conflict from backend's shell.
   await editTool.execute({ path: 'frontend.ts', oldText: 'ui = 2', newText: 'ui = 3' }, feCtx);
   assert.equal(await readFile(join(dir, 'frontend.ts'), 'utf8'), 'export const ui = 3;\n');
+});
+
+test('read auto-swaps reversed positive startLine/endLine ranges and marks rangeSwapped', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-read-swap-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'sample.txt'), ['line-1', 'line-2', 'line-3', 'line-4', 'line-5'].join('\n') + '\n', 'utf8');
+
+  const tracker = new WorkspaceTracker();
+  const caps = createWorkspaceCapabilities({ tracker });
+  const readTool = caps.find(c => c.name === 'read')!;
+  const member: Minion = { id: 'm-1', name: 'reader', instructions: '', model: 'm', capabilities: [], status: 'running', history: [] };
+  const ctx = makeContext(dir, member, [member]);
+
+  const swapped = await readTool.execute({ path: 'sample.txt', startLine: 4, endLine: 2 }, ctx) as {
+    startLine: number;
+    endLine: number;
+    content: string;
+    rangeSwapped?: boolean;
+  };
+  assert.equal(swapped.startLine, 2);
+  assert.equal(swapped.endLine, 4);
+  assert.equal(swapped.rangeSwapped, true);
+  assert.match(swapped.content, /2\| line-2/);
+  assert.match(swapped.content, /4\| line-4/);
 });

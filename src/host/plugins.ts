@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import type { ClawConfig } from '../config/types.js';
+import type { ClawConfig } from '../config/index.js';
 import { resolvePluginDirectoryEntry } from '../shared/plugin-entry.js';
 export { resolvePluginDirectoryEntry };
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter } from '../core/types/index.js';

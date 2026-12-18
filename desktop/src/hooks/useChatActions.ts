@@ -1,0 +1,604 @@
+import { useCallback } from 'react';
+import { type RunView, rootId } from '@claw-view';
+import { transport } from '../lib/transport';
+import type { BridgeSession } from '../lib/bridgeSession';
+import { resolveDefaultDmTarget, resolveRoomMemberId } from '../lib/chatModel';
+import { actorLabel, type TouchedFileEntry } from '../lib/format';
+import { findBuiltinCommand, parseBudgetCommandArg } from '../lib/slashCommands';
+import type {
+  AppMode,
+  DrawerTab,
+  LimitsConfig,
+  ModalKind,
+  PluginCommandInfo,
+  RecentRunSummary,
+  ResourceStatusSummary,
+  RunSnapshotPayload,
+} from '../types/bridge';
+
+export interface UseChatActionsOptions {
+  tauriAvailable: boolean;
+  mode: AppMode;
+  room: string;
+  limits: LimitsConfig;
+  pluginCommands: PluginCommandInfo[];
+  touchedFiles: TouchedFileEntry[];
+  selectedFilePath: string;
+  autoFollowDmTarget: boolean;
+  syncAllModelsOnProfileSwitch: boolean;
+  bridgeSession: React.MutableRefObject<BridgeSession>;
+  activeRunIdRef: React.MutableRefObject<string>;
+  snapshotLoadSeqRef: React.MutableRefObject<number>;
+  viewRef: React.MutableRefObject<RunView>;
+  setFocusedRunId: (id: string) => void;
+  scheduleViewFlush: () => void;
+  setTaskError: (msg: string) => void;
+  setModal: (k: ModalKind) => void;
+  setRoom: React.Dispatch<React.SetStateAction<string>>;
+  setDrawerTab: (t: DrawerTab) => void;
+  setPanelOpen: (open: boolean) => void;
+  setLimits: React.Dispatch<React.SetStateAction<LimitsConfig>>;
+  setResources: (res: ResourceStatusSummary | null) => void;
+  setRecentRuns: React.Dispatch<React.SetStateAction<RecentRunSummary[]>>;
+  applyRunSnapshot: (snap: Partial<RunSnapshotPayload>, fallbackId?: string) => void;
+  syncRunSubscription: (runId: string | null, sinceSeq?: number) => void;
+  resetLiveView: () => void;
+  refreshWorkspaceGroups: () => Promise<void>;
+  handleNewSession: () => Promise<void>;
+  handleResumeRun: (runIdOrDir: string) => Promise<void>;
+  handlePickWorkspace: () => Promise<void>;
+  handleToggleSessions: () => void;
+  toggleRail: () => void;
+  handleSwitchMode: (nextMode: AppMode) => void;
+  loadLiveFileDiff: (path: string) => Promise<void>;
+  autoPickLivePreviewFile: () => void;
+  runUpdateCheck: (silent: boolean) => Promise<void>;
+  showToast: (text: string, err?: boolean) => void;
+}
+
+/**
+ * Encapsulates live messaging, per-member controls (stop/retry/compact),
+ * configuration/resource mutations, trace export, and slash command routing.
+ */
+export function useChatActions(opts: UseChatActionsOptions) {
+  const {
+    tauriAvailable,
+    mode,
+    room,
+    limits,
+    pluginCommands,
+    touchedFiles,
+    selectedFilePath,
+    autoFollowDmTarget,
+    syncAllModelsOnProfileSwitch,
+    bridgeSession,
+    activeRunIdRef,
+    snapshotLoadSeqRef,
+    viewRef,
+    setFocusedRunId,
+    scheduleViewFlush,
+    setTaskError,
+    setModal,
+    setRoom,
+    setDrawerTab,
+    setPanelOpen,
+    setLimits,
+    setResources,
+    setRecentRuns,
+    applyRunSnapshot,
+    syncRunSubscription,
+    resetLiveView,
+    refreshWorkspaceGroups,
+    handleNewSession,
+    handleResumeRun,
+    handlePickWorkspace,
+    handleToggleSessions,
+    toggleRail,
+    handleSwitchMode,
+    loadLiveFileDiff,
+    autoPickLivePreviewFile,
+    runUpdateCheck,
+    showToast,
+  } = opts;
+
+  const hydrateFreshRun = useCallback(
+    async (createdId: string, loadSeq: number) => {
+      setFocusedRunId(createdId);
+      try {
+        const snap = await transport.getRunSnapshot(createdId);
+        if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
+          applyRunSnapshot(snap, createdId);
+          syncRunSubscription(snap.runId || createdId, snap.lastSeq);
+        }
+      } catch {
+        if (loadSeq === snapshotLoadSeqRef.current && !viewRef.current.runId) {
+          viewRef.current.runId = createdId;
+          scheduleViewFlush();
+        }
+        if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
+          syncRunSubscription(createdId);
+        }
+      }
+    },
+    [activeRunIdRef, applyRunSnapshot, scheduleViewFlush, setFocusedRunId, snapshotLoadSeqRef, syncRunSubscription, viewRef],
+  );
+
+  const handleSubmitLiveInput = useCallback(
+    async (text: string, targetId?: string) => {
+      try {
+        bridgeSession.current.assertReady();
+        setTaskError('');
+        const currentView = viewRef.current;
+        const targetRunId = activeRunIdRef.current || currentView.runId || undefined;
+        if (currentView.status === 'idle' || !targetRunId) {
+          const loadSeq = ++snapshotLoadSeqRef.current;
+          const res = await transport.startGoal(text, { detached: true });
+          const createdId = res?.runId?.trim();
+          if (createdId && loadSeq === snapshotLoadSeqRef.current) {
+            await hydrateFreshRun(createdId, loadSeq);
+          }
+        } else if (currentView.status === 'running') {
+          await transport.sendFromUser(text, targetId, targetRunId);
+        } else {
+          await transport.continueRun(text, {
+            targetId,
+            runId: targetRunId,
+            ...(targetId ? { onlyTarget: true } : {}),
+          });
+        }
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        return false;
+      }
+    },
+    [activeRunIdRef, bridgeSession, hydrateFreshRun, setTaskError, showToast, snapshotLoadSeqRef, viewRef],
+  );
+
+  const handleReplyLiveQuestion = useCallback(
+    async (answer: string) => {
+      try {
+        bridgeSession.current.assertReady();
+        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        await transport.replyQuestion(answer, targetRunId);
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+        return false;
+      }
+    },
+    [activeRunIdRef, bridgeSession, showToast, viewRef],
+  );
+
+  const handleStopLiveRun = useCallback(async () => {
+    try {
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      await transport.stopRun('Stopped by user', targetRunId);
+      showToast('已发送合作式停止请求');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [activeRunIdRef, showToast, viewRef]);
+
+  const resolveCurrentCompactTarget = useCallback((): string | undefined => {
+    const v = viewRef.current;
+    const rId = rootId(v);
+    const roomMember = resolveRoomMemberId(room, rId);
+    if (roomMember && v.members[roomMember]?.status !== 'retired') return roomMember;
+    if (room === 'dm') {
+      const dmTarget = resolveDefaultDmTarget(v, autoFollowDmTarget, '');
+      if (dmTarget) return dmTarget;
+    }
+    return rId ?? undefined;
+  }, [autoFollowDmTarget, room, viewRef]);
+
+  const handleStopMinion = useCallback(
+    async (targetId: string) => {
+      try {
+        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        const res = await transport.stopMinion(targetId, 'Stopped by user', targetRunId);
+        const label = actorLabel(viewRef.current, res.minionId || targetId);
+        showToast(res.wasRunning ? `已请求停止 ${label}` : `${label} 当前未在运行`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeRunIdRef, showToast, viewRef],
+  );
+
+  const handleRetryMinion = useCallback(
+    async (targetId: string) => {
+      try {
+        bridgeSession.current.assertReady();
+        setTaskError('');
+        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        const res = await transport.retryMinion(targetId, targetRunId);
+        showToast(`已原地重试 ${actorLabel(viewRef.current, res.minionId || targetId)}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeRunIdRef, bridgeSession, setTaskError, showToast, viewRef],
+  );
+
+  const handleCompactMinion = useCallback(
+    async (targetId?: string, resumeAfter = false) => {
+      try {
+        bridgeSession.current.assertReady();
+        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        const resolved = targetId || resolveCurrentCompactTarget();
+        if (!resolved) {
+          showToast('当前会话尚无可压缩的成员', true);
+          return;
+        }
+        const res = await transport.compactMinion(resolved, { runId: targetRunId, resumeAfter });
+        const label = actorLabel(viewRef.current, res.minionId || resolved);
+        if (res.applied) {
+          const delta =
+            typeof res.before === 'number' && typeof res.after === 'number'
+              ? `（${res.before} → ${res.after} 条）`
+              : '';
+          showToast(`已压缩 ${label} 上下文${delta}`);
+        } else if (res.queued) {
+          showToast(`${label} 正在执行，已预约在本步完成后压缩`);
+        } else {
+          showToast(`${label} 暂无需压缩${res.reason ? `：${res.reason}` : ''}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeRunIdRef, bridgeSession, resolveCurrentCompactTarget, showToast, viewRef],
+  );
+
+  const handleSwitchProfile = useCallback(
+    async (id: string) => {
+      try {
+        const updated = await transport.switchModelProfile(id, {
+          syncAllModels: syncAllModelsOnProfileSwitch,
+        });
+        showToast(`已切换模型方案：${updated.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [showToast, syncAllModelsOnProfileSwitch],
+  );
+
+  const handleUpdateLimits = useCallback(
+    async (patch: LimitsConfig, persist: boolean) => {
+      if (!tauriAvailable) {
+        setLimits((prev) => ({
+          ...prev,
+          ...patch,
+          limits: { ...prev.limits, ...patch.limits },
+        }));
+        return;
+      }
+      try {
+        const next = await transport.updateLimitsConfig(patch, persist);
+        setLimits(next);
+        showToast(persist ? '运行与请求重试设置已保存至 limits.json' : '运行与请求重试设置已在当前会话生效');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [setLimits, showToast, tauriAvailable],
+  );
+
+  const handleToggleResource = useCallback(
+    async (kind: 'plugin' | 'mcp' | 'skill', id: string) => {
+      try {
+        const res = await transport.toggleResource(kind, id);
+        if (res.resources) setResources(res.resources);
+        showToast(`${id} 已${res.enabled ? '启用' : '禁用'}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [setResources, showToast],
+  );
+
+  const handleReloadResources = useCallback(async () => {
+    try {
+      const res = await transport.reloadResources();
+      if (res) setResources(res);
+      showToast('已热重载配置、模型与扩展');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  }, [setResources, showToast]);
+
+  const handleExportTrace = useCallback(
+    async (outputPath?: string) => {
+      try {
+        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        const res = await transport.exportTraceReport(outputPath, targetRunId);
+        showToast(`轨迹报告已导出：${res.path}`);
+        await transport.openPathExternal(res.path);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), true);
+      }
+    },
+    [activeRunIdRef, showToast, viewRef],
+  );
+
+  const handleRunSlashCommand = useCallback(
+    async (rawLine: string) => {
+      const trimmed = rawLine.trim();
+      if (!trimmed.startsWith('/')) return;
+
+      // Direct `/skill:<name> [task]` invocation
+      if (trimmed.toLowerCase().startsWith('/skill:')) {
+        if (!tauriAvailable) {
+          showToast('调用技能需要在 Tauri 桌面环境中运行', true);
+          return;
+        }
+        const rest = trimmed.slice('/skill:'.length).trim();
+        const sp = rest.indexOf(' ');
+        const skillName = sp >= 0 ? rest.slice(0, sp).trim() : rest;
+        const taskText = sp >= 0 ? rest.slice(sp + 1).trim() : '';
+        if (!skillName) {
+          setModal('resources');
+          return;
+        }
+        try {
+          const expandedPrompt = await transport.expandSkillCommand(skillName, taskText || undefined);
+          if (await handleSubmitLiveInput(expandedPrompt)) {
+            showToast(`已展开技能 /skill:${skillName} 并发送`);
+          }
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), true);
+        }
+        return;
+      }
+
+      const sp = trimmed.indexOf(' ');
+      const head = (sp >= 0 ? trimmed.slice(1, sp) : trimmed.slice(1)).trim().toLowerCase();
+      const arg = sp >= 0 ? trimmed.slice(sp + 1).trim() : '';
+      const builtin = findBuiltinCommand(head);
+
+      if (builtin) {
+        switch (builtin.name) {
+          case 'model':
+            if (!arg) setModal('models');
+            else await handleSwitchProfile(arg);
+            return;
+          case 'compact': {
+            const sub = arg.trim().toLowerCase();
+            if (sub === 'config' || sub === 'settings' || !tauriAvailable) {
+              setModal('compact');
+              return;
+            }
+            let target: string | undefined;
+            if (arg && sub !== 'now') {
+              const needle = arg.replace(/^@/, '').trim().toLowerCase();
+              const v = viewRef.current;
+              const found = v.order.find((id) => {
+                const m = v.members[id];
+                return m && (id.toLowerCase() === needle || m.name.toLowerCase() === needle || actorLabel(v, id).toLowerCase() === needle);
+              });
+              target = found ?? arg.replace(/^@/, '').trim();
+            }
+            await handleCompactMinion(target);
+            return;
+          }
+          case 'budget': {
+            if (!arg) {
+              setModal('budget');
+              return;
+            }
+            const parsed = parseBudgetCommandArg(arg);
+            if (parsed.error) {
+              showToast(parsed.error, true);
+              return;
+            }
+            const patch = parsed.patch && Object.keys(parsed.patch).length > 0 ? parsed.patch : limits;
+            await handleUpdateLimits(patch, Boolean(parsed.persist));
+            return;
+          }
+          case 'new':
+            if (!tauriAvailable) {
+              showToast('新建实时会话需要在 Tauri 桌面环境中运行', true);
+              return;
+            }
+            if (arg) {
+              try {
+                bridgeSession.current.assertReady();
+                const loadSeq = ++snapshotLoadSeqRef.current;
+                resetLiveView();
+                const res = await transport.startGoal(arg, { detached: true });
+                const createdId = res?.runId?.trim();
+                if (createdId && loadSeq === snapshotLoadSeqRef.current) {
+                  await hydrateFreshRun(createdId, loadSeq);
+                }
+                void refreshWorkspaceGroups();
+              } catch (err) {
+                showToast(err instanceof Error ? err.message : String(err), true);
+              }
+            } else {
+              await handleNewSession();
+            }
+            return;
+          case 'resume':
+            if (!arg) {
+              if (tauriAvailable) {
+                void transport.listRecentRuns().then((r) => setRecentRuns(r)).catch(() => {});
+              }
+              setModal('runs');
+            } else {
+              await handleResumeRun(arg);
+            }
+            return;
+          case 'retry': {
+            if (!tauriAvailable) {
+              showToast('原地重试需要在 Tauri 桌面环境中运行', true);
+              return;
+            }
+            const v = viewRef.current;
+            let target: string | undefined;
+            if (arg) {
+              const needle = arg.replace(/^@/, '').trim().toLowerCase();
+              const found = v.order.find((id) => {
+                const m = v.members[id];
+                return m && (id.toLowerCase() === needle || m.name.toLowerCase() === needle || actorLabel(v, id).toLowerCase() === needle);
+              });
+              target = found ?? arg.replace(/^@/, '').trim();
+            } else {
+              const failedId = v.order.find((id) => v.members[id]?.status === 'failed');
+              target = failedId ?? resolveCurrentCompactTarget();
+            }
+            if (!target) {
+              showToast('当前会话尚无可原地重试的成员', true);
+              return;
+            }
+            await handleRetryMinion(target);
+            return;
+          }
+          case 'stop':
+            await handleStopLiveRun();
+            return;
+          case 'workspace':
+            if (!tauriAvailable) {
+              showToast('切换本地目录需要在 Tauri 桌面环境中运行', true);
+              return;
+            }
+            await handlePickWorkspace();
+            return;
+          case 'sessions':
+            handleToggleSessions();
+            return;
+          case 'crew':
+            toggleRail();
+            return;
+          case 'group':
+            setRoom('team');
+            return;
+          case 'stats':
+            setRoom('ledger');
+            return;
+          case 'files':
+            setDrawerTab('diff');
+            setPanelOpen(true);
+            if (mode === 'live' && !selectedFilePath && touchedFiles[0]) {
+              void loadLiveFileDiff(touchedFiles[0].path);
+            }
+            return;
+          case 'preview':
+            setDrawerTab('preview');
+            setPanelOpen(true);
+            if (mode === 'live') autoPickLivePreviewFile();
+            return;
+          case 'trace':
+            if (!tauriAvailable) {
+              setDrawerTab('trace');
+              setPanelOpen(true);
+              return;
+            }
+            await handleExportTrace(arg || undefined);
+            return;
+          case 'plugins':
+            if (!arg) setModal('resources');
+            else await handleToggleResource('plugin', arg);
+            return;
+          case 'mcp':
+            if (!arg) setModal('resources');
+            else await handleToggleResource('mcp', arg);
+            return;
+          case 'skills':
+            if (!arg) setModal('resources');
+            else await handleToggleResource('skill', arg);
+            return;
+          case 'reload':
+            await handleReloadResources();
+            return;
+          case 'demo':
+            handleSwitchMode(mode === 'demo' ? 'live' : 'demo');
+            return;
+          case 'prefs':
+            setModal('preferences');
+            return;
+          case 'update':
+            setModal('about');
+            void runUpdateCheck(false);
+            return;
+          case 'help':
+            setModal('help');
+            return;
+        }
+      }
+
+      // Check plugin-registered slash commands
+      const pluginCmd = pluginCommands.find(
+        (c) => c.name.toLowerCase() === head || c.aliases?.some((a) => a.toLowerCase() === head),
+      );
+      if (pluginCmd && tauriAvailable) {
+        try {
+          const res = await transport.runPluginCommand(pluginCmd.name, arg);
+          if (res.limits) setLimits(res.limits);
+          const msg = [res.output, ...res.notifications].filter(Boolean).join(' · ');
+          showToast(msg || `已执行 /${pluginCmd.name}`);
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : String(err), true);
+        }
+        return;
+      }
+
+      showToast(`未知命令 /${head}，输入 /help 查看所有可用命令`, true);
+    },
+    [
+      autoPickLivePreviewFile,
+      bridgeSession,
+      handleCompactMinion,
+      handleExportTrace,
+      handleNewSession,
+      handlePickWorkspace,
+      handleReloadResources,
+      handleResumeRun,
+      handleStopLiveRun,
+      handleSubmitLiveInput,
+      handleSwitchMode,
+      handleSwitchProfile,
+      handleToggleResource,
+      handleToggleSessions,
+      handleUpdateLimits,
+      hydrateFreshRun,
+      limits,
+      loadLiveFileDiff,
+      mode,
+      pluginCommands,
+      refreshWorkspaceGroups,
+      resetLiveView,
+      runUpdateCheck,
+      selectedFilePath,
+      setDrawerTab,
+      setLimits,
+      setModal,
+      setPanelOpen,
+      setRecentRuns,
+      setRoom,
+      showToast,
+      snapshotLoadSeqRef,
+      tauriAvailable,
+      toggleRail,
+      touchedFiles,
+      viewRef,
+    ],
+  );
+
+  return {
+    resolveCurrentCompactTarget,
+    handleSubmitLiveInput,
+    handleReplyLiveQuestion,
+    handleStopLiveRun,
+    handleStopMinion,
+    handleRetryMinion,
+    handleCompactMinion,
+    handleSwitchProfile,
+    handleUpdateLimits,
+    handleToggleResource,
+    handleReloadResources,
+    handleExportTrace,
+    handleRunSlashCommand,
+  };
+}

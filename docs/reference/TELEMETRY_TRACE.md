@@ -17,6 +17,7 @@
 | `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`（续跑时以 `seedSummary` 合并历史计数；独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
 | `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建） |
 | `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
+| `*.clawrun.json`（可选导入导出） | 由 `src/config/run-archive.ts`（`exportRunArchive` / `importRunArchive`，schema `clawminions.run-archive` v1，上限 50 MiB）打包 `meta`/`state`/`summary?`/`events` 用于跨机迁徙与备份；导入校验安全 `runId` 防路径穿越，自动写入 `.clawminions/runs/<runId>/` 并刷新 `runs-index.json` |
 
 > [!WARNING]
 > 运行产物包含目标原文、历史消息与工具输出，不是脱敏或防篡改审计日志。
@@ -27,8 +28,8 @@
 
 | 分类 | `type` 与关键 `data` |
 | :--- | :--- |
-| 生命周期 | `runtime.start`（`goal`/`limits`/`resumedFrom?`/`continuedFromPhase?`）、`runtime.complete`（`output`）、`runtime.stop`（`reason`）、兼容事件 `runtime.deadlock`（`reason`: `wait_cycle`/`no_delivery`/`stalled`；`wakeup?`/`maxWakeups?`/`detail?`/`members?`）、`runtime.persistence_error`（`error`） |
-| 组织与预算 | `minion.spawn`（含根成员 `parentId:null`、`name`/`model`/`capabilities`/`writablePaths?`/`contacts?`/`start?`/`waitFor?`/`waitMode?`/`initialMessage?`/`instructionsPreview`）、`minion.configure`（`actorId`/`fields`）、`minion.wait`（`pending`/`mode?`）、`wait.settled`（`settledBy`/`mode`/`stillActive?`）、`minion.retire`（`actorId`/`retiredIds?`/`undelivered`/`inProgress`）、`capability.activated`（`activated`）、`budget.minions`、`budget.warning`（`used`/`warnTokens`/`maxTokens`）、`budget.tokens`（`used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`） |
+| 生命周期 | `runtime.start`（`goal`/`limits`/`resumedFrom?`/`continuedFromPhase?`）、`runtime.resume`（`fromStatus`/`resumedFrom?`/`retryTarget?`）、`runtime.complete`（`output`）、`runtime.stop`（`reason`）、兼容事件 `runtime.deadlock`（`reason`: `wait_cycle`/`no_delivery`/`stalled`；`wakeup?`/`maxWakeups?`/`detail?`/`members?`）、`runtime.persistence_error`（`error`） |
+| 组织与预算 | `minion.spawn`（含根成员 `parentId:null`、`name`/`model`/`capabilities`/`writablePaths?`/`contacts?`/`start?`/`waitFor?`/`waitMode?`/`initialMessage?`/`instructionsPreview`）、`minion.configure`（`actorId`/`fields`）、`minion.configured`（`fields`/`model`，`updateConfig` 切换模型广播）、`minion.stopped`（`reason`，`stopMinion` 单成员中止）、`minion.wait`（`pending`/`mode?`）、`wait.settled`（`settledBy`/`mode`/`stillActive?`）、`minion.retire`（`actorId`/`retiredIds?`/`undelivered`/`inProgress`）、`capability.activated`（`activated`）、`budget.minions`、`budget.warning`（`used`/`warnTokens`/`maxTokens`）、`budget.tokens`（`used`/`warnTokens`/`maxTokens`/`rawTotalTokens`/`exhausted`） |
 | 邮箱与用户 | `mailbox.connect`（`leftId`/`rightId`）、`mailbox.send`（`to`/`messageId`/`content`/`touchedFiles?`/`metadata?`）、`user.message`（`messageId`/`content`）、`user.question`（`question`/`mergedQuestion?`/`interrupted`）、`user.resume`（`answer`/`resumedPeers`/`recipients?`）、`user.notify`（`message`）、`history.reset`（`actorId`/`lesson`）、`mailbox.dead_letter`（`messageId`/`from`/`reason`） |
 | 成员执行 | `minion.wake`（`messages`/`concurrent`）、`minion.turn`（`durationMs`）、`minion.error`（`error`/`handedBack`）、`minion.sleep`（`durationMs`） |
 | Compact | `context.compact`（`before`/`after`/`end`/`applied`/`reason`）；摘要请求在 `model.*` 上带 `data.purpose="compact"` |

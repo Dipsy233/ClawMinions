@@ -138,3 +138,36 @@ test('desktop user preferences persist cleanly and default autoFollowDmTarget & 
   saveUserPreferences(updated, storage);
   assert.deepEqual(loadUserPreferences(storage), updated);
 });
+
+const scrollBuild = await build({ entryPoints: ['desktop/src/lib/scrollFollow.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
+const { ScrollFollowState } = await import('data:text/javascript;base64,' + Buffer.from(scrollBuild.outputFiles[0].text).toString('base64'));
+
+test('ScrollFollowState detaches immediately on upward wheel/drag and never traps user during streaming updates', () => {
+  const sf = new ScrollFollowState(true);
+  // 1. Explicit "scroll to bottom" sets short guard
+  sf.beginExplicitPin(1000, 180);
+  // Programmatic scroll lands at bottom
+  assert.deepEqual(sf.onScroll({ scrollHeight: 2000, scrollTop: 1400, clientHeight: 600 }, 1010), {
+    pinned: true,
+    repin: false,
+    consumedProgrammatic: true,
+  });
+
+  // 2. User scrolls up with mouse wheel: guard is cancelled immediately, pinned becomes false
+  sf.onUserDetach();
+  assert.equal(sf.pinned, false);
+  // Auto-follow during streaming must now refuse to jump back to bottom
+  assert.equal(sf.beginAutoFollow(), false);
+  const awayScroll = sf.onScroll({ scrollHeight: 2000, scrollTop: 800, clientHeight: 600 }, 1050);
+  assert.equal(awayScroll.pinned, false);
+  assert.equal(awayScroll.repin, false);
+
+  // 3. Even if user scrolls back to bottom and streaming auto-follows, NO sticky guard is set
+  const backBottom = sf.onScroll({ scrollHeight: 2000, scrollTop: 1380, clientHeight: 600 }, 1200);
+  assert.equal(backBottom.pinned, true);
+  assert.equal(sf.beginAutoFollow(), true);
+  // If a user upward scroll happens in the very next tick (before rAF clears programmatic), it STILL detaches cleanly
+  const immediateUp = sf.onScroll({ scrollHeight: 2100, scrollTop: 1100, clientHeight: 600 }, 1205);
+  assert.equal(immediateUp.pinned, false);
+  assert.equal(immediateUp.repin, false);
+});

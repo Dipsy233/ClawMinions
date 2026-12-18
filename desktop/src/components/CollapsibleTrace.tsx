@@ -112,7 +112,7 @@ export function extractFirstLine(text: string): string {
   return '';
 }
 
-export function CollapsibleTrace({
+const CollapsibleTraceImpl = function CollapsibleTrace({
   kind,
   status,
   agentName,
@@ -245,4 +245,25 @@ export function CollapsibleTrace({
       </div>
     </div>
   );
-}
+};
+
+export const CollapsibleTrace = React.memo(CollapsibleTraceImpl, (prev, next) => (
+  prev.kind === next.kind &&
+  prev.status === next.status &&
+  prev.agentName === next.agentName &&
+  prev.agentColor === next.agentColor &&
+  prev.toolName === next.toolName &&
+  prev.summary === next.summary &&
+  prev.detailText === next.detailText &&
+  prev.resultText === next.resultText &&
+  prev.exitCode === next.exitCode &&
+  prev.durationMs === next.durationMs &&
+  prev.startedAt === next.startedAt &&
+  prev.nowMs === next.nowMs &&
+  prev.diffFilePath === next.diffFilePath &&
+  prev.open === next.open &&
+  prev.indented === next.indented &&
+  prev.animatePop === next.animatePop &&
+  Boolean(prev.onOpenDiff) === Boolean(next.onOpenDiff) &&
+  Boolean(prev.onJumpAgent) === Boolean(next.onJumpAgent)
+));

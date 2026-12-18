@@ -99,7 +99,7 @@ function ActorName({ name, color, onClick }: ActorNameProps) {
   );
 }
 
-export function ChatBubble({
+const ChatBubbleImpl = function ChatBubble({
   role,
   senderName,
   senderColor,
@@ -259,4 +259,28 @@ export function ChatBubble({
       </div>
     </div>
   );
-}
+};
+
+export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
+  prev.role === next.role &&
+  prev.senderName === next.senderName &&
+  prev.senderColor === next.senderColor &&
+  prev.avatarFace === next.avatarFace &&
+  prev.avatarCls === next.avatarCls &&
+  prev.avatarDim === next.avatarDim &&
+  prev.recipientName === next.recipientName &&
+  prev.recipientColor === next.recipientColor &&
+  prev.time === next.time &&
+  prev.variant === next.variant &&
+  prev.badge === next.badge &&
+  prev.text === next.text &&
+  prev.compact === next.compact &&
+  prev.grouped === next.grouped &&
+  prev.animatePop === next.animatePop &&
+  prev.children === next.children &&
+  prev.evidence === next.evidence &&
+  Boolean(prev.onClickSender) === Boolean(next.onClickSender) &&
+  Boolean(prev.onClickRecipient) === Boolean(next.onClickRecipient) &&
+  Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&
+  Boolean(prev.onRetrySender) === Boolean(next.onRetrySender)
+));

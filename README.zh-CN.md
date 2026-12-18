@@ -61,7 +61,7 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与 186 项单元测试
+npm run check    # 运行类型检查与 234 项单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .clawminions/experiments/）
 ```
@@ -156,4 +156,5 @@ clawminions trace latest --html report.html
 - [当前实现契约](docs/IMPLEMENTATION_CONTRACT.md)：跨模块接口约定与验收命令。
 - [离线机制演示](experiments/README.md)：确定性离线机制验证（`npm run demo`）。
 - [桌面端说明（Tauri v2）](desktop/README.md)：Tauri v2 + React 19 桌面端打包与使用指南。
+- [移动端说明（Capacitor 7）](mobile/README.md)：Capacitor 7 + React 19 局域网移动端结构与 Android 构建说明。
 - [变更日志](CHANGELOG.md)：各版本迭代记录。

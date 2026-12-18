@@ -219,8 +219,57 @@ aside.left-rail {
   color: var(--dim);
 }
 
-.rail-line .ctx-ring + .tm {
+.rail-line .ctx-ring + .tm,
+.rail-line .rail-quick-act + .tm {
   margin-left: 0;
+}
+
+.rail-line .rail-quick-act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent-line) 80%, var(--line2));
+  background: color-mix(in srgb, var(--accent) 10%, var(--bar));
+  color: var(--accent);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: opacity 140ms ease, background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.rail-list .li:hover .rail-quick-act,
+.rail-list .li:focus-within .rail-quick-act,
+.rail-list .li.on .rail-quick-act {
+  opacity: 1;
+}
+
+.rail-line .rail-quick-act:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 22%, var(--bar));
+  border-color: var(--accent);
+}
+
+.rail-line .rail-quick-act.danger {
+  border-color: color-mix(in srgb, var(--r) 44%, var(--line2));
+  background: color-mix(in srgb, var(--r) 11%, var(--bar));
+  color: var(--r);
+}
+
+.rail-line .rail-quick-act.danger:hover {
+  background: color-mix(in srgb, var(--r) 22%, var(--bar));
+  border-color: var(--r);
+}
+
+.rail-line .rail-quick-act .ico-xs {
+  width: 12px;
+  height: 12px;
+}
+
+.rail-line .nm + .rail-quick-act {
+  margin-left: auto;
 }
 
 .ctx-ring-svg {
@@ -419,7 +468,39 @@ aside.left-rail {
 .ws-run { min-width: 0; flex: 1; padding: 8px 4px 8px 12px; border-radius: 8px; }
 .ws-run-title { font-size: 13px; }
 .ws-dot { flex: none; height: 7px; width: 7px; border-radius: 50%; background: var(--dim); }
+.ws-dot.running { background: var(--g); box-shadow: 0 0 0 2px color-mix(in srgb, var(--g) 22%, transparent); }
+.ws-bg-badge {
+  flex: none;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--g);
+  background: color-mix(in srgb, var(--g) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--g) 36%, transparent);
+  white-space: nowrap;
+}
 .ws-run-meta { display: block; padding-left: 14px; font-size: 11.5px; color: var(--mute); }
+.ws-run-live-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g) 45%, var(--line2));
+  background: color-mix(in srgb, var(--g) 14%, transparent);
+  color: var(--g);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+  white-space: nowrap;
+}
+.ws-dot.running {
+  background: var(--g);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--g) 28%, transparent);
+}
 .ws-run-del:not(.inline) { opacity: 0; }
 .ws-run-row:hover .ws-run-del,
 .ws-run-del:focus-visible,

@@ -21,7 +21,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 - **前端不直接跑 Agent**。它通过 Tauri IPC 调用 Rust，Rust 拉起 Node 子进程，Node 侧挂载一个自定义 `CliTuiHost` 到 `main()` 的待命模式上。
 - `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
 - **stdout 专用于 NDJSON**。`server.mjs` 顶部把 `console.log`/`console.info` 重定向到 stderr，避免污染协议帧。
-- **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责 NDJSON 协议入口与 RPC 路由（`ping`/`startGoal`/`subscribeRun`/`getRunSnapshot`/`switchSessionToRun`/`saveModelProfile`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等），工作区文件与 Git 操作拆入 `workspace-files.mjs`，LAN 脱敏投影与按 `runId` 隔离的 `ArtifactRegistry` 拆入 `lan-projector.mjs`，远端模型拉取拆入 `remote-models.mjs`；模型配置 CRUD 复用 `src/config/profiles.ts`（`ProfileStore`）。新增 RPC 能力必须同时改三处：`server.mjs` 的 case、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
+- **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs`（~617 行）负责 NDJSON 协议入口与子进程生命周期，桌面全量 RPC 路由拆入 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`ping`/`startGoal`/`subscribeRun`/`getRunSnapshot`/`switchSessionToRun`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等），LAN 受限 RPC 网关拆入 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务），工作区文件与 Git 操作拆入 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)，LAN 脱敏投影与按 `runId` 隔离的 `ArtifactRegistry` 拆入 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)，远端模型拉取拆入 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
 - **两阶段 Fast Ready 与按需流订阅**：桌面桥接以 `deferMcp: true` 启动并异步拉取 `git status`，首帧 `ready` 不被外部 MCP/Git 阻塞，就绪后分别经 `models_updated` / `git_updated` 增量推送。前端通过 `subscribeRun({ runId, sinceSeq })` 声明当前聚焦会话（空画布传 `null`），桥接仅转发当前订阅会话的 `event`/`state` 与按 `runId` 隔离的 `bridge_error`（删除会话发 `run_deleted`），并基于 `sinceSeq` 补发采样间隙增量事件。LAN `/v1/stream` 跳过 `ephemeral`/`model.delta` 写入回放 `ring`，游标溢出时显式下发 `event: resync_required`。
 
 ---
@@ -30,10 +30,10 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 | 层 | 文件 | 职责 |
 | :--- | :--- | :--- |
-| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx) | React 挂载点与应用编排：处理桥接帧投影、会话动作、模式与面板接线；生命周期与局部状态由 `hooks/` 管理 |
-| 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `server.mjs` 对齐） |
+| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx)（~959 行） | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
+| 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC；退出、IPC 发送失败时立即拒绝待处理请求 |
-| 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts) | `RunView` → IM 会话/消息列表的投影（房间划分、未读数、消息合并） |
+| 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、消息合并），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
 | 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
 | 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-tui/i18n/words`） |
 | 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
@@ -43,23 +43,26 @@ Node 桥接 (desktop/bridge/server.mjs)
 | 分组 | 组件 |
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
-| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`、`ChatComposer`、`SessionRail`、`CollapsibleTrace` |
-| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`、`FormSelects` |
+| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`）、`ChatComposer`、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
+| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`ResourcesModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`BrandLogo`、`Icons`、`MarkdownText` |
 
 ### 聊天模块（`components/chat/`）
 
-`ChatPane.tsx` 曾是一个 1690 行的单体文件，现已按职责拆为 6 个模块：
+`ChatPane.tsx` 按职责拆为薄编排壳与内聚子模块：
 
 | 文件 | 行数 | 职责 |
 | :--- | ---: | :--- |
-| [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | 361 | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
-| [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | 128 | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
-| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 153 | 房间骨架：头部、成员筛选条、搜索条、滚动区、未读浮标 |
-| [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 743 | 离线演示数据 → `Conversation` 的纯投影 |
-| [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 531 | 实时 `RunView` → `Conversation` 的纯投影 |
-| [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 34 | 待答问题的输入框（仅持有本地草稿） |
+| [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | 150 | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
+| [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | 158 | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
+| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 248 | 房间骨架：头部、成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
+| [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 776 | 离线演示数据 → `Conversation` 的纯投影 |
+| [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 701 | 实时 `RunView` → `Conversation` 的纯投影 |
+| [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 221 | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
+| [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 35 | 待答问题的输入框（仅持有本地草稿） |
+| [`chat/DeliveryEvidence.tsx`](../../desktop/src/components/chat/DeliveryEvidence.tsx) | 61 | 交付证据卡（触及文件与真实 shell 测试命令退出码） |
+| [`chat/FeedEntry.tsx`](../../desktop/src/components/chat/FeedEntry.tsx) / [`chat/ProcessGroup.tsx`](../../desktop/src/components/chat/ProcessGroup.tsx) | 15 / 15 | 气泡项与连续过程聚合组渲染原子 |
 
 **数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
 
@@ -69,10 +72,10 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 ### 工作台状态与性能边界
 
-- `hooks/useBridgeConnection.ts` 只管理桥接启动与订阅生命周期，帧投影仍由 App 组织；回调引用保持最新，卸载后异步恢复不再更新 UI。
-- `hooks/useRunView.ts` 持有原地变更的 `RunView` 和价格引用，40ms 合并发布 revision；消费者不得只按 RunView 对象引用 memo。重置与卸载会取消待刷新定时器。
+- `hooks/useBridgeConnection.ts` 管理桥接启动与订阅生命周期，`hooks/useBridgeFrames.ts` 集中处理桥接帧投影，`hooks/useSessionManager.ts` 管理多会话切换、归档导入导出与跨工作区切换前的后台运行确认，`hooks/useChatActions.ts` 承载消息发送、单成员控制与斜杠命令（含 `/retry [@成员]`），`hooks/useDemoPlayback.ts` 管理演示播放；回调引用保持最新，卸载后异步恢复不再更新 UI。
+- `hooks/useRunView.ts` 持有原地变更的 `RunView` 和价格引用，实行**分级节流**（流式 delta 90ms / 关键状态事件 40ms 合并发布 revision）；消费者不得只按 `RunView` 对象引用 memo。重置与卸载会取消待刷新定时器。
 - `hooks/useToast.ts` 和 `useKeyboardShortcuts.ts` 管理提示计时及单一全局键盘监听；存在 `role="dialog"` 时让出键盘处理，避免同时关闭下层面板。
-- `hooks/useRoomHistory.ts` 保存每个工作区、运行与房间的草稿、收件人、搜索/成员/类型过滤、展开项和滚动锚点；历史消息按 100 条分段挂载，搜索索引仍覆盖整段会话。此机制不等于任意规模虚拟滚动压测结论。
+- `hooks/useRoomHistory.ts` 结合 `lib/scrollFollow.ts` 保存每个工作区、运行与房间的草稿、收件人、搜索/成员/类型过滤、展开项和滚动锚点：通过原生 `wheel`/`pointerdown`/`touchstart`/`keydown` 事件即时脱离自动贴底（流式输出不劫持用户上滚）并带 150ms anchor 防抖；历史消息按 `PAGE = 60` 分段挂载，搜索索引仍覆盖整段会话。此机制不等于任意规模虚拟滚动压测结论。
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换工作区/卸载后忽略旧响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 支持命令与跨工作区会话搜索。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
@@ -88,10 +91,10 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 | 文件 | 行数 | 职责 |
 | :--- | ---: | :--- |
-| [`ModelConfigModal.tsx`](../../desktop/src/components/ModelConfigModal.tsx) | 362 | **编排层**：子视图切换、草稿、busy/确认状态、拉取模型缓存 |
-| [`model-form/draft.ts`](../../desktop/src/components/model-form/draft.ts) | 478 | 协议目录、选项表、草稿类型、JSON 文档 ↔ 表单的纯转换 |
-| [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 205 | 已保存配置列表与切换/编辑/复制/删除入口 |
-| [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 687 | 新建/编辑表单（基础连接、别名覆盖、全局高级选项） |
+| [`ModelConfigModal.tsx`](../../desktop/src/components/ModelConfigModal.tsx) | 410 | **编排层**：子视图切换、草稿、busy/确认状态、拉取模型缓存 |
+| [`model-form/draft.ts`](../../desktop/src/components/model-form/draft.ts) | 479 | 协议目录、选项表、草稿类型、JSON 文档 ↔ 表单的纯转换 |
+| [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 234 | 已保存配置列表与切换/编辑/复制/删除入口 |
+| [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 697 | 新建/编辑表单（基础连接、别名覆盖、全局高级选项） |
 
 **可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。`ProfileListView` 在已有配置和空列表状态都提供添加入口（已有配置时按钮位于目录信息首行右侧）；`node --test desktop/bridge/model-profile-add.test.mjs` 通过 SSR 验证入口。
 
@@ -142,7 +145,7 @@ cd desktop
 npm run typecheck                                    # tsc --noEmit，覆盖 @claw-view 别名
 npm run build                                        # tsc + vite build
 cd ..
-node --test desktop/bridge/directed-messaging.test.mjs desktop/bridge/reconnect.test.mjs   # 消息与重连回归
+node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件 30 项回归（含消息/重连/滚动脱离/LAN）
 node --import tsx --test tests/cli/reconnect.test.ts       # 历史 running 会话恢复/跟进
 ```
 

@@ -14,10 +14,10 @@
 
 ```text
 src/core/  →  src/shared/  →  src/tui/  →  src/cli/
-                            ↘  desktop/（经 @claw-view 别名）
+                            ↘  desktop/ & mobile/（经 @claw-view 别名）
 ```
 
-- `src/shared/` **禁止**导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`。唯一例外是 `jsonc.ts` 对 `core/types` 的**类型**导入（`JsonObject` 属于纯边界类型，无运行时副作用）。
+- `src/shared/` **禁止**导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`；`src/shared/view/` 100% 零跨层外部导入（`jsonc.ts` 仅对 `core/types` 做纯类型导入，无运行时副作用）。
 - `src/shared/view/` **禁止**出现终端转义码、DOM、`process.stdout` 或任何渲染逻辑。
 - 前端只允许从 `src/shared/view/index.ts` 这一个 barrel 导入，不得引用 `src/shared/view/*` 深路径。
 
@@ -54,7 +54,7 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | :--- | :--- |
 | `src/config/`、`src/adapters/snapshot/` | 直接导入 `jsonc` / `workspace-paths` / `run-locator` |
 | `src/tui/` | 通过 `../shared/view/index.js` 导入视图层；`src/tui/index.ts` 保留同名 re-export 以兼容既有 SDK 消费者 |
-| `desktop/` | 通过 `@claw-view` 别名（`desktop/tsconfig.json` 与 `desktop/vite.config.ts` 均指向 `src/shared/view/index.ts`） |
+| `desktop/` / `mobile/` | 通过 `@claw-view` 别名（各自 `tsconfig.json` 与 `vite.config.ts` 均指向 `src/shared/view/index.ts`） |
 
 **验证边界是否被破坏**：
 

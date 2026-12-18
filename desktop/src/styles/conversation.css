@@ -223,6 +223,50 @@
 .focus-strip .focus-action.is-subtle { border-color: var(--line2); color: var(--mute); }
 .focus-strip .focus-action:hover { background: var(--accent-soft); color: var(--accent); }
 
+.mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  height: 27px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 12%, var(--bar));
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+}
+
+.mini-btn:hover {
+  background: color-mix(in srgb, var(--accent) 22%, var(--bar));
+  border-color: var(--accent);
+}
+
+.mini-btn:active {
+  transform: translateY(0.5px);
+}
+
+.mini-btn.danger {
+  border-color: color-mix(in srgb, var(--r) 46%, var(--line2));
+  background: color-mix(in srgb, var(--r) 12%, var(--bar));
+  color: var(--r);
+}
+
+.mini-btn.danger:hover {
+  background: color-mix(in srgb, var(--r) 22%, var(--bar));
+  border-color: var(--r);
+}
+
+.mini-btn .ico-xs {
+  width: 13px;
+  height: 13px;
+}
+
 .team-members-strip {
   gap: 3px;
   overflow-x: auto;

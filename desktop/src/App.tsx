@@ -1,13 +1,17 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { type ConvItem, reduce, rootId, syncPricingView, hydrateFromState } from '@claw-view';
+import { hydrateFromState, reduce, rootId } from '@claw-view';
 import { TopBar } from './components/TopBar';
 import { CommandPalette } from './components/CommandPalette';
 import { PaneGrip } from './components/PaneGrip';
 import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
+import { useDemoPlayback } from './hooks/useDemoPlayback';
+import { useBridgeFrames } from './hooks/useBridgeFrames';
+import { useSessionManager } from './hooks/useSessionManager';
+import { useChatActions } from './hooks/useChatActions';
 import { NavDock } from './components/NavDock';
 import { SessionRail } from './components/SessionRail';
 import { LeftRail } from './components/LeftRail';
-import { ChatPane, type DemoFollowUp } from './components/ChatPane';
+import { ChatPane } from './components/ChatPane';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
@@ -15,32 +19,25 @@ import { AboutModal } from './components/AboutModal';
 import { LanAccessDialog } from './components/LanAccessDialog';
 import { PreferencesModal } from './components/PreferencesModal';
 import { Modals } from './components/Modals';
-const ModelConfigModal = lazy(() => import('./components/ModelConfigModal').then(module => ({ default: module.ModelConfigModal })));
+const ModelConfigModal = lazy(() =>
+  import('./components/ModelConfigModal').then((module) => ({ default: module.ModelConfigModal })),
+);
 import { isTauriRuntime, transport } from './lib/transport';
-import {
-  BridgeSession,
-  isBridgeReady,
-  shouldAcceptRunFrame,
-  shouldResetOnRunDeleted,
-  shouldSurfaceBridgeError,
-  type BridgePhase,
-} from './lib/bridgeSession';
+import { BridgeSession, isBridgeReady, type BridgePhase } from './lib/bridgeSession';
 import { useBridgeConnection } from './hooks/useBridgeConnection';
 import { useRunView } from './hooks/useRunView';
 import { useToast } from './hooks/useToast';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { playDmChime } from './lib/sound';
 import { useUserPreferences } from './lib/preferences';
-import { countRoomUnread, dedupeViewItems, resolveDefaultDmTarget, resolveRoomMemberId } from './lib/chatModel';
+import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
 import { actorLabel, collectTouchedFiles } from './lib/format';
-import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
-import { DEMO_CHOICES, DEMO_TIMES, getDemoMessages } from './lib/demoData';
 import type {
   AppMode,
   DrawerTab,
-  FileDiffPayload,
   GitChangedFile,
+  LanStatus,
   LimitsConfig,
   ModalKind,
   ModelProfileInfo,
@@ -48,21 +45,11 @@ import type {
   RecentRunSummary,
   ResourceStatusSummary,
   UpdateCheckResult,
-  LanStatus,
-  WorkspaceFilePayload,
-  WorkspaceRunGroup,
 } from './types/bridge';
 
-const KNOWN_WS_STORAGE_KEY = 'clawminions.desktop.knownWorkspaces';
 const NARROW_WINDOW = '(max-width: 1099px)';
 const COMPACT_WINDOW = '(max-width: 1399px)';
 const ONBOARDING_KEY = 'clawminions.desktop.onboardingDismissed';
-
-const isIncomingDmAlert = (item: ConvItem): boolean =>
-  item.kind === 'ask' ||
-  item.kind === 'deliver' ||
-  item.kind === 'notify' ||
-  (item.kind === 'msg' && item.to === 'user');
 
 const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
   limits: { maxConcurrent: 4, maxTokens: 0, maxMinions: 0 },
@@ -72,30 +59,6 @@ const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
   retryBaseDelayMs: 1_000,
   maxRetryDelayMs: 30_000,
 };
-
-function readKnownWorkspaces(): string[] {
-  try {
-    const raw = localStorage.getItem(KNOWN_WS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeKnownWorkspaces(list: string[]): void {
-  try {
-    localStorage.setItem(KNOWN_WS_STORAGE_KEY, JSON.stringify(list));
-  } catch {
-    /* ignore storage quota */
-  }
-}
-
-function sameWorkspacePath(a: string, b: string): boolean {
-  return a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
-}
-
 export function App() {
   const tauriAvailable = useMemo(() => isTauriRuntime(), []);
 
@@ -188,30 +151,50 @@ export function App() {
   const [pluginCommands, setPluginCommands] = useState<PluginCommandInfo[]>([]);
   const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
   const [runningRunIds, setRunningRunIds] = useState<string[]>([]);
-  const [knownWorkspaces, setKnownWorkspaces] = useState<string[]>(() => readKnownWorkspaces());
-  const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceRunGroup[]>([]);
   const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
-  const knownWsRef = useRef<string[]>(knownWorkspaces);
-  knownWsRef.current = knownWorkspaces;
   const bridgeSession = useRef(new BridgeSession());
   const snapshotReceived = useRef(false);
 
-  const { selectedFilePath, fileDiff, fileDiffLoading, previewFile, previewLoading, previewError, clearFiles,
-    loadLiveFileDiff, loadLivePreviewFile } = useWorkspaceFiles(tauriAvailable, showToast);
-  // Built-in Demo state (mirrors desktop_prototype_v6.2.html)
-  const [demoStep, setDemoStep] = useState(3);
-  const [demoOption, setDemoOption] = useState(0);
-  const [demoDecision, setDemoDecision] = useState<{ id: number; note: string } | null>(null);
-  const [demoDraft, setDemoDraft] = useState('');
-  const [demoFileIdx, setDemoFileIdx] = useState(1);
-  const [demoOld, setDemoOld] = useState(false);
-  const [demoWide, setDemoWide] = useState(false);
-  const [demoDay, setDemoDay] = useState(false);
-  const [demoMenu, setDemoMenu] = useState(false);
-  const [demoPlaying, setDemoPlaying] = useState(false);
-  const [demoFollowUps, setDemoFollowUps] = useState<DemoFollowUp[]>([]);
-  const demoTimerRef = useRef<number | null>(null);
+  const {
+    selectedFilePath,
+    fileDiff,
+    fileDiffLoading,
+    previewFile,
+    previewLoading,
+    previewError,
+    clearFiles,
+    loadLiveFileDiff,
+    loadLivePreviewFile,
+  } = useWorkspaceFiles(tauriAvailable, showToast);
 
+  const demo = useDemoPlayback({ mode, room, setRoom });
+  const {
+    demoStep,
+    demoOption,
+    demoOpted,
+    demoAnswerText,
+    demoDraft,
+    setDemoDraft,
+    demoFileIdx,
+    setDemoFileIdx,
+    demoOld,
+    setDemoOld,
+    demoWide,
+    setDemoWide,
+    demoDay,
+    setDemoDay,
+    demoMenu,
+    setDemoMenu,
+    demoPlaying,
+    setDemoPlaying,
+    demoFollowUps,
+    goDemoStep,
+    toggleDemoPlay,
+    selectDemoOption,
+    submitDemoAnswer,
+    submitDemoFollowUp,
+    computeDemoUnread,
+  } = demo;
   const applyRunSnapshot = useCallback(
     (snap: { runId?: string; state?: Record<string, unknown>; events?: import('@claw-view').RawEvent[]; running?: boolean }, fallbackId = '') => {
       const resolvedRunId = (snap.runId || fallbackId || '').trim();
@@ -286,32 +269,44 @@ export function App() {
       /* ignore non-git workspace */
     }
   }, [tauriAvailable]);
-
-  const rememberWorkspace = useCallback((ws: string): string[] => {
-    const trimmed = ws.trim();
-    if (!trimmed) return knownWsRef.current;
-    const exists = knownWsRef.current.some((x) => sameWorkspacePath(x, trimmed));
-    const next = exists ? knownWsRef.current : [trimmed, ...knownWsRef.current].slice(0, 20);
-    if (!exists) {
-      knownWsRef.current = next;
-      setKnownWorkspaces(next);
-      writeKnownWorkspaces(next);
-    }
-    return next;
-  }, []);
-
-  const refreshWorkspaceGroups = useCallback(
-    async (wsListOverride?: string[]) => {
-      if (!tauriAvailable) return;
-      try {
-        const groups = await transport.listWorkspacesRuns(wsListOverride ?? knownWsRef.current);
-        setWorkspaceGroups(groups);
-      } catch {
-        /* ignore if bridge restarting */
-      }
-    },
-    [tauriAvailable],
-  );
+  const sessionMgr = useSessionManager({
+    tauriAvailable,
+    workspacePath,
+    bridgeConnected,
+    bridgeError,
+    runningRunIds,
+    bridgeSession,
+    activeRunIdRef,
+    snapshotLoadSeqRef,
+    viewRef,
+    setWorkspacePath,
+    setBridgePhase,
+    setGitFiles,
+    setRecentRuns,
+    setRunningRunIds,
+    setSwitchingSession,
+    setRoom,
+    applyRunSnapshot,
+    syncRunSubscription,
+    resetLiveView,
+    refreshGitFiles,
+    showToast,
+  });
+  const {
+    workspaceGroups,
+    rememberWorkspace,
+    refreshWorkspaceGroups,
+    handleReconnectBridge,
+    handlePickWorkspace,
+    handleNewSessionInWorkspace,
+    handleSelectSessionInWorkspace,
+    handleDeleteSession,
+    handleRemoveWorkspace,
+    handleNewSession,
+    handleResumeRun,
+    handleExportSession,
+    handleImportSession,
+  } = sessionMgr;
 
   const runUpdateCheck = useCallback(
     async (silent: boolean, versionOverride?: string) => {
@@ -344,210 +339,41 @@ export function App() {
     void runUpdateCheck(true);
   }, [tauriAvailable, runUpdateCheck]);
 
-  const lastStderrRef = useRef('');
-  useBridgeConnection({
-    enabled: tauriAvailable,
-    onStage: (stage, ws) => {
-      setBridgePhase((prev) =>
-        prev.kind === 'switching_workspace' || prev.kind === 'reconnecting'
-          ? prev
-          : { kind: 'booting', stage, ...(ws ? { workspace: ws } : {}) },
-      );
-    },
-    onWorkspace: setWorkspacePath,
-    onError: (err) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
-      showToast(msg, true);
-    },
-    onFrame: (frameMsg, isCurrent) => {
-      if (frameMsg.type === 'ready') {
-        const p = frameMsg.payload;
-        lastStderrRef.current = '';
-        const pending = bridgeSession.current.pendingRun;
-        setWorkspacePath(p.workspace);
-        setProjectName(p.projectName);
-        if (p.appVersion) setAppVersion(p.appVersion);
-        if (p.repoUrl) setRepoUrl(p.repoUrl);
-        if (!startupUpdateCheckedRef.current) {
-          startupUpdateCheckedRef.current = true;
-          void runUpdateCheck(true, p.appVersion || appVersion);
-        }
-        setGlobalModelsDir(p.globalModelsDir ?? '');
-        setProjectModelsDir(p.projectModelsDir ?? '');
-        pricesRef.current = p.models ?? {};
-        syncPricingView(viewRef.current, pricesRef.current);
-        setProfiles(p.profiles ?? []);
-        setLimits(p.limits ?? {});
-        setResources(p.resources ?? null);
-        setPluginCommands(p.pluginCommands ?? []);
-        setRecentRuns(p.recentRuns ?? []);
-        setRunningRunIds(p.runningRunIds ?? []);
-        setGitFiles(p.gitFiles ?? []);
-        scheduleViewFlush();
-
-        const nextKnown = rememberWorkspace(p.workspace);
-        void refreshWorkspaceGroups(nextKnown);
-
-        if (!pending) {
-          // Fast synchronous transition to ready when no session restore is pending (zero second-pass flicker).
-          bridgeSession.current.markReadyImmediate();
-          setBridgePhase({ kind: 'ready' });
-          setRoom('dm');
-          syncRunSubscription(activeRunIdRef.current || null);
-          return;
-        }
-
-        setBridgePhase({ kind: 'booting', stage: 'hydrating', workspace: p.workspace });
-        snapshotReceived.current = false;
-        void bridgeSession.current.restore(
-          async (runId) => {
-            const snap = await transport.getRunSnapshot(runId);
-            if (!isCurrent()) return;
-            if (!snap || (!snap.state && (!Array.isArray(snap.events) || snap.events.length === 0))) {
-              throw new Error('未收到会话快照，请重新连接');
-            }
-            snapshotReceived.current = true;
-            applyRunSnapshot(snap, runId);
-            syncRunSubscription(snap.runId || runId, snap.lastSeq);
-          },
-          () => {
-            if (pending && !snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
-          },
-        )
-          .then((restored) => {
-            if (!isCurrent() || !restored) return;
-            setBridgePhase({ kind: 'ready' });
-            setRoom('dm');
-            void refreshGitFiles();
-            void refreshWorkspaceGroups(nextKnown);
-          })
-          .catch((err) => {
-            if (!isCurrent()) return;
-            const message = `恢复会话失败：${err instanceof Error ? err.message : String(err)}`;
-            setBridgePhase({ kind: 'error', message, pendingRunId: bridgeSession.current.pendingRun });
-            showToast(message, true);
-          });
-      } else if (frameMsg.type === 'git_updated') {
-        setGitFiles(frameMsg.gitFiles ?? []);
-      } else if (frameMsg.type === 'run_deleted') {
-        setRecentRuns((prev) => prev.filter((r) => r.runId !== frameMsg.runId));
-        setRunningRunIds((prev) => prev.filter((id) => id !== frameMsg.runId));
-        if (shouldResetOnRunDeleted(activeRunIdRef.current, frameMsg.runId)) {
-          resetLiveView();
-        }
-      } else if (frameMsg.type === 'session_reset') {
-        // Legacy frame: only honor if a concrete non-empty matching runDir is provided, never hijack empty canvas.
-        if (frameMsg.runDir && activeRunIdRef.current && frameMsg.runDir.includes(activeRunIdRef.current)) {
-          resetLiveView();
-        }
-      } else if (frameMsg.type === 'models_updated') {
-        pricesRef.current = frameMsg.models ?? {};
-        syncPricingView(viewRef.current, pricesRef.current);
-        setProfiles(frameMsg.profiles ?? []);
-        if (frameMsg.limits) setLimits(frameMsg.limits);
-        if (frameMsg.resources !== undefined) setResources(frameMsg.resources);
-        if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
-        scheduleViewFlush();
-      } else if (frameMsg.type === 'runs_updated') {
-        if (Array.isArray(frameMsg.recentRuns)) setRecentRuns(frameMsg.recentRuns);
-        if (Array.isArray(frameMsg.runningRunIds)) setRunningRunIds(frameMsg.runningRunIds);
-        void refreshWorkspaceGroups();
-      } else if (frameMsg.type === 'background_runs') {
-        setRunningRunIds(frameMsg.runningRunIds ?? []);
-      } else if (frameMsg.type === 'events_batch') {
-        const frameRunId = frameMsg.runId || frameMsg.events[0]?.runId || '';
-        if (!shouldAcceptRunFrame(activeRunIdRef.current, frameRunId)) {
-          return;
-        }
-        const prevItemCount = viewRef.current.items.length;
-        for (const ev of frameMsg.events) {
-          reduce(viewRef.current, ev, pricesRef.current);
-        }
-        if (frameMsg.replay) {
-          const maxSeq =
-            viewRef.current.items.length > 0
-              ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
-              : -1;
-          setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
-        } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
-          playDmChime();
-        }
-        scheduleViewFlush();
-      } else if (frameMsg.type === 'event') {
-        const evRunId = frameMsg.runId || frameMsg.event.runId || '';
-        const isLifecycleEvent =
-          !frameMsg.replay &&
-          (frameMsg.event.type === 'runtime.start' ||
-            frameMsg.event.type === 'runtime.complete' ||
-            frameMsg.event.type === 'runtime.stop');
-        const isFileWriteEvent =
-          !frameMsg.replay &&
-          frameMsg.event.type === 'tool.complete' &&
-          (frameMsg.event.data?.name === 'workspace.write' ||
-            frameMsg.event.data?.name === 'workspace.edit' ||
-            frameMsg.event.data?.name === 'write' ||
-            frameMsg.event.data?.name === 'edit');
-
-        if (isLifecycleEvent) {
-          void refreshGitFiles();
-          void transport
-            .listRecentRuns()
-            .then((runs) => setRecentRuns(runs))
-            .catch(() => {});
-          void refreshWorkspaceGroups();
-        }
-
-        if (!shouldAcceptRunFrame(activeRunIdRef.current, evRunId)) {
-          return;
-        }
-
-        const prevItemCount = viewRef.current.items.length;
-        reduce(viewRef.current, frameMsg.event, pricesRef.current);
-        if (frameMsg.replay) {
-          const maxSeq =
-            viewRef.current.items.length > 0
-              ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
-              : -1;
-          setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
-        } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
-          playDmChime();
-        }
-        scheduleViewFlush();
-        if (isFileWriteEvent) {
-          void refreshGitFiles();
-        }
-      } else if (frameMsg.type === 'state' || frameMsg.type === 'session_snapshot') {
-        const rawState = frameMsg.state;
-        if (!rawState) return;
-        const stateRunId =
-          frameMsg.runId ||
-          (typeof rawState.runId === 'string' ? rawState.runId : '') ||
-          '';
-        if (!shouldAcceptRunFrame(activeRunIdRef.current, stateRunId)) {
-          return;
-        }
-        hydrateFromState(viewRef.current, rawState);
-        snapshotReceived.current = true;
-        scheduleViewFlush();
-      } else if (frameMsg.type === 'bridge_error') {
-        if (shouldSurfaceBridgeError(activeRunIdRef.current, frameMsg.runId)) {
-          setTaskError(frameMsg.error);
-        }
-      }
-    },
-    onStderr: (line) => {
-      lastStderrRef.current = line;
-      if (line.includes('fatal error') || line.includes('Error:')) showToast(line, true);
-    },
-    onExit: () => {
-      bridgeSession.current.disconnect();
-      setBridgePhase((prev) => ({
-        kind: 'error',
-        message: (prev.kind === 'error' && prev.message) || lastStderrRef.current || '后台服务异常退出，请点击重启',
-        pendingRunId: bridgeSession.current.pendingRun,
-      }));
-    },
+  useBridgeFrames({
+    tauriAvailable,
+    appVersion,
+    bridgeSession,
+    snapshotReceived,
+    startupUpdateCheckedRef,
+    activeRunIdRef,
+    viewRef,
+    pricesRef,
+    setBridgePhase,
+    setWorkspacePath,
+    setProjectName,
+    setAppVersion,
+    setRepoUrl,
+    setGlobalModelsDir,
+    setProjectModelsDir,
+    setProfiles,
+    setLimits,
+    setResources,
+    setPluginCommands,
+    setRecentRuns,
+    setRunningRunIds,
+    setGitFiles,
+    setRoom,
+    setReplayFloorSeq,
+    setTaskError,
+    scheduleViewFlush,
+    applyRunSnapshot,
+    syncRunSubscription,
+    resetLiveView,
+    rememberWorkspace,
+    refreshWorkspaceGroups,
+    refreshGitFiles,
+    runUpdateCheck,
+    showToast,
   });
 
   // View snapshot bound to viewTick
@@ -555,64 +381,15 @@ export function App() {
     void viewTick;
     return viewRef.current;
   }, [viewTick]);
+
   // Mark currently viewed room as read whenever room changes or new items arrive
   const latestLiveSeq = view.items.length > 0 ? view.items[view.items.length - 1]!.seq : -1;
   useEffect(() => {
-    if (mode === 'live') {
-      if (room === 'ledger' || latestLiveSeq < 0) return;
-      setSeenSeqByRoom((prev) => {
-        if ((prev[room] ?? -1) >= latestLiveSeq) return prev;
-        return { ...prev, [room]: latestLiveSeq };
-      });
-    } else {
-      if (room === 'ledger') return;
-      setSeenDemoStepByRoom((prev) => {
-        if ((prev[room] ?? -1) === demoStep) return prev;
-        return { ...prev, [room]: demoStep };
-      });
-    }
-  }, [mode, room, latestLiveSeq, demoStep]);
-
-  // Compute unread counts across all rooms
+    if (mode !== 'live' || room === 'ledger' || latestLiveSeq < 0) return;
+    setSeenSeqByRoom((prev) => ((prev[room] ?? -1) >= latestLiveSeq ? prev : { ...prev, [room]: latestLiveSeq }));
+  }, [mode, room, latestLiveSeq]);
   const unreadByRoom = useMemo<Record<string, number>>(() => {
-    if (mode === 'demo') {
-      const out: Record<string, number> = {};
-      const ms = getDemoMessages(demoStep, '');
-      const checkDemoRoom = (target: string, countFn: (seenStep: number) => number) => {
-        if (room === target) return;
-        const seenStep = seenDemoStepByRoom[target] ?? 0;
-        if (demoStep <= seenStep) return;
-        const n = countFn(seenStep);
-        if (n > 0) out[target] = n;
-      };
-      checkDemoRoom('dm', (s) => {
-        let n = 0;
-        if (demoStep >= 1 && s < 1) n += 1;
-        if (demoStep >= 3 && s < 3) n += 1;
-        if (demoStep >= 4 && s < 4) n += 1;
-        if (demoStep >= 5 && s < 5) n += 1;
-        return n;
-      });
-      checkDemoRoom('root', (s) => {
-        const peerCount = ms.filter((a) => a[0] > s && (a[1] === 0 || a[2] === 0)).length;
-        let direct = 0;
-        if (demoStep >= 1 && s < 1) direct += 1;
-        if (demoStep >= 3 && s < 3) direct += 1;
-        if (demoStep >= 5 && s < 5) direct += 1;
-        return peerCount + direct;
-      });
-      if (demoStep >= 1) {
-        checkDemoRoom('team', (s) => ms.filter((a) => a[0] > s).length + (demoStep >= 5 && s < 5 ? 1 : 0));
-        for (const id of [1, 2, 3]) {
-          checkDemoRoom(String(id), (s) => {
-            const peerCount = ms.filter((a) => a[0] > s && (a[1] === id || a[2] === id)).length;
-            const navExtra = id === 2 && demoStep >= 4 && s < 4 ? 1 : 0;
-            return peerCount + navExtra;
-          });
-        }
-      }
-      return out;
-    }
+    if (mode === 'demo') return computeDemoUnread();
 
     const deduped = dedupeViewItems(view.items);
     const rId = rootId(view);
@@ -630,67 +407,13 @@ export function App() {
       if (n > 0) out[r] = n;
     }
     return out;
-  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, demoStep, seenDemoStepByRoom]);
+  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, computeDemoUnread]);
 
   const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
   const active = !disconnected && mode === 'live' && view.status === 'running';
-
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
 
-  // Demo derived values
-  const demoOpted = demoStep >= 4 && demoDecision ? demoDecision.id : demoOption;
-  const demoAnswerText =
-    DEMO_CHOICES[demoDecision ? demoDecision.id : demoOption]! +
-    (demoDecision?.note ? `。${demoDecision.note}` : '');
-
-  const goDemoStep = useCallback(
-    (n: number, auto = false) => {
-      if (demoTimerRef.current !== null) {
-        window.clearTimeout(demoTimerRef.current);
-        demoTimerRef.current = null;
-      }
-      if (n < demoStep) setSeenDemoStepByRoom({});
-      if (n > demoStep && (n === 1 || n === 3 || n === 4 || n === 5)) playDmChime();
-      if (n === 0) setRoom((current) => ['root', 'ledger'].includes(current) ? current : 'dm');
-      setDemoStep(n);
-      if (n >= 4) {
-        setDemoDecision((prev) =>
-          !prev || prev.id !== demoOption ? { id: demoOption, note: demoDraft } : prev,
-        );
-      }
-      if (n === 3 && demoDecision) {
-        setDemoOption(demoDecision.id);
-        setDemoDraft(demoDecision.note);
-      }
-      setDemoOld(false);
-      setDemoWide(false);
-      setDemoMenu(false);
-      setDemoDay(false);
-      setDemoPlaying(auto && n !== 3 && n < 5);
-    },
-    [demoStep, demoOption, demoDraft, demoDecision],
-  );
-
-  // Clean effect-driven auto-play for Demo mode (no stale closures, stops cleanly on mode switch)
-  useEffect(() => {
-    if (mode !== 'demo' || !demoPlaying) return;
-    if (demoStep === 3 || demoStep >= 5) {
-      setDemoPlaying(false);
-      return;
-    }
-    const id = window.setTimeout(() => {
-      goDemoStep(demoStep + 1, true);
-    }, 2600);
-    demoTimerRef.current = id;
-    return () => {
-      window.clearTimeout(id);
-      if (demoTimerRef.current === id) demoTimerRef.current = null;
-    };
-  }, [mode, demoPlaying, demoStep, goDemoStep]);
-
-  // The hook owns a single listener; its callback always sees the latest UI state.
   useKeyboardShortcuts((e) => {
-      if (e.isComposing || e.defaultPrevented) return;
       if (modal || palette || document.querySelector('[role="dialog"]')) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = e.key.toLowerCase();
@@ -773,345 +496,88 @@ export function App() {
           goDemoStep(next);
         } else if (demoStep === 3 && /^[ab]$/i.test(e.key)) {
           const idx = Number(e.key.toLowerCase() === 'b');
-          setDemoOption(idx);
-          setDemoOld(false);
-          setDemoWide(false);
-          setDemoMenu(Boolean(idx));
-          if (panelOpen) setDrawerTab('preview');
+          selectDemoOption(idx, () => {
+            if (panelOpen) setDrawerTab('preview');
+          });
         }
       }
   });
 
-  /* ---------------- Live Actions ---------------- */
-  const handleReconnectBridge = async (fresh = false) => {
-    if (!tauriAvailable || !bridgeError) return;
-    const pendingRunId = fresh ? null : bridgeSession.current.pendingRun || activeRunIdRef.current || viewRef.current.runId || null;
-    bridgeSession.current.begin(pendingRunId);
-    setBridgePhase({ kind: 'reconnecting', pendingRunId });
-    try {
-      await transport.init();
-      const target = workspacePath || (await transport.getDefaultWorkspace());
-      if (!target) throw new Error('未找到工作区');
-      resetLiveView();
-      await transport.startBridge(target);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
-      showToast(msg, true);
-    }
-  };
+  const autoPickLivePreviewFile = useCallback(() => {
+    if (previewFile || previewError || touchedFiles.length === 0) return;
+    const preferred =
+      touchedFiles.find((f) => /\.(html?|svg)$/i.test(f.path)) ??
+      touchedFiles.find((f) => /\.(md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path));
+    if (preferred) void loadLivePreviewFile(preferred.path);
+  }, [previewFile, previewError, touchedFiles, loadLivePreviewFile]);
 
-  const switchWorkspaceTo = async (targetPath: string, resumeRunIdOrDir?: string) => {
-    const trimmed = targetPath.trim();
-    if (!trimmed) return;
-    rememberWorkspace(trimmed);
-    bridgeSession.current.begin(resumeRunIdOrDir ?? null);
-    setBridgePhase({ kind: 'switching_workspace', targetWorkspace: trimmed });
-    try {
-      resetLiveView();
-      setWorkspacePath(trimmed);
-      setGitFiles([]);
-      await transport.startBridge(trimmed);
-      if (!resumeRunIdOrDir) {
-        showToast(`已切换工作区：${trimmed}`);
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setBridgePhase({ kind: 'error', message: msg, pendingRunId: bridgeSession.current.pendingRun });
-      showToast(msg, true);
-    }
-  };
-
-  const handlePickWorkspace = async () => {
-    let picked: string | null;
-    try { picked = await transport.pickWorkspaceFolder(workspacePath); }
-    catch (error) { showToast(error instanceof Error ? error.message : String(error), true); return; }
-    if (!picked) return;
-    if (sameWorkspacePath(picked, workspacePath) && bridgeConnected) {
-      void refreshWorkspaceGroups();
-      return;
-    }
-    await switchWorkspaceTo(picked);
-  };
-
-  const handleNewSessionInWorkspace = async (targetWs: string) => {
-    if (!tauriAvailable) return;
-    if (targetWs && !sameWorkspacePath(targetWs, workspacePath)) {
-      await switchWorkspaceTo(targetWs);
-      return;
-    }
-    await handleNewSession();
-  };
-
-  const handleSelectSessionInWorkspace = async (targetWs: string, runIdOrDir: string, runId?: string) => {
-    if (!tauriAvailable) return;
-    const targetId = runId || runIdOrDir;
-    if (sameWorkspacePath(targetWs, workspacePath) && targetId && (activeRunIdRef.current === targetId || viewRef.current.runId === targetId)) {
-      return;
-    }
-    if (!sameWorkspacePath(targetWs, workspacePath)) {
-      await switchWorkspaceTo(targetWs, runIdOrDir);
-      return;
-    }
-    await handleResumeRun(runId || runIdOrDir);
-  };
-
-  const handleDeleteSession = async (targetWs: string, runId: string, directory?: string) => {
-    if (!tauriAvailable) return;
-    try {
-      const res = await transport.deleteRun(targetWs, runId, directory);
-      setWorkspaceGroups((prev) =>
-        prev.map((g) =>
-          sameWorkspacePath(g.workspace, targetWs)
-            ? { ...g, runs: g.runs.filter((r) => r.runId !== runId) }
-            : g,
-        ),
-      );
-      if (sameWorkspacePath(targetWs, workspacePath)) {
-        setRecentRuns((prev) => prev.filter((r) => r.runId !== runId));
-        setRunningRunIds((prev) => prev.filter((id) => id !== runId));
-        if (res.wasActive || viewRef.current.runId === runId) {
-          resetLiveView();
-        }
-      }
-      showToast('已删除会话');
-      void refreshWorkspaceGroups();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleRemoveWorkspace = (targetWs: string) => {
-    const next = knownWsRef.current.filter((w) => !sameWorkspacePath(w, targetWs));
-    knownWsRef.current = next;
-    setKnownWorkspaces(next);
-    writeKnownWorkspaces(next);
-    void refreshWorkspaceGroups(next);
-  };
-
-  const handleToggleSessions = () => {
+  const handleToggleSessions = useCallback(() => {
     if (!sessionsOpen && tauriAvailable) void refreshWorkspaceGroups();
-    setSessionsOpen(!sessionsOpen);
-  };
+    setSessionsOpen((prev) => !prev);
+  }, [sessionsOpen, tauriAvailable, refreshWorkspaceGroups]);
 
-  const handleNewSession = async () => {
-    if (!tauriAvailable) return;
-    try {
-      bridgeSession.current.assertReady();
-      // Stateless switch to empty draft canvas: never emit session_reset or disturb other running sessions.
-      snapshotLoadSeqRef.current++;
-      resetLiveView();
-      syncRunSubscription(null);
-      showToast('已开启干净的新会话');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
+  const handleSwitchMode = useCallback((nextMode: AppMode) => {
+    if (nextMode !== 'demo') setDemoPlaying(false);
+    setMode(nextMode);
+    setRoom('dm');
+    setDrawerTab(nextMode === 'demo' ? 'preview' : 'diff');
+  }, [setDemoPlaying]);
 
-  const handleSubmitLiveInput = async (text: string, targetId?: string) => {
-    try {
-      bridgeSession.current.assertReady();
-      setTaskError('');
-      const currentView = viewRef.current;
-      const targetRunId = activeRunIdRef.current || currentView.runId || undefined;
-      if (currentView.status === 'idle' || !targetRunId) {
-        const loadSeq = ++snapshotLoadSeqRef.current;
-        const res = await transport.startGoal(text, { detached: true });
-        const createdId = res?.runId?.trim();
-        if (createdId && loadSeq === snapshotLoadSeqRef.current) {
-          setFocusedRunId(createdId);
-          // Hydrate the freshly created run so events emitted before startGoal resolved are never lost.
-          try {
-            const snap = await transport.getRunSnapshot(createdId);
-            if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-              applyRunSnapshot(snap, createdId);
-              syncRunSubscription(snap.runId || createdId, snap.lastSeq);
-            }
-          } catch {
-            if (loadSeq === snapshotLoadSeqRef.current && !viewRef.current.runId) {
-              viewRef.current.runId = createdId;
-              scheduleViewFlush();
-            }
-            if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-              syncRunSubscription(createdId);
-            }
-          }
-        }
-      } else if (currentView.status === 'running') {
-        await transport.sendFromUser(text, targetId, targetRunId);
-      } else {
-        await transport.continueRun(text, {
-          targetId,
-          runId: targetRunId,
-          ...(targetId ? { onlyTarget: true } : {}),
-        });
-      }
-      return true;
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-      return false;
-    }
-  };
+  const chatActions = useChatActions({
+    tauriAvailable,
+    mode,
+    room,
+    limits,
+    pluginCommands,
+    selectedFilePath,
+    touchedFiles,
+    autoFollowDmTarget: preferences.autoFollowDmTarget,
+    syncAllModelsOnProfileSwitch: preferences.syncAllModelsOnProfileSwitch,
+    bridgeSession,
+    activeRunIdRef,
+    snapshotLoadSeqRef,
+    viewRef,
+    setFocusedRunId,
+    scheduleViewFlush,
+    setTaskError,
+    setModal,
+    setRoom,
+    setDrawerTab,
+    setPanelOpen,
+    setLimits,
+    setResources,
+    setRecentRuns,
+    applyRunSnapshot,
+    syncRunSubscription,
+    resetLiveView,
+    refreshWorkspaceGroups,
+    handleNewSession,
+    handleResumeRun,
+    handlePickWorkspace,
+    handleToggleSessions,
+    toggleRail,
+    handleSwitchMode,
+    loadLiveFileDiff,
+    autoPickLivePreviewFile,
+    runUpdateCheck,
+    showToast,
+  });
 
-  const handleReplyLiveQuestion = async (answer: string) => {
-    try {
-      bridgeSession.current.assertReady();
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      await transport.replyQuestion(answer, targetRunId);
-      return true;
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-      return false;
-    }
-  };
-
-  const handleStopLiveRun = async () => {
-    try {
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      await transport.stopRun('Stopped by user', targetRunId);
-      showToast('已发送合作式停止请求');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const resolveCurrentCompactTarget = (): string | undefined => {
-    const v = viewRef.current;
-    const rId = rootId(v);
-    const roomMember = resolveRoomMemberId(room, rId);
-    if (roomMember && v.members[roomMember]?.status !== 'retired') return roomMember;
-    if (room === 'dm') {
-      const dmTarget = resolveDefaultDmTarget(v, preferences.autoFollowDmTarget, '');
-      if (dmTarget) return dmTarget;
-    }
-    return rId ?? undefined;
-  };
-
-  const handleStopMinion = async (targetId: string) => {
-    try {
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      const res = await transport.stopMinion(targetId, 'Stopped by user', targetRunId);
-      const label = actorLabel(viewRef.current, res.minionId || targetId);
-      showToast(res.wasRunning ? `已请求停止 ${label}` : `${label} 当前未在运行`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleRetryMinion = async (targetId: string) => {
-    try {
-      bridgeSession.current.assertReady();
-      setTaskError('');
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      const res = await transport.retryMinion(targetId, targetRunId);
-      showToast(`已原地重试 ${actorLabel(viewRef.current, res.minionId || targetId)}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleCompactMinion = async (targetId?: string, resumeAfter = false) => {
-    try {
-      bridgeSession.current.assertReady();
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      const resolved = targetId || resolveCurrentCompactTarget();
-      if (!resolved) {
-        showToast('当前会话尚无可压缩的成员', true);
-        return;
-      }
-      const res = await transport.compactMinion(resolved, { runId: targetRunId, resumeAfter });
-      const label = actorLabel(viewRef.current, res.minionId || resolved);
-      if (res.applied) {
-        const delta = typeof res.before === 'number' && typeof res.after === 'number'
-          ? `（${res.before} → ${res.after} 条）`
-          : '';
-        showToast(`已压缩 ${label} 上下文${delta}`);
-      } else if (res.queued) {
-        showToast(`${label} 正在执行，已预约在本步完成后压缩`);
-      } else {
-        showToast(`${label} 暂无需压缩${res.reason ? `：${res.reason}` : ''}`);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleExportSession = async (runId: string, directory?: string) => {
-    try {
-      bridgeSession.current.assertReady();
-      const suggested = `${runId}.clawrun.json`;
-      if (tauriAvailable) {
-        const outputPath = await transport.pickSaveFile(suggested);
-        if (!outputPath) return;
-        const res = await transport.exportRunArchive({ runId, directory, outputPath });
-        showToast(`已导出会话至 ${res.path || outputPath}`);
-      } else {
-        const res = await transport.exportRunArchive({ runId, directory });
-        if (!res.archive) return;
-        const blob = new Blob([JSON.stringify(res.archive, null, 2)], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = res.suggestedName || suggested;
-        a.click();
-        URL.revokeObjectURL(url);
-        showToast(`已导出会话 ${res.suggestedName || suggested}`);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleImportSession = async () => {
-    try {
-      bridgeSession.current.assertReady();
-      const filePath = await transport.pickOpenFile();
-      if (!filePath) return;
-      const summary = await transport.importRunArchive({ filePath });
-      const importedRunId = summary.run?.runId ?? '';
-      showToast(`已导入会话：${importedRunId || '完成'}`);
-      void refreshWorkspaceGroups();
-      if (importedRunId) {
-        await handleResumeRun(importedRunId);
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleResumeRun = async (runIdOrDir: string) => {
-    const target = runIdOrDir.trim();
-    if (!target) return;
-    const loadSeq = ++snapshotLoadSeqRef.current;
-    try {
-      bridgeSession.current.assertReady();
-      setSwitchingSession(true);
-      const snap = await transport.getRunSnapshot(target);
-      if (loadSeq !== snapshotLoadSeqRef.current) return;
-      applyRunSnapshot(snap, target);
-      syncRunSubscription(snap.runId || target, snap.lastSeq);
-      setRoom('dm');
-      void refreshGitFiles();
-    } catch (err) {
-      if (loadSeq !== snapshotLoadSeqRef.current) return;
-      showToast(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      if (loadSeq === snapshotLoadSeqRef.current) {
-        setSwitchingSession(false);
-      }
-    }
-  };
-
-  const handleSwitchProfile = async (id: string) => {
-    try {
-      const updated = await transport.switchModelProfile(id, {
-        syncAllModels: preferences.syncAllModelsOnProfileSwitch,
-      });
-      showToast(`已切换模型方案：${updated.name}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
+  const {
+    handleSubmitLiveInput,
+    handleReplyLiveQuestion,
+    handleStopLiveRun,
+    handleStopMinion,
+    handleRetryMinion,
+    handleCompactMinion,
+    resolveCurrentCompactTarget,
+    handleSwitchProfile,
+    handleUpdateLimits,
+    handleToggleResource,
+    handleReloadResources,
+    handleExportTrace,
+    handleRunSlashCommand,
+  } = chatActions;
 
   const handleToggleSound = useCallback(() => {
     const next = !preferences.dmSoundEnabled;
@@ -1119,274 +585,6 @@ export function App() {
     if (next) playDmChime(true);
     showToast(next ? '已开启私聊提示音' : '已静音私聊提示音');
   }, [preferences.dmSoundEnabled, showToast, updatePreferences]);
-
-  const handleUpdateLimits = async (patch: LimitsConfig, persist: boolean) => {
-    if (!tauriAvailable) {
-      setLimits((prev) => ({
-        ...prev,
-        ...patch,
-        limits: { ...prev.limits, ...patch.limits },
-      }));
-      return;
-    }
-    try {
-      const next = await transport.updateLimitsConfig(patch, persist);
-      setLimits(next);
-      showToast(persist ? '运行与请求重试设置已保存至 limits.json' : '运行与请求重试设置已在当前会话生效');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleToggleResource = async (kind: 'plugin' | 'mcp' | 'skill', id: string) => {
-    try {
-      const res = await transport.toggleResource(kind, id);
-      if (res.resources) setResources(res.resources);
-      showToast(`${id} 已${res.enabled ? '启用' : '禁用'}`);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleReloadResources = async () => {
-    try {
-      const res = await transport.reloadResources();
-      if (res) setResources(res);
-      showToast('已热重载配置、模型与扩展');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-
-  const handleExportTrace = async (outputPath?: string) => {
-    try {
-      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-      const res = await transport.exportTraceReport(outputPath, targetRunId);
-      showToast(`轨迹报告已导出：${res.path}`);
-      await transport.openPathExternal(res.path);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    }
-  };
-  const handleRunSlashCommand = async (rawLine: string) => {
-    const trimmed = rawLine.trim();
-    if (!trimmed.startsWith('/')) return;
-
-    // Direct `/skill:<name> [task]` invocation
-    if (trimmed.toLowerCase().startsWith('/skill:')) {
-      if (!tauriAvailable) {
-        showToast('调用技能需要在 Tauri 桌面环境中运行', true);
-        return;
-      }
-      const rest = trimmed.slice('/skill:'.length).trim();
-      const sp = rest.indexOf(' ');
-      const skillName = sp >= 0 ? rest.slice(0, sp).trim() : rest;
-      const taskText = sp >= 0 ? rest.slice(sp + 1).trim() : '';
-      if (!skillName) {
-        setModal('resources');
-        return;
-      }
-      try {
-        const expandedPrompt = await transport.expandSkillCommand(skillName, taskText || undefined);
-        if (await handleSubmitLiveInput(expandedPrompt)) {
-          showToast(`已展开技能 /skill:${skillName} 并发送`);
-        }
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), true);
-      }
-      return;
-    }
-
-    const sp = trimmed.indexOf(' ');
-    const head = (sp >= 0 ? trimmed.slice(1, sp) : trimmed.slice(1)).trim().toLowerCase();
-    const arg = sp >= 0 ? trimmed.slice(sp + 1).trim() : '';
-    const builtin = findBuiltinCommand(head);
-
-    if (builtin) {
-      switch (builtin.name) {
-        case 'model':
-          if (!arg) {
-            setModal('models');
-          } else {
-            await handleSwitchProfile(arg);
-          }
-          return;
-        case 'compact': {
-          const sub = arg.trim().toLowerCase();
-          if (sub === 'config' || sub === 'settings') {
-            setModal('compact');
-            return;
-          }
-          if (!tauriAvailable) {
-            setModal('compact');
-            return;
-          }
-          let target: string | undefined;
-          if (arg && sub !== 'now') {
-            const needle = arg.replace(/^@/, '').trim().toLowerCase();
-            const v = viewRef.current;
-            const found = v.order.find((id) => {
-              const m = v.members[id];
-              return m && (id.toLowerCase() === needle || m.name.toLowerCase() === needle || actorLabel(v, id).toLowerCase() === needle);
-            });
-            target = found ?? arg.replace(/^@/, '').trim();
-          }
-          await handleCompactMinion(target);
-          return;
-        }
-        case 'budget': {
-          if (!arg) {
-            setModal('budget');
-            return;
-          }
-          const parsed = parseBudgetCommandArg(arg);
-          if (parsed.error) {
-            showToast(parsed.error, true);
-            return;
-          }
-          const patch = parsed.patch && Object.keys(parsed.patch).length > 0 ? parsed.patch : limits;
-          await handleUpdateLimits(patch, Boolean(parsed.persist));
-          return;
-        }
-        case 'new':
-          if (!tauriAvailable) {
-            showToast('新建实时会话需要在 Tauri 桌面环境中运行', true);
-            return;
-          }
-          if (arg) {
-            try {
-              bridgeSession.current.assertReady();
-              const loadSeq = ++snapshotLoadSeqRef.current;
-              resetLiveView();
-              const res = await transport.startGoal(arg, { detached: true });
-              const createdId = res?.runId?.trim();
-              if (createdId && loadSeq === snapshotLoadSeqRef.current) {
-                setFocusedRunId(createdId);
-                try {
-                  const snap = await transport.getRunSnapshot(createdId);
-                  if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-                    applyRunSnapshot(snap, createdId);
-                    syncRunSubscription(snap.runId || createdId, snap.lastSeq);
-                  }
-                } catch {
-                  if (loadSeq === snapshotLoadSeqRef.current && !viewRef.current.runId) {
-                    viewRef.current.runId = createdId;
-                    scheduleViewFlush();
-                  }
-                  if (loadSeq === snapshotLoadSeqRef.current && activeRunIdRef.current === createdId) {
-                    syncRunSubscription(createdId);
-                  }
-                }
-              }
-              void refreshWorkspaceGroups();
-            } catch (err) {
-              showToast(err instanceof Error ? err.message : String(err), true);
-            }
-          } else {
-            await handleNewSession();
-          }
-          return;
-        case 'resume':
-          if (!arg) {
-            if (tauriAvailable) {
-              void transport.listRecentRuns().then((r) => setRecentRuns(r)).catch(() => {});
-            }
-            setModal('runs');
-          } else {
-            await handleResumeRun(arg);
-          }
-          return;
-        case 'stop':
-          await handleStopLiveRun();
-          return;
-        case 'workspace':
-          if (!tauriAvailable) {
-            showToast('切换本地目录需要在 Tauri 桌面环境中运行', true);
-            return;
-          }
-          await handlePickWorkspace();
-          return;
-        case 'sessions':
-          handleToggleSessions();
-          return;
-        case 'crew':
-          toggleRail();
-          return;
-        case 'group':
-          setRoom('team');
-          return;
-        case 'stats':
-          setRoom('ledger');
-          return;
-        case 'files':
-          setDrawerTab('diff');
-          setPanelOpen(true);
-          if (mode === 'live' && !selectedFilePath && touchedFiles[0]) {
-            void loadLiveFileDiff(touchedFiles[0].path);
-          }
-          return;
-        case 'preview':
-          setDrawerTab('preview');
-          setPanelOpen(true);
-          if (mode === 'live') autoPickLivePreviewFile();
-          return;
-        case 'trace':
-          if (!tauriAvailable) {
-            setDrawerTab('trace');
-            setPanelOpen(true);
-            return;
-          }
-          await handleExportTrace(arg || undefined);
-          return;
-        case 'plugins':
-          if (!arg) setModal('resources');
-          else await handleToggleResource('plugin', arg);
-          return;
-        case 'mcp':
-          if (!arg) setModal('resources');
-          else await handleToggleResource('mcp', arg);
-          return;
-        case 'skills':
-          if (!arg) setModal('resources');
-          else await handleToggleResource('skill', arg);
-          return;
-        case 'reload':
-          await handleReloadResources();
-          return;
-        case 'demo':
-          handleSwitchMode(mode === 'demo' ? 'live' : 'demo');
-          return;
-        case 'prefs':
-          setModal('preferences');
-          return;
-        case 'update':
-          setModal('about');
-          void runUpdateCheck(false);
-          return;
-        case 'help':
-          setModal('help');
-          return;
-      }
-    }
-
-    // Check plugin-registered slash commands
-    const pluginCmd = pluginCommands.find(
-      (c) => c.name.toLowerCase() === head || c.aliases?.some((a) => a.toLowerCase() === head),
-    );
-    if (pluginCmd && tauriAvailable) {
-      try {
-        const res = await transport.runPluginCommand(pluginCmd.name, arg);
-        if (res.limits) setLimits(res.limits);
-        const msg = [res.output, ...res.notifications].filter(Boolean).join(' · ');
-        showToast(msg || `已执行 /${pluginCmd.name}`);
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), true);
-      }
-      return;
-    }
-
-    showToast(`未知命令 /${head}，输入 /help 查看所有可用命令`, true);
-  };
 
   const handleOpenLiveFile = (path: string) => {
     setDrawerTab('diff');
@@ -1399,25 +597,6 @@ export function App() {
     setDrawerTab('diff');
     setPanelOpen(true);
   };
-
-  const handleSwitchMode = (nextMode: AppMode) => {
-    if (nextMode !== 'demo') setDemoPlaying(false);
-    setMode(nextMode);
-    setRoom('dm');
-    if (nextMode === 'demo') {
-      setDrawerTab('preview');
-    } else {
-      setDrawerTab('diff');
-    }
-  };
-
-  const autoPickLivePreviewFile = useCallback(() => {
-    if (previewFile || previewError || touchedFiles.length === 0) return;
-    const preferred =
-      touchedFiles.find((f) => /\.(html?|svg)$/i.test(f.path)) ??
-      touchedFiles.find((f) => /\.(md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path));
-    if (preferred) void loadLivePreviewFile(preferred.path);
-  }, [previewFile, previewError, touchedFiles, loadLivePreviewFile]);
 
   function togglePanel() {
     rememberPaneTrigger();
@@ -1591,23 +770,13 @@ export function App() {
             setDemoWide(false);
           }}
           onSelectDemoOption={(idx) => {
-            setDemoOption(idx);
-            setDemoOld(false);
-            setDemoWide(false);
-            setDemoMenu(Boolean(idx));
-            if (panelOpen) setDrawerTab('preview');
+            selectDemoOption(idx, () => {
+              if (panelOpen) setDrawerTab('preview');
+            });
           }}
           onChangeDemoDraft={setDemoDraft}
-          onSubmitDemoAnswer={() => {
-            setDemoDecision({ id: demoOption, note: demoDraft.trim() });
-            goDemoStep(4, true);
-          }}
-          onSubmitDemoFollowUp={(text, targetRoom, toIdx) => {
-            setDemoFollowUps((prev) => [
-              ...prev,
-              { t: DEMO_TIMES[demoStep] ?? '02:04', text, room: targetRoom, toIdx },
-            ]);
-          }}
+          onSubmitDemoAnswer={submitDemoAnswer}
+          onSubmitDemoFollowUp={submitDemoFollowUp}
           onSubmitLiveInput={handleSubmitLiveInput}
           onRunSlashCommand={handleRunSlashCommand}
           onReplyLiveQuestion={handleReplyLiveQuestion}
@@ -1686,17 +855,7 @@ export function App() {
         demoStep={demoStep}
         demoPlaying={demoPlaying}
         onSelectDemoStep={(s) => goDemoStep(s)}
-        onToggleDemoPlay={() => {
-          if (demoPlaying) {
-            if (demoTimerRef.current !== null) {
-              window.clearTimeout(demoTimerRef.current);
-              demoTimerRef.current = null;
-            }
-            setDemoPlaying(false);
-          } else {
-            goDemoStep(demoStep >= 5 || demoStep === 3 ? 0 : demoStep + 1, true);
-          }
-        }}
+        onToggleDemoPlay={toggleDemoPlay}
         onOpenModal={(k) => {
           if (k === 'runs' && tauriAvailable) {
             void transport

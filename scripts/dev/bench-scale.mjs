@@ -54,15 +54,15 @@ try {
   for (let i = 0; i < 32; i++) {
     await Promise.all(Array.from({ length: 32 }, (_, j) => mkdir(join(root, `group-${i}`, `leaf-${j}`), { recursive: true })));
   }
-  const search = createWorkspaceCapabilities().find(c => c.name === 'workspace.search');
+  const search = createWorkspaceCapabilities().find(c => c.name === 'search' || c.name === 'workspace.search');
   await measure('search, root hit before 1056 directories, maxMatches=1', async () => {
     const result = await search.execute({ pattern: 'needle', path: 'tree', maxMatches: 1 }, { workspace, signal });
     assert.equal(result.matches, 'tree/index.txt:1: needle\n');
   });
   const { createStyler, resolveSkin } = await load('tui/index.js');
   const { LineEditor } = await load('tui/term/keys.js');
-  const { initialView } = await load('tui/model/view-model.js');
-  const { renderLiveRegion } = await load('tui/ui/inline.js');
+  const { initialView } = await load('shared/view/index.js');
+  const { renderLiveRegion } = await load('tui/ui/inline-render.js');
   const skin = resolveSkin({}, { NO_COLOR: '1' });
   const styler = createStyler(skin, { NO_COLOR: '1' });
   const editor = new LineEditor();
@@ -77,7 +77,7 @@ try {
   const runner = new LlmRunner({ complete: async ({ messages }) => {
     requests++;
     if (requests === 3) console.log(`repeated search, second result on wire: ${messages.at(-1).content.length} chars`);
-    const toolCalls = requests < 3 ? [{ name: 'workspace.search', id: `s${requests}`, arguments: '{"pattern":"row"}' }] : [];
+    const toolCalls = requests < 3 ? [{ name: search.name, id: `s${requests}`, arguments: '{"pattern":"row"}' }] : [];
     return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
   } });
   const result = await runner.run({ workspace, signal, history: [], messages: [], capabilities: [search],

@@ -67,7 +67,7 @@ export async function renderSlice(file: string, ref: WorkspaceSliceRef, options:
   checkAbort(options.signal);
   const start = integer(ref.startLine, 1, 'startLine');
   const end = integer(ref.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
-  if (end < start) throw new Error('endLine must be >= startLine');
+  if (end < start) throw new Error(`endLine (${end}) must be >= startLine (${start})`);
   const limit = integer(options.limit, 16000, 'limit');
   const output = new BoundedText(limit);
   let line = 1;

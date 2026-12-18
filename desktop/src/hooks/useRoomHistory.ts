@@ -1,7 +1,10 @@
 import type { MessageFilter } from '../lib/chatModel';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ScrollFollowState } from '../lib/scrollFollow';
 
-const PAGE = 100;
+const PAGE = 60;
+const ANCHOR_DEBOUNCE_MS = 150;
+
 interface Position { key?: string; offset: number; top: number; pinned: boolean }
 export interface RoomHistory {
   position?: Position;
@@ -31,47 +34,126 @@ function restore(feed: HTMLElement, saved: Position) {
 /** Keep an entry + pixel offset, not just scrollTop: wrapping and the number of rows above can change. */
 export function useRoomHistory(saved: RoomHistory, keys: string[], search: string, filter: string, revision: number) {
   const feedRef = useRef<HTMLDivElement>(null);
-  const pinned = useRef(saved.position?.pinned ?? true);
+  const follow = useRef(new ScrollFollowState(saved.position?.pinned ?? true));
   const position = useRef(saved.position);
   const previous = useRef({ count: keys.length, search, filter });
   const mounted = useRef(false);
   const prepend = useRef<Position | undefined>(undefined);
-  const [away, setAway] = useState(!pinned.current);
+  const anchorTimer = useRef<number | null>(null);
+  const programmaticRaf = useRef<number | null>(null);
+  const [away, setAway] = useState(!follow.current.pinned);
   const [unread, setUnread] = useState(0);
   const [first, setFirst] = useState(saved.first);
   const [match, setMatch] = useState(saved.match ?? 0);
   const index = Math.min(match, Math.max(0, keys.length - 1));
   const start = search ? Math.floor(index / PAGE) * PAGE : first && keys.includes(first) ? keys.indexOf(first) : Math.max(0, keys.length - PAGE);
   const end = search ? start + PAGE : keys.length;
-  const scrollGuardUntil = useRef(0);
+
+  function scheduleProgrammaticClear() {
+    if (programmaticRaf.current !== null) window.cancelAnimationFrame(programmaticRaf.current);
+    programmaticRaf.current = window.requestAnimationFrame(() => {
+      programmaticRaf.current = null;
+      follow.current.clearProgrammatic();
+    });
+  }
+
+  function scheduleAnchorSave() {
+    if (search) return;
+    if (anchorTimer.current !== null) window.clearTimeout(anchorTimer.current);
+    anchorTimer.current = window.setTimeout(() => {
+      anchorTimer.current = null;
+      const el = feedRef.current;
+      if (!el || previous.current.search) return;
+      position.current = anchor(el, follow.current.pinned);
+      saved.position = position.current;
+    }, ANCHOR_DEBOUNCE_MS);
+  }
+
+  function detachByUser() {
+    if (!follow.current.pinned) return;
+    follow.current.onUserDetach();
+    setAway(true);
+    if (!search && !first) setFirst(keys[start]);
+  }
+
+  function followToBottom() {
+    const el = feedRef.current;
+    if (!el || !follow.current.beginAutoFollow()) return;
+    el.scrollTop = el.scrollHeight;
+    scheduleProgrammaticClear();
+  }
+
   function handleScroll() {
-    const el = feedRef.current!;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-    if (!nearBottom && performance.now() < scrollGuardUntil.current) {
+    const el = feedRef.current;
+    if (!el) return;
+    const outcome = follow.current.onScroll(
+      { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight },
+      performance.now(),
+    );
+    if (outcome.consumedProgrammatic) return;
+    if (outcome.repin) {
       el.scrollTop = el.scrollHeight;
       return;
     }
-    pinned.current = nearBottom;
-    setAway(!pinned.current);
-    if (pinned.current) setUnread(0);
+    setAway(!outcome.pinned);
+    if (outcome.pinned) setUnread(0);
     // Fix the front of the current page while reading older messages.
     else if (!search && !first) setFirst(keys[start]);
-    if (!search) { position.current = anchor(el, pinned.current); saved.position = position.current; }
+    scheduleAnchorSave();
   }
+
   function scrollToBottom() {
     const el = feedRef.current;
     if (!el) return;
-    scrollGuardUntil.current = performance.now() + 260;
+    follow.current.beginExplicitPin(performance.now());
     el.scrollTop = el.scrollHeight;
-    pinned.current = true;
+    scheduleProgrammaticClear();
     setAway(false);
     setUnread(0);
-    if (!search) { position.current = anchor(el, true); saved.position = position.current; }
+    scheduleAnchorSave();
   }
+
   function loadOlder() {
-    prepend.current = anchor(feedRef.current!, pinned.current);
+    const el = feedRef.current;
+    if (!el) return;
+    prepend.current = anchor(el, follow.current.pinned);
     setFirst(keys[Math.max(0, start - PAGE)]);
   }
+
+  // User scroll intent listeners: wheel up, dragging scrollbar, touch, or PgUp/Up/Home immediately unpin.
+  useEffect(() => {
+    const el = feedRef.current;
+    if (!el) return;
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) detachByUser();
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      // Clicking/dragging the native vertical scrollbar track sits outside clientWidth.
+      const rect = el.getBoundingClientRect();
+      if (event.clientX >= rect.left + el.clientWidth - 2) {
+        detachByUser();
+      }
+    };
+    const onTouchStart = () => {
+      detachByUser();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'PageUp' || event.key === 'ArrowUp' || event.key === 'Home') {
+        detachByUser();
+      }
+    };
+    el.addEventListener('wheel', onWheel, { passive: true });
+    el.addEventListener('pointerdown', onPointerDown, { passive: true });
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    el.addEventListener('keydown', onKeyDown);
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('keydown', onKeyDown);
+    };
+  });
+
   useLayoutEffect(() => {
     const feed = feedRef.current!;
     const last = previous.current;
@@ -89,32 +171,45 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       handleScroll();
     } else if ((initial || last.search) && position.current && !position.current.pinned) {
       restore(feed, position.current);
-      handleScroll();
-    } else if (initial || last.search || last.filter !== filter || pinned.current) scrollToBottom();
-    else if (keys.length > last.count) setUnread(n => n + keys.length - last.count);
+      follow.current.onUserDetach();
+      setAway(true);
+    } else if (initial || last.search || last.filter !== filter) {
+      scrollToBottom();
+    } else if (follow.current.pinned) {
+      followToBottom();
+    } else if (keys.length > last.count) {
+      setUnread(n => n + keys.length - last.count);
+    }
   }, [keys.length, search, filter, start, revision]);
+
   useLayoutEffect(() => {
     const feed = feedRef.current!;
     const observer = new ResizeObserver(() => {
       if (search) return;
-      if (pinned.current) scrollToBottom();
-      else handleScroll();
+      if (follow.current.pinned) followToBottom();
     });
     observer.observe(feed);
     if (feed.firstElementChild) observer.observe(feed.firstElementChild);
     return () => observer.disconnect();
   }, [search, start, first, keys[start]]);
+
   useLayoutEffect(() => {
     saved.first = first;
     saved.match = index;
   }, [first, index, saved]);
+
   useLayoutEffect(() => {
     const feed = feedRef.current!;
-    return () => { if (!previous.current.search) saved.position = anchor(feed, pinned.current); };
+    return () => {
+      if (anchorTimer.current !== null) window.clearTimeout(anchorTimer.current);
+      if (programmaticRaf.current !== null) window.cancelAnimationFrame(programmaticRaf.current);
+      if (!previous.current.search) saved.position = anchor(feed, follow.current.pinned);
+    };
   }, [saved]);
+
   // Explicitly capture before the filtered DOM replaces the normal reading view.
   function beforeSearch() {
-    if (!search && feedRef.current) position.current = anchor(feedRef.current, pinned.current);
+    if (!search && feedRef.current) position.current = anchor(feedRef.current, follow.current.pinned);
   }
   function navigate(delta: number) {
     if (keys.length) setMatch((index + delta + keys.length) % keys.length);

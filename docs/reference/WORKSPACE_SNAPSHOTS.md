@@ -18,9 +18,9 @@
 
 | 工具 | 只读 | 参数与核心行为 |
 | :--- | :---: | :--- |
-| `read` | 是 | `path, startLine?=1, endLine?, force?=false`；1-based `N\| ` 行号流式读取（支持 ≤16 MiB 单次读+摘要复算、CRLF 归一）；同摘要重复读返回 `unchanged: true`（`force: true` 强制返回） |
+| `read` | 是 | `path, startLine?=1, endLine?, force?=false`；1-based `N\| ` 行号流式读取（支持 ≤16 MiB 单次读+摘要复算、CRLF 归一）；传入反转正整数区间（`startLine > endLine`）时工具层自动交换区间并标记 `rangeSwapped: true`（底层 `read.ts` 仍保留带具体行号的报错）；同摘要重复读返回 `unchanged: true`（`force: true` 强制返回） |
 | `write` | 否 | `path, content`；同路径串行队列 → 写域/CAS 校验 → 同目录 `.claw-tmp-*` 原子替换 |
-| `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白安全模糊回退、误粘 `"N\| "` 提示及近似行号定位 |
+| `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
 | `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions`；不递归 `IGNORED_TREE_DIRS`（13 个：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）；返回 `{ entries, count, truncated }` |
 | `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；最多 16 路并发扫描，跳过上述保留/忽略目录、>2 MiB 文件及二进制文件，命中 `maxMatches` 即停 |
 | `shell` | 否 | `command, timeoutMs?=120000`；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾；`AbortSignal`/超时尽量清进程树 |

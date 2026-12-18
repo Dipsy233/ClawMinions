@@ -52,30 +52,52 @@ export function findSpanIndex(spans: ReadonlyArray<{ start: number; end: number 
 const PUNCTUATION_ONLY_RE = /^[\s{}[\]();,.:!?]+$/;
 
 export function findClosestLines(normContent: string, normOld: string, limit = 3): Array<{ line: number; text: string }> {
-  const anchor = normOld
+  const candidates = normOld
     .split('\n')
     .map(l => normalizeLineForFuzzy(l).trim())
-    .filter(l => l.length >= 4 && !PUNCTUATION_ONLY_RE.test(l))
-    .sort((a, b) => b.length - a.length)[0];
-  if (!anchor) return [];
-  const anchorLower = anchor.toLowerCase();
-  const minSubLen = Math.max(4, Math.floor(anchorLower.length * 0.4));
-  const tokens = anchorLower.split(/[^a-z0-9_\u4e00-\u9fff]+/i).filter(t => t.length >= 2);
+    .filter(l => l.length >= 4 && !PUNCTUATION_ONLY_RE.test(l));
+  if (!candidates.length) return [];
+
+  // Pick up to 3 distinct characteristic anchors: first, longest, and last non-punctuation lines
+  // so that editing the single longest line still surfaces nearby matching context.
+  const longest = [...candidates].sort((a, b) => b.length - a.length)[0]!;
+  const anchors: Array<{ lower: string; minSubLen: number; tokens: string[] }> = [];
+  const seenAnchors = new Set<string>();
+  for (const rawAnchor of [candidates[0]!, longest, candidates[candidates.length - 1]!]) {
+    const lower = rawAnchor.toLowerCase();
+    if (seenAnchors.has(lower)) continue;
+    seenAnchors.add(lower);
+    anchors.push({
+      lower,
+      minSubLen: Math.max(4, Math.floor(lower.length * 0.4)),
+      tokens: lower.split(/[^a-z0-9_\u4e00-\u9fff]+/i).filter(t => t.length >= 2),
+    });
+  }
+
   const lines = normContent.split('\n');
   const scored: Array<{ line: number; text: string; score: number }> = [];
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const norm = normalizeLineForFuzzy(raw).trim().toLowerCase();
     if (!norm || PUNCTUATION_ONLY_RE.test(norm)) continue;
-    let score = 0;
-    if (norm === anchorLower) score = 100;
-    else if (norm.includes(anchorLower) || (norm.length >= minSubLen && anchorLower.includes(norm))) score = 80;
-    else if (tokens.length) {
-      let hits = 0;
-      for (const tok of tokens) if (norm.includes(tok)) hits++;
-      if (hits > 0) score = Math.round((hits / tokens.length) * 60);
+    let bestScore = 0;
+    for (const anchor of anchors) {
+      let score = 0;
+      if (norm === anchor.lower) score = 100;
+      else if (norm.includes(anchor.lower) || (norm.length >= anchor.minSubLen && anchor.lower.includes(norm))) score = 80;
+      else if (anchor.tokens.length) {
+        let hits = 0;
+        for (const tok of anchor.tokens) if (norm.includes(tok)) hits++;
+        if (hits > 0) score = Math.round((hits / anchor.tokens.length) * 60);
+      }
+      if (score > 0) {
+        // Prefer richer, more specific anchors over tiny generic lines like `return 0;`
+        const specificityBonus = Math.min(20, Math.floor(anchor.lower.length / 4));
+        const weighted = score + specificityBonus;
+        if (weighted > bestScore) bestScore = weighted;
+      }
     }
-    if (score >= 30) scored.push({ line: i + 1, text: raw.trim().slice(0, 100), score });
+    if (bestScore >= 30) scored.push({ line: i + 1, text: raw.trim().slice(0, 100), score: bestScore });
   }
   scored.sort((a, b) => b.score - a.score || a.line - b.line);
   return scored.slice(0, limit).map(({ line, text }) => ({ line, text }));

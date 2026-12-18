@@ -1,6 +1,5 @@
 import type { McpServerStatus } from '../capabilities/mcp/index.js';
-import type { ClawRunArchiveV1 } from '../config/run-archive.js';
-import type { ClawConfig, ClawLimitsConfig, RecentRunSummary } from '../config/types.js';
+import type { ClawConfig, ClawLimitsConfig, ClawRunArchiveV1, RecentRunSummary } from '../config/index.js';
 import type {
   Capability, CompactConfig, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
 } from '../core/types/index.js';

@@ -229,7 +229,6 @@ export default function App() {
             onStop={async () => { await conn.stop(); }}
             onStopMinion={async targetId => { await conn.stopMinion(targetId); }}
             onRetryMinion={async targetId => { await conn.retryMinion(targetId); }}
-            onCompactMinion={async (targetId, resumeAfter) => { await conn.compactMinion(targetId, resumeAfter ? { resumeAfter } : undefined); }}
           />
         )}
 

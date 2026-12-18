@@ -1,0 +1,552 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { Capability, CompactConfig, ModelAdapter, ModelConfig } from '../core/types/index.js';
+import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
+import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
+import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
+import { createWorkspaceCapabilities, type WorkspaceTracker } from '../capabilities/workspace/index.js';
+import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../capabilities/mcp/index.js';
+import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
+import {
+  getGlobalClawDir,
+  loadClawEnvironment,
+  loadCompact,
+  loadLimitsFile,
+  mergeLimitsConfigs,
+  parseCompactConfig,
+  readCompactFile,
+  saveLimitsPatch,
+  saveSettingsPatch,
+  type ClawConfig,
+  type ClawLimitsConfig,
+  type DiscoveredEnvironment,
+} from '../config/index.js';
+import {
+  loadPluginModule,
+  PluginRegistry,
+  type ClawPlugin,
+  type CliTuiHost,
+  type ModelProfileInfo,
+  type ResourceStatusSummary,
+} from '../host/index.js';
+import { buildProfileList as buildProfileListView } from './profiles-view.js';
+import { buildModelHints, loadDotEnvFile } from './prompt.js';
+import { buildResourceStatus as buildResourceStatusView } from './resource-status.js';
+import type { SessionManager } from './session-manager.js';
+
+export interface ResourceCoordinatorOptions {
+  workspace: string;
+  explicitConfigPath?: string;
+  discoveredEnv?: DiscoveredEnvironment;
+  config: ClawConfig;
+  activeLimitsConfig: ClawLimitsConfig;
+  snapshotMode?: string;
+  cliPluginPaths: string[];
+  inlinePlugins: ClawPlugin[];
+  tuiOverride?: CliTuiHost;
+  sessionManager: SessionManager;
+}
+
+/**
+ * Owns configuration, plugins, MCP connections, skills, limits, and the global
+ * `ConcurrencyModelAdapter` chain for a CLI/bridge process.
+ */
+export class ResourceCoordinator {
+  readonly pluginRegistry = new PluginRegistry();
+  readonly defaultAdapter: OpenAIAdapter;
+  readonly concurrencyAdapter: ConcurrencyModelAdapter;
+
+  config: ClawConfig;
+  discoveredEnv?: DiscoveredEnvironment;
+  activeLimitsConfig: ClawLimitsConfig;
+  modelConfigs: Record<string, ModelConfig>;
+  currentSkills: DiscoveredSkill[];
+  mcpSession?: Awaited<ReturnType<typeof connectMcpCapabilities>>;
+  mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }> = [];
+  pluginLoadDiagnostics: Array<{ id: string; error: string }> = [];
+
+  private readonly workspace: string;
+  private readonly explicitConfigPath?: string;
+  private readonly snapshotMode?: string;
+  private readonly cliPluginPaths: string[];
+  private readonly inlinePlugins: ClawPlugin[];
+  private readonly tuiOverride?: CliTuiHost;
+  private readonly sessionManager: SessionManager;
+  private readonly resourceChangeListeners = new Set<(resources: ResourceStatusSummary) => void>();
+  private readonly modelsChangeListeners = new Set<(models: Record<string, ModelConfig>) => void>();
+  private mcpConnectSeq = 0;
+  private mcpConnectPromise?: Promise<void>;
+
+  constructor(options: ResourceCoordinatorOptions) {
+    this.workspace = options.workspace;
+    this.explicitConfigPath = options.explicitConfigPath;
+    this.discoveredEnv = options.discoveredEnv;
+    this.config = options.config;
+    this.activeLimitsConfig = options.activeLimitsConfig;
+    this.snapshotMode = options.snapshotMode;
+    this.cliPluginPaths = options.cliPluginPaths;
+    this.inlinePlugins = options.inlinePlugins;
+    this.tuiOverride = options.tuiOverride;
+    this.sessionManager = options.sessionManager;
+    this.modelConfigs = options.config.models;
+    this.currentSkills = options.discoveredEnv?.skills ?? [];
+
+    this.defaultAdapter = new OpenAIAdapter(this.modelConfigs, this.resolveInnerAdapterOptions());
+    this.concurrencyAdapter = new ConcurrencyModelAdapter(this.defaultAdapter, {
+      maxConcurrent: this.activeLimitsConfig.limits?.maxConcurrent ?? 4,
+      cooldownMaxMs: this.activeLimitsConfig.maxRetryDelayMs ?? 30_000,
+      resolveProviderKey: alias => this.resolveProviderKey(alias),
+    });
+  }
+
+  get liveAdapter(): ModelAdapter {
+    return this.concurrencyAdapter;
+  }
+
+  get hasCustomModelAdapter(): boolean {
+    return Boolean(this.pluginRegistry.modelAdapterFactory);
+  }
+
+  onResourcesChange(listener: (resources: ResourceStatusSummary) => void): () => void {
+    this.resourceChangeListeners.add(listener);
+    return () => { this.resourceChangeListeners.delete(listener); };
+  }
+
+  onModelsChange(listener: (models: Record<string, ModelConfig>) => void): () => void {
+    this.modelsChangeListeners.add(listener);
+    return () => { this.modelsChangeListeners.delete(listener); };
+  }
+
+  notifyResourcesChange(): void {
+    if (!this.resourceChangeListeners.size) return;
+    const summary = this.buildResourceStatus();
+    for (const listener of this.resourceChangeListeners) {
+      try { listener(summary); } catch { /* isolate listener errors */ }
+    }
+  }
+
+  private notifyModelsChange(): void {
+    for (const listener of this.modelsChangeListeners) {
+      try { listener(this.modelConfigs); } catch { /* isolate listener errors */ }
+    }
+  }
+
+  resolveInnerAdapterOptions() {
+    return {
+      // ConcurrencyModelAdapter owns global FIFO queueing and per-provider 429 cooldown gating.
+      maxConcurrent: 0,
+      maxRetries: this.activeLimitsConfig.maxRetries,
+      retryBaseDelayMs: this.activeLimitsConfig.retryBaseDelayMs,
+      maxRetryDelayMs: this.activeLimitsConfig.maxRetryDelayMs,
+      requestTimeoutMs: this.activeLimitsConfig.requestTimeoutMs,
+      streamIdleTimeoutMs: this.activeLimitsConfig.streamIdleTimeoutMs,
+    };
+  }
+
+  resolveProviderKey(alias: string): string {
+    const cfg = this.modelConfigs[alias];
+    if (!cfg) return alias;
+    return `${normalizeModelProtocol(cfg.protocol)}|${(cfg.baseUrl ?? '').trim().replace(/\/+$/, '')}`;
+  }
+
+  syncAdapterChain(): void {
+    this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
+    const nextInner: ModelAdapter = this.pluginRegistry.modelAdapterFactory
+      ? this.pluginRegistry.modelAdapterFactory(this.modelConfigs, this.config)
+      : this.defaultAdapter;
+    this.concurrencyAdapter.setInner(nextInner);
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 4);
+  }
+
+  /** Single source of truth for syncing limits across config, adapter queue, and all live sessions. */
+  applyLimitsPatch = (patch: ClawLimitsConfig): void => {
+    this.activeLimitsConfig = mergeLimitsConfigs([this.activeLimitsConfig, patch]);
+    Object.assign(this.config, this.activeLimitsConfig);
+    this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 4);
+    const nextMaxSteps = this.activeLimitsConfig.maxSteps ?? 0;
+    for (const s of this.sessionManager.values()) {
+      s.runner.setMaxSteps(nextMaxSteps);
+      s.runtime.updateConfig({ limits: this.activeLimitsConfig.limits });
+    }
+  };
+
+  async loadActivePlugins(cacheBust = false): Promise<void> {
+    await this.pluginRegistry.reset();
+    this.pluginLoadDiagnostics = [];
+    if (this.discoveredEnv) {
+      for (const plug of this.discoveredEnv.plugins) {
+        if (!plug.enabled) continue;
+        try {
+          const mod = await loadPluginModule(plug.entryPath, this.workspace, { cacheBust });
+          await this.pluginRegistry.apply(mod, this.config, this.workspace);
+        } catch (err) {
+          this.pluginLoadDiagnostics.push({ id: plug.id, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    }
+    for (const spec of [...(this.config.plugins ?? []), ...this.cliPluginPaths]) {
+      const mod = await loadPluginModule(spec, process.cwd(), { cacheBust });
+      await this.pluginRegistry.apply(mod, this.config, this.workspace);
+    }
+    for (const inlinePlugin of this.inlinePlugins) {
+      await this.pluginRegistry.apply(inlinePlugin, this.config, this.workspace);
+    }
+    if (this.tuiOverride) this.pluginRegistry.tuiHost = this.tuiOverride;
+  }
+
+  async notifyActiveProfileToPlugins(): Promise<void> {
+    const profile = this.discoveredEnv?.activeProfile;
+    if (!profile) return;
+    await this.pluginRegistry.notifyModelSwitch({
+      profile: {
+        id: profile.id,
+        name: profile.name,
+        description: profile.description,
+        source: profile.source,
+        filePath: profile.filePath,
+        defaultModel: profile.defaultModel,
+        models: profile.models,
+        meta: profile.meta,
+      },
+      workspace: this.workspace,
+      getLimits: () => structuredClone(this.activeLimitsConfig),
+      setLimits: this.applyLimitsPatch,
+      loadLimitsFile,
+    });
+  }
+
+  async initialize(): Promise<void> {
+    await this.loadActivePlugins(false);
+    await this.notifyActiveProfileToPlugins();
+    this.syncAdapterChain();
+  }
+
+  async connectMcpAtStartup(deferMcp: boolean): Promise<void> {
+    if (deferMcp && !this.explicitConfigPath) {
+      this.seedPendingMcpStatuses();
+      this.mcpConnectPromise = this.connectActiveMcp()
+        .then(() => { this.notifyResourcesChange(); })
+        .catch(() => {});
+    } else {
+      await this.connectActiveMcp();
+    }
+  }
+
+  buildInitialGrants(capabilities: Capability[]): Array<{ name: string; delegable: true; deferred?: true }> {
+    return capabilities.map(({ name, bundle }) => ({
+      name,
+      delegable: true as const,
+      ...(bundle
+        && !this.mcpSession?.immediateNames.has(name)
+        && !this.pluginRegistry.immediateCapabilityNames.has(name)
+        ? { deferred: true as const }
+        : {}),
+    }));
+  }
+
+  resolveEffectiveSnapshot(): string {
+    return this.snapshotMode ?? this.activeLimitsConfig.snapshot ?? this.config.snapshot ?? 'noop';
+  }
+
+  validateInitialSnapshot(): void {
+    const initialSnapshot = this.resolveEffectiveSnapshot();
+    if (initialSnapshot !== 'noop' && initialSnapshot !== 'git-shadow' && !this.pluginRegistry.snapshotModes.has(initialSnapshot)) {
+      throw new Error(`--snapshot must be noop, git-shadow, or a plugin-registered snapshot mode (got "${initialSnapshot}")`);
+    }
+  }
+
+  private seedPendingMcpStatuses(): void {
+    if (!this.discoveredEnv) return;
+    this.mcpStatuses = this.discoveredEnv.mcpServers.map(entry => ({
+      name: entry.name,
+      connected: false,
+      toolCount: 0,
+      bundle: entry.config.bundle?.trim() || entry.name,
+      ...(entry.config.description ? { description: entry.config.description } : {}),
+      source: entry.source,
+      enabled: entry.enabled,
+    }));
+  }
+
+  async connectActiveMcp(): Promise<void> {
+    const seq = ++this.mcpConnectSeq;
+    const prevSession = this.mcpSession;
+    this.mcpSession = undefined;
+    await prevSession?.close();
+    if (seq !== this.mcpConnectSeq) return;
+    if (this.explicitConfigPath) {
+      if (this.config.mcpServers && Object.keys(this.config.mcpServers).length) {
+        const next = await connectMcpCapabilities(this.config.mcpServers, { workspace: this.workspace });
+        if (seq !== this.mcpConnectSeq) { await next.close().catch(() => {}); return; }
+        this.mcpSession = next;
+        this.mcpStatuses = this.mcpSession.statuses.map(s => ({ ...s, source: 'config' as const, enabled: true }));
+      } else {
+        this.mcpStatuses = [];
+      }
+    } else if (this.discoveredEnv) {
+      const allServersMap: Record<string, McpServerConfig> = {};
+      for (const entry of this.discoveredEnv.mcpServers) {
+        allServersMap[entry.name] = { ...entry.config, enabled: entry.enabled };
+      }
+      if (Object.keys(allServersMap).length) {
+        const next = await connectMcpCapabilities(allServersMap, { workspace: this.workspace, tolerant: true });
+        if (seq !== this.mcpConnectSeq) { await next.close().catch(() => {}); return; }
+        this.mcpSession = next;
+        this.mcpStatuses = this.mcpSession.statuses.map(stItem => {
+          const meta = this.discoveredEnv!.mcpServers.find(e => e.name === stItem.name);
+          return {
+            ...stItem,
+            source: meta?.source ?? 'global',
+            enabled: meta?.enabled ?? true,
+          };
+        });
+      } else {
+        this.mcpStatuses = [];
+      }
+    } else {
+      this.mcpStatuses = [];
+    }
+  }
+
+  startDeferredMcp(): void {
+    this.seedPendingMcpStatuses();
+    void this.connectActiveMcp()
+      .then(() => { this.notifyResourcesChange(); })
+      .catch(() => { this.notifyResourcesChange(); });
+  }
+
+  buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
+    const snap = this.resolveEffectiveSnapshot();
+    const customSnapshotFactory = this.pluginRegistry.snapshotModes.get(snap);
+    const snapshotAdapter = snap === 'noop'
+      ? undefined
+      : customSnapshotFactory
+        ? customSnapshotFactory(this.workspace, this.config)
+        : createSnapshotAdapter(this.workspace, 'git-shadow', {
+            maxSnapshots: this.activeLimitsConfig.snapshotMaxCount ?? this.config.snapshotMaxCount,
+            exclude: this.activeLimitsConfig.snapshotExclude ?? this.config.snapshotExclude,
+          });
+    const enabledSkills = this.currentSkills.filter(s => s.enabled);
+    const baseCapabilities: Capability[] = [
+      ...createWorkspaceCapabilities({
+        maxOutputChars: this.activeLimitsConfig.maxOutputChars ?? this.config.maxOutputChars,
+        commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
+        tracker: workspaceTracker,
+      }),
+      ...createOrgCapabilities(snapshotAdapter, {
+        tracker: workspaceTracker,
+        commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
+      }),
+      ...(enabledSkills.length ? [createSkillCapability(() => this.currentSkills)] : []),
+      ...(this.mcpSession?.capabilities ?? []),
+      ...this.pluginRegistry.capabilities,
+    ];
+    return baseCapabilities.some(c => Boolean(c.bundle))
+      ? [...baseCapabilities, createDiscoveryCapability()]
+      : baseCapabilities;
+  };
+
+  getPromptSkillCatalog = (): Array<{ name: string; description: string }> =>
+    this.currentSkills
+      .filter(s => s.enabled && !s.disableModelInvocation)
+      .map(s => ({ name: s.name, description: s.description }));
+
+  buildProfileList(): ModelProfileInfo[] {
+    return buildProfileListView({
+      discoveredEnv: this.discoveredEnv,
+      modelConfigs: this.modelConfigs,
+      explicitConfigPath: this.explicitConfigPath,
+      config: this.config,
+    });
+  }
+
+  buildResourceStatus(): ResourceStatusSummary {
+    return buildResourceStatusView({
+      discoveredEnv: this.discoveredEnv,
+      explicitConfigPath: this.explicitConfigPath,
+      pluginLoadDiagnostics: this.pluginLoadDiagnostics,
+      cliPluginPaths: this.cliPluginPaths,
+      mcpStatuses: this.mcpStatuses,
+      currentSkills: this.currentSkills,
+    });
+  }
+
+  async switchModelProfile(profileId: string, options?: { syncAllModels?: boolean }): Promise<ModelProfileInfo> {
+    if (!this.discoveredEnv) throw new Error('Cannot switch model profiles when running with explicit --config');
+    const target = this.discoveredEnv.profiles.find(
+      p => p.id === profileId || p.id.toLowerCase() === profileId.toLowerCase(),
+    );
+    if (!target) {
+      throw new Error(`Unknown model profile "${profileId}". Available: ${this.discoveredEnv.profiles.map(p => p.id).join(', ')}`);
+    }
+    this.discoveredEnv.activeProfile = target;
+    this.config.defaultModel = target.defaultModel;
+    this.modelConfigs = structuredClone(target.models);
+    this.config.models = this.modelConfigs;
+    await this.notifyActiveProfileToPlugins();
+    this.syncAdapterChain();
+    const nextModelHints = buildModelHints(this.modelConfigs) ?? {};
+    const validModels = Object.keys(this.modelConfigs);
+    for (const s of this.sessionManager.values()) {
+      s.telemetry.setPrices(this.modelConfigs);
+      s.runtime.updateConfig({
+        defaultModel: this.config.defaultModel,
+        validModels,
+        modelHints: nextModelHints,
+        limits: this.activeLimitsConfig.limits,
+        ...(options?.syncAllModels ? { syncAllModels: true } : {}),
+      });
+    }
+    this.notifyModelsChange();
+    await saveSettingsPatch(this.discoveredEnv.activeProfileTargetDir, { activeModelProfile: target.id });
+    return this.buildProfileList().find(p => p.id === target.id)!;
+  }
+
+  async getCompactConfig(): Promise<{ global: Required<CompactConfig>; project: CompactConfig; globalFile: string; projectFile: string }> {
+    if (!this.discoveredEnv) throw new Error('Compact settings require directory configuration mode');
+    const { globalDir, projectDir } = this.discoveredEnv;
+    const projectFile = join(projectDir, 'compact.json');
+    return {
+      global: await loadCompact(globalDir, globalDir),
+      globalFile: join(globalDir, 'compact.json'),
+      project: projectDir === globalDir ? {} : await readCompactFile(projectFile),
+      projectFile,
+    };
+  }
+
+  async updateCompactConfig(scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>> {
+    if (!this.discoveredEnv || (scope !== 'global' && scope !== 'project')) {
+      throw new Error('Invalid compact configuration scope');
+    }
+    const { globalDir, projectDir } = this.discoveredEnv;
+    const dir = scope === 'global' ? globalDir : projectDir;
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, 'compact.json'), `${JSON.stringify(parseCompactConfig(value), null, 2)}\n`, 'utf8');
+    this.config.compact = this.discoveredEnv.compact = await loadCompact(globalDir, projectDir);
+    for (const s of this.sessionManager.values()) s.runner.setCompactConfig(this.config.compact);
+    return structuredClone(this.discoveredEnv.compact);
+  }
+
+  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean }): Promise<ClawLimitsConfig> {
+    this.applyLimitsPatch(patch);
+    if (opts?.persist && this.discoveredEnv) {
+      await saveLimitsPatch(this.discoveredEnv.limitsTargetFile, this.activeLimitsConfig);
+    }
+    return structuredClone(this.activeLimitsConfig);
+  }
+
+  async toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, explicitEnabled?: boolean): Promise<boolean> {
+    if (!this.discoveredEnv) throw new Error('Resource toggles require directory configuration mode');
+    const listKey = kind === 'plugin' ? 'disabledPlugins' : kind === 'mcp' ? 'disabledMcp' : 'disabledSkills';
+    const currentDisabled = new Set(this.discoveredEnv.settings[listKey] ?? []);
+    const nextEnabled = explicitEnabled ?? currentDisabled.has(id);
+    if (nextEnabled) currentDisabled.delete(id);
+    else currentDisabled.add(id);
+    const arr = [...currentDisabled];
+    this.discoveredEnv.settings[listKey] = arr;
+    await saveSettingsPatch(this.discoveredEnv.globalDir, { [listKey]: arr });
+    if (kind === 'skill') {
+      for (const s of this.currentSkills) {
+        if (s.name === id || s.name.toLowerCase() === id.toLowerCase()) s.enabled = nextEnabled;
+      }
+      const nextSkillCatalog = this.getPromptSkillCatalog();
+      for (const s of this.sessionManager.values()) {
+        s.runtime.updateConfig({ availableSkills: nextSkillCatalog });
+      }
+    } else if (kind === 'mcp') {
+      for (const m of this.discoveredEnv.mcpServers) {
+        if (m.name === id) m.enabled = nextEnabled;
+      }
+      await this.connectActiveMcp();
+    } else {
+      for (const p of this.discoveredEnv.plugins) {
+        if (p.id === id) p.enabled = nextEnabled;
+      }
+      await this.loadActivePlugins(true);
+      this.syncAdapterChain();
+    }
+    this.notifyResourcesChange();
+    return nextEnabled;
+  }
+
+  async reloadResources(): Promise<ResourceStatusSummary> {
+    await loadDotEnvFile(resolve(this.workspace, '.env'));
+    if (!this.explicitConfigPath) {
+      await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
+      this.discoveredEnv = await loadClawEnvironment({
+        workspace: this.workspace,
+        requestedProfileId: this.discoveredEnv?.activeProfile?.id,
+        scaffold: false,
+      });
+      this.currentSkills = this.discoveredEnv.skills;
+      this.activeLimitsConfig = this.discoveredEnv.limitsConfig;
+      Object.assign(this.config, this.activeLimitsConfig);
+      this.config.compact = this.discoveredEnv.compact;
+      if (this.discoveredEnv.activeProfile) {
+        this.config.defaultModel = this.discoveredEnv.activeProfile.defaultModel;
+        this.modelConfigs = structuredClone(this.discoveredEnv.activeProfile.models);
+        this.config.models = this.modelConfigs;
+        this.notifyModelsChange();
+      }
+      await this.loadActivePlugins(true);
+      await this.notifyActiveProfileToPlugins();
+      this.syncAdapterChain();
+      await this.connectActiveMcp();
+      this.notifyModelsChange();
+      const nextModelHints = buildModelHints(this.modelConfigs) ?? {};
+      const nextSkillCatalog = this.getPromptSkillCatalog();
+      const validModels = Object.keys(this.modelConfigs);
+      for (const s of this.sessionManager.values()) {
+        s.runner.setCompactConfig(this.config.compact);
+        s.runner.setMaxSteps(this.activeLimitsConfig.maxSteps ?? 0);
+        s.telemetry.setPrices(this.modelConfigs);
+        s.runtime.updateConfig({
+          defaultModel: this.config.defaultModel,
+          validModels,
+          modelHints: nextModelHints,
+          availableSkills: nextSkillCatalog,
+          limits: this.activeLimitsConfig.limits,
+        });
+      }
+    } else {
+      await this.loadActivePlugins(true);
+      this.syncAdapterChain();
+    }
+    this.notifyResourcesChange();
+    return this.buildResourceStatus();
+  }
+
+  async expandSkillCommand(skillName: string, taskText?: string): Promise<string> {
+    const match = this.currentSkills.find(s => s.enabled && s.name.toLowerCase() === skillName.toLowerCase());
+    if (!match) {
+      const names = this.currentSkills.map(s => s.name).join(', ') || '(none)';
+      throw new Error(`Unknown skill "${skillName}". Installed skills: ${names}`);
+    }
+    return formatSkillUserPrompt(match, taskText);
+  }
+
+  async runPluginCommand(name: string, cmdArgs: string, notify: (text: string) => void): Promise<string | void> {
+    const found = this.pluginRegistry.commands.find(
+      c => c.name.toLowerCase() === name.toLowerCase() || c.aliases?.some(a => a.toLowerCase() === name.toLowerCase()),
+    );
+    if (!found) {
+      throw new Error(`Unknown plugin command "/${name}"`);
+    }
+    return found.execute(cmdArgs, {
+      workspace: this.workspace,
+      activeProfileId: this.discoveredEnv?.activeProfile?.id,
+      getLimits: () => structuredClone(this.activeLimitsConfig),
+      setLimits: this.applyLimitsPatch,
+      loadLimitsFile,
+      notify,
+    });
+  }
+
+  async shutdown(): Promise<void> {
+    this.mcpConnectSeq++;
+    await this.mcpConnectPromise?.catch(() => {});
+    await this.mcpSession?.close().catch(() => {});
+    await this.pluginRegistry.dispose().catch(() => {});
+  }
+}

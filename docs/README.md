@@ -17,6 +17,7 @@
 | CLI、配置与构建分发 | [reference/CLI_CONFIG.md](reference/CLI_CONFIG.md) | 子命令、退出码、双层配置目录与单文件 `--config` |
 | 事件流、账本与轨迹诊断 | [reference/TELEMETRY_TRACE.md](reference/TELEMETRY_TRACE.md) | `.clawminions/runs/`、`RuntimeEvent`、`LedgerSummary`、`trace` |
 | 插件、MCP 与 Skill 扩展 | [reference/PLUGINS_EXTENSIONS.md](reference/PLUGINS_EXTENSIONS.md) | `ClawPluginAPI`、MCP 桥接、`SKILL.md` |
-| 测试覆盖与验证命令 | [reference/TESTING.md](reference/TESTING.md) | 155 项单元测 + 3 项桌面桥接测与校验脚本 |
+| 测试覆盖与验证命令 | [reference/TESTING.md](reference/TESTING.md) | 234 项单元测 + 30 项桌面桥接 + 17 项移动端单测 + 18 项桌面 E2E 与校验脚本 |
 | 离线机制演示 | [../experiments/README.md](../experiments/README.md) | `npm run demo` 确定性离线夹具 |
 | 桌面端使用与打包 | [../desktop/README.md](../desktop/README.md) | React 19 前端、NDJSON 桥接与打包命令 |
+| 移动端结构与构建 | [../mobile/README.md](../mobile/README.md) | Capacitor 7 + React 19 局域网移动端与 Android 构建 |

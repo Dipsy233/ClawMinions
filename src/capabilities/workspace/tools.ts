@@ -52,9 +52,11 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       force: { type: 'boolean', description: 'Return full lines even if unchanged since your earlier read.' },
     }, ['path'], async (args, ctx) => {
       const rawPath = textArg(args, 'path');
-      const start = integer(args.startLine, 1, 'startLine');
-      const end = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
-      if (end < start) throw new Error('endLine must be >= startLine');
+      const rawStart = integer(args.startLine, 1, 'startLine');
+      const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+      const rangeSwapped = rawEnd < rawStart;
+      const start = rangeSwapped ? rawEnd : rawStart;
+      const end = rangeSwapped ? rawStart : rawEnd;
       const prepared = await prepareTrackedRead(ctx.workspace, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
       const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
       if (args.force !== true) {
@@ -68,6 +70,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
             content: '[Unchanged since your earlier read; pass force:true to re-read full text.]',
             truncated: false,
             unchanged: true,
+            ...(rangeSwapped ? { rangeSwapped: true } : {}),
           };
         }
       }
@@ -76,7 +79,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       tracker.recordRead(slice.resolvedPath, ctx.minionId, digest);
       tracker.recordReadSlice(slice.resolvedPath, ctx.minionId, start, end, slice.endLine, digest, slice.truncated);
       const { resolvedPath: _resolved, ...result } = slice;
-      return result;
+      return rangeSwapped ? { ...result, rangeSwapped: true } : result;
     }, true),
     make('write', 'write', 'Write UTF-8 file at a relative workspace path (creates parent dirs, replaces content).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);

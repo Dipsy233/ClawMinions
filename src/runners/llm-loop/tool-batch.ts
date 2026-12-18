@@ -1,0 +1,266 @@
+import type {
+  ChatMessage, JsonObject, ModelErrorKind, RunnerContext, RunnerErrorKind, RuntimeEvent, ToolCall, Usage,
+} from '../../core/types/index.js';
+import {
+  REPEAT_NOTE, WIRE_FOLD_MIN_TOOL_CHARS, argumentsObject, callKey, errorText, formatToolResultPreview,
+  shellPreview, toolText,
+} from './wire.js';
+
+const READ_ONLY_CAPS = new Set([
+  'read', 'ls', 'search', 'members', 'diff',
+  'workspace.read', 'workspace.list', 'workspace.search', 'org.list', 'org.diff',
+]);
+
+export function addRunnerUsage(target: Usage, delta?: Usage): void {
+  if (!delta) return;
+  target.inputTokens += delta.inputTokens;
+  target.outputTokens += delta.outputTokens;
+  target.totalTokens += delta.totalTokens;
+  if (delta.cachedInputTokens !== undefined) {
+    target.cachedInputTokens = (target.cachedInputTokens ?? 0) + delta.cachedInputTokens;
+  }
+  if (delta.cacheWriteInputTokens !== undefined) {
+    target.cacheWriteInputTokens = (target.cacheWriteInputTokens ?? 0) + delta.cacheWriteInputTokens;
+  }
+  if (delta.reasoningTokens !== undefined) {
+    target.reasoningTokens = (target.reasoningTokens ?? 0) + delta.reasoningTokens;
+  }
+}
+
+/** Remove any trailing assistant message whose toolCalls lack matching tool responses. */
+export function stripDanglingToolCalls(messages: ChatMessage[]): void {
+  while (messages.length > 0) {
+    let i = messages.length - 1;
+    const responded = new Set<string>();
+    while (i >= 0 && messages[i]!.role === 'tool') {
+      const id = messages[i]!.toolCallId;
+      if (id) responded.add(id);
+      i--;
+    }
+    const anchor = i >= 0 ? messages[i]! : undefined;
+    if (anchor?.role === 'assistant' && anchor.toolCalls?.length) {
+      const complete = anchor.toolCalls.every(call => responded.has(call.id));
+      if (!complete) {
+        messages.length = i;
+        continue;
+      }
+    }
+    break;
+  }
+}
+
+export interface ClassifiedModelError {
+  message: string;
+  usage?: Usage;
+  requestBytes?: number;
+  attempts?: number;
+  code?: string;
+  status?: number;
+  kind: ModelErrorKind;
+  runnerErrorKind: RunnerErrorKind;
+}
+
+export function classifyModelError(error: unknown): ClassifiedModelError {
+  const message = errorText(error);
+  const meta = (error && typeof error === 'object')
+    ? error as { usage?: Usage; requestBytes?: number; attempts?: number; code?: string; kind?: ModelErrorKind; status?: number }
+    : {};
+  const kind: ModelErrorKind = meta.kind
+    ?? (meta.code === 'length' || /finish_reason=length/i.test(message)
+      ? 'length'
+      : /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|exceeds the maximum number of tokens/i.test(message)
+        ? 'context_length'
+        : /credential|api.?key|unauthorized/i.test(message)
+          ? 'auth'
+          : /insufficient_quota|quota|billing/i.test(message)
+            ? 'quota'
+            : /stream stalled/i.test(message)
+              ? 'stream_idle'
+              : /timed? ?out/i.test(message)
+                ? 'timeout'
+                : /429|rate.?limit/i.test(message)
+                  ? 'rate_limit'
+                  : 'upstream');
+  const runnerErrorKind: RunnerErrorKind = (kind === 'auth' || kind === 'quota')
+    ? 'global_config'
+    : (kind === 'context_length' || kind === 'length' || (meta.status !== undefined && meta.status >= 400 && meta.status < 500 && meta.status !== 408 && meta.status !== 409 && meta.status !== 425 && meta.status !== 429))
+      ? 'task_blocked'
+      : 'transient_infra';
+  return {
+    message,
+    usage: meta.usage,
+    requestBytes: meta.requestBytes,
+    attempts: meta.attempts,
+    code: meta.code,
+    status: meta.status,
+    kind,
+    runnerErrorKind,
+  };
+}
+
+async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  if (items.length <= concurrency) return Promise.all(items.map(fn));
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const worker = async (): Promise<void> => {
+    while (nextIndex < items.length) {
+      const idx = nextIndex++;
+      results[idx] = await fn(items[idx]!);
+    }
+  };
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  return results;
+}
+
+export interface ToolBatchState {
+  history: ChatMessage[];
+  seen: Map<string, { content: string; index: number }>;
+  previews: Map<number, { original?: number; length: number; text: string }>;
+  toolErrorStreak: Map<string, number>;
+}
+
+export interface ToolBatchSummary {
+  progressed: boolean;
+  stepExecuted: number;
+  stepSucceeded: boolean;
+}
+
+/**
+ * Execute one assistant turn's tool calls: contiguous read-only calls run concurrently
+ * (up to maxReadConcurrency), while mutating calls act as ordered barriers.
+ * Even on abort, every already-issued call receives a paired tool result in order.
+ */
+export async function executeToolBatch(
+  calls: ToolCall[],
+  context: RunnerContext,
+  emit: (event: RuntimeEvent) => void,
+  state: ToolBatchState,
+  maxReadConcurrency: number,
+): Promise<ToolBatchSummary> {
+  type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string };
+  let progressed = false;
+  let stepExecuted = 0;
+  let stepSucceeded = false;
+
+  const executeCall = async (call: ToolCall): Promise<Outcome> => {
+    if (context.signal.aborted) {
+      emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
+      return {
+        call,
+        content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }),
+        skipped: true,
+        failed: false,
+      };
+    }
+    const toolStarted = performance.now();
+    const argPreview = call.arguments.slice(0, 1200);
+    try {
+      if (!context.capabilities.some(capability => capability.name === call.name)) {
+        const available = context.capabilities.map(c => c.name).join(', ');
+        throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
+      }
+      let jsonRepaired = false;
+      const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
+      let target: string | undefined;
+      for (const key of ['path', 'command', 'targetId', 'member', 'to', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
+        const val = parsedArgs[key];
+        if (typeof val === 'string' && val.trim()) {
+          const range = key === 'path' && typeof parsedArgs.startLine === 'number'
+            ? `:${parsedArgs.startLine}${typeof parsedArgs.endLine === 'number' ? `-${parsedArgs.endLine}` : ''}`
+            : '';
+          target = `${val.trim()}${range}`.slice(0, 120);
+          break;
+        }
+        if (key === 'to' && Array.isArray(val) && val.length) {
+          target = val.map(v => String(v)).join(',').slice(0, 120);
+          break;
+        }
+      }
+      emit({
+        type: 'tool.start',
+        data: {
+          name: call.name,
+          toolCallId: call.id,
+          arguments: argPreview,
+          ...(target ? { target } : {}),
+        },
+      });
+      const value = await context.invoke(call.name, parsedArgs);
+      const content = toolText(value);
+      const exitCode = (call.name === 'shell' || call.name === 'workspace.shell') && value && typeof value === 'object' && typeof (value as JsonObject).exitCode === 'number'
+        ? (value as JsonObject).exitCode as number
+        : undefined;
+      emit({
+        type: 'tool.complete',
+        durationMs: performance.now() - toolStarted,
+        data: {
+          name: call.name,
+          toolCallId: call.id,
+          arguments: argPreview,
+          resultPreview: formatToolResultPreview(call.name, value, content),
+          ...(exitCode !== undefined ? { exitCode } : {}),
+          ...(target ? { target } : {}),
+          ...(jsonRepaired ? { jsonRepaired: true } : {}),
+        },
+      });
+      const preview = (call.name === 'shell' || call.name === 'workspace.shell') && context.budgetStatus?.() ? shellPreview(value) : undefined;
+      return { call, content, skipped: false, failed: false, preview };
+    } catch (error) {
+      const content = toolText({ error: errorText(error), tool: call.name });
+      emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
+      return { call, content, skipped: false, failed: true };
+    }
+  };
+
+  const recordOutcome = (outcome: Outcome): void => {
+    if (outcome.skipped) {
+      state.history.push({ role: 'tool', content: outcome.content, toolCallId: outcome.call.id });
+      return;
+    }
+    stepExecuted++;
+    const key = callKey(outcome.call);
+    const previous = state.seen.get(key);
+    const repeated = previous?.content === outcome.content;
+    if (!repeated) {
+      state.seen.set(key, { content: outcome.content, index: state.history.length });
+    } else if (!outcome.failed && READ_ONLY_CAPS.has(outcome.call.name)
+      && outcome.call.name !== 'read' && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
+      // All calls still execute. Only omit identical large read results on the wire.
+      const text = `[Identical result to ${state.history[previous.index]!.toolCallId}]`;
+      state.previews.set(state.history.length, { original: previous.index, length: outcome.content.length, text });
+    }
+    if (outcome.preview && outcome.preview.length < outcome.content.length) {
+      state.previews.set(state.history.length, { length: outcome.content.length, text: outcome.preview });
+    }
+    if (!repeated) progressed = true;
+    let note = repeated ? REPEAT_NOTE : '';
+    if (outcome.failed) {
+      const streak = (state.toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
+      state.toolErrorStreak.set(outcome.call.name, streak);
+      if (!repeated && streak >= 2) {
+        note = `\n[Runtime: ${outcome.call.name} failed ${streak} times in a row. Re-read the target range/context or change approach instead of repeating similar failing calls.]`;
+      }
+    } else {
+      stepSucceeded = true;
+      state.toolErrorStreak.delete(outcome.call.name);
+    }
+    state.history.push({ role: 'tool', content: outcome.content + note, toolCallId: outcome.call.id });
+  };
+
+  for (let i = 0; i < calls.length; ) {
+    if (!context.signal.aborted && READ_ONLY_CAPS.has(calls[i]!.name)) {
+      let j = i + 1;
+      while (j < calls.length && READ_ONLY_CAPS.has(calls[j]!.name)) j++;
+      if (j - i > 1) {
+        const outcomes = await runBounded(calls.slice(i, j), maxReadConcurrency, executeCall);
+        for (const outcome of outcomes) recordOutcome(outcome);
+        i = j;
+        continue;
+      }
+    }
+    recordOutcome(await executeCall(calls[i]!));
+    i++;
+  }
+
+  return { progressed, stepExecuted, stepSucceeded };
+}

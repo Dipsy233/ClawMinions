@@ -1,6 +1,6 @@
 # 模型适配与 LLM 执行器参考
 
-实现：[`src/adapters/llm/index.ts`](../../src/adapters/llm/index.ts)、[`src/adapters/llm/protocols/`](../../src/adapters/llm/protocols/index.ts)、[`src/runners/llm-loop/index.ts`](../../src/runners/llm-loop/index.ts)（`runner.ts`/`prompt.ts`/`wire.ts`/`compact.ts`）。接口类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
+实现：[`src/adapters/llm/index.ts`](../../src/adapters/llm/index.ts)、[`src/adapters/llm/protocols/`](../../src/adapters/llm/protocols/index.ts)、[`src/runners/llm-loop/index.ts`](../../src/runners/llm-loop/index.ts)（`runner.ts` / `tool-batch.ts` / `prompt.ts` / `wire.ts` / `compact.ts` / `stream.ts`）。接口类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
 
 ---
 
@@ -22,7 +22,7 @@
 | `google-gemini` | `googlegemini`, `google-generative-ai`, `gemini`, `google` | `https://generativelanguage.googleapis.com/v1beta` | 补 `/models/<id>:streamGenerateContent?alt=sse`（非流式 `:generateContent`）；剥离 Schema `$schema`/`additionalProperties`；重放 `thought` 与 `thoughtSignature` |
 
 - **凭据与头**：优先 `apiKey`，为空或省略时读 `process.env[apiKeyEnv]`（不默认读 `OPENAI_API_KEY`）；自定义 `headers` 按 key 优先覆盖默认鉴权头（`Bearer` / `x-api-key` / `x-goog-api-key`）。`redactSecrets` 自动脱敏错误信息中的密钥。
-- **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
+- **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`，遵循 `Retry-After` 且封顶 `maxRetryDelayMs`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
 - **流结束校验**：SSE 提前 EOF（已有增量但没有协议完成状态）按可重试连接错误处理，不返回半截响应。Chat 接受 `finish_reason` 或 `[DONE]`；Anthropic 要求 `message_stop`；Responses 要求 `response.completed` / `response.done` / `response.incomplete`；Gemini 接受 `finishReason` 或 prompt 拦截反馈，不要求 `[DONE]`。已完成的限长/安全拦截响应继续交给各协议解析器处理；流读取结束或解析失败会取消响应 reader。
 - **Wire 工具名与云端用量**：满足 `/^[a-zA-Z0-9_-]{1,64}$/` 原样发送；含 `.` 等字符先转为 `__` 短名，碰撞或超长回退 `claw_<sha256前56位>`。用量按云端返回严格归一化（`Anthropic` 自动合入缓存读写 token 到 `inputTokens`；未返回缓存字段则 `cachedInputTokens` 保持 `undefined`）。
 
@@ -36,7 +36,7 @@
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态（`acceptanceGate` 虽在签名中但由 `buildStepContext` 处理，不进 `messages[0]`）。
    - `buildStepContext` / `attachStepContext` 仅在 `projectHistory()` 之后附加到本次请求的临时 wire 尾消息，**严禁回写持久化 `history`**；仅在变化时追加门禁变更、一次性 `workspaceOverview`、按角色裁剪的团队状态（去瞬态 `queued` 噪声）、阈值化硬配额（`concurrencyScope === 'request'` 时不再向模型暴露底层并发队列细节）与低预算警告；中途 `drainMessages()` 不破坏同 wake 推理签名重放边界。
 2. **折叠与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存。同 wake 重复只读大结果以原调用 ID 引用精简；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。
-3. **有界只读并发 + 写屏障**：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回。每步后调 `checkpoint()`。
+3. **有界只读并发 + 写屏障**（`tool-batch.ts`）：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回，同时负责重复只读调用折叠、工具错误分类与异常中断时悬空 `toolCalls` 剥离。每步后调 `checkpoint()`。
 4. **流式与自愈保护**：
    - 发 `ephemeral: true` 的 `model.start` / `model.delta`（普通与 Compact 请求共用 75ms / 240 字符节流）、`tool.start`、`tool.complete`/`tool.error`/`tool.skipped`。
    - 原生 `JSON.parse` 失败先由 `repairJsonArguments` 修复；非取消异常返回 `{ history, usage, text?, error }` 而非抛出；单次 `length` 截断先注一次分块重试自愈提示；单结果超 `32,000` 字符取头尾各 `16,000`；连续重复停滞达 `maxStalledSteps` 报 `runner.yield('stalled')`；连续全报错达 `maxConsecutiveErrorSteps`（默认 `max(maxStalledSteps + 1, 4)`）报 `error_loop`；合作式取消后仍补全未执行工具的 `tool.skipped` 与错误 tool result 保持历史合法配对。

@@ -21,6 +21,7 @@ export const DESKTOP_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
   { name: 'budget', aliases: ['limits'], argHint: '[tokens|preset|save]', desc: '调整 Token 预算、并发上限与快照模式', hasOptions: true },
   { name: 'new', argHint: '[goal]', desc: '开启全新会话（可附带目标直接启动）' },
   { name: 'resume', argHint: '[runId]', desc: '恢复当前工作区历史运行', hasOptions: true },
+  { name: 'retry', argHint: '[@成员]', desc: '不发新消息，原地重试异常/已暂停成员的上一次唤醒', hasOptions: true },
   { name: 'stop', desc: '合作式停止当前正在执行的任务' },
   { name: 'workspace', aliases: ['ws'], desc: '弹出目录选择器切换本地工作区' },
   { name: 'sessions', desc: '展开 / 收起左侧按目录分组的会话栏' },
@@ -76,6 +77,21 @@ function buildDynamicOptions(cmdName: string, ctx: SlashSuggestionContext): Slas
       badge: p.source === 'project' ? '项目' : p.source === 'global' ? '全局' : '单文件',
       current: p.active,
     }));
+  }
+
+  if (cmdName === 'retry') {
+    const memberOpts: SlashSuggestion[] = (ctx.members ?? [])
+      .filter((m) => m.status !== 'retired')
+      .map((m) => ({
+        value: `/retry @${m.name}`,
+        label: `@${m.name}`,
+        desc: `原地重试 ${m.name} (${m.id}) 上一次中断或失败的唤醒`,
+        badge: m.status === 'failed' ? '异常' : '成员',
+      }));
+    return [
+      { value: '/retry', label: '(当前异常/聚焦成员)', desc: '原地重试当前异常或聚焦成员（不注入新消息）', badge: '默认' },
+      ...memberOpts,
+    ];
   }
 
   if (cmdName === 'compact') {

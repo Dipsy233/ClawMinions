@@ -2,64 +2,31 @@ import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  CapabilityDefinition, ChatMessage, CompactRunContext, CompactRunResult, JsonObject, ModelAdapter, ModelErrorKind,
-  Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  ChatMessage, CompactRunContext, CompactRunResult, ModelAdapter, Runner, RunnerContext, RunnerErrorKind,
+  RunnerResult, RuntimeEvent, Usage,
 } from '../../core/types/index.js';
 import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
-  REPEAT_NOTE, WIRE_FOLD_MIN_TOOL_CHARS, WIRE_FOLD_THRESHOLD_CHARS, argumentsObject, callKey, compactWireHistory,
-  copyMessage, errorText, formatToolResultPreview, messageWireChars, shellPreview, shortCacheKey, toolText,
+  WIRE_FOLD_THRESHOLD_CHARS, compactWireHistory, copyMessage, messageWireChars, shortCacheKey,
 } from './wire.js';
+import {
+  addRunnerUsage, classifyModelError, executeToolBatch, stripDanglingToolCalls,
+} from './tool-batch.js';
 
 export interface LlmRunnerOptions {
+  /** Per-minion context compaction policy (enabled by default). */
   compact?: CompactConfig;
-  /** Model requests per wake. Default 0 (unlimited; >= 1 caps steps per wake). */
+  /** Maximum model/tool steps per wake; 0 (default) means unlimited. */
   maxSteps?: number;
-  /** Consecutive steps whose calls all repeat an earlier call with an identical result before the wake pauses. Default 3 (0 disables). */
+  /** Consecutive no-progress steps before yielding a wake so a stuck minion stops burning tokens. Default 3; 0 disables. */
   maxStalledSteps?: number;
-  /** Consecutive steps where every executed tool call errored before the wake pauses. Default max(maxStalledSteps + 1, 4) (0 disables). */
+  /** Consecutive steps where every tool call failed before yielding a wake. Default 4 (or maxStalledSteps + 1); 0 disables. */
   maxConsecutiveErrorSteps?: number;
   /** Max concurrent executions within a contiguous read-only tool batch. Default 8. */
   maxReadConcurrency?: number;
 }
 
-async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>): Promise<R[]> {
-  if (items.length <= concurrency) return Promise.all(items.map(fn));
-  const results = new Array<R>(items.length);
-  let nextIndex = 0;
-  const worker = async (): Promise<void> => {
-    while (nextIndex < items.length) {
-      const idx = nextIndex++;
-      results[idx] = await fn(items[idx]!);
-    }
-  };
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
-  return results;
-}
-
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
-/** Remove any trailing assistant message whose toolCalls lack matching tool responses. */
-function stripDanglingToolCalls(messages: ChatMessage[]): void {
-  while (messages.length > 0) {
-    let i = messages.length - 1;
-    const responded = new Set<string>();
-    while (i >= 0 && messages[i]!.role === 'tool') {
-      const id = messages[i]!.toolCallId;
-      if (id) responded.add(id);
-      i--;
-    }
-    const anchor = i >= 0 ? messages[i]! : undefined;
-    if (anchor?.role === 'assistant' && anchor.toolCalls?.length) {
-      const complete = anchor.toolCalls.every(call => responded.has(call.id));
-      if (!complete) {
-        messages.length = i;
-        continue;
-      }
-    }
-    break;
-  }
-}
-
 export class LlmRunner implements Runner {
   private compactConfig: Required<CompactConfig>;
   /** A running wake keeps its current policy. */
@@ -91,6 +58,7 @@ export class LlmRunner implements Runner {
     this.maxConsecutiveErrorSteps = errorLimit;
     this.maxReadConcurrency = maxReadConcurrency;
   }
+
   async compact(context: CompactRunContext): Promise<CompactRunResult> {
     const history = context.minion.history.map(copyMessage);
     const savedCompact = context.minion.compact;
@@ -109,15 +77,7 @@ export class LlmRunner implements Runner {
       return { compact: currentCompact ?? null, applied: false, before, after: before, reason: 'nothing_to_compact' };
     }
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-    const accumulateUsage = (delta?: Usage): void => {
-      if (!delta) return;
-      usage.inputTokens += delta.inputTokens;
-      usage.outputTokens += delta.outputTokens;
-      usage.totalTokens += delta.totalTokens;
-      for (const key of ['cachedInputTokens', 'cacheWriteInputTokens', 'reasoningTokens'] as const) {
-        if (typeof delta[key] === 'number') usage[key] = (usage[key] ?? 0) + delta[key]!;
-      }
-    };
+    const accumulateUsage = (delta?: Usage): void => addRunnerUsage(usage, delta);
     const emit = (event: RuntimeEvent): void => context.emit({
       minionId: context.minion.id, model, ...event,
     });
@@ -172,9 +132,9 @@ export class LlmRunner implements Runner {
       if (context.signal.aborted) stripDanglingToolCalls(history);
       return {
         history,
-        ...(compactResult() !== undefined ? { compact: compactResult() } : {}),
+        compact: compactResult(),
+        text,
         usage,
-        ...(text === undefined ? {} : { text }),
         ...(error === undefined ? {} : { error }),
         ...(error !== undefined && errorKind !== undefined ? { errorKind } : {}),
         ...(yieldReason === undefined ? {} : { yieldReason }),
@@ -202,21 +162,9 @@ export class LlmRunner implements Runner {
     let overviewSent = !isFreshHistory || !context.workspaceOverview?.trim();
     appendMessages(context.messages);
 
-    const accumulateUsage = (delta: Usage): void => {
-      usage.inputTokens += delta.inputTokens;
-      usage.outputTokens += delta.outputTokens;
-      usage.totalTokens += delta.totalTokens;
-      if (delta.cachedInputTokens !== undefined) {
-        usage.cachedInputTokens = (usage.cachedInputTokens ?? 0) + delta.cachedInputTokens;
-      }
-      if (delta.cacheWriteInputTokens !== undefined) {
-        usage.cacheWriteInputTokens = (usage.cacheWriteInputTokens ?? 0) + delta.cacheWriteInputTokens;
-      }
-      if (delta.reasoningTokens !== undefined) {
-        usage.reasoningTokens = (usage.reasoningTokens ?? 0) + delta.reasoningTokens;
-      }
-    };
+    const accumulateUsage = (delta?: Usage): void => addRunnerUsage(usage, delta);
     const seen = new Map<string, { content: string; index: number }>();
+    // Budget-sensitive output projection stays off persisted history so cached prefixes never shift mid-wake.
     const previews = new Map<number, { original?: number; length: number; text: string }>();
     const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
       const start = compact?.end ?? 0;
@@ -241,44 +189,35 @@ export class LlmRunner implements Runner {
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
     let forceAggressiveFold = false;
-    let overflowError: string | undefined;
     let compactBlocked = false;
+    let overflowError: string | undefined;
     let refreshStatus = false;
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; step++) {
       if (context.signal.aborted) return result();
-      const pause = context.yieldRequested?.();
-      if (pause) {
-        emit({ type: 'runner.yield', data: { reason: pause, steps: step } });
-        return result();
+      const yieldReason = context.yieldRequested?.();
+      if (yieldReason) {
+        emit({ type: 'runner.yield', data: { reason: yieldReason, steps: step } });
+        return result(undefined, yieldReason);
       }
       if (step > 0) {
-        const extra = context.drainMessages?.() ?? [];
-        if (extra.length) { appendMessages(extra); stalled = 0; consecutiveErrorSteps = 0; consecutiveTruncations = 0; toolErrorStreak.clear(); }
+        const incoming = context.drainMessages?.() ?? [];
+        if (incoming.length) {
+          appendMessages(incoming);
+          stalled = 0;
+          consecutiveErrorSteps = 0;
+          consecutiveTruncations = 0;
+          toolErrorStreak.clear();
+        }
       }
+      const model = context.minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
       const capabilities = context.capabilities;
-      const isCoordinator = capabilities.some(c =>
-        c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'wait' || c.name === 'configure' || c.name === 'retire'
-        || c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
-      );
+      const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
+      const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const hasDelivery = Boolean(context.minion.contacts?.includes('user'))
         || capabilities.some(c => c.name === 'org.complete');
-      const system: ChatMessage = {
-        role: 'system',
-        content: buildSystemPrompt({
-          minion: context.minion,
-          managerName: context.managerName,
-          workspace: context.workspace,
-          capabilities,
-          availableModels: context.availableModels,
-          modelHints: context.modelHints,
-          deferredBundles: context.deferredBundles,
-          availableSkills: context.availableSkills,
-          acceptanceGate: pinnedGate,
-          agentsInstructions: context.agentsInstructions,
-        }),
-      };
+      const system = buildSystemPrompt({ ...context, capabilities, acceptanceGate: pinnedGate });
       let gateUpdate: string | undefined;
       if (hasDelivery) {
         const currentGateLine = formatAcceptanceGate(context.acceptanceGate) ?? '';
@@ -291,6 +230,10 @@ export class LlmRunner implements Runner {
       refreshStatus = false;
       const workspaceOverview = !overviewSent ? context.workspaceOverview : undefined;
       if (workspaceOverview) overviewSent = true;
+      const isCoordinator = capabilities.some(c =>
+        c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
+        || c.name === 'configure' || c.name === 'org.configure',
+      );
       const stepContext = buildStepContext(
         {
           capabilities,
@@ -323,18 +266,17 @@ export class LlmRunner implements Runner {
         },
         { step, maxSteps: this.maxSteps },
       );
-      const model = context.minion.model;
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
       const wireMessages = attachStepContext(wireHistory, stepContext);
-      const messages = [system, ...wireMessages];
+      const messages: ChatMessage[] = [{ role: 'system', content: system }, ...wireMessages];
       const manualCompact = context.compactRequested?.() === true;
       const byCount = maxRequests > 0 && requests >= maxRequests;
       const canSummarize = manualCompact
         || (enabled && !compactBlocked && context.yieldRequested?.() !== 'maxTokens' && (this.maxSteps === 0 || step + 1 < this.maxSteps));
       if (canSummarize && (manualCompact || ctxWin || byCount || forceAggressiveFold)) {
-        const fixed = messageTokens([system]) + textTokens(JSON.stringify(capabilities));
+        const fixed = messageTokens([{ role: 'system', content: system }]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(wireMessages);
         const window = ctxWin ?? Math.max(before, 32_000);
         const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
@@ -358,6 +300,7 @@ export class LlmRunner implements Runner {
               compact = candidate;
               requests = 0;
               prefix = candidatePrefix;
+              forceAggressiveFold = false;
               refreshStatus = true;
               overflowError = undefined;
               lastTeamKey = lastWaitersKey = '';
@@ -365,15 +308,14 @@ export class LlmRunner implements Runner {
               context.checkpoint?.(history, text, compact);
             }
           }
+          const compactReason = manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold';
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
-            data: { before, after, end: plan.end, applied, reason: manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold' } });
+            data: { before, after, end: plan.end, applied, reason: compactReason } });
           // Count this request as a step. Recheck cancellation, budget, mail and live configuration.
           continue;
         }
       }
       if (overflowError) return result(overflowError, undefined, 'task_blocked');
-      const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
-      const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
       const requestId = `${context.minion.id}:s${step + 1}:${Math.round(modelStarted)}`;
       const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
@@ -389,55 +331,35 @@ export class LlmRunner implements Runner {
         });
       } catch (error) {
         flushDelta();
-        const msg = errorText(error);
-        const meta = (error && typeof error === 'object')
-          ? error as { usage?: Usage; requestBytes?: number; attempts?: number; code?: string; kind?: ModelErrorKind; status?: number }
-          : {};
-        const inferredKind: ModelErrorKind = meta.kind
-          ?? (meta.code === 'length' || /finish_reason=length/i.test(msg)
-            ? 'length'
-            : /context.?length.?exceeded|maximum context length|prompt is too long|too many tokens|exceeds the maximum number of tokens/i.test(msg)
-              ? 'context_length'
-              : /credential|api.?key|unauthorized/i.test(msg)
-                ? 'auth'
-                : /insufficient_quota|quota|billing/i.test(msg)
-                  ? 'quota'
-                  : /stream stalled/i.test(msg)
-                    ? 'stream_idle'
-                    : /timed? ?out/i.test(msg)
-                      ? 'timeout'
-                      : /429|rate.?limit/i.test(msg)
-                        ? 'rate_limit'
-                        : 'upstream');
-        if (meta.usage) accumulateUsage(meta.usage);
+        const classified = classifyModelError(error);
+        if (classified.usage) accumulateUsage(classified.usage);
         emit({
           type: 'model.error',
           model,
           durationMs: performance.now() - modelStarted,
-          ...(meta.usage ? { usage: meta.usage } : {}),
+          ...(classified.usage ? { usage: classified.usage } : {}),
           data: {
             requestId,
-            error: msg,
-            kind: inferredKind,
+            error: classified.message,
+            kind: classified.kind,
             aborted: context.signal.aborted,
-            ...(meta.status === undefined ? {} : { status: meta.status }),
-            ...(meta.requestBytes === undefined ? {} : { requestBytes: meta.requestBytes }),
-            ...(meta.attempts === undefined ? {} : { attempts: meta.attempts }),
+            ...(classified.status === undefined ? {} : { status: classified.status }),
+            ...(classified.requestBytes === undefined ? {} : { requestBytes: classified.requestBytes }),
+            ...(classified.attempts === undefined ? {} : { attempts: classified.attempts }),
           },
         });
         if (context.signal.aborted) return result();
         const hasMoreSteps = this.maxSteps === 0 || step + 1 < this.maxSteps;
-        if (inferredKind === 'context_length' && !forceAggressiveFold && hasMoreSteps) {
+        if (classified.kind === 'context_length' && !forceAggressiveFold && hasMoreSteps) {
           // Retrying an identical oversized request only consumes another step.
           const smaller = projectHistory(true, foldThreshold);
           const chars = (items: ChatMessage[]) => items.reduce((sum, item) => sum + messageWireChars(item), 0);
-          if (chars(smaller) >= chars(wireHistory)) overflowError = msg;
+          if (chars(smaller) >= chars(wireHistory)) overflowError = classified.message;
           forceAggressiveFold = true;
           consecutiveErrorSteps++;
           continue;
         }
-        const isLengthTruncated = inferredKind === 'length';
-        if (isLengthTruncated && consecutiveTruncations === 0 && hasMoreSteps) {
+        if (classified.kind === 'length' && consecutiveTruncations === 0 && hasMoreSteps) {
           consecutiveTruncations++;
           consecutiveErrorSteps++;
           history.push({
@@ -447,12 +369,7 @@ export class LlmRunner implements Runner {
           context.checkpoint?.(history, text, compactResult());
           continue;
         }
-        const runnerErrorKind: RunnerErrorKind = (inferredKind === 'auth' || inferredKind === 'quota')
-          ? 'global_config'
-          : (inferredKind === 'context_length' || inferredKind === 'length' || (meta.status !== undefined && meta.status >= 400 && meta.status < 500 && meta.status !== 408 && meta.status !== 409 && meta.status !== 425 && meta.status !== 429))
-            ? 'task_blocked'
-            : 'transient_infra';
-        return result(msg, undefined, runnerErrorKind);
+        return result(classified.message, undefined, classified.runnerErrorKind);
       }
       flushDelta();
       consecutiveTruncations = 0;
@@ -486,133 +403,12 @@ export class LlmRunner implements Runner {
         emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step + 1 } });
         return result();
       }
-      // Run contiguous read-only batches concurrently while keeping mutating calls as ordered barriers.
-      // Even on abort, every already-issued call receives a result in original order, keeping history API-valid.
-      const readOnlyCaps = new Set(capabilities.filter(capability => capability.readOnly).map(capability => capability.name));
-      let progressed = false;
-      let stepExecuted = 0;
-      let stepSucceeded = false;
-      type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string };
-      const executeCall = async (call: ToolCall): Promise<Outcome> => {
-        if (context.signal.aborted) {
-          emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
-          return {
-            call,
-            content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }),
-            skipped: true,
-            failed: false,
-          };
-        }
-        const toolStarted = performance.now();
-        const argPreview = call.arguments.slice(0, 1200);
-        try {
-          if (!context.capabilities.some(capability => capability.name === call.name)) {
-            const available = context.capabilities.map(c => c.name).join(', ');
-            throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
-          }
-          let jsonRepaired = false;
-          const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
-          let target: string | undefined;
-          for (const key of ['path', 'command', 'targetId', 'to', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
-            const val = parsedArgs[key];
-            if (typeof val === 'string' && val.trim()) {
-              const range = key === 'path' && typeof parsedArgs.startLine === 'number'
-                ? `:${parsedArgs.startLine}${typeof parsedArgs.endLine === 'number' ? `-${parsedArgs.endLine}` : ''}`
-                : '';
-              target = `${val.trim()}${range}`.slice(0, 120);
-              break;
-            }
-            if (key === 'to' && Array.isArray(val) && val.length) {
-              target = val.map(v => String(v)).join(',').slice(0, 120);
-              break;
-            }
-          }
-          emit({
-            type: 'tool.start',
-            data: {
-              name: call.name,
-              toolCallId: call.id,
-              arguments: argPreview,
-              ...(target ? { target } : {}),
-            },
-          });
-          const value = await context.invoke(call.name, parsedArgs);
-          const content = toolText(value);
-          const exitCode = (call.name === 'shell' || call.name === 'workspace.shell') && value && typeof value === 'object' && typeof (value as JsonObject).exitCode === 'number'
-            ? (value as JsonObject).exitCode as number
-            : undefined;
-          emit({
-            type: 'tool.complete',
-            durationMs: performance.now() - toolStarted,
-            data: {
-              name: call.name,
-              toolCallId: call.id,
-              arguments: argPreview,
-              resultPreview: formatToolResultPreview(call.name, value, content),
-              ...(exitCode !== undefined ? { exitCode } : {}),
-              ...(target ? { target } : {}),
-              ...(jsonRepaired ? { jsonRepaired: true } : {}),
-            },
-          });
-          const preview = (call.name === 'shell' || call.name === 'workspace.shell') && context.budgetStatus?.() ? shellPreview(value) : undefined;
-          return { call, content, skipped: false, failed: false, preview };
-        } catch (error) {
-          const content = toolText({ error: errorText(error), tool: call.name });
-          emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
-          return { call, content, skipped: false, failed: true };
-        }
-      };
-      const recordOutcome = (outcome: Outcome): void => {
-        if (outcome.skipped) {
-          history.push({ role: 'tool', content: outcome.content, toolCallId: outcome.call.id });
-          return;
-        }
-        stepExecuted++;
-        const key = callKey(outcome.call);
-        const previous = seen.get(key);
-        const repeated = previous?.content === outcome.content;
-        if (!repeated) {
-          seen.set(key, { content: outcome.content, index: history.length });
-        } else if (!outcome.failed && readOnlyCaps.has(outcome.call.name)
-          && outcome.call.name !== 'read' && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
-          // All calls still execute. Only omit identical large read results on the wire.
-          const text = `[Identical result to ${history[previous.index]!.toolCallId}]`;
-          previews.set(history.length, { original: previous.index, length: outcome.content.length, text });
-        }
-        if (outcome.preview && outcome.preview.length < outcome.content.length) {
-          previews.set(history.length, { length: outcome.content.length, text: outcome.preview });
-        }
-        if (!repeated) progressed = true;
-        let note = repeated ? REPEAT_NOTE : '';
-        if (outcome.failed) {
-          const streak = (toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
-          toolErrorStreak.set(outcome.call.name, streak);
-          if (!repeated && streak >= 2) {
-            note = `\n[Runtime: ${outcome.call.name} failed ${streak} times in a row. Re-read the target range/context or change approach instead of repeating similar failing calls.]`;
-          }
-        } else {
-          stepSucceeded = true;
-          toolErrorStreak.delete(outcome.call.name);
-        }
-        history.push({ role: 'tool', content: outcome.content + note, toolCallId: outcome.call.id });
-      };
-      for (let i = 0; i < calls.length; ) {
-        if (!context.signal.aborted && readOnlyCaps.has(calls[i]!.name)) {
-          let j = i + 1;
-          while (j < calls.length && readOnlyCaps.has(calls[j]!.name)) j++;
-          if (j - i > 1) {
-            const outcomes = await runBounded(calls.slice(i, j), this.maxReadConcurrency, executeCall);
-            for (const outcome of outcomes) recordOutcome(outcome);
-            i = j;
-            continue;
-          }
-        }
-        recordOutcome(await executeCall(calls[i]!));
-        i++;
-      }
+      const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
+        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency,
+      );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());
-      stalled = progressed ? 0 : stalled + 1;
+      stalled = stepExecuted > 0 && !progressed ? stalled + 1 : 0;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });
         history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
