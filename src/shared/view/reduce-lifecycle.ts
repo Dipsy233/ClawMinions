@@ -49,11 +49,15 @@ if (!m) return;
   if (wp.length) m.writablePaths = wp;
   const contacts = strList(d.contacts);
   if (contacts.length) m.contacts = contacts;
+  else if (!parentId && !m.contacts.includes('user')) m.contacts = ['user'];
+  if (typeof d.brief === 'string' && d.brief.trim()) m.brief = d.brief.trim();
+  else if (typeof d.briefPreview === 'string' && d.briefPreview.trim() && !m.brief) m.brief = d.briefPreview.trim();
   if (typeof d.instructions === 'string') m.instructions = d.instructions;
   else if (typeof d.instructionsPreview === 'string' && !m.instructions) m.instructions = d.instructionsPreview;
 
   const waitFor = strList(d.waitFor);
   if (waitFor.length) {
+    m.standby = false;
     m.status = 'waiting';
     m.waitState = {
       waitingFor: waitFor,
@@ -63,6 +67,7 @@ if (!m) return;
     };
     m.activity = phrase('act.waitN', { n: waitFor.length });
   } else if (d.start === 'standby') {
+    m.standby = true;
     m.status = 'idle';
     m.activity = phrase('act.rest');
   }
@@ -84,7 +89,37 @@ if (!m) return;
 
 export function handleMinionConfigure(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-say('sys', phrase('evt.configure', { fields: strList(d.fields).join(', ') || 'spec' }), {
+  if (m) {
+    if (typeof d.name === 'string' && d.name.trim()) m.name = d.name.trim();
+    if (typeof d.model === 'string' && d.model.trim()) m.model = d.model.trim();
+    if (typeof d.brief === 'string') m.brief = d.brief.trim() || undefined;
+    else if (typeof d.briefPreview === 'string') m.brief = d.briefPreview.trim() || undefined;
+    if (typeof d.instructions === 'string') m.instructions = d.instructions;
+    else if (typeof d.instructionsPreview === 'string') m.instructions = d.instructionsPreview;
+    if (Array.isArray(d.capabilities)) m.capabilities = parseCapabilityGrants(d.capabilities);
+    if (Array.isArray(d.writablePaths)) m.writablePaths = strList(d.writablePaths);
+    if (Array.isArray(d.contacts)) m.contacts = strList(d.contacts);
+    if (Array.isArray(d.waitFor)) {
+      const waitFor = strList(d.waitFor);
+      if (waitFor.length) {
+        m.standby = false;
+        m.status = 'waiting';
+        m.waitState = {
+          waitingFor: waitFor,
+          waitTargets: [...waitFor],
+          waitReported: [],
+          mode: d.waitMode === 'any' ? 'any' : 'all',
+        };
+        m.activity = phrase(m.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: waitFor.length });
+      } else {
+        m.waitState = undefined;
+        if (m.status === 'waiting') m.status = m.pendingMail > 0 ? 'queued' : 'idle';
+      }
+    } else if ((d.waitMode === 'any' || d.waitMode === 'all') && m.waitState) {
+      m.waitState.mode = d.waitMode;
+    }
+  }
+  say('sys', phrase('evt.configure', { fields: strList(d.fields).join(', ') || 'spec' }), {
     from: typeof d.actorId === 'string' ? d.actorId : undefined,
     subjectId: id,
   });
@@ -94,11 +129,14 @@ export function handleMinionWait(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
 if (!m) return;
   const pending = strList(d.pending);
+  const targets = strList(d.targets);
+  const reported = strList(d.reported);
+  m.standby = false;
   m.status = 'waiting';
   m.waitState = {
     waitingFor: pending,
-    waitTargets: [...pending],
-    waitReported: [],
+    waitTargets: targets.length ? targets : (m.waitState?.waitTargets.length ? m.waitState.waitTargets : [...pending]),
+    waitReported: reported.length ? reported : (m.waitState?.waitReported ?? []),
     mode: d.mode === 'any' ? 'any' : 'all',
   };
   m.activity = phrase(m.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: pending.length });
@@ -114,11 +152,27 @@ if (m) {
 
 export function handleMinionRetire(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  if (m) {
     m.status = 'retired';
+    m.standby = false;
     m.activity = undefined;
+    m.queuePosition = undefined;
+    m.liveThink = undefined;
+    m.liveText = undefined;
+    m.liveTool = undefined;
     m.waitState = undefined;
     delete v.activeWakes[m.id];
+  }
+  if (id) {
+    for (const waiter of Object.values(v.members)) {
+      const ws = waiter.waitState;
+      if (!ws || !ws.waitingFor.includes(id)) continue;
+      ws.waitingFor = ws.waitingFor.filter(x => x !== id);
+      if (!ws.waitReported.includes(id)) ws.waitReported = [...ws.waitReported, id];
+      if (ws.waitingFor.length > 0 && ws.mode !== 'any') {
+        waiter.activity = phrase(waiter.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: ws.waitingFor.length });
+      }
+    }
   }
   const actor = typeof d.actorId === 'string' ? d.actorId : undefined;
   say('sys', actor ? phrase('evt.leave', { '@by': actor, '@who': id ?? '?' }) : phrase('evt.leaveSelf', { '@who': id ?? '?' }), {
@@ -129,8 +183,10 @@ if (m) {
 
 export function handleMinionWake(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  if (m) {
     m.status = 'running';
+    m.pendingMail = 0;
+    m.standby = false;
     m.stepBack = false;
     m.waitState = undefined;
     // The first mate gets a playful variant; `seed` keeps it stable for the whole wake.
@@ -149,23 +205,40 @@ if (m && d.reason === 'stepped_back') {
 
 export function handleMinionSleep(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  if (m) {
     const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - (e.durationMs ?? 0));
     delete v.activeWakes[m.id];
+    m.queuePosition = undefined;
     m.liveThink = undefined;
+    m.liveText = undefined;
+    m.liveTool = undefined;
     m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: 'wake' });
     if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
       m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
       m.activity = m.stepBack ? phrase('act.helmIdle') : undefined;
+    }
+    if (m.status === 'idle' || m.status === 'done') {
+      for (const waiter of Object.values(v.members)) {
+        const ws = waiter.waitState;
+        if (!ws || !ws.waitingFor.includes(m.id)) continue;
+        ws.waitingFor = ws.waitingFor.filter(x => x !== m.id);
+        if (!ws.waitReported.includes(m.id)) ws.waitReported = [...ws.waitReported, m.id];
+        if (ws.waitingFor.length > 0 && ws.mode !== 'any') {
+          waiter.activity = phrase(waiter.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: ws.waitingFor.length });
+        }
+      }
     }
   }
 }
 
 export function handleMinionError(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  if (m) {
     m.status = 'failed';
+    m.queuePosition = undefined;
     m.liveThink = undefined;
+    m.liveText = undefined;
+    m.liveTool = undefined;
     m.lastError = str(d.error);
     m.activity = phrase('act.failed');
     delete v.activeWakes[m.id];
@@ -175,15 +248,18 @@ if (m) {
 
 export function handleUserQuestion(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.status = 'waiting';
+  v.status = 'waiting';
   const interrupted = strList(d.interrupted);
   if (m) {
     m.status = 'waiting';
     m.activity = phrase('act.askUser');
   }
-  const qText = str(d.question);
-  v.question = { actorId: id, text: qText, at, interrupted };
-  push('ask', qText, { from: id });
+  const singleQuestion = str(d.question);
+  const mergedQuestion = typeof d.mergedQuestion === 'string' && d.mergedQuestion.trim()
+    ? d.mergedQuestion.trim()
+    : singleQuestion;
+  v.question = { actorId: v.question?.actorId ?? id, text: mergedQuestion, at, interrupted };
+  push('ask', singleQuestion || mergedQuestion, { from: id });
 }
 
 export function handleUserResume(ctx: ReduceContext): void {

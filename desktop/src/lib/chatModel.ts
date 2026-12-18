@@ -86,7 +86,9 @@ export function dedupeViewItems(items: ConvItem[]): ConvItem[] {
 export function redundantSendSeqs(items: ConvItem[], evidence: ConvItem[]): Set<number> {
   const hidden = new Set<number>();
   const available = new Map<string, number[]>();
+  const availableByPair = new Map<string, number[]>();
   const key = (from: string, to: string, text: string) => JSON.stringify([from, to, text]);
+  const pairKey = (from: string, to: string) => JSON.stringify([from, to]);
   for (const item of evidence) {
     if ((item.kind !== 'msg' && item.kind !== 'deliver') || !item.from) continue;
     const to = item.kind === 'deliver' ? 'user' : item.to;
@@ -95,10 +97,23 @@ export function redundantSendSeqs(items: ConvItem[], evidence: ConvItem[]): Set<
     const rows = available.get(k) ?? [];
     rows.push(item.seq);
     available.set(k, rows);
+    const pk = pairKey(item.from, to);
+    const prows = availableByPair.get(pk) ?? [];
+    prows.push(item.seq);
+    availableByPair.set(pk, prows);
   }
   for (const item of items) {
     if (item.kind !== 'act' || item.status !== 'done' || !item.from ||
-      !['send', 'org.send'].includes(item.toolName ?? '') || !item.toolArgs) continue;
+      !['send', 'org.send'].includes(item.toolName ?? '')) continue;
+    if (!item.toolArgs && item.sendQueued && item.sendTo?.length) {
+      const pkeys = [...new Set(item.sendTo)].map(to => pairKey(item.from!, to));
+      if (pkeys.every(pk => (availableByPair.get(pk)?.length ?? 0) > 0)) {
+        pkeys.forEach(pk => availableByPair.get(pk)!.shift());
+        hidden.add(item.seq);
+      }
+      continue;
+    }
+    if (!item.toolArgs) continue;
     try {
       const args = JSON.parse(item.toolArgs) as { to?: unknown; content?: unknown };
       const result = JSON.parse(item.toolResult ?? '{}') as { queued?: unknown };
@@ -151,8 +166,9 @@ export function itemBelongsToRoom(
       case 'sys':
         return Boolean(item.phrase?.k && DM_SYS_KEYS.has(item.phrase.k));
       case 'warn':
-      case 'err':
         return !item.from;
+      case 'err':
+        return true;
       default:
         return false;
     }

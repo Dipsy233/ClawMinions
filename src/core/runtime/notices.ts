@@ -36,6 +36,7 @@ export function capacityStatusText(options: {
   canSpawn: boolean;
   active: number;
   maxConcurrent: number;
+  concurrencyScope?: 'request' | 'wake';
   maxMinions: number;
   maxTurns: number;
   maxTokens: number;
@@ -45,8 +46,10 @@ export function capacityStatusText(options: {
   budgetTokens: number;
 }): string | undefined {
   if (!options.canSpawn) return undefined;
-  const { active, maxConcurrent, maxMinions, maxTurns, maxTokens, turns, actorsCount, tokenWarned, budgetTokens } = options;
-  const limits = [`${active}/${maxConcurrent} concurrent slots in use (including you)`];
+  const { active, maxConcurrent, concurrencyScope, maxMinions, maxTurns, maxTokens, turns, actorsCount, tokenWarned, budgetTokens } = options;
+  const limits = concurrencyScope === 'request'
+    ? [`${active} active wakes; global LLM request concurrency limit ${maxConcurrent} (FIFO queue)`]
+    : [`${active}/${maxConcurrent} concurrent slots in use (including you)`];
   if (maxMinions) limits.push(`remaining member creations: ${Math.max(0, maxMinions - actorsCount)}`);
   if (maxTurns) limits.push(`remaining wakes: ${Math.max(0, maxTurns - turns)}`);
   if (maxTokens && !tokenWarned) {

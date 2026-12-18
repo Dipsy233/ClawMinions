@@ -105,6 +105,7 @@ export async function createRunSession(
     capabilities,
     telemetry: activeTelemetry,
     limits: activeLimitsConfig.limits,
+    concurrencyScope: 'request' as const,
     validModels: Object.keys(modelConfigs),
     ...(modelHints ? { modelHints } : {}),
     ...(skillCatalog.length ? { availableSkills: skillCatalog } : {}),

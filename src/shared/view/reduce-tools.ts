@@ -8,7 +8,10 @@ if (!m) return;
   const toolName = str(d.name);
   const summary = summarizeToolArgs(toolName, d);
   const callId = typeof d.toolCallId === 'string' && d.toolCallId ? d.toolCallId : undefined;
+  const sendTo = Array.isArray(d.recipients) ? strList(d.recipients) : undefined;
   m.liveThink = undefined;
+  m.liveText = undefined;
+  m.liveTool = undefined;
   m.activity = friendlyActivity(toolName, summary);
   if (m.status !== 'running') m.status = 'running';
   if (callId && !findCallItem('act', callId)) {
@@ -21,6 +24,7 @@ if (!m) return;
       toolTarget: summary || undefined,
       toolArgs: typeof d.arguments === 'string' ? d.arguments : undefined,
       detail: typeof d.arguments === 'string' ? d.arguments : undefined,
+      ...(sendTo?.length ? { sendTo } : {}),
     });
   }
 }
@@ -37,6 +41,8 @@ if (!m) return;
   const argsText = typeof d.arguments === 'string' ? d.arguments : undefined;
   const resultPreview = typeof d.resultPreview === 'string' ? d.resultPreview : undefined;
   const exitCode = typeof d.exitCode === 'number' ? d.exitCode : undefined;
+  const sendTo = Array.isArray(d.recipients) ? strList(d.recipients) : undefined;
+  const sendQueued = d.queued === true ? true : undefined;
   m.tools++;
   m.toolMs += dur;
   v.toolMs += dur;
@@ -70,8 +76,11 @@ if (!m) return;
     }
   } else {
     m.activity = friendlyActivity(toolName, summary);
-    if ((toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit') && summary && !summary.includes(' ')) {
-      const cleanPath = summary.split(':')[0]!;
+    const explicitFile = typeof d.artifactPath === 'string' && d.artifactPath.trim()
+      ? d.artifactPath.trim()
+      : undefined;
+    if ((toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit')) {
+      const cleanPath = explicitFile ?? (summary && !summary.includes(' ') ? summary.split(':')[0]! : '');
       if (cleanPath && !m.touchedFiles.includes(cleanPath)) m.touchedFiles.push(cleanPath);
     }
     if ((toolName === 'spawn_team' || toolName === 'org.spawn_team') && /stepBack/.test(summary)) {
@@ -86,6 +95,8 @@ if (!m) return;
       if (argsText) { existingAct.toolArgs = argsText; existingAct.detail = argsText; }
       if (resultPreview !== undefined) existingAct.toolResult = resultPreview;
       if (exitCode !== undefined) existingAct.exitCode = exitCode;
+      if (sendTo?.length) existingAct.sendTo = sendTo;
+      if (sendQueued) existingAct.sendQueued = true;
       existingAct.at = at;
     } else {
       push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
@@ -100,6 +111,8 @@ if (!m) return;
         toolResult: resultPreview,
         exitCode,
         detail: argsText,
+        ...(sendTo?.length ? { sendTo } : {}),
+        ...(sendQueued ? { sendQueued: true } : {}),
       });
     }
   }

@@ -376,9 +376,11 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const visual = member ? resolveMemberVisual(view, member, member.id === rId) : rootVis;
   const profile = member && (
     <>
+      {member.brief && <div className="profile-brief">职责契约：{member.brief}</div>}
       {member.instructions && <div>{member.instructions}</div>}
       <div className="kv">
         可写范围：{member.writablePaths.join(' · ') || '整个工作区'}
+        {member.contacts?.length ? ` · 直连：${member.contacts.map((c) => actorLabel(view, c)).join('、')}` : ''}
         {member.waitState?.waitingFor.length
           ? ` · 等待：${member.waitState.waitingFor.map((w) => actorLabel(view, w)).join('、')}`
           : ''}
@@ -403,33 +405,166 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     ? [...view.items].reverse().find((item) => item.phrase?.k === 'evt.stalled')
     : undefined;
   const stallDetail = stallItem?.phrase ? renderPhrase(view, stallItem.phrase) : undefined;
-  const touchedCount = new Set(allMembers.flatMap((m) => m.touchedFiles)).size;
+  const touchedFilesList = [...new Set(allMembers.flatMap((m) => m.touchedFiles))];
+  const touchedCount = touchedFilesList.length;
+  const queuedCount = allMembers.filter((m) => m.status === 'queued').length;
+  const failedMember = allMembers.find((m) => m.status === 'failed');
   const peerWait = members.find((m) => view.members[m.id]?.waitState?.waitingFor.length);
   const peerWaitMember = peerWait ? view.members[peerWait.id] : undefined;
   const peerWaitTargets = peerWaitMember?.waitState?.waitingFor.map((id) => actorLabel(view, id)).join('、');
+  const peerWaitTotal = peerWaitMember?.waitState
+    ? Math.max(peerWaitMember.waitState.waitTargets.length, peerWaitMember.waitState.waitingFor.length + peerWaitMember.waitState.waitReported.length)
+    : 0;
+  const peerWaitDone = peerWaitMember?.waitState
+    ? Math.max(peerWaitMember.waitState.waitReported.length, peerWaitTotal - peerWaitMember.waitState.waitingFor.length)
+    : 0;
+
+  // Detect soft question: latest delivery/user-facing msg ends with question mark while run is completed/idle,
+  // and no newer user message arrived after it.
+  const latestToUser = [...view.items].reverse().find((it) => it.kind === 'deliver' || (it.kind === 'msg' && it.to === 'user'));
+  const latestUserSeq = [...view.items].reverse().find((it) => it.kind === 'user')?.seq ?? -1;
+  const softQuestion = !pending && (view.status === 'completed' || view.status === 'idle') &&
+    Boolean(latestToUser && latestToUser.seq > latestUserSeq && /[?？]\s*$/.test(latestToUser.text.trim()));
+
   const focus = (() => {
-    if (pending) return { tone: 'waiting' as const, detail: `${asker} 等待你的回答` };
-    if (peerWait && peerWaitTargets) {
-      const modeLabel = peerWaitMember?.waitState?.mode === 'all' ? '全部反馈' : '任一反馈';
-      return { tone: 'waiting' as const, detail: `${peerWait.name} 正在等待 ${peerWaitTargets} 的${modeLabel}` };
+    if (pending) {
+      return {
+        tone: 'waiting' as const,
+        badge: '需你决策',
+        detail: `${asker} 请求你的确认：${pending.text.split(/\r?\n/)[0]?.slice(0, 72) ?? ''}`,
+      };
     }
     if (workers.length) {
       const activity = workers.slice(0, 2).map((worker) => {
-        const member = view.members[worker.id];
-        return `${worker.name}：${member ? memberStatusText(view, member) : worker.activity}`;
+        const m = view.members[worker.id];
+        return `${worker.name}（${m ? memberStatusText(view, m) : worker.activity}）`;
       }).join(' · ');
-      return { tone: 'working' as const, detail: activity };
+      const extras: string[] = [];
+      if (workers.length > 2) extras.push(`共 ${workers.length} 人执行中`);
+      if (peerWait) {
+        const ratio = peerWaitTotal > 1 ? ` ${peerWaitDone}/${peerWaitTotal}` : '';
+        extras.push(`${peerWait.name} 等待汇合${ratio}`);
+      }
+      if (queuedCount > 0) extras.push(`${queuedCount} 人排队等槽位`);
+      if (failedMember) extras.push(`⚠ ${actorLabel(view, failedMember.id)} 执行异常`);
+      return {
+        tone: 'working' as const,
+        badge: `${workers.length} 人并行中`,
+        detail: [activity, ...extras].join(' · '),
+      };
+    }
+    if (peerWait && peerWaitTargets) {
+      const modeLabel = peerWaitMember?.waitState?.mode === 'all' ? '全部反馈' : '任一反馈';
+      const ratio = peerWaitTotal > 1 ? `（已完成 ${peerWaitDone}/${peerWaitTotal}）` : '';
+      return {
+        tone: 'peer-wait' as const,
+        badge: '协同等待',
+        detail: `${peerWait.name} 正在等待 ${peerWaitTargets} 的${modeLabel}${ratio}`,
+      };
+    }
+    if (queuedCount > 0) {
+      return {
+        tone: 'peer-wait' as const,
+        badge: '排队调度',
+        detail: `${queuedCount} 位成员正在排队等待并发槽位${view.limits?.maxConcurrent ? `（上限 ${view.limits.maxConcurrent}）` : ''}`,
+      };
+    }
+    if (failedMember && view.status !== 'completed') {
+      return {
+        tone: 'stopped' as const,
+        badge: '成员异常',
+        detail: `${actorLabel(view, failedMember.id)} ${memberStatusText(view, failedMember)} · 可发消息唤醒重试`,
+      };
+    }
+    if (softQuestion) {
+      return {
+        tone: 'waiting' as const,
+        badge: '待你确认',
+        detail: `${actorLabel(view, latestToUser?.from ?? rId)} 已提交阶段结论并等待你的下一步指示`,
+      };
     }
     if (view.status === 'completed') {
-      return { tone: 'done' as const, detail: `${deliveryText || '交付已生成'} · 关联 ${touchedCount} 个文件` };
+      return {
+        tone: 'done' as const,
+        badge: '已交付',
+        detail: `${deliveryText || '交付已生成'}${touchedCount > 0 ? ` · 变更 ${touchedCount} 个文件` : ''}`,
+      };
     }
     if (view.status === 'stopped') {
       const reason = stallDetail || view.stopReason || '运行已停止';
-      return { tone: 'stopped' as const, detail: `${reason} · 可继续此运行` };
+      return { tone: 'stopped' as const, badge: '已暂停', detail: `${reason} · 发送消息可继续运行` };
     }
     if (member && view.status !== 'idle') {
-      return { tone: 'idle' as const, detail: memberStatusText(view, member) };
+      return { tone: 'idle' as const, badge: '休眠待命', detail: memberStatusText(view, member) };
     }
+    return undefined;
+  })();
+
+  // Attention entry key for corner `! / @` floating jump button:
+  // Priority 1: pending ask_user (always active until answered)
+  // Priority 2: active unrecovered error (not completed, no newer user msg or recovery progress)
+  // Priority 3: softQuestion (completed/idle with trailing question mark and no newer user msg)
+  const attention = (() => {
+    if (pending) {
+      const askEntry = [...liveFeedEntries].reverse().find((e) => e.kind === 'item' && e.item.kind === 'ask');
+      if (askEntry) {
+        return {
+          key: askEntry.kind === 'item' ? `it_${askEntry.item.seq}` : askEntry.key,
+          label: '定位待回复提问',
+          dismissible: false,
+        };
+      }
+    }
+
+    if (view.status !== 'completed') {
+      for (let i = liveFeedEntries.length - 1; i >= 0; i--) {
+        const entry = liveFeedEntries[i]!;
+        if (entry.kind !== 'item' || entry.item.kind !== 'err') continue;
+        const errItem = entry.item;
+        const laterEntries = liveFeedEntries.slice(i + 1);
+        const hasLaterUser = laterEntries.some((e) => e.kind === 'item' && e.item.kind === 'user');
+        if (hasLaterUser) break;
+
+        if (errItem.from) {
+          const errMember = view.members[errItem.from];
+          const stillUnhealthy = errMember?.status === 'failed' || errMember?.status === 'retry';
+          if (!stillUnhealthy) continue;
+          const memberRecovered = laterEntries.some((e) => {
+            if (e.kind !== 'item' || e.item.from !== errItem.from) return false;
+            if (e.item.kind === 'deliver' || e.item.kind === 'msg' || e.item.kind === 'notify') return true;
+            if (e.item.kind === 'act' && e.item.status === 'done') return true;
+            return false;
+          });
+          if (memberRecovered) continue;
+          return { key: `it_${errItem.seq}`, label: '定位异常消息', dismissible: true };
+        }
+
+        // Global/system error (no `from`): only active if run stopped/errored or it's the tail event, with no later recovery
+        const hasLaterRecovery = laterEntries.some((e) => {
+          if (e.kind !== 'item') return false;
+          if (e.item.kind === 'deliver' || e.item.kind === 'user' || e.item.kind === 'msg' || e.item.kind === 'notify') return true;
+          if (e.item.kind === 'act' && (e.item.status === 'done' || e.item.status === 'running')) return true;
+          if (e.item.kind === 'think' && e.item.status === 'running') return true;
+          return false;
+        });
+        const isTailEvent = i === liveFeedEntries.length - 1;
+        if (!hasLaterRecovery && (view.status === 'stopped' || isTailEvent)) {
+          return { key: `it_${errItem.seq}`, label: '定位异常消息', dismissible: true };
+        }
+      }
+    }
+
+    if (softQuestion && latestToUser) {
+      const softEntry = [...liveFeedEntries].reverse().find((e) => e.kind === 'item' && e.item.seq === latestToUser.seq);
+      if (softEntry) {
+        return {
+          key: `it_${latestToUser.seq}`,
+          label: '定位待确认结论',
+          dismissible: true,
+        };
+      }
+    }
+
     return undefined;
   })();
 
@@ -455,10 +590,10 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       </div>
 
       {!activeProfile?.ready && tauriAvailable && <div className="onboarding" aria-label="开始使用">
-        <strong>准备好工作区和模型，即可开始协作</strong>
-        <span>① 工作区 {workspacePath ? '✓ 已选择' : '· 正在读取'}</span>
-        <button onClick={() => onOpenModal('models')}>② 配置模型 →</button>
-        <span>③ 在下方输入任务目标</span>
+        <strong>快速上手</strong>
+        <span>① 工作区 {workspacePath ? '✓ 已就绪' : '· 正在读取'}</span>
+        <span>② 在下方卡片完成模型配置（填写 API Key / 协议）</span>
+        <span>③ 输入任务目标，即可启动多智能体协作</span>
       </div>}
 
       <div className="standby-grid">
@@ -523,7 +658,18 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         />
       );
     }
-    if (pending) return null;
+    if (pending) {
+      return (
+        <div className="inbar-ro is-pending-guide">
+          <span>
+            <strong>{asker}</strong> 正在等待你的回答（当前房间仅浏览上下文）
+          </span>
+          <button type="button" onClick={() => onSelectRoom(getAskerMemberRoomId(view) ?? 'dm')}>
+            前往回答 →
+          </button>
+        </div>
+      );
+    }
     if (activeRoom.startsWith('member:') &&
         (activeMember?.status === 'retired' || !tauriAvailable)) {
       return (
@@ -546,6 +692,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
     statusDetail: focus?.detail,
     statusTone: focus?.tone,
+    statusBadge: focus?.badge,
+    touchedFileCount: touchedCount,
+    onOpenFirstFile: touchedFilesList[0] ? () => onOpenLiveFile(touchedFilesList[0]!) : undefined,
+    attentionEntryKey: attention?.key,
+    attentionLabel: attention?.label,
+    attentionDismissible: attention?.dismissible,
     avatar: isMemberRoom ? <Avatar face={visual.face} cls={visual.cls} dim={visual.dimmed} />
       : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,

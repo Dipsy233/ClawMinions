@@ -431,12 +431,13 @@ export function Modals({
                     />
                   </div>
                   <div className="ffield">
-                    <label htmlFor="set-max-conc">最大并发唤醒</label>
+                    <label htmlFor="set-max-conc">最大并发请求</label>
                     <input
                       id="set-max-conc"
                       type="number"
                       min={1}
                       className="finput mono"
+                      title="所有成员请求统一入队按序并发"
                       value={maxConcurrentStr}
                       onChange={(e) => setMaxConcurrentStr(e.target.value)}
                     />
@@ -452,6 +453,9 @@ export function Modals({
                       onChange={(e) => setMaxMinionsStr(e.target.value)}
                     />
                   </div>
+                </div>
+                <div className="compact-note">
+                  最大并发请求：所有成员请求统一入队按序并发，超出上限时自动排队等待模型请求槽位。
                 </div>
               </div>
 

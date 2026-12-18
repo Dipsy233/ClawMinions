@@ -169,18 +169,59 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 38px;
-  background: color-mix(in srgb, var(--bar) 72%, var(--paper));
+  min-height: 40px;
+  background: color-mix(in srgb, var(--bar) 78%, var(--paper));
 }
-.focus-strip strong { flex-shrink: 0; color: var(--fg); font-size: 12px; }
-.focus-strip .focus-detail { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.focus-strip .focus-dot { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--dim); }
-.focus-strip.working .focus-dot { background: var(--g); box-shadow: 0 0 0 3px color-mix(in srgb, var(--g) 18%, transparent); }
-.focus-strip.waiting .focus-dot { background: var(--y); }
+.focus-strip.working {
+  background: color-mix(in srgb, var(--g) 7%, var(--bar));
+  border-bottom-color: color-mix(in srgb, var(--g) 26%, var(--line));
+}
+.focus-strip.waiting {
+  background: color-mix(in srgb, var(--y) 11%, var(--bar));
+  border-bottom-color: color-mix(in srgb, var(--y) 34%, var(--line));
+}
+.focus-strip.peer-wait {
+  background: color-mix(in srgb, var(--p) 8%, var(--bar));
+  border-bottom-color: color-mix(in srgb, var(--p) 26%, var(--line));
+}
+.focus-strip strong.focus-badge {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.focus-strip.working strong.focus-badge { color: var(--g); background: color-mix(in srgb, var(--g) 16%, transparent); }
+.focus-strip.waiting strong.focus-badge { color: var(--y); background: color-mix(in srgb, var(--y) 18%, transparent); }
+.focus-strip.peer-wait strong.focus-badge { color: var(--p); background: color-mix(in srgb, var(--p) 18%, transparent); }
+.focus-strip.done strong.focus-badge { color: var(--b2); background: color-mix(in srgb, var(--b2) 18%, transparent); }
+.focus-strip.stopped strong.focus-badge { color: var(--r); background: color-mix(in srgb, var(--r) 18%, transparent); }
+.focus-strip .focus-detail { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); font-size: 12.5px; }
+.focus-strip .focus-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--dim); }
+.focus-strip.working .focus-dot { background: var(--g); box-shadow: 0 0 0 3px color-mix(in srgb, var(--g) 22%, transparent); }
+.focus-strip.waiting .focus-dot { background: var(--y); box-shadow: 0 0 0 3px color-mix(in srgb, var(--y) 24%, transparent); }
+.focus-strip.peer-wait .focus-dot { background: var(--p); }
 .focus-strip.done .focus-dot { background: var(--b2); }
 .focus-strip.stopped .focus-dot { background: var(--r); }
-.focus-strip .focus-action { flex-shrink: 0; padding: 3px 8px; border: 1px solid var(--accent-line); border-radius: 5px; color: var(--accent); font-size: 12px; }
-.focus-strip .focus-action:hover { background: var(--accent-soft); }
+.focus-strip .focus-file-chip {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--g) 32%, var(--line2));
+  background: color-mix(in srgb, var(--g) 11%, var(--bar));
+  color: var(--g);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.focus-strip .focus-file-chip:hover { background: color-mix(in srgb, var(--g) 18%, var(--bar)); }
+.focus-strip .focus-action { flex-shrink: 0; padding: 3px 9px; border: 1px solid var(--accent-line); border-radius: 6px; color: var(--accent); font-size: 12px; font-weight: 550; }
+.focus-strip .focus-action.is-subtle { border-color: var(--line2); color: var(--mute); }
+.focus-strip .focus-action:hover { background: var(--accent-soft); color: var(--accent); }
 
 .team-members-strip {
   gap: 3px;
@@ -319,11 +360,53 @@
   text-decoration: underline;
 }
 
-.scroll-bottom-pill {
+.corner-anchor-stack {
   position: absolute;
-  z-index: 2;
-  bottom: 12px;
+  z-index: 3;
+  bottom: 14px;
   right: var(--gutter);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.corner-anchor-stack > button {
+  pointer-events: auto;
+}
+
+.corner-attention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding-inline: 12px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--y);
+  background: color-mix(in srgb, var(--y) 16%, var(--elev));
+  border: 1px solid color-mix(in srgb, var(--y) 48%, var(--line2));
+  box-shadow: 0 6px 20px #00000088;
+}
+
+.corner-attention-pill:hover {
+  background: color-mix(in srgb, var(--y) 24%, var(--elev));
+}
+
+.corner-attention-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  background: var(--y);
+  color: #15120a;
+  font: 800 11px/1 var(--mono);
+}
+
+.scroll-bottom-pill {
   height: 32px;
   padding-inline: 14px;
   color: var(--accent);
@@ -418,7 +501,51 @@
 }
 
 .inbar:focus-within {
-  border-color: var(--line2);
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line2));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent), 0 4px 18px #00000044;
+}
+
+.inbar.is-directed {
+  border-color: var(--accent-line);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent), 0 4px 18px #00000044;
+}
+
+.inbar-ro.is-pending-guide {
+  padding: 11px 14px;
+  border: 1px solid color-mix(in srgb, var(--y) 38%, var(--line2));
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--y) 9%, var(--bar));
+  color: var(--fg);
+}
+
+.inbar-ro.is-pending-guide strong {
+  color: var(--y);
+}
+
+.mention-pill-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 38%;
+}
+
+.mention-pill-group .mention-pill {
+  max-width: 100%;
+}
+
+.mention-reset-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 26px;
+  height: 28px;
+  border-radius: 6px;
+  color: var(--mute);
+}
+
+.mention-reset-btn:hover {
+  background: var(--elev);
+  color: var(--fg);
 }
 
 .inbar textarea {

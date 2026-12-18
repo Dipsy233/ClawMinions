@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import type { MessageFilter } from '../../lib/chatModel';
 import type { Conversation } from './types';
@@ -82,8 +82,73 @@ export function RoomShell(props: RoomShellProps) {
     entry?.setAttribute('aria-current', 'true');
     return () => entry?.removeAttribute('aria-current');
   }, [searching, match, start, data.keys[match]]);
+  const [dismissedAttentionKeys, setDismissedAttentionKeys] = useState<Set<string>>(() => new Set());
+  const [attentionInView, setAttentionInView] = useState(false);
   const active = members.filter(m => !m.retired);
   const counts = active.reduce<Record<string, number>>((sum, m) => { const label = labels[m.state] ?? m.state; sum[label] = (sum[label] ?? 0) + 1; return sum; }, {});
+  const attentionKey = data.attentionEntryKey;
+  const attentionDismissible = data.attentionDismissible ?? !pending;
+  const isAttentionDismissed = Boolean(attentionKey && attentionDismissible && dismissedAttentionKeys.has(attentionKey));
+
+  useLayoutEffect(() => {
+    if (!attentionKey || !attentionDismissible || isAttentionDismissed) {
+      setAttentionInView(false);
+      return;
+    }
+    const feed = feedRef.current;
+    const node = content.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(attentionKey)}"]`);
+    if (!feed || !node) {
+      setAttentionInView(false);
+      return;
+    }
+    const checkVisible = () => {
+      const feedRect = feed.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const visible = nodeRect.height > 0 && nodeRect.bottom > feedRect.top + 8 && nodeRect.top < feedRect.bottom - 8;
+      setAttentionInView(visible);
+    };
+    checkVisible();
+    feed.addEventListener('scroll', checkVisible, { passive: true });
+    return () => feed.removeEventListener('scroll', checkVisible);
+  }, [attentionKey, attentionDismissible, isAttentionDismissed, feedRef, start, end, away]);
+
+  const showAttentionPill = Boolean(attentionKey && !isAttentionDismissed && (!attentionDismissible || !attentionInView));
+
+  function jumpToAttention() {
+    if (!attentionKey) return;
+    const node = content.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(attentionKey)}"]`);
+    if (node) {
+      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      node.classList.remove('is-attention-pulse');
+      void node.offsetWidth;
+      node.classList.add('is-attention-pulse');
+      if (attentionDismissible) {
+        setDismissedAttentionKeys((prev) => {
+          if (prev.has(attentionKey)) return prev;
+          const next = new Set(prev);
+          next.add(attentionKey);
+          return next;
+        });
+      }
+    } else if (pending) {
+      onSelectRoom('dm');
+    } else if (attentionDismissible) {
+      setDismissedAttentionKeys((prev) => {
+        if (prev.has(attentionKey)) return prev;
+        const next = new Set(prev);
+        next.add(attentionKey);
+        return next;
+      });
+    }
+  }
+  const focusTitle = data.statusBadge ?? (
+    data.statusTone === 'working' ? '工作中'
+      : data.statusTone === 'waiting' ? '需你参与'
+        : data.statusTone === 'peer-wait' ? '协同等待'
+          : data.statusTone === 'done' ? '已完成'
+            : data.statusTone === 'stopped' ? '已停止'
+              : '待命'
+  );
   return <section id="chat" aria-label={name}>
     <div className="pane-head">
       {!inbox && <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}><Icon name="back" /></button>}
@@ -102,11 +167,22 @@ export function RoomShell(props: RoomShellProps) {
     </div>
     {data.statusDetail && <div className={`focus-strip ${data.statusTone ?? 'idle'}`} role="status">
       <span className="focus-dot" aria-hidden="true" />
-      <strong>{data.statusTone === 'working' ? '工作中' : data.statusTone === 'waiting' ? '等待中' : data.statusTone === 'done' ? '已完成' : data.statusTone === 'stopped' ? '已停止' : '待命'}</strong>
+      <strong className="focus-badge">{focusTitle}</strong>
       <span className="focus-detail" title={data.statusDetail}>{data.statusDetail}</span>
-      {data.statusTone === 'waiting' && pending && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
-      {data.statusTone === 'waiting' && !pending && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看团队</button>}
-      {data.statusTone === 'done' && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>继续</button>}
+      {(data.touchedFileCount ?? 0) > 0 && data.onOpenFirstFile && (
+        <button type="button" className="focus-file-chip" onClick={data.onOpenFirstFile} title="打开最新变更文件差异">
+          <Icon name="file" className="ico-xs" />
+          <span>{data.touchedFileCount} 个变更文件</span>
+        </button>
+      )}
+      {members.length > 1 && (
+        <button type="button" className="focus-action is-subtle" onClick={onToggleOverview}>
+          {overviewExpanded ? '收起拓扑' : '团队态势'}
+        </button>
+      )}
+      {data.statusTone === 'waiting' && pending && !answering && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
+      {data.statusTone === 'peer-wait' && !group && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看群聊</button>}
+      {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看交付</button>}
     </div>}
     {overviewExpanded && members.length > 1 && <div className="team-overview" aria-label="团队运行概览">
       <div className="overview-summary"><strong>{active.length} 位成员</strong><span>{disconnected ? '连接已断开，以下是最后收到的状态' : Object.entries(counts).map(([label, count]) => `${count} ${label}`).join(' · ')}</span></div>
@@ -144,7 +220,26 @@ export function RoomShell(props: RoomShellProps) {
         {data.content}{data.renderPage?.(start, end)}{data.feedback}
         {!data.count && !data.content && !data.feedback && <div className="sys-pill-row"><span>{searching ? '没有匹配的聊天记录' : '暂无消息'}</span></div>}
       </div>
-    </div>{away && !searching && <button className="scroll-bottom-pill" onClick={scrollToBottom}><Icon name="down" />{unread > 0 ? `${unread} 条新消息` : '回到底部'}</button>}</div>
+    </div>{!searching && (away || showAttentionPill) && (
+      <div className="corner-anchor-stack">
+        {showAttentionPill && (
+          <button
+            type="button"
+            className="corner-attention-pill"
+            title={data.attentionLabel ?? '定位需关注消息'}
+            onClick={jumpToAttention}
+          >
+            <span className="corner-attention-mark">!</span>
+            <span>{data.attentionLabel ?? '需关注'}</span>
+          </button>
+        )}
+        {away && (
+          <button type="button" className="scroll-bottom-pill" onClick={scrollToBottom}>
+            <Icon name="down" />{unread > 0 ? `${unread} 条新消息` : '回到底部'}
+          </button>
+        )}
+      </div>
+    )}</div>
     <div id="reply">{data.composer}</div>
   </section>;
 }

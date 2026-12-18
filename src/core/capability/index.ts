@@ -76,13 +76,22 @@ export class CapabilityRegistry {
         continue;
       }
       const canonical = this.resolveName(grant.name);
-      if (seen.has(canonical)) throw new Error(`Duplicate capability grant: ${canonical}`);
-      seen.set(canonical, expanded.length);
-      expanded.push({
+      const item: CapabilityGrant = {
         name: canonical,
         delegable: grant.delegable,
         ...(grant.deferred === true ? { deferred: true } : {}),
-      });
+      };
+      const existing = seen.get(canonical);
+      if (existing === undefined) {
+        seen.set(canonical, expanded.length);
+        expanded.push(item);
+      } else {
+        expanded[existing] = {
+          name: canonical,
+          delegable: expanded[existing]!.delegable || item.delegable,
+          ...(expanded[existing]!.deferred && item.deferred ? { deferred: true } : {}),
+        };
+      }
     }
     return expanded;
   }

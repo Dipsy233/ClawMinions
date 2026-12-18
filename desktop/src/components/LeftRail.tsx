@@ -16,7 +16,9 @@ import {
   fmtRunCost,
   fmtTokens,
   memberStatusText,
+  resolveMemberTone,
   totalViewTokens,
+  type SemanticMemberTone,
   type TouchedFileEntry,
 } from '../lib/format';
 import {
@@ -73,6 +75,9 @@ interface RoomRow {
   preview: string;
   time?: string;
   status?: MemberStatus;
+  tone?: SemanticMemberTone;
+  liveIntent?: boolean;
+  stateBadge?: string;
   activity?: string;
   asking?: boolean;
   model?: string;
@@ -178,6 +183,22 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     else if (isRoot && view.status === 'completed') status = 'done';
     else if (isRoot && view.status === 'stopped') status = 'failed';
     const activity = member ? memberStatusText(view, member) : '待命';
+    const tone = resolveMemberTone(view, member, asking);
+    const liveIntent =
+      asking ||
+      tone === 'running' ||
+      tone === 'peer-wait' ||
+      tone === 'queued' ||
+      tone === 'retry' ||
+      tone === 'failed';
+    const stateBadge =
+      asking ? '待回复'
+        : tone === 'running' ? '执行'
+          : tone === 'peer-wait' ? '等待协同'
+            : tone === 'queued' ? '排队'
+              : tone === 'retry' ? '重试'
+                : tone === 'failed' ? '异常'
+                  : undefined;
     const last = latest(room, activity);
     rows.push({
       id: room,
@@ -186,10 +207,13 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
       model: member?.model,
       status,
+      tone,
+      liveIntent,
+      stateBadge,
       asking,
       activity,
       time: asking ? clock.format(question!.at) : last.time,
-      preview: asking ? question!.text : member?.status === 'failed' ? activity : last.preview,
+      preview: asking ? question!.text : liveIntent ? activity : last.preview,
       context: resolveMemberContext(member?.usage.lastInput ?? 0, member?.model, profiles),
     });
   }
@@ -356,7 +380,7 @@ export function LeftRail({
       >
         <span className="avw">
           <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}><Avatar {...row.avatar} /></span>
-          {row.status && <span className={`status-ring ${row.status}`} role="img" aria-label={row.activity} />}
+          {row.status && <span className={`status-ring ${row.status} ${row.tone ? `tone-${row.tone}` : ''}`} role="img" aria-label={row.activity} />}
         </span>
         <span className="rail-line">
           <span className="nm">{row.name}</span>
@@ -364,7 +388,10 @@ export function LeftRail({
           {row.time && <span className="tm">{row.time}</span>}
         </span>
         <span className="rail-line">
-          <span className="pv">{row.asking && <strong>待回复</strong>}{row.preview.slice(0, 150)}</span>
+          <span className={`pv ${row.liveIntent ? `is-live tone-${row.tone}` : ''}`}>
+            {row.stateBadge ? <strong className={`tone-${row.tone ?? 'asking'}`}>{row.stateBadge}</strong> : row.asking ? <strong>待回复</strong> : null}
+            {row.preview.slice(0, 150)}
+          </span>
           {unread > 0 && <span className="unread" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span>}
         </span>
       </button>

@@ -84,30 +84,92 @@ export function renderPhrase(view: RunView, p?: Phrase, fallback = ''): string {
   return tr(WORDS, p.k, p.a ?? {}, (id: string) => actorLabel(view, id));
 }
 
+export type SemanticMemberTone =
+  | 'running'
+  | 'asking'
+  | 'peer-wait'
+  | 'queued'
+  | 'retry'
+  | 'failed'
+  | 'done'
+  | 'idle'
+  | 'retired';
+
+export function resolveMemberTone(view: RunView, m: Member | undefined, asking = false): SemanticMemberTone {
+  if (asking) return 'asking';
+  if (!m) return 'idle';
+  switch (m.status) {
+    case 'running':
+      return 'running';
+    case 'retry':
+      return 'retry';
+    case 'queued':
+      return 'queued';
+    case 'waiting':
+      return m.waitState?.waitingFor.length ? 'peer-wait' : 'asking';
+    case 'failed':
+      return 'failed';
+    case 'done':
+      return 'done';
+    case 'retired':
+      return 'retired';
+    default:
+      return m.id === rootId(view) && view.status === 'completed' ? 'done' : 'idle';
+  }
+}
+
+export function formatWaitProgress(view: RunView, m: Member): string | undefined {
+  const ws = m.waitState;
+  if (!ws || !ws.waitingFor.length) return undefined;
+  const total = Math.max(ws.waitTargets.length, ws.waitingFor.length + ws.waitReported.length);
+  const done = Math.max(ws.waitReported.length, total - ws.waitingFor.length);
+  const names = ws.waitingFor.slice(0, 2).map((id) => actorLabel(view, id)).join('、');
+  const suffix = ws.waitingFor.length > 2 ? ` 等 ${ws.waitingFor.length} 人` : '';
+  const ratio = total > 1 ? ` (${done}/${total})` : '';
+  return `等待 ${names}${suffix}${ratio}`;
+}
+
 export function memberStatusText(view: RunView, m: Member): string {
-  if (m.status === 'running' && m.liveThink) {
-    return `思考中：${m.liveThink}`;
+  if (m.status === 'running') {
+    if (m.liveText) return `输出中：${m.liveText}`;
+    if (m.liveTool) return `准备调用：${m.liveTool}`;
+    if (m.liveThink) return `思考中：${m.liveThink}`;
+  }
+  if (m.status === 'waiting') {
+    const waitLabel = formatWaitProgress(view, m);
+    if (waitLabel) return waitLabel;
+    return '等你回复';
+  }
+  if (m.status === 'queued') {
+    const cap = view.limits?.maxConcurrent;
+    const pos = 'queuePosition' in m && typeof (m as { queuePosition?: unknown }).queuePosition === 'number'
+      ? (m as { queuePosition: number }).queuePosition
+      : undefined;
+    const details = [
+      pos && pos > 0 ? `第 ${pos} 位` : '',
+      cap ? `上限 ${cap}` : '',
+    ].filter(Boolean).join(' · ');
+    return details ? `排队等待模型请求槽位 (${details})` : '排队等待模型请求槽位';
   }
   if (m.activity) return renderPhrase(view, m.activity);
   const rId = rootId(view);
-  if (m.id === rId && m.stepBack && m.status === 'idle') return '空闲 · 团队干活中';
+  if (m.id === rId && m.stepBack && m.status === 'idle') return '幕后统筹 · 团队推进中';
   switch (m.status) {
     case 'running':
       return '思考中…';
-    case 'queued':
-      return '排队中…';
-    case 'waiting':
-      return m.waitState ? `等待 ${m.waitState.waitingFor.length} 人` : '等你回复';
     case 'retry':
-      return '重试中…';
+      return '异常退避重试中…';
     case 'done':
-      return '已完成';
+      return '已完成交付';
     case 'failed':
-      return m.lastError ? `失败：${m.lastError.slice(0, 40)}` : '失败';
+      return m.lastError ? `失败：${m.lastError.slice(0, 44)}` : '执行失败';
     case 'retired':
-      return '已移除';
+      return '已结束离开';
     default:
-      return m.id === rId && view.status === 'completed' ? '空闲 · 已交付' : '空闲';
+      if (m.id === rId && view.status === 'completed') return '已交付 · 随时待命';
+      if (m.standby && m.requests === 0) return '待命 · 尚未唤醒';
+      if (m.note) return `休眠 · ${m.note.slice(0, 36)}`;
+      return m.requests > 0 ? '已完成本轮 · 休眠待命' : '休眠待命';
   }
 }
 

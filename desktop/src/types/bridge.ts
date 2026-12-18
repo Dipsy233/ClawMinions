@@ -68,6 +68,15 @@ export interface FetchRemoteModelsResult {
   endpointUsed: string;
 }
 
+export interface LanStatus {
+  enabled: boolean;
+  host?: string;
+  port?: number;
+  addresses: string[];
+  pairing?: { code: string; expiresAt: number };
+  clients: Array<{ id: string; name: string; expiresAt: number }>;
+}
+
 export interface RecentRunSummary {
   runId: string;
   directory: string;

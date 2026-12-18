@@ -66,6 +66,8 @@ export class Runtime implements RuntimePort {
   private persistDirty = false;
   private persistScheduled = false;
 
+  private readonly concurrencyScope: 'request' | 'wake';
+
   constructor(private readonly options: RuntimeOptions) {
     this.mail.add(USER_CONTACT_ID);
     this.registry = new CapabilityRegistry(options.capabilities);
@@ -73,6 +75,7 @@ export class Runtime implements RuntimePort {
     if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
     if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
     this.limits = resolveRuntimeLimits(options.limits);
+    this.concurrencyScope = options.concurrencyScope ?? 'wake';
   }
 
   get rootId(): string { return this.root; }
@@ -179,7 +182,11 @@ export class Runtime implements RuntimePort {
     const { manager: _manager, start: _start, waitFor: _waitFor, waitMode: _waitMode, ...storedSpec } = expanded;
     if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
     if (storedSpec.brief !== undefined && !storedSpec.brief.trim()) delete storedSpec.brief;
-    const child = this.create({ ...storedSpec, ...(expanded.contacts ? { contacts: contactIds } : {}) }, managerId);
+    const child = this.create({
+      ...storedSpec,
+      ...(expanded.contacts ? { contacts: contactIds } : {}),
+      ...(expanded.start === 'standby' && !waitActors.length ? { standby: true } : {}),
+    }, managerId);
     this.mail.connect(managerId, child.minion.id);
     for (const contactId of contactIds) this.mail.connect(child.minion.id, contactId);
     for (const waitActor of waitActors) {
@@ -280,7 +287,10 @@ export class Runtime implements RuntimePort {
         : (memberBrief ?? sharedBrief);
       if (mergedBrief) storedSpec.brief = mergedBrief;
       else delete storedSpec.brief;
-      const actor = this.create(storedSpec, actorId);
+      const actor = this.create({
+        ...storedSpec,
+        ...(item.start === 'standby' && !item.waitFor?.length ? { standby: true } : {}),
+      }, actorId);
       created.push({ actor, spec: item });
       byName.set(item.name, actor);
     }
@@ -447,7 +457,32 @@ export class Runtime implements RuntimePort {
       if (target.waitMode === 'any' && target.waitTargets?.some(id => !pending.has(id))) this.settleWaiter(target);
       else this.emitWait(target, [...pending]);
     }
-    this.emit({ type: 'minion.configure', minionId: resolvedId, data: { actorId, fields: Object.keys(patch) } });
+    const configureContacts = this.mail.contacts(resolvedId);
+    this.emit({
+      type: 'minion.configure',
+      minionId: resolvedId,
+      data: {
+        actorId,
+        fields: Object.keys(patch),
+        ...(expandedPatch.name !== undefined ? { name: target.minion.name } : {}),
+        ...(expandedPatch.model !== undefined ? { model: target.minion.model } : {}),
+        ...(expandedPatch.brief !== undefined ? { briefPreview: target.minion.brief?.slice(0, 300) ?? '' } : {}),
+        ...(expandedPatch.instructions !== undefined ? { instructionsPreview: target.minion.instructions.slice(0, 500) } : {}),
+        ...(expandedPatch.capabilities !== undefined ? {
+          capabilities: target.minion.capabilities.map(g => ({
+            name: g.name,
+            delegable: g.delegable,
+            ...(g.deferred ? { deferred: true } : {}),
+          })),
+        } : {}),
+        ...(expandedPatch.writablePaths !== undefined ? { writablePaths: target.minion.writablePaths ? [...target.minion.writablePaths] : [] } : {}),
+        ...(contactIds || waitActors ? { contacts: configureContacts } : {}),
+        ...(waitActors !== undefined ? {
+          waitFor: target.waitingFor ? [...target.waitingFor] : [],
+          ...(target.waitMode === 'any' ? { waitMode: 'any' } : {}),
+        } : (expandedPatch.waitMode !== undefined ? { waitMode: expandedPatch.waitMode } : {})),
+      },
+    });
     this.changed();
     await this.persistence;
     return this.view(target);
@@ -786,6 +821,9 @@ export class Runtime implements RuntimePort {
     target.minion.history = [];
     target.uncheckpointed = undefined;
     delete target.minion.compact;
+    for (const key of this.lastTouchedDigest.keys()) {
+      if (key.startsWith(`${resolvedId}->`)) this.lastTouchedDigest.delete(key);
+    }
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
     this.enqueue('system', resolvedId, `History reset after restore. Lesson: ${lesson}`);
@@ -998,7 +1036,8 @@ export class Runtime implements RuntimePort {
             return ta < tb ? -1 : ta > tb ? 1 : 0;
           });
         for (const actor of ready) {
-          if (this.phase !== 'running' || this.tokensExhausted || this.active.size >= this.limits.maxConcurrent) break;
+          if (this.phase !== 'running' || this.tokensExhausted) break;
+          if (this.concurrencyScope === 'wake' && this.active.size >= this.limits.maxConcurrent) break;
           if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) break;
           this.turns++;
           const id = actor.minion.id;
@@ -1067,6 +1106,7 @@ export class Runtime implements RuntimePort {
     if (actor.minion.history.length === 0 && actor.systemGate === undefined) {
       actor.systemGate = this.mergedGate() ?? null;
     }
+    delete actor.minion.standby;
     actor.minion.status = 'running';
     const started = Date.now();
     this.emit({ type: 'minion.wake', minionId: id, model: actor.minion.model, data: { messages: messages.length, concurrent: this.active.size } });
@@ -1134,6 +1174,7 @@ export class Runtime implements RuntimePort {
           canSpawn: actor.minion.capabilities.some(g => !g.deferred && (runtime.registry.resolveName(g.name) === 'spawn' || runtime.registry.resolveName(g.name) === 'spawn_team')),
           active: runtime.active.size,
           maxConcurrent: runtime.limits.maxConcurrent,
+          concurrencyScope: runtime.concurrencyScope,
           maxMinions: runtime.limits.maxMinions,
           maxTurns: runtime.limits.maxTurns,
           maxTokens: runtime.limits.maxTokens,
@@ -1288,7 +1329,16 @@ export class Runtime implements RuntimePort {
     return formatStillActive(ids, this.actors);
   }
   private emitWait(actor: Actor, pending: string[]): void {
-    this.emit({ type: 'minion.wait', minionId: actor.minion.id, data: { pending, ...(actor.waitMode ? { mode: actor.waitMode } : {}) } });
+    this.emit({
+      type: 'minion.wait',
+      minionId: actor.minion.id,
+      data: {
+        pending,
+        ...(actor.waitTargets?.length ? { targets: [...actor.waitTargets] } : {}),
+        ...(actor.waitReported?.size ? { reported: [...actor.waitReported] } : {}),
+        ...(actor.waitMode ? { mode: actor.waitMode } : {}),
+      },
+    });
   }
   private armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
     const { pendingWait, earlySettled } = planWaitTargets(waitActors, waitMode, forceAwaitNext);
@@ -1351,8 +1401,14 @@ export class Runtime implements RuntimePort {
         // Only wake the failed member's manager immediately; downstream waitFor peers stay asleep
         // while the manager retries, reconfigures, or retires the failed member.
         if (targetManagerId && waiter.minion.id !== targetManagerId) continue;
+        const failedMode: WaitMode = waiter.waitMode === 'any' ? 'any' : 'all';
         clearWait(waiter);
         if (waiter.minion.status !== 'retired' && !waiter.suspended) {
+          this.emit({
+            type: 'wait.settled',
+            minionId: waiter.minion.id,
+            data: { settledBy: [targetId], mode: failedMode },
+          });
           if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
             this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
           } else {
@@ -1510,7 +1566,11 @@ export class Runtime implements RuntimePort {
       } else if (actor.waitingFor.delete(from)) {
         actor.waitReported?.add(from);
         if (actor.waitMode === 'any' || actor.waitingFor.size === 0) {
-          this.emit({ type: 'mailbox.send', minionId: from, data: { to, messageId: message.id, content, metadata } });
+          this.emit({
+            type: 'mailbox.send',
+            minionId: from,
+            data: { to, messageId: message.id, content, metadata, recipientStatus: actor.minion.status, pending: this.mail.pending(to) },
+          });
           this.settleWaiter(actor);
           return message;
         }
@@ -1519,7 +1579,11 @@ export class Runtime implements RuntimePort {
     if (actor.minion.status !== 'running') {
       actor.minion.status = (actor.waitingFor && actor.waitingFor.size > 0) ? 'waiting' : 'queued';
     }
-    this.emit({ type: 'mailbox.send', minionId: from, data: { to, messageId: message.id, content, metadata } });
+    this.emit({
+      type: 'mailbox.send',
+      minionId: from,
+      data: { to, messageId: message.id, content, metadata, recipientStatus: actor.minion.status, pending: this.mail.pending(to) },
+    });
     this.wakeup?.();
     return message;
   }

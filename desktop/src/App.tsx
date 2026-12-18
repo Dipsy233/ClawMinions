@@ -12,6 +12,7 @@ import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
 import { AboutModal } from './components/AboutModal';
+import { LanAccessDialog } from './components/LanAccessDialog';
 import { Modals } from './components/Modals';
 const ModelConfigModal = lazy(() => import('./components/ModelConfigModal').then(module => ({ default: module.ModelConfigModal })));
 import { isTauriRuntime, transport } from './lib/transport';
@@ -38,6 +39,7 @@ import type {
   RecentRunSummary,
   ResourceStatusSummary,
   UpdateCheckResult,
+  LanStatus,
   WorkspaceFilePayload,
   WorkspaceRunGroup,
 } from './types/bridge';
@@ -146,11 +148,16 @@ export function App() {
   const [seenDemoStepByRoom, setSeenDemoStepByRoom] = useState<Record<string, number>>({ dm: 3 });
 
   const [bridgeConnected, setBridgeConnected] = useState(false);
+  const [switchingSession, setSwitchingSession] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
   const [appVersion, setAppVersion] = useState(DESKTOP_APP_VERSION);
   const [repoUrl, setRepoUrl] = useState(GITHUB_REPO_URL);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [lanStatus, setLanStatus] = useState<LanStatus | null>(null);
+  const [lanDialogOpen, setLanDialogOpen] = useState(false);
+  const [lanBusy, setLanBusy] = useState(false);
+  const [lanError, setLanError] = useState('');
   const startupUpdateCheckedRef = useRef(false);
   const [workspacePath, setWorkspacePath] = useState('');
   const [projectName, setProjectName] = useState('');
@@ -197,6 +204,14 @@ export function App() {
     setFileSearch(null);
     clearFiles();
   }, [clearFiles, clearView]);
+
+  const runLanRpc = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
+    if (!tauriAvailable) throw new Error('局域网访问仅支持桌面应用');
+    setLanBusy(true); setLanError('');
+    try { const status = await transport.rpc<LanStatus>(method, params); setLanStatus(status); return status; }
+    catch (err) { const message = err instanceof Error ? err.message : String(err); setLanError(message); throw err; }
+    finally { setLanBusy(false); }
+  }, [tauriAvailable]);
 
   const refreshGitFiles = useCallback(async () => {
     if (!tauriAvailable) return;
@@ -810,18 +825,21 @@ export function App() {
     try {
       bridgeSession.current.assertReady();
       bridgeSession.current.begin(runIdOrDir);
-      setBridgeConnected(false);
-      setConnectionPhase('正在切换会话');
+      setSwitchingSession(true);
       snapshotReceived.current = false;
       await bridgeSession.current.restore(id => transport.switchSessionToRun(id), () => {
         if (!snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
       });
-      setBridgeConnected(bridgeSession.current.ready);
       setRoom('dm');
       void refreshGitFiles();
     } catch (err) {
-      if (!bridgeSession.current.ready) setBridgeError(err instanceof Error ? err.message : String(err));
+      if (!bridgeSession.current.ready) {
+        setBridgeConnected(false);
+        setBridgeError(err instanceof Error ? err.message : String(err));
+      }
       showToast(err instanceof Error ? err.message : String(err), true);
+    } finally {
+      setSwitchingSession(false);
     }
   };
 
@@ -1156,6 +1174,7 @@ export function App() {
         onCommands={() => setPalette('commands')}
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
+        onOpenLan={() => { setLanDialogOpen(true); void runLanRpc('getLanStatus').catch(() => {}); }}
         onJumpToAsker={() => {
           setSessionsOpen(false);
           setRoom('dm');
@@ -1174,10 +1193,8 @@ export function App() {
           <span title={taskError}>执行失败：{taskError}</span><button onClick={() => setTaskError('')}>关闭</button>
         </div>}
       {onboarding && <div className="connection-bar onboarding-bar" role="region" aria-label="首次使用引导">
-        <span>{tauriAvailable ? '开始协作：选择工作区，配置模型，再输入任务。' : '欢迎体验工作台：先浏览演示，再在桌面应用中配置工作区和模型。'}</span>
+        <span>{tauriAvailable ? '欢迎使用工作台：确认工作区与模型后，即可在下方直接输入任务目标。' : '欢迎体验工作台：当前为离线交互演示，运行真实任务请打开桌面端。'}</span>
         {tauriAvailable && <button onClick={() => void handlePickWorkspace()}>选择工作区</button>}
-        <button onClick={() => setModal('models')}>模型配置</button>
-        <button onClick={() => { handleSwitchMode('demo'); goDemoStep(0, true); }}>体验演示</button>
         <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
       </div>}
       <main className="workspace-grid">
@@ -1234,6 +1251,7 @@ export function App() {
           room={room}
           touchedFiles={touchedFiles}
           disconnected={disconnected}
+          switchingSession={switchingSession}
           fileSearch={fileSearch}
           onFileSearchHandled={() => setFileSearch(null)}
           workspacePath={workspacePath}
@@ -1373,6 +1391,14 @@ export function App() {
         }}
         onSwitchMode={handleSwitchMode}
       />
+
+      <LanAccessDialog open={lanDialogOpen} status={lanStatus} busy={lanBusy} error={lanError}
+        onClose={() => setLanDialogOpen(false)}
+        onStart={async () => { await runLanRpc('startLan'); }}
+        onStop={async () => { await runLanRpc('stopLan'); }}
+        onRefresh={async () => { await runLanRpc('getLanStatus'); }}
+        onRotatePairing={async () => { await runLanRpc('rotateLanPairing'); }}
+        onRevokeClient={async clientId => { await runLanRpc('revokeLanClient', { clientId }); }} />
 
       {modal === 'models' && <Suspense fallback={<div className="toast" role="status">正在打开模型配置…</div>}><ModelConfigModal
         open={modal === 'models'}

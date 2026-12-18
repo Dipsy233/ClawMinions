@@ -8,7 +8,7 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -19,7 +19,9 @@ const rawStdoutWrite = process.stdout.write.bind(process.stdout);
 console.log = (...args) => process.stderr.write(`${args.map(String).join(' ')}\n`);
 console.info = (...args) => process.stderr.write(`${args.map(String).join(' ')}\n`);
 
+let captureLanFrame = () => {};
 function emitFrame(frame) {
+  captureLanFrame(frame);
   rawStdoutWrite(`${JSON.stringify(frame)}\n`);
 }
 
@@ -180,6 +182,30 @@ async function listGitChangedFiles(workspace) {
     files.push({ path: filePath, op });
   }
   return files;
+}
+
+const LAN_RUN_STATUSES = new Set(['running', 'idle', 'waiting', 'queued', 'pending', 'starting', 'asking', 'blocked', 'interrupted', 'stopped', 'completed', 'complete', 'failed', 'error']);
+function projectLanSessionSnapshot(raw, runId) {
+  const safeLabel = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max && /^[a-zA-Z0-9][a-zA-Z0-9 _.-]*$/.test(value) ? value : null;
+  const safeName = (value, max) => {
+    if (typeof value !== 'string') return null;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > max || /[\x00-\x1f\x7f<>]/.test(trimmed)) return null;
+    return trimmed;
+  };
+  const safeStatus = value => {
+    const status = safeLabel(value, 48)?.toLowerCase();
+    return status && LAN_RUN_STATUSES.has(status) ? status : null;
+  };
+  const rawMembers = raw?.minions ?? raw?.members;
+  const values = Array.isArray(rawMembers) ? rawMembers : rawMembers && typeof rawMembers === 'object' ? Object.values(rawMembers) : [];
+  const members = values.slice(0, 128).flatMap(member => {
+    if (!member || typeof member !== 'object' || Array.isArray(member)) return [];
+    const id = safeLabel(member.id ?? member.minionId ?? member.name, 64);
+    if (!id) return [];
+    return [{ id, name: safeName(member.name ?? id, 64) ?? id, status: safeStatus(member.status) }];
+  });
+  return { type: 'session_snapshot', runId: runId === '' ? '' : (safeLabel(runId, 128) ?? ''), status: safeStatus(raw?.status), members };
 }
 
 function slimStateForUi(raw) {
@@ -465,11 +491,373 @@ async function boot() {
   }
 
   const desktopTuiHost = async (bridge) => {
+    const { createLanServer, validateArtifactPath } = await import('./lan/index.mjs');
+    const { networkInterfaces } = await import('node:os');
+    let lan, lanReady, lanSession;
+    let lanEvents = [];
+    const artifactPaths = new Set();
+    const sessionId = () => basename(bridge.runDir || '') || '';
+    const redact = value => {
+      if (typeof value === 'string') {
+        let text = value
+          .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/=-]{6,}/gi, '$1[redacted]')
+          .replace(/\b(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,})\b/g, '[redacted]')
+          .replace(/([?&](?:api[_-]?key|key|access_token|token)=)[^&\s"']+/gi, '$1[redacted]')
+          .replace(/("(?:authorization|api[_-]?key|x-api-key|x-goog-api-key)"\s*:\s*")[^"]+"/gi, '$1[redacted]"');
+        const maskConfiguredSecrets = object => {
+          if (!object || typeof object !== 'object') return;
+          for (const [key, child] of Object.entries(object)) {
+            if (/api.?key|authorization|password|secret|token/i.test(key) && typeof child === 'string' && child.length >= 4) text = text.split(child).join('[redacted]');
+            else if (child && typeof child === 'object') maskConfiguredSecrets(child);
+          }
+        };
+        maskConfiguredSecrets(bridge.models);
+        for (const [key, secret] of Object.entries(process.env)) if (/key|token|secret|password/i.test(key) && secret && secret.length >= 8) text = text.split(secret).join('[redacted]');
+        return text;
+      }
+      if (Array.isArray(value)) return value.map(redact);
+      if (!value || typeof value !== 'object') return value;
+      return Object.fromEntries(Object.entries(value).filter(([key]) => !/api.?key|authorization|password|secret|headers|environment|^env$|instructions|capabilities|models|profiles/i.test(key)).map(([key, child]) => [key, redact(child)]));
+    };
+    const isSafeLanWorkspacePath = rawPath => {
+      if (typeof rawPath !== 'string') return false;
+      const p = rawPath.replaceAll('\\', '/').trim();
+      if (!p || p.length > 1024 || /[:\x00-\x1f]/.test(p) || p.startsWith('/')) return false;
+      const parts = p.split('/');
+      if (parts.some(part => !part || part === '..' || part.startsWith('.') || /^(?:node_modules|\.claw|\.clawminions|models|credentials?|secrets?)$/i.test(part))) return false;
+      if (/(?:^|\/)(?:\.env(?:\.[^/]+)?|[^/]*\.(?:pem|key|p12|pfx|keystore|jks)|[^/]*(?:credential|secret)[^/]*|id_(?:rsa|ed25519|ecdsa))$/i.test(p)) return false;
+      return true;
+    };
+    const safeEvent = event => {
+      const data = event.data ?? {};
+      if (event.type.startsWith('tool.')) {
+        const toolName = String(data.name ?? data.tool ?? '');
+        let artifactPath;
+        let argsPreview;
+        let recipients;
+        let queued;
+        try {
+          const args = typeof data.arguments === 'string' ? JSON.parse(data.arguments) : data.arguments;
+          if (/^(workspace\.)?(write|edit)$/.test(toolName) && typeof args?.path === 'string') {
+            const path = args.path.replaceAll('\\', '/');
+            if (isSafeLanWorkspacePath(path)) {
+              if (event.type === 'tool.complete') {
+                artifactPaths.add(path);
+                artifactPath = path;
+              }
+              argsPreview = path;
+            }
+          } else if (/^(workspace\.)?(read|list|ls|search)$/.test(toolName)) {
+            if (typeof args?.path === 'string') {
+              const p = args.path.replaceAll('\\', '/');
+              if (isSafeLanWorkspacePath(p)) {
+                const range = args.startLine ? `:${String(args.startLine)}${args.endLine ? '-' + String(args.endLine) : ''}` : '';
+                argsPreview = `${p}${range}`;
+              }
+            } else if (typeof args?.pattern === 'string') {
+              argsPreview = redact(`/${String(args.pattern).slice(0, 48)}/`);
+            }
+          } else if (/^(workspace\.)?shell$/.test(toolName) && typeof args?.command === 'string') {
+            const firstToken = args.command.trim().split(/\s+/)[0] ?? '';
+            if (firstToken && /^[a-zA-Z0-9._/-]{1,32}$/.test(firstToken)) argsPreview = firstToken;
+          } else if (/^(org\.)?send$/.test(toolName) && args && typeof args === 'object') {
+            const rawTo = typeof args.to === 'string' ? [args.to] : (Array.isArray(args.to) ? args.to : []);
+            const cleanTo = rawTo.filter(x => typeof x === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(x));
+            if (cleanTo.length) {
+              argsPreview = `→ ${cleanTo.length === 1 ? cleanTo[0] : `[${cleanTo.join(', ')}]`}`;
+              recipients = cleanTo;
+              if (event.type === 'tool.complete') queued = true;
+            }
+          } else if (/^(org\.)?(spawn|spawn_team|configure|wait|retire)$/.test(toolName) && args && typeof args === 'object') {
+            if (Array.isArray(args.members)) argsPreview = `${args.members.length} members${args.stepBack === true ? ' · stepBack' : ''}`;
+            else if (typeof args.name === 'string') argsPreview = String(args.name).slice(0, 48);
+            else if (typeof args.targetId === 'string') argsPreview = String(args.targetId).slice(0, 48);
+          }
+        } catch { /* No structured evidence means no preview/file access. */ }
+        const rawErr = event.type === 'tool.error' && typeof data.error === 'string'
+          ? redact(data.error).slice(0, 220)
+          : undefined;
+        return {
+          type: event.type,
+          timestamp: event.timestamp,
+          ts: event.ts,
+          runId: event.runId,
+          minionId: event.minionId,
+          ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+          data: {
+            name: toolName,
+            toolCallId: data.toolCallId,
+            ...(typeof data.exitCode === 'number' ? { exitCode: data.exitCode } : {}),
+            ...(artifactPath ? { artifactPath } : {}),
+            ...(argsPreview ? { argsPreview } : {}),
+            ...(recipients ? { recipients } : {}),
+            ...(queued ? { queued: true } : {}),
+            ...(rawErr ? { error: rawErr } : {}),
+          },
+        };
+      }
+      const allowed = ['goal','initialMessage','reasoning','message','continuedFromPhase','name','parentId','spawnedBy','status','recipientStatus','pending','targets','reported','mode','reason','question','mergedQuestion','answer','interrupted','content','output','delta','kind','requestId','step','durationMs','usage','targetId','to','from','actorId','leftId','rightId','contacts','writablePaths','touchedFiles','start','briefPreview','fields','settledBy','stillActive','failures','count','requiredFiles','protectedPaths','command','cleared','activated','snapshotId','detail','used','maxTokens','warnTokens','exhausted','wakeup','waitFor','waitMode','resumedFrom','position','active','limit','limits'];
+      const clean = {};
+      for (const key of allowed) if (data[key] !== undefined) clean[key] = data[key];
+      if (clean.touchedFiles !== undefined) {
+        const rawTouched = Array.isArray(clean.touchedFiles)
+            ? clean.touchedFiles.split(',').map(s => s.trim())
+            : [];
+        const safeTouched = rawTouched
+          .filter(x => typeof x === 'string' && !/^\+\d+\s+more$/i.test(x))
+          .map(x => x.replaceAll('\\', '/').trim())
+          .filter(isSafeLanWorkspacePath);
+        for (const p of safeTouched) artifactPaths.add(p);
+        if (safeTouched.length) clean.touchedFiles = safeTouched;
+        else delete clean.touchedFiles;
+      }
+      if (/error|retry/.test(event.type)) {
+        clean.error = typeof data.error === 'string' && data.error.trim()
+          ? redact(data.error.trim()).slice(0, 240)
+          : 'Execution failed; inspect details on desktop';
+        if (typeof data.attempt === 'number') clean.attempt = data.attempt;
+        if (typeof data.maxRetries === 'number') clean.maxRetries = data.maxRetries;
+        if (typeof data.delayMs === 'number') clean.delayMs = data.delayMs;
+      }
+      return redact({
+        type: event.type,
+        timestamp: event.timestamp,
+        ts: event.ts,
+        runId: event.runId,
+        minionId: event.minionId,
+        ...(event.ephemeral === true ? { ephemeral: true } : {}),
+        ...(event.durationMs !== undefined ? { durationMs: event.durationMs } : {}),
+        ...(event.usage !== undefined ? { usage: event.usage } : {}),
+        data: clean,
+      });
+    };
+    const projectLanModels = models => {
+      if (!models || typeof models !== 'object' || Array.isArray(models)) return {};
+      const out = {};
+      for (const [alias, cfg] of Object.entries(models)) {
+        if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+        const clean = {};
+        for (const key of ['description', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion', 'contextWindowTokens', 'maxTokens']) {
+          if (cfg[key] !== undefined) clean[key] = typeof cfg[key] === 'string' ? redact(cfg[key]) : cfg[key];
+        }
+        out[alias] = clean;
+      }
+      return out;
+    };
+    const projectLanModelEntry = entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return {};
+      const out = {};
+      const hasKey = typeof entry.apiKey === 'string' && entry.apiKey.trim().length > 0;
+      for (const key of ['model', 'protocol', 'description', 'baseUrl', 'apiKeyEnv', 'contextWindowTokens', 'maxTokens', 'thinkingLevel', 'thinkingField', 'stream', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion']) {
+        if (entry[key] !== undefined) out[key] = typeof entry[key] === 'string' ? redact(entry[key]) : entry[key];
+      }
+      if (hasKey) out.hasApiKey = true;
+      return out;
+    };
+    const projectLanProfiles = profiles => {
+      if (!Array.isArray(profiles)) return [];
+      return profiles
+        .filter(p => p && typeof p === 'object' && !Array.isArray(p) && typeof p.id === 'string')
+        .map(p => ({
+          id: p.id,
+          name: typeof p.name === 'string' ? redact(p.name) : p.id,
+          ...(typeof p.description === 'string' ? { description: redact(p.description) } : {}),
+          source: p.source === 'project' || p.source === 'config' ? p.source : 'global',
+          defaultModel: typeof p.defaultModel === 'string' ? p.defaultModel : '',
+          aliases: Array.isArray(p.aliases) ? p.aliases.filter(a => typeof a === 'string') : [],
+          ...(p.models && typeof p.models === 'object' && !Array.isArray(p.models)
+            ? { models: Object.fromEntries(Object.entries(p.models).map(([k, v]) => [k, projectLanModelEntry(v)])) }
+            : {}),
+          ready: Boolean(p.ready),
+          missingEnv: Array.isArray(p.missingEnv) ? p.missingEnv.filter(x => typeof x === 'string') : [],
+          active: Boolean(p.active),
+        }));
+    };
+    const projectLanRawProfilePayload = payload => {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+      const raw = payload.raw && typeof payload.raw === 'object' && !Array.isArray(payload.raw) ? payload.raw : {};
+      const rawModels = raw.models && typeof raw.models === 'object' && !Array.isArray(raw.models) ? raw.models : {};
+      const topHasKey = typeof raw.apiKey === 'string' && raw.apiKey.trim().length > 0;
+      const anyAliasKey = Object.values(rawModels).some(entry => entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey.trim().length > 0);
+      const safeRaw = {
+        ...projectLanModelEntry(raw),
+        ...(typeof raw.name === 'string' ? { name: redact(raw.name) } : {}),
+        defaultModel: typeof raw.defaultModel === 'string' ? raw.defaultModel : 'default',
+        models: Object.fromEntries(Object.entries(rawModels).map(([alias, entry]) => [alias, projectLanModelEntry(entry)])),
+      };
+      if (topHasKey || anyAliasKey) safeRaw.hasApiKey = true;
+      return {
+        id: String(payload.id ?? ''),
+        source: payload.source === 'project' || payload.source === 'config' ? payload.source : 'global',
+        active: Boolean(payload.active),
+        hasApiKey: topHasKey || anyAliasKey,
+        raw: safeRaw,
+      };
+    };
+    const projectLanResources = res => {
+      if (!res || typeof res !== 'object' || Array.isArray(res)) return null;
+      return {
+        ...(typeof res.activeProfileId === 'string' ? { activeProfileId: res.activeProfileId } : {}),
+        ...(typeof res.activeProfileName === 'string' ? { activeProfileName: redact(res.activeProfileName) } : {}),
+        plugins: Array.isArray(res.plugins)
+          ? res.plugins.filter(p => p && typeof p === 'object').map(p => ({
+              id: String(p.id ?? ''),
+              name: String(p.name ?? p.id ?? ''),
+              source: p.source === 'project' || p.source === 'cli' ? p.source : 'global',
+              enabled: Boolean(p.enabled),
+              ...(typeof p.error === 'string' ? { error: redact(p.error) } : {}),
+            }))
+          : [],
+        mcp: Array.isArray(res.mcp)
+          ? res.mcp.filter(m => m && typeof m === 'object').map(m => ({
+              name: String(m.name ?? ''),
+              connected: Boolean(m.connected),
+              toolCount: typeof m.toolCount === 'number' && Number.isFinite(m.toolCount) ? m.toolCount : 0,
+              source: m.source === 'project' || m.source === 'config' ? m.source : 'global',
+              enabled: Boolean(m.enabled),
+              ...(typeof m.error === 'string' ? { error: redact(m.error) } : {}),
+            }))
+          : [],
+        skills: Array.isArray(res.skills)
+          ? res.skills.filter(s => s && typeof s === 'object').map(s => ({
+              name: String(s.name ?? ''),
+              description: typeof s.description === 'string' ? redact(s.description) : '',
+              source: s.source === 'project' ? 'project' : 'global',
+              enabled: Boolean(s.enabled),
+              ...(typeof s.disableModelInvocation === 'boolean' ? { disableModelInvocation: s.disableModelInvocation } : {}),
+            }))
+          : [],
+        warnings: Array.isArray(res.warnings) ? res.warnings.filter(w => typeof w === 'string').map(redact) : [],
+      };
+    };
+    const projectLanCompactSettings = cfg => {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null;
+      const sameFile = Boolean(cfg.globalFile && cfg.projectFile && cfg.globalFile === cfg.projectFile);
+      return {
+        global: cfg.global ?? { enabled: true, thresholdPercent: 90, maxRequests: 0 },
+        project: cfg.project ?? {},
+        globalFile: 'global',
+        projectFile: sameFile ? 'global' : 'project',
+      };
+    };
+    const projectLanRecentRuns = runs => {
+      if (!Array.isArray(runs)) return [];
+      const projected = [];
+      for (const run of runs) {
+        if (!run || typeof run !== 'object' || Array.isArray(run)) continue;
+        const runId = typeof run.runId === 'string' ? run.runId.trim() : '';
+        if (!runId) continue;
+        const item = {
+          runId,
+          goal: typeof run.goal === 'string' ? redact(run.goal) : '',
+          status: typeof run.status === 'string' ? run.status : 'idle',
+          updatedAt: typeof run.updatedAt === 'string' ? run.updatedAt : '',
+        };
+        if (typeof run.totalTokens === 'number' && Number.isFinite(run.totalTokens)) item.totalTokens = run.totalTokens;
+        if (typeof run.minions === 'number' && Number.isFinite(run.minions)) item.minions = run.minions;
+        projected.push(item);
+      }
+      return projected;
+    };
+    const refreshLanRecentRuns = async (publish = false) => {
+      const runs = bridge.listRecentRuns ? await bridge.listRecentRuns().catch(() => []) : [];
+      const projected = projectLanRecentRuns(runs);
+      if (lanReady) {
+        lanReady.payload.runDir = bridge.runDir;
+        lanReady.payload.recentRuns = projected;
+        if (publish) lan?.publish(lanReady);
+      }
+      return projected;
+    };
+    const MAX_LAN_HISTORY_FRAMES = 2500;
+    captureLanFrame = frame => {
+      let safe;
+      if (frame.type === 'ready') {
+        const p = frame.payload;
+        lanSession ??= projectLanSessionSnapshot({}, sessionId());
+        lanReady = {
+          type: 'ready',
+          payload: {
+            projectName: p.projectName,
+            runDir: p.runDir,
+            appVersion: bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0',
+            models: projectLanModels(p.models),
+            profiles: projectLanProfiles(p.profiles),
+            limits: p.limits,
+            resources: projectLanResources(p.resources),
+            recentRuns: projectLanRecentRuns(p.recentRuns),
+          },
+        };
+        safe = lanReady;
+      } else if (frame.type === 'models_updated') {
+        const nextModels = projectLanModels(frame.models);
+        const nextProfiles = projectLanProfiles(frame.profiles);
+        const nextResources = frame.resources !== undefined ? projectLanResources(frame.resources) : undefined;
+        if (lanReady) {
+          lanReady.payload.models = nextModels;
+          if (frame.profiles !== undefined) lanReady.payload.profiles = nextProfiles;
+          if (frame.limits !== undefined) lanReady.payload.limits = frame.limits;
+          if (nextResources !== undefined) lanReady.payload.resources = nextResources;
+        }
+        safe = {
+          type: 'models_updated',
+          models: nextModels,
+          ...(frame.profiles !== undefined ? { profiles: nextProfiles } : {}),
+          ...(frame.limits !== undefined ? { limits: frame.limits } : {}),
+          ...(nextResources !== undefined ? { resources: nextResources } : {}),
+        };
+      } else if (frame.type === 'session_reset') {
+        lanEvents = []; artifactPaths.clear();
+        if (lanReady) lanReady.payload.runDir = frame.runDir;
+        lanSession = projectLanSessionSnapshot({}, basename(frame.runDir || '') || '');
+        safe = { type: 'session_reset', runDir: frame.runDir };
+      } else if (frame.type === 'event') {
+        safe = { type: 'event', event: safeEvent(frame.event), ...(frame.replay ? { replay: true } : {}) };
+        if (frame.event?.ephemeral !== true && frame.event?.type !== 'model.delta') {
+          lanEvents.push(safe);
+          if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
+        }
+      } else if (frame.type === 'events_batch') {
+        const persistent = frame.events.filter(ev => ev?.ephemeral !== true && ev?.type !== 'model.delta');
+        safe = { type: 'events_batch', events: frame.events.map(safeEvent), ...(frame.replay ? { replay: true } : {}) };
+        if (persistent.length > 0) {
+          lanEvents.push({ type: 'events_batch', events: persistent.map(safeEvent), ...(frame.replay ? { replay: true } : {}) });
+          if (lanEvents.length > MAX_LAN_HISTORY_FRAMES) lanEvents.splice(0, lanEvents.length - MAX_LAN_HISTORY_FRAMES);
+        }
+      } else if (frame.type === 'background_runs') safe = frame;
+      else if (frame.type === 'bridge_error') safe = { type: 'bridge_error', error: '执行失败，请在电脑端查看详情' };
+      // Arbitrary state/configuration is never forwarded; safe events rebuild the view.
+      if (safe) lan?.publish(safe);
+    };
+    const assertArtifact = async path => {
+      const normalized = String(path ?? '').replaceAll('\\', '/');
+      if (!artifactPaths.has(normalized) && !artifactPaths.has(path)) throw new Error('Artifact is not recorded in the current session');
+      if (!isSafeLanWorkspacePath(normalized)) throw new Error('Private configuration is not available on mobile');
+      await validateArtifactPath(bridge.workspace, normalized);
+      const root = await realpath(bridge.workspace);
+      const resolvedPath = await realpath(safeResolveWorkspacePath(root, normalized));
+      const resolvedRelative = relative(root, resolvedPath).replaceAll('\\', '/');
+      if (resolvedRelative !== normalized) throw new Error('Artifact aliases and symlinks are not available on mobile');
+      return normalized;
+    };
     const unsubEvent = bridge.onEvent((event) => {
       emitFrame({ type: 'event', event });
     });
     const unsubState = bridge.onState((state) => {
-      emitFrame({ type: 'state', state: slimStateForUi(state) });
+      const uiState = slimStateForUi(state);
+      if (uiState && typeof uiState === 'object' && uiState.touchedByMinion && typeof uiState.touchedByMinion === 'object') {
+        for (const files of Object.values(uiState.touchedByMinion)) {
+          if (!Array.isArray(files)) continue;
+          for (const rawPath of files) {
+            if (typeof rawPath !== 'string') continue;
+            const normalized = rawPath.replaceAll('\\', '/').trim();
+            if (isSafeLanWorkspacePath(normalized)) artifactPaths.add(normalized);
+          }
+        }
+      }
+      emitFrame({ type: 'state', state: uiState });
+      lanSession = projectLanSessionSnapshot(uiState, sessionId());
+      lan?.publish(lanSession);
     });
     const unsubActiveRuns = bridge.onActiveRunsChange
       ? bridge.onActiveRunsChange((runningRunIds) => {
@@ -495,8 +883,6 @@ async function boot() {
           : [];
 
       return {
-        appVersion: bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0',
-        repoUrl: claw.GITHUB_REPO_URL ?? 'https://github.com/Dipsy233/ClawMinions',
         workspace: bridge.workspace,
         projectName: basename(bridge.workspace) || bridge.workspace,
         runDir: bridge.runDir,
@@ -527,16 +913,29 @@ async function boot() {
         unsubEvent();
         unsubState();
         unsubActiveRuns();
+        captureLanFrame = () => {};
+        void lan?.stop();
         resolveHost();
       };
 
       rl.on('close', finish);
 
-      const handleRpc = async (msg) => {
+      const handleRpc = async (msg, remote = false) => {
         const { id, method, params = {} } = msg;
         try {
           let result;
           switch (method) {
+            case 'getLanStatus':
+              result = lanStatus(); break;
+            case 'startLan':
+              await refreshLanRecentRuns(false);
+              await lan.start(); result = lanStatus(); break;
+            case 'stopLan':
+              await lan.stop(); result = lanStatus(); break;
+            case 'rotateLanPairing':
+              lan.rotatePairing(); result = lanStatus(); break;
+            case 'revokeLanClient':
+              lan.revoke(String(params.clientId ?? '')); result = lanStatus(); break;
             case 'ping':
               result = { ok: true };
               break;
@@ -545,17 +944,19 @@ async function boot() {
               break;
             case 'startGoal':
               if (!bridge.startGoal) throw new Error('startGoal unavailable');
-              await bridge.startGoal(String(params.goal ?? ''));
-              result = { ok: true, runDir: bridge.runDir };
-              break;
+              if (typeof params.goal !== 'string' || !params.goal.trim() || params.goal.length > 20000) throw new Error('Invalid goal');
+              await bridge.startGoal(params.goal.trim()); result = { ok: true }; break;
             case 'startNewSession':
               if (!bridge.startNewSession) throw new Error('startNewSession unavailable');
+              if (params.goal !== undefined && (typeof params.goal !== 'string' || params.goal.length > 20000)) throw new Error('Invalid goal');
               emitFrame({ type: 'session_reset', runDir: '' });
-              await bridge.startNewSession(params.goal ? String(params.goal) : undefined);
-              result = { ok: true, runDir: bridge.runDir };
-              break;
+              await bridge.startNewSession(typeof params.goal === 'string' && params.goal.trim() ? params.goal.trim() : undefined);
+              result = { ok: true }; break;
             case 'replyQuestion':
-              await bridge.replyQuestion(String(params.answer ?? ''));
+              // Acknowledge submission without blocking on the full resumed LLM turn.
+              void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''))).catch((err) => {
+                emitFrame({ type: 'bridge_error', error: err instanceof Error ? err.message : String(err) });
+              });
               result = { ok: true };
               break;
             case 'continueRun':
@@ -896,23 +1297,10 @@ async function boot() {
               break;
             case 'checkForUpdates': {
               const currentVersion = typeof params.currentVersion === 'string' && params.currentVersion.trim()
-                ? params.currentVersion.trim()
-                : (bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0');
-              if (typeof claw.checkForUpdates === 'function') {
-                result = await claw.checkForUpdates({ currentVersion });
-              } else if (bridge.checkForUpdates) {
-                result = await bridge.checkForUpdates();
-              } else {
-                result = {
-                  status: 'error',
-                  currentVersion,
-                  updateAvailable: false,
-                  releaseUrl: claw.GITHUB_RELEASES_URL ?? 'https://github.com/Dipsy233/ClawMinions/releases',
-                  assets: [],
-                  checkedAt: new Date().toISOString(),
-                  error: 'checkForUpdates unavailable in current bridge bundle',
-                };
-              }
+                ? params.currentVersion.trim() : (bridge.appVersion ?? claw.APP_VERSION ?? '0.2.0');
+              if (typeof claw.checkForUpdates === 'function') result = await claw.checkForUpdates({ currentVersion });
+              else if (bridge.checkForUpdates) result = await bridge.checkForUpdates();
+              else result = { status: 'error', currentVersion, updateAvailable: false, releaseUrl: claw.GITHUB_RELEASES_URL ?? 'https://github.com/Dipsy233/ClawMinions/releases', assets: [], checkedAt: new Date().toISOString(), error: 'checkForUpdates unavailable in current bridge bundle' };
               break;
             }
             case 'shutdown':
@@ -922,10 +1310,15 @@ async function boot() {
             default:
               throw new Error(`Unknown bridge RPC method: ${method}`);
           }
+          if (['switchSessionToRun', 'startGoal', 'startNewSession', 'deleteRun'].includes(method) && lanReady) {
+            await refreshLanRecentRuns(true);
+          }
+          if (remote) return result;
           if (id !== undefined) {
             emitFrame({ type: 'response', id, ok: true, result });
           }
         } catch (err) {
+          if (remote) throw new Error('Remote operation failed; inspect desktop for details');
           const message = err instanceof Error ? err.message : String(err);
           if (id !== undefined) {
             emitFrame({ type: 'response', id, ok: false, error: message });
@@ -935,6 +1328,243 @@ async function boot() {
         }
       };
 
+      let rpcQueue = Promise.resolve();
+      const serializeRpc = task => {
+        const result = rpcQueue.then(task);
+        rpcQueue = result.then(() => {}, () => {});
+        return result;
+      };
+      const lanStatus = () => {
+        const status = lan.status();
+        return { ...status, addresses: status.enabled ? Object.values(networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal).map(n => `http://${n.address}:${status.port}`) : [] };
+      };
+      lan = createLanServer({
+        workspace: () => bridge.workspace,
+        getSessionId: sessionId,
+        getSnapshot: () => [lanReady && { ...lanReady, payload: { ...lanReady.payload, runDir: bridge.runDir } }, ...lanEvents, lanSession].filter(Boolean),
+        dispatch: (method, params, context) => serializeRpc(async () => {
+          const allowed = new Set([
+            'ping',
+            'listRecentRuns',
+            'switchSessionToRun',
+            'deleteRun',
+            'replyQuestion',
+            'continueRun',
+            'sendFromUser',
+            'stop',
+            'startNewSession',
+            'startGoal',
+            'listGitChangedFiles',
+            'getFileDiff',
+            'readWorkspaceFile',
+            'listModelProfiles',
+            'getModelProfileRaw',
+            'switchModelProfile',
+            'saveModelProfile',
+            'deleteModelProfile',
+            'fetchRemoteModels',
+            'getLimitsConfig',
+            'updateLimitsConfig',
+            'getCompactConfig',
+            'updateCompactConfig',
+            'getResourceStatus',
+            'toggleResource',
+            'reloadResources',
+            'checkForUpdates',
+          ]);
+          if (!allowed.has(method)) { const error = new Error('Method is not available on mobile'); error.status = 403; error.code = 'METHOD_DENIED'; throw error; }
+          const casMethods = ['switchSessionToRun','replyQuestion','continueRun','sendFromUser','stop','startNewSession','startGoal'];
+          if ((casMethods.includes(method) || context.expectedRunId !== undefined) && context.expectedRunId !== sessionId()) throw Object.assign(new Error('Session changed; refresh before retrying'), { code: 'SESSION_CHANGED', status: 409 });
+          if (Object.keys(params).some(key => ['workspace','workspaces','runDir','outputPath','directory'].includes(key))) throw new Error('Workspace overrides are forbidden');
+          if (method === 'startGoal' || method === 'startNewSession') {
+            if (Object.keys(params).some(key => key !== 'goal') || (params.goal !== undefined && (typeof params.goal !== 'string' || params.goal.length > 20000)) || (method === 'startGoal' && !params.goal?.trim())) throw new Error('Invalid session request');
+          }
+          if (method === 'switchSessionToRun') {
+            const runs = bridge.listRecentRuns ? await bridge.listRecentRuns() : [];
+            if (!runs.some(run => run.runId === params.runIdOrDir)) throw new Error('Unknown session in this workspace');
+          }
+          if (method === 'deleteRun') {
+            const runId = String(params.runId ?? '').trim();
+            if (!runId || !/^[a-zA-Z0-9._-]+$/.test(runId)) throw new Error('Invalid run id');
+            const res = await handleRpc({ method: 'deleteRun', params: { runId } }, true);
+            return { ok: Boolean(res?.ok), wasActive: Boolean(res?.wasActive) };
+          }
+          if (method === 'readWorkspaceFile' || method === 'getFileDiff') {
+            const path = await assertArtifact(String(params.path ?? ''));
+            if (method === 'readWorkspaceFile') {
+              const file = await readWorkspaceFile(bridge.workspace, path);
+              file.content = redact(file.content);
+              return file;
+            }
+            const diffResult = await getFileDiff(bridge.workspace, path);
+            const safeLines = Array.isArray(diffResult.lines)
+              ? diffResult.lines.map(line => (typeof line === 'string' && line.startsWith('-') && !line.startsWith('---')
+                ? redact(line)
+                : redact(String(line ?? ''))))
+              : [];
+            return {
+              ...diffResult,
+              lines: safeLines,
+              diff: safeLines.join('\n'),
+            };
+          }
+          if (method === 'listRecentRuns') {
+            return await refreshLanRecentRuns(false);
+          }
+          if (method === 'listGitChangedFiles') {
+            const files = await listGitChangedFiles(bridge.workspace);
+            const approved = [];
+            for (const file of files) { try { await assertArtifact(file.path); approved.push(file); } catch {} }
+            return approved;
+          }
+          if (method === 'listModelProfiles') {
+            const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
+            return projectLanProfiles(profiles);
+          }
+          if (method === 'getModelProfileRaw') {
+            const rawPayload = await handleRpc({ method: 'getModelProfileRaw', params: { id: String(params.id ?? '') } }, true);
+            return projectLanRawProfilePayload(rawPayload);
+          }
+          if (method === 'switchModelProfile') {
+            const switched = await handleRpc({ method: 'switchModelProfile', params: { profileId: String(params.profileId ?? '') } }, true);
+            return projectLanProfiles(switched ? [switched] : [])[0] ?? { ok: true };
+          }
+          if (method === 'saveModelProfile') {
+            const nextProfile = params.profile && typeof params.profile === 'object' && !Array.isArray(params.profile)
+              ? structuredClone(params.profile)
+              : null;
+            if (!nextProfile) throw new Error('Invalid model profile payload');
+            if (params.keepExistingApiKey === true) {
+              const lookupId = String(params.previousId ?? params.id ?? '').trim();
+              if (lookupId) {
+                const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
+                const existing = profiles.find(p => p.id === lookupId);
+                if (existing?.filePath && existsSync(existing.filePath)) {
+                  const oldRawText = await readFile(existing.filePath, 'utf8');
+                  const oldDoc = typeof claw.parseJsonc === 'function' ? claw.parseJsonc(oldRawText) : JSON.parse(oldRawText);
+                  if (oldDoc && typeof oldDoc === 'object') {
+                    if (!nextProfile.apiKey && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && oldDoc.apiKey.trim()) {
+                      nextProfile.apiKey = oldDoc.apiKey;
+                    }
+                    if (nextProfile.models && typeof nextProfile.models === 'object' && oldDoc.models && typeof oldDoc.models === 'object') {
+                      for (const [alias, entry] of Object.entries(nextProfile.models)) {
+                        const prevEntry = oldDoc.models[alias];
+                        if (entry && typeof entry === 'object' && !entry.apiKey && !entry.apiKeyEnv && prevEntry && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
+                          entry.apiKey = prevEntry.apiKey;
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            const saved = await handleRpc({
+              method: 'saveModelProfile',
+              params: {
+                id: params.id,
+                scope: params.scope,
+                profile: nextProfile,
+                activate: Boolean(params.activate),
+                ...(typeof params.previousId === 'string' ? { previousId: params.previousId } : {}),
+                ...(typeof params.previousScope === 'string' ? { previousScope: params.previousScope } : {}),
+              },
+            }, true);
+            return {
+              id: saved?.id,
+              profiles: projectLanProfiles(saved?.profiles ?? []),
+            };
+          }
+          if (method === 'deleteModelProfile') {
+            const deleted = await handleRpc({ method: 'deleteModelProfile', params: { id: String(params.id ?? '') } }, true);
+            return { ok: Boolean(deleted?.ok), profiles: projectLanProfiles(deleted?.profiles ?? []) };
+          }
+          if (method === 'fetchRemoteModels') {
+            const fetchParams = {
+              protocol: params.protocol,
+              baseUrl: params.baseUrl,
+              ...(typeof params.apiKey === 'string' && params.apiKey.trim() ? { apiKey: params.apiKey.trim() } : {}),
+              ...(typeof params.apiKeyEnv === 'string' && params.apiKeyEnv.trim() ? { apiKeyEnv: params.apiKeyEnv.trim() } : {}),
+            };
+            if (!fetchParams.apiKey && !fetchParams.apiKeyEnv && typeof params.profileId === 'string' && params.profileId.trim()) {
+              const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
+              const existing = profiles.find(p => p.id === params.profileId.trim());
+              if (existing?.filePath && existsSync(existing.filePath)) {
+                try {
+                  const oldRawText = await readFile(existing.filePath, 'utf8');
+                  const oldDoc = typeof claw.parseJsonc === 'function' ? claw.parseJsonc(oldRawText) : JSON.parse(oldRawText);
+                  if (typeof oldDoc?.apiKey === 'string' && oldDoc.apiKey.trim()) {
+                    fetchParams.apiKey = oldDoc.apiKey.trim();
+                  } else if (typeof oldDoc?.apiKeyEnv === 'string' && oldDoc.apiKeyEnv.trim()) {
+                    fetchParams.apiKeyEnv = oldDoc.apiKeyEnv.trim();
+                  }
+                } catch { /* ignore unreadable profile */ }
+              }
+            }
+            const fetched = await handleRpc({ method: 'fetchRemoteModels', params: fetchParams }, true);
+            return {
+              models: Array.isArray(fetched?.models) ? fetched.models : [],
+              endpointUsed: typeof fetched?.endpointUsed === 'string' ? redact(fetched.endpointUsed) : '',
+            };
+          }
+          if (method === 'getLimitsConfig') {
+            return await handleRpc({ method: 'getLimitsConfig', params: {} }, true);
+          }
+          if (method === 'updateLimitsConfig') {
+            const updated = await handleRpc({
+              method: 'updateLimitsConfig',
+              params: { patch: params.patch ?? {}, persist: Boolean(params.persist) },
+            }, true);
+            if (lanReady && updated && typeof updated === 'object') {
+              lanReady.payload.limits = updated;
+              lan?.publish({ type: 'models_updated', models: lanReady.payload.models, limits: updated });
+            }
+            return updated;
+          }
+          if (method === 'getCompactConfig') {
+            const cfg = await handleRpc({ method: 'getCompactConfig', params: {} }, true);
+            return projectLanCompactSettings(cfg);
+          }
+          if (method === 'updateCompactConfig') {
+            await handleRpc({ method: 'updateCompactConfig', params: { scope: params.scope, value: params.value } }, true);
+            const cfg = await handleRpc({ method: 'getCompactConfig', params: {} }, true);
+            return projectLanCompactSettings(cfg);
+          }
+          if (method === 'getResourceStatus') {
+            const res = await handleRpc({ method: 'getResourceStatus', params: {} }, true);
+            return projectLanResources(res);
+          }
+          if (method === 'toggleResource') {
+            const toggled = await handleRpc({
+              method: 'toggleResource',
+              params: {
+                kind: params.kind,
+                id: String(params.id ?? ''),
+                ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+              },
+            }, true);
+            const safeResources = projectLanResources(toggled?.resources);
+            if (lanReady && safeResources) {
+              lanReady.payload.resources = safeResources;
+              lan?.publish({ type: 'models_updated', models: lanReady.payload.models, resources: safeResources });
+            }
+            return { enabled: Boolean(toggled?.enabled), resources: safeResources };
+          }
+          if (method === 'reloadResources') {
+            const res = await handleRpc({ method: 'reloadResources', params: {} }, true);
+            return projectLanResources(res);
+          }
+          if (method === 'checkForUpdates') {
+            const res = await handleRpc({
+              method: 'checkForUpdates',
+              params: typeof params.currentVersion === 'string' ? { currentVersion: params.currentVersion } : {},
+            }, true);
+            return res;
+          }
+          const result = await handleRpc({ method, params }, true);
+          if (method === 'startGoal' || method === 'startNewSession') return { ok: true };
+          return redact(result);
+        }),
+      });
       rl.on('line', (line) => {
         const trimmed = line.trim();
         if (!trimmed) return;
@@ -945,7 +1575,7 @@ async function boot() {
           emitFrame({ type: 'bridge_error', error: `Invalid JSON request: ${err instanceof Error ? err.message : String(err)}` });
           return;
         }
-        void handleRpc(parsed);
+        void serializeRpc(() => handleRpc(parsed));
       });
     });
   };

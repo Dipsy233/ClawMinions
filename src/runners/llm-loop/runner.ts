@@ -279,12 +279,14 @@ export class LlmRunner implements Runner {
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
       const requestId = `${context.minion.id}:s${step + 1}:${Math.round(modelStarted)}`;
-      const { onDelta, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
+      const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
       let response;
       try {
         response = await this.adapter.complete({
           model,
           messages, capabilities, signal: context.signal, cacheKey,
+          onQueued,
+          onAcquired,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
           onDelta,
         });

@@ -1,8 +1,18 @@
 import type { JsonObject, ModelStreamDelta, RuntimeEvent } from '../../core/types/index.js';
 
 /** Shared streaming lifecycle and throttling for normal and compact model requests. */
-export function createModelStream(emit: (event: RuntimeEvent) => void, model: string, data: JsonObject) {
-  emit({ type: 'model.start', model, ephemeral: true, data });
+export function createModelStream(
+  emit: (event: RuntimeEvent) => void,
+  model: string,
+  data: JsonObject,
+  options: { emitStart?: boolean } = {},
+) {
+  let started = false;
+  const emitStart = (): void => {
+    started = true;
+    emit({ type: 'model.start', model, ephemeral: true, data });
+  };
+  if (options.emitStart !== false) emitStart();
   let pendingKind: ModelStreamDelta['kind'] | null = null;
   let pendingBuf = '';
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -12,7 +22,14 @@ export function createModelStream(emit: (event: RuntimeEvent) => void, model: st
     emit({ type: 'model.delta', model, ephemeral: true, data: { ...data, kind: pendingKind, delta: pendingBuf } });
     pendingBuf = '';
   };
+  const onQueued = (info: { position: number; active: number; limit: number }): void => {
+    emit({ type: 'model.queued', model, ephemeral: true, data: { ...data, ...info } });
+  };
+  const onAcquired = (): void => {
+    emitStart();
+  };
   const onDelta = (delta: ModelStreamDelta): void => {
+    if (!started) emitStart();
     if (!delta.text) return;
     if (pendingKind && pendingKind !== delta.kind) flush();
     const first = pendingKind === null;
@@ -21,5 +38,5 @@ export function createModelStream(emit: (event: RuntimeEvent) => void, model: st
     if (first || pendingBuf.length >= 240) flush();
     else if (timer === null) timer = setTimeout(flush, 75);
   };
-  return { onDelta, flush };
+  return { onDelta, onQueued, onAcquired, flush };
 }

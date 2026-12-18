@@ -67,14 +67,16 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     if (item.id === rootId) m.parentId = null;
     else if (typeof item.parentId === 'string') m.parentId = item.parentId;
     if (typeof item.model === 'string' && item.model.trim()) m.model = item.model.trim();
+    if (typeof item.brief === 'string' && item.brief.trim()) m.brief = item.brief.trim();
     if (typeof item.instructions === 'string') m.instructions = item.instructions;
     if (typeof item.note === 'string') m.note = item.note;
     if (typeof item.lastError === 'string') m.lastError = item.lastError;
+    if (typeof item.standby === 'boolean') m.standby = item.standby;
 
     const caps = parseCapabilityGrants(item.capabilities);
     if (caps.length) m.capabilities = caps;
-    m.writablePaths = strList(item.writablePaths);
-    m.contacts = strList(item.contacts);
+    if (item.writablePaths !== undefined) m.writablePaths = strList(item.writablePaths);
+    if (item.contacts !== undefined) m.contacts = strList(item.contacts);
 
     const touched = strList(touchedMap[item.id]);
     if (touched.length) {
@@ -103,11 +105,14 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     const rawWait = waitStates[item.id];
     if (isObj(rawWait)) {
       const wf = strList(rawWait.waitingFor);
+      const wt = strList(rawWait.waitTargets).length ? strList(rawWait.waitTargets) : [...wf];
+      const settledTargets = wt.filter(t => !wf.includes(t));
+      const reported = [...new Set([...strList(rawWait.waitReported), ...settledTargets])];
       m.waitState = wf.length
         ? {
             waitingFor: wf,
-            waitTargets: strList(rawWait.waitTargets).length ? strList(rawWait.waitTargets) : [...wf],
-            waitReported: strList(rawWait.waitReported),
+            waitTargets: wt,
+            waitReported: reported,
             mode: rawWait.waitMode === 'any' ? 'any' : 'all',
           }
         : undefined;
@@ -117,6 +122,8 @@ export function hydrateFromState(v: RunView, state: unknown): void {
 
     const mapped = typeof item.status === 'string' ? STATUS_MAP[item.status] : undefined;
     if (mapped && m.status !== 'retry') {
+      if (mapped !== 'idle') m.standby = false;
+      else if (item.status === 'standby' && m.requests === 0) m.standby = true;
       if (mapped === 'idle' && m.requests > 0 && item.id !== rootId && !m.stepBack) {
         m.status = 'done';
       } else {

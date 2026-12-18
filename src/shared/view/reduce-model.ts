@@ -67,12 +67,29 @@ function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: s
   v.budget.used += Math.max(0, u.totalTokens - cached) + Math.ceil(cached * 0.2);
 }
 
+export function handleModelQueued(ctx: ReduceContext): void {
+  const { m, d } = ctx;
+  if (!m) return;
+  const pos = typeof d.position === 'number' && Number.isFinite(d.position) && d.position >= 1
+    ? Math.floor(d.position)
+    : undefined;
+  m.queuePosition = pos;
+  m.status = 'queued';
+  m.activity = phrase('act.queued');
+}
+
 export function handleModelStart(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  if (!m) return;
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+  m.queuePosition = undefined;
   m.liveThink = undefined;
-  if (m.status !== 'running') m.status = 'running';
+  m.liveText = undefined;
+  m.liveTool = undefined;
+  if (m.status !== 'running') {
+    m.status = 'running';
+    if (m.activity?.k === 'act.queued') m.activity = phrase('act.think');
+  }
   if (reqId && !findCallItem('think', reqId)) {
     push('think', '', { from: id, callId: reqId, status: 'running', startedAt: at });
   }
@@ -80,7 +97,12 @@ if (!m) return;
 
 export function handleModelDelta(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  if (!m) return;
+  m.queuePosition = undefined;
+  if (m.status === 'queued') {
+    m.status = 'running';
+    if (m.activity?.k === 'act.queued') m.activity = phrase('act.think');
+  }
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : `${m.id}:live`;
   const deltaText = typeof d.delta === 'string' ? d.delta : '';
   if (!deltaText) return;
@@ -96,18 +118,28 @@ if (!m) return;
     item.at = at;
     const line = latestNonEmptyLine(item.text);
     if (line) m.liveThink = line;
+  } else if (d.kind === 'text') {
+    const combined = `${m.liveText ?? ''}${deltaText}`.slice(-600);
+    const line = latestNonEmptyLine(combined);
+    if (line) m.liveText = line;
+  } else if (d.kind === 'tool') {
+    const combined = `${m.liveTool ?? ''}${deltaText}`.replace(/\s+/g, ' ').trim();
+    if (combined) m.liveTool = combined.slice(0, 120);
   }
 }
 
 export function handleModelCompleteModelError(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  if (!m) return;
   const dur = e.durationMs ?? 0;
   const startMs = Math.max(0, relEnd - dur);
   const failed = e.type === 'model.error';
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
   const finalReasoning = typeof d.reasoning === 'string' ? d.reasoning.trim() : '';
+  m.queuePosition = undefined;
   m.liveThink = undefined;
+  m.liveText = undefined;
+  m.liveTool = undefined;
   const existingThink = findCallItem('think', reqId);
   if (existingThink) {
     if (finalReasoning) {
@@ -140,7 +172,7 @@ if (!m) return;
     if (d.kind === 'quota' || d.kind === 'auth') {
       say('err', phrase('evt.fatal', { label: classifyError(d), msg: str(d.error).slice(0, 180) }), { from: id });
     }
-  } else if (m.status === 'retry') {
+  } else if (m.status === 'retry' || m.status === 'queued') {
     m.status = 'running';
   }
   if (e.usage) {
@@ -181,6 +213,7 @@ const info = phrase('evt.retry', {
     wait: d.delayMs ? phrase('evt.retryWait', { sec: Math.round(Number(d.delayMs) / 1000) }) : '',
   });
   if (m) {
+    m.queuePosition = undefined;
     m.retries++;
     m.status = 'retry';
     m.activity = info;
@@ -189,6 +222,7 @@ const info = phrase('evt.retry', {
 }
 
 export const modelHandlers: Record<string, (ctx: ReduceContext) => void> = {
+  'model.queued': handleModelQueued,
   'model.start': handleModelStart,
   'model.delta': handleModelDelta,
   'model.complete': handleModelCompleteModelError,

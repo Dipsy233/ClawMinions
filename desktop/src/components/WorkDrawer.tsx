@@ -5,6 +5,7 @@ import { Icon } from './Icons';
 import { MarkdownText } from './MarkdownText';
 import { CodeBlock } from './CodeBlock';
 import { FileChanges } from './FileChanges';
+import { LedgerView } from './LedgerView';
 import { resolveMemberVisual } from '../lib/avatars';
 import { actorLabel, fmtRelTime, renderPhrase, type TouchedFileEntry } from '../lib/format';
 import {
@@ -584,8 +585,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
 
     return (
       <div className="scroll sheet">
-        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 14, gap: 8 }}>
-          <span style={{ fontWeight: 600 }}>决策与变更追溯</span>
+        <div style={{ display: 'flex', alignItems: 'center', marginBottom: 12, gap: 8 }}>
+          <span style={{ fontWeight: 600 }}>并行泳道与决策追溯</span>
           <button
             className="pill-btn"
             style={{ marginLeft: 'auto' }}
@@ -596,6 +597,18 @@ export function WorkDrawer(props: WorkDrawerProps) {
             <span>导出 HTML 报告</span>
           </button>
         </div>
+
+        <div style={{ marginBottom: 16 }}>
+          <LedgerView
+            mode={mode}
+            view={view}
+            touchedFiles={touchedFiles}
+            demoStep={demoStep}
+            active={view.status === 'running'}
+          />
+        </div>
+
+        <div style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)', marginBottom: 10 }}>关键协作里程碑</div>
 
         {liveTraceNodes.length === 0 ? (
           <div className="d mono" style={{ fontSize: 12 }}>

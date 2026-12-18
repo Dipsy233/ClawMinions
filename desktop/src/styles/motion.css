@@ -4,10 +4,10 @@
  * so every click, hover, and room switch feels immediate and fluid without drag.
  */
 :root {
-  --ease-out: cubic-bezier(0.2, 0.9, 0.25, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snap: cubic-bezier(0.25, 1, 0.5, 1);
   --t-press: 85ms;
-  --t-fast: 115ms;
+  --t-fast: 120ms;
   --t-ui: 165ms;
 }
 
@@ -36,6 +36,15 @@
 .answer-send,
 .stop-pill,
 .scroll-bottom-pill,
+.corner-attention-pill,
+.focus-action,
+.focus-file-chip,
+.mention-reset-btn,
+.delivery-chip,
+.delivery-files button,
+.process-summary,
+.overview-members > button,
+.command-trigger,
 .standby-tile,
 .stat-pill,
 .ask-banner,
@@ -81,10 +90,16 @@
   .answer-send,
   .stop-pill,
   .scroll-bottom-pill,
+  .corner-attention-pill,
+  .focus-action,
+  .focus-file-chip,
+  .mention-reset-btn,
+  .delivery-chip,
+  .command-trigger,
   .fetch-btn,
   .chat-bubble-act
 ):active:not(:disabled) {
-  transform: scale(0.96);
+  transform: scale(0.97);
 }
 
 :is(.rail-list .li, .choice, .standby-tile, .theme-opt):active:not(:disabled) {
@@ -163,7 +178,14 @@ body.resizing * {
 @keyframes roomIn {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
+  }
+}
+
+@keyframes focusFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
   }
 }
 
@@ -216,7 +238,14 @@ body.resizing * {
 @keyframes modalCardIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.975);
+    transform: translateY(8px) scale(0.97);
+  }
+}
+
+@keyframes cornerFloatIn {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
   }
 }
 
@@ -257,7 +286,15 @@ body.resizing * {
 
 /* Apply entrances. */
 .feed-col {
-  animation: roomIn 140ms var(--ease-out);
+  animation: roomIn 160ms var(--ease-out);
+}
+
+.focus-strip {
+  animation: focusFadeSlide 160ms var(--ease-out);
+  transition:
+    background-color var(--t-ui) var(--ease-out),
+    border-color var(--t-ui) var(--ease-out),
+    color var(--t-fast) var(--ease-snap);
 }
 
 .chat-msg.is-agent.is-pop {
@@ -269,34 +306,38 @@ body.resizing * {
 }
 
 .app-shell.with-panel #work {
-  animation: drawerIn var(--t-ui) var(--ease-out);
+  animation: drawerIn 180ms var(--ease-out);
 }
 
 .dock-pop {
   transform-origin: left bottom;
-  animation: popRight 135ms var(--ease-out);
+  animation: popRight 140ms var(--ease-out);
 }
 
 .cmd-popup,
 .mention-popup,
-.scroll-bottom-pill,
 .toast {
-  animation: popUp 140ms var(--ease-out);
+  animation: popUp 150ms var(--ease-out);
+}
+
+.corner-anchor-stack > button {
+  animation: cornerFloatIn 160ms var(--ease-out);
 }
 
 .dd-menu,
 .trace-body,
 .profile-detail,
+.team-overview,
 .chat-search-bar {
-  animation: popDown 130ms var(--ease-out);
+  animation: popDown 150ms var(--ease-out);
 }
 
 .modal-backdrop {
-  animation: modalBackdropIn 130ms ease-out;
+  animation: modalBackdropIn 140ms ease-out;
 }
 
 .modal-card {
-  animation: modalCardIn 160ms var(--ease-out);
+  animation: modalCardIn 175ms var(--ease-out);
 }
 
 .rail-line .unread,
@@ -307,12 +348,16 @@ body.resizing * {
 /* Calm, high-signal live status pulses. */
 .stat-pill.run::before,
 .li .status-ring.running,
+.li .status-ring.tone-running,
+.focus-strip.working .focus-dot,
 .team-chip-dot.working,
 .ws-dot.running {
   animation: livePulse 2s ease-out infinite;
 }
 
 .stat-pill.ask,
+.li .status-ring.tone-asking,
+.focus-strip.waiting .focus-dot,
 .dock-dot {
   animation: askBeacon 2.4s ease-in-out infinite;
 }

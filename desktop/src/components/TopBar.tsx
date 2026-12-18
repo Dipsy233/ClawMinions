@@ -20,6 +20,7 @@ export interface TopBarProps {
   onTogglePanel: () => void;
   onPickWorkspace: () => void;
   onNewSession: () => void;
+  onOpenLan?: () => void;
   onJumpToAsker?: () => void;
   onMaximizedChange?: (maximized: boolean) => void;
 }
@@ -40,6 +41,7 @@ export function TopBar({
   onTogglePanel,
   onPickWorkspace,
   onNewSession,
+  onOpenLan,
   onJumpToAsker,
   onMaximizedChange,
 }: TopBarProps) {
@@ -207,11 +209,12 @@ export function TopBar({
 
       <div className="hd-actions" data-tauri-drag-region>
         <button className="command-trigger" onClick={onCommands} title="命令面板 (Ctrl+K)"><Icon name="search" /><kbd>Ctrl K</kbd></button>
+        {tauriAvailable && mode === 'live' && <button className="icon-btn" onClick={onOpenLan} title="手机连接" aria-label="手机连接"><Icon name="phone" /><span>手机连接</span></button>}
         {mode === 'live' && (view.order.length > 0 || view.items.length > 0) && (
           <button
             className="icon-btn"
             onClick={onNewSession}
-            title="开启新会话 (/new)"
+            title="开启新会话 (Ctrl+N · /new)"
             aria-label="新会话"
           >
             <Icon name="plus" />
@@ -221,7 +224,7 @@ export function TopBar({
         <button
           className={`icon-btn ${panelOpen ? 'on' : ''}`}
           onClick={onTogglePanel}
-          title="展开/收起右侧产物预览"
+          title="展开/收起右侧产物预览 (Ctrl+J)"
           aria-label="产物"
           aria-expanded={panelOpen}
         >

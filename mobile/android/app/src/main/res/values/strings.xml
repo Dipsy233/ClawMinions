@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ClawMinions</string>
+    <string name="title_activity_main">ClawMinions</string>
+    <string name="package_name">io.clawminions.mobile</string>
+    <string name="custom_url_scheme">io.clawminions.mobile</string>
+</resources>

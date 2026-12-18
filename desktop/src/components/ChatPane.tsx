@@ -39,7 +39,7 @@ export function ChatPane(props: ChatPaneProps) {
 }
 
 function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey: string; saved: RoomHistory }) {
-  const { mode, view, room, revision, disconnected, profiles, recentRuns, limits, resources, pluginCommands,
+  const { mode, view, room, revision, disconnected, switchingSession, profiles, recentRuns, limits, resources, pluginCommands,
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, drafts, draftKey, saved } = props;
   const composerRef = useRef<ComposerHandle>(null);
@@ -72,8 +72,14 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     const members = view.order.map(id => view.members[id]).filter((m): m is Member => Boolean(m && m.status !== 'retired'));
     if (!members.length) return [{ id: '__root__', label: '领队', ...resolveMemberVisual(view, undefined, true),
       desc: '统筹协调与交付', aliases: ['领队', 'root', 'orchestrator'] }];
-    return members.map(m => ({ id: m.id, label: actorLabel(view, m.id), ...resolveMemberVisual(view, m, m.id === rId),
-      desc: memberStatusText(view, m), aliases: [m.name, m.id, ...(m.id === rId ? ['领队', 'root', 'orchestrator'] : [])] }));
+    return members.map(m => ({
+      id: m.id,
+      label: actorLabel(view, m.id),
+      ...resolveMemberVisual(view, m, m.id === rId),
+      desc: memberStatusText(view, m),
+      canDirectReply: m.id === rId || m.contacts?.includes('user'),
+      aliases: [m.name, m.id, ...(m.id === rId ? ['领队', 'root', 'orchestrator'] : [])],
+    }));
   }, [mode, demoStep, view, revision, rId]);
   const liveFeedEntries = useMemo(() => mode !== 'live' ? [] : buildRoomFeed(view, safeLiveRoom, {
     showTraces: inbox ? Boolean(searchQuery.trim()) : showTraces,
@@ -85,7 +91,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       if (!draft.text && !draft.targetId) drafts.delete(draftKey); else drafts.set(draftKey, draft);
     }} context={{ profiles, recentRuns, limits, resources, pluginCommands }}
     recipients={inbox || group ? allMentionOptions : undefined} defaultTarget={defaultTarget} placeholder={placeholder}
-    disconnected={disconnected} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
+    disconnected={disconnected} busy={switchingSession} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
     onSend={async (text, target) => {
       scrollToBottom();
       if (mode === 'demo') { onSubmitDemoFollowUp(text, activeRoom, Number(target)); return true; }

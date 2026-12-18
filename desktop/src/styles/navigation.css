@@ -144,15 +144,34 @@ aside.left-rail {
 .li:hover .status-ring { border-color: var(--elev); }
 .li.on .status-ring { border-color: color-mix(in srgb, var(--accent) 16%, var(--bar)); }
 .li .status-ring.running,
+.li .status-ring.tone-running,
 .ws-dot.running,
-.ws-dot.demo { background: var(--g); }
+.ws-dot.demo {
+  background: var(--g);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--g) 28%, transparent);
+}
 .li .status-ring.done,
+.li .status-ring.tone-done,
 .ws-dot.completed { background: var(--b2); }
 .li .status-ring.waiting,
-.li .status-ring.retry,
+.li .status-ring.tone-asking,
+.ws-dot.waiting {
+  background: var(--y);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--y) 30%, transparent);
+}
+.li .status-ring.tone-peer-wait {
+  background: var(--p);
+}
 .li .status-ring.queued,
-.ws-dot.waiting { background: var(--y); }
+.li .status-ring.tone-queued {
+  background: var(--c);
+}
+.li .status-ring.retry,
+.li .status-ring.tone-retry {
+  background: var(--o);
+}
 .li .status-ring.failed,
+.li .status-ring.tone-failed,
 .ws-dot.stopped,
 .ws-dot.failed { background: var(--r); }
 
@@ -241,16 +260,37 @@ aside.left-rail {
 }
 
 .rail-line .pv { color: var(--mute); font-size: 12.5px; line-height: 19px; }
+.rail-line .pv.is-live { color: var(--fg); }
 .rail-line .pv strong {
   display: inline-block;
   padding: 0 5px;
   margin-right: 6px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--y) 18%, transparent);
-  color: var(--y);
   font-size: 11px;
   font-weight: 650;
   line-height: 17px;
+  background: color-mix(in srgb, var(--y) 18%, transparent);
+  color: var(--y);
+}
+.rail-line .pv strong.tone-running {
+  background: color-mix(in srgb, var(--g) 18%, transparent);
+  color: var(--g);
+}
+.rail-line .pv strong.tone-peer-wait {
+  background: color-mix(in srgb, var(--p) 20%, transparent);
+  color: var(--p);
+}
+.rail-line .pv strong.tone-queued {
+  background: color-mix(in srgb, var(--c) 18%, transparent);
+  color: var(--c);
+}
+.rail-line .pv strong.tone-retry {
+  background: color-mix(in srgb, var(--o) 20%, transparent);
+  color: var(--o);
+}
+.rail-line .pv strong.tone-failed {
+  background: color-mix(in srgb, var(--r) 20%, transparent);
+  color: var(--r);
   vertical-align: 1px;
 }
 .rail-list .on .tm,

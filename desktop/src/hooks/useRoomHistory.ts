@@ -43,9 +43,15 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const index = Math.min(match, Math.max(0, keys.length - 1));
   const start = search ? Math.floor(index / PAGE) * PAGE : first && keys.includes(first) ? keys.indexOf(first) : Math.max(0, keys.length - PAGE);
   const end = search ? start + PAGE : keys.length;
+  const scrollGuardUntil = useRef(0);
   function handleScroll() {
     const el = feedRef.current!;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
+    if (!nearBottom && performance.now() < scrollGuardUntil.current) {
+      el.scrollTop = el.scrollHeight;
+      return;
+    }
+    pinned.current = nearBottom;
     setAway(!pinned.current);
     if (pinned.current) setUnread(0);
     // Fix the front of the current page while reading older messages.
@@ -55,6 +61,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   function scrollToBottom() {
     const el = feedRef.current;
     if (!el) return;
+    scrollGuardUntil.current = performance.now() + 260;
     el.scrollTop = el.scrollHeight;
     pinned.current = true;
     setAway(false);

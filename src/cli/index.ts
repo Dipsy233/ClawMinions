@@ -240,13 +240,15 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     }
 
     let modelConfigs = config.models;
-    const defaultAdapter = new OpenAIAdapter(modelConfigs, {
+    const resolveAdapterOptions = () => ({
+      maxConcurrent: activeLimitsConfig.limits?.maxConcurrent ?? 4,
       maxRetries: activeLimitsConfig.maxRetries,
       retryBaseDelayMs: activeLimitsConfig.retryBaseDelayMs,
       maxRetryDelayMs: activeLimitsConfig.maxRetryDelayMs,
       requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
       streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
     });
+    const defaultAdapter = new OpenAIAdapter(modelConfigs, resolveAdapterOptions());
 
     // Strict preflight upfront unless entering zero-arg interactive standby (where user can run /model or /reload first).
     const isStandbyEntry = useTui && mode === 'run' && !goal;
@@ -722,13 +724,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               loadLimitsFile,
             });
 
-            defaultAdapter.setModels(modelConfigs, {
-              maxRetries: activeLimitsConfig.maxRetries,
-              retryBaseDelayMs: activeLimitsConfig.retryBaseDelayMs,
-              maxRetryDelayMs: activeLimitsConfig.maxRetryDelayMs,
-              requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
-              streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
-            });
+            defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
             if (pluginRegistry.modelAdapterFactory) {
               adapter = pluginRegistry.modelAdapterFactory(modelConfigs, config);
             } else {
@@ -770,13 +766,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           getLimitsConfig: () => structuredClone(activeLimitsConfig),
           updateLimitsConfig: async (patch, opts) => {
             applyLimitsPatch(patch);
-            defaultAdapter.setModels(modelConfigs, {
-              maxRetries: activeLimitsConfig.maxRetries,
-              retryBaseDelayMs: activeLimitsConfig.retryBaseDelayMs,
-              maxRetryDelayMs: activeLimitsConfig.maxRetryDelayMs,
-              requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
-              streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
-            });
+            defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
             for (const s of liveSessions.values()) {
               s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
             }
@@ -834,9 +824,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 config.defaultModel = discoveredEnv.activeProfile.defaultModel;
                 config.models = structuredClone(discoveredEnv.activeProfile.models);
                 modelConfigs = config.models;
-                defaultAdapter.setModels(modelConfigs);
+                defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
                 telemetry?.setPrices(modelConfigs);
                 syncBridgeModels(modelConfigs);
+              } else {
+                defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
               }
               await loadActivePlugins(true);
               if (discoveredEnv.activeProfile) {

@@ -66,6 +66,8 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
   try {
     response = await adapter.complete({
       model, messages: plan.messages, summaryTokens: plan.summaryTokens, capabilities: [], signal,
+      onQueued: stream.onQueued,
+      onAcquired: stream.onAcquired,
       onDelta: stream.onDelta,
       onRetry: info => emit({ type: 'model.retry', model, data: { ...info, purpose: 'compact' } }),
     });

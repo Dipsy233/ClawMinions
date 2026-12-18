@@ -3,7 +3,7 @@ import { DESKTOP_SLASH_COMMANDS } from '../lib/slashCommands';
 import type { WorkspaceRunGroup } from '../types/bridge';
 import { Dialog } from './Dialog';
 
-const keys: Record<string, string> = { new: 'Ctrl+N', crew: 'Ctrl+B', budget: 'Ctrl+,', sessions: 'Ctrl+Shift+F' };
+const keys: Record<string, string> = { new: 'Ctrl+N', crew: 'Ctrl+B', files: 'Ctrl+J', preview: 'Ctrl+J', budget: 'Ctrl+,', sessions: 'Ctrl+Shift+F' };
 
 export function CommandPalette({ sessions, groups, onClose, onCommand, onSelect }: {
   sessions: boolean;

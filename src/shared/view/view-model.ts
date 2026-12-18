@@ -60,12 +60,15 @@ export interface Member {
   model: string;
   status: MemberStatus;
   stepBack: boolean;
+  /** True when spawned with `start: 'standby'` and not yet woken for its first task. */
+  standby?: boolean;
   capabilities: CapabilityGrantView[];
   writablePaths: string[];
   contacts: string[];
   touchedFiles: string[];
   pendingMail: number;
   waitState?: WaitStateView;
+  brief?: string;
   instructions?: string;
   note?: string;
   usage: TokenUsage;
@@ -87,8 +90,14 @@ export interface Member {
   createdAt: number;
   lastAt: number;
   activity?: Phrase;
+  /** 1-based FIFO position while waiting for a global LLM request concurrency slot. */
+  queuePosition?: number;
   /** Latest rolling single-line preview while the model is streaming thinking/reasoning tokens. */
   liveThink?: string;
+  /** Latest rolling single-line preview while the model is streaming assistant text tokens. */
+  liveText?: string;
+  /** Latest rolling tool name/args preview while the model is streaming tool call tokens. */
+  liveTool?: string;
   lastError?: string;
   spans: SpanView[];
 }
@@ -116,6 +125,10 @@ export interface ConvItem {
   toolArgs?: string;
   toolResult?: string;
   exitCode?: number;
+  /** Sanitized send recipient IDs (preserved across LAN even when raw `toolArgs` is stripped). */
+  sendTo?: string[];
+  /** True when a `send` / `org.send` tool completed and queued its message(s). */
+  sendQueued?: boolean;
 }
 
 export interface ActiveQuestion {

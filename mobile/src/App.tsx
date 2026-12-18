@@ -1,0 +1,296 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLanConnection } from './hooks/useLanConnection';
+import { triggerHaptic, useMobileSettings } from './lib/settings';
+import { ConnectScreen } from './components/ConnectScreen';
+import { HistoryScreen } from './components/HistoryScreen';
+import { MemberListScreen, type ChatRoomId } from './components/MemberListScreen';
+import { ChatScreen } from './components/ChatScreen';
+import { ArtifactsPanel } from './components/ArtifactsPanel';
+import { ConnectionScreen } from './components/ConnectionScreen';
+import { SettingsScreen } from './components/SettingsScreen';
+
+type Screen = 'connect' | 'history' | 'members' | 'chat' | 'artifacts' | 'settings' | 'connection';
+type NavDirection = 'forward' | 'back' | 'none';
+
+export default function App() {
+  const conn = useLanConnection();
+  const { settings, updateSettings, resetSettings } = useMobileSettings();
+  const [screen, setScreen] = useState<Screen>(() => (conn.credentials ? 'history' : 'connect'));
+  const [navDir, setNavDir] = useState<NavDirection>('none');
+  const [settingsReturnScreen, setSettingsReturnScreen] = useState<Screen>('history');
+  const [connectionReturnScreen, setConnectionReturnScreen] = useState<Screen>('history');
+  const [room, setRoom] = useState<ChatRoomId>('dm');
+  const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
+  const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
+  const [busyConn, setBusyConn] = useState(false);
+
+  const prevRunStatusRef = useRef<string>(conn.view.status);
+  const prevQuestionKeyRef = useRef<string>('');
+  const latestSeq = conn.view.items.at(-1)?.seq ?? -1;
+
+  const navigate = useCallback((next: Screen, dir: NavDirection) => {
+    setNavDir(dir);
+    setScreen(next);
+  }, []);
+
+  // Mark active chat room as read whenever messages arrive while viewing it.
+  useEffect(() => {
+    if (screen !== 'chat') return;
+    if (latestSeq < 0) return;
+    setSeenSeqByRoom(prev => ((prev[room] ?? -1) >= latestSeq ? prev : { ...prev, [room]: latestSeq }));
+  }, [screen, room, latestSeq]);
+
+  // Baseline read watermark when switching to a run so historical replayed messages don't show false unread pills.
+  useEffect(() => {
+    setSeenSeqByRoom({});
+    setReplayFloorSeq(conn.view.items.at(-1)?.seq ?? -1);
+    prevRunStatusRef.current = conn.view.status;
+    prevQuestionKeyRef.current = conn.view.question
+      ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
+      : '';
+  }, [conn.view.runId]);
+
+  // Haptic alerts when the team asks for user input or finishes delivery.
+  useEffect(() => {
+    const prevStatus = prevRunStatusRef.current;
+    const nextStatus = conn.view.status;
+    const questionKey = conn.view.question
+      ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
+      : '';
+
+    if (conn.status === 'connected') {
+      if (nextStatus === 'waiting' && questionKey && questionKey !== prevQuestionKeyRef.current) {
+        triggerHaptic([24, 55, 24], settings.hapticAlerts);
+      } else if (prevStatus === 'running' && nextStatus === 'completed') {
+        triggerHaptic([18, 40, 28], settings.hapticAlerts);
+      }
+    }
+
+    prevRunStatusRef.current = nextStatus;
+    prevQuestionKeyRef.current = questionKey;
+  }, [conn.status, conn.view.status, conn.view.question, settings.hapticAlerts]);
+
+  // After pairing succeeds, enter session history automatically.
+  useEffect(() => {
+    if (conn.status === 'connected' && screen === 'connect') {
+      navigate('history', 'forward');
+    }
+  }, [conn.status, screen, navigate]);
+
+  // If saved credentials expire/revoke while sitting on history/members, bring user cleanly back to re-pair.
+  useEffect(() => {
+    if (conn.status === 'unauthorized' && screen !== 'connect' && screen !== 'connection' && screen !== 'settings') {
+      navigate('connect', 'back');
+    }
+  }, [conn.status, screen, navigate]);
+
+  const handleBack = useCallback(() => {
+    if (screen === 'chat') {
+      navigate('members', 'back');
+    } else if (screen === 'artifacts') {
+      navigate('members', 'back');
+    } else if (screen === 'members') {
+      navigate('history', 'back');
+      void conn.refreshSessions().catch(() => {});
+    } else if (screen === 'settings') {
+      navigate(settingsReturnScreen, 'back');
+    } else if (screen === 'connection') {
+      navigate(connectionReturnScreen, 'back');
+    }
+  }, [screen, settingsReturnScreen, connectionReturnScreen, navigate, conn]);
+
+  // Android hardware / gesture back button integration.
+  useEffect(() => {
+    const onAndroidBack = (event: Event) => {
+      if (screen !== 'connect' && screen !== 'history') {
+        event.preventDefault();
+        handleBack();
+      }
+    };
+    window.addEventListener('android-back', onAndroidBack);
+    return () => window.removeEventListener('android-back', onAndroidBack);
+  }, [screen, handleBack]);
+
+  async function handlePair(address: string, code: string) {
+    await conn.pair(address, code);
+    navigate('history', 'forward');
+  }
+
+  async function handleSelectRun(runId: string) {
+    await conn.selectSession(runId);
+    setRoom('dm');
+    navigate('members', 'forward');
+  }
+
+  async function handleCreateRun(goal?: string) {
+    if (goal?.trim()) {
+      await conn.startNewSession(goal.trim());
+    } else {
+      await conn.startNewSession();
+    }
+    setRoom('dm');
+    navigate('members', 'forward');
+  }
+
+  function handleOpenRoom(nextRoom: ChatRoomId) {
+    setRoom(nextRoom);
+    if (latestSeq >= 0) {
+      setSeenSeqByRoom(prev => ({ ...prev, [nextRoom]: Math.max(prev[nextRoom] ?? -1, latestSeq) }));
+    }
+    navigate('chat', 'forward');
+  }
+
+  function handleOpenConnection() {
+    setConnectionReturnScreen(screen === 'connection' ? 'history' : screen);
+    navigate('connection', 'forward');
+  }
+
+  function handleOpenSettings() {
+    setSettingsReturnScreen(screen === 'settings' ? 'history' : screen);
+    navigate('settings', 'forward');
+  }
+
+  const stageKey = screen === 'chat' ? `chat:${room}` : screen;
+
+  return (
+    <div className="mobile-root">
+      <div key={stageKey} className={`screen-stage nav-${navDir}`}>
+        {screen === 'connect' && (
+          <ConnectScreen
+            initialAddress={conn.address}
+            connecting={conn.status === 'connecting'}
+            externalError={conn.status === 'unauthorized' ? '配对授权已失效，请输入电脑端最新的 4 位配对码' : conn.error}
+            onConnect={handlePair}
+          />
+        )}
+
+        {screen === 'history' && (
+          <HistoryScreen
+            projectName={conn.projectName}
+            status={conn.status}
+            canControl={conn.canControl}
+            loadingRuns={conn.loadingRuns}
+            runsError={conn.runsError}
+            switchingSession={conn.switchingSession}
+            error={conn.error}
+            view={conn.view}
+            recentRuns={conn.recentRuns}
+            runningRunIds={conn.runningRunIds}
+            onRefresh={conn.refreshSessions}
+            onOpenCurrent={() => navigate('members', 'forward')}
+            onSelectRun={handleSelectRun}
+            onDeleteRun={async runId => { await conn.deleteRun(runId); }}
+            onCreateRun={handleCreateRun}
+            onOpenConnection={handleOpenConnection}
+            onOpenSettings={handleOpenSettings}
+            onSwitchPc={() => {
+              conn.disconnect();
+              navigate('connect', 'back');
+            }}
+          />
+        )}
+
+        {screen === 'members' && (
+          <MemberListScreen
+            view={conn.view}
+            seenSeqByRoom={seenSeqByRoom}
+            replayFloorSeq={replayFloorSeq}
+            canControl={conn.canControl}
+            switchingSession={conn.switchingSession}
+            onBackToHistory={() => {
+              navigate('history', 'back');
+              void conn.refreshSessions().catch(() => {});
+            }}
+            onSelectRoom={handleOpenRoom}
+            onOpenArtifacts={() => navigate('artifacts', 'forward')}
+            onOpenSettings={handleOpenSettings}
+            onStop={async () => { await conn.stop(); }}
+          />
+        )}
+
+        {screen === 'chat' && (
+          <ChatScreen
+            view={conn.view}
+            room={room}
+            canSend={conn.canSend}
+            defaultShowTraces={settings.defaultShowTraces}
+            enterToSend={settings.enterToSend}
+            onBack={() => navigate('members', 'back')}
+            onSwitchRoom={handleOpenRoom}
+            onOpenArtifacts={() => navigate('artifacts', 'forward')}
+            onSend={async (text, targetId) => { await conn.send(text, targetId); }}
+            onAnswer={async text => { await conn.reply(text); }}
+            onStop={async () => { await conn.stop(); }}
+          />
+        )}
+
+        {screen === 'artifacts' && (
+          <ArtifactsPanel
+            key={conn.view.runId || 'blank'}
+            view={conn.view}
+            readFile={conn.readArtifact}
+            readDiff={conn.readDiff}
+            listFiles={conn.listFiles}
+            onBack={() => navigate('members', 'back')}
+          />
+        )}
+
+        {screen === 'settings' && (
+          <SettingsScreen
+            settings={settings}
+            status={conn.status}
+            address={conn.address}
+            projectName={conn.projectName}
+            appVersion={conn.appVersion}
+            profiles={conn.profiles}
+            limits={conn.limits}
+            resources={conn.resources}
+            onUpdate={updateSettings}
+            onReset={resetSettings}
+            onOpenConnection={handleOpenConnection}
+            onBack={handleBack}
+            onListModelProfiles={conn.listModelProfiles}
+            onGetModelProfileRaw={conn.getModelProfileRaw}
+            onSwitchModelProfile={conn.switchModelProfile}
+            onSaveModelProfile={conn.saveModelProfile}
+            onDeleteModelProfile={conn.deleteModelProfile}
+            onFetchRemoteModels={conn.fetchRemoteModels}
+            onGetLimitsConfig={conn.getLimitsConfig}
+            onUpdateLimitsConfig={conn.updateLimitsConfig}
+            onGetCompactConfig={conn.getCompactConfig}
+            onUpdateCompactConfig={conn.updateCompactConfig}
+            onGetResourceStatus={conn.getResourceStatus}
+            onToggleResource={conn.toggleResource}
+            onReloadResources={conn.reloadResources}
+            onCheckForUpdates={conn.checkForUpdates}
+          />
+        )}
+
+        {screen === 'connection' && (
+          <ConnectionScreen
+            status={conn.status}
+            address={conn.address}
+            projectName={conn.projectName}
+            error={conn.error}
+            hasCredentials={Boolean(conn.credentials)}
+            busy={busyConn}
+            onBack={handleBack}
+            onReconnect={async () => {
+              setBusyConn(true);
+              try { await conn.connect(); } finally { setBusyConn(false); }
+            }}
+            onDisconnect={() => conn.disconnect()}
+            onSwitchPc={() => {
+              conn.disconnect();
+              navigate('connect', 'back');
+            }}
+            onForget={() => {
+              conn.forget();
+              navigate('connect', 'back');
+            }}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

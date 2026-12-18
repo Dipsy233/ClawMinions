@@ -115,6 +115,8 @@ export interface Minion extends MinionSpec {
   parentId?: string;
   status: string;
   history: ChatMessage[];
+  /** Runtime-managed: true when spawned with start:'standby' and never woken yet (persisted across state.json). */
+  standby?: boolean;
   /** Runtime-managed: last assistant text of a completed wake (truncated). */
   note?: string;
   /** Runtime-managed: error of the last failed wake; cleared by the next successful wake. */
@@ -279,6 +281,12 @@ export interface RuntimeOptions {
   workspaceOverview?: string;
   /** Optional combined global/project AGENTS.md instructions injected into every minion's shared system prompt prefix. */
   agentsInstructions?: string;
+  /**
+   * Concurrency enforcement scope for `limits.maxConcurrent`:
+   * - `'wake'` (default): bounds concurrently executing minion wakes in Runtime (preserves direct Runtime contract/tests).
+   * - `'request'`: minions wake and run tools freely while all LLM requests share the global FIFO request concurrency queue.
+   */
+  concurrencyScope?: 'request' | 'wake';
   /** If supplied, runtime persists transparent org snapshot after state changes. */
   persistState?: (state: JsonObject) => void | Promise<void>;
 }
@@ -347,6 +355,14 @@ export interface ModelStreamDelta {
   kind: 'thinking' | 'text' | 'tool';
   text: string;
 }
+export interface ModelQueueInfo {
+  /** 1-based FIFO position in the request queue when waiting began. */
+  position: number;
+  /** Number of currently in-flight model requests. */
+  active: number;
+  /** Active global request concurrency limit. */
+  limit: number;
+}
 export interface ModelRequest {
   /** Optional output ceiling for a tool-free context summary. */
   summaryTokens?: number;
@@ -356,6 +372,10 @@ export interface ModelRequest {
   signal?: AbortSignal;
   /** Optional stable cache routing key forwarded to providers that support prompt_cache_key (e.g. OpenAI). */
   cacheKey?: string;
+  /** Called if the request waits in the global FIFO concurrency queue before starting HTTP transmission. */
+  onQueued?(info: ModelQueueInfo): void;
+  /** Called once a concurrency slot is acquired and HTTP transmission is starting (after queueing). */
+  onAcquired?(): void;
   /** Called before each backoff sleep when an adapter retries a transient failure. */
   onRetry?(info: ModelRetryInfo): void;
   /** Optional streaming callback for reasoning, text and generated tool name/argument chunks. */

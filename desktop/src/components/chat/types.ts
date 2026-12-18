@@ -28,6 +28,7 @@ export interface ChatPaneProps {
   touchedFiles: TouchedFileEntry[];
   revision: number;
   disconnected: boolean;
+  switchingSession?: boolean;
   fileSearch: { path: string } | null;
   onFileSearchHandled: () => void;
   workspacePath: string;
@@ -81,7 +82,13 @@ export interface Conversation {
   subtitle: string;
   /** Short explanation of the current work state, shown above the history. */
   statusDetail?: string;
-  statusTone?: 'working' | 'waiting' | 'done' | 'idle' | 'stopped';
+  statusTone?: 'working' | 'waiting' | 'peer-wait' | 'done' | 'idle' | 'stopped';
+  statusBadge?: string;
+  touchedFileCount?: number;
+  onOpenFirstFile?: () => void;
+  attentionEntryKey?: string;
+  attentionLabel?: string;
+  attentionDismissible?: boolean;
   members: RoomMember[];
   avatar: React.ReactNode;
   profile?: React.ReactNode;

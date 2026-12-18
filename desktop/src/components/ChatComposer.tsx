@@ -9,6 +9,7 @@ export interface Recipient extends MentionCandidate {
   cls: string;
   color: string;
   desc: string;
+  canDirectReply?: boolean;
 }
 
 export interface Draft {
@@ -30,6 +31,7 @@ interface ChatComposerProps {
   placeholder?: string;
   commandsOnly: boolean;
   disconnected?: boolean;
+  busy?: boolean;
   onCommand: (command: string) => Promise<void>;
   onSend: (text: string, target: string) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -47,7 +49,7 @@ function useAutosize(value: string) {
 
 export function ChatComposer({
   ref, draft: initialDraft, onDraft: saveDraft, context, recipients, defaultTarget, placeholder,
-  commandsOnly, disconnected, onCommand, onSend, onStop,
+  commandsOnly, disconnected, busy = false, onCommand, onSend, onStop,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState(initialDraft);
   const onDraft = (value: Draft) => {
@@ -60,6 +62,8 @@ export function ChatComposer({
   const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
   const [highlight, setHighlight] = useState(0);
   const [sending, setSending] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const isDirectedNonDefault = Boolean(recipients && target && target !== defaultTarget);
   const input = useAutosize(text);
   const area = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
@@ -79,7 +83,7 @@ export function ChatComposer({
   const count = commands.length + members.length;
   const open = count > 0;
   const selected = Math.min(highlight, count - 1);
-  const canSend = !sending && !!text.trim() && (
+  const canSend = !sending && !busy && !!text.trim() && (
     text.trim().startsWith('/') || (!disconnected && !commandsOnly && (!recipients || !!recipient))
   );
 
@@ -139,7 +143,9 @@ export function ChatComposer({
         onDraft({ ...draft, text: '' });
         await onCommand(trimmed);
       } else if (await onSend(parsed.cleanText, parsed.targetId ?? target)) {
-        onDraft({ text: '', targetId: parsed.targetId ?? draft?.targetId });
+        // Reset directed @recipient back to defaultTarget after a single directed message in inbox/team rooms
+        // so subsequent follow-ups never accidentally wake a sleeping sub-member.
+        onDraft({ text: '', targetId: undefined });
       }
     } finally {
       setSending(false);
@@ -167,7 +173,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="inbar" ref={area}>
+    <div className={`inbar ${isDirectedNonDefault ? 'is-directed' : ''}`} ref={area}>
       {open && (
         <div className={commands.length ? 'cmd-popup' : 'mention-popup'}>
           <div ref={list} className="cmd-popup-list" role="listbox" id="chat-suggestions"
@@ -218,20 +224,36 @@ export function ChatComposer({
       />
       <div className="composer-tools">
         {recipients && (
-          <button
-            type="button" disabled={sending} className={`mention-pill ${members.length ? 'on' : ''}`}
-            aria-haspopup="listbox" aria-expanded={members.length > 0}
-            title="选择发送对象，也可以输入 @"
-            onClick={() => {
-              setPicker(members.length ? 'dismissed' : 'members');
-              input.current?.focus();
-            }}
-          >
-            <span className="mention-pill-name" style={{ color: recipient?.color }}>
-              @{recipient?.label ?? '重新选择成员'}
-            </span>
-            <Icon name={members.length ? 'up' : 'down'} className="ico-xs" />
-          </button>
+          <div className="mention-pill-group">
+            <button
+              type="button" disabled={sending} className={`mention-pill ${members.length || isDirectedNonDefault ? 'on' : ''}`}
+              aria-haspopup="listbox" aria-expanded={members.length > 0}
+              title="选择发送对象，也可以输入 @"
+              onClick={() => {
+                setPicker(members.length ? 'dismissed' : 'members');
+                input.current?.focus();
+              }}
+            >
+              <span className="mention-pill-name" style={{ color: recipient?.color }}>
+                @{recipient?.label ?? '重新选择成员'}
+              </span>
+              <Icon name={members.length ? 'up' : 'down'} className="ico-xs" />
+            </button>
+            {isDirectedNonDefault && (
+              <button
+                type="button"
+                className="mention-reset-btn"
+                title="恢复默认发送给领队"
+                aria-label="恢复默认发送对象"
+                onClick={() => {
+                  onDraft({ text, targetId: undefined });
+                  input.current?.focus();
+                }}
+              >
+                <Icon name="x" className="ico-xs" />
+              </button>
+            )}
+          </div>
         )}
         <button
           type="button" disabled={sending} className={`slash-btn ${commands.length ? 'on' : ''}`}
@@ -243,10 +265,31 @@ export function ChatComposer({
         >
           <Icon name="slash" /> 命令
         </button>
-        <span className="composer-hint">{disconnected ? '等待恢复连接 · 草稿已保留' : 'Enter 发送 · Shift+Enter 换行'}</span>
-        {onStop && <button className="stop-pill" onClick={() => void onStop()}>停止</button>}
+        <span className="composer-hint">
+          {disconnected
+            ? '等待恢复连接 · 草稿已保留'
+            : isDirectedNonDefault && recipient && recipient.canDirectReply === false
+              ? `定向唤醒 @${recipient.label}（结论经上级汇总 · 发后归位）`
+              : isDirectedNonDefault
+                ? `单次定向发给 @${recipient?.label ?? ''}（发送后归位领队）`
+                : 'Enter 发送 · Shift+Enter 换行'}
+        </span>
+        {onStop && (
+          <button
+            type="button"
+            className="stop-pill"
+            disabled={stopping}
+            onClick={async () => {
+              if (stopping) return;
+              setStopping(true);
+              try { await onStop(); } finally { setStopping(false); }
+            }}
+          >
+            {stopping ? '停止中…' : '停止'}
+          </button>
+        )}
         <button className="send-pill" disabled={!canSend} onClick={() => void send()}>
-          发送 <Icon name="send" />
+          {sending ? '发送中…' : '发送'} <Icon name="send" />
         </button>
       </div>
     </div>

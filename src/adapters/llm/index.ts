@@ -21,6 +21,7 @@ import {
 import {
   ResponseTooLarge, assembleSseText, causeText, readSseResponse, responseText, retryAfterMs, sleep, summarizeErrorBody,
 } from './transport.js';
+import { RequestConcurrencyQueue } from './request-queue.js';
 
 export {
   ModelRequestError,
@@ -28,9 +29,12 @@ export {
   redactSecrets,
   resolveProtocolEndpoint,
   SUPPORTED_MODEL_PROTOCOLS,
+  RequestConcurrencyQueue,
 };
 
 export interface OpenAIAdapterOptions {
+  /** Global max concurrently in-flight model requests across all minions (FIFO queue). Default 0 (unlimited). */
+  maxConcurrent?: number;
   /** Retries after the first request for transient failures. Default 2; 0 disables. */
   maxRetries?: number;
   /** Exponential backoff base. Default 1000 ms (1s, 2s, 4s ... minus up to 25% jitter). */
@@ -55,6 +59,7 @@ function integerOption(value: number | undefined, fallback: number, name: string
  */
 export class OpenAIAdapter implements ModelAdapter {
   private models: Record<string, ModelConfig>;
+  private readonly requestQueue: RequestConcurrencyQueue;
   private maxRetries: number;
   private retryBaseDelayMs: number;
   private maxRetryDelayMs: number;
@@ -65,6 +70,7 @@ export class OpenAIAdapter implements ModelAdapter {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
       alias, { ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) },
     ]));
+    this.requestQueue = new RequestConcurrencyQueue(integerOption(options.maxConcurrent, 0, 'maxConcurrent', 0));
     this.maxRetries = integerOption(options.maxRetries, 2, 'maxRetries', 0);
     this.retryBaseDelayMs = integerOption(options.retryBaseDelayMs, 1000, 'retryBaseDelayMs', 1);
     this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
@@ -89,12 +95,18 @@ export class OpenAIAdapter implements ModelAdapter {
     return this.models[model]?.contextWindowTokens;
   }
 
-  /** Replace configured model aliases and optional retry/timeout settings (e.g. interactive `/model` switch). */
+  /** Update the global FIFO request concurrency limit (0 = unlimited). Immediately drains queued requests when raised. */
+  setMaxConcurrent(limit: number): void {
+    this.requestQueue.setLimit(integerOption(limit, 0, 'maxConcurrent', 0));
+  }
+
+  /** Replace configured model aliases and optional retry/timeout/concurrency settings (e.g. interactive `/model` switch). */
   setModels(models: Record<string, ModelConfig>, options?: OpenAIAdapterOptions): void {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
       alias, { ...config, ...(config.headers ? { headers: { ...config.headers } } : {}) },
     ]));
     if (options) {
+      if (options.maxConcurrent !== undefined) this.setMaxConcurrent(options.maxConcurrent);
       if (options.maxRetries !== undefined) this.maxRetries = integerOption(options.maxRetries, 2, 'maxRetries', 0);
       if (options.retryBaseDelayMs !== undefined) this.retryBaseDelayMs = integerOption(options.retryBaseDelayMs, 1000, 'retryBaseDelayMs', 1);
       if (options.maxRetryDelayMs !== undefined) this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
@@ -186,7 +198,19 @@ export class OpenAIAdapter implements ModelAdapter {
     const requestBytes = Buffer.byteLength(wire);
     for (let attempt = 1; ; attempt++) {
       try {
-        const { payload, ttftMs } = await this.send(url, headers, wire, protocol, request.signal, key, request.onDelta);
+        let wasQueued = false;
+        const release = await this.requestQueue.acquire(request.signal, info => {
+          wasQueued = true;
+          request.onQueued?.(info);
+        });
+        let sent: { payload: JsonObject; ttftMs?: number };
+        try {
+          if (wasQueued) request.onAcquired?.();
+          sent = await this.send(url, headers, wire, protocol, request.signal, key, request.onDelta);
+        } finally {
+          release();
+        }
+        const { payload, ttftMs } = sent;
         return {
           ...parseProtocolPayload(protocol, payload, names, attempt, requestBytes, key),
           attempts: attempt,

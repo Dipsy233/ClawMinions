@@ -18,7 +18,35 @@ export function DeliveryEvidence({ files, checks, onOpenFile }: {
   files: string[]; checks: ConvItem[]; onOpenFile: (path: string) => void;
 }) {
   if (!files.length && !checks.length) return null;
+  const previewChips = files.slice(0, 4);
+  const allChecksPassed = checks.length > 0 && checks.every(item => item.exitCode === 0);
+  const failedChecks = checks.filter(item => item.exitCode !== 0 && item.exitCode !== undefined).length;
   return <aside className="delivery-evidence" aria-label="交付关联记录">
+    <div className="delivery-quick-strip">
+      {previewChips.map(path => {
+        const shortName = path.split('/').pop() || path;
+        return (
+          <button
+            key={path}
+            type="button"
+            className="delivery-chip"
+            title={`查看文件变更：${path}`}
+            onClick={() => onOpenFile(path)}
+          >
+            <span className="delivery-chip-dot" aria-hidden="true" />
+            <span>{shortName}</span>
+          </button>
+        );
+      })}
+      {files.length > previewChips.length && (
+        <span className="delivery-more-hint">+{files.length - previewChips.length} 个文件</span>
+      )}
+      {checks.length > 0 && (
+        <span className={`delivery-check-pill ${allChecksPassed ? 'is-pass' : failedChecks > 0 ? 'is-fail' : ''}`}>
+          {allChecksPassed ? `✓ ${checks.length} 项验证退出 0` : failedChecks > 0 ? `! ${failedChecks} 项验证非零退出` : `验证记录 · ${checks.length}`}
+        </span>
+      )}
+    </div>
     {files.length > 0 && <details className="delivery-files"><summary>本运行关联文件 · 成员累计 {files.length}</summary>
       <div>{files.map(path => <button key={path} type="button" title={`查看 ${path}`} onClick={() => onOpenFile(path)}>{path}</button>)}</div>
     </details>}

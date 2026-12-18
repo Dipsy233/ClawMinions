@@ -19,7 +19,8 @@ import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { validateModelsMap } from '../../src/config/schema.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../../src/runners/llm-loop/index.js';
-import type { Capability, ChatMessage, ModelAdapter, RunnerContext } from '../../src/core/types/index.js';
+import { initialView, reduce } from '../../src/shared/view/index.js';
+import type { Capability, ChatMessage, ModelAdapter, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 function context(invoke: RunnerContext['invoke']): RunnerContext {
   return { minion: { id: 'm0', name: 'arbitrary', instructions: 'Be useful', model: 'cheap-custom', capabilities: [], status: 'running', history: [] }, messages: [{ id: 'msg', from: 'user', to: 'm0', content: 'Read file', timestamp: new Date().toISOString() }], history: [], capabilities: [{ name: 'workspace.read', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } }], workspace: process.cwd(), signal: new AbortController().signal, invoke, emit: () => {} };
@@ -1947,6 +1948,258 @@ test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix w
     assert.ok(agentsIdx > 0 && actorIdx > agentsIdx, 'AGENTS.md must appear in shared prefix before per-member identity');
     assert.match(sys, /Always verify\./);
   }
+});
+
+test('OpenAIAdapter enforces global FIFO request concurrency with onQueued/onAcquired, AbortSignal cancellation, and hot setModels resize', async t => {
+  let inFlight = 0;
+  let peakInFlight = 0;
+  const startedOrder: string[] = [];
+  const gates = new Map<string, () => void>();
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const label = String(body.messages?.[0]?.content ?? '');
+    inFlight++;
+    peakInFlight = Math.max(peakInFlight, inFlight);
+    startedOrder.push(label);
+    await new Promise<void>(resolve => {
+      if (label.startsWith('hold-')) gates.set(label, resolve);
+      else setTimeout(resolve, 25);
+    });
+    inFlight--;
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: `ok:${label}` }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+  const models = { m: { model: 'demo', baseUrl: `http://127.0.0.1:${addr.port}/v1`, stream: false } };
+
+  // 1. 6 concurrent requests with maxConcurrent=2 stay <= 2 in flight, preserve strict FIFO order, and invoke onQueued/onAcquired
+  const adapter = new OpenAIAdapter(models, { maxConcurrent: 2 });
+  const queuedLog: Array<{ label: string; position: number; active: number; limit: number }> = [];
+  const acquiredLog: string[] = [];
+  const labels = ['r1', 'r2', 'r3', 'r4', 'r5', 'r6'];
+  const results = await Promise.all(labels.map(label => adapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: label }],
+    capabilities: [],
+    onQueued: info => queuedLog.push({ label, ...info }),
+    onAcquired: () => acquiredLog.push(label),
+  })));
+  assert.equal(peakInFlight, 2, 'peak in-flight requests must not exceed maxConcurrent');
+  assert.deepEqual(startedOrder, labels, 'requests must leave the FIFO queue in submission order');
+  assert.deepEqual(results.map(r => r.message.content), labels.map(l => `ok:${l}`));
+  assert.deepEqual(queuedLog.map(q => q.label), ['r3', 'r4', 'r5', 'r6']);
+  assert.deepEqual(queuedLog.map(q => q.position), [1, 2, 3, 4]);
+  assert.deepEqual(acquiredLog, ['r3', 'r4', 'r5', 'r6']);
+
+  // 2. AbortSignal cancels a queued request immediately without leaking slots or blocking subsequent waiters
+  inFlight = 0; peakInFlight = 0; startedOrder.length = 0; gates.clear();
+  const abortAdapter = new OpenAIAdapter(models, { maxConcurrent: 1 });
+  const pHold = abortAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hold-a' }], capabilities: [] });
+  await new Promise(r => setTimeout(r, 15));
+  const ac = new AbortController();
+  let queuedAborted = false;
+  const pCancel = abortAdapter.complete({
+    model: 'm',
+    messages: [{ role: 'user', content: 'hold-cancel' }],
+    capabilities: [],
+    signal: ac.signal,
+    onQueued: () => { queuedAborted = true; },
+  });
+  const pAfter = abortAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'after-cancel' }], capabilities: [] });
+  assert.equal(queuedAborted, true);
+  ac.abort(new Error('user cancelled queued request'));
+  await assert.rejects(pCancel, /user cancelled queued request/);
+  gates.get('hold-a')?.();
+  const [resHold, resAfter] = await Promise.all([pHold, pAfter]);
+  assert.equal(resHold.message.content, 'ok:hold-a');
+  assert.equal(resAfter.message.content, 'ok:after-cancel');
+  assert.deepEqual(startedOrder, ['hold-a', 'after-cancel'], 'aborted queued waiter must never start HTTP request');
+
+  // 3. Hot-resizing maxConcurrent via setModels immediately drains waiting requests in FIFO order
+  inFlight = 0; peakInFlight = 0; startedOrder.length = 0; gates.clear();
+  const resizeAdapter = new OpenAIAdapter(models, { maxConcurrent: 1 });
+  const h1 = resizeAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hold-1' }], capabilities: [] });
+  const h2 = resizeAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hold-2' }], capabilities: [] });
+  const h3 = resizeAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hold-3' }], capabilities: [] });
+  const h4 = resizeAdapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hold-4' }], capabilities: [] });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(startedOrder, ['hold-1'], 'only 1 request active before resize');
+  resizeAdapter.setModels(models, { maxConcurrent: 3 });
+  await new Promise(r => setTimeout(r, 25));
+  assert.deepEqual(startedOrder, ['hold-1', 'hold-2', 'hold-3'], 'raising limit to 3 immediately releases next 2 FIFO waiters');
+  assert.equal(peakInFlight, 3);
+  gates.get('hold-1')?.();
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepEqual(startedOrder, ['hold-1', 'hold-2', 'hold-3', 'hold-4']);
+  gates.get('hold-2')?.(); gates.get('hold-3')?.(); gates.get('hold-4')?.();
+  await Promise.all([h1, h2, h3, h4]);
+});
+
+test('Runtime concurrencyScope="request" wakes multiple minions concurrently for tools while serializing LLM calls through FIFO queue and updating RunView on model.queued', async t => {
+  let inFlightHttp = 0;
+  let peakHttp = 0;
+  let activeTools = 0;
+  let peakTools = 0;
+  let rootCalls = 0;
+  const workerCalls = new Map<string, number>();
+
+  const server = createServer(async (req, res) => {
+    let raw = ''; for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    const sys = String(body.messages?.[0]?.content ?? '');
+    inFlightHttp++;
+    peakHttp = Math.max(peakHttp, inFlightHttp);
+    await new Promise(r => setTimeout(r, 30));
+    inFlightHttp--;
+    res.setHeader('content-type', 'application/json');
+    if (sys.includes('Current actor: lead')) {
+      rootCalls++;
+      if (rootCalls === 1) {
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'st-1',
+                type: 'function',
+                function: {
+                  name: 'spawn_team',
+                  arguments: JSON.stringify({
+                    stepBack: true,
+                    members: [
+                      { name: 'w1', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
+                      { name: 'w2', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
+                      { name: 'w3', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
+                      {
+                        name: 'finisher',
+                        model: 'm',
+                        instructions: 'Deliver final',
+                        waitFor: ['w1', 'w2', 'w3'],
+                        contacts: ['user'],
+                        capabilities: ['send'],
+                      },
+                    ],
+                  }),
+                },
+              }],
+            },
+            finish_reason: 'tool_calls',
+          }],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        }));
+        return;
+      }
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } }));
+      return;
+    }
+    if (sys.includes('Current actor: finisher')) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all done', yield: true }) } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+        usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+      }));
+      return;
+    }
+    const match = sys.match(/Current actor: (w\d)/);
+    const workerName = match?.[1] ?? 'w?';
+    const count = (workerCalls.get(workerName) ?? 0) + 1;
+    workerCalls.set(workerName, count);
+    if (count === 1) {
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: 'assistant',
+            content: null,
+            tool_calls: [{ id: `tool-${workerName}`, type: 'function', function: { name: 'slow_tool', arguments: '{}' } }],
+          },
+          finish_reason: 'tool_calls',
+        }],
+        usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      choices: [{ message: { role: 'assistant', content: `${workerName} finished` }, finish_reason: 'stop' }],
+      usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
+    }));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address(); assert.ok(addr && typeof addr !== 'string');
+
+  const adapter = new OpenAIAdapter(
+    { m: { model: 'demo', baseUrl: `http://127.0.0.1:${addr.port}/v1`, stream: false } },
+    { maxConcurrent: 1 },
+  );
+  const slowTool: Capability = {
+    name: 'slow_tool',
+    description: 'Slow tool to verify parallel minion execution',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => {
+      activeTools++;
+      peakTools = Math.max(peakTools, activeTools);
+      await new Promise(r => setTimeout(r, 80));
+      activeTools--;
+      return { ok: true };
+    },
+  };
+  const caps = [...createOrgCapabilities(), slowTool];
+  const recordedEvents: RuntimeEvent[] = [];
+  const view = initialView();
+  let sawQueuedInView = false;
+  let sawClearedAfterStart = false;
+  const rt = new Runtime({
+    workspace: process.cwd(),
+    capabilities: caps,
+    runner: new LlmRunner(adapter),
+    limits: { maxConcurrent: 1 },
+    concurrencyScope: 'request',
+    telemetry: {
+      emit(event) {
+        recordedEvents.push(event);
+        reduce(view, event);
+        if (event.type === 'model.queued' && event.minionId) {
+          const member = view.members[event.minionId];
+          if (member?.status === 'queued' && typeof member.queuePosition === 'number' && member.queuePosition >= 1) {
+            sawQueuedInView = true;
+          }
+        }
+        if (event.type === 'model.start' && event.minionId && sawQueuedInView) {
+          const member = view.members[event.minionId];
+          if (member?.status === 'running' && member.queuePosition === undefined) {
+            sawClearedAfterStart = true;
+          }
+        }
+      },
+    },
+  });
+  await rt.start({
+    name: 'lead',
+    model: 'm',
+    instructions: 'Spawn team',
+    capabilities: caps.map(c => ({ name: c.name, delegable: true })),
+  });
+  const outcome = await rt.run();
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.output, 'all done');
+  assert.equal(peakHttp, 1, 'global FIFO request queue must cap concurrent HTTP model calls at 1');
+  assert.ok(peakTools >= 2, `minions must wake and run tools concurrently even with maxConcurrent=1 (peakTools=${peakTools})`);
+  assert.ok(recordedEvents.some(e => e.type === 'model.queued'), 'queued requests must emit ephemeral model.queued');
+  assert.equal(sawQueuedInView, true, 'RunView must reflect queued status and queuePosition on model.queued');
+  assert.equal(sawClearedAfterStart, true, 'RunView must restore running status and clear queuePosition on model.start');
 });
 
 
