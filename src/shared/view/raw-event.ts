@@ -11,6 +11,7 @@ export interface RawEvent {
   type: string;
   timestamp?: string;
   runId?: string;
+  seq?: number;
   minionId?: string;
   model?: string;
   durationMs?: number;

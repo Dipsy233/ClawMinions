@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { BrandLogo } from './BrandLogo';
 import { Icon, type IconName } from './Icons';
-import { readStoredTheme, saveTheme, THEMES, type ThemeId, APPEARANCES, readStoredAppearance, saveAppearance, type Appearance } from '../lib/theme';
+import { THEMES, APPEARANCES, type ThemeId, type Appearance } from '../lib/theme';
 import type { AppMode, ModalKind } from '../types/bridge';
 
 export interface NavDockProps {
@@ -12,17 +12,21 @@ export interface NavDockProps {
   unreadTotal: number;
   hasPendingAsk: boolean;
   soundEnabled: boolean;
+  theme: ThemeId;
+  appearance: Appearance;
+  preferencesOpen?: boolean;
   appVersion: string;
   hasUpdate: boolean;
   latestVersion?: string;
   aboutOpen?: boolean;
+  onSelectTheme: (theme: ThemeId) => void;
+  onSelectAppearance: (appearance: Appearance) => void;
   onToggleSound: () => void;
   onToggleRail: () => void;
   onToggleSessions: () => void;
   onOpenModal: (kind: Exclude<ModalKind, null>) => void;
   onSwitchMode: (mode: AppMode) => void;
 }
-
 interface DockButtonProps {
   icon: IconName;
   label: string;
@@ -75,19 +79,22 @@ export function NavDock({
   unreadTotal,
   hasPendingAsk,
   soundEnabled,
+  theme,
+  appearance,
+  preferencesOpen = false,
   appVersion,
   hasUpdate,
   latestVersion,
   aboutOpen = false,
+  onSelectTheme,
+  onSelectAppearance,
   onToggleSound,
   onToggleRail,
   onToggleSessions,
   onOpenModal,
   onSwitchMode,
 }: NavDockProps) {
-  const [theme, setTheme] = useState<ThemeId>(readStoredTheme);
   const [themeOpen, setThemeOpen] = useState(false);
-  const [appearance, setAppearance] = useState<Appearance>(readStoredAppearance);
   const themeRef = useRef<HTMLDivElement>(null);
   const live = mode === 'live';
 
@@ -112,10 +119,8 @@ export function NavDock({
   }, [themeOpen]);
 
   function pickTheme(next: ThemeId) {
-    setTheme(next);
-    saveTheme(next);
+    onSelectTheme(next);
   }
-
   return (
     <nav className="nav-dock" aria-label="主导航" data-tauri-drag-region>
       <div className="dock-logo" data-tauri-drag-region aria-hidden="true">
@@ -179,7 +184,7 @@ export function NavDock({
               <div className="dock-pop-title">外观</div>
               {APPEARANCES.map(item => <button key={item.id} type="button" role="menuitemradio"
                 aria-checked={appearance === item.id} className={`theme-opt ${appearance === item.id ? 'on' : ''}`}
-                onClick={() => { setAppearance(item.id); saveAppearance(item.id); }}>
+                onClick={() => onSelectAppearance(item.id)}>
                 <span>{item.label}</span>{appearance === item.id && <Icon name="check" className="ico-xs" />}
               </button>)}
               <div className="dock-pop-title">配色主题</div>
@@ -201,6 +206,12 @@ export function NavDock({
             </div>
           )}
         </div>
+        <DockButton
+          icon="settings"
+          label="偏好设置"
+          active={preferencesOpen}
+          onClick={() => onOpenModal('preferences')}
+        />
         {live ? (
           <DockButton icon="play" label="交互演示" onClick={() => onSwitchMode('demo')} />
         ) : (

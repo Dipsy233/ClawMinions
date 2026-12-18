@@ -39,7 +39,7 @@ export function ChatPane(props: ChatPaneProps) {
 }
 
 function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey: string; saved: RoomHistory }) {
-  const { mode, view, room, revision, disconnected, bridgeError, switchingSession, profiles, recentRuns, limits, resources, pluginCommands,
+  const { mode, view, room, revision, disconnected, bridgeError, switchingSession, resetDirectedTargetAfterSend = true, profiles, recentRuns, limits, resources, pluginCommands,
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, drafts, draftKey, saved } = props;
   const composerRef = useRef<ComposerHandle>(null);
@@ -91,7 +91,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       if (!draft.text && !draft.targetId) drafts.delete(draftKey); else drafts.set(draftKey, draft);
     }} context={{ profiles, recentRuns, limits, resources, pluginCommands }}
     recipients={inbox || group ? allMentionOptions : undefined} defaultTarget={defaultTarget} placeholder={placeholder}
-    disconnected={disconnected} busy={switchingSession} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
+    disconnected={disconnected} busy={switchingSession} resetDirectedTargetAfterSend={resetDirectedTargetAfterSend} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
     onSend={async (text, target) => {
       scrollToBottom();
       if (mode === 'demo') { onSubmitDemoFollowUp(text, activeRoom, Number(target)); return true; }

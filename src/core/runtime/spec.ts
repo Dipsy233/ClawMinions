@@ -11,8 +11,12 @@ export function validateMinionSpec(
   if (!spec.name?.trim() || !spec.model?.trim() || typeof spec.instructions !== 'string') {
     throw new Error('Minion requires a name, model and instructions');
   }
-  if (spec.name.trim().toLowerCase() === USER_CONTACT_ID) {
+  const normalizedName = spec.name.trim().toLowerCase();
+  if (normalizedName === USER_CONTACT_ID) {
     throw new Error(`Minion name "${USER_CONTACT_ID}" is reserved for the external user contact`);
+  }
+  if (normalizedName === 'system') {
+    throw new Error('Minion name "system" is reserved for runtime notices');
   }
   if (spec.brief !== undefined && typeof spec.brief !== 'string') {
     throw new Error('Minion brief must be a string');

@@ -128,7 +128,11 @@ test('256K deep compact releases most of the window, preserves mail, charges a s
   next.minion.compact = JSON.parse(JSON.stringify(result.compact));
   await runner.run(next);
   assert.equal(requests.length, 3);
-  assert.deepEqual(requests[2]!.messages.slice(0, wire.length), wire);
+  // Step 1's tail message carried ephemeral Final step [Runtime status] on the wire only,
+  // while the persisted history prefix stays clean and identical on wake 2.
+  assert.deepEqual(requests[2]!.messages.slice(0, wire.length - 1), wire.slice(0, -1));
+  assert.ok(!requests[2]!.messages[wire.length - 1]!.content!.includes('[Runtime status]'));
+  assert.ok(requests[2]!.messages[wire.length - 1]!.content!.includes('new mail'));
 });
 
 test('256K tool history compresses once after light folding and keeps the latest results paired', async t => {

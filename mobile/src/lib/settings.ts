@@ -25,6 +25,8 @@ export interface MobileSettings {
   reducedMotion: boolean;
   hapticAlerts: boolean;
   enterToSend: boolean;
+  autoFollowDmTarget: boolean;
+  resetDirectedTargetAfterSend: boolean;
 }
 
 export const DEFAULT_MOBILE_SETTINGS: MobileSettings = {
@@ -35,6 +37,8 @@ export const DEFAULT_MOBILE_SETTINGS: MobileSettings = {
   reducedMotion: false,
   hapticAlerts: true,
   enterToSend: false,
+  autoFollowDmTarget: true,
+  resetDirectedTargetAfterSend: true,
 };
 
 const STORAGE_KEY = 'clawminions.mobile.settings.v1';
@@ -72,6 +76,12 @@ export function normalizeMobileSettings(raw: unknown): MobileSettings {
     enterToSend: typeof input.enterToSend === 'boolean'
       ? input.enterToSend
       : DEFAULT_MOBILE_SETTINGS.enterToSend,
+    autoFollowDmTarget: typeof input.autoFollowDmTarget === 'boolean'
+      ? input.autoFollowDmTarget
+      : DEFAULT_MOBILE_SETTINGS.autoFollowDmTarget,
+    resetDirectedTargetAfterSend: typeof input.resetDirectedTargetAfterSend === 'boolean'
+      ? input.resetDirectedTargetAfterSend
+      : DEFAULT_MOBILE_SETTINGS.resetDirectedTargetAfterSend,
   };
 }
 

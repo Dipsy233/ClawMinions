@@ -25,7 +25,11 @@ test('mobile settings normalize invalid input and persist cleanly', () => {
     reducedMotion: true,
     hapticAlerts: false,
     enterToSend: true,
+    autoFollowDmTarget: false,
+    resetDirectedTargetAfterSend: false,
   };
   saveMobileSettings(custom, storage);
   assert.deepEqual(loadMobileSettings(storage), custom);
+  assert.equal(DEFAULT_MOBILE_SETTINGS.autoFollowDmTarget, true);
+  assert.equal(DEFAULT_MOBILE_SETTINGS.resetDirectedTargetAfterSend, true);
 });

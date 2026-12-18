@@ -68,8 +68,10 @@ function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: s
 }
 
 export function handleModelQueued(ctx: ReduceContext): void {
-  const { m, d } = ctx;
+  const { v, m, d } = ctx;
   if (!m) return;
+  const reqKey = typeof d.requestId === 'string' && d.requestId ? d.requestId : m.id;
+  delete v.activeRequests[reqKey];
   const pos = typeof d.position === 'number' && Number.isFinite(d.position) && d.position >= 1
     ? Math.floor(d.position)
     : undefined;
@@ -78,10 +80,30 @@ export function handleModelQueued(ctx: ReduceContext): void {
   m.activity = phrase('act.queued');
 }
 
+export function handleModelAcquired(ctx: ReduceContext): void {
+  const { v, at, d, m } = ctx;
+  if (!m) return;
+  const reqKey = typeof d.requestId === 'string' && d.requestId ? d.requestId : m.id;
+  v.activeRequests[reqKey] = at;
+  const inflight = Object.keys(v.activeRequests).length;
+  v.peakInflightRequests = Math.max(v.peakInflightRequests, inflight);
+  v.peakConcurrent = v.peakInflightRequests;
+  m.queuePosition = undefined;
+  if (m.status === 'queued') {
+    m.status = 'running';
+    if (m.activity?.k === 'act.queued') m.activity = phrase('act.think');
+  }
+}
+
 export function handleModelStart(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
   if (!m) return;
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+  const reqKey = reqId ?? m.id;
+  v.activeRequests[reqKey] = at;
+  const inflight = Object.keys(v.activeRequests).length;
+  v.peakInflightRequests = Math.max(v.peakInflightRequests, inflight);
+  v.peakConcurrent = v.peakInflightRequests;
   m.queuePosition = undefined;
   m.liveThink = undefined;
   m.liveText = undefined;
@@ -135,6 +157,11 @@ export function handleModelCompleteModelError(ctx: ReduceContext): void {
   const startMs = Math.max(0, relEnd - dur);
   const failed = e.type === 'model.error';
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
+  delete v.activeRequests[reqId ?? m.id];
+  if (v.peakInflightRequests === 0) {
+    v.peakInflightRequests = 1;
+    v.peakConcurrent = Math.max(v.peakConcurrent, 1);
+  }
   const finalReasoning = typeof d.reasoning === 'string' ? d.reasoning.trim() : '';
   m.queuePosition = undefined;
   m.liveThink = undefined;
@@ -223,6 +250,7 @@ const info = phrase('evt.retry', {
 
 export const modelHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'model.queued': handleModelQueued,
+  'model.acquired': handleModelAcquired,
   'model.start': handleModelStart,
   'model.delta': handleModelDelta,
   'model.complete': handleModelCompleteModelError,

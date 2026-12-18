@@ -1,6 +1,7 @@
-import { readFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { parseJsonc } from '../shared/jsonc.js';
 import { workspaceStateDir } from '../shared/workspace-paths.js';
 
@@ -18,6 +19,7 @@ export {
   workspaceExperimentsDir,
   workspaceLatestFile,
   workspaceRunsDir,
+  workspaceRunsIndexFile,
   workspaceSnapshotsDir,
   workspaceStateDir,
   workspaceStyleTipFile,
@@ -41,5 +43,24 @@ export async function readJsonOptional(filePath: string): Promise<Record<string,
     if (isRecord(raw)) return raw;
   } catch { /* missing or invalid optional file */ }
   return undefined;
+}
+
+/** Write UTF-8 content atomically via temp file + rename, falling back to direct write on transient Windows locks. */
+export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
+  const target = resolve(filePath);
+  await mkdir(dirname(target), { recursive: true });
+  const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  await writeFile(tmp, content, 'utf8');
+  try {
+    await rename(tmp, target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    await rm(tmp, { force: true }).catch(() => {});
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+      await writeFile(target, content, 'utf8');
+      return;
+    }
+    throw error;
+  }
 }
 

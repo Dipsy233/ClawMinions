@@ -74,12 +74,12 @@ export function formatSettledReplies(
     const touched = touchedOf(peer.minion.id);
     const touchedTag = touched ? ` [files touched: ${touched}]` : '';
     const yieldTag = peer.lastYieldReason
-      ? ` [incomplete wake: paused at ${peer.lastYieldReason} — verify workspace state or message ${peer.minion.id} to continue]`
+      ? ` [incomplete wake: paused at ${peer.lastYieldReason} — verify workspace state or message ${clip(peer.minion.name, 40)} to continue]`
       : '';
     summaries.push(
       body
-        ? `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
-        : `- ${peer.minion.id} "${clip(peer.minion.name, 40)}" (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
+        ? `- ${clip(peer.minion.name, 40)} (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
+        : `- ${clip(peer.minion.name, 40)} (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
     );
   }
   return summaries;
@@ -89,7 +89,7 @@ export function formatStillActive(ids: string[], actors: Map<string, Actor>): st
   if (!ids.length) return '';
   const labels = ids.map(id => {
     const peer = actors.get(id);
-    return peer ? `${id} "${clip(peer.minion.name, 30)}" (${peer.minion.status})` : id;
+    return peer ? `${clip(peer.minion.name, 30)} (${peer.minion.status})` : id;
   });
   return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
 }

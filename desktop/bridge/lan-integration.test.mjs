@@ -475,3 +475,135 @@ test('LAN stateless per-run endpoints isolate PC focus and mobile session stream
   assert.equal(seenPcFrames.some(f => f.type === 'session_reset'), false);
   await pc('stopLan');
 });
+
+test('desktop subscribeRun filters background stdout frames, replays sinceSeq gap, and isolates artifacts per run', { timeout: 20000 }, async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'claw-sub-run-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  await writeFile(join(scratch, 'a-file.txt'), 'from run a\n');
+  await writeFile(join(scratch, 'b-file.txt'), 'from run b\n');
+  const sdk = join(scratch, 'sdk.mjs');
+  await writeFile(sdk, `import { join } from 'node:path';
+  export function getProjectClawDir(ws) { return join(ws, '.clawminions'); }
+  export async function main(argv, options) {
+    const ws = argv[1];
+    let onRunEvent;
+    let onRunState;
+    const states = new Map([
+      ['run-a', { runId: 'run-a', goal: 'Task A', status: 'running', minions: [{ id: 'root', name: 'root', status: 'running' }], touchedByMinion: { root: ['a-file.txt'] } }],
+      ['run-b', { runId: 'run-b', goal: 'Task B', status: 'running', minions: [{ id: 'root', name: 'root', status: 'running' }], touchedByMinion: { root: ['b-file.txt'] } }],
+    ]);
+    const eventsByRun = new Map([
+      ['run-a', [
+        { type: 'runtime.start', runId: 'run-a', seq: 1, minionId: 'root', timestamp: '2026-01-01T00:00:00Z', data: { goal: 'Task A' } },
+        { type: 'user.message', runId: 'run-a', seq: 2, minionId: 'root', timestamp: '2026-01-01T00:00:01Z', data: { content: 'gap-event-2' } },
+      ]],
+      ['run-b', [
+        { type: 'runtime.start', runId: 'run-b', seq: 1, minionId: 'root', timestamp: '2026-01-01T00:00:00Z', data: { goal: 'Task B' } },
+      ]],
+    ]);
+    const bridge = {
+      workspace: ws,
+      runDir: '',
+      models: { default: { description: 'Primary' } },
+      onEvent: () => () => {},
+      onRunEvent: fn => { onRunEvent = fn; return () => {}; },
+      onState: () => () => {},
+      onRunState: fn => { onRunState = fn; return () => {}; },
+      listRecentRuns: async () => [
+        { runId: 'run-a', goal: 'Task A', status: 'running', updatedAt: '2026-01-01T00:00:02Z', directory: join(ws, '.clawminions', 'runs', 'run-a') },
+        { runId: 'run-b', goal: 'Task B', status: 'running', updatedAt: '2026-01-01T00:00:01Z', directory: join(ws, '.clawminions', 'runs', 'run-b') },
+      ],
+      listActiveRunIds: () => ['run-a', 'run-b'],
+      getRunSnapshot: async (runId) => {
+        const list = eventsByRun.get(runId) || [];
+        return {
+          runId,
+          runDir: join(ws, '.clawminions', 'runs', runId),
+          state: states.get(runId),
+          events: [...list],
+          lastSeq: list.reduce((m, e) => Math.max(m, e.seq || 0), 0),
+          running: true,
+        };
+      },
+      getRunEventsSince: (runId, sinceSeq) => {
+        const list = eventsByRun.get(runId) || [];
+        return list.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
+      },
+      sendFromUser: (content, _targetId, runId) => {
+        const list = eventsByRun.get(runId);
+        const nextSeq = (list?.at(-1)?.seq || 0) + 1;
+        const ev = { type: 'user.message', runId, seq: nextSeq, minionId: 'root', timestamp: new Date().toISOString(), data: { content } };
+        list?.push(ev);
+        onRunEvent?.(ev);
+        onRunState?.(runId, states.get(runId));
+      },
+    };
+    await options.tui(bridge);
+  }`);
+
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout });
+  t.after(() => lines.close());
+  const iterator = lines[Symbol.asyncIterator]();
+  const captured = [];
+  async function waitFor(predicate) {
+    for (;;) {
+      const { done, value } = await iterator.next();
+      assert.equal(done, false);
+      const frame = JSON.parse(value);
+      captured.push(frame);
+      if (predicate(frame)) return frame;
+    }
+  }
+  await waitFor(f => f.type === 'ready');
+  let id = 0;
+  async function pc(method, params = {}) {
+    const key = String(++id);
+    child.stdin.write(JSON.stringify({ id: key, method, params }) + '\n');
+    const frame = await waitFor(f => f.id === key);
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    return frame.result;
+  }
+
+  // 1. getRunSnapshot returns lastSeq and records per-run artifacts
+  const snapA = await pc('getRunSnapshot', { runId: 'run-a' });
+  assert.equal(snapA.lastSeq, 2);
+  const snapB = await pc('getRunSnapshot', { runId: 'run-b' });
+  assert.equal(snapB.lastSeq, 1);
+
+  // 2. subscribeRun(run-a, sinceSeq=1) replays gap event seq=2 via events_batch
+  captured.length = 0;
+  const subA = await pc('subscribeRun', { runId: 'run-a', sinceSeq: 1 });
+  assert.equal(subA.runId, 'run-a');
+  const gapBatch = captured.find(f => f.type === 'events_batch' && f.runId === 'run-a');
+  assert.ok(gapBatch, 'expected gap events_batch for run-a');
+  assert.deepEqual(gapBatch.events.map(e => e.seq), [2]);
+
+  // 3. While subscribed to run-a, background events/states from run-b MUST NOT be forwarded to stdout
+  captured.length = 0;
+  await pc('sendFromUser', { runId: 'run-b', content: 'bg-only-b' });
+  await pc('sendFromUser', { runId: 'run-a', content: 'fg-only-a' });
+  assert.equal(captured.some(f => (f.type === 'event' || f.type === 'state') && f.runId === 'run-b'), false);
+  assert.equal(captured.some(f => f.type === 'event' && f.runId === 'run-a' && f.event?.data?.content === 'fg-only-a'), true);
+
+  // 4. LAN artifact isolation: run-a can read a-file.txt, CANNOT read b-file.txt when scoped to run-a
+  const lanStatus = await pc('startLan');
+  const address = 'http://127.0.0.1:' + lanStatus.port;
+  const { token } = await (await fetch(address + '/v1/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: lanStatus.pairing.code }),
+  })).json();
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const rpc = async (method, params = {}) => {
+    const res = await fetch(address + '/v1/rpc', { method: 'POST', headers, body: JSON.stringify({ id: String(++id), method, params }) });
+    return { status: res.status, body: await res.json() };
+  };
+  const okRead = await rpc('readWorkspaceFile', { path: 'a-file.txt', runId: 'run-a' });
+  assert.equal(okRead.status, 200);
+  assert.match(okRead.body.result.content, /from run a/);
+  const crossRead = await rpc('readWorkspaceFile', { path: 'b-file.txt', runId: 'run-a' });
+  assert.notEqual(crossRead.status, 200);
+  await pc('stopLan');
+});

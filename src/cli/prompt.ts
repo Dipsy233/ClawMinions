@@ -20,6 +20,8 @@ export interface MainOptions {
   plugins?: ClawPlugin[];
   /** Optional TTY override for programmatic hosts or automated bridge tests (defaults to stdin.isTTY && stdout.isTTY). */
   isTTY?: boolean;
+  /** Defer MCP server connections to the background in interactive directory mode so startup emits ready immediately. */
+  deferMcp?: boolean;
 }
 
 /** Load local .env if present without overriding variables already set in targetEnv. */

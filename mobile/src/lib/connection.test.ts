@@ -261,3 +261,146 @@ test('refreshSessions surfaces error in runsError without tearing down connectio
     globalThis.fetch = original;
   }
 });
+
+test('scoped bridge_error and run_deleted only affect the active run, and connect marks loadingRuns before runs return', async () => {
+  const original = globalThis.fetch;
+  const streams: Array<{ close: () => void }> = [];
+  let releaseRuns!: () => void;
+  const runsGate = new Promise<void>(resolve => { releaseRuns = resolve; });
+
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) {
+      await runsGate;
+      return json({
+        workspace: 'E:\\workspace',
+        projectName: 'workspace',
+        models: {},
+        recentRuns: [{ runId: 'run-a', goal: 'A', status: 'running', updatedAt: '2026-12-18T00:00:00Z' }],
+        runningRunIds: ['run-a'],
+      });
+    }
+    if (url.includes('/v1/runs/run-a/snapshot')) {
+      return json({
+        runId: 'run-a',
+        running: true,
+        state: { type: 'session_snapshot', runId: 'run-a', status: 'running', members: [] },
+        events: [],
+        sequence: 1,
+      });
+    }
+    if (url.includes('/v1/stream?runId=run-a')) {
+      const stream = sse([
+        'event: synced\ndata: {"sequence":1}\n\n',
+        `event: frame\ndata: ${JSON.stringify({ sequence: 2, frame: { type: 'bridge_error', runId: 'run-b', error: 'bg fail' } })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({ sequence: 3, frame: { type: 'run_deleted', runId: 'run-b' } })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({ sequence: 4, frame: { type: 'run_deleted', runId: 'run-a' } })}\n\n`,
+      ]);
+      streams.push(stream);
+      return stream.response;
+    }
+    if (url.includes('/v1/stream')) {
+      const stream = sse(['event: synced\ndata: {"sequence":1}\n\n']);
+      streams.push(stream);
+      return stream.response;
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:1', token: 'tok' });
+  try {
+    const connecting = connection.connect();
+    assert.equal(connection.getSnapshot().loadingRuns, true);
+    releaseRuns();
+    await connecting;
+    assert.equal(connection.getSnapshot().loadingRuns, false);
+    for (let i = 0; i < 4; i++) await tick();
+
+    await connection.selectSession('run-a');
+    for (let i = 0; i < 6; i++) await tick();
+    assert.equal(connection.getSnapshot().error, null);
+    assert.equal(connection.getSnapshot().activeRunId, '');
+    assert.equal(connection.getSnapshot().view.runId ?? '', '');
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
+});
+
+test('connection auto-resyncs snapshot on resync_required and throttles model.delta stream flushes cleanly', async () => {
+  const original = globalThis.fetch;
+  const streams: Array<{ response: Response; close: () => void }> = [];
+  let snapshotCalls = 0;
+
+  globalThis.fetch = (async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) {
+      return json({
+        workspace: 'E:\\workspace',
+        projectName: 'workspace',
+        models: {},
+        recentRuns: [{ runId: 'run-a', goal: 'A', status: 'running', updatedAt: '2026-12-18T00:00:00Z' }],
+        runningRunIds: ['run-a'],
+      });
+    }
+    if (url.includes('/v1/runs/run-a/snapshot')) {
+      snapshotCalls++;
+      return json({
+        runId: 'run-a',
+        running: true,
+        state: {
+          type: 'session_snapshot',
+          runId: 'run-a',
+          status: 'running',
+          members: [{ id: 'root', name: 'root', status: 'running' }],
+        },
+        events: snapshotCalls >= 2
+          ? [{ seq: 3, type: 'mailbox.send', runId: 'run-a', minionId: 'root', timestamp: '2026-12-18T00:00:02Z', data: { from: 'root', to: 'user', content: 'recovered-after-gap' } }]
+          : [],
+        sequence: snapshotCalls >= 2 ? 1200 : 1,
+      });
+    }
+    if (url.includes('/v1/stream?runId=run-a')) {
+      const stream = sse([
+        'event: synced\ndata: {"sequence":1}\n\n',
+        `event: frame\ndata: ${JSON.stringify({ sequence: 1, frame: { type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { minionId: 'root', text: 'tok1' } } } })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({ sequence: 1, frame: { type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { minionId: 'root', text: 'tok2' } } } })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({ sequence: 1, frame: { type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { minionId: 'root', text: 'tok3' } } } })}\n\n`,
+        'event: resync_required\ndata: {"sequence":1200,"runId":"run-a"}\n\n',
+      ]);
+      streams.push(stream);
+      return stream.response;
+    }
+    if (url.includes('/v1/stream')) {
+      const stream = sse(['event: synced\ndata: {"sequence":1}\n\n']);
+      streams.push(stream);
+      return stream.response;
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:1', token: 'tok' });
+  let notifyCount = 0;
+  const unsub = connection.subscribe(() => { notifyCount++; });
+  try {
+    await connection.connect();
+    for (let i = 0; i < 4; i++) await tick();
+
+    notifyCount = 0;
+    await connection.selectSession('run-a');
+    await new Promise(resolve => setTimeout(resolve, 80));
+
+    assert.equal(snapshotCalls, 2, 'resync_required should trigger automatic snapshot resync');
+    assert.ok(
+      connection.getSnapshot().view.items.some(item => item.text?.includes('recovered-after-gap')),
+      'resynced snapshot items should populate view',
+    );
+    assert.ok(notifyCount < 8, `expected throttled notifications, got ${notifyCount}`);
+  } finally {
+    unsub();
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
+});

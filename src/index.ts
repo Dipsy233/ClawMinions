@@ -12,13 +12,17 @@ export {
   type LlmRunnerOptions,
 } from './runners/llm-loop/index.js';
 export {
+  ConcurrencyModelAdapter,
   MultiProtocolAdapter,
   OpenAIAdapter,
+  ProviderCooldownGate,
+  RequestConcurrencyQueue,
   ModelRequestError,
   SUPPORTED_MODEL_PROTOCOLS,
   normalizeModelProtocol,
   redactSecrets,
   resolveProtocolEndpoint,
+  type ConcurrencyModelAdapterOptions,
   type OpenAIAdapterOptions,
 } from './adapters/llm/index.js';
 export {
@@ -32,6 +36,7 @@ export {
   type FileTelemetryOptions,
   type LedgerSummary,
   type PriceConfig,
+  type RunMetaFile,
 } from './adapters/telemetry/index.js';
 export {
   BoundedText,
@@ -99,6 +104,7 @@ export {
 } from './config/schema.js';
 export {
   checkModelCredentials,
+  deleteModelProfileFile,
   discoverMcpServers,
   discoverModelProfiles,
   discoverPlugins,
@@ -115,20 +121,30 @@ export {
   migrateLegacyWorkspaceState,
   parseModelProfileObject,
   pruneOldRuns,
+  readModelProfileRaw,
+  rebuildRunsIndex,
+  removeRunIndexEntry,
+  sanitizeModelProfileId,
   saveLimitsPatch,
+  saveModelProfileFile,
   saveSettingsPatch,
+  upsertRunIndexEntry,
   workspaceLatestFile,
   workspaceRunsDir,
+  workspaceRunsIndexFile,
   workspaceSnapshotsDir,
   type AgentsInstructionScope,
   type AgentsInstructionSource,
   type AgentsInstructionsResult,
   type ClawSettings,
+  type DeleteModelProfileOptions,
   type DiscoveredEnvironment,
   type DiscoveredMcpEntry,
   type DiscoveredPlugin,
+  type ListRecentRunsOptions,
   type ModelProfile,
   type RecentRunSummary,
+  type SaveModelProfileOptions,
 } from './config/index.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
 export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';

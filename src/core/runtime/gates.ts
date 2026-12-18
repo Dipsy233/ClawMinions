@@ -46,6 +46,8 @@ export function gateEventData(effective: AcceptanceGate | undefined): JsonObject
     : { cleared: true };
 }
 
-export function canActorOwnGate(actorId: string, actor: Actor, root: string): boolean {
-  return actorId === root || actor.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
+export function canActorOwnGate(actorId: string, actor: Actor, root: string, hasUserContact = false): boolean {
+  return actorId === root
+    || (hasUserContact && actor.minion.capabilities.some(g => g.delegable && (g.name === 'send' || g.name === 'org.send')))
+    || actor.minion.capabilities.some(g => g.name === 'org.complete' && g.delegable);
 }

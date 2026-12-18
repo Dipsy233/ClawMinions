@@ -452,6 +452,42 @@ export function SettingsScreen({
 
               <div className="settings-row">
                 <div className="settings-copy">
+                  <strong>「我的消息」默认 @ 跟随最近发言成员</strong>
+                  <small>
+                    {settings.autoFollowDmTarget
+                      ? '默认回复最近向你发消息的存活成员，否则回退领队'
+                      : '始终默认回复领队，需手动点选其他成员'}
+                  </small>
+                </div>
+                <SettingSwitch
+                  checked={settings.autoFollowDmTarget}
+                  label="「我的消息」默认 @ 跟随最近发言成员"
+                  onChange={next => onUpdate({ autoFollowDmTarget: next })}
+                />
+              </div>
+
+              <div className="settings-divider" />
+
+              <div className="settings-row">
+                <div className="settings-copy">
+                  <strong>手动定向 @ 发送后自动归位</strong>
+                  <small>
+                    {settings.resetDirectedTargetAfterSend
+                      ? '单次定向发给指定成员后自动回到默认对象'
+                      : '发送后持续保持上次手动选中的发送对象'}
+                  </small>
+                </div>
+                <SettingSwitch
+                  checked={settings.resetDirectedTargetAfterSend}
+                  label="手动定向 @ 发送后自动归位"
+                  onChange={next => onUpdate({ resetDirectedTargetAfterSend: next })}
+                />
+              </div>
+
+              <div className="settings-divider" />
+
+              <div className="settings-row">
+                <div className="settings-copy">
                   <strong>Enter 键直接发送</strong>
                   <small>
                     {settings.enterToSend
@@ -467,7 +503,6 @@ export function SettingsScreen({
               </div>
             </div>
           </section>
-
           <section className="settings-section">
             <div className="section-label">
               <span>局域网连接与版本</span>

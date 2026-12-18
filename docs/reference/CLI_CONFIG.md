@@ -10,7 +10,7 @@
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（186 项，按层分目录） |
+| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（213 项，按层分目录） |
 | `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
 | `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标） |
 | `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
@@ -65,4 +65,4 @@
 | `runsMaxCount` | `0`（不限） | `.clawminions/runs` 最多保留运行目录数（`0` 关闭自动淘汰；当前/受保护运行永不删除） |
 | `promptFile` | 内置 `prompts/prime.txt`（缺失回退 `DEFAULT_PRIME_PROMPT`） | `--config` 模式相对进程 cwd 解析；目录模式 `settings.json` 相对对应配置目录解析 |
 
-多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns` 对 >256 KiB 的 `state.json` 仅读取前 8 KiB 头部元数据供快速切换会话。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
+多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。`src/cli/session-manager.ts` 管理多会话温缓存 LRU/TTL 回收（绝不回收 `running`/`waiting` 会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`）。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。

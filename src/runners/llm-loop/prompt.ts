@@ -8,7 +8,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
   if (gate.protectedPaths?.length) parts.push(`protectedPaths=[${gate.protectedPaths.join(', ')}]`);
   if (gate.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${gate.forbiddenPatterns.join(', ')}]`);
   if (gate.command) parts.push(`command="${gate.command}"`);
-  return parts.length ? `Acceptance gate (verified automatically on org.complete): ${parts.join('; ')}.` : undefined;
+  return parts.length ? `Acceptance gate (verified automatically before final delivery): ${parts.join('; ')}.` : undefined;
 }
 
 /**
@@ -17,7 +17,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
  * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
+  context: Pick<RunnerContext, 'minion' | 'managerName' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
@@ -27,9 +27,10 @@ export function buildSystemPrompt(
   const hasWorkspace = has('read') || has('write') || has('edit') || has('ls') || has('search') || has('shell')
     || [...capNames].some(name => name.startsWith('workspace.'));
 
-  const actorLine = context.minion.parentId
-    ? `Current actor: ${context.minion.name} (${context.minion.id}) | Manager: ${context.minion.parentId}`
-    : `Current actor: ${context.minion.name} (${context.minion.id})`;
+  const managerHandle = context.managerName?.trim() || context.minion.parentId;
+  const actorLine = managerHandle
+    ? `Current actor: ${context.minion.name} | Manager: ${managerHandle}`
+    : `Current actor: ${context.minion.name}`;
   const scopeLine = context.minion.writablePaths?.length
     ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
     : '';

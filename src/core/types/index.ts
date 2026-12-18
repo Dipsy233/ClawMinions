@@ -77,7 +77,7 @@ export interface CapabilityDefinition {
 }
 export type WaitMode = 'all' | 'any';
 export interface AcceptanceGate {
-  /** Relative workspace files that must exist and be non-empty before org.complete succeeds. */
+  /** Relative workspace files that must exist and be non-empty before final delivery succeeds. */
   requiredFiles?: string[];
   /** Regex patterns that must have zero matches across requiredFiles and touched workspace files. */
   forbiddenPatterns?: string[];
@@ -85,7 +85,7 @@ export interface AcceptanceGate {
   protectedPaths?: string[];
   /** SHA-256 digests of matching protected files recorded when the gate was set. */
   protectedDigests?: Record<string, string>;
-  /** Shell command executed in workspace that must exit with code 0 before org.complete succeeds. */
+  /** Shell command executed in workspace that must exit with code 0 before final delivery succeeds. */
   command?: string;
 }
 export interface MinionSpec {
@@ -153,15 +153,20 @@ export interface RunnerContext {
   deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
   /** Summary of enabled skills whose full instructions can be loaded via skill.load. */
   availableSkills?: Array<{ name: string; description: string }>;
-  /** Active objective acceptance contract verified before org.complete succeeds, if configured. */
+  /** Active objective acceptance contract verified before final delivery succeeds, if configured. */
   acceptanceGate?: Readonly<AcceptanceGate>;
   /** Gate snapshot frozen at the start of this minion's history so messages[0] never mutates across wakes. */
   initialAcceptanceGate?: Readonly<AcceptanceGate> | null;
+  /** Optional display handle of this minion's manager (parent), used in AI-facing prompts instead of raw parentId. */
+  managerName?: string;
+  /** Optional resolver translating internal actor IDs (e.g. "minion-0") to AI-facing handles (e.g. "orchestrator"). */
+  formatActor?: (id: string) => string;
   /** Optional concise top-level workspace overview attached once on root's initial step. */
   workspaceOverview?: string;
   /** Optional combined global/project AGENTS.md instructions injected into the shared system prompt prefix. */
   agentsInstructions?: string;
 }
+export type RunnerErrorKind = 'transient_infra' | 'global_config' | 'task_blocked';
 export interface RunnerResult {
   compact?: CompactState | null;
   text?: string;
@@ -169,6 +174,8 @@ export interface RunnerResult {
   usage?: Usage;
   /** Wake failed after the returned history/usage; the runtime commits both and reports the error. */
   error?: string;
+  /** Structured failure class so runtime can separate infra retries/global config faults from task-level blockers. */
+  errorKind?: RunnerErrorKind;
   /** Non-normal wake pause reason (e.g. 'stalled', 'error_loop', 'max_steps') so waiters/managers distinguish incomplete wakes. */
   yieldReason?: string;
 }

@@ -1,0 +1,197 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { capacityStatusText } from '../../src/core/runtime/notices.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { compactPrefix } from '../../src/runners/llm-loop/compact.js';
+import type { ChatMessage, ModelAdapter, RunnerContext } from '../../src/core/types/index.js';
+
+test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/checkpointed history clean', async () => {
+  const checkpoints: ChatMessage[][] = [];
+  const wireRequests: ChatMessage[][] = [];
+  let teamState = 'minion-1 "worker-a" (running, contact)';
+  let step = 0;
+
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      wireRequests.push(req.messages.map(m => ({ ...m })));
+      step++;
+      if (step === 1) {
+        teamState = 'minion-1 "worker-a" (idle, contact)';
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'c1', name: 'read', arguments: JSON.stringify({ path: 'a.ts' }) }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      if (step === 2) {
+        teamState = 'minion-1 "worker-a" (running, contact), minion-2 "worker-b" (running, contact)';
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'c2', name: 'read', arguments: JSON.stringify({ path: 'b.ts' }) }],
+          },
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        };
+      }
+      return {
+        message: { role: 'assistant', content: 'all done' },
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      };
+    },
+  };
+
+  const ctx: RunnerContext = {
+    minion: {
+      id: 'minion-0',
+      name: 'lead',
+      model: 'm',
+      instructions: 'coordinate',
+      capabilities: [{ name: 'read', delegable: false }, { name: 'spawn', delegable: true }],
+      status: 'running',
+      history: [],
+    },
+    messages: [{ id: 'message-0', from: 'user', to: 'minion-0', content: 'start task', timestamp: '2026-01-01T00:00:00Z' }],
+    history: [],
+    capabilities: [
+      { name: 'read', description: 'Read file', parameters: { type: 'object' }, readOnly: true },
+      { name: 'spawn', description: 'Spawn member', parameters: { type: 'object' } },
+    ],
+    workspace: process.cwd(),
+    signal: new AbortController().signal,
+    invoke: async () => ({ content: '1| ok' }),
+    emit: () => {},
+    teamSummary: () => teamState,
+    checkpoint: h => checkpoints.push(h.map(m => ({ ...m }))),
+  };
+
+  const res = await new LlmRunner(adapter).run(ctx);
+  assert.equal(res.text, 'all done');
+  assert.equal(wireRequests.length, 3);
+
+  // Each step wire tail carries its fresh ephemeral [Runtime status]
+  assert.match(wireRequests[0]!.at(-1)!.content ?? '', /\[Runtime status\]\nLive teammates: minion-1 "worker-a" \(running/);
+  assert.match(wireRequests[1]!.at(-1)!.content ?? '', /\[Runtime status\]\nLive teammates: minion-1 "worker-a" \(idle/);
+  assert.match(wireRequests[2]!.at(-1)!.content ?? '', /\[Runtime status\]\nLive teammates:.*worker-b/);
+
+  // Earlier wire messages in step 2 & step 3 must NOT carry stale [Runtime status] from earlier steps
+  assert.doesNotMatch(wireRequests[1]![1]!.content ?? '', /\[Runtime status\]/);
+  assert.doesNotMatch(wireRequests[2]![1]!.content ?? '', /\[Runtime status\]/);
+  assert.doesNotMatch(wireRequests[2]![3]!.content ?? '', /\[Runtime status\]/);
+
+  // Every checkpoint and final persisted history must be 100% free of [Runtime status]
+  assert.ok(checkpoints.length >= 2);
+  for (const snap of checkpoints) {
+    for (const msg of snap) {
+      assert.doesNotMatch(msg.content ?? '', /\[Runtime status\]/, 'checkpointed history must never contain [Runtime status]');
+    }
+  }
+  for (const msg of res.history ?? []) {
+    assert.doesNotMatch(msg.content ?? '', /\[Runtime status\]/, 'final history must never contain [Runtime status]');
+  }
+});
+
+test('capacityStatusText hides request concurrency internals, suppresses routine token bands, and thresholds hard quotas', () => {
+  const base = {
+    canSpawn: true,
+    active: 3,
+    maxConcurrent: 5,
+    concurrencyScope: 'request' as const,
+    maxMinions: 0,
+    maxTurns: 0,
+    maxTokens: 100_000,
+    turns: 2,
+    actorsCount: 3,
+    tokenWarned: false,
+    budgetTokens: 20_000,
+  };
+
+  // Unbounded minion/turn quotas in request scope -> completely silent (no active wakes, no FIFO queue, no 0-25% band)
+  assert.equal(capacityStatusText(base), undefined);
+
+  // Plenty of headroom (> max(3, ceil(limit * 0.25))) -> still silent
+  assert.equal(
+    capacityStatusText({ ...base, maxMinions: 20, actorsCount: 4, maxTurns: 40, turns: 5 }),
+    undefined,
+  );
+
+  // Low remaining member creations (20 * 0.25 = 5, remaining = 5 <= 5) -> surfaced
+  const lowMinions = capacityStatusText({ ...base, maxMinions: 20, actorsCount: 15, maxTurns: 40, turns: 5 });
+  assert.equal(lowMinions, 'Team capacity: remaining member creations: 5.');
+  assert.doesNotMatch(lowMinions!, /active wakes|FIFO|concurrency|weighted tokens/);
+
+  // Low remaining wakes (small cap: max(3, ceil(8 * 0.25)) = 3, remaining = 3 <= 3) -> surfaced
+  const lowBoth = capacityStatusText({ ...base, maxMinions: 10, actorsCount: 8, maxTurns: 8, turns: 5 });
+  assert.equal(lowBoth, 'Team capacity: remaining member creations: 2; remaining wakes: 3.');
+
+  // Wake scope keeps slot count for explicit wake-bounded callers, still omits routine token band
+  const wakeMode = capacityStatusText({ ...base, concurrencyScope: 'wake', maxMinions: 20, actorsCount: 2, maxTurns: 40, turns: 1 });
+  assert.equal(wakeMode, 'Team capacity: 3/5 concurrent slots in use (including you).');
+});
+
+test('buildTeamSummary drops transient queued counts and scopes worker visibility to connected neighbors', async () => {
+  const capabilities = createOrgCapabilities();
+  const capturedSummaries = new Map<string, string>();
+
+  const runtime = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    concurrencyScope: 'request',
+    runner: {
+      async run(ctx) {
+        capturedSummaries.set(ctx.minion.name, ctx.teamSummary?.() ?? '');
+        if (ctx.minion.name === 'root') {
+          await runtime.spawnTeam(ctx.minion.id, [
+            { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'send', delegable: false }] },
+            { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'send', delegable: false }] },
+            { name: 'isolated-c', model: 'm', instructions: 'c', capabilities: [{ name: 'send', delegable: false }] },
+          ], { linkPeers: false });
+          runtime.connect(ctx.minion.id, 'worker-a', 'worker-b');
+          // Queue an extra message to worker-b so pending(worker-b) > 0 while summaries are inspected
+          runtime.send(ctx.minion.id, 'worker-b', 'extra note');
+          capturedSummaries.set('root-after-spawn', ctx.teamSummary?.() ?? '');
+          runtime.send(ctx.minion.id, 'user', 'done', undefined, { yield: true });
+        }
+        return { text: 'ok' };
+      },
+    },
+  });
+
+  await runtime.start({
+    name: 'root',
+    model: 'm',
+    instructions: 'coord',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true })),
+  });
+  const res = await runtime.run();
+  assert.equal(res.status, 'completed');
+
+  const rootSummary = capturedSummaries.get('root-after-spawn') ?? '';
+  assert.match(rootSummary, /\bworker-a \(/);
+  assert.match(rootSummary, /\bworker-b \(/);
+  assert.match(rootSummary, /\bisolated-c \(/);
+  assert.doesNotMatch(rootSummary, /minion-\d+/, 'Live teammates must use clean handles without internal IDs');
+  assert.doesNotMatch(rootSummary, /\d+ queued/, 'transient queued count must not appear in Live teammates');
+
+  // worker-a is connected to root (manager) and worker-b, NOT isolated-c
+  const workerASummary = capturedSummaries.get('worker-a') ?? '';
+  assert.match(workerASummary, /\broot \(/);
+  assert.match(workerASummary, /\bworker-b \(/);
+  assert.doesNotMatch(workerASummary, /\bisolated-c\b/, 'non-coordinator workers must only see connected/awaiting neighbors');
+  assert.doesNotMatch(workerASummary, /\d+ queued/);
+});
+
+test('compactPrefix instructs models to refresh via canonical short tool name "read"', () => {
+  const prefix = compactPrefix(
+    [{ role: 'user', content: 'goal', source: { id: 'm0', from: 'user' } }],
+    { version: 1, end: 1, digest: 'abc', summary: 'Prior work summary.' },
+  );
+  const summaryMsg = prefix.at(-1)?.content ?? '';
+  assert.match(summaryMsg, /Use force:true on read to refresh\./);
+  assert.doesNotMatch(summaryMsg, /workspace\.read/);
+});

@@ -3,7 +3,7 @@
  * Stage self-contained runtime resources into desktop/src-tauri/resources/
  * so the packaged Tauri desktop app works completely outside the repository.
  */
-import { chmod, copyFile, cp, mkdir, rm } from 'node:fs/promises';
+import { chmod, copyFile, cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -41,13 +41,17 @@ await build({
   logLevel: 'warning',
 });
 
-// 2. Copy desktop NDJSON bridge script
-const bridgeOut = join(resDir, 'bridge', 'server.mjs');
-await copyFile(join(desktopDir, 'bridge', 'server.mjs'), bridgeOut);
-// server.mjs imports the LAN transport relative to itself. Keep the complete
-// bridge dependency tree in staged resources so portable builds work outside
-// the repository checkout.
-await cp(join(desktopDir, 'bridge', 'lan'), join(resDir, 'bridge', 'lan'), { recursive: true });
+// 2. Copy desktop NDJSON bridge modules (all non-test .mjs files + lan/ transport)
+// Keep the complete bridge dependency tree in staged resources so portable builds
+// work outside the repository checkout.
+const bridgeSrcDir = join(desktopDir, 'bridge');
+const bridgeEntries = await readdir(bridgeSrcDir, { withFileTypes: true });
+for (const entry of bridgeEntries) {
+  if (entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs')) {
+    await copyFile(join(bridgeSrcDir, entry.name), join(resDir, 'bridge', entry.name));
+  }
+}
+await cp(join(bridgeSrcDir, 'lan'), join(resDir, 'bridge', 'lan'), { recursive: true });
 
 // 3. Optionally embed Node.js binary for 100% standalone portable execution
 if (embedNode) {

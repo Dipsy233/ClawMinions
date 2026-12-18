@@ -6,7 +6,8 @@ import { formatEventLine } from './event-log.js';
 export interface ObservableSession {
   runId?: string;
   running: boolean;
-  eventBuffer: Array<RuntimeEvent & { runId?: string }>;
+  nextEventSeq: number;
+  eventBuffer: Array<RuntimeEvent & { runId?: string; seq?: number }>;
 }
 
 export interface SessionObserverOptions<T extends ObservableSession> {
@@ -15,9 +16,9 @@ export interface SessionObserverOptions<T extends ObservableSession> {
   sessionLogPath: string;
   logPathOverride?: string;
   verbose: boolean;
-  pluginEventListeners: Iterable<(event: RuntimeEvent & { runId?: string }) => void>;
-  emitUiEvent(event: RuntimeEvent & { runId?: string }): void;
-  emitAnyRunEvent?(event: RuntimeEvent & { runId?: string }): void;
+  pluginEventListeners: Iterable<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>;
+  emitUiEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void;
+  emitAnyRunEvent?(event: RuntimeEvent & { runId?: string; seq?: number }): void;
   isActiveSession(session: T): boolean;
   notifyActiveRuns(): void;
 }
@@ -25,14 +26,22 @@ export interface SessionObserverOptions<T extends ObservableSession> {
 /** Per-session telemetry observer: plugins, event buffer, UI focus routing, run.log, and verbose mirror. */
 export function createSessionObserver<T extends ObservableSession>(
   options: SessionObserverOptions<T>,
-): (event: RuntimeEvent & { runId?: string }) => void {
+): (event: RuntimeEvent & { runId?: string; seq?: number }) => void {
   const { sessionRef, runId, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
-  return (event: RuntimeEvent & { runId?: string }): void => {
+  return (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
     const session = sessionRef.current;
     const effectiveRunId = event.runId ?? session?.runId ?? runId;
-    const stampedEvent = effectiveRunId && event.runId !== effectiveRunId
-      ? { ...event, runId: effectiveRunId }
-      : event;
+    let seq = event.seq;
+    if (session && event.ephemeral !== true) {
+      seq = typeof seq === 'number' && Number.isSafeInteger(seq) && seq > session.nextEventSeq
+        ? seq
+        : session.nextEventSeq + 1;
+      session.nextEventSeq = seq;
+    }
+    const stampedEvent: RuntimeEvent & { runId?: string; seq?: number } =
+      (effectiveRunId && event.runId !== effectiveRunId) || (seq !== undefined && event.seq !== seq)
+        ? { ...event, ...(effectiveRunId ? { runId: effectiveRunId } : {}), ...(seq !== undefined ? { seq } : {}) }
+        : event;
     for (const listener of pluginEventListeners) {
       try { listener(stampedEvent); } catch { /* isolate plugin listener errors */ }
     }

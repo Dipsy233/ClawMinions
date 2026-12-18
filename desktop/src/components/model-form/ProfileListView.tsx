@@ -17,6 +17,7 @@ export function hasSavedProfiles(profiles: ModelProfileInfo[]): boolean {
  */
 export interface ProfileListViewProps {
   profiles: ModelProfileInfo[];
+  loading?: boolean;
   globalModelsDir: string;
   projectModelsDir: string;
   tauriAvailable: boolean;
@@ -30,13 +31,12 @@ export interface ProfileListViewProps {
 }
 
 export function ProfileListView({
-  profiles, globalModelsDir, projectModelsDir, tauriAvailable,
+  profiles, loading = false, globalModelsDir, projectModelsDir, tauriAvailable,
   busy, confirmDeleteId, onSwitchProfile, onEditProfile, onDeleteProfile,
   onConfirmDelete, onCreate,
 }: ProfileListViewProps) {
   return (
       <div className="modal-body model-mgr-body">
-        {/* Local directory bar */}
         <div className="dir-banner">
           <div className="dir-banner-head">
             <div className="dir-item">
@@ -72,7 +72,14 @@ export function ProfileListView({
         </div>
 
 
-        {profiles.length === 0 ? (
+        {loading && profiles.length === 0 ? (
+          <div className="empty-profiles" role="status">
+            <div style={{ fontWeight: 600 }}>正在读取本机模型配置…</div>
+            <div className="mu" style={{ fontSize: 12.5 }}>
+              后台服务连接完成后将自动展示已保存的模型方案。
+            </div>
+          </div>
+        ) : profiles.length === 0 ? (
           <div className="empty-profiles">
             <div className="y mono" style={{ fontSize: 18 }}>
               ◕ᴗ◕
@@ -213,5 +220,6 @@ export function ProfileListView({
             })}
           </div>
         )}
-      </div>  );
+      </div>
+  );
 }

@@ -10,11 +10,13 @@
 
 | 文件 | 作用 |
 | :--- | :--- |
-| `events.jsonl` | 同步追加 JSON 事件流（`ephemeral: true` 的 `model.start`/`model.delta` 仅推送 `observer` 不落盘） |
+| `events.jsonl` | 非阻塞缓冲批量追加 JSON 事件流（`ephemeral: true` 的 `model.start`/`model.delta` 仅推送 `observer` 不落盘；`flush()`/`finish()`/`persistStateAsync()` 保证落盘） |
 | `run.log` | 带时间戳的人类可读事件日志 |
-| `state.json` | 临时文件原子替换（CLI 使用非阻塞 `persistStateAsync` + `onPersistState` 内存回调）；供 `resume` 恢复 |
-| `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`（续跑时以 `seedSummary` 合并历史计数） |
-| `.clawminions/latest.json` | `{ runId, directory }`，指向最近一次 CLI 运行（含续跑聚焦的运行） |
+| `meta.json` | 极小热元信息（~500B：`runId`/`goal`/`status`/`createdAt`/`updatedAt`/`totalTokens`/`minionCount`/`lastPreview?`），原子写入，供 `runs-index.json` 毫秒级列表展示 |
+| `state.json` | 紧凑单行 JSON 临时文件原子替换（CLI 使用非阻塞 `persistStateAsync` + `onPersistState` 内存回调）；专供 `resume`/`hydrate` 恢复 |
+| `summary.json` | `finish()` 写入当前运行累计 `LedgerSummary`（续跑时以 `seedSummary` 合并历史计数；独立统计 `peakActiveMinions` 与 `peakInflightRequests` 并保留 `maxConcurrent` 兼容） |
+| `.clawminions/runs-index.json` | 工作区轻量会话索引（按 `updatedAt` 倒序，原子写入，支持分页与关键词过滤；缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建） |
+| `.clawminions/latest.json` | `{ runId, directory }`，原子写入，指向最近一次 CLI 运行（含续跑聚焦的运行） |
 
 > [!WARNING]
 > 运行产物包含目标原文、历史消息与工具输出，不是脱敏或防篡改审计日志。

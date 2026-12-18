@@ -28,6 +28,7 @@ import { ProfileFormView } from './model-form/ProfileFormView';
 export interface ModelConfigModalProps {
   open: boolean;
   profiles: ModelProfileInfo[];
+  loadingProfiles?: boolean;
   globalModelsDir: string;
   projectModelsDir: string;
   tauriAvailable: boolean;
@@ -40,6 +41,7 @@ export interface ModelConfigModalProps {
 export function ModelConfigModal({
   open,
   profiles,
+  loadingProfiles = false,
   globalModelsDir,
   projectModelsDir,
   tauriAvailable,
@@ -337,6 +339,7 @@ export function ModelConfigModal({
         {subView === 'list' ? (
           <ProfileListView
             profiles={profiles}
+            loading={loadingProfiles}
             globalModelsDir={globalModelsDir}
             projectModelsDir={projectModelsDir}
             tauriAvailable={tauriAvailable}

@@ -192,7 +192,11 @@ export function handleMinionWake(ctx: ReduceContext): void {
     // The first mate gets a playful variant; `seed` keeps it stable for the whole wake.
     m.activity = m.id === rootId(v) ? phrase('act.busy', { seed: v.seq }) : phrase('act.think');
     v.activeWakes[m.id] = relEnd;
-    v.peakConcurrent = Math.max(v.peakConcurrent, Object.keys(v.activeWakes).length);
+    const awakeCount = Object.keys(v.activeWakes).length;
+    v.peakActiveMinions = Math.max(v.peakActiveMinions, awakeCount);
+    if (v.peakInflightRequests === 0) {
+      v.peakConcurrent = Math.max(v.peakConcurrent, v.peakActiveMinions);
+    }
   }
 }
 
@@ -292,10 +296,11 @@ const content = str(d.content);
 
 export function handleRuntimeComplete(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.status = 'completed';
+  v.status = 'completed';
   v.question = undefined;
   v.deliveryActorId = id;
   v.deliveryOutput = str(d.output);
+  v.activeRequests = {};
   for (const mm of Object.values(v.members)) {
     if (mm.status === 'running' || mm.status === 'queued') {
       mm.status = mm.requests > 0 ? 'done' : 'idle';
@@ -310,9 +315,22 @@ v.status = 'completed';
 
 export function handleRuntimeStop(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.status = 'stopped';
+  v.status = 'stopped';
   v.stopReason = str(d.reason);
-  say('err', phrase('evt.stop', { reason: v.stopReason }));
+  v.activeRequests = {};
+  for (const mm of Object.values(v.members)) {
+    if (mm.status === 'running' || mm.status === 'queued' || mm.status === 'retry') {
+      mm.queuePosition = undefined;
+      mm.liveThink = undefined;
+      mm.liveText = undefined;
+      mm.liveTool = undefined;
+      mm.status = mm.requests > 0 && mm.id !== rootId(v) && !mm.stepBack ? 'done' : 'idle';
+      mm.activity = undefined;
+    }
+  }
+  say('err', phrase('evt.stop', { reason: v.stopReason }), {
+    ...(d.errorKind === 'global_config' ? { detail: str(d.model ? `global_config (${str(d.model)})` : 'global_config') } : {}),
+  });
 }
 
 export function handleRuntimeDeadlock(ctx: ReduceContext): void {

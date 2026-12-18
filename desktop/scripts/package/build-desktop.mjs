@@ -69,7 +69,9 @@ const child = spawn(${JSON.stringify(stagedNode)}, [${JSON.stringify(stagedBridg
   stdio: ['pipe', 'pipe', 'pipe'],
 });
 let buf = '';
+let errBuf = '';
 let ok = false;
+child.stderr.on('data', d => { errBuf += d.toString(); });
 child.stdout.on('data', d => {
   buf += d.toString();
   const lines = buf.split('\\n');
@@ -83,8 +85,18 @@ child.stdout.on('data', d => {
     }
   }
 });
-child.on('exit', code => process.exit(ok && code === 0 ? 0 : 1));
-setTimeout(() => { child.kill(); process.exit(1); }, 8000);
+child.on('exit', code => {
+  if (!ok || code !== 0) {
+    if (errBuf.trim()) process.stderr.write(errBuf);
+    process.exit(1);
+  }
+  process.exit(0);
+});
+setTimeout(() => {
+  if (errBuf.trim()) process.stderr.write(errBuf);
+  child.kill();
+  process.exit(1);
+}, 8000);
 `;
 const smoke = spawnSync(process.execPath, ['-e', smokeScript], { stdio: 'inherit' });
 if (smoke.status !== 0) {

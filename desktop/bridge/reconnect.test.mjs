@@ -2,7 +2,39 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
 const result = await build({ entryPoints: ['desktop/src/lib/bridgeSession.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
-const { BridgeSession } = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
+const {
+  BridgeSession,
+  isBridgeReady,
+  isBridgeLoading,
+  shouldAcceptRunFrame,
+  shouldSurfaceBridgeError,
+  shouldResetOnRunDeleted,
+} = await import('data:text/javascript;base64,' + Buffer.from(result.outputFiles[0].text).toString('base64'));
+
+const chatModelResult = await build({
+  entryPoints: ['desktop/src/lib/chatModel.ts'],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+  alias: { '@claw-view': './src/shared/view/index.ts' },
+});
+const { resolveDefaultDmTarget, resolveLastDmSenderId } = await import(
+  'data:text/javascript;base64,' + Buffer.from(chatModelResult.outputFiles[0].text).toString('base64')
+);
+
+const prefResult = await build({
+  entryPoints: ['desktop/src/lib/preferences.ts'],
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'node',
+});
+const {
+  DEFAULT_USER_PREFERENCES,
+  loadUserPreferences,
+  saveUserPreferences,
+} = await import('data:text/javascript;base64,' + Buffer.from(prefResult.outputFiles[0].text).toString('base64'));
 
 test('reconnect blocks sends until restoration completes and retains a failed run for retry', async () => {
   const session = new BridgeSession();
@@ -38,4 +70,69 @@ test('stale restoration cannot enable sends or fail a newer connection', async (
   await session.restore(async runId => assert.equal(runId, 'new-run'));
   session.disconnect();
   assert.throws(() => session.assertReady(), /会话正在恢复/);
+});
+
+test('strict runId focus isolation rejects background frames on blank canvas and scopes bridge_error/run_deleted', () => {
+  assert.equal(shouldAcceptRunFrame('', 'bg-run'), false);
+  assert.equal(shouldAcceptRunFrame('active-run', 'bg-run'), false);
+  assert.equal(shouldAcceptRunFrame('active-run', 'active-run'), true);
+  assert.equal(shouldAcceptRunFrame('active-run', undefined), true);
+
+  assert.equal(shouldSurfaceBridgeError('active-run', 'bg-run'), false);
+  assert.equal(shouldSurfaceBridgeError('', 'bg-run'), false);
+  assert.equal(shouldSurfaceBridgeError('active-run', 'active-run'), true);
+  assert.equal(shouldSurfaceBridgeError('', undefined), true);
+
+  assert.equal(shouldResetOnRunDeleted('active-run', 'bg-run'), false);
+  assert.equal(shouldResetOnRunDeleted('', 'active-run'), false);
+  assert.equal(shouldResetOnRunDeleted('active-run', 'active-run'), true);
+
+  assert.equal(isBridgeReady({ kind: 'ready' }), true);
+  assert.equal(isBridgeReady({ kind: 'booting', stage: 'ipc' }), false);
+  assert.equal(isBridgeLoading({ kind: 'booting', stage: 'hydrating' }), true);
+  assert.equal(isBridgeLoading({ kind: 'switching_workspace', targetWorkspace: '/tmp/ws' }), true);
+  assert.equal(isBridgeLoading({ kind: 'error', message: 'boom', pendingRunId: null }), false);
+});
+
+test('autoFollowDmTarget resolves latest live DM sender and falls back to leader when retired or disabled', () => {
+  const view = {
+    runId: 'r1',
+    goal: 'test',
+    status: 'running',
+    order: ['minion-0', 'minion-1', 'minion-2'],
+    members: {
+      'minion-0': { id: 'minion-0', name: 'orchestrator', status: 'idle', isRoot: true },
+      'minion-1': { id: 'minion-1', name: 'frontend', status: 'running' },
+      'minion-2': { id: 'minion-2', name: 'retired-bot', status: 'retired' },
+    },
+    items: [
+      { seq: 1, at: 1, from: 'minion-1', to: 'user', kind: 'msg', text: '前端完成' },
+      { seq: 2, at: 2, from: 'minion-2', to: 'user', kind: 'msg', text: '旧消息' },
+      { seq: 3, at: 3, from: 'minion-0', to: 'minion-1', kind: 'msg', text: '内部协作' },
+    ],
+  };
+  // minion-2 is retired, so latest live DM sender must be minion-1
+  assert.equal(resolveLastDmSenderId(view), 'minion-1');
+  assert.equal(resolveDefaultDmTarget(view, true, '__root__'), 'minion-1');
+  // When autoFollowDmTarget is disabled, always default to leader (root)
+  assert.equal(resolveDefaultDmTarget(view, false, '__root__'), 'minion-0');
+});
+
+test('desktop user preferences persist cleanly and default autoFollowDmTarget & resetDirectedTargetAfterSend to true', () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => { store.set(k, v); },
+  };
+  assert.equal(DEFAULT_USER_PREFERENCES.autoFollowDmTarget, true);
+  assert.equal(DEFAULT_USER_PREFERENCES.resetDirectedTargetAfterSend, true);
+  assert.deepEqual(loadUserPreferences(storage), DEFAULT_USER_PREFERENCES);
+  const updated = {
+    ...DEFAULT_USER_PREFERENCES,
+    autoFollowDmTarget: false,
+    resetDirectedTargetAfterSend: false,
+    dmSoundEnabled: false,
+  };
+  saveUserPreferences(updated, storage);
+  assert.deepEqual(loadUserPreferences(storage), updated);
 });

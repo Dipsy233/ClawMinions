@@ -1,8 +1,9 @@
-import { readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { readdir, readFile, unlink } from 'node:fs/promises';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject, ModelConfig } from '../core/types/index.js';
 import { parseJsonc } from '../shared/jsonc.js';
-import { isJsonConfigFile, isRecord, stripJsonConfigExt } from './paths.js';
+import { isJsonConfigFile, isRecord, stripJsonConfigExt, writeFileAtomic } from './paths.js';
 import { applyModelDefaults, MODEL_DEFAULT_KEYS, validateModelsMap } from './schema.js';
 
 export interface ModelProfile {
@@ -219,5 +220,174 @@ export async function discoverModelProfiles(options: {
     for (const p of pr.profiles) byId.set(p.id, p);
   }
   return { profiles: [...byId.values()], warnings };
+}
+
+/** Validate and normalize a model profile filename ID (rejects path separators and traversal). */
+export function sanitizeModelProfileId(rawId: string): string {
+  const raw = String(rawId ?? '').trim();
+  if (!raw || raw.includes('/') || raw.includes('\\') || raw.includes('..')) {
+    throw new Error('Invalid model profile id: path separators and traversal segments are forbidden');
+  }
+  const cleaned = raw
+    .replace(/\.jsonc?$/i, '')
+    .replace(/[^a-zA-Z0-9._\-\u4e00-\u9fff]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (!cleaned || cleaned === '.' || cleaned === '..') {
+    throw new Error('Model profile id must be non-empty and contain only letters, digits, CJK, ".", "_", or "-"');
+  }
+  return cleaned;
+}
+
+function resolveModelsDir(options: { globalDir: string; projectDir: string; scope: 'global' | 'project' }): string {
+  const baseDir = options.scope === 'project' ? resolve(options.projectDir) : resolve(options.globalDir);
+  return join(baseDir, 'models');
+}
+
+function assertInsideModelsDir(modelsDir: string, candidatePath: string): string {
+  const root = resolve(modelsDir);
+  const target = resolve(candidatePath);
+  const rel = relative(root, target);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || rel.includes('/') || rel.includes('\\')) {
+    throw new Error(`Model profile path escapes models directory: ${candidatePath}`);
+  }
+  return target;
+}
+
+/** Read and parse a raw JSON/JSONC model profile file from disk. */
+export async function readModelProfileRaw(filePath: string): Promise<Record<string, unknown>> {
+  const rawText = await readFile(resolve(filePath), 'utf8');
+  const parsed: unknown = parseJsonc(rawText);
+  if (!isRecord(parsed)) {
+    throw new Error(`Model profile file must contain a JSON object: ${filePath}`);
+  }
+  return parsed;
+}
+
+function mergePreservedApiKeys(
+  nextRaw: Record<string, unknown>,
+  existingRaw: Record<string, unknown>,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = structuredClone(nextRaw);
+  const hasKey = (obj: Record<string, unknown>): boolean =>
+    typeof obj.apiKey === 'string' && obj.apiKey.trim().length > 0;
+
+  if (!hasKey(merged) && hasKey(existingRaw)) {
+    merged.apiKey = existingRaw.apiKey;
+  }
+  if (isRecord(merged.models) && isRecord(existingRaw.models)) {
+    for (const [alias, nextEntry] of Object.entries(merged.models)) {
+      const prevEntry = existingRaw.models[alias];
+      if (isRecord(nextEntry) && isRecord(prevEntry) && !hasKey(nextEntry) && hasKey(prevEntry)) {
+        nextEntry.apiKey = prevEntry.apiKey;
+      }
+    }
+  }
+  return merged;
+}
+
+export interface SaveModelProfileOptions {
+  globalDir: string;
+  projectDir: string;
+  scope: 'global' | 'project';
+  id: string;
+  raw: Record<string, unknown>;
+  keepExistingApiKey?: boolean;
+  overwrite?: boolean;
+  previousId?: string;
+  previousScope?: 'global' | 'project';
+}
+
+/** Validate and atomically save a model profile JSON file under `<globalDir|projectDir>/models/<id>.json`. */
+export async function saveModelProfileFile(
+  options: SaveModelProfileOptions,
+): Promise<{ filePath: string; id: string }> {
+  if (!isRecord(options.raw)) {
+    throw new Error('Model profile content must be a JSON object');
+  }
+  const scope: 'global' | 'project' = options.scope === 'project' ? 'project' : 'global';
+  const id = sanitizeModelProfileId(options.id);
+  const modelsDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope });
+  const targetFile = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.json`));
+  const oldJsonc = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.jsonc`));
+
+  if (options.overwrite === false && (existsSync(targetFile) || existsSync(oldJsonc))) {
+    throw new Error(`Model profile "${id}" already exists`);
+  }
+
+  let payload: Record<string, unknown> = structuredClone(options.raw);
+
+  if (options.keepExistingApiKey) {
+    const existingCandidates: string[] = [];
+    if (options.previousId && options.previousId.trim()) {
+      const prevId = sanitizeModelProfileId(options.previousId);
+      const prevScope: 'global' | 'project' = options.previousScope === 'project' ? 'project' : scope;
+      const prevDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope: prevScope });
+      existingCandidates.push(
+        assertInsideModelsDir(prevDir, join(prevDir, `${prevId}.json`)),
+        assertInsideModelsDir(prevDir, join(prevDir, `${prevId}.jsonc`)),
+      );
+    }
+    existingCandidates.push(targetFile, oldJsonc);
+    for (const candidate of existingCandidates) {
+      if (!existsSync(candidate)) continue;
+      const existing = await readModelProfileRaw(candidate).catch(() => undefined);
+      if (existing) {
+        payload = mergePreservedApiKeys(payload, existing);
+        break;
+      }
+    }
+  }
+
+  // Validate strictly via ClawMinions' schema parser before touching disk.
+  parseModelProfileObject(id, payload, targetFile, scope);
+
+  await writeFileAtomic(targetFile, `${JSON.stringify(payload, null, 2)}\n`);
+
+  if (existsSync(oldJsonc) && targetFile !== oldJsonc) {
+    await unlink(oldJsonc).catch(() => {});
+  }
+
+  if (typeof options.previousId === 'string' && options.previousId.trim()) {
+    const prevId = sanitizeModelProfileId(options.previousId);
+    const prevScope: 'global' | 'project' = options.previousScope === 'project' ? 'project' : 'global';
+    if (prevId !== id || prevScope !== scope) {
+      const prevDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope: prevScope });
+      for (const ext of ['.json', '.jsonc']) {
+        const prevPath = assertInsideModelsDir(prevDir, join(prevDir, `${prevId}${ext}`));
+        if (prevPath !== targetFile && existsSync(prevPath)) {
+          await unlink(prevPath).catch(() => {});
+        }
+      }
+    }
+  }
+
+  return { filePath: targetFile, id };
+}
+
+export interface DeleteModelProfileOptions {
+  globalDir: string;
+  projectDir: string;
+  scope: 'global' | 'project';
+  id: string;
+}
+
+/** Delete a model profile JSON/JSONC file under `<globalDir|projectDir>/models/`. */
+export async function deleteModelProfileFile(
+  options: DeleteModelProfileOptions,
+): Promise<{ deleted: boolean; filePath: string }> {
+  const scope: 'global' | 'project' = options.scope === 'project' ? 'project' : 'global';
+  const id = sanitizeModelProfileId(options.id);
+  const modelsDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope });
+  const jsonFile = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.json`));
+  const jsoncFile = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.jsonc`));
+  let deleted = false;
+  let primaryPath = jsonFile;
+  for (const candidate of [jsonFile, jsoncFile]) {
+    if (!existsSync(candidate)) continue;
+    await unlink(candidate);
+    if (!deleted) primaryPath = candidate;
+    deleted = true;
+  }
+  return { deleted, filePath: primaryPath };
 }
 

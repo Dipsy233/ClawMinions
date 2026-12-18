@@ -58,6 +58,9 @@ export class LanConnection {
   private controller: AbortController | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private runsRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  private streamFlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private streamPendingReady = false;
+  private resyncing = false;
   private client: LanTransport | null = null;
   private generation = 0;
   private sequence = 0;
@@ -101,8 +104,35 @@ export class LanConnection {
   }
 
   private publish(patch: Partial<ConnectionState> = {}) {
+    this.clearStreamFlush();
     this.state = { ...this.state, ...patch, revision: this.state.revision + 1 };
     for (const listener of this.listeners) listener();
+  }
+
+  private clearStreamFlush() {
+    if (this.streamFlushTimer) {
+      clearTimeout(this.streamFlushTimer);
+      this.streamFlushTimer = null;
+    }
+    this.streamPendingReady = false;
+  }
+
+  private scheduleStreamFlush(ready: boolean) {
+    this.streamPendingReady = ready;
+    if (this.streamFlushTimer) return;
+    this.streamFlushTimer = setTimeout(() => {
+      this.streamFlushTimer = null;
+      const can = this.streamPendingReady && this.computeCanControl();
+      this.streamPendingReady = false;
+      this.state = { ...this.state, canControl: can, canSend: can, revision: this.state.revision + 1 };
+      for (const listener of this.listeners) listener();
+    }, 40);
+  }
+
+  private isEphemeralFrame(frame: LanFrame): boolean {
+    if (frame.type !== 'event' || !frame.event) return false;
+    const ev = frame.event as { type?: string; ephemeral?: boolean };
+    return ev.ephemeral === true || ev.type === 'model.delta';
   }
 
   private applyRunsMeta(meta: LanRunsMeta) {
@@ -221,15 +251,29 @@ export class LanConnection {
         for (const event of frame.events) projectEvent(view, event, this.prices);
         break;
       }
-      case 'bridge_error':
+      case 'run_deleted': {
+        const deletedId = typeof frame.runId === 'string' ? frame.runId.trim() : '';
+        if (deletedId) {
+          const nextRuns = this.state.recentRuns.filter(r => r.runId !== deletedId);
+          const nextRunning = this.state.runningRunIds.filter(id => id !== deletedId);
+          this.state = { ...this.state, recentRuns: nextRuns, runningRunIds: nextRunning };
+          if (activeRunId && activeRunId === deletedId) {
+            this.enterStandby();
+          }
+        }
+        break;
+      }
+      case 'bridge_error': {
+        const errRunId = typeof frame.runId === 'string' ? frame.runId.trim() : '';
+        if (errRunId && errRunId !== activeRunId) return;
         this.state = { ...this.state, error: frame.error };
         break;
+      }
       case 'session_reset':
         // Stateless mobile client ignores PC focus resets; activeRunId stays isolated.
         break;
     }
   }
-
   pair = async (address: string, code: string, clientName?: string) => {
     this.disconnect();
     const generation = this.generation;
@@ -275,7 +319,11 @@ export class LanConnection {
         if (typeof seq === 'number' && seq > this.sequence) this.sequence = seq;
         this.frame(frame);
         const ready = this.computeCanControl();
-        this.publish({ canControl: ready, canSend: ready });
+        if (this.isEphemeralFrame(frame)) {
+          this.scheduleStreamFlush(ready);
+        } else {
+          this.publish({ canControl: ready, canSend: ready });
+        }
       },
       onSynced: ({ sequence }) => {
         if (generation !== this.generation) return;
@@ -283,6 +331,24 @@ export class LanConnection {
         this.attempt = 0;
         const ready = this.computeCanControl('connected');
         this.publish({ status: 'connected', canControl: ready, canSend: ready, switchingSession: false });
+      },
+      onResyncRequired: ({ sequence, runId: resyncRunId }) => {
+        if (generation !== this.generation) return;
+        if (typeof sequence === 'number' && sequence > this.sequence) this.sequence = sequence;
+        const target = (resyncRunId && resyncRunId.trim()) || this.state.activeRunId;
+        if (!target || target !== this.state.activeRunId || this.resyncing) return;
+        this.resyncing = true;
+        void client.runSnapshot(target, controller.signal)
+          .then((snap) => {
+            if (generation !== this.generation || this.state.activeRunId !== target) return;
+            this.applyRunSnapshot(snap);
+            const ready = this.computeCanControl();
+            this.publish({ canControl: ready, canSend: ready });
+          })
+          .catch(() => { /* fallback: reconnect cycle will recover if needed */ })
+          .finally(() => {
+            this.resyncing = false;
+          });
       },
     }).catch(failed);
   }
@@ -299,6 +365,7 @@ export class LanConnection {
     const client = this.client = new LanTransport(credentials);
     this.publish({
       status: this.attempt ? 'reconnecting' : 'connecting',
+      loadingRuns: true,
       canControl: false,
       canSend: false,
       error: null,
@@ -308,6 +375,7 @@ export class LanConnection {
       const unauthorized = error instanceof LanError && error.code === 'UNAUTHORIZED';
       this.publish({
         status: unauthorized ? 'unauthorized' : 'reconnecting',
+        loadingRuns: false,
         canControl: false,
         canSend: false,
         switchingSession: false,
@@ -354,12 +422,14 @@ export class LanConnection {
 
   private cancel() {
     this.selecting = false;
+    this.resyncing = false;
     this.generation++;
     this.controller?.abort();
     this.controller = null;
     if (this.retry) clearTimeout(this.retry);
     this.retry = null;
     this.clearRunsRetry();
+    this.clearStreamFlush();
   }
 
   disconnect = () => {
@@ -540,9 +610,18 @@ export class LanConnection {
     return this.rpc('stop', { ...(runId ? { runId } : {}) }, true);
   };
 
-  readArtifact = (path: string) => this.rpc<ArtifactPreview>('readWorkspaceFile', { path }, false, true);
-  readDiff = (path: string) => this.rpc<ArtifactDiffPayload>('getFileDiff', { path }, false, true);
-  listFiles = () => this.rpc<Array<{ path: string; op?: 'A' | 'M' | 'D'; status?: string; additions?: number; deletions?: number }>>('listGitChangedFiles', {}, false, true);
+  readArtifact = (path: string) => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<ArtifactPreview>('readWorkspaceFile', { path, ...(runId ? { runId } : {}) }, false, true);
+  };
+  readDiff = (path: string) => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<ArtifactDiffPayload>('getFileDiff', { path, ...(runId ? { runId } : {}) }, false, true);
+  };
+  listFiles = () => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<Array<{ path: string; op?: 'A' | 'M' | 'D'; status?: string; additions?: number; deletions?: number }>>('listGitChangedFiles', { ...(runId ? { runId } : {}) }, false, true);
+  };
 
   deleteRun = async (runId: string) => {
     const res = await this.rpc<{ ok: boolean; wasActive?: boolean }>('deleteRun', { runId }, false, true);

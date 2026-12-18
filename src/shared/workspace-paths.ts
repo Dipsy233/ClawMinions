@@ -23,6 +23,9 @@ export const workspaceSnapshotsDir = (workspace: string): string =>
 export const workspaceLatestFile = (workspace: string): string =>
   join(workspaceStateDir(workspace), 'latest.json');
 
+export const workspaceRunsIndexFile = (workspace: string): string =>
+  join(workspaceStateDir(workspace), 'runs-index.json');
+
 export const legacyWorkspaceLatestFile = (workspace: string): string =>
   join(legacyWorkspaceStateDir(workspace), 'latest.json');
 

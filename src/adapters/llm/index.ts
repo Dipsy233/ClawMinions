@@ -22,14 +22,22 @@ import {
   ResponseTooLarge, assembleSseText, causeText, readSseResponse, responseText, retryAfterMs, sleep, summarizeErrorBody,
 } from './transport.js';
 import { RequestConcurrencyQueue } from './request-queue.js';
+import {
+  ConcurrencyModelAdapter,
+  ProviderCooldownGate,
+  type ConcurrencyModelAdapterOptions,
+} from './concurrency-adapter.js';
 
 export {
+  ConcurrencyModelAdapter,
   ModelRequestError,
+  ProviderCooldownGate,
+  RequestConcurrencyQueue,
+  SUPPORTED_MODEL_PROTOCOLS,
   normalizeModelProtocol,
   redactSecrets,
   resolveProtocolEndpoint,
-  SUPPORTED_MODEL_PROTOCOLS,
-  RequestConcurrencyQueue,
+  type ConcurrencyModelAdapterOptions,
 };
 
 export interface OpenAIAdapterOptions {

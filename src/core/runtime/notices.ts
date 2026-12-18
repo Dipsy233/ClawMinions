@@ -46,17 +46,26 @@ export function capacityStatusText(options: {
   budgetTokens: number;
 }): string | undefined {
   if (!options.canSpawn) return undefined;
-  const { active, maxConcurrent, concurrencyScope, maxMinions, maxTurns, maxTokens, turns, actorsCount, tokenWarned, budgetTokens } = options;
-  const limits = concurrencyScope === 'request'
-    ? [`${active} active wakes; global LLM request concurrency limit ${maxConcurrent} (FIFO queue)`]
-    : [`${active}/${maxConcurrent} concurrent slots in use (including you)`];
-  if (maxMinions) limits.push(`remaining member creations: ${Math.max(0, maxMinions - actorsCount)}`);
-  if (maxTurns) limits.push(`remaining wakes: ${Math.max(0, maxTurns - turns)}`);
-  if (maxTokens && !tokenWarned) {
-    // Stable bands avoid adding an updated status to every request. Exact warnings are separate.
-    const band = Math.min(3, Math.floor(budgetTokens * 4 / maxTokens));
-    limits.push(`${band * 25}–${(band + 1) * 25}% of ${maxTokens} weighted tokens used`);
+  const { active, maxConcurrent, concurrencyScope, maxMinions, maxTurns, turns, actorsCount } = options;
+  const limits: string[] = [];
+  if (concurrencyScope !== 'request') {
+    limits.push(`${active}/${maxConcurrent} concurrent slots in use (including you)`);
   }
+  if (maxMinions > 0) {
+    const remaining = Math.max(0, maxMinions - actorsCount);
+    const threshold = Math.max(3, Math.ceil(maxMinions * 0.25));
+    if (remaining <= threshold) {
+      limits.push(`remaining member creations: ${remaining}`);
+    }
+  }
+  if (maxTurns > 0) {
+    const remaining = Math.max(0, maxTurns - turns);
+    const threshold = Math.max(3, Math.ceil(maxTurns * 0.25));
+    if (remaining <= threshold) {
+      limits.push(`remaining wakes: ${remaining}`);
+    }
+  }
+  if (!limits.length) return undefined;
   return `Team capacity: ${limits.join('; ')}.`;
 }
 
@@ -94,13 +103,15 @@ export function rosterText(options: {
 }): string {
   const members = [...options.actors.values()].filter(actor => actor.minion.id !== options.root && actor.minion.status !== 'retired');
   if (!members.length) return '';
+  const formatRef = (id: string): string => clip(options.actors.get(id)?.minion.name ?? id, 30);
   const lines = members.slice(0, 20).map(({ minion, suspended, waitingFor, lastYieldReason }) => {
     const pendingCount = options.pending(minion.id);
-    const waitingInfo = waitingFor?.size ? `waiting on [${[...waitingFor].join(', ')}]` : '';
+    const waitingInfo = waitingFor?.size ? `waiting on [${[...waitingFor].map(formatRef).join(', ')}]` : '';
     const yieldInfo = lastYieldReason ? `paused (${lastYieldReason})` : '';
     const replyInfo = minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet';
-    const detail = suspended ? `error: ${clip(minion.lastError ?? '', 160)}` : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
-    return `- ${minion.id} "${clip(minion.name, 40)}" ${minion.status}${pendingCount ? `, ${pendingCount} queued` : ''}; ${detail}`;
+    // Never leak another member's raw upstream/HTTP error across unrelated notices.
+    const detail = suspended ? 'paused (needs attention)' : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
+    return `- ${clip(minion.name, 40)} (${minion.status}${pendingCount ? `, ${pendingCount} queued` : ''}); ${detail}`;
   });
   if (members.length > 20) lines.push(`- ... ${members.length - 20} more (members)`);
   return `\nMembers:\n${lines.join('\n')}`;

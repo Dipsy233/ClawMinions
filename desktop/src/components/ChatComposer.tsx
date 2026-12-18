@@ -32,6 +32,7 @@ interface ChatComposerProps {
   commandsOnly: boolean;
   disconnected?: boolean;
   busy?: boolean;
+  resetDirectedTargetAfterSend?: boolean;
   onCommand: (command: string) => Promise<void>;
   onSend: (text: string, target: string) => Promise<boolean>;
   onStop?: () => Promise<void>;
@@ -49,7 +50,7 @@ function useAutosize(value: string) {
 
 export function ChatComposer({
   ref, draft: initialDraft, onDraft: saveDraft, context, recipients, defaultTarget, placeholder,
-  commandsOnly, disconnected, busy = false, onCommand, onSend, onStop,
+  commandsOnly, disconnected, busy = false, resetDirectedTargetAfterSend = true, onCommand, onSend, onStop,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState(initialDraft);
   const onDraft = (value: Draft) => {
@@ -143,15 +144,14 @@ export function ChatComposer({
         onDraft({ ...draft, text: '' });
         await onCommand(trimmed);
       } else if (await onSend(parsed.cleanText, parsed.targetId ?? target)) {
-        // Reset directed @recipient back to defaultTarget after a single directed message in inbox/team rooms
-        // so subsequent follow-ups never accidentally wake a sleeping sub-member.
-        onDraft({ text: '', targetId: undefined });
+        // Respect user preference: reset directed @recipient back to defaultTarget after send,
+        // or preserve the manually chosen recipient when disabled.
+        onDraft({ text: '', targetId: resetDirectedTargetAfterSend ? undefined : draft?.targetId });
       }
     } finally {
       setSending(false);
     }
   }
-
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const enter = e.key === 'Enter' && !e.shiftKey;
@@ -243,7 +243,7 @@ export function ChatComposer({
               <button
                 type="button"
                 className="mention-reset-btn"
-                title="恢复默认发送给领队"
+                title="恢复默认发送对象"
                 aria-label="恢复默认发送对象"
                 onClick={() => {
                   onDraft({ text, targetId: undefined });
@@ -269,16 +269,15 @@ export function ChatComposer({
           {disconnected
             ? '正在准备运行环境 · 草稿已保留'
             : isDirectedNonDefault && recipient && recipient.canDirectReply === false
-              ? `定向唤醒 @${recipient.label}（结论经上级汇总 · 发后归位）`
+              ? `定向唤醒 @${recipient.label}（结论经上级汇总${resetDirectedTargetAfterSend ? ' · 发后归位' : ''}）`
               : isDirectedNonDefault
-                ? `单次定向发给 @${recipient?.label ?? ''}（发送后归位领队）`
+                ? `定向发给 @${recipient?.label ?? ''}${resetDirectedTargetAfterSend ? '（发后归位默认）' : '（保持当前对象）'}`
                 : 'Enter 发送 · Shift+Enter 换行'}
         </span>
         {onStop && (
           <button
             type="button"
             className="stop-pill"
-            disabled={stopping}
             onClick={async () => {
               if (stopping) return;
               setStopping(true);

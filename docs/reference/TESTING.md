@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **186 项**（17 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **12 项**桌面桥接与组件独立回归（5 个测试文件）+ **20 项**桌面端 Playwright E2E 回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **213 项**（24 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **28 项**桌面桥接与组件独立回归（7 个测试文件）+ **16 项**移动端单测（5 个测试文件）+ **20 项**桌面端 Playwright E2E 回归。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
@@ -27,22 +27,32 @@
 | [`tests/cli/productization.test.ts`](../../tests/cli/productization.test.ts) | 6 | 双层目录发现、旧配置与 `.claw` 运行目录迁移、运行 GC、顶层凭据继承、`/model` 联动 `onModelSwitch`、`/skill:<name>`、单文件 bundle 交付与粘贴折叠/`@文件` |
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/capabilities/ergonomic-tools.test.ts`](../../tests/capabilities/ergonomic-tools.test.ts) | 5 | 无点号短名与旧别名兼容、`edit` 模糊匹配与 `"N\| "` 误粘检测、`spawn_team` 省略 `capabilities`、`send({ to })` 与未授权自纠提示 |
+| [`tests/cli/session-reload-and-fast-ready.test.ts`](../../tests/cli/session-reload-and-fast-ready.test.ts) | 4 | 多会话 `reloadResources`/`toggleResource` 同步、`exportTraceReport(runId)` 与 `deferMcp` 异步就绪 |
+| [`tests/cli/concurrency-and-cursor.test.ts`](../../tests/cli/concurrency-and-cursor.test.ts) | 2 | 插件自定义适配器经 `ConcurrencyModelAdapter` 全局限流热更新、`getRunSnapshot.lastSeq` 与 `getRunEventsSince` 零盘增量 |
+| [`tests/cli/runs-index-and-session-manager.test.ts`](../../tests/cli/runs-index-and-session-manager.test.ts) | 4 | `runs-index.json` 读写/续跑置顶/自动重建/分页过滤、`SessionManager` 温会话 LRU 回收、`ProfileStore` 与 `RunView` 并发指标拆分 |
+| [`tests/runtime/step-context-hygiene.test.ts`](../../tests/runtime/step-context-hygiene.test.ts) | 4 | `[Runtime status]` 仅附 wire 尾不污染历史、`capacityStatusText` 去调度细节与阈值化、`buildTeamSummary` 按角色裁剪与 `read` 工具名 |
+| [`tests/runtime/concurrency-adapter.test.ts`](../../tests/runtime/concurrency-adapter.test.ts) | 3 | `ConcurrencyModelAdapter` FIFO 并发、`ProviderCooldownGate` 429 共享退避闸、`AbortSignal` 与热更新 |
+| [`tests/runtime/error-routing-and-handles.test.ts`](../../tests/runtime/error-routing-and-handles.test.ts) | 3 | L1/L2/L3 三层错误分流与熔断去重、`rosterText` 防泄露、活成员重名校验与 Handle-First 去 ID 化 |
+| [`tests/runtime/telemetry-meta-and-metrics.test.ts`](../../tests/runtime/telemetry-meta-and-metrics.test.ts) | 3 | 紧凑 `state.json` + 原子 `meta.json` + 异步缓冲 JSONL 刷盘、`peakActiveMinions`/`peakInflightRequests` 拆分与无 `org.complete` 门禁文案 |
 | [`desktop/bridge/context-display.test.mjs`](../../desktop/bridge/context-display.test.mjs) | 3 | 真实事件与组件上下文占用显示、有窗口占比、缺窗口显示 token、模型窗口隔离 |
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 1 | 交付证据卡只引用真实 test 命令退出码并保留失败输出 |
 | [`desktop/bridge/model-profile-add.test.mjs`](../../desktop/bridge/model-profile-add.test.mjs) | 3 | 已保存配置列表添加按钮位置、空列表入口与 DESKTOP 文档一致性 |
-| [`desktop/bridge/reconnect.test.mjs`](../../desktop/bridge/reconnect.test.mjs) | 2 | 重连恢复门禁、失败重试、过期恢复不影响新连接 |
+| [`desktop/bridge/reconnect.test.mjs`](../../desktop/bridge/reconnect.test.mjs) | 5 | 重连恢复门禁、严格 `runId` 隔离防空画布强切、`autoFollowDmTarget` 逻辑与桌面偏好持久化 |
 | [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`maxTokens` 透传 |
+| [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 8 | LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
+| [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 5 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离 |
 
 ---
 
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 186 项测试
+npm run check                                           # tsc 类型检查（src/）+ 213 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）
-node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 12 项回归
+node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 28 项回归
+npm --prefix mobile test                                # 移动端 16 项单测回归
 npm --prefix desktop run test:e2e                       # 桌面前端 Playwright 20 项回归
 ```
 

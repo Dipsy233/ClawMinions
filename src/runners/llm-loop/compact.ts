@@ -51,7 +51,7 @@ function body(message: ChatMessage): string {
 
 export function compactPrefix(history: ChatMessage[], state: CompactState): ChatMessage[] {
   const prefix = history.slice(0, state.end).filter(pinned).map(m => ({ ...m, content: body(m) }));
-  prefix.push({ role: 'user', content: `[Earlier history summary, not a new request. Workspace contents may have changed. Use force:true on workspace.read to refresh.]\n${state.summary}` });
+  prefix.push({ role: 'user', content: `[Earlier history summary, not a new request. Workspace contents may have changed. Use force:true on read to refresh.]\n${state.summary}` });
   return prefix;
 }
 

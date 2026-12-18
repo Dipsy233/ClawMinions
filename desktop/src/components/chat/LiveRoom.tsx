@@ -9,6 +9,7 @@ import {
   getAskerMemberRoomId,
   isPeerMessageInMemberRoom,
   memberToRoomId,
+  resolveDefaultDmTarget,
   type FeedEntry,
 } from '../../lib/chatModel';
 import {
@@ -69,7 +70,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   } = input;
   const {
     view, profiles, recentRuns, limits, resources, pluginCommands,
-    workspacePath, tauriAvailable, disconnected,
+    workspacePath, tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion, onStopLiveRun,
     onResumeRun, onOpenModal, onSubmitLiveInput, onRunSlashCommand, onSwitchMode,
   } = props;
@@ -466,7 +467,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return {
         tone: 'peer-wait' as const,
         badge: '排队调度',
-        detail: `${queuedCount} 位成员正在排队等待并发槽位${view.limits?.maxConcurrent ? `（上限 ${view.limits.maxConcurrent}）` : ''}`,
+        detail: `${queuedCount} 位成员正在排队等待模型请求槽位${view.limits?.maxConcurrent ? `（请求并发上限 ${view.limits.maxConcurrent}）` : ''}`,
       };
     }
     if (failedMember && view.status !== 'completed') {
@@ -575,72 +576,117 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           (e.item.kind === 'think' || e.item.kind === 'act') && e.item.status === 'running'))
     : [];
   const showStandby = !searchQuery && (inbox || safeLiveRoom === 'root') && view.items.length === 0;
+  const bridgeLoading = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';
+  const bridgeReady = !tauriAvailable || !bridgePhase || bridgePhase.kind === 'ready';
   const standby = showStandby && (
-    <div className="standby-card">
-      <div className="standby-head">
-        <Avatar face={rootVis.face} cls="aroot" />
-        <div>
-          <h2>开启新对话</h2>
-          <p>
-            {tauriAvailable
-              ? `当前工作区：${workspacePath || '(加载中...)'}`
-              : '浏览器支持交互演示。运行真实任务请打开桌面端。'}
-          </p>
+    bridgeLoading ? (
+      <div className="standby-card standby-booting" role="status" aria-live="polite">
+        <div className="standby-head">
+          <Avatar face={rootVis.face} cls="aroot" />
+          <div>
+            <h2>
+              {bridgePhase?.kind === 'switching_workspace'
+                ? '正在切换工作区…'
+                : bridgePhase?.kind === 'reconnecting'
+                  ? '正在恢复工作台连接…'
+                  : '正在启动工作台…'}
+            </h2>
+            <p>
+              {bridgePhase?.kind === 'switching_workspace'
+                ? `目标工作区：${bridgePhase.targetWorkspace}`
+                : workspacePath
+                  ? `当前工作区：${workspacePath}`
+                  : '正在载入工作区、模型配置与历史会话…'}
+            </p>
+          </div>
+        </div>
+
+        <div className="standby-grid" aria-hidden="true">
+          <div className="standby-tile is-skeleton">
+            <strong>模型配置</strong>
+            <span>正在读取本机配置…</span>
+          </div>
+          <div className="standby-tile is-skeleton">
+            <strong>历史运行</strong>
+            <span>正在加载会话索引…</span>
+          </div>
+          <div className="standby-tile is-skeleton">
+            <strong>工作区就绪</strong>
+            <span>初始化协作运行时…</span>
+          </div>
         </div>
       </div>
+    ) : (
+      <div className="standby-card">
+        <div className="standby-head">
+          <Avatar face={rootVis.face} cls="aroot" />
+          <div>
+            <h2>开启新对话</h2>
+            <p>
+              {tauriAvailable
+                ? `当前工作区：${workspacePath || '(加载中...)'}`
+                : '浏览器支持交互演示。运行真实任务请打开桌面端。'}
+            </p>
+          </div>
+        </div>
 
-      {!activeProfile?.ready && tauriAvailable && <div className="onboarding" aria-label="开始使用">
-        <strong>快速上手</strong>
-        <span>① 工作区 {workspacePath ? '✓ 已就绪' : '· 正在读取'}</span>
-        <span>② 在下方卡片完成模型配置（填写 API Key / 协议）</span>
-        <span>③ 输入任务目标，即可启动多智能体协作</span>
-      </div>}
+        {bridgeReady && !activeProfile?.ready && tauriAvailable && <div className="onboarding" aria-label="开始使用">
+          <strong>快速上手</strong>
+          <span>① 工作区 {workspacePath ? '✓ 已就绪' : '· 正在读取'}</span>
+          <span>② 在下方卡片完成模型配置（填写 API Key / 协议）</span>
+          <span>③ 输入任务目标，即可启动多智能体协作</span>
+        </div>}
 
-      <div className="standby-grid">
-        <button className="standby-tile" onClick={() => onOpenModal('models')}>
-          <strong>模型配置</strong>
-          <span>
-            {activeProfile
-              ? `${activeProfile.name} (${activeProfile.defaultModel})${activeProfile.ready ? '' : ' · 缺 Key'}`
-              : '选择用于协作的模型'}
-          </span>
-        </button>
-        <button className="standby-tile" onClick={() => onOpenModal('runs')}>
-          <strong>历史运行 · {recentRuns.length}</strong>
-          <span>{recentRuns[0] ? `最近：${recentRuns[0].goal || recentRuns[0].runId}` : '暂无历史记录'}</span>
-        </button>
-        <button className="standby-tile" onClick={() => onSwitchMode('demo')}>
-          <strong>体验演示</strong>
-          <span>查看团队协作示例</span>
-        </button>
-      </div>
+        <div className="standby-grid">
+          <button className="standby-tile" onClick={() => onOpenModal('models')}>
+            <strong>模型配置</strong>
+            <span>
+              {activeProfile
+                ? `${activeProfile.name} (${activeProfile.defaultModel})${activeProfile.ready ? '' : ' · 缺 Key'}`
+                : '选择用于协作的模型'}
+            </span>
+          </button>
+          <button className="standby-tile" onClick={() => onOpenModal('runs')}>
+            <strong>历史运行 · {recentRuns.length}</strong>
+            <span>{recentRuns[0] ? `最近：${recentRuns[0].goal || recentRuns[0].runId}` : '暂无历史记录'}</span>
+          </button>
+          <button className="standby-tile" onClick={() => onSwitchMode('demo')}>
+            <strong>体验演示</strong>
+            <span>查看团队协作示例</span>
+          </button>
+        </div>
 
-      {recentRuns.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <div className="d mono" style={{ fontSize: 11.5 }}>最近会话</div>
-          {recentRuns.slice(0, 3).map((r) => (
-            <button
-              key={r.runId}
-              className="modal-row"
-              onClick={() => void onResumeRun(r.directory || r.runId)}
-            >
-              <div className="grow">
-                <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
-                <div className="sub">
-                  {r.runId} · {r.status}
-                  {r.minions ? ` · ${r.minions} 人` : ''}
+        {recentRuns.length > 0 && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="d mono" style={{ fontSize: 11.5 }}>最近会话</div>
+            {recentRuns.slice(0, 3).map((r) => (
+              <button
+                key={r.runId}
+                className="modal-row"
+                onClick={() => void onResumeRun(r.directory || r.runId)}
+              >
+                <div className="grow">
+                  <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
+                  <div className="sub">
+                    {r.runId} · {r.status}
+                    {r.minions ? ` · ${r.minions} 人` : ''}
+                  </div>
                 </div>
-              </div>
-              <span className="acc mono" style={{ fontSize: 12 }}>继续</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+                <span className="acc mono" style={{ fontSize: 12 }}>继续</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    )
   );
 
+  const defaultInboxTarget = inbox
+    ? resolveDefaultDmTarget(view, autoFollowDmTarget, '__root__')
+    : (member?.id ?? rId ?? '__root__');
+
   function liveComposer() {
-    if (disconnected) return messageComposer(member?.id ?? rId ?? '__root__', props.bridgeError ? '后台服务异常，重启后可发送（草稿已保留）…' : '输入任务目标，或输入 / 使用命令');
+    if (disconnected) return messageComposer(defaultInboxTarget, props.bridgeError ? '后台服务异常，重启后可发送（草稿已保留）…' : '正在准备运行环境，可先输入草稿…');
     if (answering && pending) {
       // A question is shared across the inbox, team, and the asking member's room.
       const key = JSON.stringify([workspacePath, view.runId, pending.actorId, pending.at, pending.text]);
@@ -679,10 +725,15 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         </div>
       );
     }
+    const defaultTargetLabel = defaultInboxTarget && defaultInboxTarget !== '__root__'
+      ? actorLabel(view, defaultInboxTarget)
+      : undefined;
     const placeholder = !tauriAvailable ? '输入 / 使用命令，或切换至演示'
       : view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
-        : member ? `发消息给 ${actorLabel(view, member.id)}` : undefined;
-    return messageComposer(member?.id ?? rId ?? '__root__', placeholder);
+        : member ? `发消息给 ${actorLabel(view, member.id)}`
+          : inbox && defaultTargetLabel ? `回复 @${defaultTargetLabel}，或输入 @ 切换对象`
+            : undefined;
+    return messageComposer(defaultInboxTarget, placeholder);
   }
 
   return {
@@ -690,7 +741,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
       : group ? `${members.length} 名成员 · ${workers.length} 人工作中`
         : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
-    statusDetail: focus?.detail,
     statusTone: focus?.tone,
     statusBadge: focus?.badge,
     touchedFileCount: touchedCount,

@@ -18,7 +18,9 @@ export interface LiveSession {
   resumedFromRunId?: string;
   finalStatus: string;
   running: boolean;
-  eventBuffer: Array<RuntimeEvent & { runId?: string }>;
+  /** Monotonic 1-based sequence counter for non-ephemeral persisted events in this run (0 when empty). */
+  nextEventSeq: number;
+  eventBuffer: Array<RuntimeEvent & { runId?: string; seq?: number }>;
 }
 
 export interface DeferredSession {

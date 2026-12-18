@@ -228,6 +228,47 @@ export function getAskerMemberRoomId(view: RunView): string {
 }
 
 /**
+ * Find the most recent alive member who sent a direct message (`msg` to `'user'`, `deliver`,
+ * `notify`, or `ask`) to the user in this run. Returns `undefined` if none or retired.
+ */
+export function resolveLastDmSenderId(view: RunView): string | undefined {
+  for (let i = view.items.length - 1; i >= 0; i--) {
+    const item = view.items[i]!;
+    const isMemberToUser =
+      item.kind === 'deliver' ||
+      item.kind === 'notify' ||
+      item.kind === 'ask' ||
+      (item.kind === 'msg' && item.to === 'user');
+    if (!isMemberToUser) continue;
+    const fromId = item.from;
+    if (!fromId || fromId === 'user' || fromId === 'system') continue;
+    const member = view.members[fromId];
+    if (member && member.status !== 'retired') {
+      return fromId;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the default `@` target in the "My Messages" (`dm`) inbox room.
+ * When `autoFollow` is enabled, prefers the latest live member who messaged the user;
+ * otherwise falls back to root (`rId ?? '__root__'`).
+ */
+export function resolveDefaultDmTarget(
+  view: RunView,
+  autoFollow: boolean,
+  fallbackRoot = '__root__',
+): string {
+  const rId = rootId(view);
+  if (autoFollow) {
+    const lastSender = resolveLastDmSenderId(view);
+    if (lastSender) return lastSender;
+  }
+  return rId ?? fallbackRoot;
+}
+
+/**
  * Parse a leading `@memberName message...` prefix when the user types `@谁 内容` directly.
  */
 export function parseLeadingMention(

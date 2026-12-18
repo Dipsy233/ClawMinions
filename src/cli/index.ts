@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, stderr } from 'node:process';
 import { Runtime } from '../core/runtime/index.js';
 import { LlmRunner } from '../runners/llm-loop/index.js';
-import { OpenAIAdapter } from '../adapters/llm/index.js';
+import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
 import { FileTelemetry } from '../adapters/telemetry/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
 import { buildWorkspaceOverview, createWorkspaceCapabilities, runShell, WorkspaceTracker } from '../capabilities/workspace/index.js';
@@ -24,9 +24,9 @@ import {
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
 import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from '../config/schema.js';
 import {
-  checkModelCredentials, getGlobalClawDir, getProjectClawDir, listRecentRuns, loadClawEnvironment,
+  buildRunSummaryFromState, checkModelCredentials, flushRunsIndex, getGlobalClawDir, getProjectClawDir, listRecentRuns, loadClawEnvironment,
   loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, migrateLegacyWorkspaceState,
-  saveLimitsPatch, saveSettingsPatch,
+  saveLimitsPatch, saveSettingsPatch, upsertRunIndexEntry,
   type DiscoveredEnvironment,
 } from '../config/index.js';
 import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
@@ -44,6 +44,7 @@ import { loadHydratedState } from './resume.js';
 import { formatRunSummary } from './summary.js';
 import { createSessionObserver } from './session-observer.js';
 import { createRunSession } from './session-factory.js';
+import { SessionManager } from './session-manager.js';
 import type { DeferredSession, LiveSession } from './session-types.js';
 import { APP_VERSION, checkForUpdates } from '../shared/update.js';
 import { runCliUpdate } from './update.js';
@@ -209,10 +210,42 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     };
     await loadActivePlugins(false);
 
-    // Fire initial model-switch hook so plugins that manage companion limits JSONs can adjust activeLimitsConfig.
+    let modelConfigs = config.models;
+    const sessionManager = new SessionManager();
+    const resolveInnerAdapterOptions = () => ({
+      // ConcurrencyModelAdapter owns global FIFO queueing and per-provider 429 cooldown gating.
+      maxConcurrent: 0,
+      maxRetries: activeLimitsConfig.maxRetries,
+      retryBaseDelayMs: activeLimitsConfig.retryBaseDelayMs,
+      maxRetryDelayMs: activeLimitsConfig.maxRetryDelayMs,
+      requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
+      streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
+    });
+    const resolveProviderKey = (alias: string): string => {
+      const cfg = modelConfigs[alias];
+      if (!cfg) return alias;
+      return `${normalizeModelProtocol(cfg.protocol)}|${(cfg.baseUrl ?? '').trim().replace(/\/+$/, '')}`;
+    };
+    const defaultAdapter = new OpenAIAdapter(modelConfigs, resolveInnerAdapterOptions());
+    let concurrencyAdapter: ConcurrencyModelAdapter | undefined;
+    const syncAdapterChain = (): void => {
+      defaultAdapter.setModels(modelConfigs, resolveInnerAdapterOptions());
+      const nextInner: ModelAdapter = pluginRegistry.modelAdapterFactory
+        ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
+        : defaultAdapter;
+      concurrencyAdapter?.setInner(nextInner);
+      concurrencyAdapter?.setMaxConcurrent(activeLimitsConfig.limits?.maxConcurrent ?? 4);
+    };
+
+    // Single source of truth for syncing limits across activeLimitsConfig, config, adapter queue, and all live sessions.
     const applyLimitsPatch = (patch: ClawLimitsConfig): void => {
       activeLimitsConfig = mergeLimitsConfigs([activeLimitsConfig, patch]);
       Object.assign(config, activeLimitsConfig);
+      defaultAdapter.setModels(modelConfigs, resolveInnerAdapterOptions());
+      concurrencyAdapter?.setMaxConcurrent(activeLimitsConfig.limits?.maxConcurrent ?? 4);
+      for (const s of sessionManager.values()) {
+        s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+      }
     };
     if (discoveredEnv?.activeProfile) {
       await pluginRegistry.notifyModelSwitch({
@@ -239,31 +272,21 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       throw new Error(`--snapshot must be noop, git-shadow, or a plugin-registered snapshot mode (got "${initialSnapshot}")`);
     }
 
-    let modelConfigs = config.models;
-    const resolveAdapterOptions = () => ({
-      maxConcurrent: activeLimitsConfig.limits?.maxConcurrent ?? 4,
-      maxRetries: activeLimitsConfig.maxRetries,
-      retryBaseDelayMs: activeLimitsConfig.retryBaseDelayMs,
-      maxRetryDelayMs: activeLimitsConfig.maxRetryDelayMs,
-      requestTimeoutMs: activeLimitsConfig.requestTimeoutMs,
-      streamIdleTimeoutMs: activeLimitsConfig.streamIdleTimeoutMs,
-    });
-    const defaultAdapter = new OpenAIAdapter(modelConfigs, resolveAdapterOptions());
-
     // Strict preflight upfront unless entering zero-arg interactive standby (where user can run /model or /reload first).
     const isStandbyEntry = useTui && mode === 'run' && !goal;
     if (!pluginRegistry.modelAdapterFactory && !isStandbyEntry) {
       const problems = defaultAdapter.preflight();
       if (problems.length) throw new Error(`Model configuration check failed:\n  - ${problems.join('\n  - ')}`);
     }
-    let adapter: ModelAdapter = pluginRegistry.modelAdapterFactory
+    const initialInnerAdapter: ModelAdapter = pluginRegistry.modelAdapterFactory
       ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
       : defaultAdapter;
-    const liveAdapter: ModelAdapter = {
-      complete: req => adapter.complete(req),
-      contextWindowTokens: model => adapter.contextWindowTokens?.(model),
-      outputReserveTokens: model => adapter.outputReserveTokens?.(model),
-    };
+    concurrencyAdapter = new ConcurrencyModelAdapter(initialInnerAdapter, {
+      maxConcurrent: activeLimitsConfig.limits?.maxConcurrent ?? 4,
+      cooldownMaxMs: activeLimitsConfig.maxRetryDelayMs ?? 30_000,
+      resolveProviderKey,
+    });
+    const liveAdapter: ModelAdapter = concurrencyAdapter;
 
     let hydratedState: JsonObject | undefined;
     let resumedFromRunId: string | undefined;
@@ -276,14 +299,44 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     }
 
     // Connect MCP servers (strict in --config mode; fault-tolerant in auto-discovered directory mode).
+    let mcpConnectSeq = 0;
+    let mcpConnectPromise: Promise<void> | undefined;
+    const resourceChangeListeners = new Set<(resources: ResourceStatusSummary) => void>();
+    const notifyResourcesChange = (): void => {
+      if (resourceChangeListeners.size === 0) return;
+      const summary = buildResourceStatusView({
+        discoveredEnv, explicitConfigPath, pluginLoadDiagnostics, cliPluginPaths, mcpStatuses, currentSkills,
+      });
+      for (const listener of resourceChangeListeners) {
+        try { listener(summary); } catch { /* isolate UI listener errors */ }
+      }
+    };
+    const seedPendingMcpStatuses = (): void => {
+      if (!discoveredEnv) return;
+      mcpStatuses = discoveredEnv.mcpServers.map(entry => ({
+        name: entry.name,
+        connected: false,
+        toolCount: 0,
+        bundle: entry.config.bundle?.trim() || entry.name,
+        ...(entry.config.description ? { description: entry.config.description } : {}),
+        source: entry.source,
+        enabled: entry.enabled,
+      }));
+    };
     const connectActiveMcp = async (): Promise<void> => {
-      await mcpSession?.close();
+      const seq = ++mcpConnectSeq;
+      const prevSession = mcpSession;
       mcpSession = undefined;
-      mcpStatuses = [];
+      await prevSession?.close();
+      if (seq !== mcpConnectSeq) return;
       if (explicitConfigPath) {
         if (config.mcpServers && Object.keys(config.mcpServers).length) {
-          mcpSession = await connectMcpCapabilities(config.mcpServers, { workspace });
+          const next = await connectMcpCapabilities(config.mcpServers, { workspace });
+          if (seq !== mcpConnectSeq) { await next.close().catch(() => {}); return; }
+          mcpSession = next;
           mcpStatuses = mcpSession.statuses.map(s => ({ ...s, source: 'config' as const, enabled: true }));
+        } else {
+          mcpStatuses = [];
         }
       } else if (discoveredEnv) {
         const allServersMap: Record<string, McpServerConfig> = {};
@@ -291,7 +344,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           allServersMap[entry.name] = { ...entry.config, enabled: entry.enabled };
         }
         if (Object.keys(allServersMap).length) {
-          mcpSession = await connectMcpCapabilities(allServersMap, { workspace, tolerant: true });
+          const next = await connectMcpCapabilities(allServersMap, { workspace, tolerant: true });
+          if (seq !== mcpConnectSeq) { await next.close().catch(() => {}); return; }
+          mcpSession = next;
           mcpStatuses = mcpSession.statuses.map(stItem => {
             const meta = discoveredEnv!.mcpServers.find(e => e.name === stItem.name);
             return {
@@ -300,10 +355,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               enabled: meta?.enabled ?? true,
             };
           });
+        } else {
+          mcpStatuses = [];
         }
+      } else {
+        mcpStatuses = [];
       }
     };
-    await connectActiveMcp();
+    const shouldDeferMcp = Boolean(mainOptions.deferMcp && useTui && !explicitConfigPath);
+    if (shouldDeferMcp) {
+      seedPendingMcpStatuses();
+      mcpConnectPromise = connectActiveMcp()
+        .then(() => { notifyResourcesChange(); })
+        .catch(() => {});
+    } else {
+      await connectActiveMcp();
+    }
 
     const clawDirectory = getProjectClawDir(workspace);
     if (logPathOverride) mkdirSync(dirname(logPathOverride), { recursive: true });
@@ -315,28 +382,23 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       ?? pluginRegistry.tuiHost
       ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
 
-    const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
-    const runEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
+    const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>();
+    const runEventListeners = new Set<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>();
     const tuiStateListeners = new Set<(state: Record<string, unknown>) => void>();
     const runStateListeners = new Set<(runId: string, state: Record<string, unknown>) => void>();
     const activeRunsListeners = new Set<(runIds: string[]) => void>();
-    const earlyTuiEvents: Array<RuntimeEvent & { runId?: string }> = [];
+    const earlyTuiEvents: Array<RuntimeEvent & { runId?: string; seq?: number }> = [];
     let tuiEventSubscribed = false;
     let latestPersistedState: Record<string, unknown> | undefined = hydratedState;
 
-    const liveSessions = new Map<string, LiveSession>();
     let activeSession: LiveSession | undefined;
     let deferredSession: DeferredSession | undefined;
-
-    let runId = '';
-    let stateDirectory = join(clawDirectory, 'runs', 'standby');
-    let runLogPath = '';
-    let telemetry: FileTelemetry | undefined;
-    let runtime: Runtime | undefined;
-    let activeRunner: LlmRunner | undefined;
     let reader: ReturnType<typeof createInterface> | undefined;
     let finalStatus = 'stopped';
     let stopListener: (() => void) | undefined;
+
+    const getFocusedStateDir = (): string =>
+      activeSession?.stateDirectory ?? deferredSession?.directory ?? join(clawDirectory, 'runs', 'standby');
 
     const sameDir = (a: string, b: string): boolean => {
       const na = resolve(a).replace(/[\\/]+$/, '');
@@ -344,8 +406,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
     };
 
-    const listRunningRunIds = (): string[] =>
-      [...liveSessions.values()].filter(s => s.running).map(s => s.runId);
+    const listRunningRunIds = (): string[] => sessionManager.listRunningRunIds();
 
     const notifyActiveRuns = (): void => {
       const ids = listRunningRunIds();
@@ -354,50 +415,25 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
     };
 
-    const findLiveSession = (runIdOrDir: string): LiveSession | undefined => {
-      const trimmed = runIdOrDir.trim();
-      if (!trimmed) return undefined;
-      if (liveSessions.has(trimmed)) return liveSessions.get(trimmed);
-      for (const s of liveSessions.values()) {
-        if (s.runId === trimmed || sameDir(s.stateDirectory, trimmed)) return s;
-      }
-      return undefined;
-    };
+    const findLiveSession = (runIdOrDir: string): LiveSession | undefined => sessionManager.find(runIdOrDir);
 
     const syncFocusedPointers = (session?: LiveSession, deferred?: DeferredSession): void => {
       activeSession = session;
       deferredSession = deferred;
       if (session) {
-        runId = session.runId;
-        stateDirectory = session.stateDirectory;
-        runLogPath = session.runLogPath;
-        telemetry = session.telemetry;
-        runtime = session.runtime;
-        activeRunner = session.runner;
+        sessionManager.touch(session.runId);
         latestPersistedState = session.latestPersistedState;
         finalStatus = session.finalStatus;
       } else if (deferred) {
-        runId = deferred.runId;
-        stateDirectory = deferred.directory;
-        runLogPath = join(deferred.directory, 'run.log');
-        telemetry = undefined;
-        runtime = undefined;
-        activeRunner = undefined;
         latestPersistedState = deferred.state;
         finalStatus = typeof deferred.state.status === 'string' ? deferred.state.status : 'stopped';
       } else {
-        runId = '';
-        stateDirectory = join(clawDirectory, 'runs', 'standby');
-        runLogPath = '';
-        telemetry = undefined;
-        runtime = undefined;
-        activeRunner = undefined;
         latestPersistedState = undefined;
         finalStatus = 'completed';
       }
     };
 
-    const emitUiEvent = (event: RuntimeEvent & { runId?: string }): void => {
+    const emitUiEvent = (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
       if (!useTui) return;
       if (!tuiEventSubscribed) {
         earlyTuiEvents.push(event);
@@ -408,31 +444,42 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
     };
 
-    const emitAnyRunEvent = (event: RuntimeEvent & { runId?: string }): void => {
+    const emitAnyRunEvent = (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
       for (const listener of runEventListeners) {
         try { listener(event); } catch { /* isolate run event listener errors */ }
       }
     };
 
-    const readEventsFromDisk = async (dir: string, fallbackRunId: string): Promise<Array<RuntimeEvent & { runId?: string }>> => {
+    const readEventsFromDisk = async (
+      dir: string,
+      fallbackRunId: string,
+    ): Promise<{ events: Array<RuntimeEvent & { runId?: string; seq?: number }>; lastSeq: number }> => {
       const eventsFile = join(dir, 'events.jsonl');
-      if (!existsSync(eventsFile)) return [];
+      if (!existsSync(eventsFile)) return { events: [], lastSeq: 0 };
       const raw = await readFile(eventsFile, 'utf8').catch(() => '');
-      if (!raw) return [];
-      const parsed: Array<RuntimeEvent & { runId?: string }> = [];
+      if (!raw) return { events: [], lastSeq: 0 };
+      const parsed: Array<RuntimeEvent & { runId?: string; seq?: number }> = [];
+      let nextSeq = 0;
       for (const line of raw.split('\n')) {
         const trimmed = line.trim();
         if (!trimmed) continue;
         try {
-          const item = JSON.parse(trimmed) as RuntimeEvent & { runId?: string };
+          const item = JSON.parse(trimmed) as RuntimeEvent & { runId?: string; seq?: number };
           if (item && typeof item === 'object' && typeof item.type === 'string') {
-            parsed.push(item.runId ? item : { ...item, runId: fallbackRunId });
+            nextSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > nextSeq
+              ? item.seq
+              : nextSeq + 1;
+            parsed.push({
+              ...item,
+              runId: item.runId || fallbackRunId,
+              seq: nextSeq,
+            });
           }
         } catch {
           /* ignore malformed trailing line */
         }
       }
-      return parsed;
+      return { events: parsed, lastSeq: nextSeq };
     };
 
     const buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
@@ -482,7 +529,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         ...(resumedFromRunId ? { resumedFromRunId } : {}),
         ...(discoveredEnv?.agentsInstructions ? { agentsInstructions: discoveredEnv.agentsInstructions } : {}),
         ...(activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: activeLimitsConfig.runsMaxCount } : {}),
-        getProtectedRunDirectories: () => [...liveSessions.values()].map(session => session.stateDirectory),
+        getProtectedRunDirectories: () => sessionManager.getProtectedRunDirectories(activeSession?.runId),
+        createWorkspaceTracker: targetRunId => sessionManager.createTrackerForRun(targetRunId),
         buildCapabilitiesList,
         getPromptSkillCatalog,
         createObserver: (sessionRef, logPath, observerRunId) => createSessionObserver({
@@ -516,7 +564,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           }
         },
         onSessionCreated: session => {
-          liveSessions.set(session.runId, session);
+          sessionManager.register(session, activeSession?.runId);
           if (!options?.detached) {
             syncFocusedPointers(session, undefined);
           }
@@ -527,19 +575,29 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       if (useTui) {
         const trackTurn = (session: LiveSession, promise: Promise<RuntimeResult>): Promise<RuntimeResult> => {
           session.running = true;
+          sessionManager.touch(session.runId);
           notifyActiveRuns();
           const tracked = promise.then(res => {
             session.latestResult = res;
             session.finalStatus = res.status;
             session.running = false;
             if (session === activeSession) finalStatus = res.status;
-            session.telemetry.finish();
+            const summary = session.telemetry.finish();
+            void upsertRunIndexEntry(workspace, buildRunSummaryFromState({
+              runId: session.runId,
+              directory: session.stateDirectory,
+              state: session.latestPersistedState,
+              totalTokens: summary.usage.totalTokens,
+            })).catch(() => {});
+            sessionManager.evictWarmSessions(activeSession ? new Set([activeSession.runId]) : undefined);
             notifyActiveRuns();
             return res;
           }, err => {
             session.running = false;
             session.finalStatus = 'stopped';
             if (session === activeSession) finalStatus = 'stopped';
+            void session.telemetry.flush?.().catch(() => {});
+            sessionManager.evictWarmSessions(activeSession ? new Set([activeSession.runId]) : undefined);
             notifyActiveRuns();
             throw err;
           });
@@ -655,7 +713,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           models: bridgeModels,
           workspace,
           runCommand: (command, options) => runShell(command, { workspace, signal: options.signal }, options.timeoutMs, options.outputLimit),
-          get runDir() { return stateDirectory; },
+          get runDir() { return getFocusedStateDir(); },
           ...(config.ui ? { uiConfig: structuredClone(config.ui) } : {}),
           onEvent: listener => {
             tuiEventListeners.add(listener);
@@ -691,6 +749,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 runDir: live.stateDirectory,
                 ...(live.latestPersistedState ? { state: live.latestPersistedState } : {}),
                 events: [...live.eventBuffer],
+                lastSeq: live.nextEventSeq,
                 running: live.running,
               };
             }
@@ -702,20 +761,34 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 runDir: liveById.stateDirectory,
                 ...(liveById.latestPersistedState ? { state: liveById.latestPersistedState } : {}),
                 events: [...liveById.eventBuffer],
+                lastSeq: liveById.nextEventSeq,
                 running: liveById.running,
               };
             }
             const normalizedState = loaded.state.status === 'running'
               ? { ...loaded.state, status: 'stopped' as const }
               : loaded.state;
-            const events = await readEventsFromDisk(loaded.directory, loaded.fromRunId);
+            const { events, lastSeq } = await readEventsFromDisk(loaded.directory, loaded.fromRunId);
             return {
               runId: loaded.fromRunId,
               runDir: loaded.directory,
               state: normalizedState,
               events,
+              lastSeq,
               running: false,
             };
+          },
+          getRunEventsSince: (runIdOrDir, sinceSeq) => {
+            if (!Number.isSafeInteger(sinceSeq) || sinceSeq < 0) return undefined;
+            const live = findLiveSession(runIdOrDir);
+            if (!live) return undefined;
+            if (sinceSeq > live.nextEventSeq) return undefined;
+            if (sinceSeq === live.nextEventSeq) return [];
+            const firstBufferedSeq = live.eventBuffer[0]?.seq;
+            if (firstBufferedSeq === undefined) return undefined;
+            // Buffer was truncated past the caller's cursor; caller must resync via getRunSnapshot.
+            if (sinceSeq < firstBufferedSeq - 1) return undefined;
+            return live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
           },
           startGoal: async (firstGoal, options) => {
             return await launchFreshGoal(firstGoal, options);
@@ -738,12 +811,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             return live ? [...live.eventBuffer] : undefined;
           },
           stopSession: async (runIdOrDir, reason) => {
-            const live = findLiveSession(runIdOrDir);
+            const live = await sessionManager.stopAndRemove(runIdOrDir, reason ?? 'Session removed');
             if (live) {
-              live.runtime.stop(reason ?? 'Session removed');
-              if (live.activeTurn) await live.activeTurn.catch(() => {});
-              live.running = false;
-              liveSessions.delete(live.runId);
               const wasFocused = activeSession === live;
               if (wasFocused) syncFocusedPointers(undefined, undefined);
               notifyActiveRuns();
@@ -826,13 +895,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               loadLimitsFile,
             });
 
-            defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
-            if (pluginRegistry.modelAdapterFactory) {
-              adapter = pluginRegistry.modelAdapterFactory(modelConfigs, config);
-            } else {
-              adapter = defaultAdapter;
-            }
-            for (const s of liveSessions.values()) {
+            syncAdapterChain();
+            for (const s of sessionManager.values()) {
               s.telemetry.setPrices(modelConfigs);
               s.runtime.updateConfig({
                 defaultModel: config.defaultModel,
@@ -862,22 +926,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             await mkdir(dir, { recursive: true });
             await writeFile(join(dir, 'compact.json'), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
             config.compact = discoveredEnv.compact = await loadCompact(globalDir, projectDir);
-            for (const s of liveSessions.values()) s.runner.setCompactConfig(config.compact);
+            for (const s of sessionManager.values()) s.runner.setCompactConfig(config.compact);
             return structuredClone(discoveredEnv.compact);
           },
           getLimitsConfig: () => structuredClone(activeLimitsConfig),
           updateLimitsConfig: async (patch, opts) => {
             applyLimitsPatch(patch);
-            defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
-            for (const s of liveSessions.values()) {
-              s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
-            }
             if (opts?.persist && discoveredEnv) {
               await saveLimitsPatch(discoveredEnv.limitsTargetFile, activeLimitsConfig);
             }
             return structuredClone(activeLimitsConfig);
           },
           getResourceStatus: buildResourceStatus,
+          onResourcesChange: listener => {
+            resourceChangeListeners.add(listener);
+            return () => { resourceChangeListeners.delete(listener); };
+          },
           toggleResource: async (kind, id, explicitEnabled) => {
             if (!discoveredEnv) throw new Error('Resource toggling requires directory configuration mode');
             const listKey = kind === 'plugin' ? 'disabledPlugins' : kind === 'mcp' ? 'disabledMcp' : 'disabledSkills';
@@ -892,7 +956,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               for (const s of currentSkills) {
                 if (s.name === id || s.name.toLowerCase() === id.toLowerCase()) s.enabled = nextEnabled;
               }
-              runtime?.updateConfig({ availableSkills: getPromptSkillCatalog() });
+              const nextSkillCatalog = getPromptSkillCatalog();
+              for (const s of sessionManager.values()) {
+                s.runtime.updateConfig({ availableSkills: nextSkillCatalog });
+              }
             } else if (kind === 'mcp') {
               for (const m of discoveredEnv.mcpServers) {
                 if (m.name === id) m.enabled = nextEnabled;
@@ -903,10 +970,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 if (p.id === id) p.enabled = nextEnabled;
               }
               await loadActivePlugins(true);
-              adapter = pluginRegistry.modelAdapterFactory
-                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
-                : defaultAdapter;
+              syncAdapterChain();
             }
+            notifyResourcesChange();
             return nextEnabled;
           },
           reloadResources: async () => {
@@ -919,18 +985,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 scaffold: false,
               });
               config.compact = discoveredEnv.compact;
-              activeRunner?.setCompactConfig(config.compact);
               currentSkills = discoveredEnv.skills;
               activeLimitsConfig = structuredClone(discoveredEnv.limitsConfig);
+              Object.assign(config, activeLimitsConfig);
               if (discoveredEnv.activeProfile) {
                 config.defaultModel = discoveredEnv.activeProfile.defaultModel;
                 config.models = structuredClone(discoveredEnv.activeProfile.models);
                 modelConfigs = config.models;
-                defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
-                telemetry?.setPrices(modelConfigs);
                 syncBridgeModels(modelConfigs);
-              } else {
-                defaultAdapter.setModels(modelConfigs, resolveAdapterOptions());
               }
               await loadActivePlugins(true);
               if (discoveredEnv.activeProfile) {
@@ -951,23 +1013,27 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                   loadLimitsFile,
                 });
               }
-              adapter = pluginRegistry.modelAdapterFactory
-                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
-                : defaultAdapter;
+              syncAdapterChain();
               await connectActiveMcp();
-              runtime?.updateConfig({
-                defaultModel: config.defaultModel,
-                validModels: Object.keys(modelConfigs),
-                modelHints: buildModelHints(modelConfigs) ?? {},
-                availableSkills: getPromptSkillCatalog(),
-                limits: activeLimitsConfig.limits,
-              });
+              const nextModelHints = buildModelHints(modelConfigs) ?? {};
+              const nextSkillCatalog = getPromptSkillCatalog();
+              const validModels = Object.keys(modelConfigs);
+              for (const s of sessionManager.values()) {
+                s.runner.setCompactConfig(config.compact);
+                s.telemetry.setPrices(modelConfigs);
+                s.runtime.updateConfig({
+                  defaultModel: config.defaultModel,
+                  validModels,
+                  modelHints: nextModelHints,
+                  availableSkills: nextSkillCatalog,
+                  limits: activeLimitsConfig.limits,
+                });
+              }
             } else {
               await loadActivePlugins(true);
-              adapter = pluginRegistry.modelAdapterFactory
-                ? pluginRegistry.modelAdapterFactory(modelConfigs, config)
-                : defaultAdapter;
+              syncAdapterChain();
             }
+            notifyResourcesChange();
             return buildResourceStatus();
           },
           expandSkillCommand: async (skillName, taskText) => {
@@ -978,10 +1044,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }
             return formatSkillUserPrompt(match, taskText);
           },
-          exportTraceReport: async outputPath => {
-            const targetRunDir = existsSync(join(stateDirectory, 'events.jsonl'))
-              ? stateDirectory
-              : await resolveRunDirectory('latest', workspace);
+          exportTraceReport: async (outputPath, targetRunId) => {
+            const explicitRunId = typeof targetRunId === 'string' ? targetRunId.trim() : '';
+            let targetRunDir: string;
+            if (explicitRunId) {
+              const live = findLiveSession(explicitRunId);
+              if (live) await live.telemetry.flush?.().catch(() => {});
+              targetRunDir = live
+                ? live.stateDirectory
+                : await resolveRunDirectory(explicitRunId, workspace);
+            } else {
+              if (activeSession) await activeSession.telemetry.flush?.().catch(() => {});
+              const focusedDir = getFocusedStateDir();
+              targetRunDir = existsSync(join(focusedDir, 'events.jsonl'))
+                ? focusedDir
+                : await resolveRunDirectory('latest', workspace);
+            }
             const report = await analyzeRun(targetRunDir);
             const outFile = outputPath ? resolve(workspace, outputPath) : join(targetRunDir, 'trace.html');
             await writeFile(outFile, renderTraceHtml(report), 'utf8');
@@ -997,12 +1075,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               workspace,
               activeProfileId: discoveredEnv?.activeProfile?.id,
               getLimits: () => structuredClone(activeLimitsConfig),
-              setLimits: patch => {
-                applyLimitsPatch(patch);
-                for (const s of liveSessions.values()) {
-              s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
-            }
-              },
+              setLimits: applyLimitsPatch,
               loadLimitsFile,
               notify,
             });
@@ -1099,10 +1172,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           }
         }
         await tuiPromise;
-        for (const s of liveSessions.values()) {
-          s.runtime.stop('Interrupted by user');
-        }
-        await Promise.all([...liveSessions.values()].map(s => s.activeTurn?.catch(() => {})));
+        await sessionManager.stopAll('Interrupted by user');
         if (!activeSession) return 0;
         finalStatus = activeSession.latestResult?.status ?? activeSession.finalStatus;
         return finalStatus === 'completed' ? 0 : 2;
@@ -1159,7 +1229,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         stdout.write(`\n${result.question ?? 'The team needs your input.'}\n`);
         if (!stdin.isTTY) {
           finalStatus = 'waiting';
-          stderr.write(`Waiting for user input; resume with: clawminions resume "${stateDirectory}" "<answer>"\n`);
+          stderr.write(`Waiting for user input; resume with: clawminions resume "${getFocusedStateDir()}" "<answer>"\n`);
           return 2;
         }
         reader ??= createInterface({ input: stdin, output: stdout });
@@ -1175,17 +1245,27 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         process.removeListener('SIGINT', stopListener);
         process.removeListener('SIGTERM', stopListener);
       }
+      // Cancel any in-flight deferred MCP connection before closing sessions so late connections never leak child processes.
+      mcpConnectSeq++;
+      await mcpConnectPromise?.catch(() => {});
       await mcpSession?.close();
-      if (telemetry && runtime) {
-        const summary = telemetry.finish();
+      if (activeSession) {
+        const summary = activeSession.telemetry.finish();
+        await upsertRunIndexEntry(workspace, buildRunSummaryFromState({
+          runId: activeSession.runId,
+          directory: activeSession.stateDirectory,
+          state: activeSession.latestPersistedState,
+          totalTokens: summary.usage.totalTokens,
+        })).catch(() => {});
         stdout.write(formatRunSummary({
           summary,
           finalStatus,
-          logPath: logPathOverride ?? runLogPath,
-          stateDirectory,
-          minionsCount: runtime.list().length,
+          logPath: logPathOverride ?? activeSession.runLogPath,
+          stateDirectory: activeSession.stateDirectory,
+          minionsCount: activeSession.runtime.list().length,
         }));
       }
+      await flushRunsIndex(workspace).catch(() => {});
     }
   } finally {
     await pluginRegistry.dispose();

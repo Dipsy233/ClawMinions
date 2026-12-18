@@ -5,6 +5,7 @@ import type { BridgeFrame } from '../types/bridge';
 interface BridgeConnectionOptions {
   enabled: boolean;
   onFrame: (frame: BridgeFrame, isCurrent: () => boolean) => void;
+  onStage?: (stage: 'ipc' | 'spawning' | 'hydrating', workspace?: string) => void;
   onWorkspace: (workspace: string) => void;
   onStderr: (line: string) => void;
   onExit: () => void;
@@ -30,11 +31,13 @@ export function useBridgeConnection(options: BridgeConnectionOptions) {
     });
     void (async () => {
       try {
+        latest.current.onStage?.('ipc');
         await transport.init();
         if (!active) return;
         const workspace = await transport.getDefaultWorkspace();
         if (!active) return;
         latest.current.onWorkspace(workspace);
+        latest.current.onStage?.('spawning', workspace);
         await transport.startBridge(workspace);
       } catch (error) {
         if (active) latest.current.onError(error);

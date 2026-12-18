@@ -222,6 +222,7 @@ export interface RunSnapshotPayload {
   runDir?: string;
   state?: Record<string, unknown>;
   events: RawEvent[];
+  lastSeq?: number;
   running: boolean;
 }
 
@@ -231,6 +232,8 @@ export type BridgeFrame =
   | { type: 'events_batch'; runId?: string; events: RawEvent[]; replay?: boolean }
   | { type: 'background_runs'; runningRunIds: string[] }
   | { type: 'runs_updated'; recentRuns?: RecentRunSummary[]; runningRunIds?: string[] }
+  | { type: 'git_updated'; gitFiles: GitChangedFile[] }
+  | { type: 'run_deleted'; runId: string }
   | { type: 'state'; runId?: string; state: Record<string, unknown> }
   | { type: 'session_snapshot'; runId?: string; state?: Record<string, unknown> }
   | { type: 'session_reset'; runDir: string }
@@ -243,7 +246,7 @@ export type BridgeFrame =
       pluginCommands?: PluginCommandInfo[];
     }
   | { type: 'response'; id: string; ok: boolean; result?: unknown; error?: string }
-  | { type: 'bridge_error'; error: string; fatal?: boolean };
+  | { type: 'bridge_error'; runId?: string; error: string; fatal?: boolean };
 
 export type AppMode = 'live' | 'demo';
 export type DrawerTab = 'preview' | 'diff' | 'trace';
@@ -258,4 +261,4 @@ export interface CompactSettings {
   globalFile: string;
   projectFile: string;
 }
-export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'compact' | 'help' | 'about';
+export type ModalKind = null | 'models' | 'runs' | 'resources' | 'budget' | 'compact' | 'preferences' | 'help' | 'about';

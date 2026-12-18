@@ -1,7 +1,19 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { rename, rm, writeFile } from 'node:fs/promises';
+import { appendFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
+
+/** Lightweight per-run metadata persisted alongside compact state.json for fast run-list indexing. */
+export interface RunMetaFile {
+  runId: string;
+  goal: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  totalTokens: number;
+  minionCount: number;
+  lastPreview?: string;
+}
 
 export interface PriceConfig {
   inputCostPerMillion?: number;
@@ -33,7 +45,12 @@ export interface LedgerSummary {
   elapsedMs: number;
   modelMs: number;
   toolMs: number;
+  /** Backwards-compatible alias for peakActiveMinions. */
   maxConcurrent: number;
+  /** Peak number of concurrently awake/executing minions (`minion.wake`..`minion.sleep`). */
+  peakActiveMinions: number;
+  /** Peak number of concurrently in-flight LLM API requests (`model.start`..`model.complete`/`model.error`). */
+  peakInflightRequests: number;
   turns: number;
   /** Model requests that reached a final outcome (success or failure, including aborted). */
   modelRequests: number;
@@ -94,17 +111,96 @@ export interface FileTelemetryOptions {
   seedSummary?: LedgerSummary;
   /** Optional in-memory listener invoked immediately on each state snapshot (avoids re-reading disk in TUI/plugins). */
   onPersistState?: (state: JsonObject) => void;
+  /** Force synchronous appendFileSync on each emit (default false: uses non-blocking microtask-batched async appendFile). */
+  syncEvents?: boolean;
 }
 
-/** Synchronous small JSONL writes keep the ledger durable across abrupt stops. One instance = one run directory. */
+function buildRunMeta(state: JsonObject, fallbackRunId: string, createdAt: string, ledgerTokens: number): RunMetaFile {
+  const runId = typeof state.runId === 'string' && state.runId.trim() ? state.runId.trim() : fallbackRunId;
+  const rawGoal = typeof state.goal === 'string' ? state.goal : '';
+  const goal = rawGoal.replace(/\s+/g, ' ').trim().slice(0, 160);
+  const status = typeof state.status === 'string' && state.status.trim() ? state.status.trim() : 'unknown';
+  const usageObj = state.usage && typeof state.usage === 'object' && !Array.isArray(state.usage)
+    ? state.usage as Record<string, unknown>
+    : undefined;
+  const stateTokens = typeof usageObj?.totalTokens === 'number' && Number.isFinite(usageObj.totalTokens)
+    ? usageObj.totalTokens
+    : 0;
+  const totalTokens = Math.max(stateTokens, ledgerTokens);
+  const minionCount = Array.isArray(state.minions) ? state.minions.length : 0;
+  let previewSource: string | undefined;
+  if (typeof state.output === 'string' && state.output.trim()) {
+    previewSource = state.output;
+  } else if (Array.isArray(state.userMessages) && state.userMessages.length > 0) {
+    const lastMsg = state.userMessages[state.userMessages.length - 1] as Record<string, unknown> | undefined;
+    if (typeof lastMsg?.content === 'string' && lastMsg.content.trim()) previewSource = lastMsg.content;
+  } else if (typeof state.question === 'string' && state.question.trim()) {
+    previewSource = state.question;
+  }
+  const lastPreview = previewSource ? previewSource.replace(/\s+/g, ' ').trim().slice(0, 160) : undefined;
+  return {
+    runId,
+    goal,
+    status,
+    createdAt,
+    updatedAt: new Date().toISOString(),
+    totalTokens,
+    minionCount,
+    ...(lastPreview ? { lastPreview } : {}),
+  };
+}
+
+function atomicWriteSync(target: string, body: string): void {
+  const tmp = `${target}.tmp`;
+  writeFileSync(tmp, body, 'utf8');
+  try {
+    renameSync(tmp, target);
+  } catch (renameError) {
+    const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      writeFileSync(target, body, 'utf8');
+    } else {
+      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
+      throw renameError;
+    }
+  }
+}
+
+async function atomicWriteAsync(target: string, body: string): Promise<void> {
+  const tmp = `${target}.tmp`;
+  await writeFile(tmp, body, 'utf8');
+  try {
+    await rename(tmp, target);
+  } catch (renameError) {
+    const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
+    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+      await rm(tmp, { force: true }).catch(() => {});
+      await writeFile(target, body, 'utf8');
+    } else {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw renameError;
+    }
+  }
+}
+
+/** Buffered non-blocking JSONL event writer + compact atomic state/meta persistence. One instance = one run directory. */
 export class FileTelemetry implements Telemetry {
   private readonly started = Date.now();
+  private readonly createdAt = new Date(this.started).toISOString();
   private active = new Set<string>();
+  private inflightRequests = new Set<string>();
+  private anonInflight = 0;
   private prices: Record<string, PriceConfig>;
   private readonly runId?: string;
   private readonly priorUsage?: Usage;
   private priorElapsedMs = 0;
   private readonly onPersistState?: (state: JsonObject) => void;
+  private readonly syncEvents: boolean;
+  private pendingEventLines: string[] = [];
+  private eventFlushScheduled = false;
+  private eventWriteChain: Promise<void> = Promise.resolve();
+  private eventsFileInitialized = false;
   private asyncPersistChain: Promise<void> = Promise.resolve();
   private costAcc = 0;
   private savedCacheAcc = 0;
@@ -112,7 +208,7 @@ export class FileTelemetry implements Telemetry {
   private unpricedUsageEvents = 0;
   private unpricedCacheEvents = 0;
   private readonly ledger: LedgerSummary = {
-    elapsedMs: 0, modelMs: 0, toolMs: 0, maxConcurrent: 0, turns: 0,
+    elapsedMs: 0, modelMs: 0, toolMs: 0, maxConcurrent: 0, peakActiveMinions: 0, peakInflightRequests: 0, turns: 0,
     modelRequests: 0, failedModelRequests: 0, modelRetries: 0, requestsByMinion: {}, requestsByModel: {}, requestBytes: 0,
     toolCalls: 0, toolsSkipped: 0, errors: 0, restores: 0, completed: false,
     usage: zero(), byMinion: {}, byModel: {}, promptCharacters: 0, toolDescriptionCharacters: 0,
@@ -121,6 +217,7 @@ export class FileTelemetry implements Telemetry {
   constructor(readonly directory: string, prices: Record<string, PriceConfig> = {}, private readonly observer?: (event: RuntimeEvent) => void, options: FileTelemetryOptions = {}) {
     this.prices = { ...prices };
     this.runId = options.runId;
+    this.syncEvents = options.syncEvents === true;
     if (options.seedSummary) this.applySeedSummary(options.seedSummary);
     if (options.priorUsage && options.priorUsage.totalTokens > 0) {
       this.priorUsage = structuredClone(options.priorUsage);
@@ -145,6 +242,8 @@ export class FileTelemetry implements Telemetry {
     this.ledger.modelMs = seed.modelMs ?? 0;
     this.ledger.toolMs = seed.toolMs ?? 0;
     this.ledger.maxConcurrent = seed.maxConcurrent ?? 0;
+    this.ledger.peakActiveMinions = seed.peakActiveMinions ?? seed.maxConcurrent ?? 0;
+    this.ledger.peakInflightRequests = seed.peakInflightRequests ?? 0;
     this.ledger.turns = seed.turns ?? 0;
     this.ledger.modelRequests = seed.modelRequests ?? 0;
     this.ledger.failedModelRequests = seed.failedModelRequests ?? 0;
@@ -173,15 +272,83 @@ export class FileTelemetry implements Telemetry {
   setPrices(prices: Record<string, PriceConfig>): void {
     this.prices = { ...prices };
   }
+  private trackInflight(event: RuntimeEvent): void {
+    const type = event.type;
+    const reqId = typeof event.data?.requestId === 'string' && event.data.requestId.trim()
+      ? event.data.requestId.trim()
+      : undefined;
+    if (type === 'model.start') {
+      if (reqId) this.inflightRequests.add(reqId);
+      else this.anonInflight++;
+      const total = this.inflightRequests.size + this.anonInflight;
+      this.ledger.peakInflightRequests = Math.max(this.ledger.peakInflightRequests, total);
+      return;
+    }
+    if (type === 'model.queued') {
+      if (reqId) this.inflightRequests.delete(reqId);
+      else if (this.anonInflight > 0) this.anonInflight--;
+      return;
+    }
+    if (/model\.(end|ended|complete|completed|response|error)$/.test(type)) {
+      const hadKey = reqId ? this.inflightRequests.delete(reqId) : false;
+      if (!hadKey && !reqId && this.anonInflight > 0) this.anonInflight--;
+      // If a non-streaming adapter emitted complete/error without a preceding model.start, still count peak >= 1.
+      if (this.ledger.peakInflightRequests === 0) this.ledger.peakInflightRequests = 1;
+    }
+  }
+  private scheduleEventFlush(): void {
+    if (this.eventFlushScheduled) return;
+    this.eventFlushScheduled = true;
+    queueMicrotask(() => {
+      this.eventFlushScheduled = false;
+      void this.drainEventsAsync();
+    });
+  }
+  private drainEventsAsync(): Promise<void> {
+    if (!this.pendingEventLines.length) return this.eventWriteChain;
+    const chunk = this.pendingEventLines.join('');
+    this.pendingEventLines.length = 0;
+    const eventsPath = join(this.directory, 'events.jsonl');
+    const next = this.eventWriteChain.then(() => appendFile(eventsPath, chunk, 'utf8'));
+    this.eventWriteChain = next.catch(() => {});
+    return next;
+  }
+  /** Wait for all buffered JSONL events (and any queued async state/meta flushes) to settle on disk. */
+  async flush(): Promise<void> {
+    await this.drainEventsAsync();
+    await this.asyncPersistChain;
+  }
+  /** Synchronously flush any buffered JSONL events to disk (used by finish() and abrupt-exit paths). */
+  flushSync(): void {
+    if (!this.pendingEventLines.length) return;
+    const chunk = this.pendingEventLines.join('');
+    this.pendingEventLines.length = 0;
+    appendFileSync(join(this.directory, 'events.jsonl'), chunk, 'utf8');
+  }
   emit(event: RuntimeEvent): void {
     const entry = { ...(this.runId ? { runId: this.runId } : {}), ...event, timestamp: event.timestamp ?? new Date().toISOString() };
+    this.trackInflight(event);
     if (event.ephemeral === true) {
       this.observer?.(entry);
       return;
     }
-    appendFileSync(join(this.directory, 'events.jsonl'), `${JSON.stringify(entry)}\n`, 'utf8');
+    const line = `${JSON.stringify(entry)}\n`;
+    // Write the very first persisted event synchronously so events.jsonl exists immediately
+    // for callers/tests inspecting the file right after emit(), then batch all subsequent events asynchronously.
+    if (this.syncEvents || !this.eventsFileInitialized) {
+      this.eventsFileInitialized = true;
+      appendFileSync(join(this.directory, 'events.jsonl'), line, 'utf8');
+    } else {
+      this.pendingEventLines.push(line);
+      this.scheduleEventFlush();
+    }
     const type = event.type;
-    if (/turn\.(start|started)$/.test(type) || type === 'minion.wake') { this.ledger.turns++; if (event.minionId) this.active.add(event.minionId); this.ledger.maxConcurrent = Math.max(this.ledger.maxConcurrent, this.active.size); }
+    if (/turn\.(start|started)$/.test(type) || type === 'minion.wake') {
+      this.ledger.turns++;
+      if (event.minionId) this.active.add(event.minionId);
+      this.ledger.peakActiveMinions = Math.max(this.ledger.peakActiveMinions, this.active.size);
+      this.ledger.maxConcurrent = Math.max(this.ledger.maxConcurrent, this.ledger.peakActiveMinions);
+    }
     if ((/turn\.(end|ended|complete|completed|error|failed)$/.test(type) || type === 'minion.sleep') && event.minionId) this.active.delete(event.minionId);
     if (/model\.(end|ended|complete|completed|response|error)$/.test(type)) {
       this.ledger.modelMs += event.durationMs ?? 0;
@@ -243,45 +410,28 @@ export class FileTelemetry implements Telemetry {
   }
   persistState(state: JsonObject): void {
     const stamped = this.runId ? { runId: this.runId, ...state } : state;
-    const target = join(this.directory, 'state.json');
-    const tmp = `${target}.tmp`;
-    const body = `${JSON.stringify(stamped, null, 2)}\n`;
-    writeFileSync(tmp, body, 'utf8');
-    try {
-      renameSync(tmp, target);
-    } catch (renameError) {
-      const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
-      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-        writeFileSync(target, body, 'utf8');
-      } else {
-        try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-        throw renameError;
-      }
-    }
+    const stateBody = `${JSON.stringify(stamped)}\n`;
+    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.ledger.usage.totalTokens);
+    const metaBody = `${JSON.stringify(meta)}\n`;
+    atomicWriteSync(join(this.directory, 'state.json'), stateBody);
+    atomicWriteSync(join(this.directory, 'meta.json'), metaBody);
     this.onPersistState?.(stamped);
   }
-  /** Non-blocking async atomic state flush used by Runtime/CLI so large multi-minion histories never stall the event loop. */
+  /** Non-blocking async atomic state + meta.json flush used by Runtime/CLI so large histories never stall the event loop. */
   persistStateAsync(state: JsonObject): Promise<void> {
     const stamped = this.runId ? { runId: this.runId, ...state } : state;
     this.onPersistState?.(stamped);
-    const target = join(this.directory, 'state.json');
-    const tmp = `${target}.tmp`;
-    const body = `${JSON.stringify(stamped, null, 2)}\n`;
+    const stateTarget = join(this.directory, 'state.json');
+    const metaTarget = join(this.directory, 'meta.json');
+    const stateBody = `${JSON.stringify(stamped)}\n`;
+    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.ledger.usage.totalTokens);
+    const metaBody = `${JSON.stringify(meta)}\n`;
     const writeOp = async (): Promise<void> => {
-      await writeFile(tmp, body, 'utf8');
-      try {
-        await rename(tmp, target);
-      } catch (renameError) {
-        const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
-        if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-          await rm(tmp, { force: true }).catch(() => {});
-          await writeFile(target, body, 'utf8');
-        } else {
-          await rm(tmp, { force: true }).catch(() => {});
-          throw renameError;
-        }
-      }
+      await Promise.all([
+        atomicWriteAsync(stateTarget, stateBody),
+        atomicWriteAsync(metaTarget, metaBody),
+      ]);
+      await this.drainEventsAsync();
     };
     const next = this.asyncPersistChain.then(writeOp);
     this.asyncPersistChain = next.catch(() => {});
@@ -311,6 +461,7 @@ export class FileTelemetry implements Telemetry {
     });
   }
   finish(): LedgerSummary {
+    this.flushSync();
     const summary = this.summary();
     writeFileSync(join(this.directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
     return summary;

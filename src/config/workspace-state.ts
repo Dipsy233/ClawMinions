@@ -6,6 +6,7 @@ import {
   workspaceRunsDir,
   workspaceStateDir,
 } from '../shared/workspace-paths.js';
+import { removeRunIndexEntry } from './runs-index.js';
 
 const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false);
 
@@ -112,6 +113,9 @@ export async function pruneOldRuns(
     }
     await rm(full, { recursive: true, force: true }).catch(() => {});
     removed.push(name);
+  }
+  if (removed.length > 0) {
+    await removeRunIndexEntry(workspace, removed).catch(() => {});
   }
   return removed;
 }

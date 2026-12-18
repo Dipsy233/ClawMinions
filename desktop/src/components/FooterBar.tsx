@@ -4,6 +4,7 @@ import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { fmtCacheHit, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
 import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
+import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
 
 export interface FooterBarProps {
@@ -12,6 +13,7 @@ export interface FooterBarProps {
   active: boolean;
   profiles: ModelProfileInfo[];
   tauriAvailable: boolean;
+  bridgePhase?: BridgePhase;
   // Demo props
   demoStep: number;
   demoPlaying: boolean;
@@ -28,6 +30,7 @@ export function FooterBar({
   active,
   profiles,
   tauriAvailable,
+  bridgePhase,
   demoStep,
   demoPlaying,
   onSelectDemoStep,
@@ -71,6 +74,7 @@ export function FooterBar({
   }
 
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
+  const loadingConfig = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';
   const elapsedMs =
     view.status === 'idle'
       ? 0
@@ -85,11 +89,12 @@ export function FooterBar({
     <footer className="foot-bar">
       <button
         className="play-btn ft-model"
+        disabled={loadingConfig}
         onClick={() => onOpenModal('models')}
-        title={activeProfile ? `切换模型配置 · ${activeProfile.id}` : '配置模型'}
+        title={loadingConfig ? '正在载入本机模型配置…' : activeProfile ? `切换模型配置 · ${activeProfile.id}` : '配置模型'}
       >
         <Icon name="model" />
-        <span>{activeProfile ? activeProfile.id : '配置模型'}</span>
+        <span>{loadingConfig ? '载入配置…' : activeProfile ? activeProfile.id : '配置模型'}</span>
         <Icon name="up" className="ico-xs" />
       </button>
       <button className="play-btn" onClick={() => onOpenModal('runs')} title="恢复历史运行 (/resume)">
@@ -100,7 +105,6 @@ export function FooterBar({
         <span className={`ft-rate ${(rates.realtimeTps ?? 0) > 0 ? 'on' : ''}`} title={TEAM_REALTIME_TPS_HINT}>
           实时 {fmtTps(rates.realtimeTps, true)}
         </span>
-        <span className="ft-sep">·</span>
         <span className="ft-rate" title={TEAM_AVERAGE_TPS_HINT}>
           平均 {fmtTps(rates.averageTps)}
         </span>

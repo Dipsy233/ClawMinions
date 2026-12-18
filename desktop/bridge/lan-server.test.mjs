@@ -176,3 +176,130 @@ test('artifact boundary blocks hidden/private/traversal/oversized and symlink es
   for (const path of ['../outside.txt', '.env', '.env.local', '.git/config', 'models/key.json', 'credentials.json', 'private.key', 'C:\\Windows\\win.ini', 'big.txt']) await assert.rejects(validateArtifactPath(root, path));
   try { await symlink(join(dir, 'outside.txt'), join(root, 'linked.txt')); await assert.rejects(validateArtifactPath(root, 'linked.txt')); } catch (err) { if (err.code !== 'EPERM') throw err; }
 });
+
+test('LAN per-run stream isolates run-scoped bridge_error and broadcasts run_deleted', async t => {
+  const f = await fixture(t);
+  const paired = (await f.pair()).body;
+  const openStream = async (runId) => {
+    const abort = new AbortController();
+    const res = await fetch(`${f.base}/v1/stream?runId=${encodeURIComponent(runId)}&after=0`, {
+      headers: { Authorization: `Bearer ${paired.token}` },
+      signal: abort.signal,
+    });
+    const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+    return {
+      abort,
+      async next() {
+        while (true) {
+          while (!buf.includes('\n\n')) {
+            const { done, value } = await reader.read();
+            if (done) return null;
+            buf += dec.decode(value, { stream: true });
+          }
+          const raw = buf.slice(0, buf.indexOf('\n\n'));
+          buf = buf.slice(buf.indexOf('\n\n') + 2);
+          if (raw.startsWith(':')) continue;
+          return {
+            event: raw.match(/^event:\s*(.+)$/m)?.[1],
+            data: JSON.parse(raw.match(/^data:\s*(.+)$/m)?.[1] || 'null'),
+          };
+        }
+      },
+    };
+  };
+
+  const sA = await openStream('run-a');
+  const sB = await openStream('run-b');
+  assert.equal((await sA.next()).event, 'synced');
+  assert.equal((await sB.next()).event, 'synced');
+
+  // bridge_error scoped to run-b must ONLY go to sB, not sA
+  f.lan.publish({ type: 'bridge_error', runId: 'run-b', error: 'only-b-failed' });
+  const errB = await sB.next();
+  assert.equal(errB.data.frame.type, 'bridge_error');
+  assert.equal(errB.data.frame.runId, 'run-b');
+
+  // run_deleted is broadcast globally so clients can clear if currently viewing that run
+  f.lan.publish({ type: 'run_deleted', runId: 'run-b' });
+  const delA = await sA.next();
+  assert.equal(delA.data.frame.type, 'run_deleted');
+  assert.equal(delA.data.frame.runId, 'run-b');
+  const delB = await sB.next();
+  assert.equal(delB.data.frame.type, 'run_deleted');
+  assert.equal(delB.data.frame.runId, 'run-b');
+
+  sA.abort.abort();
+  sB.abort.abort();
+});
+
+test('LAN stream skips ephemeral/model.delta in replay ring and emits resync_required on cursor gap', async t => {
+  const f = await fixture(t);
+  const paired = (await f.pair()).body;
+
+  const openStream = async (params = '') => {
+    const abort = new AbortController();
+    const res = await fetch(f.base + `/v1/stream${params}`, {
+      headers: { Authorization: 'Bearer ' + paired.token },
+      signal: abort.signal,
+    });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    return {
+      abort,
+      async next() {
+        while (true) {
+          while (!buf.includes('\n\n')) {
+            const { done, value } = await reader.read();
+            if (done) return null;
+            buf += dec.decode(value, { stream: true });
+          }
+          const raw = buf.slice(0, buf.indexOf('\n\n'));
+          buf = buf.slice(buf.indexOf('\n\n') + 2);
+          if (raw.startsWith(':')) continue;
+          return {
+            event: raw.match(/^event:\s*(.+)$/m)?.[1],
+            data: JSON.parse(raw.match(/^data:\s*(.+)$/m)?.[1] || 'null'),
+          };
+        }
+      },
+    };
+  };
+
+  // 1. Live subscriber receives ephemeral model.delta immediately, while replay ring ignores it.
+  const live = await openStream('?runId=run-a');
+  const initialSync = await live.next();
+  assert.equal(initialSync.event, 'synced');
+  const startSeq = initialSync.data.sequence;
+
+  f.lan.publish({ type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { text: 'tok-1' } } }, 'run-a');
+  f.lan.publish({ type: 'event', runId: 'run-a', event: { type: 'message', runId: 'run-a', content: 'persisted-1' } }, 'run-a');
+
+  const liveDelta = await live.next();
+  assert.equal(liveDelta.data.frame.event.type, 'model.delta');
+  const liveMsg = await live.next();
+  assert.equal(liveMsg.data.frame.event.type, 'message');
+  assert.equal(liveMsg.data.sequence, startSeq + 1);
+  live.abort.abort();
+
+  // Replaying from startSeq must ONLY see persisted-1 (not model.delta).
+  const replay = await openStream(`?runId=run-a&since=${startSeq}`);
+  const replayed = await replay.next();
+  assert.equal(replayed.event, 'frame');
+  assert.equal(replayed.data.frame.event.type, 'message');
+  const replaySynced = await replay.next();
+  assert.equal(replaySynced.event, 'synced');
+  replay.abort.abort();
+
+  // 2. Overflow the 1000-slot ring and reconnect with stale cursor -> must emit resync_required (never silent synced).
+  for (let i = 0; i < 1005; i++) {
+    f.lan.publish({ type: 'event', runId: 'run-a', event: { type: 'message', runId: 'run-a', content: `m-${i}` } }, 'run-a');
+  }
+  const stale = await openStream(`?runId=run-a&since=${startSeq + 1}`);
+  const firstEvent = await stale.next();
+  assert.equal(firstEvent.event, 'resync_required');
+  assert.equal(firstEvent.data.runId, 'run-a');
+  assert.ok(firstEvent.data.sequence > startSeq + 1000);
+  stale.abort.abort();
+});

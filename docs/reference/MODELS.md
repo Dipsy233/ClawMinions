@@ -4,9 +4,11 @@
 
 ---
 
-## 1. `OpenAIAdapter`（别名 `MultiProtocolAdapter`）
+## 1. `OpenAIAdapter`（别名 `MultiProtocolAdapter`）与 `ConcurrencyModelAdapter`
 
 构造：`new OpenAIAdapter(models, options?)`（支持 `preflight(aliases?)`、`setModels(models, options?)`、`contextWindowTokens?(alias)`、`outputReserveTokens?(alias)`）。
+
+并发与退避装饰器（[`src/adapters/llm/concurrency-adapter.ts`](../../src/adapters/llm/concurrency-adapter.ts)）：`new ConcurrencyModelAdapter(inner, options?)` 将全局 FIFO 请求并发排队（`RequestConcurrencyQueue`）与按上游 `providerKey` 分组的 429 共享冷却退避闸（`ProviderCooldownGate`）抽离为独立可组合适配器中间件，在 CLI 组合根统一包裹默认与插件自定义适配器，并通过单点 `setMaxConcurrent()` 热更新并发上限。
 
 ### 1.1 四大原生协议与配置规则
 
@@ -32,7 +34,7 @@
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态（`acceptanceGate` 虽在签名中但由 `buildStepContext` 处理，不进 `messages[0]`）。
-   - `buildStepContext` 仅在变化时于 wire 尾部追加门禁变更、一次性 `workspaceOverview`、团队状态、容额与低预算警告；中途 `drainMessages()` 不破坏同 wake 推理签名重放边界。
+   - `buildStepContext` / `attachStepContext` 仅在 `projectHistory()` 之后附加到本次请求的临时 wire 尾消息，**严禁回写持久化 `history`**；仅在变化时追加门禁变更、一次性 `workspaceOverview`、按角色裁剪的团队状态（去瞬态 `queued` 噪声）、阈值化硬配额（`concurrencyScope === 'request'` 时不再向模型暴露底层并发队列细节）与低预算警告；中途 `drainMessages()` 不破坏同 wake 推理签名重放边界。
 2. **折叠与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存。同 wake 重复只读大结果以原调用 ID 引用精简；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。
 3. **有界只读并发 + 写屏障**：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回。每步后调 `checkpoint()`。
 4. **流式与自愈保护**：

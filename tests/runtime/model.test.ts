@@ -234,14 +234,18 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
       return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
     } }).run(ctx);
     const first = requests[1]!.find(m => m.toolCallId === 'c1')!.content!;
-    assert.equal(first, requests[2]!.find(m => m.toolCallId === 'c1')!.content);
+    const secondViewOfFirst = requests[2]!.find(m => m.toolCallId === 'c1')!.content!;
     assert.equal(first.includes(large), !(warned && truncated));
     assert.equal(first.includes('low budget'), warned);
-    const projected = JSON.parse(first.split('\n\n[Runtime status]')[0]!);
+    // Ephemeral [Runtime status] is attached only to the wire tail of each step, never baked into earlier history messages.
+    assert.equal(secondViewOfFirst.includes('[Runtime status]'), false);
+    assert.equal(first.split('\n\n[Runtime status]')[0], secondViewOfFirst);
+    const projected = JSON.parse(secondViewOfFirst);
     assert.equal(projected.exitCode, 1);
     assert.equal(projected.stderr, 'diagnostic');
     assert.ok(projected.stdout.startsWith('head') && projected.stdout.endsWith('tail'));
     assert.ok(shellResult.history!.find(m => m.toolCallId === 'c1')!.content!.includes(large));
+    assert.equal(shellResult.history!.find(m => m.toolCallId === 'c1')!.content!.includes('[Runtime status]'), false);
   }
 });
 
@@ -1370,7 +1374,11 @@ test('google-gemini protocol streams SSE chunks, strips $schema, preserves thoug
 
 test('mixed-protocol team runs anthropic-messages planner, openaichat worker, and openairesponses coordinator in one Runtime session', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-mixed-proto-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  let telemetryRef: FileTelemetry | undefined;
+  t.after(async () => {
+    await telemetryRef?.flush().catch(() => {});
+    await rm(dir, { recursive: true, force: true });
+  });
 
   const seenPaths: string[] = [];
   const server = createServer(async (req, res) => {
@@ -1491,6 +1499,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
   };
 
   const telemetry = new FileTelemetry(dir, models, undefined, { runId: 'mixed-proto-run' });
+  telemetryRef = telemetry;
   const adapter = new OpenAIAdapter(models);
   const orgCaps = createOrgCapabilities();
   const runtime = new Runtime({
@@ -1785,7 +1794,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
   assert.doesNotMatch(systems[0]!, /Workspace layout:/, 'workspaceOverview must not pollute messages[0]');
   assert.match(tails[0]!, /Workspace layout: src\/, tests\/, package\.json/, 'step 0 tail receives one-shot workspaceOverview');
   assert.doesNotMatch(tails[1]!, /Workspace layout:/, 'workspaceOverview must not repeat on step 1');
-  assert.match(tails[1]!, /Acceptance gate \(verified automatically on org\.complete\): command="npm test"/, 'mid-wake gate change attaches append-only at tail');
+  assert.match(tails[1]!, /Acceptance gate \(verified automatically before final delivery\): command="npm test"/, 'mid-wake gate change attaches append-only at tail');
   assert.doesNotMatch(tails[2]!, /Acceptance gate/, 'unchanged gate must not repeat on step 2');
 
   // 2. Mid-wake user notice immediately after a tool message must NOT strip earlier in-wake reasoning_content.

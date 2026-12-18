@@ -192,6 +192,13 @@ class DesktopTransport {
     return this.rpc<RunSnapshotPayload>('getRunSnapshot', { runId });
   }
 
+  subscribeRun(runId: string | null, sinceSeq?: number) {
+    return this.rpc<{ ok: boolean; runId: string | null; resyncRequired?: boolean }>('subscribeRun', {
+      runId,
+      ...(typeof sinceSeq === 'number' && Number.isFinite(sinceSeq) ? { sinceSeq } : {}),
+    });
+  }
+
   startGoal(goal: string, options: { detached?: boolean } = {}) {
     return this.rpc<{ ok: boolean; runId?: string; runDir?: string }>('startGoal', {
       goal,
@@ -321,8 +328,11 @@ class DesktopTransport {
     });
   }
 
-  exportTraceReport(outputPath?: string) {
-    return this.rpc<{ path: string }>('exportTraceReport', outputPath ? { outputPath } : {});
+  exportTraceReport(outputPath?: string, runId?: string) {
+    return this.rpc<{ path: string }>('exportTraceReport', {
+      ...(outputPath ? { outputPath } : {}),
+      ...(runId ? { runId } : {}),
+    });
   }
 
   getFileDiff(path: string) {

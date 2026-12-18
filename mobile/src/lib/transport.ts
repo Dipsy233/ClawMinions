@@ -63,6 +63,7 @@ export interface OpenRunStreamOptions {
   signal: AbortSignal;
   onFrame: (frame: LanFrame, sequence?: number) => void;
   onSynced?: (info: { sequence: number; runId?: string | null }) => void;
+  onResyncRequired?: (info: { sequence: number; runId?: string | null }) => void;
 }
 
 export class LanTransport {
@@ -160,7 +161,7 @@ export class LanTransport {
   }
 
   async openStream(options: OpenRunStreamOptions): Promise<void> {
-    const { runId, since, signal, onFrame, onSynced } = options;
+    const { runId, since, signal, onFrame, onSynced, onResyncRequired } = options;
     const controller = new AbortController();
     const abort = () => controller.abort();
     signal.addEventListener('abort', abort, { once: true });
@@ -207,6 +208,10 @@ export class LanTransport {
             const synced = JSON.parse(data);
             if (!Number.isSafeInteger(synced?.sequence) || synced.sequence < 0) throw new LanError('实时同步标记格式错误', 'PROTOCOL');
             onSynced?.({ sequence: synced.sequence, runId: synced.runId ?? null });
+          } else if (event === 'resync_required') {
+            const info = JSON.parse(data);
+            if (!Number.isSafeInteger(info?.sequence) || info.sequence < 0) throw new LanError('实时重同步标记格式错误', 'PROTOCOL');
+            onResyncRequired?.({ sequence: info.sequence, runId: info.runId ?? null });
           } else if (event === 'frame' || !event) {
             const parsed = JSON.parse(data);
             const unwrapped = parsed && typeof parsed === 'object' && 'frame' in parsed ? parsed.frame : parsed;

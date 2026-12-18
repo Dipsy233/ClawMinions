@@ -94,9 +94,9 @@ export interface CliRuntimeBridge {
   /** Optional free-form UI personalization block from claw.config.json ("ui"). */
   readonly uiConfig?: Record<string, unknown>;
   /** Subscribe to live RuntimeEvents (returns an unsubscribe function). */
-  onEvent(listener: (event: RuntimeEvent & { runId?: string }) => void): () => void;
+  onEvent(listener: (event: RuntimeEvent & { runId?: string; seq?: number }) => void): () => void;
   /** Subscribe to live RuntimeEvents across ALL live sessions regardless of active UI focus. */
-  onRunEvent?(listener: (event: RuntimeEvent & { runId?: string }) => void): () => void;
+  onRunEvent?(listener: (event: RuntimeEvent & { runId?: string; seq?: number }) => void): () => void;
   /** Subscribe to in-memory persisted state snapshots (returns an unsubscribe function). */
   onState(listener: (state: Record<string, unknown>) => void): () => void;
   /** Subscribe to persisted state snapshots across ALL live sessions, tagged with runId. */
@@ -106,9 +106,12 @@ export interface CliRuntimeBridge {
     runId: string;
     runDir: string;
     state?: Record<string, unknown>;
-    events: Array<RuntimeEvent & { runId?: string }>;
+    events: Array<RuntimeEvent & { runId?: string; seq?: number }>;
+    lastSeq: number;
     running: boolean;
   }>;
+  /** Return buffered live events with `seq > sinceSeq` without disk I/O, or `undefined` when unavailable / truncated. */
+  getRunEventsSince?(runIdOrDir: string, sinceSeq: number): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
   replyQuestion(answer: string, runId?: string): Promise<void>;
   /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
@@ -132,7 +135,7 @@ export interface CliRuntimeBridge {
   /** Subscribe to changes in the list of background/active running session runIds. */
   onActiveRunsChange?(listener: (runIds: string[]) => void): () => void;
   /** Return in-memory buffered events if `runIdOrDir` is a live session (avoids disk replay). */
-  getSessionReplayEvents?(runIdOrDir: string): Array<RuntimeEvent & { runId?: string }> | undefined;
+  getSessionReplayEvents?(runIdOrDir: string): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
   /** Stop and remove a specific session (by runId or directory) from memory, e.g. before deleting its run folder. */
   stopSession?(runIdOrDir: string, reason?: string): Promise<boolean>;
   /** Inspect discovered model profiles for `/model`. */
@@ -147,14 +150,16 @@ export interface CliRuntimeBridge {
   updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean }): Promise<ClawLimitsConfig>;
   /** Inspect discovered plugins, MCP servers, skills, and warnings (`/plugins`, `/mcp`, `/skills`). */
   getResourceStatus?(): ResourceStatusSummary;
+  /** Subscribe to background resource status updates (e.g. deferred MCP server initialization). */
+  onResourcesChange?(listener: (resources: ResourceStatusSummary) => void): () => void;
   /** Enable or disable a discovered plugin, MCP server, or skill and persist to `settings.json`. */
   toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean): Promise<boolean>;
   /** Re-scan `~/.clawminions` and `<workspace>/.clawminions` (`/reload`). */
   reloadResources?(): Promise<ResourceStatusSummary>;
   /** Expand `/skill:<name> [task]` into a full skill-guided prompt. */
   expandSkillCommand?(skillName: string, taskText?: string): Promise<string>;
-  /** Export trace swimlane HTML report for the active/latest run (`/trace`). */
-  exportTraceReport?(outputPath?: string): Promise<string>;
+  /** Export trace swimlane HTML report for the specified run (or active/latest run when omitted) (`/trace`). */
+  exportTraceReport?(outputPath?: string, runId?: string): Promise<string>;
   /** Custom slash commands registered by loaded plugins. */
   listPluginCommands?(): ReadonlyArray<PluginSlashCommand>;
   /** Execute a plugin-registered slash command. */

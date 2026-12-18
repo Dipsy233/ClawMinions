@@ -33,6 +33,14 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
     execute,
   });
   const string = { type: 'string' };
+  const actorLabeler = (ctx: CapabilityContext): ((id: string) => string) => (id: string) => {
+    try {
+      const member = ctx.runtime?.get?.(id);
+      return member && member.id === id && member.name ? member.name : id;
+    } catch {
+      return id;
+    }
+  };
   const positive = { type: 'integer', minimum: 1 };
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
@@ -81,7 +89,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         const currentDigest = await computeFileDigest(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
           ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
-        }, currentDigest);
+        }, currentDigest, actorLabeler(ctx));
         await mkdir(path.dirname(file), { recursive: true });
         await atomicWriteUtf8(file, content, ctx.signal);
         const nextDigest = createHash('sha256').update(content, 'utf8').digest('hex');
@@ -175,7 +183,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         const currentDigest = await computeFileDigest(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
           ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
-        }, currentDigest);
+        }, currentDigest, actorLabeler(ctx));
         if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }

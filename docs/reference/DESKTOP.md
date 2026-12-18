@@ -21,7 +21,8 @@ Node 桥接 (desktop/bridge/server.mjs)
 - **前端不直接跑 Agent**。它通过 Tauri IPC 调用 Rust，Rust 拉起 Node 子进程，Node 侧挂载一个自定义 `CliTuiHost` 到 `main()` 的待命模式上。
 - `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
 - **stdout 专用于 NDJSON**。`server.mjs` 顶部把 `console.log`/`console.info` 重定向到 stderr，避免污染协议帧。
-- **`server.mjs` 的 `switch` 是 RPC 的唯一事实来源**（`ping`/`startGoal`/`switchSessionToRun`/`saveModelProfile`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等）。新增能力必须同时改三处：`server.mjs` 的 case、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
+- **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责 NDJSON 协议入口与 RPC 路由（`ping`/`startGoal`/`subscribeRun`/`getRunSnapshot`/`switchSessionToRun`/`saveModelProfile`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等），工作区文件与 Git 操作拆入 `workspace-files.mjs`，LAN 脱敏投影与按 `runId` 隔离的 `ArtifactRegistry` 拆入 `lan-projector.mjs`，远端模型拉取拆入 `remote-models.mjs`；模型配置 CRUD 复用 `src/config/profiles.ts`（`ProfileStore`）。新增 RPC 能力必须同时改三处：`server.mjs` 的 case、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
+- **两阶段 Fast Ready 与按需流订阅**：桌面桥接以 `deferMcp: true` 启动并异步拉取 `git status`，首帧 `ready` 不被外部 MCP/Git 阻塞，就绪后分别经 `models_updated` / `git_updated` 增量推送。前端通过 `subscribeRun({ runId, sinceSeq })` 声明当前聚焦会话（空画布传 `null`），桥接仅转发当前订阅会话的 `event`/`state` 与按 `runId` 隔离的 `bridge_error`（删除会话发 `run_deleted`），并基于 `sinceSeq` 补发采样间隙增量事件。LAN `/v1/stream` 跳过 `ephemeral`/`model.delta` 写入回放 `ring`，游标溢出时显式下发 `event: resync_required`。
 
 ---
 
@@ -33,7 +34,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `server.mjs` 对齐） |
 | 传输 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC；退出、IPC 发送失败时立即拒绝待处理请求 |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts) | `RunView` → IM 会话/消息列表的投影（房间划分、未读数、消息合并） |
-| 静态资源 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、免 Key 演示数据 |
+| 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
 | 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-tui/i18n/words`） |
 | 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
 
@@ -43,7 +44,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
 | 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`、`ChatComposer`、`SessionRail`、`CollapsibleTrace` |
-| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`AboutModal`（版本信息与更新检测）、`Modals`、`FormSelects` |
+| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`BrandLogo`、`Icons`、`MarkdownText` |
 
@@ -64,7 +65,7 @@ Node 桥接 (desktop/bridge/server.mjs)
 
 **上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
-**重连契约**：`lib/bridgeSession.ts` 在断连或开始切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后先通过 `switchSessionToRun` 恢复原会话。会话快照到达（缺快照明确失败）且恢复 RPC 成功后才开放发送；同工作区切换会话期间同样关闭门禁；失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
+**连接状态机与重连契约**：`lib/bridgeSession.ts` 通过显式 `BridgePhase`（`booting` / `ready` / `switching_workspace` / `reconnecting` / `error`）区分连接加载态与业务空配置态，未到 `ready` 时绝不触发“缺模型配置 / 0 条历史”的空态引导，避免冷启动闪屏。断连或切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后通过 `getRunSnapshot` + `subscribeRun(runId, lastSeq)` 恢复原会话并补齐增量事件，严格按 `activeRunId` 隔离后台会话帧（空画布绝不被后台 `state`/`events_batch` 强切焦点）。失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
 
 ### 工作台状态与性能边界
 

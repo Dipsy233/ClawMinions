@@ -51,26 +51,42 @@ export function stringList(raw: unknown, label: string): string[] {
   return raw.map(v => (v as string).trim());
 }
 
+export interface CompactMemberOptions {
+  /** Optional map/resolver turning internal minion IDs into AI-facing handles. */
+  formatActor?: (id: string) => string;
+  /** Optional caller ID; when set, raw `lastError` is only exposed for self or direct children. */
+  viewerId?: string;
+}
+
 /**
  * Tool results are re-sent with every later request of the caller, so they stay compact:
  * no history and no instructions unless one member is requested explicitly.
  */
-export function compactMember(member: Minion): JsonObject {
+export function compactMember(member: Minion, options: CompactMemberOptions = {}): JsonObject {
+  const format = (id: string): string => (id === 'user' || id === 'system' ? id : (options.formatActor?.(id) ?? id));
   const delegable = member.capabilities.filter(grant => grant.delegable).map(grant => grant.name);
+  const canSeeError = !options.viewerId || member.id === options.viewerId || member.parentId === options.viewerId;
+  const contacts = (member.contacts ?? []).map(format);
   return {
     id: member.id, name: member.name, model: member.model,
     ...(member.brief ? { hasBrief: true } : {}),
     ...(member.writablePaths?.length ? { writablePaths: member.writablePaths } : {}),
     status: member.status,
-    ...(member.parentId ? { parentId: member.parentId } : {}),
+    ...(member.parentId ? { manager: format(member.parentId) } : {}),
     capabilities: member.capabilities.map(grant => grant.name),
     ...(delegable.length ? { delegable } : {}),
-    contacts: member.contacts ?? [],
+    contacts,
     ...(member.note ? { note: clip(member.note, 160) } : {}),
-    ...(member.lastError ? { lastError: clip(member.lastError, 300) } : {}),
+    ...(member.lastError
+      ? (canSeeError ? { lastError: clip(member.lastError, 160) } : { needsAttention: true })
+      : {}),
   };
 }
-export const undeliveredView = (message: Message): JsonObject => ({ id: message.id, from: message.from, content: clip(message.content, 2000) });
+export const undeliveredView = (message: Message, formatActor?: (id: string) => string): JsonObject => ({
+  id: message.id,
+  from: message.from === 'user' || message.from === 'system' ? message.from : (formatActor?.(message.from) ?? message.from),
+  content: clip(message.content, 2000),
+});
 
 /**
  * All organizational actions are ordinary registered capabilities. Snapshot tools are included
@@ -96,13 +112,35 @@ export function createOrgCapabilities(
     ...(readOnly ? { readOnly: true } : {}),
     execute,
   });
+  const handleFormatter = (ctx: CapabilityContext): ((id: string) => string) => {
+    const names = new Map(ctx.runtime.list().map(m => [m.id, m.name]));
+    return (id: string) => (id === 'user' || id === 'system' ? id : (names.get(id) ?? id));
+  };
+  const pickMemberRef = (args: JsonObject, primary: string, legacy: string): string => {
+    const rawPrimary = args[primary];
+    if (typeof rawPrimary === 'string' && rawPrimary.trim()) return rawPrimary.trim();
+    const rawLegacy = args[legacy];
+    if (typeof rawLegacy === 'string' && rawLegacy.trim()) return rawLegacy.trim();
+    throw new Error(`${primary} (or ${legacy}) must be a nonempty string`);
+  };
   const org = [
-    tool('members', 'list', 'List team members (compact summary; pass id or unique name for full spec).', schema({ id: text }), async (args, ctx) => {
-      if (typeof args.id === 'string' && args.id.trim()) {
-        const { history: _history, compact: _compact, ...member } = ctx.runtime.get(args.id);
-        return member;
+    tool('members', 'list', 'List team members (compact summary; pass member name for full spec).', schema({ member: text, id: text }), async (args, ctx) => {
+      const formatActor = handleFormatter(ctx);
+      const ref = (typeof args.member === 'string' && args.member.trim())
+        ? args.member.trim()
+        : (typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined);
+      if (ref) {
+        const { history: _history, compact: _compact, ...member } = ctx.runtime.get(ref);
+        const canSeeError = member.id === ctx.minionId || member.parentId === ctx.minionId;
+        const { lastError, ...rest } = member;
+        return {
+          ...rest,
+          ...(member.parentId ? { manager: formatActor(member.parentId) } : {}),
+          contacts: (member.contacts ?? []).map(formatActor),
+          ...(lastError ? (canSeeError ? { lastError: clip(lastError, 300) } : { needsAttention: true }) : {}),
+        };
       }
-      return ctx.runtime.list().map(compactMember);
+      return ctx.runtime.list().map(m => compactMember(m, { formatActor, viewerId: ctx.minionId }));
     }, true),
     tool('spawn', 'spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
@@ -115,7 +153,8 @@ export function createOrgCapabilities(
         ...(stepBack ? { stepBack: true } : {}),
         ...(tracker && slices.length ? { onCreated: (id: string) => recordSeeds(tracker, id, slices) } : {}),
       });
-      const view = compactMember(spawned);
+      const formatActor = handleFormatter(ctx);
+      const view = compactMember(spawned, { formatActor, viewerId: ctx.minionId });
       return stepBack ? { ...view, steppingBack: true } : view;
     }),
     tool('spawn_team', 'spawn_team', 'Atomically create peers. Specify sharedCapabilities once and only additional capabilities per member, or use per-member lists alone.', spawnTeamSchema, async (args, ctx) => {
@@ -157,16 +196,17 @@ export function createOrgCapabilities(
         ...(teamBrief ? { brief: teamBrief } : {}),
         ...(tracker ? { onCreated: (id: string, i: number) => recordSeeds(tracker, id, seededByIndex[i]!) } : {}),
       });
+      const formatActor = handleFormatter(ctx);
       return {
-        members: spawned.map(compactMember),
+        members: spawned.map(m => compactMember(m, { formatActor, viewerId: ctx.minionId })),
         peersLinked: linkPeers && spawned.length > 1,
         ...(teamBrief ? { briefShared: true } : {}),
         ...(stepBack ? { steppingBack: true } : {}),
       };
     }),
-    tool('configure', 'configure', 'Update a managed minion spec or waitFor dependencies. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false } }, ['targetId', 'patch']), async (args, ctx) => {
+    tool('configure', 'configure', 'Update a managed member spec or waitFor dependencies. Use addCapabilities/addWritablePaths/addContacts to expand scope without overwriting existing grants.', schema({ member: text, targetId: text, patch: { type: 'object', properties: configurePatchProperties, additionalProperties: false } }, ['patch']), async (args, ctx) => {
       if (!args.patch || typeof args.patch !== 'object' || Array.isArray(args.patch)) throw new Error('patch must be an object');
-      const targetId = string(args, 'targetId');
+      const targetId = pickMemberRef(args, 'member', 'targetId');
       const rawPatch = args.patch as Record<string, unknown>;
       const cleanedPatch: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(rawPatch)) {
@@ -223,23 +263,25 @@ export function createOrgCapabilities(
         ...(basePatch as Partial<MinionSpec>),
         ...(basePatch.capabilities !== undefined ? { capabilities: normalizeGrants(basePatch.capabilities) } : {}),
       };
-      return compactMember(await ctx.runtime.configure(ctx.minionId, targetId, patch));
+      const updated = await ctx.runtime.configure(ctx.minionId, targetId, patch);
+      return compactMember(updated, { formatActor: handleFormatter(ctx), viewerId: ctx.minionId });
     }),
-    tool('retire', 'retire', 'Retire a managed minion (and descendants if recursive:true), returning unfinished messages.', schema({ targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }, ['targetId']), async (args, ctx) => {
+    tool('retire', 'retire', 'Retire a managed member (and descendants if recursive:true), returning unfinished messages.', schema({ member: text, targetId: text, recursive: { type: 'boolean', description: 'If true, also retire all live descendants.' } }), async (args, ctx) => {
       const recursive = args.recursive === true;
+      const formatActor = handleFormatter(ctx);
       const { undelivered, inProgress, retiredIds } = await ctx.runtime.retire(
         ctx.minionId,
-        string(args, 'targetId'),
+        pickMemberRef(args, 'member', 'targetId'),
         recursive ? { recursive: true } : undefined,
       );
       return {
         retired: true,
         ...(recursive && retiredIds ? { retiredIds } : {}),
-        ...(inProgress.length ? { inProgress: inProgress.map(undeliveredView) } : {}),
-        ...(undelivered.length ? { undelivered: undelivered.map(undeliveredView) } : {}),
+        ...(inProgress.length ? { inProgress: inProgress.map(m => undeliveredView(m, formatActor)) } : {}),
+        ...(undelivered.length ? { undelivered: undelivered.map(m => undeliveredView(m, formatActor)) } : {}),
       };
     }),
-    tool('connect', 'connect', 'Connect two live minions (or a managed minion and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
+    tool('connect', 'connect', 'Connect two live members (or a managed member and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
     tool('send', 'send', 'Send a message to connected peer(s) or "user" (set yield:true to sleep immediately).', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
       content: text,
@@ -292,15 +334,17 @@ export function createOrgCapabilities(
       }
       return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
     }),
-    tool('wait', 'wait', 'Collect unread final replies and sleep until minionIds (default: direct children) settle ("all" or "any").', schema({ minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
+    tool('wait', 'wait', 'Collect unread final replies and sleep until members (default: direct children) settle ("all" or "any").', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
-      if (typeof args.minionIds === 'string' && args.minionIds.trim()) {
-        ids = [args.minionIds.trim()];
-      } else if (args.minionIds !== undefined && args.minionIds !== null) {
-        if (!Array.isArray(args.minionIds) || args.minionIds.some(id => typeof id !== 'string' || !id.trim())) {
-          throw new Error('minionIds must be an array of nonempty strings');
+      const rawTargets = args.members !== undefined && args.members !== null ? args.members : args.minionIds;
+      const targetLabel = args.members !== undefined && args.members !== null ? 'members' : 'minionIds';
+      if (typeof rawTargets === 'string' && rawTargets.trim()) {
+        ids = [rawTargets.trim()];
+      } else if (rawTargets !== undefined && rawTargets !== null) {
+        if (!Array.isArray(rawTargets) || rawTargets.some(id => typeof id !== 'string' || !id.trim())) {
+          throw new Error(`${targetLabel} must be an array of nonempty strings`);
         }
-        if (args.minionIds.length > 0) ids = args.minionIds as string[];
+        if (rawTargets.length > 0) ids = rawTargets as string[];
       }
       const rawMode = args.mode === null || args.mode === '' ? undefined : args.mode;
       const mode: WaitMode = rawMode === 'any' ? 'any' : (rawMode === undefined || rawMode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());

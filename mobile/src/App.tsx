@@ -218,6 +218,8 @@ export default function App() {
             connectionStatus={conn.status}
             defaultShowTraces={settings.defaultShowTraces}
             enterToSend={settings.enterToSend}
+            autoFollowDmTarget={settings.autoFollowDmTarget}
+            resetDirectedTargetAfterSend={settings.resetDirectedTargetAfterSend}
             onBack={() => navigate('members', 'back')}
             onSwitchRoom={handleOpenRoom}
             onOpenArtifacts={() => navigate('artifacts', 'forward')}

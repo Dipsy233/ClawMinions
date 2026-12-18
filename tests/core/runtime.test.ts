@@ -644,7 +644,7 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
           assert.ok(expanded.capabilities.includes('ext.alpha'));
           assert.ok(expanded.delegable?.includes('send'), 'addCapabilities must upgrade delegable flag');
           assert.deepEqual(expanded.writablePaths, ['src/a/', 'src/shared/']);
-          assert.ok(expanded.contacts.includes(runtime.get('peer-b').id));
+          assert.ok(expanded.contacts.includes('peer-b'));
 
           // Unrestricted peer-b remains unrestricted when addWritablePaths is called
           const stillUnrestricted = await ctx.invoke('configure', {

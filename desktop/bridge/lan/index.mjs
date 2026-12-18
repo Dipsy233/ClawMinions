@@ -64,7 +64,7 @@ export function sanitizeSessionSnapshot(frame) {
   return { type: 'session_snapshot', runId: frame.runId === '' ? '' : (stateLabel(frame.runId, 128) ?? ''), status: safeRunStatus(frame.status), members };
 }
 export function sanitizeFrame(frame) {
-  if (!frame || !['ready', 'models_updated', 'runs_updated', 'event', 'events', 'events_batch', 'session_snapshot', 'session_reset', 'background_runs', 'bridge_error'].includes(frame.type)) return null;
+  if (!frame || !['ready', 'models_updated', 'runs_updated', 'run_deleted', 'event', 'events', 'events_batch', 'session_snapshot', 'session_reset', 'background_runs', 'bridge_error'].includes(frame.type)) return null;
   if (frame.type === 'session_snapshot') return sanitizeSessionSnapshot(frame);
   return sanitize(frame);
 }
@@ -86,7 +86,7 @@ export async function validateArtifactPath(workspace, path) {
 }
 
 const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
-const GLOBAL_STREAM_TYPES = new Set(['runs_updated', 'models_updated', 'background_runs', 'bridge_error']);
+const GLOBAL_STREAM_TYPES = new Set(['runs_updated', 'models_updated', 'background_runs', 'run_deleted']);
 const SESSION_STREAM_TYPES = new Set(['event', 'events', 'events_batch', 'session_snapshot']);
 const extractFrameRunId = (frame, explicitRunId) => {
   if (typeof explicitRunId === 'string' && explicitRunId.trim()) return explicitRunId.trim();
@@ -102,17 +102,20 @@ const extractFrameRunId = (frame, explicitRunId) => {
 };
 const shouldDeliverToStream = (sub, entry) => {
   if (sub.legacy) {
-    return entry.frame.type !== 'runs_updated';
+    return entry.frame.type !== 'runs_updated' && entry.frame.type !== 'run_deleted';
   }
   const type = entry.frame.type;
   if (type === 'session_reset' || type === 'ready') return false;
+  if (type === 'bridge_error') {
+    if (entry.runId) return Boolean(sub.runId && sub.runId === entry.runId);
+    return true;
+  }
   if (GLOBAL_STREAM_TYPES.has(type)) return true;
   if (SESSION_STREAM_TYPES.has(type)) {
     return Boolean(sub.runId && entry.runId && sub.runId === entry.runId);
   }
   return false;
 };
-
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
 export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
@@ -135,13 +138,25 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     return { ...pairing };
   };
   const status = () => ({ enabled: !!server?.listening, host: address?.address, port: address?.port, addresses: address ? Object.values(networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal).map(n => `http://${n.address}:${address.port}`) : [], pairing: pairing && { ...pairing }, clients: [...clients.values()].map(({ id, name, expiresAt }) => ({ id, name, expiresAt })) });
+  const isEphemeralFrame = frame => (
+    frame?.type === 'event'
+    && (frame.event?.ephemeral === true || frame.event?.type === 'model.delta')
+  );
   const publish = (frame, targetRunId) => {
     const safe = sanitizeFrame(frame);
     if (!safe || !server?.listening) return;
     const frameRunId = extractFrameRunId(safe, targetRunId);
+    for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
+    if (isEphemeralFrame(safe)) {
+      const entry = { sequence, frame: safe, ...(frameRunId ? { runId: frameRunId } : {}) };
+      const wire = { sequence, frame: entry.frame };
+      for (const [res, sub] of streams.entries()) {
+        if (shouldDeliverToStream(sub, entry)) writeEvent(res, 'frame', wire);
+      }
+      return;
+    }
     const entry = { sequence: ++sequence, frame: safe, ...(frameRunId ? { runId: frameRunId } : {}) };
     ring.push(entry); if (ring.length > replayLimit) ring.shift();
-    for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
     const wire = { sequence: entry.sequence, frame: entry.frame };
     for (const [res, sub] of streams.entries()) {
       if (shouldDeliverToStream(sub, entry)) writeEvent(res, 'frame', wire, entry.sequence);
@@ -214,14 +229,21 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         streams.set(res, sub);
         const raw = req.headers['last-event-id'] ?? url.searchParams.get('since');
         const cursor = raw === null || raw === undefined ? NaN : Number(raw);
-        if (Number.isSafeInteger(cursor) && cursor >= (ring[0]?.sequence ?? sequence + 1) - 1 && cursor <= sequence) {
-          for (const entry of ring) {
-            if (entry.sequence > cursor && shouldDeliverToStream(sub, entry)) {
-              writeEvent(res, 'frame', { sequence: entry.sequence, frame: entry.frame }, entry.sequence);
+        const oldestSequence = ring[0]?.sequence ?? (sequence + 1);
+        const hasCursor = Number.isSafeInteger(cursor) && cursor > 0;
+        const cursorExpired = hasCursor && (cursor < oldestSequence - 1 || cursor > sequence);
+        if (cursorExpired) {
+          writeEvent(res, 'resync_required', { sequence, runId: requestedRunId });
+        } else {
+          if (Number.isSafeInteger(cursor) && cursor >= oldestSequence - 1 && cursor <= sequence) {
+            for (const entry of ring) {
+              if (entry.sequence > cursor && shouldDeliverToStream(sub, entry)) {
+                writeEvent(res, 'frame', { sequence: entry.sequence, frame: entry.frame }, entry.sequence);
+              }
             }
           }
+          writeEvent(res, 'synced', { sequence, runId: requestedRunId });
         }
-        writeEvent(res, 'synced', { sequence, runId: requestedRunId });
         res.write(': connected\n\n');
         const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
         heartbeat.unref(); res.on('close', () => { clearInterval(heartbeat); streams.delete(res); }); return;

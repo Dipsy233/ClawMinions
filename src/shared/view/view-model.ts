@@ -220,8 +220,15 @@ export interface RunView {
   };
   modelMs: number;
   toolMs: number;
+  /** Backwards-compatible peak concurrency metric (tracks `peakInflightRequests`, falling back to `peakActiveMinions` when no request events occurred). */
   peakConcurrent: number;
+  /** Peak number of concurrently awake/executing minions (`minion.wake`..`minion.sleep`). */
+  peakActiveMinions: number;
+  /** Peak number of concurrently in-flight LLM API requests (`model.start`..`model.complete`/`model.error`). */
+  peakInflightRequests: number;
   activeWakes: Record<string, number>;
+  /** Currently in-flight LLM request keys (`requestId` or fallback minion key) for computing `peakInflightRequests`. */
+  activeRequests: Record<string, number>;
   bottlenecks: BottleneckStepView[];
   cacheDrops: CacheDropView[];
   snapshots: string[];
@@ -299,7 +306,10 @@ export const initialView = (): RunView => {
     modelMs: 0,
     toolMs: 0,
     peakConcurrent: 0,
+    peakActiveMinions: 0,
+    peakInflightRequests: 0,
     activeWakes: {},
+    activeRequests: {},
     bottlenecks: [],
     cacheDrops: [],
     snapshots: [],

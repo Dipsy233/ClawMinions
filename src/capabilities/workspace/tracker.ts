@@ -141,9 +141,11 @@ export class WorkspaceTracker {
     minionId: string,
     onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
     currentDiskDigest?: string | null,
+    formatActor?: (id: string) => string,
   ): void {
     const entry = this.files.get(this.key(resolvedPath));
     if (!entry) return;
+    const displayActor = (id: string): string => formatActor?.(id) ?? id;
     if (entry.version > 0 && entry.lastWriter !== minionId) {
       const seen = entry.seenBy.get(minionId) ?? 0;
       if (seen < entry.version) {
@@ -154,7 +156,7 @@ export class WorkspaceTracker {
           actualVersion: entry.version,
         });
         throw new Error(
-          `Conflict: "${rawPath}" was modified by ${entry.lastWriter} since you last read it. Re-read it with read before editing or overwriting.`,
+          `Conflict: "${rawPath}" was modified by ${displayActor(entry.lastWriter)} since you last read it. Re-read it with read before editing or overwriting.`,
         );
       }
     }
@@ -164,6 +166,7 @@ export class WorkspaceTracker {
         const writer = entry.lastWriter && entry.lastWriter !== minionId && entry.diskDigest === currentDiskDigest
           ? entry.lastWriter
           : 'shell or external process';
+        const writerLabel = writer === 'shell or external process' ? writer : displayActor(writer);
         const expectedVer = entry.seenBy.get(minionId) ?? entry.version;
         const actualVer = Math.max(entry.version, expectedVer + 1);
         onConflict?.({
@@ -173,7 +176,7 @@ export class WorkspaceTracker {
           actualVersion: actualVer,
         });
         throw new Error(
-          `Conflict: "${rawPath}" was modified by ${writer} since you last read it. Re-read it with read before editing or overwriting.`,
+          `Conflict: "${rawPath}" was modified by ${writerLabel} since you last read it. Re-read it with read before editing or overwriting.`,
         );
       }
     }

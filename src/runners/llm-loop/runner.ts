@@ -2,7 +2,7 @@ import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
@@ -84,21 +84,26 @@ export class LlmRunner implements Runner {
       minionId: context.minion.id, model: context.minion.model, ...event,
     });
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
-    const result = (error?: string, yieldReason?: string): RunnerResult => ({
+    const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind): RunnerResult => ({
       history,
       ...(compactResult() !== undefined ? { compact: compactResult() } : {}),
       usage,
       ...(text === undefined ? {} : { text }),
       ...(error === undefined ? {} : { error }),
+      ...(error !== undefined && errorKind !== undefined ? { errorKind } : {}),
       ...(yieldReason === undefined ? {} : { yieldReason }),
     });
     if (context.signal.aborted) return result();
+    const senderLabel = (from: string): string => {
+      if (from === 'user' || from === 'system') return from;
+      return context.formatActor?.(from) ?? from;
+    };
     const appendMessages = (incoming: typeof context.messages): void => {
       for (const message of incoming) {
         history.push({
           role: 'user',
           source: { id: message.id, from: message.from },
-          content: `[Message ${message.id} from ${message.from} at ${message.timestamp}]\n${message.content}`,
+          content: `[From: ${senderLabel(message.from)}]\n${message.content}`,
         });
       }
     };
@@ -170,11 +175,13 @@ export class LlmRunner implements Runner {
         c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'wait' || c.name === 'configure' || c.name === 'retire'
         || c.name === 'org.spawn' || c.name === 'org.spawn_team' || c.name === 'org.wait' || c.name === 'org.configure' || c.name === 'org.retire',
       );
-      const hasComplete = capabilities.some(c => c.name === 'org.complete');
+      const hasDelivery = Boolean(context.minion.contacts?.includes('user'))
+        || capabilities.some(c => c.name === 'org.complete');
       const system: ChatMessage = {
         role: 'system',
         content: buildSystemPrompt({
           minion: context.minion,
+          managerName: context.managerName,
           workspace: context.workspace,
           capabilities,
           availableModels: context.availableModels,
@@ -186,7 +193,7 @@ export class LlmRunner implements Runner {
         }),
       };
       let gateUpdate: string | undefined;
-      if (hasComplete) {
+      if (hasDelivery) {
         const currentGateLine = formatAcceptanceGate(context.acceptanceGate) ?? '';
         if (refreshStatus || currentGateLine !== lastGateLine) {
           lastGateLine = currentGateLine;
@@ -229,20 +236,17 @@ export class LlmRunner implements Runner {
         },
         { step, maxSteps: this.maxSteps },
       );
-      if (stepContext && history.length > 0) {
-        const updated = attachStepContext(history, stepContext);
-        history[history.length - 1] = updated[updated.length - 1]!;
-      }
       const model = context.minion.model;
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
-      const messages = [system, ...wireHistory];
+      const wireMessages = attachStepContext(wireHistory, stepContext);
+      const messages = [system, ...wireMessages];
       const byCount = maxRequests > 0 && requests >= maxRequests;
       const canSummarize = enabled && !compactBlocked && !context.budgetStatus?.() && (this.maxSteps === 0 || step + 1 < this.maxSteps);
       if (canSummarize && (ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([system]) + textTokens(JSON.stringify(capabilities));
-        const before = fixed + messageTokens(wireHistory);
+        const before = fixed + messageTokens(wireMessages);
         const window = ctxWin ?? before;
         const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
         const plan = (forceAggressiveFold || byCount || before >= trigger) && planCompact(history, compact, window);
@@ -274,7 +278,7 @@ export class LlmRunner implements Runner {
           continue;
         }
       }
-      if (overflowError) return result(overflowError);
+      if (overflowError) return result(overflowError, undefined, 'task_blocked');
       const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const modelStarted = performance.now();
@@ -350,7 +354,12 @@ export class LlmRunner implements Runner {
           context.checkpoint?.(history, text, compactResult());
           continue;
         }
-        return result(msg);
+        const runnerErrorKind: RunnerErrorKind = (inferredKind === 'auth' || inferredKind === 'quota')
+          ? 'global_config'
+          : (inferredKind === 'context_length' || inferredKind === 'length' || (meta.status !== undefined && meta.status >= 400 && meta.status < 500 && meta.status !== 408 && meta.status !== 409 && meta.status !== 425 && meta.status !== 429))
+            ? 'task_blocked'
+            : 'transient_infra';
+        return result(msg, undefined, runnerErrorKind);
       }
       flushDelta();
       consecutiveTruncations = 0;

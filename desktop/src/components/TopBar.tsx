@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { type RunView, rootId } from '@claw-view';
 import { Icon } from './Icons';
 import { actorLabel } from '../lib/format';
+import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode } from '../types/bridge';
 
 export interface TopBarProps {
@@ -14,6 +15,7 @@ export interface TopBarProps {
   hasFiles: boolean;
   tauriAvailable: boolean;
   bridgeConnected: boolean;
+  bridgePhase: BridgePhase;
   bridgeError?: string | null;
   taskError?: string;
   onCommands: () => void;
@@ -35,6 +37,7 @@ export function TopBar({
   hasFiles,
   tauriAvailable,
   bridgeConnected,
+  bridgePhase,
   bridgeError,
   taskError,
   onCommands,
@@ -123,9 +126,15 @@ export function TopBar({
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
     statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已交付' : '执行中';
-  } else if (tauriAvailable && bridgeError) {
+  } else if (tauriAvailable && (bridgePhase.kind === 'error' || bridgeError)) {
     statusCls = 'stop';
     statusLabel = '后台服务异常';
+  } else if (tauriAvailable && bridgePhase.kind === 'switching_workspace') {
+    statusCls = 'idle';
+    statusLabel = '切换工作区…';
+  } else if (tauriAvailable && (bridgePhase.kind === 'booting' || bridgePhase.kind === 'reconnecting' || !bridgeConnected)) {
+    statusCls = 'idle';
+    statusLabel = bridgePhase.kind === 'reconnecting' ? '重连中…' : '连接中…';
   } else if (taskError) {
     statusCls = 'stop';
     statusLabel = '执行失败';
@@ -153,13 +162,17 @@ export function TopBar({
     }
   }
 
-  const crumbProject = mode === 'demo' ? 'ridgeline' : projectName || 'workspace';
+  const crumbProject = mode === 'demo'
+    ? 'ridgeline'
+    : projectName || (tauriAvailable && bridgePhase.kind !== 'ready' ? '载入工作区…' : 'workspace');
   const crumbTitle =
     mode === 'demo'
       ? '官网暗色模式与移动导航'
       : view.goal
         ? view.goal.replace(/\s+/g, ' ')
-        : '新建任务对话';
+        : tauriAvailable && bridgePhase.kind !== 'ready'
+          ? '正在连接工作台…'
+          : '新建任务对话';
 
   return (
     <header className="top-bar" data-tauri-drag-region>
@@ -167,7 +180,6 @@ export function TopBar({
         <b data-tauri-drag-region>ClawMinions</b>
         {mode === 'demo' && <span className="ver" data-tauri-drag-region>DEMO</span>}
       </div>
-
       <div className="crumb" data-tauri-drag-region>
         {mode === 'live' && tauriAvailable ? (
           <button

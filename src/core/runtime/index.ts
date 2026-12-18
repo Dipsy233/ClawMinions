@@ -16,7 +16,7 @@ import {
   computeSettlement, findIdleWaitTargets, formatSettledReplies, formatStillActive, isWaitingOnPeers, planWaitTargets,
 } from './waiting.js';
 import type {
-  AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeEvent, RuntimeLimits,
+  AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RunnerErrorKind, RuntimeEvent, RuntimeLimits,
   RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
@@ -42,6 +42,8 @@ export class Runtime implements RuntimePort {
   private readonly priorTouched = new Map<string, Set<string>>();
   /** Minions whose wake was cut by a user-question pause; nudged on resume. */
   private readonly interrupted = new Set<string>();
+  /** Tracks already-notified manager failure alerts for transient_infra/global_config deduplication. */
+  private readonly notifiedFailureKeys = new Set<string>();
   private root = '';
   private nextId = 0;
   private nextMessage = 0;
@@ -151,8 +153,9 @@ export class Runtime implements RuntimePort {
     const parent = this.authorize(actorId, 'spawn');
     if (this.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, parent);
-    const expanded = { ...spec, capabilities: this.registry.expandGrants(spec.capabilities) };
+    const expanded = { ...spec, name: spec.name.trim(), capabilities: this.registry.expandGrants(spec.capabilities) };
     this.validateSpec(expanded);
+    this.assertUniqueLiveName(expanded.name);
     this.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
     if (expanded.start !== undefined && expanded.start !== 'now' && expanded.start !== 'standby') {
       throw new Error(`Invalid start mode "${String(expanded.start)}"; expected "now" or "standby"`);
@@ -221,10 +224,11 @@ export class Runtime implements RuntimePort {
     }
     const sharedBrief = options?.brief?.trim() ? options.brief.trim() : undefined;
     const linkPeers = options?.linkPeers !== false;
-    const expandedList = specs.map(spec => ({ ...spec, capabilities: this.registry.expandGrants(spec.capabilities) }));
+    const expandedList = specs.map(spec => ({ ...spec, name: spec.name.trim(), capabilities: this.registry.expandGrants(spec.capabilities) }));
     const batchNames = new Set<string>();
     for (const item of expandedList) {
       this.validateSpec(item);
+      this.assertUniqueLiveName(item.name);
       this.registry.assertDelegable(caller.minion.capabilities, item.capabilities);
       if (item.start !== undefined && item.start !== 'now' && item.start !== 'standby') {
         throw new Error(`Invalid start mode "${String(item.start)}"; expected "now" or "standby"`);
@@ -369,9 +373,11 @@ export class Runtime implements RuntimePort {
     if (options?.gate !== undefined) this.assertCanOwnGate(actorId, actor);
     const target = this.managed(actorId, targetId);
     const resolvedId = target.minion.id;
-    const expandedPatch: Partial<MinionSpec> = patch.capabilities
-      ? { ...patch, capabilities: this.registry.expandGrants(patch.capabilities) }
-      : patch;
+    const expandedPatch: Partial<MinionSpec> = {
+      ...patch,
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.capabilities ? { capabilities: this.registry.expandGrants(patch.capabilities) } : {}),
+    };
     if (expandedPatch.capabilities) this.registry.assertDelegable(actor.minion.capabilities, expandedPatch.capabilities);
     if (expandedPatch.waitFor !== undefined) {
       if (!Array.isArray(expandedPatch.waitFor) || expandedPatch.waitFor.some(ref => typeof ref !== 'string' || !ref.trim())) {
@@ -380,6 +386,9 @@ export class Runtime implements RuntimePort {
     }
     const spec = { ...target.minion, ...expandedPatch };
     this.validateSpec(spec);
+    if (expandedPatch.name !== undefined) {
+      this.assertUniqueLiveName(expandedPatch.name, resolvedId);
+    }
     let waitActors: Actor[] | undefined;
     if (expandedPatch.waitFor !== undefined) {
       const clearingUnusedWait = expandedPatch.waitFor.length === 0 && !target.waitingFor?.size;
@@ -614,7 +623,7 @@ export class Runtime implements RuntimePort {
       const pairKey = `${fromId}->${resolvedTo}`;
       if (this.lastTouchedDigest.get(pairKey) !== touched) {
         this.lastTouchedDigest.set(pairKey, touched);
-        delivered = `${content}\n[Files touched by ${fromId}: ${touched}]`;
+        delivered = `${content}\n[Files touched by ${sender.minion.name}: ${touched}]`;
       }
     }
     this.enqueue(fromId, resolvedTo, delivered, metadata);
@@ -709,8 +718,9 @@ export class Runtime implements RuntimePort {
   }
 
   private assertCanOwnGate(actorId: string, actor: Actor): void {
-    if (!canActorOwnGate(actorId, actor, this.root)) {
-      throw new Error('Only a delegating supervisor (delegable org.complete) may set or clear the acceptance gate');
+    const hasUserContact = this.mail.connected(actorId, USER_CONTACT_ID);
+    if (!canActorOwnGate(actorId, actor, this.root, hasUserContact)) {
+      throw new Error('Only the orchestrator or a delegating supervisor with user-contact authority may set or clear the acceptance gate');
     }
   }
 
@@ -928,6 +938,7 @@ export class Runtime implements RuntimePort {
     this.reason = undefined;
     this.deadlockWakeups = 0;
     if (previousPhase === 'completed') this.userMessages = [];
+    this.notifiedFailureKeys.clear();
     const trimmedInput = input?.trim();
     if (trimmedInput) this.goal = trimmedInput;
     const replyTarget = explicitTarget ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
@@ -1016,11 +1027,11 @@ export class Runtime implements RuntimePort {
     return this.run();
   }
 
-  stop(reason = 'cancelled'): void {
+  stop(reason = 'cancelled', extra?: JsonObject): void {
     if (this.phase === 'completed' || this.phase === 'stopped') return;
     this.phase = 'stopped'; this.reason = reason;
     this.abortActive(reason);
-    this.emit({ type: 'runtime.stop', data: { reason } });
+    this.emit({ type: 'runtime.stop', data: { reason, ...(extra ?? {}) } });
     this.changed();
   }
 
@@ -1128,11 +1139,16 @@ export class Runtime implements RuntimePort {
       this.emit({ model: actor.minion.model, ...event, minionId: id });
     };
     const current = (): boolean => revision === actor.revision && actor.minion.status !== 'retired';
-    let failure: { error: string; handBack: Message[] } | undefined;
+    let failure: { error: string; handBack: Message[]; errorKind?: RunnerErrorKind } | undefined;
     try {
       const runtime = this;
       const context = {
         get minion() { return runtime.view(actor); },
+        get managerName() {
+          const parentId = actor.minion.parentId;
+          return parentId ? (runtime.actors.get(parentId)?.minion.name ?? parentId) : undefined;
+        },
+        formatActor: (actorRef: string) => runtime.handleOf(actorRef),
         messages, history: structuredClone(actor.minion.history),
         get capabilities() { return runtime.registry.definitions(actor.minion.capabilities); },
         workspace: this.options.workspace,
@@ -1236,7 +1252,7 @@ export class Runtime implements RuntimePort {
           actor.replyRecipients = undefined;
         }
         if (result.error !== undefined && !controller.signal.aborted) {
-          failure = { error: result.error, handBack: [] };
+          failure = { error: result.error, handBack: [], errorKind: result.errorKind };
         } else if (
           !controller.signal.aborted
           && id !== this.root
@@ -1245,9 +1261,11 @@ export class Runtime implements RuntimePort {
           failure = {
             error: `Wake paused (${result.yieldReason}): minion failed to make progress across consecutive steps`,
             handBack: [],
+            errorKind: 'task_blocked',
           };
         } else if (result.error === undefined) {
           delete actor.minion.lastError;
+          this.clearFailureAlertsForModel(actor.minion.model);
         }
       }
       this.emit({ type: 'minion.turn', minionId: id, model: actor.minion.model, durationMs: Date.now() - started, usage: result.usage });
@@ -1257,7 +1275,7 @@ export class Runtime implements RuntimePort {
       else if (this.isWaiting() && id !== this.askingActor && !this.askingActors.includes(id) && current()) this.mail.requeue(id, messages);
     } finally {
       if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.uncheckpointed = undefined; actor.wakeYield = undefined; }
-      if (failure) this.fail(actor, failure.error, failure.handBack);
+      if (failure) this.fail(actor, failure.error, failure.handBack, failure.errorKind);
       if (actor.minion.status !== 'retired') {
         if (!failure && !controller.signal.aborted && !actor.suspended && this.mail.pending(id) > 0) {
           const kept = this.mail.drain(id).filter(m => m.metadata?.transientNotice !== true);
@@ -1277,12 +1295,26 @@ export class Runtime implements RuntimePort {
     }
   }
 
-  /** Failed wake: keep messages (bounded), suspend the minion and tell the nearest live manager. */
-  private fail(actor: Actor, error: string, handBack: Message[]): void {
+  /** Failed wake: keep messages (bounded), suspend the minion, and route by L1/L2/L3 error class. */
+  private fail(actor: Actor, error: string, handBack: Message[], errorKind?: RunnerErrorKind): void {
     const id = actor.minion.id;
+    const handle = clip(actor.minion.name, 60);
+    const model = actor.minion.model;
     actor.minion.lastError = clip(error, 1000);
-    this.emit({ type: 'minion.error', minionId: id, data: { error, handedBack: handBack.length } });
-    if (id === this.root) { this.stop(`runner error: ${error}`); return; }
+    this.emit({
+      type: 'minion.error',
+      minionId: id,
+      model,
+      data: {
+        error,
+        handedBack: handBack.length,
+        ...(errorKind ? { errorKind } : {}),
+      },
+    });
+    if (id === this.root) {
+      this.stop(`runner error: ${error}`, errorKind ? { errorKind, model } : undefined);
+      return;
+    }
     const kept: Message[] = [];
     for (const message of handBack) {
       const attempts = (this.deliveryAttempts.get(message.id) ?? 0) + 1;
@@ -1293,8 +1325,66 @@ export class Runtime implements RuntimePort {
     if (kept.length) this.mail.requeue(id, kept);
     actor.suspended = true;
     if (this.phase !== 'running' && this.phase !== 'waiting') return;
+
+    const alternativeModels = this.validModels
+      ? [...this.validModels].filter(alias => alias !== model)
+      : [];
+    const managerId = this.manager(actor);
     const queued = kept.length ? ` ${kept.length} unprocessed message(s) stay queued for it.` : '';
-    this.enqueue('system', this.manager(actor), `Minion ${id} (${clip(actor.minion.name, 60)}) failed: ${clip(error, 600)}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`);
+
+    // L2: Global configuration fault (auth / quota). If there is no alternative model alias to fail over to,
+    // circuit-break the run directly for the user instead of flooding managers with N identical auth/quota mails.
+    if (errorKind === 'global_config') {
+      if (alternativeModels.length === 0) {
+        this.stop(`model configuration error (${model}): ${clip(error, 300)}`, { errorKind: 'global_config', model });
+        return;
+      }
+      const dedupeKey = `${managerId}|${model}|global_config`;
+      if (this.notifiedFailureKeys.has(dedupeKey)) return;
+      this.notifiedFailureKeys.add(dedupeKey);
+      this.enqueue(
+        'system',
+        managerId,
+        `Member ${handle} paused due to a model configuration/quota issue on "${model}" (${this.summarizeFailureReason(error)}). Switch its model with configure (available alternatives: ${alternativeModels.join(', ')}) or retire it.`,
+      );
+      return;
+    }
+
+    // L1: Transient upstream/transport error. Deduplicate concurrent alerts for the same (manager, model)
+    // and strip raw HTTP/stack dumps so managers do not act as manual retry scripts.
+    if (errorKind === 'transient_infra') {
+      const dedupeKey = `${managerId}|${model}|transient_infra`;
+      if (this.notifiedFailureKeys.has(dedupeKey)) return;
+      this.notifiedFailureKeys.add(dedupeKey);
+      const modelHint = alternativeModels.length
+        ? ` You can switch its model with configure (${alternativeModels.join(', ')}), message it to retry, or retire it.`
+        : ' Message it to retry when ready, or retire it if no longer needed.';
+      this.enqueue(
+        'system',
+        managerId,
+        `Member ${handle} paused after transient upstream failure on "${model}" (${this.summarizeFailureReason(error)}). Its history is kept.${queued}${modelHint}`,
+      );
+      return;
+    }
+
+    // L3: Task-level blocker (or unclassified runner/custom error) — send concise, actionable alert to direct manager.
+    const touched = this.formatTouched(id);
+    const touchedLine = touched ? `\nFiles touched: ${touched}` : '';
+    this.enqueue(
+      'system',
+      managerId,
+      `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`,
+    );
+  }
+  private summarizeFailureReason(error: string): string {
+    const firstLine = error.split(/\r?\n/)[0]?.trim() ?? error.trim();
+    return clip(firstLine, 160);
+  }
+  private clearFailureAlertsForModel(model: string): void {
+    const token = `|${model}|`;
+    for (const key of this.notifiedFailureKeys) {
+      if (key.includes(token)) this.notifiedFailureKeys.delete(key);
+    }
   }
 
   private isWaitingOnPeers(actor: Actor): boolean {
@@ -1410,7 +1500,7 @@ export class Runtime implements RuntimePort {
             data: { settledBy: [targetId], mode: failedMode },
           });
           if (this.mail.pending(waiter.minion.id) === 0 && waiter.minion.status !== 'running') {
-            this.enqueue('system', waiter.minion.id, `All waited minions settled (${targetId} is ${state}).${this.roster()}\nContinue with the next step.`);
+            this.enqueue('system', waiter.minion.id, `All waited minions settled (${this.handleOf(targetId)} is ${state}).${this.roster()}\nContinue with the next step.`);
           } else {
             if (waiter.minion.status === 'waiting') waiter.minion.status = 'queued';
             this.wakeup?.();
@@ -1420,7 +1510,7 @@ export class Runtime implements RuntimePort {
       }
       waiter.waitingFor.delete(targetId);
       if (waiter.waitMode === 'any' || waiter.waitingFor.size === 0) {
-        this.settleWaiter(waiter, `${targetId} is ${state}`);
+        this.settleWaiter(waiter, `${this.handleOf(targetId)} is ${state}`);
       }
     }
   }
@@ -1477,11 +1567,24 @@ export class Runtime implements RuntimePort {
       instructionsPreview: actor.minion.instructions.slice(0, 500),
     };
   }
+  private handleOf(id: string): string {
+    if (id === USER_CONTACT_ID || id === 'system') return id;
+    return this.actors.get(id)?.minion.name ?? id;
+  }
+  private assertUniqueLiveName(name: string, excludeId?: string): void {
+    const trimmed = name.trim();
+    for (const actor of this.actors.values()) {
+      if (actor.minion.status === 'retired' || actor.minion.id === excludeId) continue;
+      if (actor.minion.name.trim() === trimmed) {
+        throw new Error(`Minion name "${trimmed}" is already in use by a live member; choose a unique name`);
+      }
+    }
+  }
   private formatContacts(actorId: string): string {
     const contacts = this.mail.contacts(actorId).map(cid => {
       if (cid === USER_CONTACT_ID) return '"user"';
       const peer = this.actors.get(cid);
-      return peer ? `${peer.minion.name} (${cid})` : cid;
+      return peer ? peer.minion.name : cid;
     });
     return contacts.length ? ` Your contacts: ${contacts.join(', ')}.` : ' You have no connected contacts.';
   }
@@ -1495,7 +1598,7 @@ export class Runtime implements RuntimePort {
     const live = [...this.actors.values()]
       .filter(actor => actor.minion.status !== 'retired')
       .slice(0, 12)
-      .map(actor => `${actor.minion.name} (${actor.minion.id})`);
+      .map(actor => actor.minion.name);
     throw new Error(`Unknown minion: ${ref}${live.length ? `. Live members: ${live.join(', ')}` : ''}`);
   }
   private actor(ref: string): Actor {

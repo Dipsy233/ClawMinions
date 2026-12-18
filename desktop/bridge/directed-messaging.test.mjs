@@ -11,7 +11,7 @@ import { build } from '../../node_modules/esbuild/lib/main.js';
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const scratch = await mkdtemp(join(tmpdir(), 'claw-desktop-routing-'));
-test.after(() => rm(scratch, { recursive: true, force: true }));
+test.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }).catch(() => {}));
 const entry = join(scratch, 'frontend.mjs');
 await build({
   stdin: {

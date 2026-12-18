@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type ConvItem, type MemberStatus, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@desktop-lib/avatars';
-import { buildRoomFeed, type FeedEntry, memberToRoomId, resolveRoomMemberId } from '@desktop-lib/chatModel';
+import { buildRoomFeed, type FeedEntry, memberToRoomId, resolveDefaultDmTarget, resolveRoomMemberId } from '@desktop-lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText, renderPhrase } from '@desktop-lib/format';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
@@ -16,8 +16,10 @@ export interface ChatScreenProps {
   connectionStatus?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
   defaultShowTraces?: boolean;
   enterToSend?: boolean;
+  autoFollowDmTarget?: boolean;
+  resetDirectedTargetAfterSend?: boolean;
   onBack: () => void;
-  onSwitchRoom: (room: ChatRoomId) => void;
+  onSwitchRoom: (nextRoom: ChatRoomId) => void;
   onOpenArtifacts?: () => void;
   onRetryConnect?: () => void;
   onSend: (text: string, targetId?: string) => Promise<void>;
@@ -190,6 +192,8 @@ export function ChatScreen({
   connectionStatus = 'connected',
   defaultShowTraces = false,
   enterToSend = false,
+  autoFollowDmTarget = true,
+  resetDirectedTargetAfterSend = true,
   onBack,
   onSwitchRoom,
   onOpenArtifacts,
@@ -325,17 +329,21 @@ export function ChatScreen({
         await onAnswer(composed);
         setSelectedChoice('');
       } else {
+        const defaultDmTargetId = room === 'dm'
+          ? resolveDefaultDmTarget(view, autoFollowDmTarget, '')
+          : (rId ?? '');
+        const effectiveDefaultTarget = defaultDmTargetId && defaultDmTargetId !== rId ? defaultDmTargetId : undefined;
         const target = room.startsWith('member:')
           ? room.slice(7)
           : room === 'root'
             ? rId
-            : directedTarget || undefined;
+            : directedTarget || effectiveDefaultTarget;
         await onSend(composed, target);
-        setDirectedTarget('');
+        if (resetDirectedTargetAfterSend) {
+          setDirectedTarget('');
+        }
       }
       setDrafts(prev => ({ ...prev, [draftKey]: '' }));
-      stickBottom.current = true;
-      textareaRef.current?.focus();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -477,6 +485,10 @@ export function ChatScreen({
 
   const canSubmitNow =
     canSend && !sending && (Boolean(draft.trim()) || (Boolean(pendingQuestion) && Boolean(selectedChoice)));
+  const defaultDmTargetId = room === 'dm'
+    ? resolveDefaultDmTarget(view, autoFollowDmTarget, rId ?? '')
+    : (rId ?? '');
+  const defaultDmTargetLabel = defaultDmTargetId ? actorLabel(view, defaultDmTargetId) : '领队';
 
   const placeholder = pendingQuestion
     ? choices.length
@@ -484,15 +496,17 @@ export function ChatScreen({
       : '输入你的回答…'
     : !view.runId || view.status === 'idle'
       ? '输入任务目标，立即开始协作…'
-      : room === 'dm' || room === 'team'
-        ? view.status === 'running'
-          ? '发送消息给团队…'
-          : '继续追问或下达新指令…'
-        : `发消息给 ${roomTitle}…`;
+      : room === 'dm'
+        ? `回复 @${defaultDmTargetLabel}，或点选下方成员…`
+        : room === 'team'
+          ? view.status === 'running'
+            ? '发送消息给团队…'
+            : '继续追问或下达新指令…'
+          : `发消息给 ${roomTitle}…`;
 
   return (
-    <div className="page-shell chat-shell">
-      <header className="nav-bar chat-nav">
+    <div className="screen chat-screen">
+      <header className="nav-header chat-header">
         <button type="button" className="nav-icon-btn" onClick={onBack} aria-label="返回成员列表">
           <Icon name="back" />
         </button>
@@ -715,9 +729,9 @@ export function ChatScreen({
               className={`mobile-mention-chip ${!directedTarget ? 'is-on' : ''}`}
               onClick={() => setDirectedTarget('')}
             >
-              @领队 (默认)
+              @{defaultDmTargetLabel} (默认)
             </button>
-            {allMembers.filter(m => m.id !== rId).map(m => (
+            {allMembers.filter(m => m.id !== defaultDmTargetId).map(m => (
               <button
                 key={m.id}
                 type="button"
@@ -738,7 +752,7 @@ export function ChatScreen({
               !canSend
                 ? '离线 · 重连中…'
                 : directedTarget
-                  ? `单次定向发给 @${actorLabel(view, directedTarget)}（发后归位）…`
+                  ? `定向发给 @${actorLabel(view, directedTarget)}${resetDirectedTargetAfterSend ? '（发后归位）' : ''}…`
                   : placeholder
             }
             value={draft}

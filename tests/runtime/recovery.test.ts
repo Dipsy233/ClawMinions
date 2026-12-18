@@ -197,7 +197,7 @@ test('deadlock notice lists members with their last reply or error', async () =>
   });
   await runtime.start(spec('root'));
   assert.equal((await runtime.run()).status, 'completed');
-  assert.match(notice, /Members:\n- minion-1 "waiter" idle; last reply: Waiting for data\.json/);
+  assert.match(notice, /Members:\n- waiter \(idle\); last reply: Waiting for data\.json/);
 });
 
 test('LlmRunner sees budget warning on the next step within the same wake', async () => {
@@ -766,7 +766,7 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
       if (actor === 'deliverer' && n === 1) {
         delivererPrompt = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '').join('\n---\n');
         delivererTail = req.messages.at(-1)?.content ?? '';
-        assert.match(sys, /Manager: minion-0/);
+        assert.match(sys, /Manager: initial/);
         return {
           message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'org.complete', arguments: JSON.stringify({ output: 'delivered by team' }) }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -982,7 +982,7 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
       }
       if (actor === 'beta') {
         await new Promise(resolve => setTimeout(resolve, 15));
-        assert.match(sys, /Manager: minion-1/);
+        assert.match(sys, /Manager: deliverer/);
         return { message: { role: 'assistant', content: 'beta finished' }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
       }
       if (actor === 'deliverer') {
@@ -1120,8 +1120,8 @@ test('living-org multi-turn continueRun resets per-goal budget, retains touchedB
   const res2 = await r2.continueRun('Pricing changed to $12/mo');
   assert.equal(res2.status, 'completed');
   assert.equal(res2.output, 'turn 2 delivered');
-  assert.match(rootSummaryOnTurn2, /minion-1 "post-writer".*files: LAUNCH_POST\.md/);
-  assert.match(rootSummaryOnTurn2, /minion-2 "faq-writer".*files: FAQ\.md/);
+  assert.match(rootSummaryOnTurn2, /post-writer \([^)]*files: LAUNCH_POST\.md/);
+  assert.match(rootSummaryOnTurn2, /faq-writer \([^)]*files: FAQ\.md/);
   assert.ok(turn2Wakes.includes('post-writer') && turn2Wakes.includes('faq-writer'));
 });
 
@@ -1146,7 +1146,7 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
       return {};
     }
     if (ctx.minion.name === 'fast-racer') {
-      assert.deepEqual(ctx.awaitedBy?.(), ['minion-3 "judge"']);
+      assert.deepEqual(ctx.awaitedBy?.(), ['judge']);
       return { text: 'Angle A solved cleanly' };
     }
     if (ctx.minion.name === 'slow-racer') {
@@ -1171,7 +1171,7 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
   assert.equal(res1.output, 'race won by fast-racer');
   assert.equal(slowAborted, true, 'completing after first racer must abort in-flight slow-racer immediately');
   assert.match(judgeWakeNotice, /Angle A solved cleanly/);
-  assert.match(judgeWakeNotice, /\[Still active: minion-2 "slow-racer"/);
+  assert.match(judgeWakeNotice, /\[Still active: slow-racer \(running\)/);
 
   // Turn 2 on hydrated org: org.configure patching contacts on judge MUST keep root<->judge connected and support re-arming waitFor!
   const order: string[] = [];
@@ -1638,8 +1638,8 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
   );
 
   // Enriched teamSummary shows peer scopes, waiting targets, and deliverer role
-  assert.match(apiTeamSummary, /"ui-owner" \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
-  assert.match(apiTeamSummary, /"verifier" \([^)]*waiting:api-owner\+ui-owner[^)]*user-contact[^)]*contact/);
+  assert.match(apiTeamSummary, /ui-owner \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
+  assert.match(apiTeamSummary, /verifier \([^)]*waiting:api-owner\+ui-owner[^)]*user-contact[^)]*contact/);
 
   // Persisted state & hydrate preserve minion.brief and crew mesh contacts
   const hydrated = Runtime.hydrate(savedState, { workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });

@@ -65,7 +65,9 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
   const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
   const spawned = await call('spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }] }) as any;
-  assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'model', 'name', 'parentId', 'status']);
+  assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'manager', 'model', 'name', 'status']);
+  assert.equal(spawned.manager, 'r');
+  assert.deepEqual(spawned.contacts, ['r']);
   assert.deepEqual(spawned.capabilities, ['send']);
   // Shorthand grants (omitted delegable or bare string) default delegable to false, and send reports recipientStatus.
   const spawnedShort = await call('spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members'] }) as any;
@@ -155,10 +157,15 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     spawnTool.execute({ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }, ctx),
     /outside workspace/i,
   );
-  // Ambiguous live name fails clearly while unique name succeeds.
-  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'a', capabilities: [] }, ctx);
+  // Live member names must be unique (retired names are released and reusable).
+  const dupFirst = await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'a', capabilities: [] }, ctx) as { id: string };
+  await assert.rejects(
+    spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: [] }, ctx),
+    /already in use by a live member/,
+  );
+  await runtime.retire(root.id, dupFirst.id);
   await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: [] }, ctx);
-  assert.throws(() => runtime.get('dup'), /Ambiguous minion name "dup"/);
+  assert.equal(runtime.get('dup').instructions, 'b');
 
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
@@ -240,9 +247,11 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     limits: { maxConcurrent: 2, maxTurns: 3, maxMinions: 2, maxTokens: 100 } });
   await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
   assert.equal((await runtime.run()).status, 'completed');
-  assert.match(tails[0]!, /1\/2 concurrent.*remaining member creations: 1.*remaining wakes: 2.*0–25% of 100/);
+  assert.match(tails[0]!, /1\/2 concurrent.*remaining member creations: 1.*remaining wakes: 2/);
+  assert.doesNotMatch(tails[0]!, /0–25% of 100/);
   assert.doesNotMatch(tails[1]!, /Team capacity/);
-  assert.match(tails[2]!, /remaining member creations: 0.*25–50% of 100/);
+  assert.match(tails[2]!, /remaining member creations: 0/);
+  assert.doesNotMatch(tails[2]!, /25–50% of 100/);
   assert.doesNotMatch(tails.join(''), /Budget critical/);
   assert.equal(systems.size, 1);
 });
@@ -343,7 +352,7 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
   const joined = rootSecondMessages.join('\n');
   assert.match(joined, /leaf-a.*\[files touched: a\.txt\]/);
   assert.match(joined, /leaf-c.*\[files touched: c\.txt\]/);
-  assert.match(joined, /leaf-b created b\n\[Files touched by minion-2: b\.txt\]/);
+  assert.match(joined, /leaf-b created b\n\[Files touched by leaf-b: b\.txt\]/);
 });
 
 test('capability bundles defer tool schemas until cap.activate or bundle:<name> delegation', async () => {

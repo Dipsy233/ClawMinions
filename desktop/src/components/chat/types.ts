@@ -28,8 +28,11 @@ export interface ChatPaneProps {
   touchedFiles: TouchedFileEntry[];
   revision: number;
   disconnected: boolean;
+  bridgePhase?: import('../../lib/bridgeSession').BridgePhase;
   bridgeError?: string | null;
   switchingSession?: boolean;
+  autoFollowDmTarget?: boolean;
+  resetDirectedTargetAfterSend?: boolean;
   fileSearch: { path: string } | null;
   onFileSearchHandled: () => void;
   workspacePath: string;

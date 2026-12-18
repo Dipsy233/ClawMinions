@@ -480,6 +480,37 @@
   font-size: 12px;
 }
 
+.standby-booting .standby-tile.is-skeleton {
+  opacity: 0.72;
+  cursor: default;
+  pointer-events: none;
+}
+
+.preferences-modal .pref-section-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mute);
+  margin-top: 4px;
+  letter-spacing: 0.02em;
+}
+
+.preferences-modal .pref-stack-row {
+  flex-wrap: wrap;
+}
+
+.preferences-modal .pref-seg,
+.preferences-modal .pref-swatches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.preferences-modal .pref-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 /* Two-line editor with toolbar. */
 #reply {
   flex: none;

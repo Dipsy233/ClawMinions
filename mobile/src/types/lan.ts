@@ -203,9 +203,9 @@ export type LanFrame =
       resources?: ResourceStatusSummary | null;
     }
   | { type: 'runs_updated'; recentRuns: RecentRun[]; runningRunIds?: string[] }
+  | { type: 'run_deleted'; runId: string }
   | { type: 'background_runs'; runningRunIds: string[] }
-  | { type: 'bridge_error'; error: string; fatal?: boolean };
-
+  | { type: 'bridge_error'; runId?: string; error: string; fatal?: boolean };
 export interface LanSnapshot { sequence: number; frames: LanFrame[] }
 export interface LanEvent { sequence: number; frame: LanFrame }
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
