@@ -3,26 +3,22 @@ import { Dialog } from './Dialog';
 import { Icon } from './Icons';
 import { BudgetModalBody } from './modals/BudgetModalBody';
 import { RunsModalBody } from './modals/RunsModalBody';
-import { ResourcesModalBody } from './modals/ResourcesModalBody';
 import { HelpModalBody } from './modals/HelpModalBody';
 import type {
   LimitsConfig,
   ModalKind,
   PluginCommandInfo,
   RecentRunSummary,
-  ResourceStatusSummary,
 } from '../types/bridge';
 
 export { BudgetModalBody } from './modals/BudgetModalBody';
 export { RunsModalBody } from './modals/RunsModalBody';
-export { ResourcesModalBody } from './modals/ResourcesModalBody';
 export { HelpModalBody } from './modals/HelpModalBody';
 
 export interface ModalsProps {
   open: ModalKind;
   recentRuns: RecentRunSummary[];
   limits: LimitsConfig;
-  resources: ResourceStatusSummary | null;
   pluginCommands: PluginCommandInfo[];
   soundEnabled: boolean;
   onToggleSound: () => void;
@@ -30,8 +26,6 @@ export interface ModalsProps {
   onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   onDeleteRun?: (runId: string, directory?: string, sessionKey?: string) => Promise<void>;
   onUpdateLimits: (patch: LimitsConfig, persist: boolean) => Promise<void>;
-  onToggleResource: (kind: 'plugin' | 'mcp' | 'skill', id: string) => Promise<void>;
-  onReloadResources: () => Promise<void>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
 }
 
@@ -39,7 +33,6 @@ export function Modals({
   open,
   recentRuns,
   limits,
-  resources,
   pluginCommands,
   soundEnabled,
   onToggleSound,
@@ -47,8 +40,6 @@ export function Modals({
   onResumeRun,
   onDeleteRun,
   onUpdateLimits,
-  onToggleResource,
-  onReloadResources,
   onRunSlashCommand,
 }: ModalsProps) {
   const [busy, setBusy] = useState(false);
@@ -68,16 +59,16 @@ export function Modals({
     setBudgetDirty(false);
   }, [open]);
 
-  if (!open || open === 'models' || open === 'about' || open === 'compact' || open === 'preferences') return null;
+  if (!open || open === 'models' || open === 'about' || open === 'compact' || open === 'preferences' || open === 'resources') {
+    return null;
+  }
 
   const title =
     open === 'runs'
       ? '历史运行 (/resume)'
       : open === 'budget'
         ? '运行与请求重试设置 (/budget)'
-        : open === 'help'
-          ? '斜杠命令清单 (/help)'
-          : '扩展、MCP 与技能 (/plugins · /mcp · /skills)';
+        : '斜杠命令清单 (/help)';
 
   return (
     <>
@@ -85,23 +76,6 @@ export function Modals({
         <div className="modal-head">
           <strong>{title}</strong>
           <span style={{ flex: 1 }} />
-          {open === 'resources' && (
-            <button
-              className="icon-btn"
-              disabled={busy}
-              onClick={async () => {
-                setBusy(true);
-                try {
-                  await onReloadResources();
-                } finally {
-                  setBusy(false);
-                }
-              }}
-            >
-              <Icon name="refresh" />
-              <span>热重载</span>
-            </button>
-          )}
           <button className="icon-btn" aria-label="关闭" disabled={busy} onClick={requestClose}>
             <Icon name="x" />
           </button>
@@ -136,13 +110,6 @@ export function Modals({
               pluginCommands={pluginCommands}
               onClose={onClose}
               onRunSlashCommand={onRunSlashCommand}
-            />
-          )}
-          {open === 'resources' && (
-            <ResourcesModalBody
-              resources={resources}
-              busy={busy}
-              onToggleResource={onToggleResource}
             />
           )}
           {error && <div className="form-err" role="alert">{error}</div>}

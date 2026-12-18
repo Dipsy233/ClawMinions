@@ -14,6 +14,9 @@ export interface FooterBarProps {
   profiles: ModelProfileInfo[];
   tauriAvailable: boolean;
   bridgePhase?: BridgePhase;
+  pluginSlots?: import('../types/bridge').PluginUiContribution[];
+  onRunPluginCommand?: (command: string, args?: string) => Promise<unknown>;
+  onNotify?: (msg: string, err?: boolean) => void;
   // Demo props
   demoStep: number;
   demoPlaying: boolean;
@@ -31,6 +34,9 @@ export function FooterBar({
   profiles,
   tauriAvailable,
   bridgePhase,
+  pluginSlots = [],
+  onRunPluginCommand,
+  onNotify,
   demoStep,
   demoPlaying,
   onSelectDemoStep,
@@ -101,6 +107,45 @@ export function FooterBar({
         <Icon name="history" />
         <span>恢复运行</span>
       </button>
+      {pluginSlots.length > 0 && onRunPluginCommand && (
+        <div className="ft-plugin-slots">
+          {pluginSlots.slice(0, 3).map((slot) => {
+            if (slot.kind === 'card') {
+              const toneClass = slot.tone && slot.tone !== 'default' ? `is-${slot.tone}` : '';
+              return (
+                <span
+                  key={`${slot.pluginId}:${slot.id}`}
+                  className={`ext-badge-pill ${toneClass}`}
+                  title={slot.description || slot.title}
+                >
+                  <span>{slot.title}</span>
+                  {slot.badge && <strong>{slot.badge}</strong>}
+                </span>
+              );
+            }
+            if (slot.kind === 'action') {
+              return (
+                <button
+                  key={`${slot.pluginId}:${slot.id}`}
+                  type="button"
+                  className="play-btn"
+                  disabled={!tauriAvailable}
+                  title={slot.description || `执行 /${slot.command}`}
+                  onClick={() => {
+                    void onRunPluginCommand(slot.command, slot.defaultArgs ?? '').catch((err) => {
+                      onNotify?.(err instanceof Error ? err.message : String(err), true);
+                    });
+                  }}
+                >
+                  <Icon name="terminal" className="ico-xs" />
+                  <span>{slot.label}</span>
+                </button>
+              );
+            }
+            return null;
+          })}
+        </div>
+      )}
       <div className="ft-right">
         <span className={`ft-rate ${(rates.realtimeTps ?? 0) > 0 ? 'on' : ''}`} title={TEAM_REALTIME_TPS_HINT}>
           实时 {fmtTps(rates.realtimeTps, true)}

@@ -1,6 +1,15 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
-import type { ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
+import type {
+  CreatePluginScaffoldOptions,
+  CreatePluginScaffoldResult,
+  ModelProfileInfo,
+  PluginConfigPayload,
+  PluginScope,
+  PluginSlashCommand,
+  ResourceStatusSummary,
+  ShellCommandResult,
+} from '../../host/index.js';
 import type { UpdateCheckResult } from '../../shared/update.js';
 import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 
@@ -43,6 +52,19 @@ export interface RunSource {
   toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean): Promise<boolean>;
   /** Reload discovered resources from disk (`/reload`). */
   reloadResources?(): Promise<ResourceStatusSummary>;
+  /** Read a plugin's configuration schema and layered values. */
+  getPluginConfig?(pluginId: string): Promise<PluginConfigPayload>;
+  /** Update a plugin's configuration layer (`global` or `project`). */
+  updatePluginConfig?(
+    pluginId: string,
+    scope: PluginScope,
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ): Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }>;
+  /** Create a new plugin scaffold in `global` or `project` scope. */
+  createPluginScaffold?(
+    options: CreatePluginScaffoldOptions,
+  ): Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }>;
   /** Expand `/skill:<name> [task]` into full skill instructions + task. */
   expandSkillCommand?(skillName: string, taskText?: string): Promise<string>;
   /** Export swimlane HTML trace report (`/trace`). */

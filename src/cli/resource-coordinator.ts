@@ -9,12 +9,14 @@ import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } fr
 import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import {
   getGlobalClawDir,
+  getProjectClawDir,
   loadClawEnvironment,
   loadCompact,
   loadLimitsFile,
   mergeLimitsConfigs,
   parseCompactConfig,
   readCompactFile,
+  readJsonOptional,
   saveLimitsPatch,
   saveSettingsPatch,
   type ClawConfig,
@@ -22,11 +24,19 @@ import {
   type DiscoveredEnvironment,
 } from '../config/index.js';
 import {
+  createPluginScaffold,
+  loadPluginConfigPayload,
   loadPluginModule,
+  normalizePluginConfigSchema,
   PluginRegistry,
+  savePluginConfigLayer,
   type ClawPlugin,
   type CliTuiHost,
+  type CreatePluginScaffoldOptions,
+  type CreatePluginScaffoldResult,
   type ModelProfileInfo,
+  type PluginConfigPayload,
+  type PluginScope,
   type ResourceStatusSummary,
 } from '../host/index.js';
 import { buildProfileList as buildProfileListView } from './profiles-view.js';
@@ -63,8 +73,6 @@ export class ResourceCoordinator {
   currentSkills: DiscoveredSkill[];
   mcpSession?: Awaited<ReturnType<typeof connectMcpCapabilities>>;
   mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }> = [];
-  pluginLoadDiagnostics: Array<{ id: string; error: string }> = [];
-
   private readonly workspace: string;
   private readonly explicitConfigPath?: string;
   private readonly snapshotMode?: string;
@@ -171,30 +179,182 @@ export class ResourceCoordinator {
     }
   };
 
+  private getPluginConfigDirs(): { globalDir?: string; projectDir?: string } {
+    if (this.discoveredEnv) {
+      return {
+        globalDir: this.discoveredEnv.globalDir,
+        projectDir: this.discoveredEnv.projectDir,
+      };
+    }
+    return {
+      globalDir: getGlobalClawDir(),
+      projectDir: getProjectClawDir(this.workspace),
+    };
+  }
+
+  private resolveLoadedSchema(
+    plugin: ClawPlugin,
+    fallbackSchema?: import('../host/index.js').PluginConfigSchema,
+  ): import('../host/index.js').PluginConfigSchema | undefined {
+    if (typeof plugin !== 'function' && plugin && typeof plugin === 'object') {
+      const declared = normalizePluginConfigSchema((plugin as unknown as Record<string, unknown>).configSchema);
+      if (declared) return declared;
+    }
+    return fallbackSchema;
+  }
+
   async loadActivePlugins(cacheBust = false): Promise<void> {
     await this.pluginRegistry.reset();
-    this.pluginLoadDiagnostics = [];
+    const dirs = this.getPluginConfigDirs();
+
     if (this.discoveredEnv) {
       for (const plug of this.discoveredEnv.plugins) {
-        if (!plug.enabled) continue;
+        if (!plug.enabled) {
+          const cfgInfo = await loadPluginConfigPayload({
+            pluginId: plug.id,
+            schema: plug.configSchema,
+            ...dirs,
+          });
+          this.pluginRegistry.recordPluginState({
+            id: plug.id,
+            name: plug.name,
+            source: plug.source,
+            enabled: false,
+            entryPath: plug.entryPath,
+            version: plug.version,
+            description: plug.description,
+            author: plug.author,
+            homepage: plug.homepage,
+            tags: plug.tags,
+            configSchema: plug.configSchema,
+            pluginConfig: cfgInfo.payload.effective,
+            hasGlobalConfig: cfgInfo.hasGlobalConfig,
+            hasProjectConfig: cfgInfo.hasProjectConfig,
+            status: 'disabled',
+          });
+          continue;
+        }
         try {
           const mod = await loadPluginModule(plug.entryPath, this.workspace, { cacheBust });
-          await this.pluginRegistry.apply(mod, this.config, this.workspace);
+          const effectiveSchema = this.resolveLoadedSchema(mod, plug.configSchema);
+          const cfgInfo = await loadPluginConfigPayload({
+            pluginId: plug.id,
+            schema: effectiveSchema,
+            ...dirs,
+          });
+          if (cfgInfo.warnings.length) {
+            this.pluginRegistry.recordPluginState({
+              id: plug.id,
+              name: plug.name,
+              source: plug.source,
+              enabled: true,
+              entryPath: plug.entryPath,
+              configSchema: effectiveSchema,
+              diagnostics: cfgInfo.warnings.map(message => ({
+                level: 'warn',
+                stage: 'config',
+                message,
+              })),
+            });
+          }
+          await this.pluginRegistry.apply(mod, this.config, this.workspace, {
+            id: plug.id,
+            name: plug.name,
+            source: plug.source,
+            enabled: true,
+            entryPath: plug.entryPath,
+            version: plug.version,
+            description: plug.description,
+            author: plug.author,
+            homepage: plug.homepage,
+            tags: plug.tags,
+            configSchema: effectiveSchema,
+            pluginConfig: cfgInfo.payload.effective,
+            hasGlobalConfig: cfgInfo.hasGlobalConfig,
+            hasProjectConfig: cfgInfo.hasProjectConfig,
+          });
         } catch (err) {
-          this.pluginLoadDiagnostics.push({ id: plug.id, error: err instanceof Error ? err.message : String(err) });
+          const errMsg = err instanceof Error ? err.message : String(err);
+          this.pluginRegistry.recordPluginState({
+            id: plug.id,
+            name: plug.name,
+            source: plug.source,
+            enabled: true,
+            entryPath: plug.entryPath,
+            version: plug.version,
+            description: plug.description,
+            author: plug.author,
+            homepage: plug.homepage,
+            tags: plug.tags,
+            configSchema: plug.configSchema,
+            status: 'error',
+            error: errMsg,
+          });
         }
       }
     }
-    for (const spec of [...(this.config.plugins ?? []), ...this.cliPluginPaths]) {
+
+    const explicitSpecs: Array<{ spec: string; source: 'config' | 'cli' }> = [
+      ...(this.config.plugins ?? []).map(spec => ({ spec, source: 'config' as const })),
+      ...this.cliPluginPaths.map(spec => ({ spec, source: 'cli' as const })),
+    ];
+    for (const { spec, source } of explicitSpecs) {
       const mod = await loadPluginModule(spec, process.cwd(), { cacheBust });
-      await this.pluginRegistry.apply(mod, this.config, this.workspace);
+      const pluginId = (typeof mod !== 'function' && mod && typeof mod === 'object' && typeof mod.id === 'string' && mod.id.trim())
+        ? mod.id.trim()
+        : (typeof mod !== 'function' && mod && typeof mod === 'object' && typeof mod.name === 'string' && mod.name.trim())
+          ? mod.name.trim()
+          : spec;
+      const effectiveSchema = this.resolveLoadedSchema(mod);
+      const cfgInfo = await loadPluginConfigPayload({
+        pluginId,
+        schema: effectiveSchema,
+        ...dirs,
+      }).catch(() => undefined);
+      await this.pluginRegistry.apply(mod, this.config, this.workspace, {
+        id: pluginId,
+        name: (typeof mod !== 'function' && mod?.name) ? mod.name : spec,
+        source,
+        enabled: true,
+        entryPath: resolve(spec),
+        configSchema: effectiveSchema,
+        ...(cfgInfo ? {
+          pluginConfig: cfgInfo.payload.effective,
+          hasGlobalConfig: cfgInfo.hasGlobalConfig,
+          hasProjectConfig: cfgInfo.hasProjectConfig,
+        } : {}),
+      });
     }
-    for (const inlinePlugin of this.inlinePlugins) {
-      await this.pluginRegistry.apply(inlinePlugin, this.config, this.workspace);
+
+    for (let i = 0; i < this.inlinePlugins.length; i++) {
+      const inlinePlugin = this.inlinePlugins[i]!;
+      const pluginId = (typeof inlinePlugin !== 'function' && inlinePlugin && typeof inlinePlugin === 'object' && typeof inlinePlugin.id === 'string' && inlinePlugin.id.trim())
+        ? inlinePlugin.id.trim()
+        : (typeof inlinePlugin !== 'function' && inlinePlugin && typeof inlinePlugin === 'object' && typeof inlinePlugin.name === 'string' && inlinePlugin.name.trim())
+          ? inlinePlugin.name.trim()
+          : `inline-${i + 1}`;
+      const effectiveSchema = this.resolveLoadedSchema(inlinePlugin);
+      const cfgInfo = await loadPluginConfigPayload({
+        pluginId,
+        schema: effectiveSchema,
+        ...dirs,
+      }).catch(() => undefined);
+      await this.pluginRegistry.apply(inlinePlugin, this.config, this.workspace, {
+        id: pluginId,
+        source: 'inline',
+        enabled: true,
+        entryPath: `<inline:${pluginId}>`,
+        configSchema: effectiveSchema,
+        ...(cfgInfo ? {
+          pluginConfig: cfgInfo.payload.effective,
+          hasGlobalConfig: cfgInfo.hasGlobalConfig,
+          hasProjectConfig: cfgInfo.hasProjectConfig,
+        } : {}),
+      });
     }
+
     if (this.tuiOverride) this.pluginRegistry.tuiHost = this.tuiOverride;
   }
-
   async notifyActiveProfileToPlugins(): Promise<void> {
     const profile = this.discoveredEnv?.activeProfile;
     if (!profile) return;
@@ -365,13 +525,11 @@ export class ResourceCoordinator {
     return buildResourceStatusView({
       discoveredEnv: this.discoveredEnv,
       explicitConfigPath: this.explicitConfigPath,
-      pluginLoadDiagnostics: this.pluginLoadDiagnostics,
-      cliPluginPaths: this.cliPluginPaths,
+      pluginDescriptors: this.pluginRegistry.listDescriptors(),
       mcpStatuses: this.mcpStatuses,
       currentSkills: this.currentSkills,
     });
   }
-
   async switchModelProfile(profileId: string, options?: { syncAllModels?: boolean }): Promise<ModelProfileInfo> {
     if (!this.discoveredEnv) throw new Error('Cannot switch model profiles when running with explicit --config');
     const target = this.discoveredEnv.profiles.find(
@@ -445,7 +603,29 @@ export class ResourceCoordinator {
     else currentDisabled.add(id);
     const arr = [...currentDisabled];
     this.discoveredEnv.settings[listKey] = arr;
-    await saveSettingsPatch(this.discoveredEnv.globalDir, { [listKey]: arr });
+
+    const { globalDir, projectDir } = this.discoveredEnv;
+    const hasDistinctProject = Boolean(projectDir && resolve(projectDir) !== resolve(globalDir));
+    if (nextEnabled && hasDistinctProject) {
+      // Remove from project settings.json as well if it was disabled there (since merged disabled lists are unioned).
+      const projectRaw = await readJsonOptional(join(projectDir, 'settings.json'));
+      const projList = Array.isArray(projectRaw?.[listKey])
+        ? (projectRaw![listKey] as unknown[]).filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim())
+        : [];
+      if (projList.includes(id)) {
+        await saveSettingsPatch(projectDir, { [listKey]: projList.filter(x => x !== id) });
+      }
+      const globalRaw = await readJsonOptional(join(globalDir, 'settings.json'));
+      const globList = Array.isArray(globalRaw?.[listKey])
+        ? (globalRaw![listKey] as unknown[]).filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim())
+        : [];
+      if (globList.includes(id)) {
+        await saveSettingsPatch(globalDir, { [listKey]: globList.filter(x => x !== id) });
+      }
+    } else {
+      await saveSettingsPatch(globalDir, { [listKey]: arr });
+    }
+
     if (kind === 'skill') {
       for (const s of this.currentSkills) {
         if (s.name === id || s.name.toLowerCase() === id.toLowerCase()) s.enabled = nextEnabled;
@@ -470,6 +650,77 @@ export class ResourceCoordinator {
     return nextEnabled;
   }
 
+  async getPluginConfig(pluginId: string): Promise<PluginConfigPayload> {
+    const cleanId = pluginId.trim();
+    if (!cleanId) throw new Error('Plugin id must not be empty');
+    const descriptor = this.pluginRegistry.getDescriptor(cleanId);
+    const discovered = this.discoveredEnv?.plugins.find(p => p.id === cleanId);
+    if (!descriptor && !discovered) {
+      throw new Error(`Unknown plugin "${cleanId}"`);
+    }
+    const schema = descriptor?.configSchema ?? discovered?.configSchema;
+    const { payload } = await loadPluginConfigPayload({
+      pluginId: cleanId,
+      schema,
+      ...this.getPluginConfigDirs(),
+    });
+    return payload;
+  }
+
+  async updatePluginConfig(
+    pluginId: string,
+    scope: PluginScope,
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ): Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }> {
+    const cleanId = pluginId.trim();
+    if (!cleanId) throw new Error('Plugin id must not be empty');
+    const descriptor = this.pluginRegistry.getDescriptor(cleanId);
+    const discovered = this.discoveredEnv?.plugins.find(p => p.id === cleanId);
+    if (!descriptor && !discovered) {
+      throw new Error(`Unknown plugin "${cleanId}"`);
+    }
+    const schema = descriptor?.configSchema ?? discovered?.configSchema;
+    const saved = await savePluginConfigLayer({
+      pluginId: cleanId,
+      scope,
+      values,
+      schema,
+      reset: options?.reset,
+      ...this.getPluginConfigDirs(),
+    });
+
+    if (descriptor?.loaded) {
+      const handledLive = await this.pluginRegistry.updatePluginConfig(cleanId, saved.payload.effective, {
+        hasGlobalConfig: saved.hasGlobalConfig,
+        hasProjectConfig: saved.hasProjectConfig,
+      });
+      if (!handledLive) {
+        await this.loadActivePlugins(true);
+        await this.notifyActiveProfileToPlugins();
+        this.syncAdapterChain();
+      }
+    } else if (descriptor) {
+      await this.pluginRegistry.updatePluginConfig(cleanId, saved.payload.effective, {
+        hasGlobalConfig: saved.hasGlobalConfig,
+        hasProjectConfig: saved.hasProjectConfig,
+      });
+    }
+
+    this.notifyResourcesChange();
+    return {
+      config: saved.payload,
+      resources: this.buildResourceStatus(),
+    };
+  }
+
+  async createPluginScaffold(
+    options: CreatePluginScaffoldOptions,
+  ): Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }> {
+    const created = await createPluginScaffold(options, this.getPluginConfigDirs());
+    const resources = await this.reloadResources();
+    return { created, resources };
+  }
   async reloadResources(): Promise<ResourceStatusSummary> {
     await loadDotEnvFile(resolve(this.workspace, '.env'));
     if (!this.explicitConfigPath) {
@@ -533,6 +784,7 @@ export class ResourceCoordinator {
     if (!found) {
       throw new Error(`Unknown plugin command "/${name}"`);
     }
+    const ownerId = found.pluginId;
     return found.execute(cmdArgs, {
       workspace: this.workspace,
       activeProfileId: this.discoveredEnv?.activeProfile?.id,
@@ -540,9 +792,9 @@ export class ResourceCoordinator {
       setLimits: this.applyLimitsPatch,
       loadLimitsFile,
       notify,
+      ...(ownerId ? { getPluginConfig: () => this.pluginRegistry.getPluginConfigValues(ownerId) } : {}),
     });
   }
-
   async shutdown(): Promise<void> {
     this.mcpConnectSeq++;
     await this.mcpConnectPromise?.catch(() => {});

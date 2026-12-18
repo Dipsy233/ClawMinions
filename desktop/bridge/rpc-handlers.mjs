@@ -872,13 +872,23 @@ export function createBridgeRpcHandler({
           break;
         case 'toggleResource': {
           if (!bridge.toggleResource) throw new Error('toggleResource unavailable');
-          const toggled = await bridge.toggleResource(
+          const rawToggle = await bridge.toggleResource(
             params.kind,
             String(params.id ?? ''),
             typeof params.enabled === 'boolean' ? params.enabled : undefined,
           );
-          broadcastModelsUpdated(toggled.resources);
-          result = toggled;
+          const nextEnabled = typeof rawToggle === 'boolean' ? rawToggle : Boolean(rawToggle?.enabled);
+          const nextResources =
+            rawToggle && typeof rawToggle === 'object' && 'resources' in rawToggle
+              ? rawToggle.resources
+              : (bridge.getResourceStatus ? bridge.getResourceStatus() : null);
+          broadcastModelsUpdated(nextResources);
+          result = {
+            kind: params.kind,
+            id: String(params.id ?? ''),
+            enabled: nextEnabled,
+            resources: nextResources,
+          };
           break;
         }
         case 'reloadResources': {
@@ -889,11 +899,81 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'runPluginCommand': {
+          if (remote) {
+            throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          }
           if (!bridge.runPluginCommand) throw new Error('runPluginCommand unavailable');
-          result = await bridge.runPluginCommand(String(params.name ?? ''), String(params.args ?? ''));
+          const notifications = [];
+          const rawRes = await bridge.runPluginCommand(
+            String(params.name ?? ''),
+            String(params.args ?? ''),
+            (msg) => {
+              if (typeof msg === 'string' && msg) notifications.push(msg);
+            },
+          );
+          if (rawRes && typeof rawRes === 'object' && !Array.isArray(rawRes)) {
+            result = {
+              output: typeof rawRes.output === 'string' ? rawRes.output : '',
+              notifications: Array.isArray(rawRes.notifications) ? rawRes.notifications : notifications,
+              ...(rawRes.limits !== undefined ? { limits: rawRes.limits } : {}),
+            };
+          } else {
+            const nextLimits = bridge.getLimitsConfig ? bridge.getLimitsConfig() : undefined;
+            result = {
+              output: typeof rawRes === 'string' ? rawRes : '',
+              notifications,
+              ...(nextLimits ? { limits: nextLimits } : {}),
+            };
+          }
           break;
         }
-        case 'expandSkillCommand':
+        case 'getPluginConfig': {
+          if (remote) {
+            throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          }
+          if (!bridge.getPluginConfig) throw new Error('getPluginConfig unavailable');
+          const pluginId = String(params.pluginId ?? params.id ?? '').trim();
+          if (!pluginId) throw new Error('pluginId is required');
+          result = await bridge.getPluginConfig(pluginId);
+          break;
+        }
+        case 'updatePluginConfig': {
+          if (remote) {
+            throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          }
+          if (!bridge.updatePluginConfig) throw new Error('updatePluginConfig unavailable');
+          const pluginId = String(params.pluginId ?? params.id ?? '').trim();
+          if (!pluginId) throw new Error('pluginId is required');
+          const scope = params.scope === 'project' ? 'project' : 'global';
+          const values = params.values && typeof params.values === 'object' && !Array.isArray(params.values)
+            ? params.values
+            : {};
+          const updated = await bridge.updatePluginConfig(pluginId, scope, values, {
+            ...(params.reset === true ? { reset: true } : {}),
+          });
+          broadcastModelsUpdated(updated?.resources);
+          result = updated;
+          break;
+        }
+        case 'createPluginScaffold': {
+          if (remote) {
+            throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          }
+          if (!bridge.createPluginScaffold) throw new Error('createPluginScaffold unavailable');
+          const id = String(params.id ?? '').trim();
+          if (!id) throw new Error('Plugin id is required');
+          const scope = params.scope === 'global' ? 'global' : 'project';
+          const scaffoldResult = await bridge.createPluginScaffold({
+            id,
+            ...(typeof params.name === 'string' && params.name.trim() ? { name: params.name.trim() } : {}),
+            ...(typeof params.description === 'string' && params.description.trim() ? { description: params.description.trim() } : {}),
+            scope,
+            ...(typeof params.template === 'string' && params.template.trim() ? { template: params.template.trim() } : {}),
+          });
+          broadcastModelsUpdated(scaffoldResult?.resources);
+          result = scaffoldResult;
+          break;
+        }
         case 'expandSkill': {
           const fn = bridge.expandSkillCommand ?? bridge.expandSkill;
           if (!fn) throw new Error('expandSkillCommand unavailable');

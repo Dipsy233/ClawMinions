@@ -24,7 +24,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - **Opaque `workspaceKey` / `sessionKey` 与服务端注册表**：[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 维护服务端 `WorkspaceRegistry`，为每个已登记工作区生成确定性不透明 `workspaceKey`（`ws_<sha256[:16]>`）及完整会话身份 `sessionKey`（`${workspaceKey}__${runId}`）。桌面前端启动后通过 `registerWorkspaces` / `listWorkspacesRuns` 同步已知工作区，使待机态手机即可查询全部历史；空闲工作区只读列表/快照/删除优先直读磁盘，仅在需要运行态交互时按需拉起 [`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs)，且绝不抢占 PC 当前聚焦工作区。
 - `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
-- **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责长期 Host 入口、stdio 帧投影、订阅过滤与持久 LAN 网关；[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 负责 `WorkspaceRegistry` 与懒加载 `WorkspaceWorker` 子进程池；[`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs) 是纯单工作区 `CliTuiHost` Worker；桌面全量 RPC 路由在 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等，均支持显式 `sessionKey`/`workspaceKey` 路由）；LAN 受限 RPC 网关在 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务）；工作区文件与 Git 操作在 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)；LAN 脱敏投影与按 `sessionKey` 隔离的 `ArtifactRegistry` 在 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)；远端模型拉取在 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
+- **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责长期 Host 入口、stdio 帧投影、订阅过滤与持久 LAN 网关；[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 负责 `WorkspaceRegistry` 与懒加载 `WorkspaceWorker` 子进程池；[`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs) 是纯单工作区 `CliTuiHost` Worker；桌面全量 RPC 路由在 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 等，均支持显式 `sessionKey`/`workspaceKey` 路由）；LAN 受限 RPC 网关在 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务；**禁止** `getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand` 等敏感插件写/执行 RPC 并返回 403）；工作区文件与 Git 操作在 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)；LAN 脱敏投影与按 `sessionKey` 隔离的 `ArtifactRegistry` 在 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)（插件状态投影严格剥离 `entryPath`、`configSchema`、`uiContributions`、`diagnostics` 与任何 secret）；远端模型拉取在 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
 - **两阶段 Fast Ready 与按需流订阅**：工作区 Worker 以 `deferMcp: true` 启动并异步拉取 `git status`，首帧 `ready` 不被外部 MCP/Git 阻塞，就绪后分别经 `models_updated` / `git_updated`（携带 `workspaceKey`）增量推送。前端通过 `subscribeRun({ runId, sessionKey, workspaceKey, sinceSeq })` 声明当前聚焦会话（空画布传 `null`），Host 仅转发匹配 `sessionKey`/`runId` 的 `event`/`state`/`bridge_error`（跨工作区同名 `runId` 严格隔离），并基于 `sinceSeq` 补发采样间隙增量事件。LAN `/v1/stream` 支持 `?sessionKey=`（兼容 `?runId=`），跳过 `ephemeral`/`model.delta` 写入回放 `ring`，游标溢出时显式下发 `event: resync_required`。
 ---
 
@@ -32,7 +32,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 | 层 | 文件 | 职责 |
 | :--- | :--- | :--- |
-| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx)（~959 行） | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
+| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx)（~1092 行） | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC；退出、IPC 发送失败时立即拒绝待处理请求 |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、消息合并），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
@@ -46,7 +46,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
 | 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`）、`ChatComposer`、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
-| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`ResourcesModalBody`/`HelpModalBody`）、`FormSelects` |
+| 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`ExtensionsModal` + `extensions/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`BrandLogo`、`Icons`、`MarkdownText` |
 
@@ -99,6 +99,23 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。`ProfileListView` 在已有配置和空列表状态都提供添加入口（已有配置时按钮位于目录信息首行右侧）；`node --test desktop/bridge/model-profile-add.test.mjs` 通过 SSR 验证入口。
 
+### 插件与扩展中心模块（`components/extensions/`）
+
+原 `ResourcesModalBody` 升级并拆分为独立懒加载的 `ExtensionsModal` 与内聚子模块（样式位于 `styles/extensions.css`）：
+
+| 文件 | 职责 |
+| :--- | :--- |
+| [`ExtensionsModal.tsx`](../../desktop/src/components/extensions/ExtensionsModal.tsx) | **编排层**：插件/MCP/技能三标签页切换、搜索筛选、重载、脚手架创建与配置/命令调用状态 |
+| [`extensions/PluginListPane.tsx`](../../desktop/src/components/extensions/PluginListPane.tsx) | 插件左侧清单（状态徽章、来源/贡献计数、快速开关与新建入口） |
+| [`extensions/PluginDetailPane.tsx`](../../desktop/src/components/extensions/PluginDetailPane.tsx) | 插件详情页（清单元数据、能力/命令运行、钩子、诊断日志与声明式槽位） |
+| [`extensions/PluginConfigForm.tsx`](../../desktop/src/components/extensions/PluginConfigForm.tsx) | 基于 `configSchema` 动态渲染 7 种字段表单，支持 `global` / `project` 双层切换、重置与 `secret` 显隐 |
+| [`extensions/configDraft.ts`](../../desktop/src/components/extensions/configDraft.ts) | 无 React 依赖的纯函数模块：双层草稿构建、覆盖检测、字段校验序列化与插件 ID 校验 |
+| [`extensions/PluginScaffoldDialog.tsx`](../../desktop/src/components/extensions/PluginScaffoldDialog.tsx) | 新建插件脚手架向导（4 种模板、`global`/`project` 作用域） |
+| [`extensions/PluginSlotRenderer.tsx`](../../desktop/src/components/extensions/PluginSlotRenderer.tsx) + [`slots.ts`](../../desktop/src/components/extensions/slots.ts) | 声明式 `card`/`action`/`theme` 槽位安全渲染器（`plugin-detail`/`extensions-header`/`workbench-badge`，底栏 `FooterBar` 消费 `workbench-badge`） |
+| [`extensions/McpSkillsTabs.tsx`](../../desktop/src/components/extensions/McpSkillsTabs.tsx) | MCP 服务与 `SKILL.md` 技能管理标签页 |
+
+回归：`node --test desktop/bridge/plugins-bridge.test.mjs` 覆盖 `configDraft.ts` 纯逻辑、`ExtensionsModal` SSR、LAN 脱敏与 403 拦截、以及桌面桥接 + 真实 `dist/` SDK 端到端链路。
+
 ---
 
 ## 3. 与终端前端的共享边界
@@ -145,7 +162,7 @@ cd desktop
 npm run typecheck                                    # tsc --noEmit，覆盖 @claw-view 别名
 npm run build                                        # tsc + vite build
 cd ..
-node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件 35 项回归（含多工作区长期 Host/重连/滚动脱离/LAN）
+node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件 40 项回归（含多工作区长期 Host/重连/滚动脱离/插件扩展/LAN）
 ```
 
 浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证演示交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

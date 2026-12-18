@@ -266,13 +266,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           logPathOverride,
           runId: observerRunId,
           verbose,
-          pluginEventListeners: res.pluginRegistry.eventListeners,
+          emitPluginEvent: event => { res.pluginRegistry.emitEvent(event); },
           emitUiEvent: event => { bridgeController?.emitUiEvent(event); },
           emitAnyRunEvent: event => { bridgeController?.emitAnyRunEvent(event); },
           isActiveSession: session => session === bridgeController?.activeSession,
           notifyActiveRuns: () => { bridgeController?.notifyActiveRuns(); },
         }),
         onPersistState: (sessionRef, state) => {
+          res.pluginRegistry.emitState(state as JsonObject);
           bridgeController?.handlePersistState(sessionRef, state);
         },
         onSessionCreated: session => {

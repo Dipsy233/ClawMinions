@@ -36,6 +36,7 @@ export interface UseChatActionsOptions {
   scheduleViewFlush: () => void;
   setTaskError: (msg: string) => void;
   setModal: (k: ModalKind) => void;
+  openExtensions?: (tab: 'plugins' | 'mcp' | 'skills') => void;
   setRoom: React.Dispatch<React.SetStateAction<string>>;
   setDrawerTab: (t: DrawerTab) => void;
   setPanelOpen: (open: boolean) => void;
@@ -87,6 +88,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
     scheduleViewFlush,
     setTaskError,
     setModal,
+    openExtensions,
     setRoom,
     setDrawerTab,
     setPanelOpen,
@@ -584,16 +586,28 @@ export function useChatActions(opts: UseChatActionsOptions) {
             await handleExportTrace(arg || undefined);
             return;
           case 'plugins':
-            if (!arg) setModal('resources');
-            else await handleToggleResource('plugin', arg);
+            if (!arg) {
+              if (openExtensions) openExtensions('plugins');
+              else setModal('resources');
+            } else {
+              await handleToggleResource('plugin', arg);
+            }
             return;
           case 'mcp':
-            if (!arg) setModal('resources');
-            else await handleToggleResource('mcp', arg);
+            if (!arg) {
+              if (openExtensions) openExtensions('mcp');
+              else setModal('resources');
+            } else {
+              await handleToggleResource('mcp', arg);
+            }
             return;
           case 'skills':
-            if (!arg) setModal('resources');
-            else await handleToggleResource('skill', arg);
+            if (!arg) {
+              if (openExtensions) openExtensions('skills');
+              else setModal('resources');
+            } else {
+              await handleToggleResource('skill', arg);
+            }
             return;
           case 'reload':
             await handleReloadResources();
@@ -654,6 +668,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       limits,
       loadLiveFileDiff,
       mode,
+      openExtensions,
       pluginCommands,
       refreshWorkspaceGroups,
       resetLiveView,
@@ -675,6 +690,27 @@ export function useChatActions(opts: UseChatActionsOptions) {
     ],
   );
 
+  const handleRunPluginCommand = useCallback(
+    async (name: string, args = '') => {
+      if (!tauriAvailable) {
+        showToast('执行插件命令需要在 Tauri 桌面环境中运行', true);
+        return;
+      }
+      try {
+        const res = await transport.runPluginCommand(name, args);
+        if (res.limits) setLimits(res.limits);
+        const msg = [res.output, ...(res.notifications ?? [])].filter(Boolean).join(' · ');
+        showToast(msg || `已执行 /${name}`);
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        showToast(msg, true);
+        throw err;
+      }
+    },
+    [setLimits, showToast, tauriAvailable],
+  );
+
   return {
     resolveCurrentCompactTarget,
     handleSubmitLiveInput,
@@ -687,6 +723,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
     handleUpdateLimits,
     handleToggleResource,
     handleReloadResources,
+    handleRunPluginCommand,
     handleExportTrace,
     handleRunSlashCommand,
   };

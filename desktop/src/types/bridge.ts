@@ -97,19 +97,173 @@ export interface WorkspaceRunGroup {
   runs: RecentRunSummary[];
 }
 
+export type PluginConfigFieldType =
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | 'select'
+  | 'multiselect'
+  | 'string[]'
+  | 'json';
+
+export interface PluginConfigOption {
+  label: string;
+  value: string;
+  description?: string;
+}
+
+export interface PluginConfigField {
+  key: string;
+  type: PluginConfigFieldType;
+  label: string;
+  description?: string;
+  group?: string;
+  placeholder?: string;
+  default?: unknown;
+  required?: boolean;
+  secret?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: PluginConfigOption[];
+}
+
+export interface PluginConfigSchema {
+  title?: string;
+  description?: string;
+  fields: PluginConfigField[];
+}
+
+export type PluginUiSlot = 'plugin-detail' | 'extensions-header' | 'workbench-badge';
+
+export type PluginUiContribution =
+  | {
+      id: string;
+      pluginId: string;
+      kind: 'card';
+      slot: PluginUiSlot;
+      title: string;
+      description?: string;
+      badge?: string;
+      tone?: 'default' | 'success' | 'warning' | 'error';
+      items?: Array<{ label: string; value: string }>;
+    }
+  | {
+      id: string;
+      pluginId: string;
+      kind: 'action';
+      slot: PluginUiSlot;
+      label: string;
+      description?: string;
+      command: string;
+      defaultArgs?: string;
+      confirm?: boolean;
+    }
+  | {
+      id: string;
+      pluginId: string;
+      kind: 'theme';
+      label: string;
+      accent: string;
+      description?: string;
+    };
+
+export interface PluginDiagnostic {
+  level: 'info' | 'warn' | 'error';
+  stage: 'discover' | 'load' | 'config' | 'setup' | 'runtime' | 'dispose';
+  message: string;
+  timestamp?: string;
+}
+
+export interface PluginCapabilityInfo {
+  name: string;
+  description: string;
+  bundle?: string;
+  readOnly?: boolean;
+  immediate?: boolean;
+}
+
+export interface PluginCommandInfo {
+  name: string;
+  aliases?: string[];
+  description: string;
+  argHint?: string;
+  group?: string;
+  pluginId?: string;
+}
+
+export type PluginHookKind =
+  | 'modelSwitch'
+  | 'event'
+  | 'state'
+  | 'runner'
+  | 'modelAdapter'
+  | 'tuiHost'
+  | 'configChange';
+
+export interface PluginDescriptor {
+  id: string;
+  name: string;
+  source: 'global' | 'project' | 'cli' | 'config' | 'inline';
+  enabled: boolean;
+  entryPath: string;
+  error?: string;
+  version?: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  tags?: string[];
+  loaded?: boolean;
+  status?: 'active' | 'disabled' | 'error';
+  loadTimeMs?: number;
+  hasConfigSchema?: boolean;
+  configSchema?: PluginConfigSchema;
+  hasGlobalConfig?: boolean;
+  hasProjectConfig?: boolean;
+  tools?: string[];
+  capabilities?: PluginCapabilityInfo[];
+  commands?: Array<{ name: string; aliases?: string[]; description: string; argHint?: string; group?: string }>;
+  snapshotModes?: string[];
+  hooks?: PluginHookKind[];
+  uiContributions?: PluginUiContribution[];
+  diagnostics?: PluginDiagnostic[];
+}
+
+export interface PluginConfigPayload {
+  pluginId: string;
+  schema?: PluginConfigSchema;
+  defaults: Record<string, unknown>;
+  global: Record<string, unknown>;
+  project: Record<string, unknown>;
+  effective: Record<string, unknown>;
+  globalFile?: string;
+  projectFile?: string;
+}
+
+export type PluginScaffoldTemplate = 'minimal' | 'tool-command' | 'personalize' | 'model-hook';
+
+export interface CreatePluginScaffoldOptions {
+  id: string;
+  name?: string;
+  description?: string;
+  scope: 'global' | 'project';
+  template?: PluginScaffoldTemplate;
+}
+
+export interface CreatePluginScaffoldResult {
+  id: string;
+  name: string;
+  scope: 'global' | 'project';
+  directory: string;
+  entryPath: string;
+}
+
 export interface ResourceStatusSummary {
   globalDir?: string;
   projectDir?: string;
   activeProfileId?: string;
   activeProfileName?: string;
-  plugins: Array<{
-    id: string;
-    name: string;
-    source: 'global' | 'project' | 'cli';
-    enabled: boolean;
-    entryPath: string;
-    error?: string;
-  }>;
+  plugins: PluginDescriptor[];
   mcp: Array<{
     name: string;
     connected: boolean;
@@ -170,19 +324,11 @@ export interface WorkspaceFilePayload {
   content: string;
 }
 
-export interface PluginCommandInfo {
-  name: string;
-  aliases?: string[];
-  description: string;
-  argHint?: string;
-}
-
 export type UpdateCheckStatus =
   | 'update-available'
   | 'up-to-date'
   | 'not-published'
   | 'error';
-
 export interface ReleaseAssetInfo {
   name: string;
   downloadUrl: string;

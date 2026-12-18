@@ -1,6 +1,16 @@
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
-import type { CliRuntimeBridge, ModelProfileInfo, PluginSlashCommand, ResourceStatusSummary, ShellCommandResult } from '../../host/index.js';
+import type {
+  CliRuntimeBridge,
+  CreatePluginScaffoldOptions,
+  CreatePluginScaffoldResult,
+  ModelProfileInfo,
+  PluginConfigPayload,
+  PluginScope,
+  PluginSlashCommand,
+  ResourceStatusSummary,
+  ShellCommandResult,
+} from '../../host/index.js';
 import type { UpdateCheckResult } from '../../shared/update.js';
 import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
 import type { RunSource } from './types.js';
@@ -65,6 +75,15 @@ export class BridgeSource implements RunSource {
         return res;
       };
     }
+    if (bridge.getPluginConfig) {
+      this.getPluginConfig = pluginId => bridge.getPluginConfig!(pluginId);
+    }
+    if (bridge.updatePluginConfig) {
+      this.updatePluginConfig = (pluginId, scope, values, opts) => bridge.updatePluginConfig!(pluginId, scope, values, opts);
+    }
+    if (bridge.createPluginScaffold) {
+      this.createPluginScaffold = options => bridge.createPluginScaffold!(options);
+    }
     if (bridge.expandSkillCommand) {
       this.expandSkillCommand = (name, task) => bridge.expandSkillCommand!(name, task);
     }
@@ -94,6 +113,16 @@ export class BridgeSource implements RunSource {
   getResourceStatus?: () => ResourceStatusSummary;
   toggleResource?: (kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean) => Promise<boolean>;
   reloadResources?: () => Promise<ResourceStatusSummary>;
+  getPluginConfig?: (pluginId: string) => Promise<PluginConfigPayload>;
+  updatePluginConfig?: (
+    pluginId: string,
+    scope: PluginScope,
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ) => Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }>;
+  createPluginScaffold?: (
+    options: CreatePluginScaffoldOptions,
+  ) => Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }>;
   expandSkillCommand?: (skillName: string, taskText?: string) => Promise<string>;
   exportTraceReport?: (outputPath?: string) => Promise<string>;
   listPluginCommands?: () => ReadonlyArray<PluginSlashCommand>;

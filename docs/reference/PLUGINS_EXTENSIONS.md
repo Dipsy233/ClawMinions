@@ -1,6 +1,6 @@
 # 插件、MCP 与 Skill 扩展参考
 
-实现：[`src/host/index.ts`](../../src/host/index.ts)、[`src/capabilities/mcp/index.ts`](../../src/capabilities/mcp/index.ts)、[`src/capabilities/skills/index.ts`](../../src/capabilities/skills/index.ts)。端口类型定义见 [`src/core/types/index.ts`](../../src/core/types/index.ts) 与 `src/host/index.ts`，不在此复抄。
+实现：[`src/host/index.ts`](../../src/host/index.ts)（内聚 `plugin-types.ts`、`plugins.ts`、`plugin-config.ts`、`plugin-scaffold.ts`）、[`src/shared/plugin-entry.ts`](../../src/shared/plugin-entry.ts)、[`src/capabilities/mcp/index.ts`](../../src/capabilities/mcp/index.ts)、[`src/capabilities/skills/index.ts`](../../src/capabilities/skills/index.ts)。端口类型定义见 [`src/core/types/index.ts`](../../src/core/types/index.ts) 与 `src/host/index.ts`，不在此复抄。
 
 ---
 
@@ -11,23 +11,38 @@
 | 新增业务工具 | `api.addCapability(cap, { immediate? })` | 带 `bundle` 默认 `deferred: true`（激活前 0 Schema Token）；受 `delegable` 与 `context.invoke` 鉴权 |
 | 复用外部 MCP 工具 | `~/.clawminions/mcp.json` 或 `mcp/*.json(c)` | 零依赖 `stdio` / Streamable HTTP，自动归入 `bundle:<server>` 延迟激活 |
 | 团队 SOP / 审查规范 | `~/.clawminions/skills/<name>/SKILL.md` | 仅在持有 `skill` 的成员提示词末尾列简介；正文按需加载 |
-| 自定义 `/` 命令 | `api.addCommand(cmd)` | 接入 `/` 候选与 `/help`，支持读写 `limits` 与发通知 |
+| 自定义 `/` 命令 | `api.addCommand(cmd)` | 接入 `/` 候选、`/help` 与桌面端执行，支持读写 `limits`、读插件配置与发通知 |
+| 插件级用户个性化配置 | `configSchema` + `api.getConfig()` / `api.onConfigChange(fn)` | 声明式 7 种字段类型，双层 `plugin-configs/<id>.json` 持久化（defaults < global < project），支持 `secret` 脱敏与热通知 |
+| 声明式个性化 UI 扩展 | `api.addUiCard` / `api.addUiAction` / `api.addUiTheme` | 严格 UI 隔离（绝不注入模型提示词），渲染到 `plugin-detail` / `extensions-header` / `workbench-badge` 槽位与主题预设 |
 | 模型组切换联动策略 | `api.onModelSwitch(fn)` | 读 `profile.meta` 动态调整 `setLimits` / `loadLimitsFile` |
 | 替换模型适配器 / Runner / 快照 | `setModelAdapter` / `setRunner` / `addSnapshotMode` | 全链路按 `ClawConfig` 注入，多插件 `setRunner` 链式包裹 |
-| 监听事件 / 状态 / 自定义前端 | `onEvent` / `onState` / `setTuiHost` | 插件抛错自动隔离；`onState` 直收内存快照 |
+| 监听事件 / 状态 / 自定义前端 | `onEvent` / `onState` / `setTuiHost` / `api.log` | 经 `PluginRegistry` 统一派发并隔离单插件抛错；`onState` 直收运行状态快照；诊断日志归属到插件 |
 
 ---
 
-## 2. 插件加载与生命周期
+## 2. 插件加载、清单元数据与生命周期
 
 - **加载顺序**：双层目录扫描 `~/.clawminions/plugins/` 与 `<workspace>/.clawminions/plugins/`（同 `id` 项目覆盖全局；忽略 `*.d.ts` 与 `*.test.*`）→ `--config` 的 `plugins` 数组 → `--plugin <path>` → `mainOptions.plugins`。
-- **目录插件入口查找顺序**：`package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}`。
-- **导出形式**：`export default setup`、`export default { name, setup }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
-- **热重载与销毁**：执行 `/reload` 或 `/plugins <id>` 时，按 **LIFO 逆序**调用清理函数并重置注册表后重新加载；退出时同样逆序 `dispose()`。
+- **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；同时从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `id`、`name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。
+- **导出形式（向后兼容）**：`export default setup`、`export default { name, setup, ...manifest }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
+- **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断，绝不污染其他插件。
+- **热重载与双层开关**：执行 `/reload` 或 `/plugins <id>` 时，按 **LIFO 逆序**调用清理函数并重置注册表后重新加载（启用插件时同步清理 global 与 project `settings.json` 的禁用项）；退出时同样逆序 `dispose()`。
 
 ---
 
-## 3. 端口实现约束（不变量）
+## 3. 插件个性化配置、声明式 UI 与脚手架
+
+- **双层配置存储**：`~/.clawminions/plugin-configs/<id>.json`（global）与 `<workspace>/.clawminions/plugin-configs/<id>.json`（project），合并优先级 `schema defaults < global < project`。`pluginId` 经 `assertSafePluginId` 严格校验（`^[a-z0-9][a-z0-9_-]{0,63}$`）以防路径穿越。
+- **配置 Schema 与热更新**：支持 `string`、`number`（`min`/`max`/`step`）、`boolean`、`select`、`multiselect`、`string[]`、`json` 7 种字段及 `group`/`required`/`secret`/`placeholder`/`options` 属性。保存配置经 `validatePluginConfigValues` 校验并原子落盘；若插件注册了 `api.onConfigChange` 则原地热通知并刷新 `PluginDescriptor`，否则自动触发重载。诊断与展示路径经 `redactPluginConfigSecrets` 掩码 `secret` 字段。
+- **声明式 UI 槽位（仅前端消费）**：
+  - `addUiCard` / `addUiAction`：投放到 `plugin-detail`（插件详情页）、`extensions-header`（扩展中心顶栏）或 `workbench-badge`（桌面端底栏徽章/快捷操作）。
+  - `addUiTheme`：校验 `#RGB/#RRGGBB` 强调色并向桌面端主题预设注册。
+  - 所有 UI 贡献均留在宿主与前端层，**严禁**写入模型系统提示词或运行账本。
+- **插件脚手架与 TUI 命令**：`createPluginScaffold`（以及 TUI `/plugins new <id> [tool-command|personalize|model-hook|minimal] [global|project]`）在目标目录的 `plugins/<id>/` 生成带 `package.json`（含 `clawminions.configSchema`）与 `index.mjs` 的可运行模板；TUI 同时支持 `/plugins`（列表与贡献计数）、`/plugins <id>`（切换开关）、`/plugins info <id>`（查看元数据、能力、命令、脱敏配置与诊断）。
+
+---
+
+## 4. 端口实现约束（不变量）
 
 - **`Capability`**：`execute(args, ctx)` 必须在信任边界自检参数并响应 `ctx.signal`；只读无副作用设 `readOnly: true` 以启用同轮并发；通过 `ctx.runtime` 组合调用，禁导具体 `Runtime` 类。
 - **`ModelAdapter`**：`req.model` 是配置别名；必须返回 `role: 'assistant'` 与真实 `Usage`（云端未报缓存时保持 `undefined`，勿填 `0`）；可选实现 `contextWindowTokens?(alias)` 与 `outputReserveTokens?(alias)`；响应 `req.signal`。
@@ -37,40 +52,46 @@
 
 ---
 
-## 4. 最小插件模板与测试
+## 5. 最小插件模板与测试
 
 ```js
-// ~/.clawminions/plugins/deploy-kit.mjs
+// ~/.clawminions/plugins/deploy-kit/index.mjs
 export default {
-  name: 'deploy-kit',
+  id: 'deploy-kit',
+  name: 'Deploy Kit',
+  version: '0.1.0',
+  configSchema: {
+    fields: [{ key: 'defaultEnv', type: 'select', label: 'Default Env', default: 'staging', options: ['staging', 'prod'] }],
+  },
   setup(api) {
     api.addCapability({
       name: 'deploy.status',
       bundle: 'deploy',
       readOnly: true,
       description: 'Check deployment status',
-      parameters: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'], additionalProperties: false },
+      parameters: { type: 'object', properties: { env: { type: 'string' } }, additionalProperties: false },
       async execute(args, ctx) {
         ctx.signal.throwIfAborted();
-        if (args.env !== 'staging' && args.env !== 'prod') throw new Error('env must be staging or prod');
-        return { env: args.env, healthy: true };
+        const env = args.env ?? api.getConfig().defaultEnv ?? 'staging';
+        if (env !== 'staging' && env !== 'prod') throw new Error('env must be staging or prod');
+        return { env, healthy: true };
       },
     });
     api.addCommand({
       name: 'deploy-check',
-      description: 'Show active profile',
-      execute(_args, ctx) { ctx.notify(`workspace: ${ctx.workspace}`); },
+      description: 'Show active profile & default env',
+      execute(_args, ctx) { ctx.notify(`workspace: ${ctx.workspace} (${String(api.getConfig().defaultEnv)})`); },
     });
     return () => { /* cleanup on /reload or exit */ };
   },
 };
 ```
 
-测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)：用 `PluginRegistry` + `loadPluginModule` 做单测，结合假 `ModelAdapter` + `Runtime` 做集成验证，或调 `main(['--plugin', ...])` 做 CLI 端到端测试。
+测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（8 项：导出形态、目录清单、事务回滚、归属追踪、配置校验与双层持久化、脚手架安全、`onState` 接线、热重载）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（5 项：配置表单纯逻辑、扩展中心 SSR、LAN 脱敏/403 边界、桌面桥接与真实 SDK 端到端）。
 
 ---
 
-## 5. MCP 与 `SKILL.md` 发现规则
+## 6. MCP 与 `SKILL.md` 发现规则
 
 - **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。默认按服务名归入 `bundle` 且 `deferred: true`。
 - **Skills**：扫描 `<dir>/skills/<name>/SKILL.md` 或 `<dir>/skills/<name>.md`（跳过根目录 `README.md`），仅解析 frontmatter 的 `name` 与 `description`。存在启用技能时注册只读工具 `skill`（兼容 `skill.load`），仅在持有 `skill` 的成员提示词末尾附索引，支持 `/skill:<name> <task>`。

@@ -1,0 +1,346 @@
+import React, { useEffect, useState } from 'react';
+import { Icon } from '../Icons';
+import { PluginConfigForm } from './PluginConfigForm';
+import { PluginSlotRenderer } from './PluginSlotRenderer';
+import { formatPluginSourceLabel, resolvePluginStatus } from './PluginListPane';
+import type { PluginConfigScope } from './configDraft';
+import type { PluginConfigPayload, PluginDescriptor } from '../../types/bridge';
+
+export interface PluginDetailPaneProps {
+  plugin: PluginDescriptor | null;
+  config: PluginConfigPayload | null;
+  configLoading: boolean;
+  configError: string;
+  busy: boolean;
+  tauriAvailable: boolean;
+  onBack?: () => void;
+  onTogglePlugin: (id: string) => Promise<void>;
+  onOpenPath: (path: string) => void;
+  onOpenUrl: (url: string) => void;
+  onReloadConfig: (pluginId: string) => Promise<void>;
+  onSaveConfig: (
+    pluginId: string,
+    scope: PluginConfigScope,
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ) => Promise<void>;
+  onRunPluginCommand: (name: string, args?: string) => Promise<{ output: string; notifications: string[] } | void>;
+  onConfigDirtyChange?: (dirty: boolean) => void;
+  onNotify?: (msg: string, err?: boolean) => void;
+}
+
+const HOOK_LABELS: Record<string, string> = {
+  modelSwitch: '模型切换',
+  event: '事件监听',
+  state: '状态监听',
+  runner: 'Runner 包装',
+  modelAdapter: '模型适配器',
+  tuiHost: '前端宿主',
+  configChange: '配置热响应',
+};
+
+export function PluginDetailPane({
+  plugin,
+  config,
+  configLoading,
+  configError,
+  busy,
+  tauriAvailable,
+  onBack,
+  onTogglePlugin,
+  onOpenPath,
+  onOpenUrl,
+  onReloadConfig,
+  onSaveConfig,
+  onRunPluginCommand,
+  onConfigDirtyChange,
+  onNotify,
+}: PluginDetailPaneProps) {
+  const [cmdArgs, setCmdArgs] = useState<Record<string, string>>({});
+  const [runningCmd, setRunningCmd] = useState<string | null>(null);
+  const [cmdOutput, setCmdOutput] = useState<Record<string, { text: string; err?: boolean }>>({});
+
+  useEffect(() => {
+    setCmdArgs({});
+    setCmdOutput({});
+    setRunningCmd(null);
+  }, [plugin?.id]);
+
+  if (!plugin) {
+    return (
+      <div className="ext-detail-empty">
+        <Icon name="extensions" className="ext-empty-ico" />
+        <strong>选择左侧插件查看详情</strong>
+        <p>可查看元信息、工具与命令清单、错误诊断，并直接编辑个性化配置或试运行插件命令。</p>
+      </div>
+    );
+  }
+
+  const status = resolvePluginStatus(plugin);
+  const canToggle = plugin.source === 'global' || plugin.source === 'project';
+  const capabilities = plugin.capabilities ?? [];
+  const commands = plugin.commands ?? [];
+  const snapshotModes = plugin.snapshotModes ?? [];
+  const hooks = plugin.hooks ?? [];
+  const diagnostics = plugin.diagnostics ?? [];
+  const detailContributions = (plugin.uiContributions ?? []).filter(
+    (item) => item.kind === 'theme' || item.slot === 'plugin-detail',
+  );
+
+  const handleRunCommand = async (cmdName: string, overrideArgs?: string) => {
+    if (!tauriAvailable || runningCmd) return;
+    const args = overrideArgs !== undefined ? overrideArgs : (cmdArgs[cmdName] ?? '');
+    setRunningCmd(cmdName);
+    try {
+      const res = await onRunPluginCommand(cmdName, args);
+      if (res) {
+        const lines = [res.output, ...(res.notifications ?? [])].filter(Boolean);
+        setCmdOutput((prev) => ({
+          ...prev,
+          [cmdName]: { text: lines.join('\n') || '命令执行成功（无文本输出）' },
+        }));
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      setCmdOutput((prev) => ({ ...prev, [cmdName]: { text, err: true } }));
+    } finally {
+      setRunningCmd(null);
+    }
+  };
+
+  return (
+    <div className="ext-detail-pane">
+      <div className="ext-detail-head">
+        {onBack && (
+          <button type="button" className="icon-btn ext-mobile-back" aria-label="返回列表" onClick={onBack}>
+            <Icon name="back" />
+          </button>
+        )}
+        <div className="ext-detail-title">
+          <div className="ext-detail-title-row">
+            <span className={`ext-status-dot is-${status}`} aria-hidden="true" />
+            <h3>{plugin.name}</h3>
+            {plugin.version && <span className="ext-ver mono">v{plugin.version}</span>}
+            <span className="tagv">{formatPluginSourceLabel(plugin.source)}</span>
+            <span className={`ext-status-pill is-${status}`}>
+              {status === 'active' ? '运行中' : status === 'error' ? '加载异常' : '已禁用'}
+            </span>
+          </div>
+          <div className="ext-detail-sub mono">
+            <span>ID: {plugin.id}</span>
+            {plugin.author && <span> · 作者: {plugin.author}</span>}
+            {typeof plugin.loadTimeMs === 'number' && <span> · 加载 {plugin.loadTimeMs}ms</span>}
+          </div>
+        </div>
+        <div className="ext-detail-head-actions">
+          {plugin.homepage && (
+            <button
+              type="button"
+              className="play-btn"
+              title={plugin.homepage}
+              onClick={() => onOpenUrl(plugin.homepage!)}
+            >
+              <Icon name="external" className="ico-xs" />
+              <span>主页</span>
+            </button>
+          )}
+          <label className="ext-switch-inline">
+            <span>{plugin.enabled ? '已启用' : '已禁用'}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              className="ext-switch"
+              aria-label={`${plugin.enabled ? '禁用' : '启用'}插件 ${plugin.name}`}
+              checked={plugin.enabled}
+              disabled={busy || !canToggle}
+              onChange={() => void onTogglePlugin(plugin.id)}
+            />
+          </label>
+        </div>
+      </div>
+
+      <div className="ext-detail-scroll">
+        {plugin.description && <p className="ext-detail-desc">{plugin.description}</p>}
+
+        {plugin.tags && plugin.tags.length > 0 && (
+          <div className="ext-tag-list">
+            {plugin.tags.map((tag) => (
+              <span key={tag} className="ext-pill">#{tag}</span>
+            ))}
+          </div>
+        )}
+
+        {plugin.entryPath && (
+          <div className="ext-path-bar">
+            <span className="ext-path-label">入口文件</span>
+            <code className="ext-path-val" title={plugin.entryPath}>{plugin.entryPath}</code>
+            {tauriAvailable && (
+              <button
+                type="button"
+                className="play-btn"
+                onClick={() => onOpenPath(plugin.entryPath)}
+              >
+                <Icon name="external" className="ico-xs" />
+                <span>打开</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {(plugin.error || diagnostics.length > 0) && (
+          <section className="ext-section">
+            <div className="ext-section-head">
+              <strong>诊断与运行日志</strong>
+              <span className="ext-count">{diagnostics.length || (plugin.error ? 1 : 0)}</span>
+            </div>
+            {plugin.error && !diagnostics.some((d) => d.message === plugin.error) && (
+              <div className="ext-diag-row is-error">
+                <span className="ext-diag-badge">error</span>
+                <span className="ext-diag-msg">{plugin.error}</span>
+              </div>
+            )}
+            {diagnostics.map((diag, idx) => (
+              <div key={`${diag.stage}-${idx}`} className={`ext-diag-row is-${diag.level}`}>
+                <span className="ext-diag-badge">{diag.stage}</span>
+                <span className="ext-diag-msg">{diag.message}</span>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {detailContributions.length > 0 && (
+          <section className="ext-section">
+            <div className="ext-section-head">
+              <strong>个性化扩展面板</strong>
+              <span className="ext-count">{detailContributions.length}</span>
+            </div>
+            <PluginSlotRenderer
+              contributions={detailContributions}
+              disabled={busy || !tauriAvailable || !plugin.enabled}
+              onRunCommand={async (cmd, args) => {
+                await handleRunCommand(cmd, args ?? '');
+              }}
+              onNotify={onNotify}
+            />
+          </section>
+        )}
+
+        {plugin.hasConfigSchema && (
+          <section className="ext-section">
+            <div className="ext-section-head">
+              <strong>{config?.schema?.title || '个性化配置'}</strong>
+              <span className="ext-count">{config?.schema?.fields.length ?? plugin.configSchema?.fields.length ?? 0} 项</span>
+            </div>
+            <PluginConfigForm
+              pluginId={plugin.id}
+              config={config}
+              loading={configLoading}
+              loadError={configError}
+              busy={busy}
+              onDirtyChange={onConfigDirtyChange}
+              onReloadConfig={() => onReloadConfig(plugin.id)}
+              onSaveConfig={onSaveConfig}
+            />
+          </section>
+        )}
+
+        {(capabilities.length > 0 || (plugin.tools && plugin.tools.length > 0) || snapshotModes.length > 0 || hooks.length > 0) && (
+          <section className="ext-section">
+            <div className="ext-section-head">
+              <strong>注册能力与钩子</strong>
+              <span className="ext-count">{capabilities.length || plugin.tools?.length || 0} 工具</span>
+            </div>
+            {capabilities.length > 0 ? (
+              <div className="ext-cap-list">
+                {capabilities.map((cap) => (
+                  <div key={cap.name} className="ext-cap-row">
+                    <div className="ext-cap-head">
+                      <code className="y">{cap.name}</code>
+                      {cap.bundle && <span className="tagv">bundle:{cap.bundle}</span>}
+                      {cap.readOnly && <span className="tagv">只读</span>}
+                      {cap.immediate && <span className="tagv">常驻</span>}
+                    </div>
+                    {cap.description && <div className="ext-cap-desc">{cap.description}</div>}
+                  </div>
+                ))}
+              </div>
+            ) : plugin.tools && plugin.tools.length > 0 ? (
+              <div className="ext-tag-list">
+                {plugin.tools.map((tool) => (
+                  <code key={tool} className="ext-pill">{tool}</code>
+                ))}
+              </div>
+            ) : null}
+
+            {(hooks.length > 0 || snapshotModes.length > 0) && (
+              <div className="ext-tag-list" style={{ marginTop: 8 }}>
+                {hooks.map((h) => (
+                  <span key={h} className="ext-pill is-hook">钩子 · {HOOK_LABELS[h] ?? h}</span>
+                ))}
+                {snapshotModes.map((m) => (
+                  <span key={m} className="ext-pill is-hook">快照 · {m}</span>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {commands.length > 0 && (
+          <section className="ext-section">
+            <div className="ext-section-head">
+              <strong>斜杠命令试运行</strong>
+              <span className="ext-count">{commands.length}</span>
+            </div>
+            <div className="ext-cmd-list">
+              {commands.map((cmd) => {
+                const isRunning = runningCmd === cmd.name;
+                const result = cmdOutput[cmd.name];
+                return (
+                  <div key={cmd.name} className="ext-cmd-card">
+                    <div className="ext-cmd-head">
+                      <code className="b2">/{cmd.name}</code>
+                      {cmd.argHint && <span className="d mono">{cmd.argHint}</span>}
+                      {cmd.aliases && cmd.aliases.length > 0 && (
+                        <span className="tagv">{cmd.aliases.map((a) => `/${a}`).join(', ')}</span>
+                      )}
+                      {cmd.group && <span className="tagv">{cmd.group}</span>}
+                    </div>
+                    {cmd.description && <div className="ext-cap-desc">{cmd.description}</div>}
+                    <div className="ext-cmd-run-row">
+                      <input
+                        type="text"
+                        className="finput mono"
+                        placeholder={cmd.argHint ? `参数，例如 ${cmd.argHint}` : '可选命令参数…'}
+                        disabled={!tauriAvailable || !plugin.enabled || isRunning}
+                        value={cmdArgs[cmd.name] ?? ''}
+                        onChange={(e) => setCmdArgs((prev) => ({ ...prev, [cmd.name]: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleRunCommand(cmd.name);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="play-btn"
+                        disabled={!tauriAvailable || !plugin.enabled || Boolean(runningCmd)}
+                        onClick={() => void handleRunCommand(cmd.name)}
+                      >
+                        <Icon name="play" className="ico-xs" />
+                        <span>{isRunning ? '执行中…' : '运行'}</span>
+                      </button>
+                    </div>
+                    {result && (
+                      <pre className={`ext-cmd-output ${result.err ? 'is-error' : ''}`}>{result.text}</pre>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+}

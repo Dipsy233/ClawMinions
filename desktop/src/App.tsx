@@ -19,8 +19,12 @@ import { AboutModal } from './components/AboutModal';
 import { LanAccessDialog } from './components/LanAccessDialog';
 import { PreferencesModal } from './components/PreferencesModal';
 import { Modals } from './components/Modals';
+import { collectSlotContributions, type ExtensionsTab } from './components/extensions/slots';
 const ModelConfigModal = lazy(() =>
   import('./components/ModelConfigModal').then((module) => ({ default: module.ModelConfigModal })),
+);
+const ExtensionsModal = lazy(() =>
+  import('./components/extensions/ExtensionsModal').then((module) => ({ default: module.ExtensionsModal })),
 );
 import { isTauriRuntime, transport } from './lib/transport';
 import { BridgeSession, isBridgeReady, type BridgePhase } from './lib/bridgeSession';
@@ -108,6 +112,11 @@ export function App() {
   const [room, setRoom] = useState<string>('dm');
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [modal, setModal] = useState<ModalKind>(null);
+  const [extensionsTab, setExtensionsTab] = useState<ExtensionsTab>('plugins');
+  const openExtensions = useCallback((nextTab: ExtensionsTab = 'plugins') => {
+    setExtensionsTab(nextTab);
+    setModal('resources');
+  }, []);
   const { toast, showToast } = useToast();
 
   const [taskError, setTaskError] = useState('');
@@ -640,6 +649,7 @@ export function App() {
     scheduleViewFlush,
     setTaskError,
     setModal,
+    openExtensions,
     setRoom,
     setDrawerTab,
     setPanelOpen,
@@ -674,9 +684,15 @@ export function App() {
     handleUpdateLimits,
     handleToggleResource,
     handleReloadResources,
+    handleRunPluginCommand,
     handleExportTrace,
     handleRunSlashCommand,
   } = chatActions;
+
+  const workbenchPluginSlots = useMemo(
+    () => collectSlotContributions(resources, 'workbench-badge'),
+    [resources],
+  );
 
   const handleToggleSound = useCallback(() => {
     const next = !preferences.dmSoundEnabled;
@@ -953,6 +969,9 @@ export function App() {
         profiles={profiles}
         tauriAvailable={tauriAvailable}
         bridgePhase={bridgePhase}
+        pluginSlots={workbenchPluginSlots}
+        onRunPluginCommand={handleRunPluginCommand}
+        onNotify={showToast}
         demoStep={demoStep}
         demoPlaying={demoPlaying}
         onSelectDemoStep={(s) => goDemoStep(s)}
@@ -963,6 +982,10 @@ export function App() {
               .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
               .then((r) => setRecentRuns(r))
               .catch(() => {});
+          }
+          if (k === 'resources') {
+            openExtensions('plugins');
+            return;
           }
           setModal(k);
         }}
@@ -989,6 +1012,19 @@ export function App() {
         onClose={() => setModal(null)}
         onSwitchProfile={handleSwitchProfile}
         onReloadResources={handleReloadResources}
+        onNotify={showToast}
+      /></Suspense>}
+
+      {modal === 'resources' && <Suspense fallback={<div className="toast" role="status">正在打开扩展中心…</div>}><ExtensionsModal
+        open={modal === 'resources'}
+        initialTab={extensionsTab}
+        resources={resources}
+        tauriAvailable={tauriAvailable}
+        onClose={() => setModal(null)}
+        onResourcesChange={setResources}
+        onToggleResource={handleToggleResource}
+        onReloadResources={handleReloadResources}
+        onRunPluginCommand={handleRunPluginCommand}
         onNotify={showToast}
       /></Suspense>}
 
@@ -1032,10 +1068,9 @@ export function App() {
         />
       )}
       <Modals
-        open={modal === 'compact' || modal === 'about' || modal === 'preferences' ? null : modal}
+        open={modal === 'compact' || modal === 'about' || modal === 'preferences' || modal === 'resources' ? null : modal}
         recentRuns={recentRuns}
         limits={limits}
-        resources={resources}
         pluginCommands={pluginCommands}
         soundEnabled={preferences.dmSoundEnabled}
         onToggleSound={handleToggleSound}
@@ -1043,8 +1078,6 @@ export function App() {
         onResumeRun={handleResumeRun}
         onDeleteRun={(runId, dir, sessionKey) => handleDeleteSession(workspacePath, runId, dir, sessionKey)}
         onUpdateLimits={handleUpdateLimits}
-        onToggleResource={handleToggleResource}
-        onReloadResources={handleReloadResources}
         onRunSlashCommand={handleRunSlashCommand}
       />
 

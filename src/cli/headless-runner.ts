@@ -86,15 +86,7 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
         }
       }
       const instructions = await loadPrimeInstructions(resources.config.promptFile);
-      const initialGrants = initialized.capabilities.map(({ name, bundle }) => ({
-        name,
-        delegable: true,
-        ...(bundle
-          && !resources.mcpSession?.immediateNames.has(name)
-          && !resources.pluginRegistry.immediateCapabilityNames.has(name)
-          ? { deferred: true }
-          : {}),
-      }));
+      const initialGrants = resources.buildInitialGrants(initialized.capabilities);
       await activeRuntime.start({
         name: 'orchestrator',
         instructions,

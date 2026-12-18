@@ -474,6 +474,19 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
 
   const projectLanResources = (res) => {
     if (!res || typeof res !== 'object') return null;
+    const projectPluginCommands = (commands) =>
+      Array.isArray(commands)
+        ? commands
+            .map((cmd) => {
+              if (typeof cmd === 'string') return cmd;
+              if (cmd && typeof cmd === 'object' && typeof cmd.name === 'string') {
+                return cmd.name;
+              }
+              return '';
+            })
+            .filter(Boolean)
+            .slice(0, 64)
+        : [];
     const strip = (arr, kind) =>
       Array.isArray(arr)
         ? arr.map((item) => ({
@@ -484,7 +497,19 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
             enabled: Boolean(item.enabled),
             loaded: Boolean(item.loaded),
             ...(item.error ? { error: redact(item.error) } : {}),
-            ...(kind === 'plugin' ? { tools: Array.isArray(item.tools) ? [...item.tools] : [], commands: Array.isArray(item.commands) ? [...item.commands] : [] } : {}),
+            ...(kind === 'plugin'
+              ? {
+                  ...(typeof item.version === 'string' && item.version ? { version: redact(item.version).slice(0, 32) } : {}),
+                  ...(item.status === 'active' || item.status === 'disabled' || item.status === 'error'
+                    ? { status: item.status }
+                    : {}),
+                  ...(Array.isArray(item.tags)
+                    ? { tags: item.tags.filter((t) => typeof t === 'string' && t.trim()).map((t) => redact(t.trim()).slice(0, 32)).slice(0, 16) }
+                    : {}),
+                  tools: Array.isArray(item.tools) ? item.tools.filter((t) => typeof t === 'string').slice(0, 128) : [],
+                  commands: projectPluginCommands(item.commands),
+                }
+              : {}),
             ...(kind === 'mcp' ? { transport: item.transport, tools: Array.isArray(item.tools) ? [...item.tools] : [] } : {}),
             ...(kind === 'skill' && item.command ? { command: item.command } : {}),
           }))

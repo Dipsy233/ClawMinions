@@ -1,9 +1,51 @@
 import type { McpServerStatus } from '../capabilities/mcp/index.js';
-import type { ClawConfig, ClawLimitsConfig, ClawRunArchiveV1, RecentRunSummary } from '../config/index.js';
-import type {
-  Capability, CompactConfig, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
-} from '../core/types/index.js';
+import type { ClawLimitsConfig, ClawRunArchiveV1, RecentRunSummary } from '../config/index.js';
+import type { CompactConfig, JsonObject, ModelConfig, RuntimeEvent } from '../core/types/index.js';
 import type { UpdateCheckResult } from '../shared/update.js';
+import type {
+  ClawPluginAPI as GenericClawPluginAPI,
+  ClawPluginCleanup,
+  CreatePluginScaffoldOptions,
+  CreatePluginScaffoldResult,
+  ModelSwitchContext,
+  PluginCommandContext,
+  PluginConfigPayload,
+  PluginDescriptor,
+  PluginManifest,
+  PluginScope,
+  PluginSlashCommand,
+} from './plugin-types.js';
+
+export type {
+  ClawPluginCleanup,
+  CreatePluginScaffoldOptions,
+  CreatePluginScaffoldResult,
+  ModelSwitchContext,
+  PluginApplyMetadata,
+  PluginCapabilityInfo,
+  PluginCommandContext,
+  PluginCommandSummary,
+  PluginConfigChangeListener,
+  PluginConfigField,
+  PluginConfigFieldType,
+  PluginConfigOption,
+  PluginConfigPayload,
+  PluginConfigSchema,
+  PluginDescriptor,
+  PluginDiagnostic,
+  PluginHookKind,
+  PluginManifest,
+  PluginScope,
+  PluginSlashCommand,
+  PluginSourceKind,
+  PluginTemplateKind,
+  PluginUiActionContribution,
+  PluginUiCardContribution,
+  PluginUiContribution,
+  PluginUiContributionInput,
+  PluginUiSlot,
+  PluginUiThemeContribution,
+} from './plugin-types.js';
 
 export interface ModelProfileInfo {
   id: string;
@@ -25,45 +67,10 @@ export interface ResourceStatusSummary {
   projectDir?: string;
   activeProfileId?: string;
   activeProfileName?: string;
-  plugins: Array<{ id: string; name: string; source: 'global' | 'project' | 'cli'; enabled: boolean; entryPath: string; error?: string }>;
+  plugins: PluginDescriptor[];
   mcp: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }>;
   skills: Array<{ name: string; description: string; source: 'global' | 'project'; enabled: boolean; disableModelInvocation?: boolean }>;
   warnings: string[];
-}
-
-export interface PluginCommandContext {
-  readonly workspace: string;
-  readonly activeProfileId?: string;
-  getLimits(): ClawLimitsConfig;
-  setLimits(patch: ClawLimitsConfig): void;
-  loadLimitsFile(path: string): Promise<ClawLimitsConfig>;
-  notify(message: string): void;
-}
-
-export interface PluginSlashCommand {
-  name: string;
-  aliases?: string[];
-  description: string;
-  argHint?: string;
-  execute(args: string, ctx: PluginCommandContext): void | string | Promise<void | string>;
-}
-
-export interface ModelSwitchContext {
-  readonly profile: Readonly<{
-    id: string;
-    name: string;
-    description?: string;
-    source: 'global' | 'project' | 'config';
-    filePath: string;
-    defaultModel: string;
-    models: Record<string, ModelConfig>;
-    meta?: JsonObject;
-  }>;
-  readonly previousProfileId?: string;
-  readonly workspace: string;
-  getLimits(): ClawLimitsConfig;
-  setLimits(patch: ClawLimitsConfig): void;
-  loadLimitsFile(path: string): Promise<ClawLimitsConfig>;
 }
 
 export interface ShellCommandResult {
@@ -175,6 +182,19 @@ export interface CliRuntimeBridge {
   toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean): Promise<boolean>;
   /** Re-scan `~/.clawminions` and `<workspace>/.clawminions` (`/reload`). */
   reloadResources?(): Promise<ResourceStatusSummary>;
+  /** Read a plugin's configuration schema and layered values (`defaults` / `global` / `project` / `effective`). */
+  getPluginConfig?(pluginId: string): Promise<PluginConfigPayload>;
+  /** Validate and persist a plugin's configuration layer (`global` or `project`), triggering live reload or `onConfigChange`. */
+  updatePluginConfig?(
+    pluginId: string,
+    scope: PluginScope,
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ): Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }>;
+  /** Scaffold a new plugin directory (`package.json` + `index.mjs`) in `global` or `project` scope and reload resources. */
+  createPluginScaffold?(
+    options: CreatePluginScaffoldOptions,
+  ): Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }>;
   /** Expand `/skill:<name> [task]` into a full skill-guided prompt. */
   expandSkillCommand?(skillName: string, taskText?: string): Promise<string>;
   /** Export trace swimlane HTML report for the specified run (or active/latest run when omitted) (`/trace`). */
@@ -190,34 +210,6 @@ export interface CliRuntimeBridge {
 }
 
 export type CliTuiHost = (bridge: CliRuntimeBridge) => Promise<void>;
-export type ClawPluginCleanup = () => void | Promise<void>;
-
-/**
- * Unified, dependency-free extension API (inspired by Pi & DSH):
- * built-in features and user extensions compose through the exact same slots without core privileges.
- */
-export interface ClawPluginAPI {
-  readonly config: Readonly<ClawConfig>;
-  readonly workspace: string;
-  /** Register an agent capability. Capabilities with `bundle` start deferred unless `immediate: true`. */
-  addCapability(capability: Capability, options?: { immediate?: boolean }): void;
-  /** Register a custom interactive `/command` exposed in the CLI TUI. */
-  addCommand(command: PluginSlashCommand): void;
-  /** Override the ModelAdapter factory used by LlmRunner. */
-  setModelAdapter(factory: (models: Record<string, ModelConfig>, config: ClawConfig) => ModelAdapter): void;
-  /** Wrap or replace the Runner (e.g. route specific aliases/minions to external CLI harnesses). */
-  setRunner(factory: (defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig) => Runner): void;
-  /** Register a named workspace snapshot mode (selectable via config.snapshot or --snapshot). */
-  addSnapshotMode(mode: string, factory: (workspace: string, config: ClawConfig) => SnapshotAdapter): void;
-  /** Subscribe to model profile activation & `/model` switches (e.g. to swap a companion limits JSON). */
-  onModelSwitch(listener: (ctx: ModelSwitchContext) => void | Promise<void>): void;
-  /** Subscribe to every RuntimeEvent emitted during the session. */
-  onEvent(listener: (event: RuntimeEvent & { runId?: string }) => void): void;
-  /** Subscribe to in-memory state snapshots flushed on state changes. */
-  onState(listener: (state: JsonObject) => void): void;
-  /** Register an interactive TUI host activated when stdin/stdout are TTY and neither --plain nor --verbose is set. */
-  setTuiHost(host: CliTuiHost): void;
-}
-
+export type ClawPluginAPI = GenericClawPluginAPI<CliTuiHost>;
 export type ClawPluginSetup = (api: ClawPluginAPI) => void | ClawPluginCleanup | Promise<void | ClawPluginCleanup>;
-export type ClawPlugin = ClawPluginSetup | { name: string; setup: ClawPluginSetup };
+export type ClawPlugin = ClawPluginSetup | (PluginManifest & { setup: ClawPluginSetup });

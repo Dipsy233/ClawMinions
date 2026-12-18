@@ -216,16 +216,15 @@ export function buildSlashSuggestions(rawInput: string, ctx: SlashSuggestionCont
     }));
 
     const plugins: SlashSuggestion[] = ctx.pluginCommands
-      .filter((pc) => [pc.name, ...(pc.aliases ?? [])].some((n) => n.toLowerCase().includes(q)))
+      .filter((pc) => [pc.name, ...(pc.aliases ?? []), pc.pluginId ?? ''].some((n) => n.toLowerCase().includes(q)))
       .map((pc) => ({
         value: pc.argHint ? `/${pc.name} ` : `/${pc.name}`,
         label: `/${pc.name}`,
         argHint: pc.argHint,
         desc: pc.description,
-        badge: 'plugin',
+        badge: pc.pluginId ? `plugin:${pc.pluginId}` : 'plugin',
         insertOnly: Boolean(pc.argHint),
       }));
-
     const skillQuick: SlashSuggestion[] = (ctx.resources?.skills ?? [])
       .filter((s) => s.enabled && (`skill:${s.name}`.toLowerCase().includes(q) || s.name.toLowerCase().startsWith(q)))
       .slice(0, 5)

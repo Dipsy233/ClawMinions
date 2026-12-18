@@ -16,18 +16,18 @@ export interface SessionObserverOptions<T extends ObservableSession> {
   sessionLogPath: string;
   logPathOverride?: string;
   verbose: boolean;
-  pluginEventListeners: Iterable<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>;
+  pluginEventListeners?: Iterable<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>;
+  emitPluginEvent?(event: RuntimeEvent & { runId?: string; seq?: number }): void;
   emitUiEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void;
   emitAnyRunEvent?(event: RuntimeEvent & { runId?: string; seq?: number }): void;
   isActiveSession(session: T): boolean;
   notifyActiveRuns(): void;
 }
-
 /** Per-session telemetry observer: plugins, event buffer, UI focus routing, run.log, and verbose mirror. */
 export function createSessionObserver<T extends ObservableSession>(
   options: SessionObserverOptions<T>,
 ): (event: RuntimeEvent & { runId?: string; seq?: number }) => void {
-  const { sessionRef, runId, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
+  const { sessionRef, runId, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitPluginEvent, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
   return (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
     const session = sessionRef.current;
     const effectiveRunId = event.runId ?? session?.runId ?? runId;
@@ -40,10 +40,14 @@ export function createSessionObserver<T extends ObservableSession>(
     }
     const stampedEvent: RuntimeEvent & { runId?: string; seq?: number } =
       (effectiveRunId && event.runId !== effectiveRunId) || (seq !== undefined && event.seq !== seq)
-        ? { ...event, ...(effectiveRunId ? { runId: effectiveRunId } : {}), ...(seq !== undefined ? { seq } : {}) }
+        ? { ...event, ...(effectiveRunId ? { runId: effectiveRunId } : {}), ...(seq !== undefined && { seq }) }
         : event;
-    for (const listener of pluginEventListeners) {
-      try { listener(stampedEvent); } catch { /* isolate plugin listener errors */ }
+    if (emitPluginEvent) {
+      try { emitPluginEvent(stampedEvent); } catch { /* isolate plugin event dispatcher errors */ }
+    } else if (pluginEventListeners) {
+      for (const listener of pluginEventListeners) {
+        try { listener(stampedEvent); } catch { /* isolate plugin listener errors */ }
+      }
     }
     if (session) {
       if (stampedEvent.ephemeral !== true) {

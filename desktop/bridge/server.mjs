@@ -628,9 +628,10 @@ async function boot() {
             ...(c.aliases?.length ? { aliases: [...c.aliases] } : {}),
             description: c.description,
             ...(c.argHint ? { argHint: c.argHint } : {}),
+            ...(c.group ? { group: c.group } : {}),
+            ...(c.pluginId ? { pluginId: c.pluginId } : {}),
           }))
         : [];
-
     const broadcastModelsUpdated = (resourcesOverride) => {
       const nextResources = resourcesOverride !== undefined
         ? resourcesOverride

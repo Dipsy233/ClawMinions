@@ -225,6 +225,83 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
     case 'skills': {
       if (!host.source.getResourceStatus) { host.showToast(t(host.skin, 'inl.cannotSend')); return; }
       const kind = cmd.name === 'plugins' ? 'plugin' : cmd.name === 'mcp' ? 'mcp' : 'skill';
+      if (cmd.name === 'plugins' && arg) {
+        const parts = arg.split(/\s+/).filter(Boolean);
+        const sub = parts[0]?.toLowerCase();
+        if (sub === 'info' && parts[1]) {
+          const targetId = parts[1];
+          const status = host.source.getResourceStatus();
+          const plug = status.plugins.find(p => p.id === targetId || p.name.toLowerCase() === targetId.toLowerCase());
+          if (!plug) {
+            host.pushInfoLines([`  ${host.st.fg('error', `✗ Unknown plugin "${targetId}"`)}`]);
+            return;
+          }
+          const lines: string[] = [
+            `  ${host.st.bold(plug.name)} ${host.st.dim(`(${plug.id}${plug.version ? ` v${plug.version}` : ''}, ${plug.source})`)}`,
+            `    status: ${plug.status === 'active' ? host.st.fg('done', 'active') : plug.status === 'error' ? host.st.fg('error', 'error') : host.st.dim('disabled')}${plug.loadTimeMs !== undefined ? host.st.dim(` · ${plug.loadTimeMs}ms`) : ''}`,
+            `    entry:  ${host.st.dim(plug.entryPath)}`,
+          ];
+          if (plug.description) lines.push(`    desc:   ${plug.description}`);
+          if (plug.author) lines.push(`    author: ${plug.author}`);
+          if (plug.tags?.length) lines.push(`    tags:   ${plug.tags.join(', ')}`);
+          if (plug.tools.length) lines.push(`    tools:  ${plug.tools.join(', ')}`);
+          if (plug.commands.length) lines.push(`    cmds:   ${plug.commands.map(c => '/' + c.name).join(', ')}`);
+          if (plug.snapshotModes.length) lines.push(`    snaps:  ${plug.snapshotModes.join(', ')}`);
+          if (plug.hooks.length) lines.push(`    hooks:  ${plug.hooks.join(', ')}`);
+          if (plug.uiContributions.length) lines.push(`    ui:     ${plug.uiContributions.map(u => `${u.kind}:${u.id}`).join(', ')}`);
+          if (plug.hasConfigSchema && host.source.getPluginConfig) {
+            try {
+              const cfg = await host.source.getPluginConfig(plug.id);
+              const fields = cfg.schema?.fields ?? [];
+              lines.push(`    config: ${fields.length} field(s)${plug.hasProjectConfig ? ' [project]' : ''}${plug.hasGlobalConfig ? ' [global]' : ''}`);
+              for (const f of fields.slice(0, 8)) {
+                const rawVal = cfg.effective[f.key];
+                const shown = f.secret && rawVal !== undefined && rawVal !== '' ? '••••••••' : JSON.stringify(rawVal);
+                lines.push(`      - ${f.key} (${f.type}): ${shown ?? '(unset)'}`);
+              }
+            } catch { /* ignore config preview error */ }
+          }
+          if (plug.diagnostics.length) {
+            lines.push(`    diagnostics (${plug.diagnostics.length}):`);
+            for (const d of plug.diagnostics.slice(-5)) {
+              const tag = d.level === 'error' ? host.st.fg('error', 'ERR') : d.level === 'warn' ? host.st.fg('retry', 'WRN') : host.st.dim('INF');
+              lines.push(`      ${tag} [${d.stage}] ${d.message}`);
+            }
+          }
+          lines.push('');
+          host.pushInfoLines(lines);
+          return;
+        }
+        if (sub === 'new' && parts[1]) {
+          if (!host.source.createPluginScaffold) {
+            host.showToast(t(host.skin, 'inl.cannotSend'));
+            return;
+          }
+          const newId = parts[1];
+          const extra = parts.slice(2);
+          let scope: 'global' | 'project' = 'project';
+          let template: 'minimal' | 'tool-command' | 'personalize' | 'model-hook' = 'tool-command';
+          for (const tok of extra) {
+            const lower = tok.toLowerCase();
+            if (lower === 'global' || lower === '--global') scope = 'global';
+            else if (lower === 'project' || lower === '--project') scope = 'project';
+            else if (lower === 'minimal' || lower === 'tool-command' || lower === 'personalize' || lower === 'model-hook') {
+              template = lower;
+            }
+          }
+          try {
+            const res = await host.source.createPluginScaffold({ id: newId, scope, template });
+            host.pushInfoLines([
+              `  ${host.st.fg('done', '✓')} Created ${scope} plugin "${res.created.id}" (${template})`,
+              `  ${host.st.dim(`· ${res.created.entryPath}`)}`,
+              '',
+            ]);
+          } catch (err) {
+            host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
+          }
+          return;
+        }
+      }
       if (arg && host.source.toggleResource) {
         try {
           const nextState = await host.source.toggleResource(kind, arg);
@@ -237,11 +314,27 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
       const status = host.source.getResourceStatus();
       if (cmd.name === 'plugins') {
         if (!status.plugins.length) {
-          host.pushInfoLines([`  ${host.st.dim(`· No plugins found in ${status.globalDir ?? '~/.clawminions'}/plugins or .clawminions/plugins`)}`]);
+          host.pushInfoLines([
+            `  ${host.st.dim(`· No plugins found in ${status.globalDir ?? '~/.clawminions'}/plugins or .clawminions/plugins`)}`,
+            `  ${host.st.dim('· Tip: run /plugins new <id> [tool-command|personalize|model-hook|minimal] [global|project]')}`,
+          ]);
         } else {
           host.pushInfoLines([
-            `  ${host.st.bold('Plugins')}:`,
-            ...status.plugins.map(p => `    ${p.enabled ? host.st.fg('done', '✓') : host.st.dim('○')} ${host.st.fg('brand', p.id)} (${p.source}) — ${p.entryPath}${p.error ? host.st.fg('error', ` [${p.error}]`) : ''}`),
+            `  ${host.st.bold('Plugins')} ${host.st.dim('(/plugins <id> toggle · /plugins info <id> · /plugins new <id>)')}:`,
+            ...status.plugins.map(p => {
+              const badge = p.status === 'error'
+                ? host.st.fg('error', '✗')
+                : p.enabled
+                  ? host.st.fg('done', '✓')
+                  : host.st.dim('○');
+              const ver = p.version ? host.st.dim(` v${p.version}`) : '';
+              const counts: string[] = [];
+              if (p.tools.length) counts.push(`${p.tools.length} tool${p.tools.length > 1 ? 's' : ''}`);
+              if (p.commands.length) counts.push(`${p.commands.length} cmd${p.commands.length > 1 ? 's' : ''}`);
+              if (p.uiContributions.length) counts.push(`${p.uiContributions.length} ui`);
+              const summary = counts.length ? host.st.dim(` [${counts.join(', ')}]`) : '';
+              return `    ${badge} ${host.st.fg('brand', p.id)}${ver} (${p.source})${summary} — ${p.description ?? p.entryPath}${p.error ? host.st.fg('error', ` [${p.error}]`) : ''}`;
+            }),
             '',
           ]);
         }

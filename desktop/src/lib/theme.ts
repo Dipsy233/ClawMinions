@@ -9,9 +9,51 @@ export const THEMES = [
 export type ThemeId = (typeof THEMES)[number]['id'];
 
 const STORAGE_KEY = 'clawminions.desktop.theme';
+const CUSTOM_ACCENT_KEY = 'clawminions.desktop.customAccent';
+const HEX_COLOR_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 
 function isThemeId(value: unknown): value is ThemeId {
   return THEMES.some((theme) => theme.id === value);
+}
+
+export function isValidHexAccent(value: unknown): value is string {
+  return typeof value === 'string' && HEX_COLOR_RE.test(value.trim());
+}
+
+export function readStoredCustomAccent(): string | null {
+  try {
+    const stored = window.localStorage.getItem(CUSTOM_ACCENT_KEY);
+    return isValidHexAccent(stored) ? stored.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function applyCustomAccent(accent: string | null): void {
+  const root = document.documentElement;
+  if (accent && isValidHexAccent(accent)) {
+    const hex = accent.trim();
+    root.style.setProperty('--accent', hex);
+    root.style.setProperty('--accent-hover', `color-mix(in srgb, ${hex} 84%, white)`);
+    root.style.setProperty('--accent-soft', `color-mix(in srgb, ${hex} 13%, transparent)`);
+    root.style.setProperty('--accent-line', `color-mix(in srgb, ${hex} 48%, transparent)`);
+  } else {
+    root.style.removeProperty('--accent');
+    root.style.removeProperty('--accent-hover');
+    root.style.removeProperty('--accent-soft');
+    root.style.removeProperty('--accent-line');
+  }
+}
+
+export function saveCustomAccent(accent: string | null): void {
+  const normalized = accent && isValidHexAccent(accent) ? accent.trim() : null;
+  applyCustomAccent(normalized);
+  try {
+    if (normalized) window.localStorage.setItem(CUSTOM_ACCENT_KEY, normalized);
+    else window.localStorage.removeItem(CUSTOM_ACCENT_KEY);
+  } catch {
+    /* session-only accent override */
+  }
 }
 
 export function readStoredTheme(): ThemeId {
@@ -30,15 +72,14 @@ export function applyTheme(theme: ThemeId): void {
 }
 
 export function saveTheme(theme: ThemeId): void {
+  saveCustomAccent(null);
   applyTheme(theme);
   try {
     window.localStorage.setItem(STORAGE_KEY, theme);
   } catch {
     /* storage can be unavailable in locked-down webviews; the theme still applies for this session */
   }
-
 }
-
 export const APPEARANCES = [
   { id: 'dark', label: '深色' },
   { id: 'light', label: '浅色' },

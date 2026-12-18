@@ -13,6 +13,12 @@ export interface DiscoveredPlugin {
   entryPath: string;
   source: 'global' | 'project';
   enabled: boolean;
+  version?: string;
+  description?: string;
+  author?: string;
+  homepage?: string;
+  tags?: string[];
+  configSchema?: import('../host/plugin-types.js').PluginConfigSchema;
 }
 
 export interface DiscoveredMcpEntry {
@@ -52,12 +58,17 @@ async function scanPluginsDir(
         entryPath: resolved.entry,
         source,
         enabled: !disabled.has(id),
+        ...(resolved.version ? { version: resolved.version } : {}),
+        ...(resolved.description ? { description: resolved.description } : {}),
+        ...(resolved.author ? { author: resolved.author } : {}),
+        ...(resolved.homepage ? { homepage: resolved.homepage } : {}),
+        ...(resolved.tags ? { tags: resolved.tags } : {}),
+        ...(resolved.configSchema ? { configSchema: resolved.configSchema } : {}),
       });
     }
   }
   return out;
 }
-
 export async function discoverPlugins(options: {
   globalDir: string;
   projectDir?: string;

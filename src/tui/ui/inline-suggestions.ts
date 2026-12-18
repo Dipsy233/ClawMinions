@@ -123,11 +123,11 @@ function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionCont
     }));
   }
   if (cmdName === 'plugins' && src?.getResourceStatus) {
-    const items = src.getResourceStatus().plugins.filter(p => p.source !== 'cli');
+    const items = src.getResourceStatus().plugins.filter(p => p.source === 'global' || p.source === 'project');
     if (!items.length) return undefined;
     return items.map(p => ({
       value: p.id,
-      label: `${p.enabled ? 'ON ' : 'OFF'} · ${p.name} (${p.source})`,
+      label: `${p.status === 'error' ? 'ERR' : p.enabled ? 'ON ' : 'OFF'} · ${p.name} (${p.source})${p.tools.length || p.commands.length ? ` [${p.tools.length}t/${p.commands.length}c]` : ''}`,
       current: p.enabled,
     }));
   }

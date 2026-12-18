@@ -3,11 +3,14 @@ import type {
   BridgeReadyPayload,
   CompactSettings,
   CompactConfig,
+  CreatePluginScaffoldOptions,
+  CreatePluginScaffoldResult,
   FetchRemoteModelsResult,
   FileDiffPayload,
   GitChangedFile,
   LimitsConfig,
   ModelProfileInfo,
+  PluginConfigPayload,
   RawModelProfileDocument,
   RawModelProfilePayload,
   RecentRunSummary,
@@ -22,7 +25,6 @@ export interface SessionRoutingOptions {
   sessionKey?: string | null;
   workspaceKey?: string | null;
 }
-
 function routingParams(options?: SessionRoutingOptions): Record<string, string> {
   const out: Record<string, string> = {};
   if (typeof options?.sessionKey === 'string' && options.sessionKey.trim()) {
@@ -493,6 +495,30 @@ class DesktopTransport {
     });
   }
 
+  getPluginConfig(pluginId: string) {
+    return this.rpc<PluginConfigPayload>('getPluginConfig', { pluginId });
+  }
+
+  updatePluginConfig(
+    pluginId: string,
+    scope: 'global' | 'project',
+    values: Record<string, unknown>,
+    options?: { reset?: boolean },
+  ) {
+    return this.rpc<{ config: PluginConfigPayload; resources: ResourceStatusSummary | null }>('updatePluginConfig', {
+      pluginId,
+      scope,
+      values,
+      ...(options?.reset ? { reset: true } : {}),
+    });
+  }
+
+  createPluginScaffold(options: CreatePluginScaffoldOptions) {
+    return this.rpc<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary | null }>(
+      'createPluginScaffold',
+      options as unknown as Record<string, unknown>,
+    );
+  }
   exportTraceReport(outputPath?: string, runId?: string, options?: SessionRoutingOptions) {
     return this.rpc<{ path: string }>('exportTraceReport', {
       ...(outputPath ? { outputPath } : {}),

@@ -6,7 +6,7 @@
 
 ## 1. 源码地图
 
-核心代码共 **147 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 18 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
+核心代码共 **150 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 18 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
 
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
@@ -25,7 +25,7 @@
 | [`src/capabilities/workspace/index.ts`](../src/capabilities/workspace/index.ts) | `createWorkspaceCapabilities`, `WorkspaceTracker` | 对外 barrel；`tools.ts` 工具装配、`text.ts` 有界输出、`fs.ts` 路径/原子写/队列、`snapshot.ts` Git 统计、`read.ts` 切片读取、`edit.ts` 编辑算法、`shell.ts` 执行、`tracker.ts` CAS、`path-scope.ts` 写域 |
 | [`src/capabilities/mcp/index.ts`](../src/capabilities/mcp/index.ts) | `connectMcpCapabilities` | 能力包装与错误隔离；`transport.ts` 承载 `stdio` / Streamable HTTP 客户端，`types.ts` 配置与状态类型（默认 `deferred`） |
 | [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
-| [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost` | 扩展宿主 barrel；接口聚合在 `host/types.ts`，实现位于 `host/plugins.ts` |
+| [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost`, `createPluginScaffold` 等 | 扩展宿主 barrel；拆分 `host/plugin-types.ts`（插件契约）、`host/types.ts`（宿主接口）、`host/plugins.ts`（归属追踪/事务回滚/UI 槽位/隔离派发）、`host/plugin-config.ts`（双层 Schema 校验与持久化）、`host/plugin-scaffold.ts`（脚手架生成） |
 | [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns`, `exportRunArchive`, `importRunArchive` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`agents-md`、`extensions`（插件/MCP 发现）、`environment`、`runs-index`、`run-archive`、`workspace-state` |
 | [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
 | [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | 极薄 CLI 入口与组合根（`run`/`resume`/`watch`/`trace`/`update`/待命）；内聚子模块：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（交互式 `CliRuntimeBridge`）、`headless-runner.ts`（`--plain`/`--verbose` 非交互执行）、`session-manager.ts`/`session-factory.ts`/`session-observer.ts`/`session-types.ts`（多会话生命周期）、`args.ts`/`prompt.ts`/`help.ts`/`event-log.ts`/`summary.ts`/`profiles-view.ts`/`resource-status.ts`/`resume.ts`/`update.ts` |
@@ -34,7 +34,7 @@
 | [`src/tui/`](../src/tui/index.ts)（28 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **234** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **237** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
 - `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
@@ -57,4 +57,4 @@
 - **无内置浏览器 Web 控制面**：仅提供终端 TUI、独立 Tauri 桌面端与 `trace --html` 离线报告；不做远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
 - **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 234 项单元测试（及 30 项桌面桥接、17 项移动端、18 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **验证分级**：仓内 237 项单元测试（及 40 项桌面桥接、19 项移动端、18 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

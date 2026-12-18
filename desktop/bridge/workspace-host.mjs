@@ -1007,6 +1007,15 @@ export function createWorkspaceHost({
     reloadResources: () => callActive('reloadResources'),
     switchModelProfile: (profileId, options) => callActive('switchModelProfile', { profileId, ...(options || {}) }),
     runPluginCommand: (name, args) => callActive('runPluginCommand', { name, args }),
+    getPluginConfig: (pluginId) => callActive('getPluginConfig', { pluginId }),
+    updatePluginConfig: (pluginId, scope, values, options = {}) =>
+      callActive('updatePluginConfig', {
+        pluginId,
+        scope,
+        values,
+        ...(options?.reset ? { reset: true } : {}),
+      }),
+    createPluginScaffold: (options) => callActive('createPluginScaffold', options ?? {}),
     expandSkillCommand: (skillName, taskText) => callActive('expandSkillCommand', { skillName, taskText }),
     expandSkill: (skillName, taskText) => callActive('expandSkill', { skillName, taskText }),
     exportTraceReport: (outputPath, targetRunId, targetSpec = {}) =>

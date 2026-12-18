@@ -57,7 +57,8 @@ export function HelpModalBody({
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <code className="b2">/{pc.name}</code>
                   {pc.argHint && <span className="d mono" style={{ fontSize: 11.5 }}>{pc.argHint}</span>}
-                  <span className="tagv">plugin</span>
+                  {pc.group && <span className="tagv">{pc.group}</span>}
+                  <span className="tagv">{pc.pluginId ? `plugin:${pc.pluginId}` : 'plugin'}</span>
                 </div>
                 <div className="sub">{pc.description}</div>
               </div>

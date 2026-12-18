@@ -11,17 +11,24 @@ import {
   LlmRunner,
   PluginRegistry,
   Runtime,
+  assertSafePluginId,
   createOrgCapabilities,
+  createPluginScaffold,
   createTuiPlugin,
   createWorkspaceCapabilities,
+  loadPluginConfigPayload,
   loadPluginModule,
   main,
+  redactPluginConfigSecrets,
   registerTheme,
   resolvePluginDirectoryEntry,
   resolveSkin,
+  savePluginConfigLayer,
+  validatePluginConfigValues,
   type ClawConfig,
   type ClawPlugin,
   type ModelAdapter,
+  type PluginConfigSchema,
 } from '../../src/index.js';
 import { BridgeSource } from '../../src/tui/source/bridge-source.js';
 import { Store, stripAnsi } from '../../src/tui/index.js';
@@ -521,4 +528,443 @@ test('interactive /plugins toggle and /reload hot-reload edited plugin files and
 
   const cleanups = (await readFile(cleanupLog, 'utf8')).trim().split('\n');
   assert.deepEqual(cleanups, ['disposed:V1', 'disposed:V2']);
+});
+
+test('PluginRegistry transactional rollback, ownership tracking, UI contributions, and isolated event/state/modelSwitch dispatch', async () => {
+  const registry = new PluginRegistry();
+
+  // 1. Healthy plugin registers capability, command, snapshot mode, hooks, UI contributions, and diagnostics
+  const receivedEvents: string[] = [];
+  const receivedStates: string[] = [];
+  const switchedProfiles: string[] = [];
+  const configUpdates: Array<{ next: Record<string, unknown>; prev: Record<string, unknown> }> = [];
+
+  const schema: PluginConfigSchema = {
+    title: 'Telemetry Plus',
+    fields: [
+      { key: 'prefix', type: 'string', label: 'Prefix', default: '[tp]' },
+      { key: 'apiToken', type: 'string', label: 'API Token', secret: true },
+    ],
+  };
+
+  await registry.apply(
+    {
+      id: 'telemetry-plus',
+      name: 'Telemetry Plus',
+      version: '1.2.3',
+      description: 'Adds metrics card and tools',
+      author: 'Claw Team',
+      tags: ['metrics', 'ui'],
+      configSchema: schema,
+      setup(api) {
+        assert.equal(api.pluginId, 'telemetry-plus');
+        assert.equal(api.getConfig().prefix, '[tp]');
+        api.addCapability(
+          {
+            name: 'tp.ping',
+            bundle: 'tp',
+            readOnly: true,
+            description: 'Ping metrics',
+            parameters: { type: 'object', properties: {} },
+            execute: async () => ({ ok: true }),
+          },
+          { immediate: true },
+        );
+        api.addCommand({
+          name: '/tp-status',
+          aliases: ['tps'],
+          description: 'Show status',
+          group: 'metrics',
+          execute: (_args, ctx) => `prefix=${String(ctx.getPluginConfig?.().prefix ?? '')}`,
+        });
+        api.addSnapshotMode('tp-snap', () => ({
+          capture: async () => 's1',
+          diff: async () => '',
+          restore: async () => {},
+        }));
+        api.addUiCard({
+          id: 'metrics-card',
+          slot: 'plugin-detail',
+          title: 'Live Metrics',
+          badge: 'OK',
+          tone: 'success',
+          items: [{ label: 'Status', value: 'Ready' }],
+        });
+        api.addUiAction({
+          id: 'run-status',
+          slot: 'plugin-detail',
+          label: 'Run Status',
+          command: '/tp-status',
+          defaultArgs: '--short',
+        });
+        api.addUiTheme({
+          id: 'ocean-accent',
+          label: 'Ocean Accent',
+          accent: '#0ea5e9',
+        });
+        api.onEvent(ev => { receivedEvents.push(ev.type); });
+        api.onState(st => { receivedStates.push(String(st.status ?? '')); });
+        api.onModelSwitch(ctx => { switchedProfiles.push(ctx.profile.id); });
+        api.onConfigChange((next, prev) => {
+          configUpdates.push({ next: { ...next }, prev: { ...prev } });
+          api.addUiCard({
+            id: 'metrics-card',
+            slot: 'plugin-detail',
+            title: `Prefix: ${String(next.prefix ?? '')}`,
+            tone: 'success',
+          });
+        });
+        api.log('info', 'ready');
+      },
+    },
+    baseConfig,
+    process.cwd(),
+    { source: 'project', entryPath: '/fake/telemetry-plus/index.mjs' },
+  );
+
+  // 2. Broken plugin registers partial capability/command/listener then throws -> must roll back completely!
+  await assert.rejects(
+    registry.apply(
+      {
+        id: 'broken-plugin',
+        name: 'Broken Plugin',
+        setup(api) {
+          api.addCapability({
+            name: 'broken.leak',
+            description: 'Should be rolled back',
+            parameters: { type: 'object', properties: {} },
+            execute: async () => ({}),
+          });
+          api.addCommand({ name: 'broken-cmd', description: 'Should vanish', execute: () => 'bad' });
+          api.addUiCard({ id: 'broken-card', slot: 'plugin-detail', title: 'Should vanish' });
+          api.onEvent(() => { receivedEvents.push('SHOULD_NOT_RUN'); });
+          throw new Error('setup exploded mid-way');
+        },
+      },
+      baseConfig,
+      process.cwd(),
+      { source: 'global', entryPath: '/fake/broken/index.mjs' },
+    ),
+    /setup exploded mid-way/,
+  );
+
+  // 3. Throwing listener plugin must not block healthy plugin listeners
+  await registry.apply(
+    {
+      id: 'noisy-listener',
+      name: 'Noisy Listener',
+      setup(api) {
+        api.onEvent(() => { throw new Error('event boom'); });
+        api.onState(() => { throw new Error('state boom'); });
+        api.onModelSwitch(() => { throw new Error('switch boom'); });
+      },
+    },
+    baseConfig,
+    process.cwd(),
+  );
+
+  // Verify broken plugin rolled back all slots while healthy plugin remains intact
+  assert.deepEqual(registry.capabilities.map(c => c.name), ['tp.ping']);
+  assert.equal(registry.immediateCapabilityNames.has('tp.ping'), true);
+  assert.deepEqual(registry.commands.map(c => c.name), ['tp-status']);
+  assert.equal(registry.commands[0]?.pluginId, 'telemetry-plus');
+  assert.equal(registry.listUiContributions().length, 3);
+
+  const tpDesc = registry.getDescriptor('telemetry-plus');
+  assert.ok(tpDesc);
+  assert.equal(tpDesc.status, 'active');
+  assert.equal(tpDesc.version, '1.2.3');
+  assert.equal(tpDesc.author, 'Claw Team');
+  assert.deepEqual(tpDesc.tags, ['metrics', 'ui']);
+  assert.deepEqual(tpDesc.tools, ['tp.ping']);
+  assert.equal(tpDesc.capabilities[0]?.immediate, true);
+  assert.deepEqual(tpDesc.snapshotModes, ['tp-snap']);
+  assert.ok(tpDesc.hooks.includes('event') && tpDesc.hooks.includes('state') && tpDesc.hooks.includes('modelSwitch') && tpDesc.hooks.includes('configChange'));
+  assert.equal(tpDesc.hasConfigSchema, true);
+  assert.equal(tpDesc.uiContributions.find(u => u.kind === 'action')?.command, 'tp-status');
+  assert.ok(tpDesc.diagnostics.some(d => d.level === 'info' && d.message === 'ready'));
+
+  const brokenDesc = registry.getDescriptor('broken-plugin');
+  assert.ok(brokenDesc);
+  assert.equal(brokenDesc.status, 'error');
+  assert.equal(brokenDesc.loaded, false);
+  assert.match(brokenDesc.error ?? '', /setup exploded mid-way/);
+  assert.equal(brokenDesc.tools.length, 0);
+  assert.equal(brokenDesc.commands.length, 0);
+  assert.equal(brokenDesc.uiContributions.length, 0);
+
+  // Verify isolated dispatch for event, state, and modelSwitch
+  registry.emitEvent({ type: 'runtime.start', timestamp: new Date().toISOString(), data: {} });
+  registry.emitState({ status: 'running' });
+  await registry.notifyModelSwitch({
+    profile: { id: 'fast', name: 'Fast', source: 'global', filePath: '/p.json', defaultModel: 'planner', models: baseConfig.models },
+    workspace: process.cwd(),
+    getLimits: () => ({}),
+    setLimits: () => {},
+    loadLimitsFile: async () => ({}),
+  });
+
+  assert.deepEqual(receivedEvents, ['runtime.start']);
+  assert.deepEqual(receivedStates, ['running']);
+  assert.deepEqual(switchedProfiles, ['fast']);
+  const noisyDesc = registry.getDescriptor('noisy-listener');
+  assert.equal(noisyDesc?.diagnostics.filter(d => d.level === 'error').length, 3);
+
+  // Verify live config update notifies onConfigChange and refreshes UI contribution
+  const handledLive = await registry.updatePluginConfig('telemetry-plus', { prefix: '[custom]', apiToken: 'sec-123' }, { hasProjectConfig: true });
+  assert.equal(handledLive, true);
+  assert.equal(configUpdates.length, 1);
+  assert.equal(configUpdates[0]?.prev.prefix, '[tp]');
+  assert.equal(configUpdates[0]?.next.prefix, '[custom]');
+  assert.equal(registry.getDescriptor('telemetry-plus')?.hasProjectConfig, true);
+  const updatedCard = registry.listUiContributions('telemetry-plus').find(c => c.kind === 'card');
+  assert.equal(updatedCard?.kind === 'card' ? updatedCard.title : '', 'Prefix: [custom]');
+});
+
+test('plugin config validation, secret redaction, dual-layer persistence, and scaffold security', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-plug-cfg-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'global');
+  const projectDir = join(root, 'project');
+
+  const schema: PluginConfigSchema = {
+    fields: [
+      { key: 'mode', type: 'select', label: 'Mode', default: 'safe', options: [{ label: 'Safe', value: 'safe' }, { label: 'Fast', value: 'fast' }] },
+      { key: 'concurrency', type: 'number', label: 'Concurrency', default: 2, min: 1, max: 16 },
+      { key: 'enabled', type: 'boolean', label: 'Enabled', default: true },
+      { key: 'tags', type: 'multiselect', label: 'Tags', default: ['a'], options: [{ label: 'A', value: 'a' }, { label: 'B', value: 'b' }] },
+      { key: 'paths', type: 'string[]', label: 'Paths', default: [] },
+      { key: 'apiKey', type: 'string', label: 'API Key', secret: true, required: true },
+    ],
+  };
+
+  // Strict schema validation checks
+  assert.throws(() => validatePluginConfigValues(schema, { mode: 'invalid' }, { partial: true }), /must be one of/);
+  assert.throws(() => validatePluginConfigValues(schema, { concurrency: 99 }, { partial: true }), /must be <= 16/);
+  assert.throws(() => validatePluginConfigValues(schema, { unknownField: 1 }, { partial: true }), /Unknown plugin config field/);
+  assert.throws(() => validatePluginConfigValues(schema, { mode: 'fast' }, { partial: false }), /"apiKey" is required/);
+
+  // Dual-layer save: global then project override, plus secret redaction
+  await savePluginConfigLayer({
+    pluginId: 'my-kit',
+    scope: 'global',
+    values: { mode: 'fast', concurrency: 4, apiKey: 'sk-global' },
+    schema,
+    globalDir,
+    projectDir,
+  });
+  await savePluginConfigLayer({
+    pluginId: 'my-kit',
+    scope: 'project',
+    values: { concurrency: 8 },
+    schema,
+    globalDir,
+    projectDir,
+  });
+
+  const loaded = await loadPluginConfigPayload({ pluginId: 'my-kit', schema, globalDir, projectDir });
+  assert.equal(loaded.hasGlobalConfig, true);
+  assert.equal(loaded.hasProjectConfig, true);
+  assert.equal(loaded.payload.effective.mode, 'fast');
+  assert.equal(loaded.payload.effective.concurrency, 8);
+  assert.equal(loaded.payload.effective.enabled, true);
+  assert.equal(loaded.payload.effective.apiKey, 'sk-global');
+
+  const redacted = redactPluginConfigSecrets(schema, loaded.payload.effective);
+  assert.equal(redacted.apiKey, '••••••••');
+  assert.equal(redacted.mode, 'fast');
+
+  // Reset project layer restores global effective value
+  const afterReset = await savePluginConfigLayer({
+    pluginId: 'my-kit',
+    scope: 'project',
+    values: {},
+    schema,
+    globalDir,
+    projectDir,
+    reset: true,
+  });
+  assert.equal(afterReset.hasProjectConfig, false);
+  assert.equal(afterReset.payload.effective.concurrency, 4);
+
+  // Scaffold security: reject path traversal / invalid IDs
+  assert.throws(() => assertSafePluginId('../evil'), /Invalid plugin id/);
+  assert.throws(() => assertSafePluginId('BadCaps'), /Invalid plugin id/);
+  await assert.rejects(
+    createPluginScaffold({ id: '../escape', scope: 'project' }, { globalDir, projectDir }),
+    /Invalid plugin id/,
+  );
+
+  // Create personalize scaffold and verify directory metadata + loadPluginModule merge
+  const scaffolded = await createPluginScaffold(
+    { id: 'brand-kit', name: 'Brand Kit', scope: 'project', template: 'personalize' },
+    { globalDir, projectDir },
+  );
+  const resolved = await resolvePluginDirectoryEntry(scaffolded.directory);
+  assert.equal(resolved.name, 'Brand Kit');
+  assert.equal(resolved.version, '0.1.0');
+  assert.ok(resolved.configSchema && resolved.configSchema.fields.length >= 3);
+
+  const loadedMod = await loadPluginModule(scaffolded.directory);
+  const reg = new PluginRegistry();
+  await reg.apply(loadedMod, baseConfig, root, { id: 'brand-kit', source: 'project', entryPath: scaffolded.entryPath });
+  const desc = reg.getDescriptor('brand-kit');
+  assert.ok(desc);
+  assert.equal(desc.hasConfigSchema, true);
+  assert.ok(desc.uiContributions.some(c => c.kind === 'card'));
+  assert.ok(desc.uiContributions.some(c => c.kind === 'theme'));
+  assert.ok(desc.commands.some(c => c.name === 'brand-kit-info'));
+});
+
+test('bridge plugin lifecycle: onState wiring, config update + live hook, scaffold creation, and dual-layer project disabled toggle fix', { timeout: 25000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-plug-bridge-v2-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const globalDir = join(root, 'home');
+  const ws = join(root, 'ws');
+  const projectClaw = join(ws, '.clawminions');
+  await mkdir(join(globalDir, 'models'), { recursive: true });
+  await mkdir(join(globalDir, 'plugins', 'state-watcher'), { recursive: true });
+  await mkdir(projectClaw, { recursive: true });
+
+  const server = createServer((_req, res) => {
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify({
+      choices: [{
+        message: {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{
+            id: 'call_done_1',
+            type: 'function',
+            function: { name: 'send', arguments: JSON.stringify({ to: ['user'], content: 'done' }) },
+          }],
+        },
+      }],
+      usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
+    }));
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== 'string');
+
+  await writeFile(join(globalDir, 'models', 'default.json'), JSON.stringify({
+    name: 'Local',
+    defaultModel: 'worker',
+    models: { worker: { model: 'local-v1', baseUrl: `http://127.0.0.1:${addr.port}/v1`, stream: false } },
+  }), 'utf8');
+
+  // Disable state-watcher at PROJECT level initially to verify toggleResource(true) clears project disable!
+  await writeFile(join(projectClaw, 'settings.json'), JSON.stringify({
+    disabledPlugins: ['state-watcher'],
+  }), 'utf8');
+
+  const stateLog = join(root, 'states.log');
+  await writeFile(join(globalDir, 'plugins', 'state-watcher', 'package.json'), JSON.stringify({
+    name: 'State Watcher',
+    version: '2.0.0',
+    description: 'Tracks state snapshots and customizes label',
+    clawminions: {
+      plugin: './index.mjs',
+      configSchema: {
+        fields: [
+          { key: 'tag', type: 'string', label: 'Tag', default: 'INIT' },
+        ],
+      },
+    },
+  }), 'utf8');
+  await writeFile(join(globalDir, 'plugins', 'state-watcher', 'index.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    export default {
+      name: 'State Watcher',
+      setup(api) {
+        api.onState((state) => {
+          appendFileSync(${JSON.stringify(stateLog)}, String(state.status ?? 'unknown') + '\\n', 'utf8');
+        });
+        api.onConfigChange((next) => {
+          api.addUiCard({
+            id: 'tag-card',
+            slot: 'plugin-detail',
+            title: 'Tag: ' + String(next.tag ?? ''),
+          });
+        });
+        api.addCommand({
+          name: 'watch-tag',
+          description: 'Show current tag',
+          execute(_args, ctx) {
+            return 'TAG=' + String(ctx.getPluginConfig?.().tag ?? '');
+          },
+        });
+      },
+    };
+  `, 'utf8');
+
+  const prevDir = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = globalDir;
+  t.after(() => {
+    if (prevDir === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = prevDir;
+  });
+
+  let tagBefore = '';
+  let tagAfter = '';
+  let scaffoldedId = '';
+  let cardTitleAfter = '';
+
+  const exitCode = await main(['--workspace', ws], {
+    isTTY: true,
+    tui: async bridge => {
+      // 1. Initially disabled via project settings.json
+      const initialStatus = bridge.getResourceStatus?.();
+      const sw0 = initialStatus?.plugins.find(p => p.id === 'state-watcher');
+      assert.ok(sw0);
+      assert.equal(sw0.enabled, false);
+      assert.equal(sw0.status, 'disabled');
+
+      // 2. Toggle ON -> clears project settings.json disabledPlugins and loads plugin
+      const nowEnabled = await bridge.toggleResource?.('plugin', 'state-watcher', true);
+      assert.equal(nowEnabled, true);
+      const sw1 = bridge.getResourceStatus?.().plugins.find(p => p.id === 'state-watcher');
+      assert.equal(sw1?.status, 'active');
+      assert.equal(sw1?.version, '2.0.0');
+
+      // 3. Read & update plugin config via bridge (fires live onConfigChange + updates command config)
+      const cfg0 = await bridge.getPluginConfig?.('state-watcher');
+      assert.equal(cfg0?.effective.tag, 'INIT');
+      tagBefore = String(await bridge.runPluginCommand?.('watch-tag', '', () => {}) ?? '');
+
+      const updated = await bridge.updatePluginConfig?.('state-watcher', 'project', { tag: 'CUSTOM_TAG' });
+      assert.equal(updated?.config.effective.tag, 'CUSTOM_TAG');
+      tagAfter = String(await bridge.runPluginCommand?.('watch-tag', '', () => {}) ?? '');
+      const card = updated?.resources.plugins.find(p => p.id === 'state-watcher')?.uiContributions.find(u => u.kind === 'card');
+      cardTitleAfter = card?.kind === 'card' ? card.title : '';
+
+      // 4. Create a new plugin scaffold via bridge and verify auto-reload discovers it
+      const created = await bridge.createPluginScaffold?.({
+        id: 'hello-scaffold',
+        scope: 'project',
+        template: 'tool-command',
+      });
+      scaffoldedId = created?.created.id ?? '';
+      assert.ok(created?.resources.plugins.some(p => p.id === 'hello-scaffold' && p.status === 'active'));
+
+      // 5. Run a goal so telemetry persists state -> verifies plugin onState hook receives state snapshots!
+      await new Promise<void>(resolveDone => {
+        bridge.onEvent(ev => {
+          if (ev.type === 'runtime.complete') resolveDone();
+        });
+        void bridge.startGoal?.('Quick state test');
+      });
+    },
+  });
+
+  assert.equal(exitCode, 0);
+  assert.equal(tagBefore, 'TAG=INIT');
+  assert.equal(tagAfter, 'TAG=CUSTOM_TAG');
+  assert.equal(cardTitleAfter, 'Tag: CUSTOM_TAG');
+  assert.equal(scaffoldedId, 'hello-scaffold');
+
+  const statesSeen = (await readFile(stateLog, 'utf8')).trim().split('\n').filter(Boolean);
+  assert.ok(statesSeen.length > 0, 'api.onState must receive persisted state snapshots during a run');
 });

@@ -293,15 +293,7 @@ export class RuntimeBridgeController {
       ? this.activeSession
       : await this.initRunSession(undefined, undefined, undefined, { detached });
     const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
-    const initialGrants = session.capabilities.map(({ name, bundle }) => ({
-      name,
-      delegable: true,
-      ...(bundle
-        && !this.resources.mcpSession?.immediateNames.has(name)
-        && !this.resources.pluginRegistry.immediateCapabilityNames.has(name)
-        ? { deferred: true }
-        : {}),
-    }));
+    const initialGrants = this.resources.buildInitialGrants(session.capabilities);
     await session.runtime.start({
       name: 'orchestrator',
       instructions,
@@ -489,6 +481,9 @@ export class RuntimeBridgeController {
         this.syncBridgeModels(this.resources.modelConfigs);
         return next;
       },
+      getPluginConfig: pluginId => this.resources.getPluginConfig(pluginId),
+      updatePluginConfig: (pluginId, scope, values, opts) => this.resources.updatePluginConfig(pluginId, scope, values, opts),
+      createPluginScaffold: options => this.resources.createPluginScaffold(options),
       expandSkillCommand: (skillName, taskText) => this.resources.expandSkillCommand(skillName, taskText),
       exportTraceReport: async (outputPath, targetRunId) => {
         const explicitRunId = typeof targetRunId === 'string' ? targetRunId.trim() : '';
