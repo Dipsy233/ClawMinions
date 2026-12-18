@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **240 项**（31 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **40 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **240 项**（31 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **41 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -48,7 +48,7 @@
 | [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 8 | LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
 | [`desktop/bridge/multi-workspace-host.test.mjs`](../../desktop/bridge/multi-workspace-host.test.mjs) | 5 | 长期 Host + 多工作区端到端验收：待机登记历史工作区、PC 切工作区保活 Host/LAN/SSE、PC 与手机跨工作区并行操作、跨工作区同名 `runId` 全链路隔离与 LAN 安全边界拦截 |
-| [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs) | 5 | 插件 `configDraft` 7 字段校验往返与 JSON 格式化、`ExtensionsModal` SSR（含 `modelFetch` 钩子）、LAN 投影脱敏（含代理凭据 URL）与敏感 RPC 403 拦截、桌面桥接路由及真实 `dist/` SDK 脚手架/配置/命令/开关端到端 |
+| [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs) | 6 | 插件 `configDraft` 7 字段校验往返与 JSON 格式化、`ExtensionsModal` SSR（含 `modelFetch` 钩子）、`extensions.css` 级联顺序防回归、LAN 投影脱敏（含代理凭据 URL）与敏感 RPC 403 拦截、桌面桥接路由及真实 `dist/` SDK 脚手架/配置/命令/开关端到端 |
 ---
 
 ## 2. 本地验证命令
@@ -58,7 +58,7 @@ npm run check                                           # tsc 类型检查（src
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）
-node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 40 项回归
+node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 41 项回归
 npm --prefix mobile test                                # 移动端 19 项单测回归
 ```
 

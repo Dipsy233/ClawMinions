@@ -211,6 +211,21 @@ test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagn
   assert.equal(headerSlots[0].id, 'header-pill');
 });
 
+test('extensions.css loads after app.css with higher-specificity modal sizing so ExtensionsModal is never squashed to 560px', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const [mainTsx, appCss, extCss] = await Promise.all([
+    readFile('desktop/src/main.tsx', 'utf8'),
+    readFile('desktop/src/styles/app.css', 'utf8'),
+    readFile('desktop/src/styles/extensions.css', 'utf8'),
+  ]);
+  assert.doesNotMatch(appCss, /@import\s+['"]\.\/extensions\.css['"]/, 'extensions.css must not be imported before .modal-card in app.css');
+  const appIdx = mainTsx.indexOf('./styles/app.css');
+  const extIdx = mainTsx.indexOf('./styles/extensions.css');
+  assert.ok(appIdx >= 0 && extIdx > appIdx, 'main.tsx must import extensions.css after app.css');
+  assert.match(extCss, /\.modal-card\.ext-mgr-card\s*\{[^}]*width:\s*min\(1040px/s);
+  assert.match(extCss, /\.modal-head\.ext-head\s*\{[^}]*height:\s*auto/s);
+});
+
 test('LAN projector redacts plugin secrets, paths, configSchema and uiContributions while keeping safe metadata', () => {
   const projector = createLanProjector({
     bridge: { workspace: '/secret/workspace', models: {} },

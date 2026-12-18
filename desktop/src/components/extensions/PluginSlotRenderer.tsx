@@ -110,51 +110,56 @@ export function PluginSlotRenderer({
     );
   }
 
-  return (
-    <div className="ext-slot-grid">
-      {contributions.map((item) => {
-        if (item.kind === 'card') {
-          const toneClass = item.tone && item.tone !== 'default' ? `is-${item.tone}` : '';
-          return (
-            <div key={`${item.pluginId}:${item.id}`} className={`ext-slot-card ${toneClass}`}>
-              <div className="ext-slot-card-head">
-                <strong>{item.title}</strong>
-                {item.badge && <span className="ext-pill">{item.badge}</span>}
-              </div>
-              {item.description && <p className="ext-slot-desc">{item.description}</p>}
-              {item.items && item.items.length > 0 && (
-                <dl className="ext-slot-kv">
-                  {item.items.map((kv, idx) => (
-                    <div key={`${kv.label}-${idx}`} className="ext-slot-kv-row">
-                      <dt>{kv.label}</dt>
-                      <dd>{kv.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-              )}
-            </div>
-          );
-        }
+  const cards = contributions.filter((item): item is Extract<PluginUiContribution, { kind: 'card' }> => item.kind === 'card');
+  const actions = contributions.filter((item): item is Extract<PluginUiContribution, { kind: 'action' }> => item.kind === 'action');
+  const themes = contributions.filter((item): item is Extract<PluginUiContribution, { kind: 'theme' }> => item.kind === 'theme');
 
-        if (item.kind === 'action') {
-          const isConfirm = confirmingId === item.id;
-          const isBusy = runningId === item.id;
-          return (
-            <div key={`${item.pluginId}:${item.id}`} className="ext-slot-card is-action">
-              <div className="ext-slot-card-head">
-                <strong>{item.label}</strong>
-                <code className="d">/{item.command}{item.defaultArgs ? ` ${item.defaultArgs}` : ''}</code>
+  return (
+    <div className="ext-slot-stack">
+      {cards.length > 0 && (
+        <div className="ext-slot-cards">
+          {cards.map((item) => {
+            const toneClass = item.tone && item.tone !== 'default' ? `is-${item.tone}` : '';
+            return (
+              <div key={`${item.pluginId}:${item.id}`} className={`ext-slot-card ${toneClass}`}>
+                <div className="ext-slot-card-head">
+                  <strong>{item.title}</strong>
+                  {item.badge && <span className={`ext-pill ${toneClass}`}>{item.badge}</span>}
+                </div>
+                {item.description && <p className="ext-slot-desc">{item.description}</p>}
+                {item.items && item.items.length > 0 && (
+                  <dl className="ext-slot-kv-grid">
+                    {item.items.map((kv, idx) => (
+                      <div key={`${kv.label}-${idx}`} className="ext-slot-kv-cell">
+                        <dt>{kv.label}</dt>
+                        <dd title={kv.value}>{kv.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
               </div>
-              {item.description && <p className="ext-slot-desc">{item.description}</p>}
-              <div className="ext-slot-card-foot">
+            );
+          })}
+        </div>
+      )}
+
+      {actions.length > 0 && (
+        <div className="ext-slot-actions-bar" role="group" aria-label="快捷操作">
+          {actions.map((item) => {
+            const isConfirm = confirmingId === item.id;
+            const isBusy = runningId === item.id;
+            return (
+              <div key={`${item.pluginId}:${item.id}`} className="ext-slot-action-group">
                 <button
                   type="button"
-                  className={`play-btn ${isConfirm ? 'is-confirm' : ''}`}
+                  className={`play-btn ext-slot-action-btn ${isConfirm ? 'is-confirm' : ''}`}
                   disabled={disabled || Boolean(runningId)}
+                  title={item.description || `执行 /${item.command}${item.defaultArgs ? ` ${item.defaultArgs}` : ''}`}
                   onClick={() => void handleAction(item)}
                 >
                   <Icon name="play" className="ico-xs" />
-                  <span>{isBusy ? '执行中…' : isConfirm ? '再次点击确认执行' : '执行操作'}</span>
+                  <span>{isBusy ? '执行中…' : isConfirm ? `确认${item.label}` : item.label}</span>
+                  <code className="ext-action-cmd">/{item.command}</code>
                 </button>
                 {isConfirm && (
                   <button
@@ -166,36 +171,34 @@ export function PluginSlotRenderer({
                   </button>
                 )}
               </div>
-            </div>
-          );
-        }
+            );
+          })}
+        </div>
+      )}
 
-        const validColor = isValidHexAccent(item.accent);
-        const isApplied = validColor && activeAccent?.toLowerCase() === item.accent.trim().toLowerCase();
-        return (
-          <div key={`${item.pluginId}:${item.id}`} className="ext-slot-card is-theme">
-            <div className="ext-slot-card-head">
-              <span className="ext-theme-title">
-                <i className="ext-swatch" style={{ background: validColor ? item.accent : 'var(--dim)' }} />
-                <strong>{item.label}</strong>
-              </span>
-              <code className="d">{item.accent}</code>
-            </div>
-            {item.description && <p className="ext-slot-desc">{item.description}</p>}
-            <div className="ext-slot-card-foot">
+      {themes.length > 0 && (
+        <div className="ext-slot-themes-bar" role="group" aria-label="插件主题强调色">
+          {themes.map((item) => {
+            const validColor = isValidHexAccent(item.accent);
+            const isApplied = validColor && activeAccent?.toLowerCase() === item.accent.trim().toLowerCase();
+            return (
               <button
+                key={`${item.pluginId}:${item.id}`}
                 type="button"
-                className={`play-btn ${isApplied ? 'active' : ''}`}
+                className={`ext-theme-pill ${isApplied ? 'active' : ''}`}
                 disabled={!validColor}
+                title={item.description || `点击应用主题强调色 ${item.accent}`}
                 onClick={() => handleThemeApply(item)}
               >
-                <Icon name="palette" className="ico-xs" />
-                <span>{isApplied ? '已应用（点击还原）' : '应用强调色'}</span>
+                <i className="ext-swatch" style={{ background: validColor ? item.accent : 'var(--dim)' }} />
+                <span>{item.label}</span>
+                <code className="d">{item.accent}</code>
+                {isApplied && <Icon name="check" className="ico-xs" />}
               </button>
-            </div>
-          </div>
-        );
-      })}
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

@@ -160,6 +160,11 @@ export function PluginListPane({
             const cmdCount = pl.commands?.length ?? 0;
             const canToggle = pl.source === 'global' || pl.source === 'project';
 
+            const summaryParts: string[] = [formatPluginSourceLabel(pl.source)];
+            if (toolCount > 0) summaryParts.push(`${toolCount} 工具`);
+            if (cmdCount > 0) summaryParts.push(`${cmdCount} 命令`);
+            if (pl.hasConfigSchema) summaryParts.push('可配置');
+
             return (
               <div
                 key={pl.id}
@@ -179,7 +184,6 @@ export function PluginListPane({
                   <span className={`ext-status-dot is-${status}`} aria-hidden="true" />
                   <strong className="ext-plugin-name">{pl.name}</strong>
                   {pl.version && <span className="ext-ver mono">v{pl.version}</span>}
-                  <span className="tagv">{formatPluginSourceLabel(pl.source)}</span>
                   <span style={{ flex: 1 }} />
                   <input
                     type="checkbox"
@@ -192,20 +196,14 @@ export function PluginListPane({
                     onChange={() => void onTogglePlugin(pl.id)}
                   />
                 </div>
-                {pl.description && (
-                  <div className="ext-plugin-desc">{pl.description}</div>
-                )}
-                {pl.error && (
+                {pl.error ? (
                   <div className="ext-plugin-err">{pl.error}</div>
-                )}
+                ) : pl.description ? (
+                  <div className="ext-plugin-desc">{pl.description}</div>
+                ) : null}
                 <div className="ext-plugin-meta">
-                  <span className="mono">{pl.id}</span>
-                  {toolCount > 0 && <span>{toolCount} 工具</span>}
-                  {cmdCount > 0 && <span>{cmdCount} 命令</span>}
-                  {pl.hasConfigSchema && <span className="ext-cfg-badge">可配置</span>}
-                  {(pl.uiContributions?.length ?? 0) > 0 && (
-                    <span className="ext-ui-badge">{pl.uiContributions!.length} 扩展</span>
-                  )}
+                  <span className="mono ext-plugin-id">{pl.id}</span>
+                  <span className="ext-plugin-summary">{summaryParts.join(' · ')}</span>
                 </div>
               </div>
             );

@@ -181,7 +181,7 @@ export function PluginConfigForm({
         return (
           <select
             id={inputId}
-            className="finput"
+            className="ext-select"
             disabled={busy}
             value={String(val ?? '')}
             onChange={(e) => updateField(field.key, e.target.value)}
@@ -400,24 +400,31 @@ export function PluginConfigForm({
       )}
 
       {groups.map((grp) => (
-        <div key={grp.group} className="fsec">
-          <div className="fsec-head">
+        <div key={grp.group} className="ext-cfg-group">
+          <div className="ext-cfg-group-head">
             <strong>{grp.group}</strong>
+            <span className="ext-count">{grp.fields.length} 项</span>
           </div>
-          <div className="ext-fields-stack">
+          <div className="ext-fields-grid">
             {grp.fields.map((field) => {
               const errMsg = fieldErrors[field.key];
               const overridden = isScopeFieldOverridden(config, scope, field.key);
+              const isFullWidth =
+                field.type === 'json' ||
+                field.type === 'string[]' ||
+                field.type === 'multiselect' ||
+                field.secret === true ||
+                (field.type === 'string' && (field.description?.length ?? 0) > 42);
               return (
-                <div key={field.key} className="ffield">
+                <div key={field.key} className={`ffield ${isFullWidth ? 'is-full' : ''}`}>
                   <div className="flabel-row">
                     <label htmlFor={`plugin-cfg-${pluginId}-${field.key}`}>
                       {field.label}
                       {field.required && <span className="ext-req">*</span>}
                       {field.secret && <span className="tagv" style={{ marginLeft: 6 }}>secret</span>}
                     </label>
-                    <span className="ext-field-meta mono">
-                      {overridden ? (scope === 'project' ? '项目覆盖' : '已配置') : '继承默认'}
+                    <span className={`ext-field-meta mono ${overridden ? 'is-set' : ''}`}>
+                      {overridden ? (scope === 'project' ? '项目覆盖' : '已配置') : '默认'}
                     </span>
                   </div>
                   {renderFieldInput(field)}
@@ -440,7 +447,7 @@ export function PluginConfigForm({
           onClick={() => void handleSave()}
         >
           <Icon name="check" className="ico-xs" />
-          <span>{busy ? '保存中…' : `保存到${scope === 'project' ? '项目' : '全局'}配置`}</span>
+          <span>{busy ? '保存中…' : `保存到${scope === 'project' ? '项目' : '全局'}`}</span>
         </button>
         <button
           type="button"

@@ -162,7 +162,7 @@ cd desktop
 npm run typecheck                                    # tsc --noEmit，覆盖 @claw-view 别名
 npm run build                                        # tsc + vite build
 cd ..
-node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件 40 项回归（含多工作区长期 Host/重连/滚动脱离/插件扩展/LAN）
+node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件 41 项回归（含多工作区长期 Host/重连/滚动脱离/插件扩展/LAN）
 ```
 
 浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证演示交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

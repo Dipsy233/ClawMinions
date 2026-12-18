@@ -87,6 +87,11 @@ export function PluginDetailPane({
   const detailContributions = (plugin.uiContributions ?? []).filter(
     (item) => item.kind === 'theme' || item.slot === 'plugin-detail',
   );
+  const hasTechMeta =
+    capabilities.length > 0 ||
+    (plugin.tools?.length ?? 0) > 0 ||
+    snapshotModes.length > 0 ||
+    hooks.length > 0;
 
   const handleRunCommand = async (cmdName: string, overrideArgs?: string) => {
     if (!tauriAvailable || runningCmd) return;
@@ -128,12 +133,23 @@ export function PluginDetailPane({
             </span>
           </div>
           <div className="ext-detail-sub mono">
-            <span>ID: {plugin.id}</span>
-            {plugin.author && <span> · 作者: {plugin.author}</span>}
-            {typeof plugin.loadTimeMs === 'number' && <span> · 加载 {plugin.loadTimeMs}ms</span>}
+            <span>{plugin.id}</span>
+            {plugin.author && <span> · {plugin.author}</span>}
+            {typeof plugin.loadTimeMs === 'number' && <span> · {plugin.loadTimeMs}ms</span>}
           </div>
         </div>
         <div className="ext-detail-head-actions">
+          {plugin.entryPath && tauriAvailable && (
+            <button
+              type="button"
+              className="play-btn"
+              title={`打开入口文件：${plugin.entryPath}`}
+              onClick={() => onOpenPath(plugin.entryPath)}
+            >
+              <Icon name="folder" className="ico-xs" />
+              <span>源码</span>
+            </button>
+          )}
           {plugin.homepage && (
             <button
               type="button"
@@ -146,7 +162,6 @@ export function PluginDetailPane({
             </button>
           )}
           <label className="ext-switch-inline">
-            <span>{plugin.enabled ? '已启用' : '已禁用'}</span>
             <input
               type="checkbox"
               role="switch"
@@ -161,59 +176,46 @@ export function PluginDetailPane({
       </div>
 
       <div className="ext-detail-scroll">
-        {plugin.description && <p className="ext-detail-desc">{plugin.description}</p>}
-
-        {plugin.tags && plugin.tags.length > 0 && (
-          <div className="ext-tag-list">
-            {plugin.tags.map((tag) => (
-              <span key={tag} className="ext-pill">#{tag}</span>
-            ))}
-          </div>
-        )}
-
-        {plugin.entryPath && (
-          <div className="ext-path-bar">
-            <span className="ext-path-label">入口文件</span>
-            <code className="ext-path-val" title={plugin.entryPath}>{plugin.entryPath}</code>
-            {tauriAvailable && (
-              <button
-                type="button"
-                className="play-btn"
-                onClick={() => onOpenPath(plugin.entryPath)}
-              >
-                <Icon name="external" className="ico-xs" />
-                <span>打开</span>
-              </button>
+        {(plugin.description || (plugin.tags && plugin.tags.length > 0)) && (
+          <div className="ext-intro-block">
+            {plugin.description && <p className="ext-detail-desc">{plugin.description}</p>}
+            {plugin.tags && plugin.tags.length > 0 && (
+              <div className="ext-tag-list">
+                {plugin.tags.map((tag) => (
+                  <span key={tag} className="ext-pill">#{tag}</span>
+                ))}
+              </div>
             )}
           </div>
         )}
 
         {(plugin.error || diagnostics.length > 0) && (
-          <section className="ext-section">
-            <div className="ext-section-head">
-              <strong>诊断与运行日志</strong>
+          <section className="ext-block">
+            <div className="ext-block-head">
+              <h4>诊断与运行日志</h4>
               <span className="ext-count">{diagnostics.length || (plugin.error ? 1 : 0)}</span>
             </div>
-            {plugin.error && !diagnostics.some((d) => d.message === plugin.error) && (
-              <div className="ext-diag-row is-error">
-                <span className="ext-diag-badge">error</span>
-                <span className="ext-diag-msg">{plugin.error}</span>
-              </div>
-            )}
-            {diagnostics.map((diag, idx) => (
-              <div key={`${diag.stage}-${idx}`} className={`ext-diag-row is-${diag.level}`}>
-                <span className="ext-diag-badge">{diag.stage}</span>
-                <span className="ext-diag-msg">{diag.message}</span>
-              </div>
-            ))}
+            <div className="ext-diag-list">
+              {plugin.error && !diagnostics.some((d) => d.message === plugin.error) && (
+                <div className="ext-diag-row is-error">
+                  <span className="ext-diag-badge">error</span>
+                  <span className="ext-diag-msg">{plugin.error}</span>
+                </div>
+              )}
+              {diagnostics.map((diag, idx) => (
+                <div key={`${diag.stage}-${idx}`} className={`ext-diag-row is-${diag.level}`}>
+                  <span className="ext-diag-badge">{diag.stage}</span>
+                  <span className="ext-diag-msg">{diag.message}</span>
+                </div>
+              ))}
+            </div>
           </section>
         )}
 
         {detailContributions.length > 0 && (
-          <section className="ext-section">
-            <div className="ext-section-head">
-              <strong>个性化扩展面板</strong>
-              <span className="ext-count">{detailContributions.length}</span>
+          <section className="ext-block">
+            <div className="ext-block-head">
+              <h4>运行概览与快捷操作</h4>
             </div>
             <PluginSlotRenderer
               contributions={detailContributions}
@@ -227,9 +229,9 @@ export function PluginDetailPane({
         )}
 
         {plugin.hasConfigSchema && (
-          <section className="ext-section">
-            <div className="ext-section-head">
-              <strong>{config?.schema?.title || '个性化配置'}</strong>
+          <section className="ext-block">
+            <div className="ext-block-head">
+              <h4>{config?.schema?.title || '个性化配置'}</h4>
               <span className="ext-count">{config?.schema?.fields.length ?? plugin.configSchema?.fields.length ?? 0} 项</span>
             </div>
             <PluginConfigForm
@@ -245,51 +247,10 @@ export function PluginDetailPane({
           </section>
         )}
 
-        {(capabilities.length > 0 || (plugin.tools && plugin.tools.length > 0) || snapshotModes.length > 0 || hooks.length > 0) && (
-          <section className="ext-section">
-            <div className="ext-section-head">
-              <strong>注册能力与钩子</strong>
-              <span className="ext-count">{capabilities.length || plugin.tools?.length || 0} 工具</span>
-            </div>
-            {capabilities.length > 0 ? (
-              <div className="ext-cap-list">
-                {capabilities.map((cap) => (
-                  <div key={cap.name} className="ext-cap-row">
-                    <div className="ext-cap-head">
-                      <code className="y">{cap.name}</code>
-                      {cap.bundle && <span className="tagv">bundle:{cap.bundle}</span>}
-                      {cap.readOnly && <span className="tagv">只读</span>}
-                      {cap.immediate && <span className="tagv">常驻</span>}
-                    </div>
-                    {cap.description && <div className="ext-cap-desc">{cap.description}</div>}
-                  </div>
-                ))}
-              </div>
-            ) : plugin.tools && plugin.tools.length > 0 ? (
-              <div className="ext-tag-list">
-                {plugin.tools.map((tool) => (
-                  <code key={tool} className="ext-pill">{tool}</code>
-                ))}
-              </div>
-            ) : null}
-
-            {(hooks.length > 0 || snapshotModes.length > 0) && (
-              <div className="ext-tag-list" style={{ marginTop: 8 }}>
-                {hooks.map((h) => (
-                  <span key={h} className="ext-pill is-hook">钩子 · {HOOK_LABELS[h] ?? h}</span>
-                ))}
-                {snapshotModes.map((m) => (
-                  <span key={m} className="ext-pill is-hook">快照 · {m}</span>
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
         {commands.length > 0 && (
-          <section className="ext-section">
-            <div className="ext-section-head">
-              <strong>斜杠命令试运行</strong>
+          <section className="ext-block">
+            <div className="ext-block-head">
+              <h4>斜杠命令试运行</h4>
               <span className="ext-count">{commands.length}</span>
             </div>
             <div className="ext-cmd-list">
@@ -340,6 +301,68 @@ export function PluginDetailPane({
               })}
             </div>
           </section>
+        )}
+
+        {(hasTechMeta || plugin.entryPath) && (
+          <details className="ext-block ext-tech-details" open={!plugin.hasConfigSchema}>
+            <summary className="ext-block-head ext-tech-summary">
+              <h4>注册能力、钩子与入口路径</h4>
+              <span className="ext-count">
+                {capabilities.length || plugin.tools?.length || 0} 工具 · {hooks.length} 钩子
+              </span>
+            </summary>
+            <div className="ext-tech-body">
+              {capabilities.length > 0 ? (
+                <div className="ext-cap-list">
+                  {capabilities.map((cap) => (
+                    <div key={cap.name} className="ext-cap-row">
+                      <div className="ext-cap-head">
+                        <code className="y">{cap.name}</code>
+                        {cap.bundle && <span className="tagv">bundle:{cap.bundle}</span>}
+                        {cap.readOnly && <span className="tagv">只读</span>}
+                        {cap.immediate && <span className="tagv">常驻</span>}
+                      </div>
+                      {cap.description && <div className="ext-cap-desc">{cap.description}</div>}
+                    </div>
+                  ))}
+                </div>
+              ) : plugin.tools && plugin.tools.length > 0 ? (
+                <div className="ext-tag-list">
+                  {plugin.tools.map((tool) => (
+                    <code key={tool} className="ext-pill">{tool}</code>
+                  ))}
+                </div>
+              ) : null}
+
+              {(hooks.length > 0 || snapshotModes.length > 0) && (
+                <div className="ext-tag-list">
+                  {hooks.map((h) => (
+                    <span key={h} className="ext-pill is-hook">钩子 · {HOOK_LABELS[h] ?? h}</span>
+                  ))}
+                  {snapshotModes.map((m) => (
+                    <span key={m} className="ext-pill is-hook">快照 · {m}</span>
+                  ))}
+                </div>
+              )}
+
+              {plugin.entryPath && (
+                <div className="ext-path-bar">
+                  <span className="ext-path-label">入口</span>
+                  <code className="ext-path-val" title={plugin.entryPath}>{plugin.entryPath}</code>
+                  {tauriAvailable && (
+                    <button
+                      type="button"
+                      className="play-btn"
+                      onClick={() => onOpenPath(plugin.entryPath)}
+                    >
+                      <Icon name="external" className="ico-xs" />
+                      <span>打开</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </details>
         )}
       </div>
     </div>

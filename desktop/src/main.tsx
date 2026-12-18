@@ -4,6 +4,7 @@ import './styles/app.css';
 import './styles/dock.css';
 import './styles/motion.css';
 import './styles/workbench.css';
+import './styles/extensions.css';
 import { App } from './App';
 import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme, watchDisplayPreferences } from './lib/theme';
 
