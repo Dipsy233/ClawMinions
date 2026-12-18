@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
@@ -37,6 +38,7 @@ Options:
   --compiler=bun|node  Force release compiler backend (default: auto)
   --out=<dir>          Output directory for release artifacts (default: release)
   --install            Also install freshly built CLI into ~/.clawminions/bin
+  --force              Bypass incremental build cache and rebuild from scratch
   --help, -h           Show this help
 `);
   process.exit(0);
@@ -46,6 +48,7 @@ const skipCheck = args.includes('--skip-check');
 const skipSmoke = args.includes('--skip-smoke');
 const noArchive = args.includes('--no-archive');
 const doInstall = args.includes('--install');
+const forceBuild = args.includes('--force');
 const compilerArg = args.find(a => a.startsWith('--compiler='));
 const outFlag = args.find(a => a.startsWith('--out='))?.slice('--out='.length);
 
@@ -121,41 +124,67 @@ if (!skipCheck) {
 }
 
 // 2. Clean, compile TypeScript, copy assets, build single-file bundle
-const tBuild = performance.now();
-process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle\n');
-rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
-execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  windowsHide: true,
-});
-execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'copy-assets.mjs')], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  windowsHide: true,
-});
-execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'build-bundle.mjs')], {
-  cwd: rootDir,
-  stdio: 'inherit',
-  windowsHide: true,
-});
-process.stdout.write(`    done (${((performance.now() - tBuild) / 1000).toFixed(1)}s)\n`);
+const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
+const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'tsconfig.json', 'scripts/build']);
+const bundlePath = join(rootDir, 'dist', 'bundle', 'clawminions.mjs');
+const cliOutputs = [join(rootDir, 'dist', 'index.js'), bundlePath];
+
+if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
+  process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle (cache hit, skipped)\n');
+} else {
+  const tBuild = performance.now();
+  process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle\n');
+  rmSync(join(rootDir, 'dist'), { recursive: true, force: true });
+  execFileSync(process.execPath, [tscBin, '-p', 'tsconfig.json'], {
+    cwd: rootDir,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'copy-assets.mjs')], {
+    cwd: rootDir,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  execFileSync(process.execPath, [join(rootDir, 'scripts', 'build', 'build-bundle.mjs')], {
+    cwd: rootDir,
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  writeCacheStamp(cliStamp, cliHash, { target: 'cli' });
+  process.stdout.write(`    done (${((performance.now() - tBuild) / 1000).toFixed(1)}s)\n`);
+}
 
 // 3. Build standalone release directory & archive
-const releaseArgs = [join(rootDir, 'scripts', 'package', 'build-release.mjs')];
-if (noArchive) releaseArgs.push('--no-archive');
-if (compilerArg) releaseArgs.push(compilerArg);
-if (outFlag) releaseArgs.push(`--out=${outFlag}`);
-runStep(`[3/5] Stage standalone release (${targetTag})`, process.execPath, releaseArgs);
-
-const bundlePath = join(rootDir, 'dist', 'bundle', 'clawminions.mjs');
 const releaseDir = outFlag ? resolve(rootDir, outFlag) : join(rootDir, 'release');
 const stageDir = join(releaseDir, `clawminions-${targetTag}`);
-const stagedExe = isWin
+const resolveStagedExe = () => (isWin
   ? (existsSync(join(stageDir, 'clawminions.exe')) ? join(stageDir, 'clawminions.exe') : join(stageDir, 'clawminions.cmd'))
-  : join(stageDir, 'clawminions');
+  : join(stageDir, 'clawminions'));
+let stagedExe = resolveStagedExe();
 const archiveExt = isWin ? 'zip' : 'tar.gz';
 const archivePath = join(releaseDir, `clawminions-v${version}-${targetTag}.${archiveExt}`);
+
+const releaseStamp = join(rootDir, '.clawminions-cache', `release-${targetTag}.json`);
+const releaseHash = computeInputsHash(
+  rootDir,
+  ['dist/bundle/clawminions.mjs', 'scripts/package/build-release.mjs'],
+  [version, targetTag, compilerArg ?? 'auto', String(noArchive), outFlag ?? 'release'],
+);
+const releaseOutputs = [stagedExe, ...(noArchive ? [] : [archivePath])];
+
+if (!forceBuild && isCacheHit(releaseStamp, releaseHash, releaseOutputs)) {
+  process.stdout.write(`\n==> [3/5] Stage standalone release (${targetTag}) (cache hit, skipped)\n`);
+} else {
+  const releaseArgs = [join(rootDir, 'scripts', 'package', 'build-release.mjs')];
+  if (noArchive) releaseArgs.push('--no-archive');
+  if (compilerArg) releaseArgs.push(compilerArg);
+  if (outFlag) releaseArgs.push(`--out=${outFlag}`);
+  runStep(`[3/5] Stage standalone release (${targetTag})`, process.execPath, releaseArgs);
+  stagedExe = resolveStagedExe();
+  if (existsSync(stagedExe)) {
+    writeCacheStamp(releaseStamp, releaseHash, { target: 'release', targetTag });
+  }
+}
 
 // 4. Smoke test built bundle & staged release binary
 if (!skipSmoke) {

@@ -12,10 +12,11 @@
 | :--- | :--- |
 | `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（234 项，按层分目录） |
 | `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
-| `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标） |
+| `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标，支持 `.clawminions-cache/` 增量跳过） |
 | `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
 | `npm run pack -- --target=desktop` | Tauri 桌面端便携版（转调 `desktop/scripts/package/build-desktop.mjs`） |
-| `npm run pack -- --target=all` | `release` + `desktop` 全量 |
+| `npm run pack -- --target=android` | Capacitor Android APK（转调 `mobile/scripts/build-android.mjs`，产物落盘 `mobile/artifacts/` 与 `release/`） |
+| `npm run pack -- --target=all` | `release` + `desktop` + `android` 全量（可传 `--skip-android` 跳过安卓，`--force` 忽略编译缓存） |
 | `npm run build:release` | 构建后直接调 `scripts/package/build-release.mjs` |
 | `npm run version:set -- <ver>` / `version:check` | 同步或校验 CLI / Desktop / Tauri（`package.json`、`src/shared/update.ts`、`tauri.conf.json`、`Cargo.toml` 等）版本号 |
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |

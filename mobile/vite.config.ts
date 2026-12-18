@@ -23,5 +23,23 @@ export default defineConfig({
     strictPort: true,
     fs: { allow: [root, sharedViewDir, tuiDir, desktopLibDir] },
   },
-  build: { target: 'es2022', outDir: 'dist', sourcemap: false },
+  build: {
+    target: 'es2022',
+    outDir: 'dist',
+    sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('react-dom') || /[\\/]react[\\/]/.test(id) || id.includes('scheduler')) {
+            return 'vendor-react';
+          }
+          if (id.includes('@capacitor')) {
+            return 'vendor-capacitor';
+          }
+          return 'vendor';
+        },
+      },
+    },
+  },
 });

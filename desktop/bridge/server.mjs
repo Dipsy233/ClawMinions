@@ -581,22 +581,30 @@ async function boot() {
         getRunSnapshot: (targetRunId) => buildLanRunSnapshot(targetRunId),
         dispatch: dispatchLanRpc,
       });
-      rl.on('line', (line) => {
-        const trimmed = line.trim();
-        if (!trimmed) return;
-        let msg;
-        try {
-          msg = JSON.parse(trimmed);
-        } catch (err) {
-          emitFrame({ type: 'bridge_error', error: `Invalid JSON request: ${err instanceof Error ? err.message : String(err)}` });
-          return;
-        }
-        if (msg.method === 'shutdown') {
-          emitFrame({ type: 'response', id: msg.id, ok: true, result: { ok: true } });
-          finish();
-          return;
-        }
-        void handleRpc(msg);
+      // The LAN gateway is a bridge service, not a per-session feature. Start it as
+      // soon as the desktop bridge is ready so paired mobile clients can query runs
+      // while the PC is still in standby with no focused session.
+      void lan.start().then(() => {
+        rl.on('line', (line) => {
+          const trimmed = line.trim();
+          if (!trimmed) return;
+          let msg;
+          try {
+            msg = JSON.parse(trimmed);
+          } catch (err) {
+            emitFrame({ type: 'bridge_error', error: `Invalid JSON request: ${err instanceof Error ? err.message : String(err)}` });
+            return;
+          }
+          if (msg.method === 'shutdown') {
+            emitFrame({ type: 'response', id: msg.id, ok: true, result: { ok: true } });
+            finish();
+            return;
+          }
+          void handleRpc(msg);
+        });
+      }).catch((error) => {
+        emitFrame({ type: 'bridge_error', error: `LAN 服务启动失败：${error instanceof Error ? error.message : String(error)}` });
+        finish();
       });
     });
   };

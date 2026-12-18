@@ -29,5 +29,22 @@ export default defineConfig({
     sourcemap: Boolean(process.env.TAURI_ENV_DEBUG),
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('react-dom') || /[\\/]react[\\/]/.test(id) || id.includes('scheduler')) {
+            return 'vendor-react';
+          }
+          if (id.includes('prismjs')) {
+            return 'vendor-prism';
+          }
+          if (id.includes('@tauri-apps')) {
+            return 'vendor-tauri';
+          }
+          return 'vendor';
+        },
+      },
+    },
   },
 });

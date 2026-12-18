@@ -12,6 +12,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { computeInputsHash, isCacheHit, writeCacheStamp } from '../../../scripts/package/build-cache.mjs';
 
 const desktopDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const repoRoot = resolve(desktopDir, '..');
@@ -22,6 +23,7 @@ const args = process.argv.slice(2);
 const embedNode = !args.includes('--no-embed-node');
 const buildInstaller = args.includes('--installer') || args.includes('--all');
 const skipArchive = args.includes('--no-archive');
+const forceBuild = args.includes('--force');
 
 const platformName =
   process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'darwin' : 'linux';
@@ -53,7 +55,11 @@ if (!existsSync(join(desktopDir, 'node_modules'))) {
 runStep(
   `打包运行时资源 (embedNode=${embedNode})`,
   process.execPath,
-  [join(desktopDir, 'scripts', 'build', 'prepare-resources.mjs'), ...(embedNode ? [] : ['--no-embed-node'])],
+  [
+    join(desktopDir, 'scripts', 'build', 'prepare-resources.mjs'),
+    ...(embedNode ? [] : ['--no-embed-node']),
+    ...(forceBuild ? ['--force'] : []),
+  ],
   desktopDir,
 );
 
@@ -104,8 +110,53 @@ if (smoke.status !== 0) {
 }
 process.stdout.write('   ✓ 独立桥接烟测通过\n');
 
-// 4. Build production frontend (tsc + vite build)
-runStep('构建前端生产产物 (Vite)', npmCmd, ['run', 'build'], desktopDir);
+// 4. Build production frontend (tsc + vite build, cache-aware)
+runStep(
+  '构建前端生产产物 (Vite)',
+  process.execPath,
+  [join(desktopDir, 'scripts', 'build', 'build-frontend.mjs'), ...(forceBuild ? ['--force'] : [])],
+  desktopDir,
+);
+
+const finalExeName = process.platform === 'win32' ? 'ClawMinions.exe' : 'ClawMinions';
+const archiveBase = `clawminions-desktop-v${version}-${targetTag}${embedNode ? '' : '-slim'}`;
+const expectedArchivePath = skipArchive
+  ? ''
+  : join(releaseRoot, `${archiveBase}.${process.platform === 'win32' ? 'zip' : 'tar.gz'}`);
+
+const desktopStamp = join(repoRoot, '.clawminions-cache', `desktop-${targetTag}.json`);
+const desktopHash = computeInputsHash(
+  repoRoot,
+  [
+    'desktop/src-tauri/src',
+    'desktop/src-tauri/Cargo.toml',
+    'desktop/src-tauri/Cargo.lock',
+    'desktop/src-tauri/tauri.conf.json',
+    'desktop/src-tauri/build.rs',
+    'desktop/src-tauri/icons',
+    'desktop/src-tauri/resources/clawminions-sdk.mjs',
+    'desktop/src-tauri/resources/bridge',
+    'desktop/dist',
+    'desktop/scripts/package/build-desktop.mjs',
+  ],
+  [version, targetTag, String(embedNode), String(buildInstaller), String(skipArchive)],
+);
+const desktopOutputs = [
+  join(stageDir, finalExeName),
+  ...(expectedArchivePath ? [expectedArchivePath] : []),
+];
+
+if (!forceBuild && !buildInstaller && isCacheHit(desktopStamp, desktopHash, desktopOutputs)) {
+  process.stdout.write('\n============================================\n');
+  process.stdout.write(`✅ [cache hit] ClawMinions Desktop v${version} 未变更，跳过 Tauri 编译与归档。\n`);
+  process.stdout.write(`   绿色桌面目录: ${stageDir}\n`);
+  process.stdout.write(`   主程序路径:   ${join(stageDir, finalExeName)}\n`);
+  if (expectedArchivePath) {
+    process.stdout.write(`   压缩发行包:   ${expectedArchivePath}\n`);
+  }
+  process.stdout.write('============================================\n');
+  process.exit(0);
+}
 
 // 5. Build Tauri release binary (and optionally OS installer)
 if (buildInstaller) {
@@ -153,7 +204,6 @@ if (!existsSync(builtExe)) {
   throw new Error(`Built executable not found at ${builtExe}`);
 }
 
-const finalExeName = process.platform === 'win32' ? 'ClawMinions.exe' : 'ClawMinions';
 copyFileSync(builtExe, join(stageDir, finalExeName));
 cpSync(resDir, join(stageDir, 'resources'), { recursive: true });
 
@@ -204,7 +254,6 @@ if (buildInstaller) {
 // 7. Create portable archive
 let archivePath = '';
 if (!skipArchive) {
-  const archiveBase = `clawminions-desktop-v${version}-${targetTag}${embedNode ? '' : '-slim'}`;
   if (process.platform === 'win32') {
     archivePath = join(releaseRoot, `${archiveBase}.zip`);
     rmSync(archivePath, { force: true });
@@ -229,6 +278,8 @@ if (!skipArchive) {
     });
   }
 }
+
+writeCacheStamp(desktopStamp, desktopHash, { target: 'desktop', targetTag, embedNode, buildInstaller });
 
 process.stdout.write('\n============================================\n');
 process.stdout.write(`✅ ClawMinions Desktop v${version} 打包完成！\n`);

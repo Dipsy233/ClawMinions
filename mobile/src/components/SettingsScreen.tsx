@@ -203,7 +203,7 @@ export function SettingsScreen({
   const maxConcurrentDisplay = limits.limits?.maxConcurrent ?? 4;
   const maxTokensDisplay = limits.limits?.maxTokens ?? 0;
   const resourceTotal = resources
-    ? resources.plugins.length + resources.mcp.length + resources.skills.length
+    ? (resources.plugins?.length ?? 0) + (resources.mcp?.length ?? 0) + (resources.skills?.length ?? 0)
     : 0;
 
   return (
@@ -273,7 +273,7 @@ export function SettingsScreen({
                   <strong>扩展、MCP 与技能</strong>
                   <small>
                     {resources
-                      ? `共 ${resourceTotal} 项（${resources.plugins.length} 插件 · ${resources.mcp.length} MCP · ${resources.skills.length} 技能）`
+                      ? `共 ${resourceTotal} 项（${resources.plugins?.length ?? 0} 插件 · ${resources.mcp?.length ?? 0} MCP · ${resources.skills?.length ?? 0} 技能）`
                       : '查看、启停与热重载电脑端扩展能力'}
                   </small>
                 </div>

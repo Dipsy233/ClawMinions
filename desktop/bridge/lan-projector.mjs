@@ -455,6 +455,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       ...(p.protocol ? { protocol: p.protocol } : {}),
       ...(p.defaultModel ? { defaultModel: p.defaultModel } : {}),
       aliases: Array.isArray(p.aliases) ? [...p.aliases] : [],
+      ...(Array.isArray(p.missingEnv) ? { missingEnv: p.missingEnv.filter((value) => typeof value === 'string').slice(0, 32) } : { missingEnv: [] }),
       ...(p.models ? { models: projectLanModels(p.models) } : {}),
     }));
   };
@@ -478,7 +479,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         : [];
     return {
       plugins: strip(res.plugins, 'plugin'),
-      mcps: strip(res.mcps, 'mcp'),
+      mcp: strip(res.mcp, 'mcp'),
       skills: strip(res.skills, 'skill'),
     };
   };

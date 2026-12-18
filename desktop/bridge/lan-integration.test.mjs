@@ -43,7 +43,7 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   await waitFor(f=>f.type==='ready');
   let id=0;
   async function pc(method,params={}){const key=String(++id);child.stdin.write(JSON.stringify({id:key,method,params})+'\n');const frame=await waitFor(f=>f.id===key);assert.equal(frame.ok,true,JSON.stringify(frame));return frame.result;}
-  assert.equal((await pc('getLanStatus')).enabled,false);
+  assert.equal((await pc('getLanStatus')).enabled,true);
   await pc('startGoal',{goal:'test'});
   const status=await pc('startLan');
   assert.match(status.pairing.code,/^\d{4}$/);
@@ -142,10 +142,13 @@ test('standby PC without an active run emits empty runId and accepts session sel
     assert.equal(frame.ok, true, JSON.stringify(frame));
     return frame.result;
   }
-  const status = await pc('startLan');
+  const status = await pc('getLanStatus');
+  assert.equal(status.enabled, true);
   const address = 'http://127.0.0.1:' + status.port;
   const { token } = await (await fetch(address + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.pairing.code }) })).json();
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const runs = await (await fetch(address + '/v1/runs', { headers })).json();
+  assert.deepEqual(runs.recentRuns.map(run => run.runId), ['run-hist']);
   const snap = await (await fetch(address + '/v1/snapshot', { headers })).json();
   const readyFrame = snap.frames.find(f => f.type === 'ready');
   assert.equal(readyFrame.payload.recentRuns.length, 1);

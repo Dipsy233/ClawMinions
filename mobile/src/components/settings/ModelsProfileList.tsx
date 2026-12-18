@@ -50,6 +50,7 @@ export function ModelsProfileList({
       ) : (
         <div className="list-group">
           {profiles.map(profile => {
+            const missingEnv = Array.isArray(profile.missingEnv) ? profile.missingEnv : [];
             const isBusy = busyId === profile.id;
             const isConfirmDel = confirmDeleteId === profile.id;
             return (
@@ -67,7 +68,7 @@ export function ModelsProfileList({
                     <small className={profile.ready ? 'text-ok' : 'text-warn'}>
                       {profile.ready
                         ? '状态：已就绪'
-                        : `缺少密钥环境变量：${profile.missingEnv.join(', ') || '未配置 API Key'}`}
+                        : `缺少密钥环境变量：${missingEnv.join(', ') || '未配置 API Key'}`}
                     </small>
                   </div>
                 </div>
