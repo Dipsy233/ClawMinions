@@ -19,7 +19,7 @@ const READ = new Set([
   'fetchRemoteModels',
   'checkForUpdates',
 ]);
-const WRITE = new Set(['switchSessionToRun', 'replyQuestion', 'continueRun', 'sendFromUser', 'stop', 'startNewSession', 'startGoal']);
+const WRITE = new Set(['switchSessionToRun', 'replyQuestion', 'continueRun', 'sendFromUser', 'stop', 'stopMinion', 'retryMinion', 'compactMinion', 'startNewSession', 'startGoal']);
 const GLOBAL_WRITE = new Set([
   'switchModelProfile',
   'saveModelProfile',

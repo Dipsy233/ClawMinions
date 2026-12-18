@@ -12,6 +12,8 @@ import type {
 } from '../types/bridge';
 
 const RETRY_DEFAULTS = {
+  maxSteps: 0,
+  maxTurns: 0,
   maxRetries: 2,
   requestTimeoutSec: 300,
   streamIdleTimeoutSec: 90,
@@ -58,6 +60,8 @@ export function Modals({
   const [maxTokensStr, setMaxTokensStr] = useState(String(limits.limits?.maxTokens ?? 0));
   const [maxConcurrentStr, setMaxConcurrentStr] = useState(String(limits.limits?.maxConcurrent ?? 4));
   const [maxMinionsStr, setMaxMinionsStr] = useState(String(limits.limits?.maxMinions ?? 0));
+  const [maxStepsStr, setMaxStepsStr] = useState(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
+  const [maxTurnsStr, setMaxTurnsStr] = useState(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
   const [maxRetriesStr, setMaxRetriesStr] = useState(String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries));
   const [reqTimeoutSecStr, setReqTimeoutSecStr] = useState(String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)));
   const [idleTimeoutSecStr, setIdleTimeoutSecStr] = useState(String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)));
@@ -71,6 +75,8 @@ export function Modals({
     maxTokensStr !== String(limits.limits?.maxTokens ?? 0)
     || maxConcurrentStr !== String(limits.limits?.maxConcurrent ?? 4)
     || maxMinionsStr !== String(limits.limits?.maxMinions ?? 0)
+    || maxStepsStr !== String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps)
+    || maxTurnsStr !== String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns)
     || maxRetriesStr !== String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries)
     || reqTimeoutSecStr !== String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec))
     || idleTimeoutSecStr !== String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec))
@@ -90,6 +96,8 @@ export function Modals({
       setMaxTokensStr(String(limits.limits?.maxTokens ?? 0));
       setMaxConcurrentStr(String(limits.limits?.maxConcurrent ?? 4));
       setMaxMinionsStr(String(limits.limits?.maxMinions ?? 0));
+      setMaxStepsStr(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
+      setMaxTurnsStr(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
       setMaxRetriesStr(String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries));
       setReqTimeoutSecStr(String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)));
       setIdleTimeoutSecStr(String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)));
@@ -110,6 +118,8 @@ export function Modals({
           : '扩展、MCP 与技能 (/plugins · /mcp · /skills)';
 
   const resetRetryDefaults = () => {
+    setMaxStepsStr(String(RETRY_DEFAULTS.maxSteps));
+    setMaxTurnsStr(String(RETRY_DEFAULTS.maxTurns));
     setMaxRetriesStr(String(RETRY_DEFAULTS.maxRetries));
     setReqTimeoutSecStr(String(RETRY_DEFAULTS.requestTimeoutSec));
     setIdleTimeoutSecStr(String(RETRY_DEFAULTS.streamIdleTimeoutSec));
@@ -125,6 +135,8 @@ export function Modals({
       const maxTokens = Math.max(0, Math.floor(Number(maxTokensStr) || 0));
       const maxConcurrent = Math.max(1, Math.floor(Number(maxConcurrentStr) || 4));
       const maxMinions = Math.max(0, Math.floor(Number(maxMinionsStr) || 0));
+      const maxSteps = Math.max(0, Math.floor(Number(maxStepsStr) || 0));
+      const maxTurns = Math.max(0, Math.floor(Number(maxTurnsStr) || 0));
       const parsedRetries = Number(maxRetriesStr);
       const maxRetries = Number.isFinite(parsedRetries) ? Math.max(0, Math.min(20, Math.floor(parsedRetries))) : RETRY_DEFAULTS.maxRetries;
       const reqTimeoutSec = Math.max(5, Math.floor(Number(reqTimeoutSecStr) || RETRY_DEFAULTS.requestTimeoutSec));
@@ -138,7 +150,9 @@ export function Modals({
             warnTokens: maxTokens > 0 ? Math.floor(maxTokens * 0.8) : 0,
             maxConcurrent,
             maxMinions,
+            maxTurns,
           },
+          maxSteps,
           maxRetries,
           requestTimeoutMs: reqTimeoutSec * 1000,
           streamIdleTimeoutMs: idleTimeoutSec * 1000,
@@ -456,6 +470,46 @@ export function Modals({
                 </div>
                 <div className="compact-note">
                   最大并发请求：所有成员请求统一入队按序并发，超出上限时自动排队等待模型请求槽位。
+                </div>
+              </div>
+
+              <div className="fsec">
+                <div className="fsec-head">
+                  <strong>高级运行限制（0 = 不限）</strong>
+                  <span style={{ flex: 1 }} />
+                  <button type="button" className="play-btn" onClick={() => { setMaxStepsStr('0'); setMaxTurnsStr('0'); }}>
+                    恢复不限
+                  </button>
+                </div>
+                <div className="fgrid-2">
+                  <div className="ffield">
+                    <label htmlFor="set-max-steps">单次唤醒最大步数（maxSteps）</label>
+                    <input
+                      id="set-max-steps"
+                      type="number"
+                      min={0}
+                      className="finput mono"
+                      value={maxStepsStr}
+                      onChange={(e) => setMaxStepsStr(e.target.value)}
+                    />
+                    <div className="compact-note" style={{ marginTop: 4 }}>
+                      默认 0 不限制；推荐日常留 0，仅在黑盒测试或防长链路时特调（若本机旧配置为 20 可直接改为 0）。
+                    </div>
+                  </div>
+                  <div className="ffield">
+                    <label htmlFor="set-max-turns">全局最大唤醒轮次（maxTurns）</label>
+                    <input
+                      id="set-max-turns"
+                      type="number"
+                      min={0}
+                      className="finput mono"
+                      value={maxTurnsStr}
+                      onChange={(e) => setMaxTurnsStr(e.target.value)}
+                    />
+                    <div className="compact-note" style={{ marginTop: 4 }}>
+                      默认 0 不限制；控制整次任务累计唤醒上限，与上下文压缩的“单成员请求次数”区分。
+                    </div>
+                  </div>
                 </div>
               </div>
 

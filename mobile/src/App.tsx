@@ -227,6 +227,9 @@ export default function App() {
             onSend={async (text, targetId) => { await conn.send(text, targetId); }}
             onAnswer={async text => { await conn.reply(text); }}
             onStop={async () => { await conn.stop(); }}
+            onStopMinion={async targetId => { await conn.stopMinion(targetId); }}
+            onRetryMinion={async targetId => { await conn.retryMinion(targetId); }}
+            onCompactMinion={async (targetId, resumeAfter) => { await conn.compactMinion(targetId, resumeAfter ? { resumeAfter } : undefined); }}
           />
         )}
 

@@ -32,6 +32,7 @@ const PATHS = {
   layers: 'M12 2 2 7l10 5 10-5-10-5ZM2 17l10 5 10-5M2 12l10 5 10-5',
   plug: 'M12 22v-5M9 8V2m6 6V2m-9 6h12v4a6 6 0 0 1-12 0V8Z',
   edit: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5Z',
+  minimize: 'M4 14h6v6M20 10h-6V4M10 14 3 21M14 10l7-7',
 } as const;
 
 export type IconName = keyof typeof PATHS;

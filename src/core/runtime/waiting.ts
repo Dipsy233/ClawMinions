@@ -60,6 +60,15 @@ export function computeSettlement(waiter: Actor, actors: Map<string, Actor>): Wa
   return { mode, settledPeers, stillActiveIds, settledBy };
 }
 
+export const WAIT_REPLY_MAX_CHARS = 6000;
+export const MAX_REPLY_CHARS = WAIT_REPLY_MAX_CHARS;
+
+export function clipWithNotice(text: string, limit = MAX_REPLY_CHARS): string {
+  if (text.length <= limit) return text;
+  const omitted = text.length - limit;
+  return `${text.slice(0, limit)}\n[... truncated ${omitted} chars ...]`;
+}
+
 export function formatSettledReplies(
   peers: Actor[],
   recipientId: string,
@@ -78,7 +87,7 @@ export function formatSettledReplies(
       : '';
     summaries.push(
       body
-        ? `- ${clip(peer.minion.name, 40)} (${peer.minion.status})${touchedTag}${yieldTag}: ${clip(body, 1500)}`
+        ? `- ${clip(peer.minion.name, 40)} (${peer.minion.status})${touchedTag}${yieldTag}: ${clipWithNotice(body, WAIT_REPLY_MAX_CHARS)}`
         : `- ${clip(peer.minion.name, 40)} (${peer.minion.status})${touchedTag}${yieldTag}: no final reply`,
     );
   }

@@ -32,6 +32,8 @@ export interface ModelConfigModalProps {
   globalModelsDir: string;
   projectModelsDir: string;
   tauriAvailable: boolean;
+  syncAllModels?: boolean;
+  onToggleSyncAllModels?: (next: boolean) => void;
   onClose: () => void;
   onSwitchProfile: (id: string) => Promise<void>;
   onReloadResources: () => Promise<void>;
@@ -45,6 +47,8 @@ export function ModelConfigModal({
   globalModelsDir,
   projectModelsDir,
   tauriAvailable,
+  syncAllModels = true,
+  onToggleSyncAllModels,
   onClose,
   onSwitchProfile,
   onReloadResources,
@@ -343,6 +347,8 @@ export function ModelConfigModal({
             globalModelsDir={globalModelsDir}
             projectModelsDir={projectModelsDir}
             tauriAvailable={tauriAvailable}
+            syncAllModels={syncAllModels}
+            onToggleSyncAllModels={onToggleSyncAllModels}
             busy={busy}
             confirmDeleteId={confirmDeleteId}
             onSwitchProfile={async (id) => {

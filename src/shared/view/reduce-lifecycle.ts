@@ -235,6 +235,38 @@ export function handleMinionSleep(ctx: ReduceContext): void {
   }
 }
 
+export function handleMinionStopped(ctx: ReduceContext): void {
+  const { v, d, id, m, push } = ctx;
+  const reason = typeof d.reason === 'string' && d.reason.trim() ? d.reason.trim() : '';
+  if (m) {
+    m.status = 'idle';
+    m.queuePosition = undefined;
+    m.liveThink = undefined;
+    m.liveText = undefined;
+    m.liveTool = undefined;
+    m.activity = undefined;
+    m.waitState = undefined;
+    delete v.activeWakes[m.id];
+    for (const [key, ownerId] of Object.entries(v.activeRequests)) {
+      if (ownerId === m.id || key === m.id || key.startsWith(`${m.id}:`)) {
+        delete v.activeRequests[key];
+      }
+    }
+    for (let i = v.items.length - 1; i >= 0; i--) {
+      const it = v.items[i]!;
+      if (it.from === m.id && it.status === 'running' && (it.kind === 'act' || it.kind === 'think')) {
+        it.status = 'done';
+      }
+    }
+  }
+  const label = m?.name || id || '?';
+  push('sys', reason ? `已手动停止 ${label}：${reason}` : `已手动停止 ${label}`, {
+    from: id,
+    subjectId: id,
+    ...(reason ? { detail: reason } : {}),
+  });
+}
+
 export function handleMinionError(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
   if (m) {
@@ -388,6 +420,7 @@ export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'minion.wake': handleMinionWake,
   'runner.yield': handleRunnerYield,
   'minion.sleep': handleMinionSleep,
+  'minion.stopped': handleMinionStopped,
   'minion.error': handleMinionError,
   'user.question': handleUserQuestion,
   'user.resume': handleUserResume,

@@ -70,6 +70,11 @@ export function buildAnthropicMessagesBody(
     if (!blocks.length) return;
     const prev = wireMessages[wireMessages.length - 1];
     if (prev && prev.role === role) {
+      const prevLast = prev.content[prev.content.length - 1];
+      const nextFirst = blocks[0];
+      if (role === 'user' && prevLast?.type === 'text' && nextFirst?.type === 'text') {
+        prev.content.push({ type: 'text', text: '\n\n' });
+      }
       prev.content.push(...blocks);
     } else {
       wireMessages.push({ role, content: [...blocks] });

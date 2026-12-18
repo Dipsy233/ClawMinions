@@ -8,5 +8,6 @@ export * from './settings.js';
 export * from './extensions.js';
 export * from './environment.js';
 export * from './runs-index.js';
+export * from './run-archive.js';
 export * from './workspace-state.js';
 export * from './agents-md.js';

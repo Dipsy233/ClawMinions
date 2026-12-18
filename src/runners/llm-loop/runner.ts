@@ -2,7 +2,8 @@ import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  ChatMessage, JsonObject, ModelAdapter, ModelErrorKind, Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, ToolCall, Usage,
+  CapabilityDefinition, ChatMessage, CompactRunContext, CompactRunResult, JsonObject, ModelAdapter, ModelErrorKind,
+  Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
@@ -37,13 +38,40 @@ async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (i
 }
 
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
+/** Remove any trailing assistant message whose toolCalls lack matching tool responses. */
+function stripDanglingToolCalls(messages: ChatMessage[]): void {
+  while (messages.length > 0) {
+    let i = messages.length - 1;
+    const responded = new Set<string>();
+    while (i >= 0 && messages[i]!.role === 'tool') {
+      const id = messages[i]!.toolCallId;
+      if (id) responded.add(id);
+      i--;
+    }
+    const anchor = i >= 0 ? messages[i]! : undefined;
+    if (anchor?.role === 'assistant' && anchor.toolCalls?.length) {
+      const complete = anchor.toolCalls.every(call => responded.has(call.id));
+      if (!complete) {
+        messages.length = i;
+        continue;
+      }
+    }
+    break;
+  }
+}
+
 export class LlmRunner implements Runner {
   private compactConfig: Required<CompactConfig>;
   /** A running wake keeps its current policy. */
   setCompactConfig(config: CompactConfig): void {
     this.compactConfig = { ...DEFAULT_COMPACT, ...config };
   }
-  private readonly maxSteps: number;
+  private maxSteps: number;
+  /** Update the per-wake step cap for subsequent wakes (and remaining checks of this wake). */
+  setMaxSteps(maxSteps: number): void {
+    if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
+    this.maxSteps = maxSteps;
+  }
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
   private readonly maxReadConcurrency: number;
@@ -63,6 +91,62 @@ export class LlmRunner implements Runner {
     this.maxConsecutiveErrorSteps = errorLimit;
     this.maxReadConcurrency = maxReadConcurrency;
   }
+  async compact(context: CompactRunContext): Promise<CompactRunResult> {
+    const history = context.minion.history.map(copyMessage);
+    const savedCompact = context.minion.compact;
+    const currentCompact = restoreCompact(history, savedCompact);
+    const model = context.minion.model;
+    const ctxWin = this.adapter.contextWindowTokens?.(model);
+    const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
+    const start = currentCompact?.end ?? 0;
+    const prefix = currentCompact ? compactPrefix(history, currentCompact) : [];
+    const currentWire = [...prefix, ...compactWireHistory(history.slice(start), foldThreshold)];
+    const before = messageTokens(currentWire);
+    const window = ctxWin ?? Math.max(before, 32_000);
+    const force = context.force ?? true;
+    const plan = planCompact(history, currentCompact, window, { force });
+    if (!plan || plan.end <= start) {
+      return { compact: currentCompact ?? null, applied: false, before, after: before, reason: 'nothing_to_compact' };
+    }
+    const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    const accumulateUsage = (delta?: Usage): void => {
+      if (!delta) return;
+      usage.inputTokens += delta.inputTokens;
+      usage.outputTokens += delta.outputTokens;
+      usage.totalTokens += delta.totalTokens;
+      for (const key of ['cachedInputTokens', 'cacheWriteInputTokens', 'reasoningTokens'] as const) {
+        if (typeof delta[key] === 'number') usage[key] = (usage[key] ?? 0) + delta[key]!;
+      }
+    };
+    const emit = (event: RuntimeEvent): void => context.emit({
+      minionId: context.minion.id, model, ...event,
+    });
+    const started = performance.now();
+    const candidate = await summarize(plan, this.adapter, model, 1, context.signal, emit, accumulateUsage);
+    if (context.signal.aborted) {
+      return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: 'aborted' };
+    }
+    if (!candidate || !candidate.summary.trim()) {
+      emit({
+        type: 'context.compact', model, durationMs: performance.now() - started,
+        data: { before, after: before, end: plan.end, applied: false, reason: 'manual' },
+      });
+      return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: 'summary_failed' };
+    }
+    const candidatePrefix = compactPrefix(history, candidate);
+    const retained = messageTokens(compactWireHistory(history.slice(plan.end), foldThreshold));
+    const after = retained + messageTokens(candidatePrefix);
+    const applied = force ? plan.end > start : after < before;
+    emit({
+      type: 'context.compact', model, durationMs: performance.now() - started,
+      data: { before, after, end: plan.end, applied, reason: 'manual' },
+    });
+    if (!applied) {
+      return { compact: currentCompact ?? null, usage, applied: false, before, after, reason: 'not_smaller' };
+    }
+    return { compact: candidate, usage, applied: true, before, after, reason: 'manual' };
+  }
+
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
     const history = context.history.map(copyMessage);
@@ -84,15 +168,18 @@ export class LlmRunner implements Runner {
       minionId: context.minion.id, model: context.minion.model, ...event,
     });
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
-    const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind): RunnerResult => ({
-      history,
-      ...(compactResult() !== undefined ? { compact: compactResult() } : {}),
-      usage,
-      ...(text === undefined ? {} : { text }),
-      ...(error === undefined ? {} : { error }),
-      ...(error !== undefined && errorKind !== undefined ? { errorKind } : {}),
-      ...(yieldReason === undefined ? {} : { yieldReason }),
-    });
+    const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind): RunnerResult => {
+      if (context.signal.aborted) stripDanglingToolCalls(history);
+      return {
+        history,
+        ...(compactResult() !== undefined ? { compact: compactResult() } : {}),
+        usage,
+        ...(text === undefined ? {} : { text }),
+        ...(error === undefined ? {} : { error }),
+        ...(error !== undefined && errorKind !== undefined ? { errorKind } : {}),
+        ...(yieldReason === undefined ? {} : { yieldReason }),
+      };
+    };
     if (context.signal.aborted) return result();
     const senderLabel = (from: string): string => {
       if (from === 'user' || from === 'system') return from;
@@ -242,26 +329,32 @@ export class LlmRunner implements Runner {
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
       const wireMessages = attachStepContext(wireHistory, stepContext);
       const messages = [system, ...wireMessages];
+      const manualCompact = context.compactRequested?.() === true;
       const byCount = maxRequests > 0 && requests >= maxRequests;
-      const canSummarize = enabled && !compactBlocked && !context.budgetStatus?.() && (this.maxSteps === 0 || step + 1 < this.maxSteps);
-      if (canSummarize && (ctxWin || byCount || forceAggressiveFold)) {
+      const canSummarize = manualCompact
+        || (enabled && !compactBlocked && context.yieldRequested?.() !== 'maxTokens' && (this.maxSteps === 0 || step + 1 < this.maxSteps));
+      if (canSummarize && (manualCompact || ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([system]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(wireMessages);
-        const window = ctxWin ?? before;
+        const window = ctxWin ?? Math.max(before, 32_000);
         const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
-        const plan = (forceAggressiveFold || byCount || before >= trigger) && planCompact(history, compact, window);
+        const plan = (manualCompact || forceAggressiveFold || byCount || before >= trigger)
+          && planCompact(history, compact, window, manualCompact ? { force: true } : undefined);
         const tail = plan ? compactWireHistory(history.slice(plan.end), foldThreshold) : [];
         const retained = fixed + messageTokens(tail);
-        if (plan && (forceAggressiveFold || byCount || retained + summary < trigger)) {
-          compactBlocked = true;
+        if (plan && (manualCompact || forceAggressiveFold || byCount || retained + summary < trigger)) {
+          if (!manualCompact) compactBlocked = true;
           const started = performance.now();
           const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage);
           if (context.signal.aborted) return result();
           let after = before;
+          let applied = false;
           if (candidate) {
             const candidatePrefix = compactPrefix(history, candidate);
             after = retained + messageTokens(candidatePrefix);
-            if (after < before) {
+            const advanced = plan.end > (compact?.end ?? 0);
+            if (after < before || ((byCount || manualCompact) && advanced && candidate.summary.trim().length > 0)) {
+              applied = true;
               compact = candidate;
               requests = 0;
               prefix = candidatePrefix;
@@ -273,7 +366,7 @@ export class LlmRunner implements Runner {
             }
           }
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
-            data: { before, after, end: plan.end, applied: after < before, reason: forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold' } });
+            data: { before, after, end: plan.end, applied, reason: manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold' } });
           // Count this request as a step. Recheck cancellation, budget, mail and live configuration.
           continue;
         }
@@ -517,8 +610,8 @@ export class LlmRunner implements Runner {
         recordOutcome(await executeCall(calls[i]!));
         i++;
       }
-      context.checkpoint?.(history, text, compactResult());
       if (context.signal.aborted) return result();
+      context.checkpoint?.(history, text, compactResult());
       stalled = progressed ? 0 : stalled + 1;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });

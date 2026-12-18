@@ -72,6 +72,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     view, profiles, recentRuns, limits, resources, pluginCommands,
     workspacePath, tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion, onStopLiveRun,
+    onStopMinion, onRetryMinion, onCompactMinion,
     onResumeRun, onOpenModal, onSubmitLiveInput, onRunSlashCommand, onSwitchMode,
   } = props;
   const { drafts, draftKey, liveFeedEntries, activeRoom, activeMember, baseline, composerRef } = input;
@@ -345,6 +346,11 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
         onClickRecipient={canClickRcpt ? () => onSelectRoom(rcpt.roomId!) : undefined}
         onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
+        onRetrySender={
+          isErr && fromId && fromId !== 'user' && onRetryMinion && tauriAvailable && !disconnected && view.members[fromId]?.status !== 'retired'
+            ? () => void onRetryMinion(fromId)
+            : undefined
+        }
         time={time}
         variant={variant}
         evidence={item.kind === 'deliver' ? <DeliveryEvidence
@@ -474,7 +480,17 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return {
         tone: 'stopped' as const,
         badge: '成员异常',
-        detail: `${actorLabel(view, failedMember.id)} ${memberStatusText(view, failedMember)} · 可发消息唤醒重试`,
+        detail: `${actorLabel(view, failedMember.id)} ${memberStatusText(view, failedMember)}`,
+        action: onRetryMinion && tauriAvailable && !disconnected ? (
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => void onRetryMinion(failedMember.id)}
+            title="不发送“继续”消息，直接从中断处原地重试"
+          >
+            <Icon name="refresh" className="ico-xs" /> 原地重试
+          </button>
+        ) : undefined,
       };
     }
     if (softQuestion) {
@@ -736,6 +752,42 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     return messageComposer(defaultInboxTarget, placeholder);
   }
 
+  const memberHeaderActions = (() => {
+    if (!isMemberRoom || !member || !tauriAvailable || disconnected || member.status === 'retired') return undefined;
+    const isWorking = member.status === 'running' || member.status === 'retry' || member.status === 'queued';
+    const hasMemberActivity = member.usage.lastInput > 0 || member.usage.total > 0 || view.items.length > 0;
+    const canRetry = !isWorking && (
+      member.status === 'failed'
+      || view.status === 'stopped'
+      || (member.status === 'idle' && hasMemberActivity)
+    );
+    if (!isWorking && !canRetry) return undefined;
+    return (
+      <>
+        {isWorking && onStopMinion && (
+          <button
+            type="button"
+            className="mini-btn danger"
+            onClick={() => void onStopMinion(member.id)}
+            title={`仅停止 ${actorLabel(view, member.id)}，不影响其他队友`}
+          >
+            <Icon name="stop" className="ico-xs" /> 停止此成员
+          </button>
+        )}
+        {canRetry && onRetryMinion && (
+          <button
+            type="button"
+            className="mini-btn"
+            onClick={() => void onRetryMinion(member.id)}
+            title="不发送“继续”消息，直接从中断处原地重试"
+          >
+            <Icon name="refresh" className="ico-xs" /> 原地重试
+          </button>
+        )}
+      </>
+    );
+  })();
+
   return {
     name: inbox ? '我的消息' : group ? '团队群聊' : actorLabel(view, member?.id ?? rId),
     subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
@@ -743,6 +795,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
     statusTone: focus?.tone,
     statusBadge: focus?.badge,
+    statusAction: focus && 'action' in focus ? focus.action : undefined,
+    headerActions: memberHeaderActions,
     touchedFileCount: touchedCount,
     onOpenFirstFile: touchedFilesList[0] ? () => onOpenLiveFile(touchedFilesList[0]!) : undefined,
     attentionEntryKey: attention?.key,

@@ -161,6 +161,8 @@ export interface RunnerContext {
   managerName?: string;
   /** Optional resolver translating internal actor IDs (e.g. "minion-0") to AI-facing handles (e.g. "orchestrator"). */
   formatActor?: (id: string) => string;
+  /** Optional poll callback returning true once when a manual compact is requested mid-wake. */
+  compactRequested?: () => boolean;
   /** Optional concise top-level workspace overview attached once on root's initial step. */
   workspaceOverview?: string;
   /** Optional combined global/project AGENTS.md instructions injected into the shared system prompt prefix. */
@@ -179,7 +181,34 @@ export interface RunnerResult {
   /** Non-normal wake pause reason (e.g. 'stalled', 'error_loop', 'max_steps') so waiters/managers distinguish incomplete wakes. */
   yieldReason?: string;
 }
-export interface Runner { run(context: RunnerContext): Promise<RunnerResult> }
+export interface CompactRunContext {
+  minion: Readonly<Minion>;
+  workspace: string;
+  capabilities: CapabilityDefinition[];
+  signal: AbortSignal;
+  emit: (event: RuntimeEvent) => void;
+  force?: boolean;
+}
+export interface CompactRunResult {
+  compact: CompactState | null;
+  usage?: Usage;
+  applied: boolean;
+  before?: number;
+  after?: number;
+  reason?: string;
+}
+export interface RuntimeContinueOverrides {
+  maxTokens?: number;
+  maxTurns?: number;
+  resumedFrom?: string;
+  targetId?: string;
+  /** When true (and targetId is set), pause other live minions with leftover queued mail so only targetId wakes. */
+  onlyTarget?: boolean;
+}
+export interface Runner {
+  run(context: RunnerContext): Promise<RunnerResult>;
+  compact?(context: CompactRunContext): Promise<CompactRunResult>;
+}
 export type RuntimeStallReason = 'wait_cycle' | 'no_delivery' | 'stalled';
 export interface RuntimeEvent {
   type: string;
@@ -286,6 +315,8 @@ export interface RuntimeOptions {
   touchedFiles?: (minionId: string) => string[];
   /** Optional concise top-level workspace overview injected once on root's first wake step. */
   workspaceOverview?: string;
+  /** Optional default model alias used during hydrate() to migrate retired/removed aliases on live minions. */
+  defaultModel?: string;
   /** Optional combined global/project AGENTS.md instructions injected into every minion's shared system prompt prefix. */
   agentsInstructions?: string;
   /**

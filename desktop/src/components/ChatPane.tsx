@@ -89,7 +89,17 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
   const messageComposer = (defaultTarget: string, placeholder?: string) => <ChatComposer ref={composerRef}
     draft={drafts.get(draftKey)} onDraft={draft => {
       if (!draft.text && !draft.targetId) drafts.delete(draftKey); else drafts.set(draftKey, draft);
-    }} context={{ profiles, recentRuns, limits, resources, pluginCommands }}
+    }} context={{
+      profiles,
+      recentRuns,
+      limits,
+      resources,
+      pluginCommands,
+      members: view.order
+        .map(id => view.members[id])
+        .filter((m): m is Member => Boolean(m))
+        .map(m => ({ id: m.id, name: actorLabel(view, m.id), status: m.status })),
+    }}
     recipients={inbox || group ? allMentionOptions : undefined} defaultTarget={defaultTarget} placeholder={placeholder}
     disconnected={disconnected} busy={switchingSession} resetDirectedTargetAfterSend={resetDirectedTargetAfterSend} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
     onSend={async (text, target) => {

@@ -404,3 +404,64 @@ test('connection auto-resyncs snapshot on resync_required and throttles model.de
     globalThis.fetch = original;
   }
 });
+
+test('connection forwards stopMinion, retryMinion, compactMinion with activeRunId and onlyTarget on continueRun', async () => {
+  const original = globalThis.fetch;
+  const streams: ReturnType<typeof sse>[] = [];
+  const rpcs: Array<{ method: string; params: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) {
+      return json({
+        workspace: 'E:\\workspace',
+        projectName: 'workspace',
+        models: {},
+        recentRuns: [{ runId: 'run-m', goal: 'M', status: 'stopped', updatedAt: '2026-12-18T00:00:00Z' }],
+        runningRunIds: [],
+      });
+    }
+    if (url.endsWith('/v1/runs/run-m/snapshot')) {
+      return json({
+        sequence: 2,
+        runId: 'run-m',
+        running: false,
+        state: { type: 'session_snapshot', runId: 'run-m', status: 'stopped', members: [{ id: 'minion-0', name: 'orchestrator', status: 'idle' }] },
+        events: [],
+        touchedFiles: [],
+      });
+    }
+    if (url.includes('/v1/stream')) {
+      const stream = sse(['event: synced\ndata: {"sequence":2}\n\n']);
+      streams.push(stream);
+      return stream.response;
+    }
+    if (url.endsWith('/v1/rpc')) {
+      const body = JSON.parse(String(init?.body || '{}'));
+      rpcs.push({ method: body.method, params: body.params });
+      return json({ id: body.id, result: { ok: true, minionId: body.params?.targetId ?? 'minion-0', applied: true } });
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43120', token: 'tok' });
+  try {
+    await connection.connect();
+    await tick();
+    await connection.selectSession('run-m');
+    await tick();
+
+    await connection.stopMinion('minion-0', 'pause');
+    await connection.retryMinion('minion-0');
+    await connection.compactMinion('minion-0', { resumeAfter: true });
+    await connection.send('ping one', 'minion-0');
+
+    assert.deepEqual(rpcs[0], { method: 'stopMinion', params: { runId: 'run-m', targetId: 'minion-0', reason: 'pause' } });
+    assert.deepEqual(rpcs[1], { method: 'retryMinion', params: { runId: 'run-m', targetId: 'minion-0' } });
+    assert.deepEqual(rpcs[2], { method: 'compactMinion', params: { runId: 'run-m', targetId: 'minion-0', resumeAfter: true } });
+    assert.deepEqual(rpcs[3], { method: 'continueRun', params: { runId: 'run-m', followUp: 'ping one', targetId: 'minion-0', onlyTarget: true } });
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
+});

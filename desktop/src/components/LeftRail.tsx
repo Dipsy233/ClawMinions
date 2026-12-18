@@ -57,6 +57,8 @@ export interface LeftRailProps {
   onSelectRoom: (room: string) => void;
   onSelectLiveFile: (path: string) => void;
   onSelectDemoFile: (idx: number) => void;
+  onStopMinion?: (targetId: string) => Promise<void>;
+  onRetryMinion?: (targetId: string) => Promise<void>;
 }
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -70,6 +72,7 @@ interface MemberContextInfo {
 
 interface RoomRow {
   id: string;
+  memberId?: string;
   name: string;
   avatar: AvatarProps;
   preview: string;
@@ -202,6 +205,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     const last = latest(room, activity);
     rows.push({
       id: room,
+      memberId: id ?? undefined,
       name: isRoot ? '领队' : member!.name,
       aliases: isRoot ? `orchestrator 总包 ${id ?? ''}` : id,
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
@@ -332,7 +336,7 @@ export function RailSearch({ label, query, onChange, onEnter }: {
 export function LeftRail({
   mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
   demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, active: running,
-  onSelectRoom, onSelectLiveFile, onSelectDemoFile,
+  onSelectRoom, onSelectLiveFile, onSelectDemoFile, onStopMinion, onRetryMinion,
 }: LeftRailProps) {
   const [query, setQuery] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
@@ -385,6 +389,32 @@ export function LeftRail({
         <span className="rail-line">
           <span className="nm">{row.name}</span>
           {row.context && <ContextRing context={row.context} />}
+          {!demo && row.memberId && (row.status === 'running' || row.status === 'retry' || row.status === 'queued') && onStopMinion && (
+            <span
+              role="button"
+              tabIndex={0}
+              className="rail-quick-act danger"
+              title={`仅停止 ${row.name}`}
+              aria-label={`仅停止 ${row.name}`}
+              onClick={(e) => { e.stopPropagation(); void onStopMinion(row.memberId!); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); void onStopMinion(row.memberId!); } }}
+            >
+              <Icon name="stop" className="ico-xs" />
+            </span>
+          )}
+          {!demo && row.memberId && (row.status === 'failed' || (row.status === 'idle' && view.status === 'stopped')) && onRetryMinion && (
+            <span
+              role="button"
+              tabIndex={0}
+              className="rail-quick-act"
+              title={`原地重试 ${row.name}`}
+              aria-label={`原地重试 ${row.name}`}
+              onClick={(e) => { e.stopPropagation(); void onRetryMinion(row.memberId!); }}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); void onRetryMinion(row.memberId!); } }}
+            >
+              <Icon name="refresh" className="ico-xs" />
+            </span>
+          )}
           {row.time && <span className="tm">{row.time}</span>}
         </span>
         <span className="rail-line">

@@ -63,6 +63,9 @@ export interface ChatPaneProps {
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
   onReplyLiveQuestion: (answer: string) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
+  onStopMinion?: (targetId: string) => Promise<void>;
+  onRetryMinion?: (targetId: string) => Promise<void>;
+  onCompactMinion?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
   onResumeRun: (runIdOrDir: string) => Promise<void>;
   onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
   onSwitchMode: (mode: AppMode) => void;
@@ -88,6 +91,10 @@ export interface Conversation {
   statusDetail?: string;
   statusTone?: 'working' | 'waiting' | 'peer-wait' | 'done' | 'idle' | 'stopped';
   statusBadge?: string;
+  /** Optional quick action rendered on the right of the focus/status strip (e.g. retry failed member). */
+  statusAction?: React.ReactNode;
+  /** Optional action buttons rendered inside the room header toolbar (e.g. compact/stop/retry member). */
+  headerActions?: React.ReactNode;
   touchedFileCount?: number;
   onOpenFirstFile?: () => void;
   attentionEntryKey?: string;

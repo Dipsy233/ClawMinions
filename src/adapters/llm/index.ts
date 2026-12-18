@@ -162,6 +162,8 @@ export class OpenAIAdapter implements ModelAdapter {
     if (request.summaryTokens !== undefined) {
       const options = { ...alias.requestOptions };
       for (const field of ['max_tokens', 'max_output_tokens', 'max_completion_tokens', 'tool_choice', 'tools', 'thinking', 'reasoning', 'reasoning_effort', 'response_format']) delete options[field];
+      // Strip custom thinkingField as well so summary requests never invoke deep thinking.
+      if (alias.thinkingField?.trim()) delete options[alias.thinkingField.trim()];
       if (options.generationConfig) {
         const generation = { ...options.generationConfig as JsonObject };
         delete generation.maxOutputTokens;
@@ -169,7 +171,7 @@ export class OpenAIAdapter implements ModelAdapter {
         options.generationConfig = generation;
       }
       if (normalizeModelProtocol(alias.protocol) === 'anthropic-messages') options.cacheControl = false;
-      const maxTokens = Math.min(request.summaryTokens, this.outputReserveTokens(request.model) ?? Infinity);
+      const maxTokens = Math.min(Math.max(request.summaryTokens, 4096), this.outputReserveTokens(request.model) ?? Infinity);
       if (alias.requestOptions?.max_completion_tokens !== undefined) options.max_completion_tokens = maxTokens;
       config = { ...alias, maxTokens, thinkingLevel: 'none', requestOptions: options };
     }
@@ -242,11 +244,14 @@ export class OpenAIAdapter implements ModelAdapter {
           );
         if (!error.retryable || attempt > this.maxRetries) throw final(error.message);
         const backoff = this.retryBaseDelayMs * 2 ** (attempt - 1) * (1 - Math.random() * 0.25);
-        const delayMs = Math.round(error.retryAfterMs ?? backoff);
-        // A long server-requested wait is refused rather than shortened (it would likely fail again).
-        if (delayMs > this.maxRetryDelayMs) {
-          throw final(`${error.message}; server asked to wait ${Math.ceil(delayMs / 1000)}s, above maxRetryDelayMs`);
+        // Only abort early when the server explicitly requested a wait longer than maxRetryDelayMs;
+        // our own exponential backoff is capped at maxRetryDelayMs so all configured retries still run.
+        if (error.retryAfterMs !== undefined && Math.round(error.retryAfterMs) > this.maxRetryDelayMs) {
+          throw final(`${error.message}; server asked to wait ${Math.ceil(error.retryAfterMs / 1000)}s, above maxRetryDelayMs`);
         }
+        const delayMs = error.retryAfterMs !== undefined
+          ? Math.max(0, Math.round(error.retryAfterMs))
+          : Math.min(Math.round(backoff), this.maxRetryDelayMs);
         request.onRetry?.({
           attempt,
           maxRetries: this.maxRetries,

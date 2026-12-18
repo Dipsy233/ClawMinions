@@ -24,7 +24,8 @@ import {
 import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, RuntimeResult, Usage } from '../core/types/index.js';
 import { loadConfig, parseCompactConfig, type ClawConfig, type ClawLimitsConfig } from '../config/schema.js';
 import {
-  buildRunSummaryFromState, checkModelCredentials, flushRunsIndex, getGlobalClawDir, getProjectClawDir, listRecentRuns, loadClawEnvironment,
+  buildRunSummaryFromState, checkModelCredentials, exportRunArchive as exportRunArchiveFile, flushRunsIndex, getGlobalClawDir, getProjectClawDir,
+  importRunArchive as importRunArchiveFile, listRecentRuns, loadClawEnvironment,
   loadCompact, readCompactFile, loadLimitsFile, mergeLimitsConfigs, migrateLegacyWorkspaceState,
   saveLimitsPatch, saveSettingsPatch, upsertRunIndexEntry,
   type DiscoveredEnvironment,
@@ -243,7 +244,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       Object.assign(config, activeLimitsConfig);
       defaultAdapter.setModels(modelConfigs, resolveInnerAdapterOptions());
       concurrencyAdapter?.setMaxConcurrent(activeLimitsConfig.limits?.maxConcurrent ?? 4);
+      const nextMaxSteps = activeLimitsConfig.maxSteps ?? 0;
       for (const s of sessionManager.values()) {
+        s.runner.setMaxSteps(nextMaxSteps);
         s.runtime.updateConfig({ limits: activeLimitsConfig.limits });
       }
     };
@@ -824,6 +827,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }
             return false;
           },
+          flushSession: async runIdOrDir => {
+            const live = findLiveSession(runIdOrDir);
+            if (live) {
+              await live.telemetry.flush?.().catch(() => {});
+            }
+          },
           switchSessionToRun: async runIdOrDir => {
             // Keep any currently running session alive in background instead of stopping it.
             const live = findLiveSession(runIdOrDir);
@@ -863,7 +872,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }
           },
           listModelProfiles: buildProfileList,
-          switchModelProfile: async profileId => {
+          switchModelProfile: async (profileId, options) => {
             if (!discoveredEnv) throw new Error('Cannot switch model profiles when running with explicit --config');
             const target = discoveredEnv.profiles.find(
               p => p.id === profileId || p.id.toLowerCase() === profileId.toLowerCase(),
@@ -896,6 +905,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             });
 
             syncAdapterChain();
+            const syncAllModels = options?.syncAllModels === true;
             for (const s of sessionManager.values()) {
               s.telemetry.setPrices(modelConfigs);
               s.runtime.updateConfig({
@@ -903,6 +913,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 validModels: Object.keys(modelConfigs),
                 modelHints: buildModelHints(modelConfigs) ?? {},
                 limits: activeLimitsConfig.limits,
+                syncAllModels,
               });
             }
             syncBridgeModels(modelConfigs);
@@ -1018,8 +1029,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               const nextModelHints = buildModelHints(modelConfigs) ?? {};
               const nextSkillCatalog = getPromptSkillCatalog();
               const validModels = Object.keys(modelConfigs);
+              const nextMaxSteps = activeLimitsConfig.maxSteps ?? 0;
               for (const s of sessionManager.values()) {
                 s.runner.setCompactConfig(config.compact);
+                s.runner.setMaxSteps(nextMaxSteps);
                 s.telemetry.setPrices(modelConfigs);
                 s.runtime.updateConfig({
                   defaultModel: config.defaultModel,
@@ -1087,8 +1100,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             if (!session) return;
             if (session.pendingHydratedWaiting) {
               session.pendingHydratedWaiting = false;
+              if (activeLimitsConfig.limits) {
+                session.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+              }
               await trackTurn(session, session.runtime.continueRun(answer, {
                 ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+                ...(activeLimitsConfig.limits?.maxTurns === undefined ? {} : { maxTurns: activeLimitsConfig.limits.maxTurns }),
                 resumedFrom: session.resumedFromRunId,
               }));
               return;
@@ -1120,8 +1137,19 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               }
             }
             const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
+            // Sync latest active limits (e.g. maxTurns raised or set to 0) before continuing so previously halted runs are unblocked.
+            if (activeLimitsConfig.limits) {
+              session.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+            }
+            const effectiveMaxTokens = runtimeOverrides.maxTokens ?? activeLimitsConfig.limits?.maxTokens;
+            const effectiveMaxTurns = runtimeOverrides.maxTurns ?? activeLimitsConfig.limits?.maxTurns;
+            const effectiveOnlyTarget = runtimeOverrides.onlyTarget !== undefined
+              ? runtimeOverrides.onlyTarget
+              : Boolean(runtimeOverrides.targetId && session.finalStatus === 'stopped');
             await trackTurn(session, session.runtime.continueRun(followUp, {
-              maxTokens: runtimeOverrides.maxTokens ?? activeLimitsConfig.limits?.maxTokens,
+              ...(effectiveMaxTokens === undefined ? {} : { maxTokens: effectiveMaxTokens }),
+              ...(effectiveMaxTurns === undefined ? {} : { maxTurns: effectiveMaxTurns }),
+              ...(effectiveOnlyTarget ? { onlyTarget: true } : {}),
               ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
               ...runtimeOverrides,
             }));
@@ -1140,6 +1168,102 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             const target = targetRunId ? findLiveSession(targetRunId) : activeSession;
             target?.runtime.stop(reason ?? 'Interrupted by user');
           },
+          stopMinion: async (targetId, reason, targetRunId) => {
+            const explicitRunId = targetRunId?.trim();
+            const target = explicitRunId ? findLiveSession(explicitRunId) : activeSession;
+            if (!target) {
+              throw new Error(explicitRunId
+                ? `Run "${explicitRunId}" is not currently live.`
+                : 'No active session; start or resume a session before stopping a minion.');
+            }
+            const res = target.runtime.stopMinion(targetId, reason);
+            return { ok: true, minionId: res.minionId, wasRunning: res.wasRunning };
+          },
+          retryMinion: async (targetId, targetRunId) => {
+            const explicitRunId = targetRunId?.trim();
+            const session = explicitRunId
+              ? await ensureHydratedSessionByRunId(explicitRunId, true)
+              : await ensureHydratedActiveSession();
+            if (!session) {
+              throw new Error(explicitRunId
+                ? `Run "${explicitRunId}" not found.`
+                : 'No active session; start or resume a session before retrying a minion.');
+            }
+            if (!pluginRegistry.modelAdapterFactory) {
+              const problems = defaultAdapter.preflight();
+              if (problems.length) {
+                throw new Error(`Model configuration check failed: ${problems.join('; ')}`);
+              }
+            }
+            if (activeLimitsConfig.limits) {
+              session.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+            }
+            const resolvedMinion = session.runtime.list().find(
+              m => m.id === targetId || m.name === targetId || m.name.toLowerCase() === targetId.toLowerCase(),
+            );
+            const resolvedMinionId = resolvedMinion?.id ?? targetId;
+            const retryPromise = session.runtime.retryMinion(resolvedMinionId);
+            if (!session.running) {
+              void trackTurn(session, retryPromise).catch(() => { /* handled via runtime/telemetry events */ });
+            } else {
+              void retryPromise.catch(() => { /* active turn already tracked */ });
+            }
+            return { ok: true, minionId: resolvedMinionId, runId: session.runId };
+          },
+          compactMinion: async (targetId, options) => {
+            const explicitRunId = options?.runId?.trim();
+            const session = explicitRunId
+              ? await ensureHydratedSessionByRunId(explicitRunId, true)
+              : await ensureHydratedActiveSession();
+            if (!session) {
+              throw new Error(explicitRunId
+                ? `Run "${explicitRunId}" not found.`
+                : 'No active session; start or resume a session before compacting context.');
+            }
+            const resolvedTarget = targetId?.trim()
+              || (typeof session.latestPersistedState?.lastUserResponder === 'string' && session.latestPersistedState.lastUserResponder.trim()
+                ? session.latestPersistedState.lastUserResponder.trim()
+                : undefined)
+              || session.runtime.rootId;
+            if (!resolvedTarget) {
+              throw new Error('Cannot resolve target minion for context compaction.');
+            }
+            if (activeLimitsConfig.limits) {
+              session.runtime.updateConfig({ limits: activeLimitsConfig.limits });
+            }
+            const compactRes = await session.runtime.compactMinion(resolvedTarget, { resumeAfter: false });
+            if (options?.resumeAfter === true && !compactRes.queued) {
+              try {
+                const retryPromise = session.runtime.retryMinion(compactRes.minionId);
+                if (!session.running) {
+                  void trackTurn(session, retryPromise).catch(() => { /* handled via runtime/telemetry events */ });
+                } else {
+                  void retryPromise.catch(() => { /* active turn already tracked */ });
+                }
+                return { ...compactRes, resumed: true };
+              } catch {
+                // Member was cleanly idle (nothing interrupted to retry) — compaction itself succeeded.
+              }
+            }
+            return compactRes;
+          },
+          exportRunArchive: async (targetRunId, directory) => {
+            const live = findLiveSession(targetRunId);
+            if (live) {
+              await live.telemetry.flush?.().catch(() => {});
+            }
+            return exportRunArchiveFile({
+              workspace,
+              runId: live?.runId ?? targetRunId,
+              ...(directory ? { directory } : live ? { directory: live.stateDirectory } : {}),
+              appVersion: CLI_VERSION,
+            });
+          },
+          importRunArchive: async archive => {
+            const summary = await importRunArchiveFile({ workspace, archive });
+            notifyActiveRuns();
+            return summary;
+          },
         };
 
         // Start TUI before runtime.start() so subscribers catch frame-0 runtime.start & root minion.spawn events.
@@ -1151,6 +1275,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             if (!needsUserTextFirst) {
               void trackTurn(initial, initial.runtime.continueRun(goal || undefined, {
                 ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+                ...(activeLimitsConfig.limits?.maxTurns === undefined ? {} : { maxTurns: activeLimitsConfig.limits.maxTurns }),
                 resumedFrom: initial.resumedFromRunId,
               })).catch(() => {});
             }
@@ -1197,6 +1322,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         }
         result = await activeRuntime.continueRun(resumeInput, {
           ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+          ...(activeLimitsConfig.limits?.maxTurns === undefined ? {} : { maxTurns: activeLimitsConfig.limits.maxTurns }),
           resumedFrom: resumedFromRunId,
         });
       } else {

@@ -13,11 +13,11 @@ import { capacityStatusText, delivererBudgetNotice, rosterText, runnerBudgetStat
 import { buildRuntimeStateSnapshot } from './snapshot.js';
 import { restoreRuntimeState, type RuntimeHydrationState } from './hydrate.js';
 import {
-  computeSettlement, findIdleWaitTargets, formatSettledReplies, formatStillActive, isWaitingOnPeers, planWaitTargets,
+  MAX_REPLY_CHARS, clipWithNotice, computeSettlement, findIdleWaitTargets, formatSettledReplies, formatStillActive, isWaitingOnPeers, planWaitTargets,
 } from './waiting.js';
 import type {
-  AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RunnerErrorKind, RuntimeEvent, RuntimeLimits,
-  RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
+  AcceptanceGate, ChatMessage, JsonObject, Message, Minion, MinionSpec, RetireResult, RunnerErrorKind, RuntimeContinueOverrides,
+  RuntimeEvent, RuntimeLimits, RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
 export { USER_CONTACT_ID } from './actor.js';
@@ -30,14 +30,15 @@ export class Runtime implements RuntimePort {
   private readonly active = new Map<string, Promise<void>>();
   private readonly limits: Required<RuntimeLimits>;
   private validModels?: Set<string>;
+  private defaultModel?: string;
   private modelHints?: Record<string, string>;
   private availableSkills?: Array<{ name: string; description: string }>;
   private readonly usage = zeroUsage();
   private readonly actorUsage = new Map<string, Usage>();
   private readonly deliveryAttempts = new Map<string, number>();
   private readonly deadLetters: Array<{ message: Message; reason: string }> = [];
-  /** Last touched-file digest attached to a sender->recipient org.send, avoiding duplicate tags. */
-  private readonly lastTouchedDigest = new Map<string, string>();
+  /** Last touched-file set attached to a sender->recipient org.send, sending only incremental deltas. */
+  private readonly lastTouchedByPair = new Map<string, Set<string>>();
   /** Historical file ownership restored from earlier multi-turn snapshots. */
   private readonly priorTouched = new Map<string, Set<string>>();
   /** Minions whose wake was cut by a user-question pause; nudged on resume. */
@@ -74,6 +75,7 @@ export class Runtime implements RuntimePort {
     this.mail.add(USER_CONTACT_ID);
     this.registry = new CapabilityRegistry(options.capabilities);
     if (options.validModels?.length) this.validModels = new Set(options.validModels);
+    if (options.defaultModel?.trim()) this.defaultModel = options.defaultModel.trim();
     if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
     if (options.availableSkills?.length) this.availableSkills = options.availableSkills.map(s => ({ ...s }));
     this.limits = resolveRuntimeLimits(options.limits);
@@ -86,6 +88,7 @@ export class Runtime implements RuntimePort {
   /** Update active model aliases, routing hints, skill catalog, or budget limits between interactive turns. */
   updateConfig(patch: {
     defaultModel?: string;
+    syncAllModels?: boolean;
     validModels?: string[];
     modelHints?: Record<string, string>;
     availableSkills?: Array<{ name: string; description: string }>;
@@ -100,11 +103,34 @@ export class Runtime implements RuntimePort {
     if (patch.availableSkills !== undefined) {
       this.availableSkills = patch.availableSkills.length ? patch.availableSkills.map(s => ({ ...s })) : undefined;
     }
+    let modelsChanged = false;
     if (patch.defaultModel) {
       for (const actor of this.actors.values()) {
         if (actor.minion.status === 'retired') continue;
-        if (actor.minion.id === this.root || (this.validModels && !this.validModels.has(actor.minion.model))) {
-          actor.minion.model = patch.defaultModel;
+        // Resolve each live actor's model against the new profile aliases:
+        // - If the new profile has a matching alias (exact or case-insensitive), keep/canonicalize to that alias (unless force-default override is requested without alias match);
+        // - Otherwise fall back to the new profile's defaultModel.
+        let nextModel: string | undefined;
+        if (this.validModels?.size) {
+          if (this.validModels.has(actor.minion.model)) {
+            nextModel = actor.minion.model;
+          } else {
+            const lower = actor.minion.model.toLowerCase();
+            const ciMatch = [...this.validModels].find(alias => alias.toLowerCase() === lower);
+            nextModel = ciMatch ?? patch.defaultModel;
+          }
+        } else if (patch.syncAllModels === true || actor.minion.id === this.root) {
+          nextModel = patch.defaultModel;
+        }
+        if (nextModel && actor.minion.model !== nextModel) {
+          actor.minion.model = nextModel;
+          modelsChanged = true;
+          this.emit({
+            type: 'minion.configured',
+            minionId: actor.minion.id,
+            model: nextModel,
+            data: { fields: ['model'], model: nextModel },
+          });
         }
       }
     }
@@ -114,6 +140,7 @@ export class Runtime implements RuntimePort {
       this.tokensExhausted = this.limits.maxTokens > 0 && used >= this.limits.maxTokens;
       this.tokenWarned = this.limits.warnTokens > 0 && used >= this.limits.warnTokens;
     }
+    if (modelsChanged) this.changed();
   }
   list(): Minion[] { return [...this.actors.values()].map(actor => this.view(actor)); }
   get(id: string): Minion { return this.view(this.actor(id)); }
@@ -603,7 +630,7 @@ export class Runtime implements RuntimePort {
         data: { messageId, content },
       });
       if (options?.yield === true) {
-        sender.lastSentSummary = clip(content, 2000);
+        sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
         sender.wakeYield = 'sent_and_yielded';
       }
       this.changed();
@@ -617,20 +644,25 @@ export class Runtime implements RuntimePort {
     }
     const settledWaiter = Boolean(recipient.waitingFor?.has(fromId));
     (sender.sentInWake ??= new Set()).add(resolvedTo);
-    const touched = this.formatTouched(fromId);
+    const currentFiles = this.filesOf(fromId);
     let delivered = content;
-    if (touched) {
+    if (currentFiles.length) {
       const pairKey = `${fromId}->${resolvedTo}`;
-      if (this.lastTouchedDigest.get(pairKey) !== touched) {
-        this.lastTouchedDigest.set(pairKey, touched);
-        delivered = `${content}\n[Files touched by ${sender.minion.name}: ${touched}]`;
+      const seen = this.lastTouchedByPair.get(pairKey);
+      const delta = seen ? currentFiles.filter(f => !seen.has(f)) : currentFiles;
+      if (delta.length) {
+        const nextSeen = seen ? new Set(seen) : new Set<string>();
+        for (const f of delta) nextSeen.add(f);
+        this.lastTouchedByPair.set(pairKey, nextSeen);
+        const formatted = delta.length > 8 ? `${delta.slice(0, 8).join(', ')}, +${delta.length - 8} more` : delta.join(', ');
+        delivered = `${content}\n[Files touched by ${sender.minion.name}: ${formatted}]`;
       }
     }
     this.enqueue(fromId, resolvedTo, delivered, metadata);
     // Auto-yield when this message settles a peer explicitly awaiting us (unless caller opted out with yield:false),
     // preventing a wasted follow-up model step just to echo "Done".
     if (options?.yield === true || (settledWaiter && options?.yield !== false)) {
-      sender.lastSentSummary = clip(content, 2000);
+      sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
       sender.wakeYield = 'sent_and_yielded';
     }
     this.changed();
@@ -831,8 +863,8 @@ export class Runtime implements RuntimePort {
     target.minion.history = [];
     target.uncheckpointed = undefined;
     delete target.minion.compact;
-    for (const key of this.lastTouchedDigest.keys()) {
-      if (key.startsWith(`${resolvedId}->`)) this.lastTouchedDigest.delete(key);
+    for (const key of this.lastTouchedByPair.keys()) {
+      if (key.startsWith(`${resolvedId}->`)) this.lastTouchedByPair.delete(key);
     }
     for (const message of this.mail.drain(resolvedId)) this.deadLetter(message, 'discarded by history reset');
     target.controller?.abort('history reset');
@@ -884,7 +916,7 @@ export class Runtime implements RuntimePort {
    * - stopped: lifts budgets if overrides raise them and continues queued work or nudges the reply target.
    * Explicit targets are unavailable during a waiting question pause; use resume to answer it.
    */
-  async continueRun(input?: string, overrides: { maxTokens?: number; maxTurns?: number; resumedFrom?: string; targetId?: string } = {}): Promise<RuntimeResult> {
+  async continueRun(input?: string, overrides: RuntimeContinueOverrides = {}): Promise<RuntimeResult> {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.driving) await this.driving;
     // Resolve user-selected recipients before mutating budgets or opening a new turn.
@@ -959,6 +991,9 @@ export class Runtime implements RuntimePort {
       this.enqueue('user', replyTarget, trimmedInput);
     } else if (explicitTarget !== undefined || !hasPending) {
       this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
+    }
+    if (overrides.onlyTarget === true && explicitTarget !== undefined) {
+      this.suspendOtherQueuedActors(explicitTarget);
     }
     this.emit({ type: 'runtime.resume', minionId: replyTarget, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
     this.changed();
@@ -1035,6 +1070,147 @@ export class Runtime implements RuntimePort {
     this.changed();
   }
 
+  /** Stop only one live minion without cancelling teammates or terminating the runtime. */
+  stopMinion(targetRef: string, reason = 'Stopped by user'): { minionId: string; wasRunning: boolean } {
+    if (!this.root) throw new Error('Runtime has not started');
+    const actor = this.liveActor(targetRef);
+    const id = actor.minion.id;
+    const wasRunning = Boolean(actor.controller);
+    actor.forceWake = false;
+    actor.compactRequested = false;
+    if (actor.controller) {
+      actor.stopRequested = true;
+      actor.stopReason = reason;
+      actor.controller.abort(reason);
+    } else {
+      clearWait(actor);
+      actor.suspended = true;
+      actor.pausedByUser = true;
+      actor.minion.status = 'idle';
+      actor.minion.note = clip(`Paused: ${reason}`, 240);
+      this.emit({ type: 'minion.stopped', minionId: id, data: { reason } });
+      this.changed();
+    }
+    return { minionId: id, wasRunning };
+  }
+
+  /** Retry a paused/failed/stopped minion in place without injecting any synthetic user message into its history. */
+  async retryMinion(targetRef: string): Promise<RuntimeResult> {
+    if (!this.root) throw new Error('Runtime has not started');
+    const actor = this.liveActor(targetRef);
+    const id = actor.minion.id;
+    if (actor.controller || actor.minion.status === 'running' || this.active.has(id)) {
+      throw new Error(`Cannot retry minion "${actor.minion.name}" while it is running`);
+    }
+    if (actor.compacting) {
+      throw new Error(`Cannot retry minion "${actor.minion.name}" while it is compacting`);
+    }
+    const retryable = Boolean(
+      actor.suspended
+      || actor.pausedByUser
+      || actor.minion.status === 'failed'
+      || Boolean(actor.minion.lastError)
+      || (this.phase === 'stopped' && actor.minion.history.length > 0)
+      || actor.lastYieldReason === 'max_steps'
+      || actor.lastYieldReason === 'stalled'
+      || actor.lastYieldReason === 'error_loop'
+      || this.mail.pending(id) > 0,
+    );
+    if (!retryable) {
+      throw new Error(`Minion "${actor.minion.name}" is idle and has no interrupted wake to retry`);
+    }
+    this.sanitizeHistoryForRetry(actor);
+    actor.suspended = false;
+    actor.pausedByUser = false;
+    actor.stopRequested = false;
+    actor.stopReason = undefined;
+    delete actor.minion.lastError;
+    actor.lastYieldReason = undefined;
+    this.clearFailureAlertsForModel(actor.minion.model);
+    clearWait(actor);
+    actor.forceWake = true;
+    actor.minion.status = 'queued';
+    if (this.phase === 'stopped' || this.phase === 'completed') {
+      const previousPhase = this.phase;
+      this.suspendOtherQueuedActors(id);
+      this.phase = 'running';
+      this.output = undefined;
+      this.reason = undefined;
+      this.deadlockWakeups = 0;
+      if (previousPhase === 'completed') this.userMessages = [];
+      this.emit({ type: 'runtime.resume', minionId: id, data: { fromStatus: previousPhase, retryTarget: id } });
+      this.changed();
+      return this.run();
+    }
+    this.changed();
+    this.wakeup?.();
+    return this.driving ?? this.run();
+  }
+
+  /** Manually compact a live minion's context (immediately when idle, or before the next model step when running). */
+  async compactMinion(
+    targetRef: string,
+    options?: { resumeAfter?: boolean },
+  ): Promise<{ minionId: string; applied: boolean; queued?: boolean; before?: number; after?: number; reason?: string; resumed?: boolean }> {
+    if (!this.root) throw new Error('Runtime has not started');
+    const actor = this.liveActor(targetRef);
+    const id = actor.minion.id;
+    if (actor.controller || actor.minion.status === 'running' || this.active.has(id)) {
+      actor.compactRequested = true;
+      return { minionId: id, applied: false, queued: true, reason: 'queued_for_next_step' };
+    }
+    if (!this.options.runner.compact) {
+      return { minionId: id, applied: false, reason: 'unsupported' };
+    }
+    if (actor.compacting) {
+      return { minionId: id, applied: false, reason: 'already_compacting' };
+    }
+    const wasRetryable = Boolean(
+      actor.suspended
+      || actor.pausedByUser
+      || actor.minion.status === 'failed'
+      || Boolean(actor.minion.lastError)
+      || (this.phase === 'stopped' && actor.minion.history.length > 0)
+      || actor.lastYieldReason === 'max_steps'
+      || actor.lastYieldReason === 'stalled'
+      || actor.lastYieldReason === 'error_loop',
+    );
+    actor.compacting = true;
+    const controller = new AbortController();
+    let res: { compact: Minion['compact'] | null; usage?: Usage; applied: boolean; before?: number; after?: number; reason?: string };
+    try {
+      res = await this.options.runner.compact({
+        minion: this.view(actor),
+        workspace: this.options.workspace,
+        capabilities: this.registry.definitions(actor.minion.capabilities),
+        signal: controller.signal,
+        emit: event => this.emit({ model: actor.minion.model, ...event, minionId: id }),
+        force: true,
+      });
+      if (res.usage) this.addUsage(id, res.usage);
+      if (res.applied && res.compact) {
+        actor.minion.compact = structuredClone(res.compact);
+        this.changed();
+      }
+    } finally {
+      actor.compacting = false;
+    }
+    let resumed = false;
+    if (options?.resumeAfter === true && wasRetryable && actor.minion.status !== 'retired') {
+      resumed = true;
+      // Prepare retry synchronously so caller/await runtime.run() immediately observes running state.
+      void this.retryMinion(id).catch(() => {});
+    }
+    return {
+      minionId: id,
+      applied: res.applied,
+      ...(res.before !== undefined ? { before: res.before } : {}),
+      ...(res.after !== undefined ? { after: res.after } : {}),
+      ...(res.reason !== undefined ? { reason: res.reason } : {}),
+      ...(resumed ? { resumed: true } : {}),
+    };
+  }
+
   private async drive(): Promise<RuntimeResult> {
     while (this.phase === 'running') {
       // After the token budget is reached, running wakes drain (finish their current step) but nothing new starts.
@@ -1103,7 +1279,13 @@ export class Runtime implements RuntimePort {
       return;
     }
     const id = actor.minion.id;
+    const wasForceWake = actor.forceWake === true;
+    actor.forceWake = false;
     const messages = this.mail.drain(id);
+    if (!wasForceWake && messages.length === 0) {
+      this.turns--;
+      return;
+    }
     const revision = actor.revision;
     const controller = new AbortController();
     actor.controller = controller;
@@ -1149,6 +1331,11 @@ export class Runtime implements RuntimePort {
           return parentId ? (runtime.actors.get(parentId)?.minion.name ?? parentId) : undefined;
         },
         formatActor: (actorRef: string) => runtime.handleOf(actorRef),
+        compactRequested: (): boolean => {
+          if (!actor.compactRequested) return false;
+          actor.compactRequested = false;
+          return true;
+        },
         messages, history: structuredClone(actor.minion.history),
         get capabilities() { return runtime.registry.definitions(actor.minion.capabilities); },
         workspace: this.options.workspace,
@@ -1240,12 +1427,15 @@ export class Runtime implements RuntimePort {
           ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}` })),
           ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
         ];
+        const committedIds = new Set(actor.minion.history.flatMap(message => message.source ? [message.source.id] : []));
+        actor.uncheckpointed = actor.uncheckpointed?.filter(message => !committedIds.has(message.id));
         if (result.compact === null) delete actor.minion.compact;
         else if (result.compact) actor.minion.compact = structuredClone(result.compact);
         actor.lastYieldReason = result.yieldReason;
         if (result.text !== undefined) {
           actor.minion.note = clip(result.text, 240);
-          actor.lastReply = result.text.trim() ? clip(result.text.trim(), 2000) : undefined;
+          const trimmed = result.text.trim();
+          actor.lastReply = trimmed ? clipWithNotice(trimmed, MAX_REPLY_CHARS) : undefined;
           actor.replyRecipients = actor.lastReply ? actor.sentInWake ?? new Set() : undefined;
         } else {
           actor.lastReply = undefined;
@@ -1275,20 +1465,37 @@ export class Runtime implements RuntimePort {
       else if (this.isWaiting() && id !== this.askingActor && !this.askingActors.includes(id) && current()) this.mail.requeue(id, messages);
     } finally {
       if (actor.controller === controller) { actor.controller = undefined; actor.claimed = undefined; actor.uncheckpointed = undefined; actor.wakeYield = undefined; }
-      if (failure) this.fail(actor, failure.error, failure.handBack, failure.errorKind);
-      if (actor.minion.status !== 'retired') {
-        if (!failure && !controller.signal.aborted && !actor.suspended && this.mail.pending(id) > 0) {
-          const kept = this.mail.drain(id).filter(m => m.metadata?.transientNotice !== true);
-          if (kept.length) this.mail.requeue(id, kept);
+      const stoppedByUser = controller.signal.aborted && actor.stopRequested === true;
+      const stopReason = actor.stopReason ?? 'Stopped by user';
+      actor.stopRequested = false;
+      actor.stopReason = undefined;
+      if (stoppedByUser && actor.minion.status !== 'retired') {
+        failure = undefined;
+        actor.suspended = true;
+        actor.pausedByUser = true;
+        actor.forceWake = false;
+        actor.minion.status = 'idle';
+        actor.minion.note = clip(`Paused: ${stopReason}`, 240);
+        this.emit({ type: 'minion.stopped', minionId: id, data: { reason: stopReason } });
+      } else {
+        if (failure) {
+          actor.pausedByUser = false;
+          this.fail(actor, failure.error, failure.handBack, failure.errorKind);
         }
-        const waitingOnUser = this.isWaiting() && (this.askingActor === id || this.askingActors.includes(id));
-        actor.minion.status = actor.suspended
-          ? 'failed'
-          : (waitingOnUser || this.isWaitingOnPeers(actor))
-            ? 'waiting'
-            : this.mail.pending(id) ? 'queued' : 'idle';
-        if (actor.minion.status === 'failed') this.notifyWaiters(id, 'failed');
-        else if (actor.minion.status === 'idle' && !(this.isWaiting() && this.interrupted.has(id))) this.notifyWaiters(id, 'idle');
+        if (actor.minion.status !== 'retired') {
+          if (!failure && !controller.signal.aborted && !actor.suspended && this.mail.pending(id) > 0) {
+            const kept = this.mail.drain(id).filter(m => m.metadata?.transientNotice !== true);
+            if (kept.length) this.mail.requeue(id, kept);
+          }
+          const waitingOnUser = this.isWaiting() && (this.askingActor === id || this.askingActors.includes(id));
+          actor.minion.status = actor.suspended
+            ? (actor.pausedByUser ? 'idle' : 'failed')
+            : (waitingOnUser || this.isWaitingOnPeers(actor))
+              ? 'waiting'
+              : (this.mail.pending(id) || actor.forceWake) ? 'queued' : 'idle';
+          if (actor.minion.status === 'failed') this.notifyWaiters(id, 'failed');
+          else if (actor.minion.status === 'idle' && !actor.pausedByUser && !(this.isWaiting() && this.interrupted.has(id))) this.notifyWaiters(id, 'idle');
+        }
       }
       this.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started });
       this.changed();
@@ -1399,7 +1606,48 @@ export class Runtime implements RuntimePort {
     return [...this.actors.values()].some(actor => this.schedulable(actor));
   }
   private schedulable(actor: Actor): boolean {
-    return actor.minion.status !== 'retired' && !actor.suspended && !this.isWaitingOnPeers(actor) && this.mail.pending(actor.minion.id) > 0;
+    return actor.minion.status !== 'retired'
+      && !actor.suspended
+      && !actor.compacting
+      && !this.isWaitingOnPeers(actor)
+      && (this.mail.pending(actor.minion.id) > 0 || actor.forceWake === true);
+  }
+  private suspendOtherQueuedActors(targetId: string): void {
+    for (const other of this.actors.values()) {
+      const otherId = other.minion.id;
+      if (otherId === targetId || other.minion.status === 'retired' || other.suspended) continue;
+      if (this.mail.pending(otherId) > 0 || other.forceWake) {
+        other.suspended = true;
+        other.pausedByUser = true;
+        other.forceWake = false;
+        if (other.minion.status !== 'running') other.minion.status = 'idle';
+      }
+    }
+  }
+  private sanitizeHistoryForRetry(actor: Actor): void {
+    const history = actor.minion.history;
+    while (history.length > 0) {
+      const last = history[history.length - 1]!;
+      if (last.role === 'user' && !last.source && typeof last.content === 'string' && last.content.startsWith('[Runtime:')) {
+        history.pop();
+        continue;
+      }
+      let i = history.length - 1;
+      const responded = new Set<string>();
+      while (i >= 0 && history[i]!.role === 'tool') {
+        if (history[i]!.toolCallId) responded.add(history[i]!.toolCallId!);
+        i--;
+      }
+      const anchor = i >= 0 ? history[i]! : undefined;
+      if (anchor?.role === 'assistant' && anchor.toolCalls?.length) {
+        const complete = anchor.toolCalls.every(call => responded.has(call.id));
+        if (!complete) {
+          history.length = i;
+          continue;
+        }
+      }
+      break;
+    }
   }
   private filesOf(minionId: string): string[] {
     const live = this.options.touchedFiles?.(minionId) ?? [];
@@ -1659,8 +1907,9 @@ export class Runtime implements RuntimePort {
     }
     const message: Message = { id: `message-${this.nextMessage++}`, from, to, content, metadata, timestamp: new Date().toISOString() };
     this.mail.enqueue(message);
-    // A new message is the explicit signal that ends a failure suspension.
+    // A new message is the explicit signal that ends a failure/user-pause suspension.
     actor.suspended = false;
+    actor.pausedByUser = false;
     if (actor.waitingFor) {
       // Keep org.wait intact for non-urgent system notices (like budget.warning while workers are still wrapping up)
       // so the coordinator doesn't wake prematurely before its awaited workers finish.

@@ -227,8 +227,8 @@ export interface RunView {
   /** Peak number of concurrently in-flight LLM API requests (`model.start`..`model.complete`/`model.error`). */
   peakInflightRequests: number;
   activeWakes: Record<string, number>;
-  /** Currently in-flight LLM request keys (`requestId` or fallback minion key) for computing `peakInflightRequests`. */
-  activeRequests: Record<string, number>;
+  /** Currently in-flight LLM request keys (`requestId` or fallback minion key) -> owning minionId (for computing `peakInflightRequests` and per-minion cleanup). */
+  activeRequests: Record<string, string>;
   bottlenecks: BottleneckStepView[];
   cacheDrops: CacheDropView[];
   snapshots: string[];

@@ -32,6 +32,8 @@ export interface SessionRailProps {
   onNewSessionInWorkspace: (workspace: string) => void;
   onSelectSession: (workspace: string, runIdOrDir: string, runId?: string) => void;
   onDeleteSession: (workspace: string, runId: string, directory?: string) => void;
+  onExportSession?: (workspace: string, runId: string, directory?: string) => void;
+  onImportSession?: () => void;
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspace: string) => void;
   onRefreshGroups: () => void;
@@ -49,7 +51,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 export function SessionRail({
   mode, view, activeWorkspace, groups, runningRunIds, tauriAvailable, onClose,
-  onNewSessionInWorkspace, onSelectSession, onDeleteSession,
+  onNewSessionInWorkspace, onSelectSession, onDeleteSession, onExportSession, onImportSession,
   onAddWorkspace, onRemoveWorkspace, onRefreshGroups,
 }: SessionRailProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
@@ -97,6 +99,11 @@ export function SessionRail({
         <strong>历史会话</strong>
         {canManage && (
           <>
+            {onImportSession && (
+              <button type="button" className="sr-action" onClick={onImportSession} title="导入会话 (.clawrun.json)" aria-label="导入会话">
+                <Icon name="upload" />
+              </button>
+            )}
             <button type="button" className="sr-action" onClick={onAddWorkspace} title="添加工作区" aria-label="添加工作区">
               <Icon name="folder" />
             </button>
@@ -202,6 +209,20 @@ export function SessionRail({
                           </span>
                           <span className="ws-run-meta" title={meta}>{meta}</span>
                         </button>
+                        {canManage && onExportSession && !confirming && (
+                          <button
+                            type="button"
+                            className="sr-action ws-run-del"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onExportSession(workspace, r.runId, r.directory);
+                            }}
+                            title="导出会话归档 (.clawrun.json)"
+                            aria-label="导出此会话"
+                          >
+                            <Icon name="download" className="ico-xs" />
+                          </button>
+                        )}
                         {canManage && (
                           <button
                             type="button"

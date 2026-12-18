@@ -91,6 +91,11 @@ export function buildGoogleGeminiBody(
     if (!parts.length) return;
     const prev = contents[contents.length - 1];
     if (prev && prev.role === role) {
+      const prevLast = prev.parts[prev.parts.length - 1];
+      const nextFirst = parts[0];
+      if (role === 'user' && typeof prevLast?.text === 'string' && typeof nextFirst?.text === 'string') {
+        prev.parts.push({ text: '\n\n' });
+      }
       prev.parts.push(...parts);
     } else {
       contents.push({ role, parts: [...parts] });

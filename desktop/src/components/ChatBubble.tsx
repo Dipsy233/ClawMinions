@@ -36,6 +36,8 @@ export interface ChatBubbleProps {
   onClickRecipient?: () => void;
   /** Quick @mention sender in group chat composer */
   onMentionSender?: () => void;
+  /** Optional quick retry action rendered inside the action bar (e.g. on failed member error bubbles) */
+  onRetrySender?: () => void;
 }
 
 const DEFAULT_CLAMP_HEIGHT = 196;
@@ -118,6 +120,7 @@ export function ChatBubble({
   onClickSender,
   onClickRecipient,
   onMentionSender,
+  onRetrySender,
 }: ChatBubbleProps) {
   const isUser = role === 'user';
   const cleanedText = text.trim();
@@ -216,6 +219,17 @@ export function ChatBubble({
           </div>
 
           <div className="chat-bubble-actions">
+            {onRetrySender && !isUser && (
+              <button
+                type="button"
+                className="chat-bubble-act"
+                onClick={onRetrySender}
+                title={`原地重试 ${senderName}（不插入新消息）`}
+                aria-label={`原地重试 ${senderName}`}
+              >
+                <Icon name="refresh" />
+              </button>
+            )}
             {onMentionSender && !isUser && (
               <button
                 type="button"

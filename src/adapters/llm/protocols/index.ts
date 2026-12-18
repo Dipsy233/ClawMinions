@@ -26,7 +26,8 @@ export function buildProtocolRequestBody(
   lastUserIndex: number,
   useStream: boolean,
 ): JsonObject {
-  const effectiveThinking = config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
+  const isSummary = request.summaryTokens !== undefined;
+  const effectiveThinking = !isSummary && config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
     ? config.thinkingLevel
     : undefined;
   switch (protocol) {

@@ -31,8 +31,8 @@ import { useToast } from './hooks/useToast';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { playDmChime } from './lib/sound';
 import { useUserPreferences } from './lib/preferences';
-import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
-import { collectTouchedFiles } from './lib/format';
+import { countRoomUnread, dedupeViewItems, resolveDefaultDmTarget, resolveRoomMemberId } from './lib/chatModel';
+import { actorLabel, collectTouchedFiles } from './lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from './lib/slashCommands';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import { DEMO_CHOICES, DEMO_TIMES, getDemoMessages } from './lib/demoData';
@@ -940,7 +940,11 @@ export function App() {
       } else if (currentView.status === 'running') {
         await transport.sendFromUser(text, targetId, targetRunId);
       } else {
-        await transport.continueRun(text, { targetId, runId: targetRunId });
+        await transport.continueRun(text, {
+          targetId,
+          runId: targetRunId,
+          ...(targetId ? { onlyTarget: true } : {}),
+        });
       }
       return true;
     } catch (err) {
@@ -971,6 +975,110 @@ export function App() {
     }
   };
 
+  const resolveCurrentCompactTarget = (): string | undefined => {
+    const v = viewRef.current;
+    const rId = rootId(v);
+    const roomMember = resolveRoomMemberId(room, rId);
+    if (roomMember && v.members[roomMember]?.status !== 'retired') return roomMember;
+    if (room === 'dm') {
+      const dmTarget = resolveDefaultDmTarget(v, preferences.autoFollowDmTarget, '');
+      if (dmTarget) return dmTarget;
+    }
+    return rId ?? undefined;
+  };
+
+  const handleStopMinion = async (targetId: string) => {
+    try {
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      const res = await transport.stopMinion(targetId, 'Stopped by user', targetRunId);
+      const label = actorLabel(viewRef.current, res.minionId || targetId);
+      showToast(res.wasRunning ? `已请求停止 ${label}` : `${label} 当前未在运行`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleRetryMinion = async (targetId: string) => {
+    try {
+      bridgeSession.current.assertReady();
+      setTaskError('');
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      const res = await transport.retryMinion(targetId, targetRunId);
+      showToast(`已原地重试 ${actorLabel(viewRef.current, res.minionId || targetId)}`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleCompactMinion = async (targetId?: string, resumeAfter = false) => {
+    try {
+      bridgeSession.current.assertReady();
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      const resolved = targetId || resolveCurrentCompactTarget();
+      if (!resolved) {
+        showToast('当前会话尚无可压缩的成员', true);
+        return;
+      }
+      const res = await transport.compactMinion(resolved, { runId: targetRunId, resumeAfter });
+      const label = actorLabel(viewRef.current, res.minionId || resolved);
+      if (res.applied) {
+        const delta = typeof res.before === 'number' && typeof res.after === 'number'
+          ? `（${res.before} → ${res.after} 条）`
+          : '';
+        showToast(`已压缩 ${label} 上下文${delta}`);
+      } else if (res.queued) {
+        showToast(`${label} 正在执行，已预约在本步完成后压缩`);
+      } else {
+        showToast(`${label} 暂无需压缩${res.reason ? `：${res.reason}` : ''}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleExportSession = async (runId: string, directory?: string) => {
+    try {
+      bridgeSession.current.assertReady();
+      const suggested = `${runId}.clawrun.json`;
+      if (tauriAvailable) {
+        const outputPath = await transport.pickSaveFile(suggested);
+        if (!outputPath) return;
+        const res = await transport.exportRunArchive({ runId, directory, outputPath });
+        showToast(`已导出会话至 ${res.path || outputPath}`);
+      } else {
+        const res = await transport.exportRunArchive({ runId, directory });
+        if (!res.archive) return;
+        const blob = new Blob([JSON.stringify(res.archive, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = res.suggestedName || suggested;
+        a.click();
+        URL.revokeObjectURL(url);
+        showToast(`已导出会话 ${res.suggestedName || suggested}`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
+  const handleImportSession = async () => {
+    try {
+      bridgeSession.current.assertReady();
+      const filePath = await transport.pickOpenFile();
+      if (!filePath) return;
+      const summary = await transport.importRunArchive({ filePath });
+      const importedRunId = summary.run?.runId ?? '';
+      showToast(`已导入会话：${importedRunId || '完成'}`);
+      void refreshWorkspaceGroups();
+      if (importedRunId) {
+        await handleResumeRun(importedRunId);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), true);
+    }
+  };
+
   const handleResumeRun = async (runIdOrDir: string) => {
     const target = runIdOrDir.trim();
     if (!target) return;
@@ -996,7 +1104,9 @@ export function App() {
 
   const handleSwitchProfile = async (id: string) => {
     try {
-      const updated = await transport.switchModelProfile(id);
+      const updated = await transport.switchModelProfile(id, {
+        syncAllModels: preferences.syncAllModelsOnProfileSwitch,
+      });
       showToast(`已切换模型方案：${updated.name}`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -1101,9 +1211,29 @@ export function App() {
             await handleSwitchProfile(arg);
           }
           return;
-        case 'compact':
-          setModal('compact');
+        case 'compact': {
+          const sub = arg.trim().toLowerCase();
+          if (sub === 'config' || sub === 'settings') {
+            setModal('compact');
+            return;
+          }
+          if (!tauriAvailable) {
+            setModal('compact');
+            return;
+          }
+          let target: string | undefined;
+          if (arg && sub !== 'now') {
+            const needle = arg.replace(/^@/, '').trim().toLowerCase();
+            const v = viewRef.current;
+            const found = v.order.find((id) => {
+              const m = v.members[id];
+              return m && (id.toLowerCase() === needle || m.name.toLowerCase() === needle || actorLabel(v, id).toLowerCase() === needle);
+            });
+            target = found ?? arg.replace(/^@/, '').trim();
+          }
+          await handleCompactMinion(target);
           return;
+        }
         case 'budget': {
           if (!arg) {
             setModal('budget');
@@ -1391,6 +1521,8 @@ export function App() {
             void handleSelectSessionInWorkspace(ws, runIdOrDir, runId);
           }}
           onDeleteSession={(ws, runId, dir) => void handleDeleteSession(ws, runId, dir)}
+          onExportSession={(runId, dir) => void handleExportSession(runId, dir)}
+          onImportSession={() => void handleImportSession()}
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
           onRefreshGroups={() => void refreshWorkspaceGroups()}
@@ -1416,6 +1548,8 @@ export function App() {
           onSelectRoom={id => { setRoom(id); if (narrow) setRailOpen(false); }}
           onSelectLiveFile={handleOpenLiveFile}
           onSelectDemoFile={handleOpenDemoFile}
+          onStopMinion={tauriAvailable && !disconnected ? handleStopMinion : undefined}
+          onRetryMinion={tauriAvailable && !disconnected ? handleRetryMinion : undefined}
         />
 
         {railVisible && !narrow && <PaneGrip side="rail" />}
@@ -1478,6 +1612,9 @@ export function App() {
           onRunSlashCommand={handleRunSlashCommand}
           onReplyLiveQuestion={handleReplyLiveQuestion}
           onStopLiveRun={handleStopLiveRun}
+          onStopMinion={handleStopMinion}
+          onRetryMinion={handleRetryMinion}
+          onCompactMinion={handleCompactMinion}
           onResumeRun={handleResumeRun}
           onOpenModal={(k) => setModal(k)}
           onSwitchMode={handleSwitchMode}
@@ -1587,13 +1724,27 @@ export function App() {
         globalModelsDir={globalModelsDir}
         projectModelsDir={projectModelsDir}
         tauriAvailable={tauriAvailable}
+        syncAllModels={preferences.syncAllModelsOnProfileSwitch}
+        onToggleSyncAllModels={(next) => updatePreferences({ syncAllModelsOnProfileSwitch: next })}
         onClose={() => setModal(null)}
         onSwitchProfile={handleSwitchProfile}
         onReloadResources={handleReloadResources}
         onNotify={showToast}
       /></Suspense>}
 
-      {modal === 'compact' && <CompactModal key={workspacePath} onClose={() => setModal(null)} onSaved={showToast} />}
+      {modal === 'compact' && (
+        <CompactModal
+          key={workspacePath}
+          onClose={() => setModal(null)}
+          onSaved={showToast}
+          members={view.order
+            .map((id) => view.members[id])
+            .filter((m): m is NonNullable<typeof m> => Boolean(m))
+            .map((m) => ({ id: m.id, name: actorLabel(view, m.id), status: m.status }))}
+          defaultTargetId={resolveCurrentCompactTarget()}
+          onCompactNow={tauriAvailable && !disconnected ? handleCompactMinion : undefined}
+        />
+      )}
       {modal === 'preferences' && (
         <PreferencesModal
           preferences={preferences}

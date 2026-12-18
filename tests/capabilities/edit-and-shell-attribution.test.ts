@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { applyTextEdit, findClosestLines } from '../../src/capabilities/workspace/edit.js';
+import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import type { CapabilityContext, Minion } from '../../src/core/types/index.js';
+
+function makeContext(workspace: string, minion: Minion, all: Map<string, Minion>): CapabilityContext {
+  return {
+    minionId: minion.id,
+    workspace,
+    signal: new AbortController().signal,
+    emit: () => {},
+    runtime: {
+      get: (id: string) => all.get(id)!,
+      list: () => [...all.values()],
+      spawn: async () => { throw new Error('unused'); },
+      spawnTeam: async () => { throw new Error('unused'); },
+      configure: async () => { throw new Error('unused'); },
+      retire: async () => ({ undelivered: [], inProgress: [] }),
+      connect: () => {},
+      send: () => {},
+      wait: () => ({ waiting: false, pending: [] }),
+      complete: () => {},
+      resetHistory: () => {},
+      activateCapabilities: () => ({ activated: [] }),
+    },
+  };
+}
+
+test('findClosestLines ignores punctuation-only lines like "}" and applyTextEdit includes ±4-line snippet on mismatch', () => {
+  const lines = [
+    'export function alpha() {',
+    '  const x = 1;',
+    '  return x;',
+    '}',
+    '',
+    'export function computeTotalPrice(items: number[], taxRate: number) {',
+    '  const subtotal = items.reduce((sum, v) => sum + v, 0);',
+    '  const tax = subtotal * taxRate;',
+    '  return subtotal + tax;',
+    '}',
+    '',
+    'export function omega() {',
+    '  return true;',
+    '}',
+  ];
+  const content = lines.join('\n');
+  const needle = 'export function computeTotalPrice(items: number[], tax: number) {\n  return 0;\n}';
+
+  const closest = findClosestLines(content, needle);
+  assert.ok(closest.length > 0);
+  assert.equal(closest[0]!.line, 6);
+  assert.ok(closest.every(c => c.text !== '}'), `must not suggest isolated "}": ${JSON.stringify(closest)}`);
+
+  assert.throws(
+    () => applyTextEdit(content, needle, 'replacement', false, 'edits[0]: '),
+    err => {
+      assert.ok(err instanceof Error);
+      assert.match(err.message, /edits\[0\]: oldText not found\. Closest lines: 6:/);
+      assert.match(err.message, /Context around line 6:/);
+      assert.match(err.message, /2\|   const x = 1;/);
+      assert.match(err.message, /6\| export function computeTotalPrice/);
+      assert.match(err.message, /10\| \}/);
+      return true;
+    },
+  );
+});
+
+test('applyTextEdit supports strictly unique indentation-tolerant multi-line fallback and shifts newText indentation', () => {
+  const content = [
+    'class Demo {',
+    '  run() {',
+    '    if (ready) {',
+    '      const a = 1;',
+    '      return a + 2;',
+    '    }',
+    '  }',
+    '}',
+  ].join('\n');
+
+  // Under-indented oldText/newText (2 spaces instead of 6 spaces), strictly unique 2-line block.
+  const res = applyTextEdit(
+    content,
+    '  const a = 1;\n  return a + 2;',
+    '  const a = 10;\n  return a * 2;',
+    false,
+    '',
+  );
+  assert.equal(res.indentAdjusted, true);
+  assert.equal(res.replacements, 1);
+  assert.ok(res.next.includes('      const a = 10;\n      return a * 2;'));
+
+  // Ambiguous indentation-normalized block must NOT be auto-applied.
+  const duplicated = [
+    '  const a = 1;',
+    '  return a + 2;',
+    '    const a = 1;',
+    '    return a + 2;',
+  ].join('\n');
+  assert.throws(
+    () => applyTextEdit(duplicated, 'const a = 1;\nreturn a + 2;', 'const a = 9;\nreturn a;', false, ''),
+    /oldText not found/,
+  );
+});
+
+test('shell attribution does not steal files edited by another minion or outside writablePaths', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-shell-attr-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir });
+  await writeFile(join(dir, 'frontend.ts'), 'export const ui = 1;\n', 'utf8');
+  await writeFile(join(dir, 'backend.ts'), 'export const api = 1;\n', 'utf8');
+  await writeFile(join(dir, 'other.ts'), 'export const other = 1;\n', 'utf8');
+  execFileSync('git', ['add', '.'], { cwd: dir });
+  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir });
+
+  const mFe: Minion = { id: 'm-fe', name: 'fe', instructions: '', model: 'm', capabilities: [], status: 'running', history: [], writablePaths: ['frontend.ts'] };
+  const mBe: Minion = { id: 'm-be', name: 'be', instructions: '', model: 'm', capabilities: [], status: 'running', history: [], writablePaths: ['backend.ts'] };
+  const all = new Map<string, Minion>([[mFe.id, mFe], [mBe.id, mBe]]);
+
+  const tracker = new WorkspaceTracker();
+  const caps = createWorkspaceCapabilities({ tracker });
+  const readTool = caps.find(c => c.name === 'read')!;
+  const editTool = caps.find(c => c.name === 'edit')!;
+  const shellTool = caps.find(c => c.name === 'shell')!;
+
+  const feCtx = makeContext(dir, mFe, all);
+  const beCtx = makeContext(dir, mBe, all);
+
+  await readTool.execute({ path: 'frontend.ts' }, feCtx);
+  await readTool.execute({ path: 'backend.ts' }, beCtx);
+
+  // Start backend shell while frontend concurrently edits frontend.ts and an external write touches other.ts.
+  const shellPromise = shellTool.execute({
+    command: `node -e "setTimeout(() => { require('fs').writeFileSync('backend.ts', 'export const api = 2;\\n'); }, 150)"`,
+  }, beCtx);
+
+  await new Promise(r => setTimeout(r, 40));
+  await editTool.execute({ path: 'frontend.ts', oldText: 'ui = 1', newText: 'ui = 2' }, feCtx);
+  await writeFile(join(dir, 'other.ts'), 'export const other = 99;\n', 'utf8');
+  await shellPromise;
+
+  // backend must only be attributed backend.ts — NOT frontend.ts (knownDigest match + outside scope) or other.ts (outside scope).
+  assert.deepEqual(tracker.touchedFiles('m-be'), ['backend.ts']);
+  assert.deepEqual(tracker.touchedFiles('m-fe'), ['frontend.ts']);
+
+  // frontend can edit frontend.ts again with zero false CAS conflict from backend's shell.
+  await editTool.execute({ path: 'frontend.ts', oldText: 'ui = 2', newText: 'ui = 3' }, feCtx);
+  assert.equal(await readFile(join(dir, 'frontend.ts'), 'utf8'), 'export const ui = 3;\n');
+});

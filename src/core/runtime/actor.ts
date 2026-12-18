@@ -17,6 +17,17 @@ export type Actor = {
   revision: number;
   controller?: AbortController;
   suspended?: boolean;
+  /** True when suspended due to an explicit user stop/isolation rather than a runner error. */
+  pausedByUser?: boolean;
+  /** Set while an explicit stopMinion() abort is in flight for the current controller. */
+  stopRequested?: boolean;
+  stopReason?: string;
+  /** Allows a zero-mail in-place retry wake without injecting synthetic user input. */
+  forceWake?: boolean;
+  /** Set when manual compactMinion() is requested while this actor is running. */
+  compactRequested?: boolean;
+  /** Re-entrancy guard for idle manual compactMinion(). */
+  compacting?: boolean;
   claimed?: Message[];
   /** Claimed messages not yet represented by a persisted history checkpoint. */
   uncheckpointed?: Message[];

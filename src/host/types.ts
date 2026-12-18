@@ -1,4 +1,5 @@
 import type { McpServerStatus } from '../capabilities/mcp/index.js';
+import type { ClawRunArchiveV1 } from '../config/run-archive.js';
 import type { ClawConfig, ClawLimitsConfig, RecentRunSummary } from '../config/types.js';
 import type {
   Capability, CompactConfig, JsonObject, ModelAdapter, ModelConfig, Runner, RuntimeEvent, SnapshotAdapter,
@@ -115,11 +116,28 @@ export interface CliRuntimeBridge {
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
   replyQuestion(answer: string, runId?: string): Promise<void>;
   /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
-  continueRun(followUp: string, overrides?: { maxTokens?: number; targetId?: string; runId?: string; detached?: boolean }): Promise<string | void>;
+  continueRun(followUp: string, overrides?: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean }): Promise<string | void>;
   /** Queue a non-preemptive user note to a live minion (defaults to rootId) while running. */
   sendFromUser(content: string, targetId?: string, runId?: string): void;
   /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C), or a specific live runId. */
   stop(reason?: string, runId?: string): void;
+  /** Stop a single minion without stopping the rest of the team. */
+  stopMinion?(targetId: string, reason?: string, runId?: string): Promise<{ ok: boolean; minionId: string; wasRunning: boolean }>;
+  /** Resume/retry a single suspended or stopped minion in-place without injecting a synthetic user prompt. */
+  retryMinion?(targetId: string, runId?: string): Promise<{ ok: boolean; minionId: string; runId: string }>;
+  /** Manually compact a single minion's conversation context (defaults to root or last responder). */
+  compactMinion?(targetId?: string, options?: { runId?: string; resumeAfter?: boolean }): Promise<{
+    minionId: string;
+    applied: boolean;
+    queued?: boolean;
+    before?: number;
+    after?: number;
+    reason?: string;
+    resumed?: boolean;
+  }>;
+  exportRunArchive?(runId: string, directory?: string): Promise<ClawRunArchiveV1>;
+  /** Import a `.clawrun.json` archive into the workspace and register it in `runs-index.json`. */
+  importRunArchive?(archive: unknown): Promise<RecentRunSummary>;
 
   /* ---- Interactive session & dual-layer resource controls (optional for custom programmatic bridges) ---- */
   /** Start the initial goal when launched in zero-argument interactive standby mode (returns created runId). */
@@ -138,10 +156,12 @@ export interface CliRuntimeBridge {
   getSessionReplayEvents?(runIdOrDir: string): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
   /** Stop and remove a specific session (by runId or directory) from memory, e.g. before deleting its run folder. */
   stopSession?(runIdOrDir: string, reason?: string): Promise<boolean>;
+  /** Flush buffered telemetry/state for a live session before reading its files (e.g. archive export). */
+  flushSession?(runIdOrDir: string): Promise<void>;
   /** Inspect discovered model profiles for `/model`. */
   listModelProfiles?(): ModelProfileInfo[];
   /** Switch active model profile (`/model <id>`), firing `onModelSwitch` plugin hooks and persisting preference. */
-  switchModelProfile?(profileId: string): Promise<ModelProfileInfo>;
+  switchModelProfile?(profileId: string, options?: { syncAllModels?: boolean }): Promise<ModelProfileInfo>;
   getCompactConfig?(): Promise<{ global: Required<CompactConfig>; project: CompactConfig; globalFile: string; projectFile: string }>;
   updateCompactConfig?(scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>>;
   /** Read current budget & runtime execution limits (`/budget`). */

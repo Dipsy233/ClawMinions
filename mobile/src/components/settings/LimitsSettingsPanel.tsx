@@ -14,6 +14,8 @@ const RETRY_DEFAULTS = {
   maxConcurrent: 4,
   maxTokens: 0,
   maxMinions: 0,
+  maxSteps: 0,
+  maxTurns: 0,
   maxRetries: 2,
   requestTimeoutSec: 300,
   streamIdleTimeoutSec: 90,
@@ -34,6 +36,8 @@ export function LimitsSettingsPanel({
   const [maxConcurrent, setMaxConcurrent] = useState(String(limits.limits?.maxConcurrent ?? RETRY_DEFAULTS.maxConcurrent));
   const [maxTokens, setMaxTokens] = useState(String(limits.limits?.maxTokens ?? RETRY_DEFAULTS.maxTokens));
   const [maxMinions, setMaxMinions] = useState(String(limits.limits?.maxMinions ?? RETRY_DEFAULTS.maxMinions));
+  const [maxSteps, setMaxSteps] = useState(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
+  const [maxTurns, setMaxTurns] = useState(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
   const [maxRetries, setMaxRetries] = useState(String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries));
   const [reqTimeoutSec, setReqTimeoutSec] = useState(String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)));
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)));
@@ -49,6 +53,8 @@ export function LimitsSettingsPanel({
     setMaxConcurrent(String(cfg.limits?.maxConcurrent ?? RETRY_DEFAULTS.maxConcurrent));
     setMaxTokens(String(cfg.limits?.maxTokens ?? RETRY_DEFAULTS.maxTokens));
     setMaxMinions(String(cfg.limits?.maxMinions ?? RETRY_DEFAULTS.maxMinions));
+    setMaxSteps(String(cfg.maxSteps ?? RETRY_DEFAULTS.maxSteps));
+    setMaxTurns(String(cfg.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
     setMaxRetries(String(cfg.maxRetries ?? RETRY_DEFAULTS.maxRetries));
     setReqTimeoutSec(String(msToSec(cfg.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)));
     setIdleTimeoutSec(String(msToSec(cfg.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)));
@@ -75,6 +81,8 @@ export function LimitsSettingsPanel({
     setMaxConcurrent(String(RETRY_DEFAULTS.maxConcurrent));
     setMaxTokens(String(RETRY_DEFAULTS.maxTokens));
     setMaxMinions(String(RETRY_DEFAULTS.maxMinions));
+    setMaxSteps(String(RETRY_DEFAULTS.maxSteps));
+    setMaxTurns(String(RETRY_DEFAULTS.maxTurns));
     setMaxRetries(String(RETRY_DEFAULTS.maxRetries));
     setReqTimeoutSec(String(RETRY_DEFAULTS.requestTimeoutSec));
     setIdleTimeoutSec(String(RETRY_DEFAULTS.streamIdleTimeoutSec));
@@ -92,6 +100,8 @@ export function LimitsSettingsPanel({
       const nextTokens = Math.max(0, Math.floor(Number(maxTokens) || 0));
       const nextConcurrent = Math.max(1, Math.floor(Number(maxConcurrent) || RETRY_DEFAULTS.maxConcurrent));
       const nextMinions = Math.max(0, Math.floor(Number(maxMinions) || 0));
+      const nextSteps = Math.max(0, Math.floor(Number(maxSteps) || 0));
+      const nextTurns = Math.max(0, Math.floor(Number(maxTurns) || 0));
       const parsedRetries = Number(maxRetries);
       const nextRetries = Number.isFinite(parsedRetries)
         ? Math.max(0, Math.min(20, Math.floor(parsedRetries)))
@@ -108,7 +118,9 @@ export function LimitsSettingsPanel({
             warnTokens: nextTokens > 0 ? Math.floor(nextTokens * 0.8) : 0,
             maxConcurrent: nextConcurrent,
             maxMinions: nextMinions,
+            maxTurns: nextTurns,
           },
+          maxSteps: nextSteps,
           maxRetries: nextRetries,
           requestTimeoutMs: nextReqSec * 1000,
           streamIdleTimeoutMs: nextIdleSec * 1000,
@@ -276,6 +288,44 @@ export function LimitsSettingsPanel({
                 value={maxRetryDelaySec}
                 onChange={e => setMaxRetryDelaySec(e.target.value)}
               />
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-section">
+          <div className="section-label">
+            <span>高级运行限制（0 = 不限）</span>
+          </div>
+          <div className="settings-card">
+            <div className="form-field-pad">
+              <div className="form-grid-2">
+                <div>
+                  <label className="form-label" htmlFor="lim-max-steps">单次唤醒最大步数 (maxSteps)</label>
+                  <input
+                    id="lim-max-steps"
+                    className="mobile-input mono"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    value={maxSteps}
+                    onChange={e => setMaxSteps(e.target.value)}
+                  />
+                  <small className="form-hint">默认 0 不限；仅测试或防长链路时特调（旧配置 20 可改 0）。</small>
+                </div>
+                <div>
+                  <label className="form-label" htmlFor="lim-max-turns">全局最大唤醒轮次 (maxTurns)</label>
+                  <input
+                    id="lim-max-turns"
+                    className="mobile-input mono"
+                    type="number"
+                    inputMode="numeric"
+                    min={0}
+                    value={maxTurns}
+                    onChange={e => setMaxTurns(e.target.value)}
+                  />
+                  <small className="form-hint">默认 0 不限；整次任务累计唤醒上限，区别于压缩请求次数。</small>
+                </div>
+              </div>
             </div>
           </div>
         </section>

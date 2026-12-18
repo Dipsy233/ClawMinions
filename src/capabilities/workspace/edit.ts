@@ -49,24 +49,27 @@ export function findSpanIndex(spans: ReadonlyArray<{ start: number; end: number 
   return lo;
 }
 
+const PUNCTUATION_ONLY_RE = /^[\s{}[\]();,.:!?]+$/;
+
 export function findClosestLines(normContent: string, normOld: string, limit = 3): Array<{ line: number; text: string }> {
   const anchor = normOld
     .split('\n')
     .map(l => normalizeLineForFuzzy(l).trim())
-    .filter(l => l.length >= 4)
+    .filter(l => l.length >= 4 && !PUNCTUATION_ONLY_RE.test(l))
     .sort((a, b) => b.length - a.length)[0];
   if (!anchor) return [];
   const anchorLower = anchor.toLowerCase();
+  const minSubLen = Math.max(4, Math.floor(anchorLower.length * 0.4));
   const tokens = anchorLower.split(/[^a-z0-9_\u4e00-\u9fff]+/i).filter(t => t.length >= 2);
   const lines = normContent.split('\n');
   const scored: Array<{ line: number; text: string; score: number }> = [];
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i]!;
     const norm = normalizeLineForFuzzy(raw).trim().toLowerCase();
-    if (!norm) continue;
+    if (!norm || PUNCTUATION_ONLY_RE.test(norm)) continue;
     let score = 0;
     if (norm === anchorLower) score = 100;
-    else if (norm.includes(anchorLower) || anchorLower.includes(norm)) score = 80;
+    else if (norm.includes(anchorLower) || (norm.length >= minSubLen && anchorLower.includes(norm))) score = 80;
     else if (tokens.length) {
       let hits = 0;
       for (const tok of tokens) if (norm.includes(tok)) hits++;
@@ -78,13 +81,57 @@ export function findClosestLines(normContent: string, normOld: string, limit = 3
   return scored.slice(0, limit).map(({ line, text }) => ({ line, text }));
 }
 
+function indentWidth(line: string): string {
+  const match = line.match(/^[ \t]*/);
+  return match ? match[0] : '';
+}
+
+function tryIndentNormalizedEdit(
+  origLines: string[],
+  normOld: string,
+  normNew: string,
+): string[] | undefined {
+  const oldLines = normOld.split('\n');
+  const nonEmptyOld = oldLines.filter(l => normalizeLineForFuzzy(l).trim().length > 0);
+  if (oldLines.length < 2 || nonEmptyOld.length < 2 || oldLines.length > origLines.length) return undefined;
+  const trimmedOld = oldLines.map(l => normalizeLineForFuzzy(l).trim());
+  const trimmedContent = origLines.map(l => normalizeLineForFuzzy(l).trim());
+  let matchIndex = -1;
+  for (let i = 0; i <= trimmedContent.length - trimmedOld.length; i++) {
+    let ok = true;
+    for (let j = 0; j < trimmedOld.length; j++) {
+      if (trimmedContent[i + j] !== trimmedOld[j]) { ok = false; break; }
+    }
+    if (ok) {
+      if (matchIndex >= 0) return undefined; // Must be strictly unique.
+      matchIndex = i;
+    }
+  }
+  if (matchIndex < 0) return undefined;
+  const firstNonEmptyOffset = oldLines.findIndex(l => l.trim().length > 0);
+  const oldBaseIndent = indentWidth(oldLines[firstNonEmptyOffset]!);
+  const actualBaseIndent = indentWidth(origLines[matchIndex + firstNonEmptyOffset]!);
+  const newLines = normNew.split('\n').map(line => {
+    if (!line.trim()) return '';
+    if (oldBaseIndent && line.startsWith(oldBaseIndent)) {
+      return actualBaseIndent + line.slice(oldBaseIndent.length);
+    }
+    const lineIndent = indentWidth(line);
+    if (lineIndent.length >= oldBaseIndent.length) {
+      return actualBaseIndent + lineIndent.slice(oldBaseIndent.length) + line.trimStart();
+    }
+    return actualBaseIndent + line.trimStart();
+  });
+  return [...origLines.slice(0, matchIndex), ...newLines, ...origLines.slice(matchIndex + oldLines.length)];
+}
+
 export function applyTextEdit(
   current: string,
   old: string,
   replacement: string,
   replaceAll: boolean,
   prefix: string,
-): { next: string; replacements: number } {
+): { next: string; replacements: number; indentAdjusted?: boolean } {
   if (!old) throw new Error(`${prefix}oldText must not be empty`);
   // Fast path: exact match on original bytes.
   const first = current.indexOf(old);
@@ -161,7 +208,15 @@ export function applyTextEdit(
     }
     return { next: usesCrlf ? edited.replace(/\n/g, '\r\n') : edited, replacements: matches.length };
   }
-  // Actionable failure diagnostics: detect pasted "N| " prefixes from read, or suggest closest lines.
+  // Strictly unique indentation-tolerant fallback for multi-line blocks (at least 2 non-empty lines).
+  if (!replaceAll) {
+    const indented = tryIndentNormalizedEdit(origLines, normOld, normNew);
+    if (indented) {
+      const edited = indented.join('\n');
+      return { next: usesCrlf ? edited.replace(/\n/g, '\r\n') : edited, replacements: 1, indentAdjusted: true };
+    }
+  }
+  // Actionable failure diagnostics: detect pasted "N| " prefixes from read, or suggest closest lines with ±4-line snippet.
   if (/^\s*\d+\|\s/m.test(normOld)) {
     const stripped = normOld.split('\n').map(l => l.replace(/^\s*\d+\| ?/, '')).map(normalizeLineForFuzzy).join('\n');
     if (stripped && fuzzyContent.includes(stripped)) {
@@ -171,7 +226,11 @@ export function applyTextEdit(
   const closest = findClosestLines(normContent, normOld);
   if (closest.length) {
     const hint = closest.map(c => `${c.line}: ${JSON.stringify(c.text)}`).join('; ');
-    throw new Error(`${prefix}oldText not found. Closest lines: ${hint}. Use read around those lines or line-range edit.`);
+    const center = closest[0]!.line - 1;
+    const from = Math.max(0, center - 4);
+    const to = Math.min(origLines.length - 1, center + 4);
+    const snippet = origLines.slice(from, to + 1).map((text, idx) => `${from + idx + 1}| ${text}`).join('\n');
+    throw new Error(`${prefix}oldText not found. Closest lines: ${hint}.\nContext around line ${closest[0]!.line}:\n${snippet}`);
   }
   throw new Error(`${prefix}oldText not found; read the local range first`);
 }

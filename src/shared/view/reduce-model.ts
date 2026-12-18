@@ -84,7 +84,7 @@ export function handleModelAcquired(ctx: ReduceContext): void {
   const { v, at, d, m } = ctx;
   if (!m) return;
   const reqKey = typeof d.requestId === 'string' && d.requestId ? d.requestId : m.id;
-  v.activeRequests[reqKey] = at;
+  v.activeRequests[reqKey] = m.id;
   const inflight = Object.keys(v.activeRequests).length;
   v.peakInflightRequests = Math.max(v.peakInflightRequests, inflight);
   v.peakConcurrent = v.peakInflightRequests;
@@ -100,7 +100,7 @@ export function handleModelStart(ctx: ReduceContext): void {
   if (!m) return;
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : undefined;
   const reqKey = reqId ?? m.id;
-  v.activeRequests[reqKey] = at;
+  v.activeRequests[reqKey] = m.id;
   const inflight = Object.keys(v.activeRequests).length;
   v.peakInflightRequests = Math.max(v.peakInflightRequests, inflight);
   v.peakConcurrent = v.peakInflightRequests;

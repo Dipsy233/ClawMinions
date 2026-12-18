@@ -25,6 +25,9 @@ export interface ChatScreenProps {
   onSend: (text: string, targetId?: string) => Promise<void>;
   onAnswer: (text: string) => Promise<void>;
   onStop: () => Promise<void>;
+  onStopMinion?: (targetId: string) => Promise<void>;
+  onRetryMinion?: (targetId: string) => Promise<void>;
+  onCompactMinion?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
 }
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
@@ -201,6 +204,9 @@ export function ChatScreen({
   onSend,
   onAnswer,
   onStop,
+  onStopMinion,
+  onRetryMinion,
+  onCompactMinion,
 }: ChatScreenProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [directedTarget, setDirectedTarget] = useState<string>('');
@@ -562,7 +568,28 @@ export function ChatScreen({
           >
             <Icon name="search" className="ico-xs" />
           </button>
-          {activeRun && !confirmStop && (
+          {memberId && roomMember && (roomMember.status === 'failed' || (roomMember.status === 'idle' && (view.status === 'stopped' || roomMember.usage.total > 0 || view.items.length > 0))) && onRetryMinion && (
+            <button
+              type="button"
+              className="nav-icon-btn"
+              disabled={!canSend || stopping}
+              onClick={() => { void onRetryMinion(memberId).catch(reason => setError(reason instanceof Error ? reason.message : String(reason))); }}
+              aria-label={`原地重试 ${roomTitle}`}
+            >
+              <Icon name="refresh" className="ico-xs" />
+            </button>
+          )}
+          {memberId && roomMember && (roomMember.status === 'running' || roomMember.status === 'retry' || roomMember.status === 'queued') && onStopMinion ? (
+            <button
+              type="button"
+              className="nav-stop-btn"
+              disabled={!canSend || stopping}
+              onClick={() => { void onStopMinion(memberId).catch(reason => setError(reason instanceof Error ? reason.message : String(reason))); }}
+              aria-label={`仅停止 ${roomTitle}`}
+            >
+              <Icon name="stop" className="ico-xs" />
+            </button>
+          ) : activeRun && !confirmStop && (
             <button
               type="button"
               className="nav-stop-btn"

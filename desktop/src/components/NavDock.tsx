@@ -157,12 +157,9 @@ export function NavDock({
             <DockButton icon="extensions" label="插件 / MCP / 技能" onClick={() => onOpenModal('resources')} />
           </>
         )}
-        <DockButton
-          icon={soundEnabled ? 'volume' : 'volumeOff'}
-          label={soundEnabled ? '私聊提示音：已开启' : '私聊提示音：已静音'}
-          className={soundEnabled ? 'is-muted-off' : ''}
-          onClick={onToggleSound}
-        />
+
+        <div className="dock-sep" aria-hidden="true" />
+
         <div className="dock-theme" ref={themeRef}>
           <DockButton
             icon="palette"
@@ -208,16 +205,17 @@ export function NavDock({
         </div>
         <DockButton
           icon="settings"
-          label="偏好设置"
+          label="偏好与提示音"
           active={preferencesOpen}
           onClick={() => onOpenModal('preferences')}
         />
-        {live ? (
-          <DockButton icon="play" label="交互演示" onClick={() => onSwitchMode('demo')} />
-        ) : (
-          tauriAvailable && <DockButton icon="back" label="返回工作区" onClick={() => onSwitchMode('live')} />
+
+        <div className="dock-sep" aria-hidden="true" />
+
+        {!live && tauriAvailable && (
+          <DockButton icon="back" label="返回工作区" onClick={() => onSwitchMode('live')} />
         )}
-        <DockButton icon="help" label="斜杠命令清单" onClick={() => onOpenModal('help')} />
+        <DockButton icon="help" label="命令与帮助" onClick={() => onOpenModal('help')} />
         <DockButton
           icon="info"
           label={hasUpdate && latestVersion ? `发现新版本 v${latestVersion} · 点击查看` : `版本信息 (v${appVersion})`}

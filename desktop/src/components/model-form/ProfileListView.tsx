@@ -21,6 +21,8 @@ export interface ProfileListViewProps {
   globalModelsDir: string;
   projectModelsDir: string;
   tauriAvailable: boolean;
+  syncAllModels?: boolean;
+  onToggleSyncAllModels?: (next: boolean) => void;
   busy: boolean;
   confirmDeleteId: string | null;
   onSwitchProfile: (id: string) => Promise<void>;
@@ -32,6 +34,7 @@ export interface ProfileListViewProps {
 
 export function ProfileListView({
   profiles, loading = false, globalModelsDir, projectModelsDir, tauriAvailable,
+  syncAllModels = true, onToggleSyncAllModels,
   busy, confirmDeleteId, onSwitchProfile, onEditProfile, onDeleteProfile,
   onConfirmDelete, onCreate,
 }: ProfileListViewProps) {
@@ -69,6 +72,11 @@ export function ProfileListView({
               </span>
             </div>
           )}
+          <div className="dir-item" style={{ marginTop: 4 }}>
+            <span className="mu" style={{ fontSize: 12 }}>
+              切换模型配置时，活成员若存在同名别名则按同名别名切换，无匹配别名则自动回退到新配置的默认模型。
+            </span>
+          </div>
         </div>
 
 

@@ -595,6 +595,7 @@ export class LanConnection {
         runId,
         [running ? 'content' : 'followUp']: content,
         ...(targetId ? { targetId } : {}),
+        ...(!running && targetId ? { onlyTarget: true } : {}),
       },
       true,
     );
@@ -608,6 +609,32 @@ export class LanConnection {
   stop = () => {
     const runId = this.state.activeRunId || this.state.view.runId || '';
     return this.rpc('stop', { ...(runId ? { runId } : {}) }, true);
+  };
+
+  stopMinion = (targetId: string, reason?: string) => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<{ ok: boolean; minionId: string; wasRunning: boolean }>('stopMinion', {
+      targetId,
+      ...(reason ? { reason } : {}),
+      ...(runId ? { runId } : {}),
+    }, true);
+  };
+
+  retryMinion = (targetId: string) => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<{ ok: boolean; minionId: string; runId?: string }>('retryMinion', {
+      targetId,
+      ...(runId ? { runId } : {}),
+    }, true);
+  };
+
+  compactMinion = (targetId?: string, options?: { resumeAfter?: boolean }) => {
+    const runId = this.state.activeRunId || this.state.view.runId || '';
+    return this.rpc<{ minionId: string; applied: boolean; queued?: boolean; before?: number; after?: number; reason?: string }>('compactMinion', {
+      ...(targetId ? { targetId } : {}),
+      ...(runId ? { runId } : {}),
+      ...(options?.resumeAfter === true ? { resumeAfter: true } : {}),
+    }, true);
   };
 
   readArtifact = (path: string) => {

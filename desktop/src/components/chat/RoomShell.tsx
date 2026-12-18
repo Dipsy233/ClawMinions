@@ -159,6 +159,7 @@ export function RoomShell(props: RoomShellProps) {
         </button> : <span className="meta" title={status}>{status}</span>}
       </div>
       <div className="pane-head-actions">
+        {data.headerActions}
         {members.length > 1 && <button className={`pane-tool-btn ${overviewExpanded ? 'on' : ''}`} aria-expanded={overviewExpanded} title="团队概览" onClick={onToggleOverview}><Icon name="group" /><span>团队</span></button>}
         {profile && <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`} title="成员资料" aria-expanded={profileExpanded} onClick={onToggleProfile}><Icon name="user" /><span>资料</span></button>}
         {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
@@ -180,6 +181,7 @@ export function RoomShell(props: RoomShellProps) {
           {overviewExpanded ? '收起拓扑' : '团队态势'}
         </button>
       )}
+      {data.statusAction}
       {data.statusTone === 'waiting' && pending && !answering && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
       {data.statusTone === 'peer-wait' && !group && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看群聊</button>}
       {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看交付</button>}

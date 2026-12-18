@@ -89,13 +89,20 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
 }
 
 /** Select an append-only interval of complete assistant/tool groups. Never cut into unprocessed mail. */
-export function planCompact(history: ChatMessage[], previous: CompactState | undefined, window: number) {
+export function planCompact(
+  history: ChatMessage[],
+  previous: CompactState | undefined,
+  window: number,
+  options?: { force?: boolean },
+) {
+  const force = options?.force === true;
   const { recent, summary } = compactLimits(window);
+  const keepBudget = force ? Math.min(recent, 2048) : recent;
   const start = previous?.end ?? 0;
   let end = history.length;
   let kept = 0;
   let keptAssistant = false;
-  while (end > start && (kept < recent || !keptAssistant)) {
+  while (end > start && (force ? !keptAssistant : (kept < keepBudget || !keptAssistant))) {
     const message = history[--end]!;
     kept += estimate(message);
     if (message.role === 'assistant') keptAssistant = true;
@@ -130,7 +137,7 @@ export function planCompact(history: ChatMessage[], previous: CompactState | und
     if (!pinned(m, i)) saved += messageTokens(group);
     i = next;
   }
-  if (saved <= summary || end <= start) return;
+  if (end <= start || (!force && saved <= summary)) return;
   messages[1]!.content += records.join('');
   return {
     messages, summaryTokens: summary, end,

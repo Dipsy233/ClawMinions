@@ -14,6 +14,8 @@ export interface UserPreferences {
   autoFollowDmTarget: boolean;
   /** After manually sending a directed `@member` message in dm/team, reset recipient back to default. */
   resetDirectedTargetAfterSend: boolean;
+  /** When switching model profile (upstream), update all live members to the new default model. */
+  syncAllModelsOnProfileSwitch: boolean;
   /** Play subtle chime on incoming DM / ask / delivery alerts. */
   dmSoundEnabled: boolean;
   /** Color scheme appearance (dark / light / system). */
@@ -25,6 +27,7 @@ export interface UserPreferences {
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   autoFollowDmTarget: true,
   resetDirectedTargetAfterSend: true,
+  syncAllModelsOnProfileSwitch: true,
   dmSoundEnabled: true,
   appearance: 'dark',
   theme: 'yellow',
@@ -58,6 +61,10 @@ export function normalizeUserPreferences(
       typeof input.resetDirectedTargetAfterSend === 'boolean'
         ? input.resetDirectedTargetAfterSend
         : fallback.resetDirectedTargetAfterSend,
+    syncAllModelsOnProfileSwitch:
+      typeof input.syncAllModelsOnProfileSwitch === 'boolean'
+        ? input.syncAllModelsOnProfileSwitch
+        : fallback.syncAllModelsOnProfileSwitch,
     dmSoundEnabled:
       typeof input.dmSoundEnabled === 'boolean' ? input.dmSoundEnabled : fallback.dmSoundEnabled,
     appearance,

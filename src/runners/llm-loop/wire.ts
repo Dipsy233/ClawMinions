@@ -266,7 +266,7 @@ export function compactWireHistory(
       const omitted = m.content.length - 700;
       return {
         ...m,
-        content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; re-read if needed ...]\n${m.content.slice(-300)}`,
+        content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; pass force:true to re-read if needed ...]\n${m.content.slice(-300)}`,
       };
     }
     if (aggressive && m.role === 'user' && m.source && m.source.from !== 'user' && index > 0 && m.content && m.content.length > 2_400 && !m.contentParts?.length) {

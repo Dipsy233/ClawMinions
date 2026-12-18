@@ -29,6 +29,8 @@ export interface RuntimeHydrationState {
   tokensExhausted: boolean;
   tokenWarned: boolean;
   limits: Required<RuntimeLimits>;
+  validModels?: Set<string>;
+  defaultModel?: string;
   budgetTokens(): number;
 }
 
@@ -46,8 +48,19 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       const expandedCaps = runtime.registry.expandGrants(raw.capabilities);
       runtime.registry.validate(expandedCaps);
       const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
+      let model = raw.model;
+      if (status !== 'retired' && runtime.validModels?.size && !runtime.validModels.has(model)) {
+        const lower = model.toLowerCase();
+        const ciMatch = [...runtime.validModels].find(alias => alias.toLowerCase() === lower);
+        if (ciMatch) {
+          model = ciMatch;
+        } else if (runtime.defaultModel && runtime.validModels.has(runtime.defaultModel)) {
+          model = runtime.defaultModel;
+        }
+      }
       const minion: Minion = {
         ...structuredClone(raw),
+        model,
         capabilities: expandedCaps,
         status,
         history: structuredClone(raw.history ?? []),
@@ -56,7 +69,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       const actor: Actor = {
         minion,
         revision: 0,
-        suspended: status === 'failed',
+        suspended: status === 'failed' || Boolean(minion.lastError),
         lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
         ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
         ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),

@@ -524,7 +524,7 @@ async function boot() {
         closed = true;
         rl.close();
         process.stdin.pause();
-        process.stdin.unref();
+        if (typeof process.stdin.unref === 'function') process.stdin.unref();
         unsubEvent();
         unsubState();
         unsubActiveRuns();
@@ -639,7 +639,9 @@ async function boot() {
                 String(params.followUp ?? ''),
                 {
                   ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
+                  ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
                   ...(params.targetId ? { targetId: String(params.targetId) } : {}),
+                  ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
                   ...(targetRunId ? { runId: targetRunId } : {}),
                   ...(detached ? { detached: true } : {}),
                 },
@@ -667,6 +669,102 @@ async function boot() {
               const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
               bridge.stop(params.reason ? String(params.reason) : 'Stopped by user', targetRunId);
               result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+              break;
+            }
+            case 'stopMinion': {
+              if (!bridge.stopMinion) throw new Error('stopMinion unavailable');
+              const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+              const targetId = String(params.targetId ?? '').trim();
+              if (!targetId) throw new Error('targetId is required');
+              result = await bridge.stopMinion(
+                targetId,
+                params.reason ? String(params.reason) : 'Stopped by user',
+                targetRunId,
+              );
+              break;
+            }
+            case 'retryMinion': {
+              if (!bridge.retryMinion) throw new Error('retryMinion unavailable');
+              const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+              const targetId = String(params.targetId ?? '').trim();
+              if (!targetId) throw new Error('targetId is required');
+              void Promise.resolve(bridge.retryMinion(targetId, targetRunId)).catch((err) => {
+                emitFrame({
+                  type: 'bridge_error',
+                  ...(targetRunId ? { runId: targetRunId } : {}),
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              });
+              result = { ok: true, minionId: targetId, ...(targetRunId ? { runId: targetRunId } : {}) };
+              break;
+            }
+            case 'compactMinion': {
+              if (!bridge.compactMinion) throw new Error('compactMinion unavailable');
+              const targetRunId = typeof params.runId === 'string' && params.runId.trim() ? params.runId.trim() : undefined;
+              const targetId = typeof params.targetId === 'string' && params.targetId.trim() ? params.targetId.trim() : undefined;
+              result = await bridge.compactMinion(targetId, {
+                ...(targetRunId ? { runId: targetRunId } : {}),
+                ...(params.resumeAfter === true ? { resumeAfter: true } : {}),
+              });
+              break;
+            }
+            case 'exportRunArchive': {
+              if (remote) throw new Error('exportRunArchive is only available on desktop');
+              const runId = String(params.runId ?? '').trim();
+              if (!runId) throw new Error('runId is required');
+              const explicitDir = typeof params.directory === 'string' && params.directory.trim() ? params.directory.trim() : undefined;
+              const archive = typeof bridge.exportRunArchive === 'function'
+                ? await bridge.exportRunArchive(runId, explicitDir)
+                : typeof claw.exportRunArchive === 'function'
+                  ? await (async () => {
+                      if (typeof bridge.flushSession === 'function') {
+                        await bridge.flushSession(explicitDir || runId).catch(() => {});
+                      }
+                      return claw.exportRunArchive({
+                        workspace: bridge.workspace,
+                        runId,
+                        ...(explicitDir ? { directory: explicitDir } : {}),
+                        appVersion: bridge.appVersion,
+                      });
+                    })()
+                  : (() => { throw new Error('exportRunArchive unavailable'); })();
+              const suggestedName = `${runId.replace(/[^a-zA-Z0-9._-]+/g, '-')}.clawrun.json`;
+              const outputPath = typeof params.outputPath === 'string' && params.outputPath.trim() ? resolve(params.outputPath.trim()) : '';
+              if (outputPath) {
+                await mkdir(dirname(outputPath), { recursive: true });
+                const tmpPath = `${outputPath}.tmp-${process.pid}-${Date.now()}`;
+                await writeFile(tmpPath, `${JSON.stringify(archive, null, 2)}\n`, 'utf8');
+                try {
+                  const { rename } = await import('node:fs/promises');
+                  await rename(tmpPath, outputPath);
+                } catch {
+                  await writeFile(outputPath, `${JSON.stringify(archive, null, 2)}\n`, 'utf8');
+                  await unlink(tmpPath).catch(() => {});
+                }
+                result = { ok: true, path: outputPath, runId: archive.runId || runId, suggestedName };
+              } else {
+                result = { ok: true, archive, runId: archive.runId || runId, suggestedName };
+              }
+              break;
+            }
+            case 'importRunArchive': {
+              if (remote) throw new Error('importRunArchive is only available on desktop');
+              let archivePayload = params.archive;
+              const filePath = typeof params.filePath === 'string' && params.filePath.trim() ? resolve(params.filePath.trim()) : '';
+              if (filePath) {
+                const rawText = await readFile(filePath, 'utf8');
+                archivePayload = JSON.parse(rawText);
+              }
+              if (!archivePayload || typeof archivePayload !== 'object') {
+                throw new Error('archive or filePath is required');
+              }
+              const summary = typeof bridge.importRunArchive === 'function'
+                ? await bridge.importRunArchive(archivePayload)
+                : typeof claw.importRunArchive === 'function'
+                  ? await claw.importRunArchive({ workspace: bridge.workspace, archive: archivePayload })
+                  : (() => { throw new Error('importRunArchive unavailable'); })();
+              await broadcastRunsUpdated();
+              result = { ok: true, run: summary };
               break;
             }
             case 'listRecentRuns':
@@ -857,7 +955,10 @@ async function boot() {
               break;
             case 'switchModelProfile': {
               if (!bridge.switchModelProfile) throw new Error('switchModelProfile unavailable');
-              const profile = await bridge.switchModelProfile(String(params.profileId ?? ''));
+              const switchOptions = typeof params.syncAllModels === 'boolean'
+                ? { syncAllModels: params.syncAllModels }
+                : undefined;
+              const profile = await bridge.switchModelProfile(String(params.profileId ?? ''), switchOptions);
               emitFrame({
                 type: 'models_updated',
                 models: bridge.models,
@@ -995,6 +1096,9 @@ async function boot() {
             'continueRun',
             'sendFromUser',
             'stop',
+            'stopMinion',
+            'retryMinion',
+            'compactMinion',
             'startNewSession',
             'startGoal',
             'readWorkspaceFile',
@@ -1087,7 +1191,13 @@ async function boot() {
             return projector.projectLanRawProfilePayload(rawPayload);
           }
           if (method === 'switchModelProfile') {
-            const switched = await handleRpc({ method: 'switchModelProfile', params: { profileId: String(params.profileId ?? '') } }, true);
+            const switched = await handleRpc({
+              method: 'switchModelProfile',
+              params: {
+                profileId: String(params.profileId ?? ''),
+                ...(typeof params.syncAllModels === 'boolean' ? { syncAllModels: params.syncAllModels } : {}),
+              },
+            }, true);
             return projector.projectLanProfiles(switched ? [switched] : [])[0] ?? { ok: true };
           }
           if (method === 'saveModelProfile') {

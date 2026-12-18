@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
-import { compilePathPattern } from './path-scope.js';
+import { compilePathPattern, isPathAllowedByScope } from './path-scope.js';
 import { WorkspaceTracker, computeFileDigest } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
@@ -189,6 +189,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
         }
         let current = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
         let totalReplacements = 0;
+        let indentAdjusted = false;
         const batch = ops.length > 1;
         const applyLineOp = (src: string, startLine: number, endLine: number, newText: string, prefix: string): string => {
           const usesCrlf = src.includes('\r\n');
@@ -241,12 +242,13 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
             const applied = applyTextEdit(current, op.oldText, op.newText, op.replaceAll, prefix);
             current = applied.next;
             totalReplacements += applied.replacements;
+            if (applied.indentAdjusted) indentAdjusted = true;
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
         const nextDigest = createHash('sha256').update(current, 'utf8').digest('hex');
         tracker.recordWrite(file, rel, ctx.minionId, nextDigest);
-        return { edited: true, replacements: totalReplacements, lines: countLines(current) };
+        return { edited: true, replacements: totalReplacements, lines: countLines(current), ...(indentAdjusted ? { indentAdjusted: true } : {}) };
       });
     }),
     make('ls', 'list', 'List workspace directory entries (skips .git/.claw/.clawminions and standard build/cache dirs).', { path: string, recursive: { type: 'boolean' } }, [], async (args, ctx) => {
@@ -387,10 +389,13 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const beforeSnap = beforeGit ? null : await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
       const res = await runShell(cmd, ctx, effTimeout, limit);
       if (!res.aborted && !ctx.signal.aborted) {
+        const writerScope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
+        const canAttribute = (rel: string): boolean => !writerScope?.length || isPathAllowedByScope(rel, writerScope);
         if (beforeGit) {
           const afterGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
           if (afterGit) {
             for (const [rel, cur] of afterGit) {
+              if (!canAttribute(rel)) continue;
               const prev = beforeGit.get(rel);
               if (cur === null) {
                 if (prev) tracker.recordDelete(prev.full, rel, ctx.minionId);
@@ -403,19 +408,22 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
               if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
                 const newDigest = await computeFileDigest(cur.full).catch(() => null);
                 const knownDigest = tracker.getDiskDigest(cur.full);
-                if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
+                if (knownDigest === undefined || knownDigest !== newDigest) {
                   tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
                 }
               }
             }
             for (const [rel, prev] of beforeGit) {
-              if (!afterGit.has(rel) && prev) {
+              if (!afterGit.has(rel) && prev && canAttribute(rel)) {
                 const curInfo = await stat(prev.full).catch(() => null);
                 if (!curInfo?.isFile()) {
                   tracker.recordDelete(prev.full, rel, ctx.minionId);
                 } else if (curInfo.size !== prev.size || curInfo.mtimeMs !== prev.mtimeMs) {
                   const newDigest = await computeFileDigest(prev.full).catch(() => null);
-                  tracker.recordWrite(prev.full, rel, ctx.minionId, newDigest);
+                  const knownDigest = tracker.getDiskDigest(prev.full);
+                  if (knownDigest === undefined || knownDigest !== newDigest) {
+                    tracker.recordWrite(prev.full, rel, ctx.minionId, newDigest);
+                  }
                 }
               }
             }
@@ -424,17 +432,18 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
           const afterSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
           if (afterSnap && !afterSnap.capped) {
             for (const [rel, cur] of afterSnap.files) {
+              if (!canAttribute(rel)) continue;
               const prev = beforeSnap.files.get(rel);
               if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
                 const newDigest = await computeFileDigest(cur.full).catch(() => null);
                 const knownDigest = tracker.getDiskDigest(cur.full);
-                if (!prev || knownDigest === undefined || knownDigest !== newDigest) {
+                if (knownDigest === undefined || knownDigest !== newDigest) {
                   tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
                 }
               }
             }
             for (const [rel, prev] of beforeSnap.files) {
-              if (!afterSnap.files.has(rel)) {
+              if (!afterSnap.files.has(rel) && canAttribute(rel)) {
                 tracker.recordDelete(prev.full, rel, ctx.minionId);
               }
             }

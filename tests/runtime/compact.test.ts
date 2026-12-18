@@ -194,10 +194,11 @@ test('summary failures, unexpected calls, cancellation, soft budget and step lim
       if (mode === 'tools') return { message: { ...reply('bad').message, toolCalls: [{ id: 'bad', name: 'no', arguments: '{}' }] }, usage };
       return reply(mode === 'empty' ? ' ' : 'summary');
     } }, { maxSteps: mode === 'limit' ? 1 : 2 }).run(ctx);
-    assert.equal(calls, ['throw', 'tools', 'empty'].includes(mode) ? 2 : 1, mode);
+    // Soft budget warning (warn) still allows compaction so long runs can shrink context instead of overflowing.
+    assert.equal(calls, ['throw', 'tools', 'empty', 'warn'].includes(mode) ? 2 : 1, mode);
     assert.equal(result.usage!.totalTokens, calls * 12);
     assert.equal(result.history![1]!.content, ctx.history[1]!.content);
-    assert.equal(!!result.compact, mode === 'spent');
+    assert.equal(!!result.compact, ['spent', 'warn'].includes(mode), mode);
     assert.equal(result.text, ['spent', 'cancel'].includes(mode) ? undefined : 'normal');
   }
 });
@@ -265,7 +266,8 @@ test('all four HTTP protocols bound summary outputs independently of ordinary mo
       const body = bodies.at(-1);
       const reserve = protocol === 'anthropic-messages' ? 12288 : 8192;
       assert.equal(adapter.outputReserveTokens('m'), reserve);
-      assert.equal(body.max_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens, summaryTokens ?? reserve);
+      const expectedMax = summaryTokens !== undefined ? Math.min(Math.max(summaryTokens, 4096), reserve) : reserve;
+      assert.equal(body.max_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens, expectedMax);
       assert.equal(body.tools, undefined);
       if (summaryTokens) assert.equal(body.thinking ?? body.reasoning_effort ?? body.reasoning ?? body.generationConfig?.thinkingConfig, undefined);
     }

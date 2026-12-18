@@ -59,6 +59,14 @@
   width: 38px;
 }
 
+.dock-sep {
+  width: 22px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--line);
+  opacity: 0.75;
+}
+
 .dock-btn {
   position: relative;
   width: 40px;

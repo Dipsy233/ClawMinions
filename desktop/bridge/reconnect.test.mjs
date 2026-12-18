@@ -126,11 +126,13 @@ test('desktop user preferences persist cleanly and default autoFollowDmTarget & 
   };
   assert.equal(DEFAULT_USER_PREFERENCES.autoFollowDmTarget, true);
   assert.equal(DEFAULT_USER_PREFERENCES.resetDirectedTargetAfterSend, true);
+  assert.equal(DEFAULT_USER_PREFERENCES.syncAllModelsOnProfileSwitch, true);
   assert.deepEqual(loadUserPreferences(storage), DEFAULT_USER_PREFERENCES);
   const updated = {
     ...DEFAULT_USER_PREFERENCES,
     autoFollowDmTarget: false,
     resetDirectedTargetAfterSend: false,
+    syncAllModelsOnProfileSwitch: false,
     dmSoundEnabled: false,
   };
   saveUserPreferences(updated, storage);

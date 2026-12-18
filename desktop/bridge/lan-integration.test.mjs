@@ -208,6 +208,11 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
       listRecentRuns: async () => runs,
       listModelProfiles: () => loadProfile(),
       reloadResources: async () => ({ plugins: [], mcp: [], skills: [], warnings: [] }),
+      switchModelProfile: async (profileId, opts) => {
+        const list = loadProfile();
+        const found = list.find(p => p.id === profileId) || list[0];
+        return { ...found, description: 'syncAll=' + String(opts?.syncAllModels) };
+      },
       getLimitsConfig: () => limits,
       updateLimitsConfig: async (patch) => {
         limits = { ...limits, ...patch, limits: { ...(limits.limits || {}), ...(patch.limits || {}) } };
@@ -289,10 +294,19 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
   assert.equal(savedOnDisk.models.default.model, 'gpt-5-mini');
 
   // 3. updateLimitsConfig updates limits without expectedRunId
-  const limRes = await rpc('updateLimitsConfig', { patch: { limits: { maxConcurrent: 6, maxTokens: 200000 } }, persist: false });
+  const limRes = await rpc('updateLimitsConfig', { patch: { maxSteps: 0, limits: { maxConcurrent: 6, maxTokens: 200000, maxTurns: 0 } }, persist: false });
   assert.equal(limRes.status, 200);
+  assert.equal(limRes.body.result.maxSteps, 0);
   assert.equal(limRes.body.result.limits.maxConcurrent, 6);
   assert.equal(limRes.body.result.limits.maxTokens, 200000);
+  assert.equal(limRes.body.result.limits.maxTurns, 0);
+
+  // 3b. switchModelProfile forwards boolean syncAllModels on both desktop & LAN RPCs
+  const swLanFalse = await rpc('switchModelProfile', { profileId: 'main', syncAllModels: false });
+  assert.equal(swLanFalse.status, 200);
+  assert.equal(swLanFalse.body.result.description, 'syncAll=false');
+  const swPcTrue = await pc('switchModelProfile', { profileId: 'main', syncAllModels: true });
+  assert.equal(swPcTrue.description, 'syncAll=true');
 
   // 4. updateCompactConfig returns full projected compact settings without local file paths
   const cmpRes = await rpc('updateCompactConfig', { scope: 'global', value: { enabled: true, thresholdPercent: 75, maxRequests: 12 } });
@@ -605,5 +619,148 @@ test('desktop subscribeRun filters background stdout frames, replays sinceSeq ga
   assert.match(okRead.body.result.content, /from run a/);
   const crossRead = await rpc('readWorkspaceFile', { path: 'b-file.txt', runId: 'run-a' });
   assert.notEqual(crossRead.status, 200);
+  await pc('stopLan');
+});
+
+test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/importRunArchive and gates LAN boundaries', async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'claw-batch-b-'));
+  const ws = join(scratch, 'ws');
+  const { mkdir, readFile } = await import('node:fs/promises');
+  await mkdir(join(ws, '.clawminions', 'runs', 'run-x'), { recursive: true });
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+
+  const sdk = join(scratch, 'sdk.mjs');
+  await writeFile(sdk, `
+    import { join } from 'node:path';
+    export const redactSecrets = v => v;
+    export const getGlobalClawDir = () => join(${JSON.stringify(scratch)}, 'global');
+    export async function main(argv, options) {
+      const calls = [];
+      let listener = () => {};
+      const bridge = {
+        workspace: argv[1],
+        runDir: join(argv[1], '.clawminions', 'runs', 'run-x'),
+        models: {},
+        listModelProfiles: () => [],
+        listRecentRuns: async () => [{ runId: 'run-x', goal: 'Test X', status: 'running', updatedAt: '2026-12-18T00:00:00Z' }],
+        listActiveRunIds: () => ['run-x'],
+        onEvent: fn => { listener = fn; return () => {}; },
+        onRunEvent: fn => { listener = fn; return () => {}; },
+        onState: () => () => {},
+        onRunState: () => () => {},
+        getRunSnapshot: async runId => ({ runId, runDir: join(argv[1], '.clawminions', 'runs', runId), state: { minions: [] }, events: [], running: true, lastSeq: 0 }),
+        stopMinion: async (targetId, reason, runId) => {
+          calls.push({ op: 'stopMinion', targetId, reason, runId });
+          return { ok: true, minionId: targetId, wasRunning: true };
+        },
+        retryMinion: async (targetId, runId) => {
+          calls.push({ op: 'retryMinion', targetId, runId });
+          if (targetId === 'boom') throw new Error('retry exploded');
+          return { ok: true, minionId: targetId, runId: runId || 'run-x' };
+        },
+        compactMinion: async (targetId, opts) => {
+          calls.push({ op: 'compactMinion', targetId, opts });
+          return { minionId: targetId || 'minion-0', applied: true, before: 8000, after: 2000 };
+        },
+        exportRunArchive: async (runId, directory) => {
+          calls.push({ op: 'exportRunArchive', runId, directory });
+          return { schema: 'clawminions.run-archive', version: 1, exportedAt: '2026-12-18T00:00:00Z', appVersion: '0.2.0', runId, meta: { runId, goal: 'Test X' }, state: {}, events: [] };
+        },
+        importRunArchive: async (archive) => {
+          calls.push({ op: 'importRunArchive', schema: archive?.schema, runId: archive?.runId });
+          return { runId: (archive?.runId || 'imported') + '-copy', goal: archive?.meta?.goal || 'Test X', status: 'completed', updatedAt: '2026-12-18T00:00:00Z' };
+        },
+        getLimitsConfig: () => ({}),
+        getResourceStatus: () => ({ plugins: [], mcp: [], skills: [], warnings: [] }),
+        listPluginCommands: () => [],
+        stop: () => {},
+        runPluginCommand: async () => ({ output: JSON.stringify(calls), notifications: [] }),
+      };
+      await options.tui(bridge);
+    }
+  `);
+
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', ws, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => child.kill());
+  const rl = createInterface({ input: child.stdout });
+  const it = rl[Symbol.asyncIterator]();
+  const seen = [];
+  async function waitFor(pred, timeoutMs = 4000) {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const { value, done } = await it.next();
+      assert.equal(done, false, 'bridge stdout closed unexpectedly');
+      const frame = JSON.parse(value);
+      seen.push(frame);
+      if (pred(frame)) return frame;
+    }
+    throw new Error('timed out waiting for frame');
+  }
+  await waitFor(f => f.type === 'ready');
+  let id = 0;
+  async function pc(method, params = {}) {
+    const key = String(++id);
+    child.stdin.write(JSON.stringify({ id: key, method, params }) + '\n');
+    const frame = await waitFor(f => f.id === key);
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    return frame.result;
+  }
+
+  // 1. Desktop stopMinion / retryMinion / compactMinion
+  const stopRes = await pc('stopMinion', { runId: 'run-x', targetId: 'minion-1', reason: 'pause one' });
+  assert.deepEqual(stopRes, { ok: true, minionId: 'minion-1', wasRunning: true });
+
+  const retryRes = await pc('retryMinion', { runId: 'run-x', targetId: 'minion-1' });
+  assert.equal(retryRes.ok, true);
+
+  const retryBoom = await pc('retryMinion', { runId: 'run-x', targetId: 'boom' });
+  assert.equal(retryBoom.ok, true);
+  const errFrame = seen.find(f => f.type === 'bridge_error' && f.runId === 'run-x')
+    ?? await waitFor(f => f.type === 'bridge_error' && f.runId === 'run-x');
+  assert.match(errFrame.error, /retry exploded/);
+
+  const cmpRes = await pc('compactMinion', { runId: 'run-x', targetId: 'minion-1', resumeAfter: true });
+  assert.equal(cmpRes.applied, true);
+  assert.equal(cmpRes.before, 8000);
+
+  // 2. Desktop exportRunArchive (both memory and outputPath) + importRunArchive (filePath & archive)
+  const memExport = await pc('exportRunArchive', { runId: 'run-x' });
+  assert.equal(memExport.suggestedName, 'run-x.clawrun.json');
+  assert.equal(memExport.archive.schema, 'clawminions.run-archive');
+
+  const outPath = join(scratch, 'exported.clawrun.json');
+  const diskExport = await pc('exportRunArchive', { runId: 'run-x', outputPath: outPath });
+  assert.equal(diskExport.path, outPath);
+  const savedJson = JSON.parse(await readFile(outPath, 'utf8'));
+  assert.equal(savedJson.runId, 'run-x');
+
+  const impDisk = await pc('importRunArchive', { filePath: outPath });
+  assert.equal(impDisk.ok, true);
+  assert.equal(impDisk.run.runId, 'run-x-copy');
+
+  const impMem = await pc('importRunArchive', { archive: memExport.archive });
+  assert.equal(impMem.ok, true);
+  assert.equal(impMem.run.runId, 'run-x-copy');
+
+  // 3. LAN boundaries: stopMinion/retryMinion/compactMinion allowed; export/import forbidden
+  const status = await pc('startLan');
+  const address = 'http://127.0.0.1:' + status.port;
+  const { token } = await (await fetch(address + '/v1/pair', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: status.pairing.code }),
+  })).json();
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  const rpc = async (method, params = {}) => {
+    const res = await fetch(address + '/v1/rpc', { method: 'POST', headers, body: JSON.stringify({ id: String(++id), method, params }) });
+    return { status: res.status, body: await res.json() };
+  };
+
+  assert.equal((await rpc('stopMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
+  assert.equal((await rpc('retryMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
+  assert.equal((await rpc('compactMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
+  assert.equal((await rpc('exportRunArchive', { runId: 'run-x' })).status, 403);
+  assert.equal((await rpc('importRunArchive', { archive: memExport.archive })).status, 403);
+
   await pc('stopLan');
 });

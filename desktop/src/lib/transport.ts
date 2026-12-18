@@ -126,6 +126,29 @@ class DesktopTransport {
     return typeof selected === 'string' ? selected : null;
   }
 
+  async pickSaveFile(defaultName: string, title = '导出会话归档 · ClawMinions'): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const selected = await save({
+      defaultPath: defaultName,
+      title,
+      filters: [{ name: 'ClawMinions 会话归档', extensions: ['clawrun.json', 'json'] }],
+    });
+    return typeof selected === 'string' ? selected : null;
+  }
+
+  async pickOpenFile(title = '导入会话归档 · ClawMinions'): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({
+      directory: false,
+      multiple: false,
+      title,
+      filters: [{ name: 'ClawMinions 会话归档', extensions: ['clawrun.json', 'json'] }],
+    });
+    return typeof selected === 'string' ? selected : null;
+  }
+
   async openPathExternal(path: string): Promise<void> {
     if (!isTauriRuntime()) return;
     const { openPath } = await import('@tauri-apps/plugin-opener');
@@ -217,7 +240,7 @@ class DesktopTransport {
     });
   }
 
-  continueRun(followUp: string, options: { maxTokens?: number; targetId?: string; runId?: string; detached?: boolean } = {}) {
+  continueRun(followUp: string, options: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean } = {}) {
     return this.rpc<{ ok: boolean; runId?: string }>('continueRun', { followUp, ...options });
   }
 
@@ -234,6 +257,37 @@ class DesktopTransport {
       ...(reason ? { reason } : {}),
       ...(runId ? { runId } : {}),
     });
+  }
+
+  stopMinion(targetId: string, reason?: string, runId?: string) {
+    return this.rpc<{ ok: boolean; minionId: string; wasRunning: boolean }>('stopMinion', {
+      targetId,
+      ...(reason ? { reason } : {}),
+      ...(runId ? { runId } : {}),
+    });
+  }
+
+  retryMinion(targetId: string, runId?: string) {
+    return this.rpc<{ ok: boolean; minionId: string; runId?: string }>('retryMinion', {
+      targetId,
+      ...(runId ? { runId } : {}),
+    });
+  }
+
+  compactMinion(targetId?: string, options: { runId?: string; resumeAfter?: boolean } = {}) {
+    return this.rpc<{ minionId: string; applied: boolean; queued?: boolean; before?: number; after?: number; reason?: string }>('compactMinion', {
+      ...(targetId ? { targetId } : {}),
+      ...(options.runId ? { runId: options.runId } : {}),
+      ...(options.resumeAfter === true ? { resumeAfter: true } : {}),
+    });
+  }
+
+  exportRunArchive(params: { runId: string; directory?: string; outputPath?: string }) {
+    return this.rpc<{ ok: boolean; path?: string; archive?: unknown; runId: string; suggestedName: string }>('exportRunArchive', params);
+  }
+
+  importRunArchive(params: { filePath?: string; archive?: unknown }) {
+    return this.rpc<{ ok: boolean; run: RecentRunSummary }>('importRunArchive', params);
   }
 
   listRecentRuns() {
@@ -256,8 +310,11 @@ class DesktopTransport {
     });
   }
 
-  switchModelProfile(profileId: string) {
-    return this.rpc<ModelProfileInfo>('switchModelProfile', { profileId });
+  switchModelProfile(profileId: string, options?: { syncAllModels?: boolean }) {
+    return this.rpc<ModelProfileInfo>('switchModelProfile', {
+      profileId,
+      ...(typeof options?.syncAllModels === 'boolean' ? { syncAllModels: options.syncAllModels } : {}),
+    });
   }
 
   getModelProfileRaw(id: string) {

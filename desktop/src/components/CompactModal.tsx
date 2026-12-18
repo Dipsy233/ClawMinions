@@ -7,11 +7,30 @@ import { Icon } from './Icons';
 const defaults: CompactConfig = { enabled: true, thresholdPercent: 90, maxRequests: 0 };
 const message = (err: unknown) => err instanceof Error ? err.message : String(err);
 
-export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSaved: (text: string) => void }) {
+export function CompactModal({
+  onClose,
+  onSaved,
+  members = [],
+  defaultTargetId,
+  onCompactNow,
+}: {
+  onClose: () => void;
+  onSaved: (text: string, err?: boolean) => void;
+  members?: Array<{ id: string; name: string; status?: string }>;
+  defaultTargetId?: string;
+  onCompactNow?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
+}) {
   const [settings, setSettings] = useState<CompactSettings>();
   const [scope, setScope] = useState<'global' | 'project'>('project');
   const [draft, setDraft] = useState<Partial<CompactConfig>>({});
   const [busy, setBusy] = useState(false);
+  const [compacting, setCompacting] = useState(false);
+  const liveMembers = members.filter((m) => m.status !== 'retired');
+  const [selectedMemberId, setSelectedMemberId] = useState<string>(
+    defaultTargetId && liveMembers.some((m) => m.id === defaultTargetId)
+      ? defaultTargetId
+      : (liveMembers[0]?.id ?? ''),
+  );
   const [error, setError] = useState('');
   const [pending, setPending] = useState<'close' | 'global' | 'project' | null>(null);
   const dirty = Boolean(settings) && JSON.stringify(draft) !== JSON.stringify(settings?.[scope] ?? {});
@@ -64,11 +83,54 @@ export function CompactModal({ onClose, onSaved }: { onClose: () => void; onSave
   return (
     <><Dialog title="上下文压缩" className="compact-settings" onClose={() => requestLeave('close')}>
         <div className="modal-head">
-          <strong id="compact-title">上下文压缩</strong><code className="d">/compact</code>
+          <strong id="compact-title">上下文压缩</strong><code className="d">/compact config</code>
           <span style={{ flex: 1 }} />
-          <button className="icon-btn" aria-label="关闭" disabled={busy} onClick={() => requestLeave('close')}><Icon name="x" /></button>
+          <button className="icon-btn" aria-label="关闭" disabled={busy || compacting} onClick={() => requestLeave('close')}><Icon name="x" /></button>
         </div>
         <div className="modal-body">
+          {onCompactNow && liveMembers.length > 0 && (
+            <div className="fsec" style={{ marginBottom: 4 }}>
+              <div className="fsec-head">
+                <strong>立即压缩当前会话成员</strong>
+                <span className="d mono" style={{ fontSize: 11 }}>/compact [@成员]</span>
+              </div>
+              <div className="compact-actions" style={{ marginTop: 6 }}>
+                <select
+                  className="play-btn"
+                  aria-label="选择要压缩上下文的成员"
+                  value={selectedMemberId}
+                  disabled={compacting}
+                  onChange={(e) => setSelectedMemberId(e.target.value)}
+                  style={{ flex: 1, minWidth: 160 }}
+                >
+                  {liveMembers.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.id}){m.status === 'running' ? ' · 运行中' : ''}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="send-pill"
+                  disabled={compacting || !selectedMemberId}
+                  onClick={async () => {
+                    if (!selectedMemberId) return;
+                    setCompacting(true);
+                    try {
+                      await onCompactNow(selectedMemberId);
+                    } finally {
+                      setCompacting(false);
+                    }
+                  }}
+                >
+                  {compacting ? '压缩中…' : '立即压缩'}
+                </button>
+              </div>
+              <div className="compact-note">
+                空闲成员会原地执行一次上下文总结；运行中成员将在当前步结束后自动压缩。
+              </div>
+            </div>
+          )}
           {!settings && !error && <span role="status">正在读取压缩设置…</span>}
           {settings && <>
             <div className="compact-actions">

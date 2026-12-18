@@ -17,7 +17,7 @@ export interface BuiltinSlashCommand {
 
 export const DESKTOP_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
   { name: 'model', argHint: '[profile]', desc: '打开模型配置中心，或直接切换本机模型方案', hasOptions: true },
-  { name: 'compact', desc: '设置自动上下文压缩、窗口阈值与请求次数' },
+  { name: 'compact', argHint: '[now|@成员|config]', desc: '立即压缩当前/指定成员上下文，或用 config 打开压缩设置', hasOptions: true },
   { name: 'budget', aliases: ['limits'], argHint: '[tokens|preset|save]', desc: '调整 Token 预算、并发上限与快照模式', hasOptions: true },
   { name: 'new', argHint: '[goal]', desc: '开启全新会话（可附带目标直接启动）' },
   { name: 'resume', argHint: '[runId]', desc: '恢复当前工作区历史运行', hasOptions: true },
@@ -57,6 +57,7 @@ export interface SlashSuggestionContext {
   limits: LimitsConfig;
   resources: ResourceStatusSummary | null;
   pluginCommands: PluginCommandInfo[];
+  members?: Array<{ id: string; name: string; status?: string }>;
 }
 
 export function findBuiltinCommand(name: string): BuiltinSlashCommand | undefined {
@@ -75,6 +76,22 @@ function buildDynamicOptions(cmdName: string, ctx: SlashSuggestionContext): Slas
       badge: p.source === 'project' ? '项目' : p.source === 'global' ? '全局' : '单文件',
       current: p.active,
     }));
+  }
+
+  if (cmdName === 'compact') {
+    const memberOpts: SlashSuggestion[] = (ctx.members ?? [])
+      .filter((m) => m.status !== 'retired')
+      .map((m) => ({
+        value: `/compact @${m.name}`,
+        label: `@${m.name}`,
+        desc: `立即压缩 ${m.name} (${m.id}) 的上下文历史`,
+        badge: m.status === 'running' ? '排队压缩' : '成员',
+      }));
+    return [
+      { value: '/compact now', label: 'now', desc: '立即压缩当前聚焦成员（或领队）的上下文', badge: '默认' },
+      ...memberOpts,
+      { value: '/compact config', label: 'config', desc: '打开自动上下文压缩规则设置弹窗', badge: '设置' },
+    ];
   }
 
   if (cmdName === 'budget') {
