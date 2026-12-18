@@ -1,4 +1,12 @@
-import type { Credentials, LanMethod, LanSnapshot, LanEvent } from '../types/lan';
+import type {
+  Credentials,
+  LanEvent,
+  LanFrame,
+  LanMethod,
+  LanRunSnapshot,
+  LanRunsMeta,
+  LanSnapshot,
+} from '../types/lan';
 
 export class LanError extends Error {
   constructor(message: string, public readonly code = 'NETWORK', public readonly uncertain = false) { super(message); this.name = 'LanError'; }
@@ -49,6 +57,14 @@ export function saveCredentials(value: Credentials | null, storage?: Pick<Storag
   } catch { /* Private mode may only allow credentials for this app lifetime. */ }
 }
 
+export interface OpenRunStreamOptions {
+  runId?: string | null;
+  since?: number;
+  signal: AbortSignal;
+  onFrame: (frame: LanFrame, sequence?: number) => void;
+  onSynced?: (info: { sequence: number; runId?: string | null }) => void;
+}
+
 export class LanTransport {
   constructor(readonly credentials: Credentials, private readonly fetcher: typeof fetch = fetch, private readonly timeoutMs = 15000) {}
   private async request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
@@ -74,14 +90,34 @@ export class LanTransport {
       throw new LanError(controller.signal.aborted ? '连接超时或已取消，请检查 PC 连接' : '无法连接 PC，请检查局域网和服务状态', 'NETWORK', body !== undefined);
     } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
   }
+
   snapshot(signal?: AbortSignal) { return this.request<LanSnapshot>('/v1/snapshot', undefined, signal); }
+
+  runsMeta(signal?: AbortSignal) {
+    return this.request<LanRunsMeta>('/v1/runs', undefined, signal);
+  }
+
+  runSnapshot(runId: string, signal?: AbortSignal) {
+    return this.request<LanRunSnapshot>(`/v1/runs/${encodeURIComponent(runId)}/snapshot`, undefined, signal);
+  }
+
   async rpc<T>(method: LanMethod, params: Record<string, unknown> = {}, expectedRunId?: string): Promise<T> {
     const id = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    // A failed mutation is never automatically retried, even with an idempotency key.
-    const result = await this.request<{ id: string; result: T }>('/v1/rpc', { id, method, params, ...(expectedRunId === undefined ? {} : { expectedRunId }) });
+    // Stateless per-runId / startGoal / global RPCs omit expectedRunId to avoid 409 focus conflicts.
+    const stateless =
+      expectedRunId === undefined
+      || (typeof params.runId === 'string' && params.runId.trim().length > 0)
+      || method === 'startGoal';
+    const result = await this.request<{ id: string; result: T }>('/v1/rpc', {
+      id,
+      method,
+      params,
+      ...(stateless ? {} : { expectedRunId }),
+    });
     if (result.id !== id) throw new LanError('PC 响应请求标识不匹配', 'PROTOCOL', true);
     return result.result;
   }
+
   async stream(sequence: number, signal: AbortSignal, onEvent: (event: LanEvent | LanSnapshot) => void, onSynced?: (sequence: number) => void): Promise<void> {
     const controller = new AbortController();
     const abort = () => controller.abort();
@@ -122,7 +158,90 @@ export class LanTransport {
       if (reader) { await reader.cancel().catch(() => {}); reader.releaseLock(); }
     }
   }
+
+  async openStream(options: OpenRunStreamOptions): Promise<void> {
+    const { runId, since, signal, onFrame, onSynced } = options;
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) controller.abort();
+    let timer = setTimeout(abort, this.timeoutMs);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const qs = new URLSearchParams();
+      if (runId && runId.trim()) qs.set('runId', runId.trim());
+      if (typeof since === 'number' && Number.isSafeInteger(since) && since >= 0) qs.set('since', String(since));
+      const query = qs.toString();
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${this.credentials.token}`,
+        Accept: 'text/event-stream',
+      };
+      if (typeof since === 'number' && Number.isSafeInteger(since) && since >= 0) {
+        headers['Last-Event-ID'] = String(since);
+      }
+      const response = await this.fetcher.call(
+        globalThis,
+        `${this.credentials.address}/v1/stream${query ? `?${query}` : ''}`,
+        { headers, signal: controller.signal },
+      );
+      if (!response.ok) throw new LanError(`实时连接失败 (${response.status})`, response.status === 401 ? 'UNAUTHORIZED' : 'NETWORK');
+      if (!response.body) throw new LanError('PC 未提供实时数据流', 'PROTOCOL');
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      clearTimeout(timer); timer = setTimeout(abort, 45000);
+      for (;;) {
+        const { value, done } = await reader.read();
+        clearTimeout(timer); timer = setTimeout(abort, 45000);
+        if (done) throw new LanError('PC 实时连接已断开');
+        buffer += decoder.decode(value, { stream: true });
+        if (buffer.length > 8 * 1024 * 1024) throw new LanError('实时消息超出大小限制', 'PROTOCOL');
+        let match: RegExpExecArray | null;
+        while ((match = /\r?\n\r?\n/.exec(buffer))) {
+          const block = buffer.slice(0, match.index); buffer = buffer.slice(match.index + match[0].length);
+          const lines = block.split(/\r?\n/);
+          const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
+          if (!data) continue;
+          const event = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+          if (event === 'synced') {
+            const synced = JSON.parse(data);
+            if (!Number.isSafeInteger(synced?.sequence) || synced.sequence < 0) throw new LanError('实时同步标记格式错误', 'PROTOCOL');
+            onSynced?.({ sequence: synced.sequence, runId: synced.runId ?? null });
+          } else if (event === 'frame' || !event) {
+            const parsed = JSON.parse(data);
+            const unwrapped = parsed && typeof parsed === 'object' && 'frame' in parsed ? parsed.frame : parsed;
+            const seq = parsed && typeof parsed === 'object' && typeof parsed.sequence === 'number' ? parsed.sequence : undefined;
+            if (!unwrapped || typeof unwrapped !== 'object' || typeof unwrapped.type !== 'string') {
+              throw new LanError('PC 会话事件格式错误', 'PROTOCOL');
+            }
+            onFrame(unwrapped as LanFrame, seq);
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer); signal.removeEventListener('abort', abort);
+      if (reader) { await reader.cancel().catch(() => {}); reader.releaseLock(); }
+    }
+  }
 }
+
+export function fetchRunsMeta(address: string, token: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LanRunsMeta> {
+  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runsMeta(signal);
+}
+
+export function fetchRunSnapshot(address: string, token: string, runId: string, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<LanRunSnapshot> {
+  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).runSnapshot(runId, signal);
+}
+
+export function openRunStream(
+  address: string,
+  token: string,
+  options: OpenRunStreamOptions,
+  fetcher: typeof fetch = fetch,
+): Promise<void> {
+  return new LanTransport({ address: normalizeAddress(address), token }, fetcher).openStream(options);
+}
+
 export async function pairDevice(addressInput: string, code: string, clientName = 'Android', fetcher: typeof fetch = fetch): Promise<Credentials> {
   const address = normalizeAddress(addressInput);
   const controller = new AbortController();

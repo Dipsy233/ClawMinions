@@ -123,9 +123,9 @@ export function TopBar({
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
     statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已交付' : '执行中';
-  } else if (tauriAvailable && !bridgeConnected) {
-    statusCls = bridgeError ? 'stop' : 'idle';
-    statusLabel = bridgeError ? '连接已断开' : '连接中';
+  } else if (tauriAvailable && bridgeError) {
+    statusCls = 'stop';
+    statusLabel = '后台服务异常';
   } else if (taskError) {
     statusCls = 'stop';
     statusLabel = '执行失败';

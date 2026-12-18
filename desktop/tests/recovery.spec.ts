@@ -21,7 +21,7 @@ for (const failure of ['failRestore', 'omitSnapshot']) {
     await expect(input).toHaveValue('断线草稿');
     await page.locator('#reply').getByRole('button', { name: /发送/ }).click();
     await expect.poll(async () => (await calls(page)).some(c => c.method === 'continueRun')).toBe(true);
-    expect((await calls(page)).filter(c => c.method === 'switchSessionToRun').map(c=>c.params.runIdOrDir)).toEqual(['qa-original-run','qa-original-run']);
+    expect((await calls(page)).filter(c => c.method === 'getRunSnapshot').map(c=>c.params.runId)).toEqual(['qa-original-run','qa-original-run']);
   });
 }
 
@@ -34,7 +34,7 @@ test('recovery pending disables send and IME Enter does not submit', async ({ pa
   expect((await calls(page)).some(c=>c.method === 'continueRun')).toBe(false);
   await page.evaluate(() => (window as any).__qa.holdRestore = true);
   await exitBridge(page); await page.getByRole('button', { name: /重新连接/ }).click();
-  await expect.poll(async () => (await calls(page)).some(c=>c.method === 'switchSessionToRun')).toBe(true);
+  await expect.poll(async () => (await calls(page)).some(c=>c.method === 'getRunSnapshot')).toBe(true);
   await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeDisabled();
   await page.evaluate(() => (window as any).__qa.release());
   await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeEnabled();

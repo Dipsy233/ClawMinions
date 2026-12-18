@@ -4,167 +4,260 @@ import { LanConnection } from './connection';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
-const runtime = (runId: string) => ({ type: 'session_snapshot', runId, status: 'stopped', members: [{ id: 'root', name: 'Coordinator', status: 'completed' }] });
-test('controller gates initial replay, refreshes mutable revisions and recovers SESSION_CHANGED without resending', async () => {
+
+function sse(chunks: string[], keepOpen = true) {
+  let closeStream: (() => void) | undefined;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const encoder = new TextEncoder();
+      for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+      closeStream = () => controller.close();
+      if (!keepOpen) controller.close();
+    },
+  });
+  return { response: new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }), close: () => closeStream?.() };
+}
+
+test('connection bootstraps from /v1/runs, selects runs statelessly via /v1/runs/:id/snapshot + /v1/stream?runId=, and never steals PC focus', async () => {
   const original = globalThis.fetch;
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let snapshots = 0, sends = 0;
-  let run = 'run-a';
-  globalThis.fetch = async (input, options) => {
+  const requests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+  const streams: Array<{ close: () => void; url: string }> = [];
+
+  globalThis.fetch = (async (input, init) => {
     const url = String(input);
-    if (url.endsWith('/snapshot')) { snapshots++; return json({ sequence: 0, frames: [runtime(run)] }); }
-    if (url.endsWith('/events')) return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; options?.signal?.addEventListener('abort', () => { try { controller.error(Error('aborted')); } catch {} }); } }), { headers: { 'Content-Type': 'text/event-stream' } });
-    const body = JSON.parse(String(options?.body));
-    if (body.method === 'listRecentRuns') return json({ id: body.id, result: [{ runId: 'run-history', goal: 'History', status: 'stopped', updatedAt: '' }] });
-    sends++; run = 'run-b';
-    return json({ id: body.id, error: { code: 'SESSION_CHANGED', message: 'Session changed' } }, 409);
-  };
-  const connection = new LanConnection({ address: 'http://pc', token: 'paired' });
-  const emit = (event: string, data: unknown) => stream!.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
-  try {
-    await connection.connect(); await tick();
-    assert.equal(connection.getSnapshot().canSend, false);
-    await assert.rejects(connection.send('blocked'));
-    emit('synced', { sequence: 0 }); await tick();
-    assert.equal(connection.getSnapshot().canSend, true);
-    assert.equal(connection.getSnapshot().recentRuns[0]?.runId, 'run-history');
-    const previousRevision = connection.getSnapshot().revision;
-    emit('frame', { sequence: 1, frame: { type: 'models_updated', models: {} } }); await tick();
-    assert.ok(connection.getSnapshot().revision > previousRevision);
-    emit('frame', { sequence: 2, frame: { type: 'session_reset', runDir: '' } }); await tick();
-    emit('frame', { sequence: 3, frame: runtime('replayed-b') }); await tick();
-    assert.equal(connection.getSnapshot().canSend, false, 'replay cannot unlock a restoring session');
-    emit('frame', { sequence: 4, frame: { type: 'ready', payload: { runDir: 'C:\\runs\\authority-b', projectName: 'PC', models: {} } } }); await tick();
-    assert.equal(connection.getSnapshot().view.runId, 'authority-b');
-    assert.equal(connection.getSnapshot().recentRuns[0]?.runId, 'run-history', 'ready preserves fetched history');
-    assert.equal(connection.getSnapshot().canSend, true);
-    await assert.rejects(connection.send('once')); await tick();
-    assert.equal(sends, 1); assert.equal(snapshots, 2);
-    assert.equal(connection.getSnapshot().view.runId, 'run-b');
-    assert.equal(connection.getSnapshot().canSend, false);
-    emit('synced', { sequence: 0 }); await tick();
-    assert.equal(connection.getSnapshot().canSend, true);
-  } finally { connection.disconnect(); globalThis.fetch = original; }
-});
-test('first session creation is allowed only after replay sync and sends empty run CAS', async () => {
-  const original = globalThis.fetch;
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  const mutations: Array<Record<string, unknown>> = [];
-  globalThis.fetch = async (input, options) => {
-    const url = String(input);
-    if (url.endsWith('/snapshot')) return json({ sequence: 0, frames: [] });
-    if (url.endsWith('/events')) return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-      stream = controller;
-      options?.signal?.addEventListener('abort', () => { try { controller.error(Error('aborted')); } catch {} });
-    } }), { headers: { 'Content-Type': 'text/event-stream' } });
-    const request = JSON.parse(String(options?.body)) as Record<string, unknown>;
-    mutations.push(request);
-    return json({ id: request.id, result: { ok: true } });
-  };
-  const connection = new LanConnection({ address: 'http://pc', token: 'paired' });
-  try {
-    await connection.connect(); await tick();
-    await assert.rejects(connection.startNewSession('too early'));
-    assert.equal(mutations.length, 0, 'creation must wait for replay sync');
-    stream!.enqueue(new TextEncoder().encode('event: synced\ndata:{"sequence":0}\n\n')); await tick(); await tick();
-    assert.equal(connection.getSnapshot().status, 'connected');
-    assert.ok(!connection.getSnapshot().view.runId);
-    assert.equal(connection.getSnapshot().canControl, true, 'standby synced state unlocks session control');
-    assert.equal(connection.getSnapshot().canSend, true, 'blank session allows sending first goal');
-    await connection.send('  first message goal  ');
-    await connection.startNewSession('  first task  ');
-    await connection.startGoal('  second task  ');
-    assert.deepEqual(mutations.filter(request => request.method === 'startNewSession' || request.method === 'startGoal').map(request => ({ method: request.method, params: request.params, expectedRunId: request.expectedRunId })), [
-      { method: 'startGoal', params: { goal: 'first message goal' }, expectedRunId: '' },
-      { method: 'startNewSession', params: { goal: 'first task' }, expectedRunId: '' },
-      { method: 'startGoal', params: { goal: 'second task' }, expectedRunId: '' },
-    ]);
-  } finally { connection.disconnect(); globalThis.fetch = original; }
-});
-test('a late switch completion cannot reconnect after explicit disconnect', async () => {
-  const original = globalThis.fetch;
-  let snapshots = 0, resolveRpc: ((response: Response) => void) | undefined;
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  globalThis.fetch = async (input, options) => {
-    if (String(input).endsWith('/snapshot')) { snapshots++; return json({ sequence: 0, frames: [runtime('run-a')] }); }
-    if (String(input).endsWith('/events')) return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; options?.signal?.addEventListener('abort', () => controller.error(Error('aborted'))); } }));
-    const { id, method } = JSON.parse(String(options?.body));
-    if (method === 'listRecentRuns') return json({ id, result: [] });
-    return new Promise<Response>(resolve => { resolveRpc = () => resolve(json({ id, result: { ok: true } })); });
-  };
-  const connection = new LanConnection({ address: 'http://pc', token: 'paired' });
-  try {
-    await connection.connect(); await tick(); stream!.enqueue(new TextEncoder().encode('event: synced\ndata: {"sequence":0}\n\n')); await tick();
-    const switching = connection.selectSession('run-b');
-    await tick(); connection.disconnect(); resolveRpc!(json({})); await switching; await tick();
-    assert.equal(connection.getSnapshot().status, 'disconnected'); assert.equal(snapshots, 1);
-  } finally { connection.disconnect(); globalThis.fetch = original; }
-});
-test('standby PC allows selecting historical sessions with empty runId CAS', async () => {
-  const original = globalThis.fetch;
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let switchedTo = '';
-  const calls: Array<Record<string, unknown>> = [];
-  globalThis.fetch = async (input, options) => {
-    const url = String(input);
-    if (url.endsWith('/snapshot')) {
+    const method = init?.method || 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : undefined;
+    requests.push({ url, method, body });
+
+    if (url.endsWith('/v1/runs')) {
       return json({
-        sequence: 0,
-        frames: switchedTo
-          ? [runtime(switchedTo)]
-          : [{ type: 'session_snapshot', runId: '', status: null, members: [] }],
+        sequence: 3,
+        projectName: 'ClawMinions',
+        appVersion: '0.2.0',
+        recentRuns: [
+          { runId: 'run-a', goal: 'Alpha task', status: 'completed', updatedAt: '2026-01-01T00:00:00Z' },
+          { runId: 'run-b', goal: 'Beta task', status: 'running', updatedAt: '2026-01-01T00:01:00Z' },
+        ],
+        runningRunIds: ['run-b'],
+        models: {},
+        profiles: [],
+        limits: { maxConcurrent: 4 },
+        resources: null,
       });
     }
-    if (url.endsWith('/events')) {
-      return new Response(new ReadableStream<Uint8Array>({ start(controller) {
-        stream = controller;
-        options?.signal?.addEventListener('abort', () => { try { controller.error(Error('aborted')); } catch {} });
-      } }), { headers: { 'Content-Type': 'text/event-stream' } });
+    if (url.endsWith('/v1/runs/run-b/snapshot')) {
+      return json({
+        sequence: 5,
+        runId: 'run-b',
+        state: {
+          type: 'session_snapshot',
+          runId: 'run-b',
+          status: 'running',
+          members: [{ id: 'minion-0', name: 'orchestrator', status: 'running' }],
+        },
+        events: [
+          { seq: 1, type: 'runtime.start', runId: 'run-b', data: { goal: 'Beta task' } },
+          { seq: 2, type: 'minion.spawn', runId: 'run-b', minionId: 'minion-0', data: { name: 'orchestrator' } },
+        ],
+        touchedFiles: ['src/index.ts'],
+        running: true,
+      });
     }
-    const body = JSON.parse(String(options?.body)) as Record<string, unknown>;
-    calls.push(body);
-    if (body.method === 'listRecentRuns') return json({ id: body.id, result: [{ runId: 'run-hist', goal: 'Old', status: 'completed', updatedAt: '' }] });
-    if (body.method === 'switchSessionToRun') {
-      switchedTo = String((body.params as Record<string, unknown>).runIdOrDir);
-      return json({ id: body.id, result: { ok: true } });
+    if (url.includes('/v1/stream')) {
+      const parsed = new URL(url);
+      const runId = parsed.searchParams.get('runId');
+      const chunks = [`event: synced\ndata: ${JSON.stringify({ sequence: runId ? 5 : 3, runId })}\n\n`];
+      if (runId === 'run-b') {
+        chunks.push(
+          `event: frame\ndata: ${JSON.stringify({
+            sequence: 6,
+            frame: {
+              type: 'event',
+              runId: 'run-b',
+              event: {
+                seq: 3,
+                type: 'mailbox.send',
+                runId: 'run-b',
+                minionId: 'minion-0',
+                data: { from: 'minion-0', to: 'user', content: 'Beta live update' },
+              },
+            },
+          })}\n\n`,
+        );
+      }
+      const stream = sse(chunks);
+      streams.push({ close: stream.close, url });
+      return stream.response;
     }
-    return json({ id: body.id, result: { ok: true } });
-  };
-  const connection = new LanConnection({ address: 'http://pc', token: 'paired' });
+    if (url.endsWith('/v1/rpc')) {
+      if (body?.method === 'sendFromUser') {
+        return json({ id: body.id, result: { ok: true } });
+      }
+      if (body?.method === 'startGoal') {
+        return json({ id: body.id, result: { ok: true, runId: 'run-b' } });
+      }
+      return json({ id: body?.id, result: { ok: true } });
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:4242', token: 'tok' });
   try {
-    await connection.connect(); await tick();
-    stream!.enqueue(new TextEncoder().encode('event: synced\ndata: {"sequence":0}\n\n')); await tick();
-    assert.ok(!connection.getSnapshot().view.runId);
+    await connection.connect();
+    await tick();
+    await tick();
+
+    assert.equal(connection.getSnapshot().status, 'connected');
     assert.equal(connection.getSnapshot().canControl, true);
-    await connection.selectSession('run-hist');
-    assert.equal(connection.getSnapshot().view.runId, 'run-hist');
-    const sw = calls.find(c => c.method === 'switchSessionToRun');
-    assert.equal(sw?.expectedRunId, '');
-  } finally { connection.disconnect(); globalThis.fetch = original; }
+    assert.equal(connection.getSnapshot().projectName, 'ClawMinions');
+    assert.equal(connection.getSnapshot().recentRuns.length, 2);
+    assert.deepEqual(connection.getSnapshot().runningRunIds, ['run-b']);
+    assert.equal(streams[0]?.url.includes('/v1/stream'), true);
+    assert.equal(streams[0]?.url.includes('runId='), false);
+
+    // Select run-b without calling switchSessionToRun.
+    await connection.selectSession('run-b');
+    await tick();
+    await tick();
+    assert.equal(connection.getSnapshot().activeRunId, 'run-b');
+    assert.equal(connection.getSnapshot().view.runId, 'run-b');
+    assert.equal(connection.getSnapshot().view.goal, 'Beta task');
+    assert.ok(connection.getSnapshot().view.items.some(i => i.text.includes('Beta live update')));
+    assert.equal(streams[1]?.url.includes('runId=run-b'), true);
+    assert.equal(requests.some(r => r.body?.method === 'switchSessionToRun'), false);
+
+    // Sending message passes runId and omits expectedRunId.
+    await connection.send('Proceed!');
+    const sendCall = requests.find(r => r.body?.method === 'sendFromUser');
+    assert.ok(sendCall);
+    assert.deepEqual(sendCall.body?.params, { runId: 'run-b', content: 'Proceed!' });
+    assert.equal('expectedRunId' in (sendCall.body ?? {}), false);
+
+    // Entering standby resets local state without calling startNewSession RPC on PC.
+    connection.enterStandby();
+    await tick();
+    assert.equal(connection.getSnapshot().activeRunId, '');
+    assert.equal(connection.getSnapshot().view.runId ?? '', '');
+    assert.equal(requests.some(r => r.body?.method === 'startNewSession'), false);
+
+    // Sending from blank standby starts a detached goal and opens its runId.
+    await connection.send('Start brand new');
+    await tick();
+    const startCall = requests.find(r => r.body?.method === 'startGoal');
+    assert.ok(startCall);
+    assert.deepEqual(startCall.body?.params, { goal: 'Start brand new' });
+    assert.equal('expectedRunId' in (startCall.body ?? {}), false);
+    assert.equal(connection.getSnapshot().activeRunId, 'run-b');
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
 });
-test('post-sync recent runs fetch retries once on transient failure and records runsError if retry fails', async () => {
+
+test('runs_updated and models_updated frames update metadata live and ignore unrelated run events', async () => {
   const original = globalThis.fetch;
-  let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
-  let listCalls = 0;
-  globalThis.fetch = async (input, options) => {
+  const streams: Array<{ close: () => void }> = [];
+
+  globalThis.fetch = (async (input) => {
     const url = String(input);
-    if (url.endsWith('/snapshot')) return json({ sequence: 0, frames: [runtime('run-a')] });
-    if (url.endsWith('/events')) return new Response(new ReadableStream<Uint8Array>({ start(controller) { stream = controller; options?.signal?.addEventListener('abort', () => { try { controller.error(Error('aborted')); } catch {} }); } }), { headers: { 'Content-Type': 'text/event-stream' } });
-    const body = JSON.parse(String(options?.body)) as Record<string, unknown>;
-    if (body.method === 'listRecentRuns') {
-      listCalls++;
-      if (listCalls === 1) return json({ id: body.id, error: { code: 'RPC_ERROR', message: 'busy once' } }, 500);
-      return json({ id: body.id, result: [{ runId: 'run-recovered', goal: 'Recovered', status: 'completed', updatedAt: '' }] });
+    if (url.endsWith('/v1/runs')) {
+      return json({
+        sequence: 1,
+        projectName: 'ClawMinions',
+        recentRuns: [],
+        runningRunIds: [],
+        models: {},
+        profiles: [],
+        limits: {},
+        resources: null,
+      });
     }
-    return json({ id: body.id, result: { ok: true } });
-  };
-  const connection = new LanConnection({ address: 'http://pc', token: 'paired' });
+    if (url.includes('/v1/stream')) {
+      const stream = sse([
+        `event: synced\ndata: ${JSON.stringify({ sequence: 1, runId: null })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({
+          sequence: 2,
+          frame: {
+            type: 'runs_updated',
+            recentRuns: [{ runId: 'run-new', goal: 'Fresh run', status: 'running', updatedAt: '2026-01-01T00:02:00Z' }],
+            runningRunIds: ['run-new'],
+          },
+        })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({
+          sequence: 3,
+          frame: {
+            type: 'event',
+            runId: 'run-other',
+            event: { seq: 1, type: 'runtime.start', runId: 'run-other', data: { goal: 'Leak' } },
+          },
+        })}\n\n`,
+        `event: frame\ndata: ${JSON.stringify({
+          sequence: 4,
+          frame: {
+            type: 'models_updated',
+            models: {},
+            limits: { limits: { maxConcurrent: 6 } },
+          },
+        })}\n\n`,
+      ]);
+      streams.push(stream);
+      return stream.response;
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:4242', token: 'tok' });
   try {
-    await connection.connect(); await tick();
-    stream!.enqueue(new TextEncoder().encode('event: synced\ndata: {"sequence":0}\n\n'));
-    await new Promise(resolve => setTimeout(resolve, 950));
-    assert.equal(listCalls, 2);
-    assert.equal(connection.getSnapshot().runsError, null);
-    assert.equal(connection.getSnapshot().recentRuns[0]?.runId, 'run-recovered');
-  } finally { connection.disconnect(); globalThis.fetch = original; }
+    await connection.connect();
+    await tick();
+    await tick();
+    assert.equal(connection.getSnapshot().recentRuns[0]?.runId, 'run-new');
+    assert.deepEqual(connection.getSnapshot().runningRunIds, ['run-new']);
+    assert.equal(connection.getSnapshot().limits.limits?.maxConcurrent, 6);
+    // Unrelated event must not pollute blank standby view.
+    assert.equal(connection.getSnapshot().view.runId ?? '', '');
+    assert.equal(connection.getSnapshot().view.goal ?? '', '');
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
+});
+
+test('refreshSessions surfaces error in runsError without tearing down connection status', async () => {
+  const original = globalThis.fetch;
+  let runsCount = 0;
+  const streams: Array<{ close: () => void }> = [];
+
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) {
+      runsCount++;
+      if (runsCount === 1) {
+        return json({ sequence: 1, projectName: 'Demo', recentRuns: [], runningRunIds: [] });
+      }
+      return json({ error: { code: 'ERR', message: 'disk busy' } }, 500);
+    }
+    if (url.includes('/v1/stream')) {
+      const stream = sse([`event: synced\ndata: ${JSON.stringify({ sequence: 1, runId: null })}\n\n`]);
+      streams.push(stream);
+      return stream.response;
+    }
+    throw new Error(`unexpected ${url}`);
+  }) as typeof fetch;
+
+  const connection = new LanConnection({ address: 'http://127.0.0.1:4242', token: 'tok' });
+  try {
+    await connection.connect();
+    await tick();
+    assert.equal(connection.getSnapshot().status, 'connected');
+    await assert.rejects(connection.refreshSessions());
+    assert.equal(connection.getSnapshot().status, 'connected');
+    assert.equal(connection.getSnapshot().runsError, 'disk busy');
+  } finally {
+    connection.disconnect();
+    for (const s of streams) s.close();
+    globalThis.fetch = original;
+  }
 });

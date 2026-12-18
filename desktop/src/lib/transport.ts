@@ -11,6 +11,7 @@ import type {
   RawModelProfilePayload,
   RecentRunSummary,
   ResourceStatusSummary,
+  RunSnapshotPayload,
   UpdateCheckResult,
   WorkspaceFilePayload,
   WorkspaceRunGroup,
@@ -187,28 +188,45 @@ class DesktopTransport {
     return promise;
   }
 
-  startGoal(goal: string) {
-    return this.rpc<{ ok: boolean; runDir: string }>('startGoal', { goal });
+  getRunSnapshot(runId: string) {
+    return this.rpc<RunSnapshotPayload>('getRunSnapshot', { runId });
+  }
+
+  startGoal(goal: string, options: { detached?: boolean } = {}) {
+    return this.rpc<{ ok: boolean; runId?: string; runDir?: string }>('startGoal', {
+      goal,
+      ...(options.detached ? { detached: true } : {}),
+    });
   }
 
   startNewSession(goal?: string) {
-    return this.rpc<{ ok: boolean; runDir: string }>('startNewSession', goal ? { goal } : {});
+    return this.rpc<{ ok: boolean; runDir?: string }>('startNewSession', goal ? { goal } : {});
   }
 
-  replyQuestion(answer: string) {
-    return this.rpc<{ ok: boolean }>('replyQuestion', { answer });
+  replyQuestion(answer: string, runId?: string) {
+    return this.rpc<{ ok: boolean; runId?: string }>('replyQuestion', {
+      answer,
+      ...(runId ? { runId } : {}),
+    });
   }
 
-  continueRun(followUp: string, options: { maxTokens?: number; targetId?: string } = {}) {
-    return this.rpc<{ ok: boolean }>('continueRun', { followUp, ...options });
+  continueRun(followUp: string, options: { maxTokens?: number; targetId?: string; runId?: string; detached?: boolean } = {}) {
+    return this.rpc<{ ok: boolean; runId?: string }>('continueRun', { followUp, ...options });
   }
 
-  sendFromUser(content: string, targetId?: string) {
-    return this.rpc<{ ok: boolean }>('sendFromUser', targetId ? { content, targetId } : { content });
+  sendFromUser(content: string, targetId?: string, runId?: string) {
+    return this.rpc<{ ok: boolean; runId?: string }>('sendFromUser', {
+      content,
+      ...(targetId ? { targetId } : {}),
+      ...(runId ? { runId } : {}),
+    });
   }
 
-  stopRun(reason?: string) {
-    return this.rpc<{ ok: boolean }>('stop', reason ? { reason } : {});
+  stopRun(reason?: string, runId?: string) {
+    return this.rpc<{ ok: boolean; runId?: string }>('stop', {
+      ...(reason ? { reason } : {}),
+      ...(runId ? { runId } : {}),
+    });
   }
 
   listRecentRuns() {

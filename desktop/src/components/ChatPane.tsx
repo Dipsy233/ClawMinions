@@ -39,7 +39,7 @@ export function ChatPane(props: ChatPaneProps) {
 }
 
 function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey: string; saved: RoomHistory }) {
-  const { mode, view, room, revision, disconnected, switchingSession, profiles, recentRuns, limits, resources, pluginCommands,
+  const { mode, view, room, revision, disconnected, bridgeError, switchingSession, profiles, recentRuns, limits, resources, pluginCommands,
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, drafts, draftKey, saved } = props;
   const composerRef = useRef<ComposerHandle>(null);
@@ -127,7 +127,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
   }, [saved, tracesEnabled, expandedTraces, teamMemberFilter, profileExpanded, overviewExpanded, searchQuery, searchOpen, typeFilter]);
   const workers = conversation.members.filter(m => m.working);
   const hasActivity = !disconnected && inbox && workers.length > 0 && !conversation.pending;
-  const status = disconnected ? '连接已断开 · 草稿可继续编辑' : hasActivity ? `${workers.map(m => m.name).join('、')} 正在工作` : conversation.subtitle;
+  const status = disconnected && bridgeError ? '后台服务异常 · 草稿可继续编辑' : hasActivity ? `${workers.map(m => m.name).join('、')} 正在工作` : conversation.subtitle;
   return <RoomShell data={conversation} status={status} hasActivity={hasActivity} inbox={inbox} group={group}
     searchOpen={searchOpen} searchQuery={searchQuery} onSearchQuery={changeSearch} onCloseSearch={closeSearch} onOpenSearch={openSearch}
     searchInputRef={searchInputRef} tracesEnabled={tracesEnabled} onToggleTraces={() => setTracesEnabled(v => !v)}

@@ -640,7 +640,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   );
 
   function liveComposer() {
-    if (disconnected) return messageComposer(member?.id ?? rId ?? '__root__', '连接恢复后可发送，仍可编辑草稿…');
+    if (disconnected) return messageComposer(member?.id ?? rId ?? '__root__', props.bridgeError ? '后台服务异常，重启后可发送（草稿已保留）…' : '输入任务目标，或输入 / 使用命令');
     if (answering && pending) {
       // A question is shared across the inbox, team, and the asking member's room.
       const key = JSON.stringify([workspacePath, view.runId, pending.actorId, pending.at, pending.text]);

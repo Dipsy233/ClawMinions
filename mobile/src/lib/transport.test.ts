@@ -1,7 +1,17 @@
 import assert from 'node:assert/strict';
 import { createServer, type RequestListener } from 'node:http';
 import { test } from 'node:test';
-import { LanError, LanTransport, loadCredentials, normalizeAddress, pairDevice, saveCredentials } from './transport';
+import {
+  LanError,
+  LanTransport,
+  fetchRunSnapshot,
+  fetchRunsMeta,
+  loadCredentials,
+  normalizeAddress,
+  openRunStream,
+  pairDevice,
+  saveCredentials,
+} from './transport';
 
 async function fixture(handler: RequestListener) {
   const server = createServer(handler);
@@ -70,4 +80,71 @@ test('mutation timeouts never automatically retry and are marked uncertain', asy
     assert.equal(calls, 1);
     await assert.rejects(client.stream(0, new AbortController().signal, () => {}));
   } finally { await server.close(); }
+});
+
+test('stateless runsMeta, runSnapshot, openRunStream?runId= and stateless rpc omit expectedRunId', async () => {
+  const seenUrls: string[] = [];
+  let rpcPayload: Record<string, unknown> | undefined;
+  const server = await fixture((req, res) => {
+    seenUrls.push(req.url || '');
+    if (req.url === '/v1/runs') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sequence: 2, projectName: 'Proj', recentRuns: [], runningRunIds: ['r1'] }));
+      return;
+    }
+    if (req.url === '/v1/runs/r1/snapshot') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sequence: 4, runId: 'r1', state: { type: 'session_snapshot', runId: 'r1', status: 'running', members: [] }, events: [] }));
+      return;
+    }
+    if (req.url?.startsWith('/v1/stream')) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: synced\ndata: {"sequence":4,"runId":"r1"}\n\n');
+      res.write('event: frame\ndata: {"sequence":5,"frame":{"type":"background_runs","runningRunIds":["r1"]}}\n\n');
+      res.end();
+      return;
+    }
+    if (req.url === '/v1/rpc') {
+      const chunks: Buffer[] = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        rpcPayload = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ id: rpcPayload.id, result: { ok: true } }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  try {
+    const meta = await fetchRunsMeta(server.address, 'tok');
+    assert.equal(meta.projectName, 'Proj');
+    assert.deepEqual(meta.runningRunIds, ['r1']);
+
+    const snap = await fetchRunSnapshot(server.address, 'tok', 'r1');
+    assert.equal(snap.runId, 'r1');
+
+    const frames: unknown[] = [];
+    let syncedRun: string | null | undefined;
+    await assert.rejects(
+      openRunStream(server.address, 'tok', {
+        runId: 'r1',
+        since: 4,
+        signal: new AbortController().signal,
+        onSynced: info => { syncedRun = info.runId; },
+        onFrame: frame => frames.push(frame),
+      }),
+    );
+    assert.equal(syncedRun, 'r1');
+    assert.equal(frames.length, 1);
+    assert.ok(seenUrls.some(u => u === '/v1/stream?runId=r1&since=4'));
+
+    const client = new LanTransport({ address: server.address, token: 'tok' });
+    await client.rpc('sendFromUser', { runId: 'r1', content: 'hi' });
+    assert.equal('expectedRunId' in (rpcPayload ?? {}), false);
+  } finally {
+    await server.close();
+  }
 });

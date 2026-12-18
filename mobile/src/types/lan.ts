@@ -151,6 +151,32 @@ export interface UpdateCheckResult {
   error?: string;
 }
 
+export interface LanRunsMeta {
+  sequence?: number;
+  projectName: string;
+  appVersion?: string;
+  recentRuns: RecentRun[];
+  runningRunIds: string[];
+  models?: Prices;
+  profiles?: ModelProfileInfo[];
+  limits?: LimitsConfig;
+  resources?: ResourceStatusSummary | null;
+}
+
+export interface LanRunSnapshot {
+  sequence?: number;
+  runId: string;
+  state: {
+    type: 'session_snapshot';
+    runId: string;
+    status: string | null;
+    members: Array<{ id: string; name: string | null; status: string | null }>;
+  };
+  events: RawEvent[];
+  touchedFiles?: string[];
+  running?: boolean;
+}
+
 export type LanFrame =
   | {
       type: 'ready';
@@ -167,8 +193,8 @@ export type LanFrame =
     }
   | { type: 'session_reset'; runDir?: string }
   | { type: 'session_snapshot'; runId: string; status: string | null; members: Array<{ id: string; name: string | null; status: string | null }> }
-  | { type: 'event'; event: RawEvent; replay?: boolean }
-  | { type: 'events_batch'; events: RawEvent[]; replay?: boolean }
+  | { type: 'event'; runId?: string; event: RawEvent; replay?: boolean }
+  | { type: 'events_batch'; runId?: string; events: RawEvent[]; replay?: boolean }
   | {
       type: 'models_updated';
       models: Prices;
@@ -176,6 +202,7 @@ export type LanFrame =
       limits?: LimitsConfig;
       resources?: ResourceStatusSummary | null;
     }
+  | { type: 'runs_updated'; recentRuns: RecentRun[]; runningRunIds?: string[] }
   | { type: 'background_runs'; runningRunIds: string[] }
   | { type: 'bridge_error'; error: string; fatal?: boolean };
 
@@ -194,6 +221,7 @@ export interface ArtifactDiffPayload {
 
 export type LanMethod =
   | 'listRecentRuns'
+  | 'getRunSnapshot'
   | 'switchSessionToRun'
   | 'deleteRun'
   | 'startGoal'

@@ -4,17 +4,20 @@ import type { RuntimeEvent } from '../core/types/index.js';
 import { formatEventLine } from './event-log.js';
 
 export interface ObservableSession {
+  runId?: string;
   running: boolean;
   eventBuffer: Array<RuntimeEvent & { runId?: string }>;
 }
 
 export interface SessionObserverOptions<T extends ObservableSession> {
   sessionRef: { current?: T };
+  runId?: string;
   sessionLogPath: string;
   logPathOverride?: string;
   verbose: boolean;
   pluginEventListeners: Iterable<(event: RuntimeEvent & { runId?: string }) => void>;
   emitUiEvent(event: RuntimeEvent & { runId?: string }): void;
+  emitAnyRunEvent?(event: RuntimeEvent & { runId?: string }): void;
   isActiveSession(session: T): boolean;
   notifyActiveRuns(): void;
 }
@@ -23,25 +26,29 @@ export interface SessionObserverOptions<T extends ObservableSession> {
 export function createSessionObserver<T extends ObservableSession>(
   options: SessionObserverOptions<T>,
 ): (event: RuntimeEvent & { runId?: string }) => void {
-  const { sessionRef, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitUiEvent, isActiveSession, notifyActiveRuns } = options;
+  const { sessionRef, runId, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
   return (event: RuntimeEvent & { runId?: string }): void => {
-    for (const listener of pluginEventListeners) {
-      try { listener(event); } catch { /* isolate plugin listener errors */ }
-    }
     const session = sessionRef.current;
+    const effectiveRunId = event.runId ?? session?.runId ?? runId;
+    const stampedEvent = effectiveRunId && event.runId !== effectiveRunId
+      ? { ...event, runId: effectiveRunId }
+      : event;
+    for (const listener of pluginEventListeners) {
+      try { listener(stampedEvent); } catch { /* isolate plugin listener errors */ }
+    }
     if (session) {
-      if (event.ephemeral !== true) {
-        session.eventBuffer.push(event);
+      if (stampedEvent.ephemeral !== true) {
+        session.eventBuffer.push(stampedEvent);
         if (session.eventBuffer.length > 4000) {
           session.eventBuffer.splice(0, session.eventBuffer.length - 4000);
         }
       }
       let runningChanged = false;
-      if ((event.type === 'runtime.start' || event.type === 'user.resume') && !session.running) {
+      if ((stampedEvent.type === 'runtime.start' || stampedEvent.type === 'user.resume') && !session.running) {
         session.running = true;
         runningChanged = true;
       } else if (
-        (event.type === 'user.question' || event.type === 'runtime.complete' || event.type === 'runtime.stop')
+        (stampedEvent.type === 'user.question' || stampedEvent.type === 'runtime.complete' || stampedEvent.type === 'runtime.stop')
         && session.running
       ) {
         session.running = false;
@@ -49,14 +56,15 @@ export function createSessionObserver<T extends ObservableSession>(
       }
       if (runningChanged) notifyActiveRuns();
     }
+    emitAnyRunEvent?.(stampedEvent);
     if (!session || isActiveSession(session)) {
-      emitUiEvent(event);
+      emitUiEvent(stampedEvent);
     }
-    if (event.ephemeral === true) return;
-    if (event.type === 'tool.start') return;
-    if (event.type === 'budget.tokens' && event.data?.exhausted !== true) return;
-    const body = formatEventLine(event);
-    const stamped = `${event.timestamp ?? new Date().toISOString()} ${body}`;
+    if (stampedEvent.ephemeral === true) return;
+    if (stampedEvent.type === 'tool.start') return;
+    if (stampedEvent.type === 'budget.tokens' && stampedEvent.data?.exhausted !== true) return;
+    const body = formatEventLine(stampedEvent);
+    const stamped = `${stampedEvent.timestamp ?? new Date().toISOString()} ${body}`;
     if (sessionLogPath) appendFileSync(sessionLogPath, stamped, 'utf8');
     if (logPathOverride && logPathOverride !== sessionLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
     if (verbose) stderr.write(body);

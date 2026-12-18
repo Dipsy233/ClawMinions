@@ -26,9 +26,15 @@ export async function mockBridge(page: Page) {
         const { id, method, params } = args.message;
         w.__qa.calls.push({ method, params });
         const respond = (result: unknown = { ok: true }) => frame({ type: 'response', id, ok: true, result });
-        if (method === 'switchSessionToRun') {
+        if (method === 'switchSessionToRun' || method === 'getRunSnapshot') {
           const restore = () => {
             if (w.__qa.failRestore) { frame({ type: 'response', id, ok: false, error: 'QA恢复失败' }); return; }
+            if (method === 'getRunSnapshot') {
+              respond(w.__qa.omitSnapshot
+                ? { runId: params?.runId || 'qa-original-run', events: [], running: false }
+                : { runId: state.runId, runDir: 'C:/qa-workspace/.clawminions/runs/qa-original-run', state, events: [], running: false });
+              return;
+            }
             if (!w.__qa.omitSnapshot) frame({ type: 'state', state });
             respond({ ok: true, runDir: 'C:/qa-workspace/.clawminions/runs/qa-original-run' });
           };

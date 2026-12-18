@@ -143,23 +143,29 @@ export function HistoryScreen({
             <strong>{projectName || 'ClawMinions'}</strong>
             <small>
               {status === 'connected'
-                ? projectName
-                  ? `已连接工作区 · ${projectName}`
-                  : '已连接电脑工作台'
-                : `${statusBadgeLabel(status)} · 选择或新建会话`}
+                ? runningRunIds.length > 0
+                  ? `${runningRunIds.length} 个会话协作中`
+                  : recentRuns.length > 0
+                    ? `${recentRuns.length} 个历史会话 · 待命`
+                    : '工作区待命 · 新建或选择会话'
+                : status === 'unauthorized'
+                  ? '配对已失效 · 需重新配对'
+                  : '离线 · 正在恢复连接…'}
             </small>
           </div>
         </div>
         <div className="nav-actions">
-          <button
-            type="button"
-            className={`conn-chip is-${status}`}
-            onClick={onOpenConnection}
-            aria-label="连接状态与配对管理"
-          >
-            <i className="conn-dot" aria-hidden="true" />
-            <span>{statusBadgeLabel(status)}</span>
-          </button>
+          {status !== 'connected' && (
+            <button
+              type="button"
+              className={`conn-chip is-${status}`}
+              onClick={onOpenConnection}
+              aria-label="连接状态与配对管理"
+            >
+              <i className="conn-dot" aria-hidden="true" />
+              <span>{status === 'unauthorized' ? '重新配对' : '离线重连'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="nav-icon-btn"
@@ -193,10 +199,12 @@ export function HistoryScreen({
               {status === 'unauthorized'
                 ? '配对授权已失效，请重新配对。'
                 : status === 'reconnecting'
-                  ? '无法连上原电脑地址，正在重试…'
-                  : '正在与电脑同步状态…'}
+                  ? '离线 · 重连中，稍候自动恢复…'
+                  : '离线 · 正在恢复工作台会话…'}
             </span>
-            <button type="button" onClick={onSwitchPc}>重新配对</button>
+            <button type="button" onClick={status === 'unauthorized' ? onSwitchPc : onOpenConnection}>
+              {status === 'unauthorized' ? '重新配对' : '重试'}
+            </button>
           </div>
         )}
 
@@ -257,7 +265,7 @@ export function HistoryScreen({
         {currentRunId && (
           <section className="history-section">
             <div className="section-label">
-              <span>当前电脑会话</span>
+              <span>当前打开会话</span>
               <em className={`status-tag is-${view.status}`}>
                 {RUN_STATUS_LABELS[view.status] ?? '进行中'}
               </em>

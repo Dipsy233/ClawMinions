@@ -69,7 +69,25 @@ export async function resolveLatestRunDir(workspace: string): Promise<string> {
 
 export async function resolveRunDirectory(target: string | undefined, workspace: string): Promise<string> {
   if (!target || target === 'latest') return resolveLatestRunDir(workspace);
-  const abs = resolve(target);
-  const info = await stat(abs);
-  return info.isFile() ? dirname(abs) : abs;
+  // Bare runId (no path separators): look up under <workspace>/.clawminions/runs/<runId> first
+  // so callers do not accidentally stat `<process.cwd()>/<runId>` when cwd differs from workspace.
+  const trimmed = target.trim();
+  const isBareRunId = !trimmed.includes('/') && !trimmed.includes('\\') && trimmed !== '.' && trimmed !== '..';
+  if (isBareRunId) {
+    const byId = await findRunById(workspace, trimmed);
+    if (byId) return byId;
+  }
+  const abs = resolve(trimmed);
+  try {
+    const info = await stat(abs);
+    return info.isFile() ? dirname(abs) : abs;
+  } catch (err) {
+    // Also tolerate relative path against workspace or relocated runId basename.
+    const wsRel = resolve(workspace, trimmed);
+    if (wsRel !== abs) {
+      const wsInfo = await stat(wsRel).catch(() => null);
+      if (wsInfo) return wsInfo.isFile() ? dirname(wsRel) : wsRel;
+    }
+    throw err;
+  }
 }

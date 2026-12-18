@@ -136,7 +136,6 @@ export function App() {
   const [modal, setModal] = useState<ModalKind>(null);
   const { toast, showToast } = useToast();
 
-  const [connectionPhase, setConnectionPhase] = useState('正在连接');
   const [taskError, setTaskError] = useState('');
 
   // Live bridge state
@@ -150,6 +149,14 @@ export function App() {
   const [bridgeConnected, setBridgeConnected] = useState(false);
   const [switchingSession, setSwitchingSession] = useState(false);
   const [bridgeError, setBridgeError] = useState<string | null>(null);
+  const [activeRunId, setActiveRunId] = useState('');
+  const activeRunIdRef = useRef('');
+  const setFocusedRunId = useCallback((nextId: string) => {
+    activeRunIdRef.current = nextId;
+    setActiveRunId(nextId);
+  }, []);
+  const pendingStartClaimRef = useRef(false);
+  const snapshotLoadSeqRef = useRef(0);
   const [appVersion, setAppVersion] = useState(DESKTOP_APP_VERSION);
   const [repoUrl, setRepoUrl] = useState(GITHUB_REPO_URL);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -195,15 +202,50 @@ export function App() {
   const [demoFollowUps, setDemoFollowUps] = useState<DemoFollowUp[]>([]);
   const demoTimerRef = useRef<number | null>(null);
 
+  const applyRunSnapshot = useCallback(
+    (snap: { runId?: string; state?: Record<string, unknown>; events?: import('@claw-view').RawEvent[]; running?: boolean }, fallbackId = '') => {
+      const resolvedRunId = (snap.runId || fallbackId || '').trim();
+      pendingStartClaimRef.current = false;
+      clearView();
+      setSeenSeqByRoom({});
+      setTaskError('');
+      setFileSearch(null);
+      clearFiles();
+      setFocusedRunId(resolvedRunId);
+      if (Array.isArray(snap.events)) {
+        for (const ev of snap.events) {
+          reduce(viewRef.current, ev, pricesRef.current);
+        }
+      }
+      if (snap.state) {
+        hydrateFromState(viewRef.current, snap.state);
+      }
+      if (!viewRef.current.runId && resolvedRunId) {
+        viewRef.current.runId = resolvedRunId;
+      }
+      if (snap.running && viewRef.current.status !== 'waiting') {
+        viewRef.current.status = 'running';
+      }
+      const maxSeq =
+        viewRef.current.items.length > 0
+          ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
+          : -1;
+      setReplayFloorSeq(maxSeq);
+      scheduleViewFlush();
+    },
+    [clearFiles, clearView, scheduleViewFlush, setFocusedRunId],
+  );
+
   const resetLiveView = useCallback(() => {
     clearView();
+    setFocusedRunId('');
     setRoom('dm');
     setSeenSeqByRoom({});
     setReplayFloorSeq(-1);
     setTaskError('');
     setFileSearch(null);
     clearFiles();
-  }, [clearFiles, clearView]);
+  }, [clearFiles, clearView, setFocusedRunId]);
 
   const runLanRpc = useCallback(async (method: string, params: Record<string, unknown> = {}) => {
     if (!tauriAvailable) throw new Error('局域网访问仅支持桌面应用');
@@ -296,7 +338,6 @@ export function App() {
         setBridgeError(null);
         lastStderrRef.current = '';
         const pending = bridgeSession.current.pendingRun;
-        setConnectionPhase(pending ? `正在恢复会话 · ${pending}` : '正在连接');
         setWorkspacePath(p.workspace);
         setProjectName(p.projectName);
         if (p.appVersion) setAppVersion(p.appVersion);
@@ -322,9 +363,20 @@ export function App() {
         void refreshWorkspaceGroups(nextKnown);
 
         snapshotReceived.current = false;
-        void bridgeSession.current.restore((runId) => transport.switchSessionToRun(runId), () => {
-          if (pending && !snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
-        })
+        void bridgeSession.current.restore(
+          async (runId) => {
+            const snap = await transport.getRunSnapshot(runId);
+            if (!isCurrent()) return;
+            if (!snap || (!snap.state && (!Array.isArray(snap.events) || snap.events.length === 0))) {
+              throw new Error('未收到会话快照，请重新连接');
+            }
+            snapshotReceived.current = true;
+            applyRunSnapshot(snap, runId);
+          },
+          () => {
+            if (pending && !snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
+          },
+        )
           .then((restored) => {
             if (!isCurrent() || !restored) return;
             setBridgeConnected(true);
@@ -348,7 +400,26 @@ export function App() {
         if (frameMsg.resources !== undefined) setResources(frameMsg.resources);
         if (frameMsg.pluginCommands) setPluginCommands(frameMsg.pluginCommands);
         scheduleViewFlush();
+      } else if (frameMsg.type === 'runs_updated') {
+        if (Array.isArray(frameMsg.recentRuns)) setRecentRuns(frameMsg.recentRuns);
+        if (Array.isArray(frameMsg.runningRunIds)) setRunningRunIds(frameMsg.runningRunIds);
+        void refreshWorkspaceGroups();
+      } else if (frameMsg.type === 'background_runs') {
+        setRunningRunIds(frameMsg.runningRunIds ?? []);
       } else if (frameMsg.type === 'events_batch') {
+        const frameRunId = frameMsg.runId || frameMsg.events[0]?.runId || '';
+        const currentFocus = activeRunIdRef.current;
+        if (frameRunId && currentFocus && frameRunId !== currentFocus) {
+          return;
+        }
+        if (frameRunId && !currentFocus) {
+          if (pendingStartClaimRef.current || viewRef.current.status === 'idle') {
+            pendingStartClaimRef.current = false;
+            setFocusedRunId(frameRunId);
+          } else {
+            return;
+          }
+        }
         const prevItemCount = viewRef.current.items.length;
         for (const ev of frameMsg.events) {
           reduce(viewRef.current, ev, pricesRef.current);
@@ -363,9 +434,45 @@ export function App() {
           playDmChime();
         }
         scheduleViewFlush();
-      } else if (frameMsg.type === 'background_runs') {
-        setRunningRunIds(frameMsg.runningRunIds ?? []);
       } else if (frameMsg.type === 'event') {
+        const evRunId = frameMsg.runId || frameMsg.event.runId || '';
+        const currentFocus = activeRunIdRef.current;
+        const isLifecycleEvent =
+          !frameMsg.replay &&
+          (frameMsg.event.type === 'runtime.start' ||
+            frameMsg.event.type === 'runtime.complete' ||
+            frameMsg.event.type === 'runtime.stop');
+        const isFileWriteEvent =
+          !frameMsg.replay &&
+          frameMsg.event.type === 'tool.complete' &&
+          (frameMsg.event.data?.name === 'workspace.write' ||
+            frameMsg.event.data?.name === 'workspace.edit' ||
+            frameMsg.event.data?.name === 'write' ||
+            frameMsg.event.data?.name === 'edit');
+
+        if (isLifecycleEvent) {
+          void refreshGitFiles();
+          void transport
+            .listRecentRuns()
+            .then((runs) => setRecentRuns(runs))
+            .catch(() => {});
+          void refreshWorkspaceGroups();
+        }
+
+        if (evRunId && currentFocus && evRunId !== currentFocus) {
+          // Background run event: do not pollute the currently viewed RunView.
+          return;
+        }
+        if (evRunId && !currentFocus) {
+          if (pendingStartClaimRef.current || frameMsg.replay) {
+            pendingStartClaimRef.current = false;
+            setFocusedRunId(evRunId);
+          } else {
+            // Unrelated detached run started (e.g. from mobile) while PC is sitting on an empty new-session canvas.
+            return;
+          }
+        }
+
         const prevItemCount = viewRef.current.items.length;
         reduce(viewRef.current, frameMsg.event, pricesRef.current);
         if (frameMsg.replay) {
@@ -378,31 +485,25 @@ export function App() {
           playDmChime();
         }
         scheduleViewFlush();
-        if (
-          !frameMsg.replay &&
-          frameMsg.event.type === 'tool.complete' &&
-          (frameMsg.event.data?.name === 'workspace.write' ||
-            frameMsg.event.data?.name === 'workspace.edit' ||
-            frameMsg.event.data?.name === 'write' ||
-            frameMsg.event.data?.name === 'edit')
-        ) {
+        if (isFileWriteEvent) {
           void refreshGitFiles();
         }
-        if (
-          !frameMsg.replay &&
-          (frameMsg.event.type === 'runtime.start' ||
-            frameMsg.event.type === 'runtime.complete' ||
-            frameMsg.event.type === 'runtime.stop')
-        ) {
-          void refreshGitFiles();
-          void transport
-            .listRecentRuns()
-            .then((runs) => setRecentRuns(runs))
-            .catch(() => {});
-          void refreshWorkspaceGroups();
+      } else if (frameMsg.type === 'state' || frameMsg.type === 'session_snapshot') {
+        const rawState = frameMsg.state;
+        if (!rawState) return;
+        const stateRunId =
+          frameMsg.runId ||
+          (typeof rawState.runId === 'string' ? rawState.runId : '') ||
+          '';
+        const currentFocus = activeRunIdRef.current;
+        if (stateRunId && currentFocus && stateRunId !== currentFocus) {
+          return;
         }
-      } else if (frameMsg.type === 'state') {
-        hydrateFromState(viewRef.current, frameMsg.state);
+        if (stateRunId && !currentFocus) {
+          pendingStartClaimRef.current = false;
+          setFocusedRunId(stateRunId);
+        }
+        hydrateFromState(viewRef.current, rawState);
         snapshotReceived.current = true;
         scheduleViewFlush();
       } else if (frameMsg.type === 'bridge_error') {
@@ -416,8 +517,7 @@ export function App() {
     onExit: () => {
       setBridgeConnected(false);
       bridgeSession.current.disconnect();
-      setConnectionPhase('连接已断开');
-      setBridgeError(prev => prev || lastStderrRef.current || '后台运行时进程已退出，请点击重新连接');
+      setBridgeError(prev => prev || lastStderrRef.current || '后台服务异常退出，请点击重启');
     },
   });
 
@@ -657,10 +757,9 @@ export function App() {
   /* ---------------- Live Actions ---------------- */
   const handleReconnectBridge = async (fresh = false) => {
     if (!tauriAvailable || !bridgeError) return;
-    setConnectionPhase('正在重新连接');
     setBridgeConnected(false);
     setBridgeError(null);
-    bridgeSession.current.begin(fresh ? null : bridgeSession.current.pendingRun || viewRef.current.runId || null);
+    bridgeSession.current.begin(fresh ? null : bridgeSession.current.pendingRun || activeRunIdRef.current || viewRef.current.runId || null);
     try {
       await transport.init();
       const target = workspacePath || (await transport.getDefaultWorkspace());
@@ -683,7 +782,6 @@ export function App() {
       setBridgeConnected(false);
       setBridgeError(null);
       resetLiveView();
-      setConnectionPhase('正在切换工作区');
       setWorkspacePath(trimmed);
       setGitFiles([]);
       await transport.startBridge(trimmed);
@@ -720,14 +818,15 @@ export function App() {
 
   const handleSelectSessionInWorkspace = async (targetWs: string, runIdOrDir: string, runId?: string) => {
     if (!tauriAvailable) return;
-    if (sameWorkspacePath(targetWs, workspacePath) && runId && viewRef.current.runId === runId) {
+    const targetId = runId || runIdOrDir;
+    if (sameWorkspacePath(targetWs, workspacePath) && targetId && (activeRunIdRef.current === targetId || viewRef.current.runId === targetId)) {
       return;
     }
     if (!sameWorkspacePath(targetWs, workspacePath)) {
       await switchWorkspaceTo(targetWs, runIdOrDir);
       return;
     }
-    await handleResumeRun(runIdOrDir);
+    await handleResumeRun(runId || runIdOrDir);
   };
 
   const handleDeleteSession = async (targetWs: string, runId: string, directory?: string) => {
@@ -772,7 +871,9 @@ export function App() {
     if (!tauriAvailable) return;
     try {
       bridgeSession.current.assertReady();
-      await transport.startNewSession();
+      // Stateless switch to empty draft canvas: never emit session_reset or disturb other running sessions.
+      snapshotLoadSeqRef.current++;
+      pendingStartClaimRef.current = false;
       resetLiveView();
       showToast('已开启干净的新会话');
     } catch (err) {
@@ -787,12 +888,28 @@ export function App() {
       // render may still hold the previous view when the input is submitted.
       setTaskError('');
       const currentView = viewRef.current;
-      if (currentView.status === 'idle') {
-        await transport.startGoal(text);
+      const targetRunId = activeRunIdRef.current || currentView.runId || undefined;
+      if (currentView.status === 'idle' || !targetRunId) {
+        pendingStartClaimRef.current = true;
+        try {
+          const res = await transport.startGoal(text, { detached: true });
+          const createdId = res?.runId?.trim();
+          if (createdId) {
+            pendingStartClaimRef.current = false;
+            setFocusedRunId(createdId);
+            if (!viewRef.current.runId) {
+              viewRef.current.runId = createdId;
+              scheduleViewFlush();
+            }
+          }
+        } catch (err) {
+          pendingStartClaimRef.current = false;
+          throw err;
+        }
       } else if (currentView.status === 'running') {
-        await transport.sendFromUser(text, targetId);
+        await transport.sendFromUser(text, targetId, targetRunId);
       } else {
-        await transport.continueRun(text, { targetId });
+        await transport.continueRun(text, { targetId, runId: targetRunId });
       }
       return true;
     } catch (err) {
@@ -804,7 +921,8 @@ export function App() {
   const handleReplyLiveQuestion = async (answer: string) => {
     try {
       bridgeSession.current.assertReady();
-      await transport.replyQuestion(answer);
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      await transport.replyQuestion(answer, targetRunId);
       return true;
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -814,7 +932,8 @@ export function App() {
 
   const handleStopLiveRun = async () => {
     try {
-      await transport.stopRun('Stopped by user');
+      const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+      await transport.stopRun('Stopped by user', targetRunId);
       showToast('已发送合作式停止请求');
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -822,24 +941,24 @@ export function App() {
   };
 
   const handleResumeRun = async (runIdOrDir: string) => {
+    const target = runIdOrDir.trim();
+    if (!target) return;
+    const loadSeq = ++snapshotLoadSeqRef.current;
     try {
       bridgeSession.current.assertReady();
-      bridgeSession.current.begin(runIdOrDir);
       setSwitchingSession(true);
-      snapshotReceived.current = false;
-      await bridgeSession.current.restore(id => transport.switchSessionToRun(id), () => {
-        if (!snapshotReceived.current) throw new Error('未收到会话快照，请重新连接');
-      });
+      const snap = await transport.getRunSnapshot(target);
+      if (loadSeq !== snapshotLoadSeqRef.current) return;
+      applyRunSnapshot(snap, target);
       setRoom('dm');
       void refreshGitFiles();
     } catch (err) {
-      if (!bridgeSession.current.ready) {
-        setBridgeConnected(false);
-        setBridgeError(err instanceof Error ? err.message : String(err));
-      }
+      if (loadSeq !== snapshotLoadSeqRef.current) return;
       showToast(err instanceof Error ? err.message : String(err), true);
     } finally {
-      setSwitchingSession(false);
+      if (loadSeq === snapshotLoadSeqRef.current) {
+        setSwitchingSession(false);
+      }
     }
   };
 
@@ -979,9 +1098,18 @@ export function App() {
           if (arg) {
             try {
               bridgeSession.current.assertReady();
-              await transport.startNewSession(arg);
+              snapshotLoadSeqRef.current++;
+              resetLiveView();
+              pendingStartClaimRef.current = true;
+              const res = await transport.startGoal(arg, { detached: true });
+              const createdId = res?.runId?.trim();
+              if (createdId) {
+                pendingStartClaimRef.current = false;
+                setFocusedRunId(createdId);
+              }
               void refreshWorkspaceGroups();
             } catch (err) {
+              pendingStartClaimRef.current = false;
               showToast(err instanceof Error ? err.message : String(err), true);
             }
           } else {
@@ -1183,12 +1311,10 @@ export function App() {
       />
 
       <div className="workbench">
-        {disconnected ? <div className={`connection-bar ${bridgeError ? 'failed' : ''}`} role="status">
-          <span title={bridgeError || connectionPhase}>{bridgeError || `${connectionPhase}…`}</span>
-          {bridgeError && <>
-            {bridgeSession.current.pendingRun && <button onClick={() => void handleReconnectBridge(true)}>返回工作区</button>}
-            <button onClick={() => void handleReconnectBridge()}>重新连接</button>
-          </>}
+        {disconnected && bridgeError ? <div className="connection-bar failed" role="status">
+          <span title={bridgeError}>{bridgeError}</span>
+          {bridgeSession.current.pendingRun && <button onClick={() => void handleReconnectBridge(true)}>返回工作区</button>}
+          <button onClick={() => void handleReconnectBridge()} aria-label="重新连接">重启服务</button>
         </div> : mode === 'live' && taskError && <div className="connection-bar failed" role="alert">
           <span title={taskError}>执行失败：{taskError}</span><button onClick={() => setTaskError('')}>关闭</button>
         </div>}
@@ -1222,7 +1348,7 @@ export function App() {
         />
 
         <LeftRail
-          key={`${mode}:${view.runId ?? ''}`}
+          key={`${mode}:${activeRunId || view.runId || ''}`}
           demoFollowUps={demoFollowUps}
           mode={mode}
           view={view}
@@ -1251,6 +1377,7 @@ export function App() {
           room={room}
           touchedFiles={touchedFiles}
           disconnected={disconnected}
+          bridgeError={bridgeError}
           switchingSession={switchingSession}
           fileSearch={fileSearch}
           onFileSearchHandled={() => setFileSearch(null)}

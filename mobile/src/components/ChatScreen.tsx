@@ -13,11 +13,13 @@ export interface ChatScreenProps {
   view: RunView;
   room: ChatRoomId;
   canSend: boolean;
+  connectionStatus?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
   defaultShowTraces?: boolean;
   enterToSend?: boolean;
   onBack: () => void;
   onSwitchRoom: (room: ChatRoomId) => void;
   onOpenArtifacts?: () => void;
+  onRetryConnect?: () => void;
   onSend: (text: string, targetId?: string) => Promise<void>;
   onAnswer: (text: string) => Promise<void>;
   onStop: () => Promise<void>;
@@ -185,11 +187,13 @@ export function ChatScreen({
   view,
   room,
   canSend,
+  connectionStatus = 'connected',
   defaultShowTraces = false,
   enterToSend = false,
   onBack,
   onSwitchRoom,
   onOpenArtifacts,
+  onRetryConnect,
   onSend,
   onAnswer,
   onStop,
@@ -560,6 +564,15 @@ export function ChatScreen({
 
       <SessionTelemetryBar view={view} variant="slim" />
 
+      {connectionStatus !== 'connected' && (
+        <div className="offline-strip" role="status">
+          <span>{connectionStatus === 'reconnecting' ? '离线 · 重连中…' : '离线 · 正在恢复连接'}</span>
+          {onRetryConnect && (
+            <button type="button" onClick={onRetryConnect}>重试</button>
+          )}
+        </div>
+      )}
+
       {confirmStop && activeRun && (
         <div className="confirm-strip" role="alert">
           <span>停止当前会话运行？</span>
@@ -723,7 +736,7 @@ export function ChatScreen({
             readOnly={sending}
             placeholder={
               !canSend
-                ? '连接同步中…'
+                ? '离线 · 重连中…'
                 : directedTarget
                   ? `单次定向发给 @${actorLabel(view, directedTarget)}（发后归位）…`
                   : placeholder

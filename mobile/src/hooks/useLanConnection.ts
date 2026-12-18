@@ -17,8 +17,8 @@ export function useLanConnection() {
     };
   }, [connection]);
   return { ...state, pair: connection.pair, connect: connection.connect, disconnect: connection.disconnect, forget: connection.forget,
-    refreshSessions: connection.refreshSessions, selectSession: connection.selectSession, deleteRun: connection.deleteRun,
-    startNewSession: connection.startNewSession, startGoal: connection.startGoal,
+    refreshSessions: connection.refreshSessions, selectSession: connection.selectSession, enterStandby: connection.enterStandby,
+    deleteRun: connection.deleteRun, startNewSession: connection.startNewSession, startGoal: connection.startGoal,
     send: connection.send, reply: connection.reply, stop: connection.stop,
     readArtifact: connection.readArtifact, readDiff: connection.readDiff, listFiles: connection.listFiles,
     listModelProfiles: connection.listModelProfiles, getModelProfileRaw: connection.getModelProfileRaw,

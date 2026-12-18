@@ -17,6 +17,7 @@ export type ChatRoomId = 'dm' | 'team' | 'root' | `member:${string}`;
 
 export interface MemberListScreenProps {
   view: RunView;
+  connectionStatus?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
   seenSeqByRoom: Record<string, number>;
   replayFloorSeq: number;
   canControl: boolean;
@@ -25,6 +26,7 @@ export interface MemberListScreenProps {
   onSelectRoom: (room: ChatRoomId) => void;
   onOpenArtifacts: () => void;
   onOpenSettings: () => void;
+  onRetryConnect?: () => void;
   onStop: () => Promise<void>;
 }
 
@@ -57,6 +59,7 @@ interface ContactRow {
 
 export function MemberListScreen({
   view,
+  connectionStatus = 'connected',
   seenSeqByRoom,
   replayFloorSeq,
   canControl,
@@ -65,6 +68,7 @@ export function MemberListScreen({
   onSelectRoom,
   onOpenArtifacts,
   onOpenSettings,
+  onRetryConnect,
   onStop,
 }: MemberListScreenProps) {
   const [query, setQuery] = useState('');
@@ -273,6 +277,15 @@ export function MemberListScreen({
           )}
         </div>
       </header>
+
+      {connectionStatus !== 'connected' && (
+        <div className="offline-strip" role="status">
+          <span>{connectionStatus === 'reconnecting' ? '离线 · 重连中…' : '离线 · 正在恢复会话'}</span>
+          {onRetryConnect && (
+            <button type="button" onClick={onRetryConnect}>重试</button>
+          )}
+        </div>
+      )}
 
       {confirmStop && activeRun && (
         <div className="confirm-strip" role="alert">

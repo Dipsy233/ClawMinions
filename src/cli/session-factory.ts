@@ -22,7 +22,7 @@ export interface RunSessionInitHost {
   resumedFromRunId?: string;
   buildCapabilitiesList(tracker: WorkspaceTracker): Capability[];
   getPromptSkillCatalog(): Array<{ name: string; description: string }>;
-  createObserver(sessionRef: { current?: LiveSession }, logPath: string): (event: RuntimeEvent & { runId?: string }) => void;
+  createObserver(sessionRef: { current?: LiveSession }, logPath: string, runId: string): (event: RuntimeEvent & { runId?: string }) => void;
   onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;
   onSessionCreated(session: LiveSession): void;
   runsMaxCount?: number;
@@ -70,7 +70,7 @@ export async function createRunSession(
   const activeTelemetry = new FileTelemetry(
     nextStateDir,
     modelConfigs,
-    host.createObserver(sessionRef, nextRunLogPath),
+    host.createObserver(sessionRef, nextRunLogPath, nextRunId),
     {
       runId: nextRunId,
       ...(seedSummary ? { seedSummary } : {}),

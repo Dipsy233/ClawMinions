@@ -316,7 +316,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
 
     const tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
+    const runEventListeners = new Set<(event: RuntimeEvent & { runId?: string }) => void>();
     const tuiStateListeners = new Set<(state: Record<string, unknown>) => void>();
+    const runStateListeners = new Set<(runId: string, state: Record<string, unknown>) => void>();
     const activeRunsListeners = new Set<(runIds: string[]) => void>();
     const earlyTuiEvents: Array<RuntimeEvent & { runId?: string }> = [];
     let tuiEventSubscribed = false;
@@ -406,6 +408,33 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       }
     };
 
+    const emitAnyRunEvent = (event: RuntimeEvent & { runId?: string }): void => {
+      for (const listener of runEventListeners) {
+        try { listener(event); } catch { /* isolate run event listener errors */ }
+      }
+    };
+
+    const readEventsFromDisk = async (dir: string, fallbackRunId: string): Promise<Array<RuntimeEvent & { runId?: string }>> => {
+      const eventsFile = join(dir, 'events.jsonl');
+      if (!existsSync(eventsFile)) return [];
+      const raw = await readFile(eventsFile, 'utf8').catch(() => '');
+      if (!raw) return [];
+      const parsed: Array<RuntimeEvent & { runId?: string }> = [];
+      for (const line of raw.split('\n')) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        try {
+          const item = JSON.parse(trimmed) as RuntimeEvent & { runId?: string };
+          if (item && typeof item === 'object' && typeof item.type === 'string') {
+            parsed.push(item.runId ? item : { ...item, runId: fallbackRunId });
+          }
+        } catch {
+          /* ignore malformed trailing line */
+        }
+      }
+      return parsed;
+    };
+
     const buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
       const snap = resolveEffectiveSnapshot();
       const customSnapshotFactory = pluginRegistry.snapshotModes.get(snap);
@@ -446,6 +475,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       hydrateFrom?: JsonObject,
       resumedFrom?: string,
       resumeTarget?: { directory: string; runId: string },
+      options?: { detached?: boolean },
     ): Promise<LiveSession> =>
       createRunSession({
         clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry,
@@ -455,22 +485,30 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         getProtectedRunDirectories: () => [...liveSessions.values()].map(session => session.stateDirectory),
         buildCapabilitiesList,
         getPromptSkillCatalog,
-        createObserver: (sessionRef, logPath) => createSessionObserver({
+        createObserver: (sessionRef, logPath, observerRunId) => createSessionObserver({
           sessionRef,
+          runId: observerRunId,
           sessionLogPath: logPath,
           ...(logPathOverride ? { logPathOverride } : {}),
           verbose,
           pluginEventListeners: pluginRegistry.eventListeners,
           emitUiEvent,
+          emitAnyRunEvent,
           isActiveSession: session => session === activeSession,
           notifyActiveRuns,
         }),
         onPersistState: (sessionRef, state) => {
-          if (sessionRef.current) sessionRef.current.latestPersistedState = state;
+          const owner = sessionRef.current;
+          if (owner) {
+            owner.latestPersistedState = state;
+            for (const listener of runStateListeners) {
+              try { listener(owner.runId, state); } catch { /* isolate run state listener errors */ }
+            }
+          }
           for (const listener of pluginRegistry.stateListeners) {
             try { listener(state); } catch { /* isolate plugin listener errors */ }
           }
-          if (!sessionRef.current || sessionRef.current === activeSession) {
+          if (!owner || owner === activeSession) {
             latestPersistedState = state;
             for (const listener of tuiStateListeners) {
               try { listener(state); } catch { /* isolate UI listener errors */ }
@@ -479,7 +517,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         },
         onSessionCreated: session => {
           liveSessions.set(session.runId, session);
-          syncFocusedPointers(session, undefined);
+          if (!options?.detached) {
+            syncFocusedPointers(session, undefined);
+          }
         },
       }, hydrateFrom, resumedFrom, resumeTarget);
 
@@ -545,21 +585,24 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           discoveredEnv, explicitConfigPath, pluginLoadDiagnostics, cliPluginPaths, mcpStatuses, currentSkills,
         });
 
-        const launchFreshGoal = async (goalText: string): Promise<void> => {
+        const launchFreshGoal = async (goalText: string, options?: { detached?: boolean }): Promise<string | undefined> => {
+          const detached = options?.detached === true;
           if (!pluginRegistry.modelAdapterFactory) {
             const problems = defaultAdapter.preflight();
             if (problems.length) {
-              emitUiEvent({
+              const errEvent = {
                 type: 'model.error',
                 timestamp: new Date().toISOString(),
                 data: { error: `Model configuration check failed: ${problems.join('; ')}`, kind: 'auth' },
-              });
-              return;
+              };
+              if (!detached) emitUiEvent(errEvent);
+              else throw new Error(`Model configuration check failed: ${problems.join('; ')}`);
+              return undefined;
             }
           }
-          const session = activeSession && activeSession.runtime.list().length === 0
+          const session = !detached && activeSession && activeSession.runtime.list().length === 0
             ? activeSession
-            : await initRunSession();
+            : await initRunSession(undefined, undefined, undefined, { detached });
           const instructions = await loadPrimeInstructions(config.promptFile);
           const initialGrants = session.capabilities.map(({ name, bundle }) => ({
             name,
@@ -574,6 +617,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             initialMessage: goalText,
           });
           void trackTurn(session, session.runtime.run()).catch(() => {});
+          return session.runId;
         };
 
         const ensureHydratedActiveSession = async (): Promise<LiveSession | undefined> => {
@@ -586,6 +630,22 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             { directory: target.directory, runId: target.runId },
           );
           hydrated.pendingHydratedWaiting = target.state.status === 'waiting';
+          return hydrated;
+        };
+
+        const ensureHydratedSessionByRunId = async (targetRunId: string, detached = true): Promise<LiveSession> => {
+          const existing = findLiveSession(targetRunId);
+          if (existing) return existing;
+          const loaded = await loadHydratedState(targetRunId, workspace);
+          const existingById = findLiveSession(loaded.fromRunId);
+          if (existingById) return existingById;
+          const hydrated = await initRunSession(
+            loaded.state,
+            loaded.fromRunId,
+            { directory: loaded.directory, runId: loaded.fromRunId },
+            { detached },
+          );
+          hydrated.pendingHydratedWaiting = loaded.state.status === 'waiting';
           return hydrated;
         };
 
@@ -607,6 +667,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }
             return () => { tuiEventListeners.delete(listener); };
           },
+          onRunEvent: listener => {
+            runEventListeners.add(listener);
+            return () => { runEventListeners.delete(listener); };
+          },
           onState: listener => {
             const hadNone = tuiStateListeners.size === 0;
             tuiStateListeners.add(listener);
@@ -615,8 +679,46 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             }
             return () => { tuiStateListeners.delete(listener); };
           },
-          startGoal: async firstGoal => {
-            await launchFreshGoal(firstGoal);
+          onRunState: listener => {
+            runStateListeners.add(listener);
+            return () => { runStateListeners.delete(listener); };
+          },
+          getRunSnapshot: async runIdOrDir => {
+            const live = findLiveSession(runIdOrDir);
+            if (live) {
+              return {
+                runId: live.runId,
+                runDir: live.stateDirectory,
+                ...(live.latestPersistedState ? { state: live.latestPersistedState } : {}),
+                events: [...live.eventBuffer],
+                running: live.running,
+              };
+            }
+            const loaded = await loadHydratedState(runIdOrDir, workspace);
+            const liveById = findLiveSession(loaded.fromRunId);
+            if (liveById) {
+              return {
+                runId: liveById.runId,
+                runDir: liveById.stateDirectory,
+                ...(liveById.latestPersistedState ? { state: liveById.latestPersistedState } : {}),
+                events: [...liveById.eventBuffer],
+                running: liveById.running,
+              };
+            }
+            const normalizedState = loaded.state.status === 'running'
+              ? { ...loaded.state, status: 'stopped' as const }
+              : loaded.state;
+            const events = await readEventsFromDisk(loaded.directory, loaded.fromRunId);
+            return {
+              runId: loaded.fromRunId,
+              runDir: loaded.directory,
+              state: normalizedState,
+              events,
+              running: false,
+            };
+          },
+          startGoal: async (firstGoal, options) => {
+            return await launchFreshGoal(firstGoal, options);
           },
           startNewSession: async nextGoal => {
             // Keep any currently running session alive in background; only switch UI focus to a fresh standby view.
@@ -905,8 +1007,10 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
               notify,
             });
           },
-          replyQuestion: async answer => {
-            const session = await ensureHydratedActiveSession();
+          replyQuestion: async (answer, targetRunId) => {
+            const session = targetRunId
+              ? await ensureHydratedSessionByRunId(targetRunId, true)
+              : await ensureHydratedActiveSession();
             if (!session) return;
             if (session.pendingHydratedWaiting) {
               session.pendingHydratedWaiting = false;
@@ -919,35 +1023,49 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             await trackTurn(session, session.runtime.resume(answer));
           },
           continueRun: async (followUp, overrides) => {
-            const session = await ensureHydratedActiveSession();
+            const explicitRunId = overrides?.runId?.trim();
+            const detached = overrides?.detached ?? Boolean(explicitRunId);
+            const session = explicitRunId
+              ? await ensureHydratedSessionByRunId(explicitRunId, detached)
+              : await ensureHydratedActiveSession();
             if (!session) {
               if (overrides?.targetId !== undefined) throw new Error('Cannot target a minion before a run has started');
-              await launchFreshGoal(followUp);
-              return;
+              return await launchFreshGoal(followUp, { detached });
             }
             if (!pluginRegistry.modelAdapterFactory) {
               const problems = defaultAdapter.preflight();
               if (problems.length) {
-                emitUiEvent({
+                const errEvent = {
                   type: 'model.error',
+                  runId: session.runId,
                   timestamp: new Date().toISOString(),
                   data: { error: `Model configuration check failed: ${problems.join('; ')}`, kind: 'auth' },
-                });
-                return;
+                };
+                if (!detached) emitUiEvent(errEvent);
+                else throw new Error(`Model configuration check failed: ${problems.join('; ')}`);
+                return session.runId;
               }
             }
+            const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
             await trackTurn(session, session.runtime.continueRun(followUp, {
-              maxTokens: overrides?.maxTokens ?? activeLimitsConfig.limits?.maxTokens,
+              maxTokens: runtimeOverrides.maxTokens ?? activeLimitsConfig.limits?.maxTokens,
               ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
-              ...overrides,
+              ...runtimeOverrides,
             }));
+            return session.runId;
           },
-          sendFromUser: (content, targetId) => {
-            if (!activeSession) throw new Error('No active session; start or resume a session before sending a message.');
-            activeSession.runtime.sendFromUser(content, targetId);
+          sendFromUser: (content, targetId, targetRunId) => {
+            const target = targetRunId ? findLiveSession(targetRunId) : activeSession;
+            if (!target) {
+              throw new Error(targetRunId
+                ? `Run "${targetRunId}" is not currently live; continue it instead of sending a live note.`
+                : 'No active session; start or resume a session before sending a message.');
+            }
+            target.runtime.sendFromUser(content, targetId);
           },
-          stop: reason => {
-            activeSession?.runtime.stop(reason ?? 'Interrupted by user');
+          stop: (reason, targetRunId) => {
+            const target = targetRunId ? findLiveSession(targetRunId) : activeSession;
+            target?.runtime.stop(reason ?? 'Interrupted by user');
           },
         };
 

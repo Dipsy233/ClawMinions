@@ -312,3 +312,166 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
 
   await pc('stopLan');
 });
+
+test('LAN stateless per-run endpoints isolate PC focus and mobile session streams without session_reset', { timeout: 20000 }, async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'claw-lan-stateless-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const sdk = join(scratch, 'sdk.mjs');
+  await writeFile(sdk, `import { join } from 'node:path';
+  export function getProjectClawDir(ws) { return join(ws, '.clawminions'); }
+  export async function main(argv, options) {
+    const ws = argv[1];
+    let onRunEvent;
+    let onEvent;
+    const states = new Map([
+      ['run-a', { runId: 'run-a', goal: 'PC task A', status: 'running', minions: [{ id: 'root', name: 'root', status: 'running' }], touchedByMinion: {} }],
+      ['run-b', { runId: 'run-b', goal: 'Mobile task B', status: 'completed', minions: [{ id: 'root', name: 'root', status: 'done' }], touchedByMinion: { root: ['notes.md'] } }],
+    ]);
+    const eventsByRun = new Map([
+      ['run-a', [{ type: 'runtime.start', runId: 'run-a', minionId: 'root', timestamp: '2026-01-01T00:00:00Z', data: { goal: 'PC task A' } }]],
+      ['run-b', [{ type: 'runtime.start', runId: 'run-b', minionId: 'root', timestamp: '2026-01-01T00:00:01Z', data: { goal: 'Mobile task B' } }]],
+    ]);
+    let focusRunId = 'run-a';
+    const runs = [
+      { runId: 'run-a', goal: 'PC task A', status: 'running', updatedAt: '2026-01-01T00:00:02Z', directory: join(ws, '.clawminions', 'runs', 'run-a') },
+      { runId: 'run-b', goal: 'Mobile task B', status: 'completed', updatedAt: '2026-01-01T00:00:01Z', directory: join(ws, '.clawminions', 'runs', 'run-b') },
+    ];
+    const emitBoth = (ev) => {
+      eventsByRun.get(ev.runId)?.push(ev);
+      onRunEvent?.(ev);
+      if (ev.runId === focusRunId) onEvent?.(ev);
+    };
+    const bridge = {
+      workspace: ws,
+      runDir: join(ws, '.clawminions', 'runs', 'run-a'),
+      models: { default: { description: 'Primary' } },
+      onEvent: fn => { onEvent = fn; return () => {}; },
+      onRunEvent: fn => { onRunEvent = fn; return () => {}; },
+      onState: () => () => {},
+      onRunState: () => () => {},
+      listRecentRuns: async () => runs,
+      getRunningRunIds: () => ['run-a'],
+      getRunSnapshot: async (runId) => ({
+        runId,
+        runDir: join(ws, '.clawminions', 'runs', runId),
+        state: states.get(runId),
+        events: [...(eventsByRun.get(runId) || [])],
+        running: runId === 'run-a',
+      }),
+      continueRun: async (followUp, opts) => {
+        const target = opts?.runId || focusRunId;
+        if (!opts?.detached) focusRunId = target;
+        emitBoth({ type: 'user.message', runId: 'run-a', minionId: 'root', timestamp: new Date().toISOString(), data: { content: 'noise on A' } });
+        emitBoth({ type: 'user.message', runId: target, minionId: 'root', timestamp: new Date().toISOString(), data: { content: followUp } });
+        return target;
+      },
+      sendFromUser: (content, _targetId, runId) => {
+        const target = runId || focusRunId;
+        emitBoth({ type: 'user.message', runId: target, minionId: 'root', timestamp: new Date().toISOString(), data: { content } });
+      },
+      startGoal: async (goal, opts) => {
+        const newId = 'run-c';
+        states.set(newId, { runId: newId, goal, status: 'running', minions: [{ id: 'root', name: 'root', status: 'running' }], touchedByMinion: {} });
+        eventsByRun.set(newId, [{ type: 'runtime.start', runId: newId, minionId: 'root', timestamp: new Date().toISOString(), data: { goal } }]);
+        runs.unshift({ runId: newId, goal, status: 'running', updatedAt: new Date().toISOString(), directory: join(ws, '.clawminions', 'runs', newId) });
+        if (!opts?.detached) { focusRunId = newId; bridge.runDir = join(ws, '.clawminions', 'runs', newId); }
+        return newId;
+      },
+    };
+    await options.tui(bridge);
+  }`);
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout });
+  t.after(() => lines.close());
+  const iterator = lines[Symbol.asyncIterator]();
+  const seenPcFrames = [];
+  async function waitFor(predicate) {
+    for (;;) {
+      const { done, value } = await iterator.next();
+      assert.equal(done, false);
+      const frame = JSON.parse(value);
+      seenPcFrames.push(frame);
+      if (predicate(frame)) return frame;
+    }
+  }
+  await waitFor(f => f.type === 'ready');
+  let id = 0;
+  async function pc(method, params = {}) {
+    const key = String(++id);
+    child.stdin.write(JSON.stringify({ id: key, method, params }) + '\n');
+    const frame = await waitFor(f => f.id === key);
+    assert.equal(frame.ok, true, JSON.stringify(frame));
+    return frame.result;
+  }
+  const status = await pc('startLan');
+  const address = 'http://127.0.0.1:' + status.port;
+  const { token } = await (await fetch(address + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.pairing.code }) })).json();
+  const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
+  // 1. Mobile lists all runs independently via GET /v1/runs
+  const runsRes = await (await fetch(address + '/v1/runs', { headers })).json();
+  assert.deepEqual(runsRes.recentRuns.map(r => r.runId), ['run-a', 'run-b']);
+  // 2. Mobile reads run-b snapshot statelessly without disturbing PC focus
+  const snapB = await (await fetch(address + '/v1/runs/run-b/snapshot', { headers })).json();
+  assert.equal(snapB.runId, 'run-b');
+  assert.equal(snapB.state.type, 'session_snapshot');
+  assert.equal(snapB.state.status, 'completed');
+  assert.equal(snapB.state.members[0].id, 'root');
+  assert.equal(snapB.events.length, 1);
+  assert.equal(snapB.events[0].data.goal, 'Mobile task B');
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const sseRes = await fetch(address + '/v1/stream?runId=run-b', { headers: { Authorization: 'Bearer ' + token }, signal: ac.signal });
+  assert.equal(sseRes.status, 200);
+  const reader = sseRes.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  async function nextSse() {
+    for (;;) {
+      const idx = buf.indexOf('\n\n');
+      if (idx >= 0) {
+        const block = buf.slice(0, idx); buf = buf.slice(idx + 2);
+        const ev = block.split('\n').find(l => l.startsWith('event:'))?.slice(6).trim();
+        const data = block.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim()).join('\n');
+        if (data) return { event: ev, data: JSON.parse(data) };
+      }
+      const { value, done } = await reader.read();
+      assert.equal(done, false);
+      buf += dec.decode(value, { stream: true });
+    }
+  }
+  const synced = await nextSse();
+  assert.equal(synced.event, 'synced');
+  assert.equal(synced.data.runId, 'run-b');
+  // 4. Mobile continues run-b statelessly (no expectedRunId needed) -> emits event on run-a AND run-b
+  const contRes = await fetch(address + '/v1/rpc', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ id: 'cont-b', method: 'continueRun', params: { runId: 'run-b', followUp: 'mobile follow up' } }),
+  });
+  let gotRunBEvent = false;
+  for (let i = 0; i < 4; i++) {
+    const msg = await nextSse();
+    const frame = msg.data?.frame ?? msg.data;
+    if (msg.event === 'frame' && frame?.type === 'event') {
+      assert.equal(frame.runId, 'run-b', 'run-a event must never leak into run-b stream');
+      assert.equal(frame.event.data.content, 'mobile follow up');
+      gotRunBEvent = true;
+      break;
+    }
+  }
+  assert.equal(gotRunBEvent, true);
+  // 5. Mobile starts a detached new goal and gets back new runId without resetting PC
+  const startRes = await fetch(address + '/v1/rpc', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ id: 'start-c', method: 'startGoal', params: { goal: 'Brand new mobile task' } }),
+  });
+  assert.equal(startRes.status, 200);
+  const startJson = await startRes.json();
+  assert.equal(startJson.result.runId, 'run-c');
+
+  // 6. PC never received session_reset during any of mobile's independent actions
+  assert.equal(seenPcFrames.some(f => f.type === 'session_reset'), false);
+  await pc('stopLan');
+});

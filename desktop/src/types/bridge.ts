@@ -217,12 +217,22 @@ export interface BridgeReadyPayload {
   gitFiles: GitChangedFile[];
 }
 
+export interface RunSnapshotPayload {
+  runId: string;
+  runDir?: string;
+  state?: Record<string, unknown>;
+  events: RawEvent[];
+  running: boolean;
+}
+
 export type BridgeFrame =
   | { type: 'ready'; payload: BridgeReadyPayload }
-  | { type: 'event'; event: RawEvent; replay?: boolean }
-  | { type: 'events_batch'; events: RawEvent[]; replay?: boolean }
+  | { type: 'event'; runId?: string; event: RawEvent; replay?: boolean }
+  | { type: 'events_batch'; runId?: string; events: RawEvent[]; replay?: boolean }
   | { type: 'background_runs'; runningRunIds: string[] }
-  | { type: 'state'; state: Record<string, unknown> }
+  | { type: 'runs_updated'; recentRuns?: RecentRunSummary[]; runningRunIds?: string[] }
+  | { type: 'state'; runId?: string; state: Record<string, unknown> }
+  | { type: 'session_snapshot'; runId?: string; state?: Record<string, unknown> }
   | { type: 'session_reset'; runDir: string }
   | {
       type: 'models_updated';

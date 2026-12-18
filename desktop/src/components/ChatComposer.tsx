@@ -267,7 +267,7 @@ export function ChatComposer({
         </button>
         <span className="composer-hint">
           {disconnected
-            ? '等待恢复连接 · 草稿已保留'
+            ? '正在准备运行环境 · 草稿已保留'
             : isDirectedNonDefault && recipient && recipient.canDirectReply === false
               ? `定向唤醒 @${recipient.label}（结论经上级汇总 · 发后归位）`
               : isDirectedNonDefault

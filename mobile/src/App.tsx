@@ -193,6 +193,7 @@ export default function App() {
         {screen === 'members' && (
           <MemberListScreen
             view={conn.view}
+            connectionStatus={conn.status}
             seenSeqByRoom={seenSeqByRoom}
             replayFloorSeq={replayFloorSeq}
             canControl={conn.canControl}
@@ -204,6 +205,7 @@ export default function App() {
             onSelectRoom={handleOpenRoom}
             onOpenArtifacts={() => navigate('artifacts', 'forward')}
             onOpenSettings={handleOpenSettings}
+            onRetryConnect={() => { void conn.connect(); }}
             onStop={async () => { await conn.stop(); }}
           />
         )}
@@ -213,11 +215,13 @@ export default function App() {
             view={conn.view}
             room={room}
             canSend={conn.canSend}
+            connectionStatus={conn.status}
             defaultShowTraces={settings.defaultShowTraces}
             enterToSend={settings.enterToSend}
             onBack={() => navigate('members', 'back')}
             onSwitchRoom={handleOpenRoom}
             onOpenArtifacts={() => navigate('artifacts', 'forward')}
+            onRetryConnect={() => { void conn.connect(); }}
             onSend={async (text, targetId) => { await conn.send(text, targetId); }}
             onAnswer={async text => { await conn.reply(text); }}
             onStop={async () => { await conn.stop(); }}

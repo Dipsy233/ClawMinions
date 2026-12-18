@@ -28,6 +28,7 @@ export interface ChatPaneProps {
   touchedFiles: TouchedFileEntry[];
   revision: number;
   disconnected: boolean;
+  bridgeError?: string | null;
   switchingSession?: boolean;
   fileSearch: { path: string } | null;
   onFileSearchHandled: () => void;

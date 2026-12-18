@@ -95,20 +95,32 @@ export interface CliRuntimeBridge {
   readonly uiConfig?: Record<string, unknown>;
   /** Subscribe to live RuntimeEvents (returns an unsubscribe function). */
   onEvent(listener: (event: RuntimeEvent & { runId?: string }) => void): () => void;
+  /** Subscribe to live RuntimeEvents across ALL live sessions regardless of active UI focus. */
+  onRunEvent?(listener: (event: RuntimeEvent & { runId?: string }) => void): () => void;
   /** Subscribe to in-memory persisted state snapshots (returns an unsubscribe function). */
   onState(listener: (state: Record<string, unknown>) => void): () => void;
+  /** Subscribe to persisted state snapshots across ALL live sessions, tagged with runId. */
+  onRunState?(listener: (runId: string, state: Record<string, unknown>) => void): () => void;
+  /** Read a run's state and events purely read-only without changing active focus or emitting resets. */
+  getRunSnapshot?(runIdOrDir: string): Promise<{
+    runId: string;
+    runDir: string;
+    state?: Record<string, unknown>;
+    events: Array<RuntimeEvent & { runId?: string }>;
+    running: boolean;
+  }>;
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
-  replyQuestion(answer: string): Promise<void>;
+  replyQuestion(answer: string, runId?: string): Promise<void>;
   /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
-  continueRun(followUp: string, overrides?: { maxTokens?: number; targetId?: string }): Promise<void>;
+  continueRun(followUp: string, overrides?: { maxTokens?: number; targetId?: string; runId?: string; detached?: boolean }): Promise<string | void>;
   /** Queue a non-preemptive user note to a live minion (defaults to rootId) while running. */
-  sendFromUser(content: string, targetId?: string): void;
-  /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C). */
-  stop(reason?: string): void;
+  sendFromUser(content: string, targetId?: string, runId?: string): void;
+  /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C), or a specific live runId. */
+  stop(reason?: string, runId?: string): void;
 
   /* ---- Interactive session & dual-layer resource controls (optional for custom programmatic bridges) ---- */
-  /** Start the initial goal when launched in zero-argument interactive standby mode. */
-  startGoal?(goal: string): Promise<void>;
+  /** Start the initial goal when launched in zero-argument interactive standby mode (returns created runId). */
+  startGoal?(goal: string, options?: { detached?: boolean }): Promise<string | void>;
   /** Start a brand-new clean session within the same TUI window (`/new`). */
   startNewSession?(goal?: string): Promise<void>;
   /** List recent workspace runs for `/resume`. */

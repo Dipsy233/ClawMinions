@@ -7,6 +7,7 @@ import { resolve, relative, isAbsolute } from 'node:path';
 const READ = new Set([
   'ping',
   'listRecentRuns',
+  'getRunSnapshot',
   'listGitChangedFiles',
   'getFileDiff',
   'readWorkspaceFile',
@@ -63,7 +64,7 @@ export function sanitizeSessionSnapshot(frame) {
   return { type: 'session_snapshot', runId: frame.runId === '' ? '' : (stateLabel(frame.runId, 128) ?? ''), status: safeRunStatus(frame.status), members };
 }
 export function sanitizeFrame(frame) {
-  if (!frame || !['ready', 'models_updated', 'event', 'events', 'events_batch', 'session_snapshot', 'session_reset', 'background_runs', 'bridge_error'].includes(frame.type)) return null;
+  if (!frame || !['ready', 'models_updated', 'runs_updated', 'event', 'events', 'events_batch', 'session_snapshot', 'session_reset', 'background_runs', 'bridge_error'].includes(frame.type)) return null;
   if (frame.type === 'session_snapshot') return sanitizeSessionSnapshot(frame);
   return sanitize(frame);
 }
@@ -84,8 +85,36 @@ export async function validateArtifactPath(workspace, path) {
   return path;
 }
 
+const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
+const GLOBAL_STREAM_TYPES = new Set(['runs_updated', 'models_updated', 'background_runs', 'bridge_error']);
+const SESSION_STREAM_TYPES = new Set(['event', 'events', 'events_batch', 'session_snapshot']);
+const extractFrameRunId = (frame, explicitRunId) => {
+  if (typeof explicitRunId === 'string' && explicitRunId.trim()) return explicitRunId.trim();
+  if (!frame || typeof frame !== 'object') return null;
+  if (typeof frame.runId === 'string' && frame.runId.trim()) return frame.runId.trim();
+  if (typeof frame.event?.runId === 'string' && frame.event.runId.trim()) return frame.event.runId.trim();
+  if (Array.isArray(frame.events)) {
+    for (const ev of frame.events) {
+      if (typeof ev?.runId === 'string' && ev.runId.trim()) return ev.runId.trim();
+    }
+  }
+  return null;
+};
+const shouldDeliverToStream = (sub, entry) => {
+  if (sub.legacy) {
+    return entry.frame.type !== 'runs_updated';
+  }
+  const type = entry.frame.type;
+  if (type === 'session_reset' || type === 'ready') return false;
+  if (GLOBAL_STREAM_TYPES.has(type)) return true;
+  if (SESSION_STREAM_TYPES.has(type)) {
+    return Boolean(sub.runId && entry.runId && sub.runId === entry.runId);
+  }
+  return false;
+};
+
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, workspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
   let server, address, pairing, sequence = 0, queue = Promise.resolve();
   const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
@@ -98,7 +127,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, workspace
   const revoke = clientId => {
     for (const [token, client] of clients) if (!clientId || client.id === clientId) {
       clients.delete(token);
-      for (const [res, owner] of streams) if (owner === client.id) { res.end(); streams.delete(res); }
+      for (const [res, sub] of streams) if (sub.clientId === client.id) { res.end(); streams.delete(res); }
     }
   };
   const rotatePairing = () => {
@@ -106,13 +135,17 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, workspace
     return { ...pairing };
   };
   const status = () => ({ enabled: !!server?.listening, host: address?.address, port: address?.port, addresses: address ? Object.values(networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal).map(n => `http://${n.address}:${address.port}`) : [], pairing: pairing && { ...pairing }, clients: [...clients.values()].map(({ id, name, expiresAt }) => ({ id, name, expiresAt })) });
-  const publish = frame => {
+  const publish = (frame, targetRunId) => {
     const safe = sanitizeFrame(frame);
     if (!safe || !server?.listening) return;
-    const entry = { sequence: ++sequence, frame: safe };
+    const frameRunId = extractFrameRunId(safe, targetRunId);
+    const entry = { sequence: ++sequence, frame: safe, ...(frameRunId ? { runId: frameRunId } : {}) };
     ring.push(entry); if (ring.length > replayLimit) ring.shift();
     for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
-    for (const res of streams.keys()) writeEvent(res, 'frame', entry, sequence);
+    const wire = { sequence: entry.sequence, frame: entry.frame };
+    for (const [res, sub] of streams.entries()) {
+      if (shouldDeliverToStream(sub, entry)) writeEvent(res, 'frame', wire, entry.sequence);
+    }
   };
   const json = (res, statusCode, data) => { res.writeHead(statusCode, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
   const body = async req => {
@@ -156,14 +189,56 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, workspace
       if (!client || client.expiresAt <= Date.now()) { if (client) revoke(client.id); throw fail('UNAUTHORIZED', 'Pair this device again', 401); }
       consume(`client:${client.id}`, 180);
       if (req.method === 'GET' && url.pathname === '/v1/snapshot') return json(res, 200, snapshot());
-      if (req.method === 'GET' && url.pathname === '/v1/events') {
-        if ([...streams.values()].filter(v => v === client.id).length >= 2) throw fail('STREAM_LIMIT', 'Too many event streams', 429);
+      if (req.method === 'GET' && url.pathname === '/v1/runs') {
+        if (typeof getRunsMeta !== 'function') throw fail('NOT_FOUND', 'Runs endpoint unavailable', 404);
+        const meta = sanitize(await getRunsMeta());
+        return json(res, 200, { sequence, ...meta });
+      }
+      const runSnapshotMatch = req.method === 'GET' ? url.pathname.match(/^\/v1\/runs\/([a-zA-Z0-9._-]+)\/snapshot$/) : null;
+      if (runSnapshotMatch) {
+        if (typeof getRunSnapshot !== 'function') throw fail('NOT_FOUND', 'Run snapshot endpoint unavailable', 404);
+        const targetRunId = runSnapshotMatch[1];
+        if (!targetRunId || targetRunId === '.' || targetRunId === '..') throw fail('INVALID_RUN', 'Invalid run id');
+        const snap = await getRunSnapshot(targetRunId);
+        return json(res, 200, { sequence, ...sanitize(snap) });
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/stream') {
+        if ([...streams.values()].filter(v => v.clientId === client.id).length >= 4) throw fail('STREAM_LIMIT', 'Too many event streams', 429);
+        const rawRunId = url.searchParams.get('runId');
+        const requestedRunId = rawRunId ? rawRunId.trim() : null;
+        if (requestedRunId !== null && (!RUN_ID_RE.test(requestedRunId) || requestedRunId === '.' || requestedRunId === '..')) {
+          throw fail('INVALID_RUN', 'Invalid run id');
+        }
         res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-        streams.set(res, client.id);
+        const sub = { clientId: client.id, runId: requestedRunId, legacy: false };
+        streams.set(res, sub);
+        const raw = req.headers['last-event-id'] ?? url.searchParams.get('since');
+        const cursor = raw === null || raw === undefined ? NaN : Number(raw);
+        if (Number.isSafeInteger(cursor) && cursor >= (ring[0]?.sequence ?? sequence + 1) - 1 && cursor <= sequence) {
+          for (const entry of ring) {
+            if (entry.sequence > cursor && shouldDeliverToStream(sub, entry)) {
+              writeEvent(res, 'frame', { sequence: entry.sequence, frame: entry.frame }, entry.sequence);
+            }
+          }
+        }
+        writeEvent(res, 'synced', { sequence, runId: requestedRunId });
+        res.write(': connected\n\n');
+        const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
+        heartbeat.unref(); res.on('close', () => { clearInterval(heartbeat); streams.delete(res); }); return;
+      }
+      if (req.method === 'GET' && url.pathname === '/v1/events') {
+        if ([...streams.values()].filter(v => v.clientId === client.id).length >= 4) throw fail('STREAM_LIMIT', 'Too many event streams', 429);
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+        const sub = { clientId: client.id, runId: '*', legacy: true };
+        streams.set(res, sub);
         const raw = req.headers['last-event-id'] ?? url.searchParams.get('since');
         const cursor = raw === null || raw === undefined ? NaN : Number(raw);
         if (!Number.isSafeInteger(cursor) || cursor < (ring[0]?.sequence ?? sequence + 1) - 1 || cursor > sequence) writeEvent(res, 'snapshot', snapshot(), sequence);
-        else for (const entry of ring) if (entry.sequence > cursor) writeEvent(res, 'frame', entry, entry.sequence);
+        else for (const entry of ring) {
+          if (entry.sequence > cursor && shouldDeliverToStream(sub, entry)) {
+            writeEvent(res, 'frame', { sequence: entry.sequence, frame: entry.frame }, entry.sequence);
+          }
+        }
         writeEvent(res, 'synced', { sequence });
         res.write(': connected\n\n');
         const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
@@ -181,9 +256,20 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, workspace
         const execute = async () => {
           try {
             if (!clients.has(token) || client.expiresAt <= Date.now()) throw fail('UNAUTHORIZED', 'Pair this device again', 401);
-            if (WRITE.has(data.method) && data.expectedRunId !== getSessionId()) throw fail('SESSION_CHANGED', 'The PC session changed; refresh before sending', 409);
-            if (data.method === 'switchSessionToRun' && (typeof params.runIdOrDir !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(params.runIdOrDir) || params.runIdOrDir === 'latest')) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
-            if (data.method === 'deleteRun' && (typeof params.runId !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(params.runId))) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            const hasStatelessRunId = typeof params.runId === 'string' && params.runId.trim().length > 0;
+            const statelessWrite = (hasStatelessRunId && data.expectedRunId === undefined)
+              || (data.method === 'startGoal' && data.expectedRunId === undefined);
+            if (hasStatelessRunId && (!RUN_ID_RE.test(params.runId.trim()) || params.runId.trim() === '.' || params.runId.trim() === '..')) {
+              throw fail('INVALID_RUN', 'Invalid run id');
+            }
+            if (WRITE.has(data.method) && !statelessWrite && data.expectedRunId !== getSessionId()) {
+              throw fail('SESSION_CHANGED', 'The PC session changed; refresh before sending', 409);
+            }
+            if (data.method === 'getRunSnapshot' && (typeof params.runId !== 'string' || !RUN_ID_RE.test(params.runId) || params.runId === '.' || params.runId === '..')) {
+              throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            }
+            if (data.method === 'switchSessionToRun' && (typeof params.runIdOrDir !== 'string' || !/^[a-zA-Z0-9._-]+$/.test(params.runIdOrDir) || params.runIdOrDir === 'latest' || params.runIdOrDir === '.' || params.runIdOrDir === '..')) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
+            if (data.method === 'deleteRun' && (typeof params.runId !== 'string' || !RUN_ID_RE.test(params.runId) || params.runId === '.' || params.runId === '..')) throw fail('INVALID_RUN', 'Select an explicit run id from this workspace');
             if (['getFileDiff', 'readWorkspaceFile'].includes(data.method)) {
               const root = typeof workspace === 'function' ? workspace() : workspace;
               if (!root) throw fail('ARTIFACT_UNAVAILABLE', 'Workspace artifacts unavailable', 403);
