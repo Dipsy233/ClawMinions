@@ -6,7 +6,7 @@
 
 ## 1. `OpenAIAdapter`（别名 `MultiProtocolAdapter`）与 `ConcurrencyModelAdapter`
 
-构造：`new OpenAIAdapter(models, options?)`（支持 `preflight(aliases?)`、`setModels(models, options?)`、`contextWindowTokens?(alias)`、`outputReserveTokens?(alias)`）。
+构造：`new OpenAIAdapter(models, options?)`（支持 `preflight(aliases?)`、`setModels(models, options?)`、`contextWindowTokens?(alias)`、`outputReserveTokens?(alias)`；`options.fetch` 支持注入自定义 HTTP/SSE `fetch` 传输，未传时默认 `globalThis.fetch` 且 `setModels` 省略时保留既有 `fetch`）。
 
 并发与退避装饰器（[`src/adapters/llm/concurrency-adapter.ts`](../../src/adapters/llm/concurrency-adapter.ts)）：`new ConcurrencyModelAdapter(inner, options?)` 将全局 FIFO 请求并发排队（`RequestConcurrencyQueue`）与按上游 `providerKey` 分组的 429 共享冷却退避闸（`ProviderCooldownGate`）抽离为独立可组合适配器中间件，在 CLI 组合根统一包裹默认与插件自定义适配器，并通过单点 `setMaxConcurrent()` 热更新并发上限。
 

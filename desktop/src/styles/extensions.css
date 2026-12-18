@@ -736,6 +736,55 @@
   color: var(--r);
 }
 
+.ext-multiline-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ext-textarea-resize {
+  resize: vertical;
+  min-height: 74px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.ext-json-textarea {
+  min-height: 132px;
+  font-size: 12px;
+}
+
+.ext-textarea-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.ext-textarea-hint {
+  color: var(--dim);
+}
+
+.ext-json-status {
+  font-family: var(--mono);
+  color: var(--dim);
+}
+
+.ext-json-status.is-valid {
+  color: var(--g);
+}
+
+.ext-json-status.is-invalid {
+  color: var(--r);
+}
+
+.ext-json-fmt-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
 .ext-multiselect {
   display: flex;
   flex-wrap: wrap;

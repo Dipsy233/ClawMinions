@@ -8,6 +8,7 @@ export { PluginScaffoldDialog } from './PluginScaffoldDialog';
 export { McpSkillsTabs } from './McpSkillsTabs';
 export {
   buildScopeDraft,
+  formatJsonDraftValue,
   groupSchemaFields,
   isScopeFieldOverridden,
   parseFieldDraftValue,

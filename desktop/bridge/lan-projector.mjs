@@ -207,6 +207,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     if (typeof value === 'string') {
       let text = value
         .replace(/([?&](?:api[_-]?key|key|token|secret|access_token)=)[^&\s]+/gi, '$1[redacted]')
+        .replace(/\b((?:https?|socks5h?|socks4a?|ftp):\/\/)([^/\s@:]+):([^/\s@]+)@/gi, '$1[redacted]:[redacted]@')
         .replace(/\b(sk-[a-zA-Z0-9_-]{8,}|ghp_[a-zA-Z0-9]{10,}|Bearer\s+[a-zA-Z0-9._-]{8,})\b/g, '[redacted]');
       const maskConfiguredSecrets = (node) => {
         if (!node || typeof node !== 'object') return;

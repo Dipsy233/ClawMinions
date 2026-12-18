@@ -158,7 +158,10 @@ export class ResourceCoordinator {
   }
 
   syncAdapterChain(): void {
-    this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
+    this.defaultAdapter.setModels(this.modelConfigs, {
+      ...this.resolveInnerAdapterOptions(),
+      fetch: this.pluginRegistry.buildModelFetch(globalThis.fetch, this.config),
+    });
     const nextInner: ModelAdapter = this.pluginRegistry.modelAdapterFactory
       ? this.pluginRegistry.modelAdapterFactory(this.modelConfigs, this.config)
       : this.defaultAdapter;

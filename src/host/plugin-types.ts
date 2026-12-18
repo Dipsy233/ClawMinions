@@ -111,6 +111,7 @@ export type PluginHookKind =
   | 'state'
   | 'runner'
   | 'modelAdapter'
+  | 'modelFetch'
   | 'tuiHost'
   | 'configChange';
 
@@ -249,6 +250,8 @@ export interface ClawPluginAPI<TUiHost = unknown> {
   addCommand(command: PluginSlashCommand): void;
   /** Override the ModelAdapter factory used by LlmRunner. */
   setModelAdapter(factory: (models: Record<string, ModelConfig>, config: ClawConfig) => ModelAdapter): void;
+  /** Wrap the HTTP `fetch` transport used by the built-in LLM adapter (e.g. forward proxy pooling or per-URL routing). */
+  setModelFetch(wrapper: (defaultFetch: typeof globalThis.fetch, config: ClawConfig) => typeof globalThis.fetch): void;
   /** Wrap or replace the Runner (e.g. route specific aliases/minions to external CLI harnesses). */
   setRunner(factory: (defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig) => Runner): void;
   /** Register a named workspace snapshot mode (selectable via config.snapshot or --snapshot). */

@@ -15,7 +15,7 @@
 | 插件级用户个性化配置 | `configSchema` + `api.getConfig()` / `api.onConfigChange(fn)` | 声明式 7 种字段类型，双层 `plugin-configs/<id>.json` 持久化（defaults < global < project），支持 `secret` 脱敏与热通知 |
 | 声明式个性化 UI 扩展 | `api.addUiCard` / `api.addUiAction` / `api.addUiTheme` | 严格 UI 隔离（绝不注入模型提示词），渲染到 `plugin-detail` / `extensions-header` / `workbench-badge` 槽位与主题预设 |
 | 模型组切换联动策略 | `api.onModelSwitch(fn)` | 读 `profile.meta` 动态调整 `setLimits` / `loadLimitsFile` |
-| 替换模型适配器 / Runner / 快照 | `setModelAdapter` / `setRunner` / `addSnapshotMode` | 全链路按 `ClawConfig` 注入，多插件 `setRunner` 链式包裹 |
+| 替换模型适配器 / 传输 / Runner / 快照 | `setModelAdapter` / `setModelFetch` / `setRunner` / `addSnapshotMode` | 全链路按 `ClawConfig` 注入；多插件 `setModelFetch`（拦截内置 `OpenAIAdapter` HTTP/SSE 传输，异常隔离并支持禁用还原）与 `setRunner` 链式包裹 |
 | 监听事件 / 状态 / 自定义前端 | `onEvent` / `onState` / `setTuiHost` / `api.log` | 经 `PluginRegistry` 统一派发并隔离单插件抛错；`onState` 直收运行状态快照；诊断日志归属到插件 |
 
 ---
@@ -87,7 +87,7 @@ export default {
 };
 ```
 
-测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（8 项：导出形态、目录清单、事务回滚、归属追踪、配置校验与双层持久化、脚手架安全、`onState` 接线、热重载）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（5 项：配置表单纯逻辑、扩展中心 SSR、LAN 脱敏/403 边界、桌面桥接与真实 SDK 端到端）。
+测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（8 项：导出形态、目录清单、事务回滚、归属追踪、配置校验与双层持久化、脚手架安全、`onState` 接线、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（3 项：`setModelFetch` 链式包裹/异常隔离/回滚、`OpenAIAdapter` 非流式与 SSE 传输及 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（5 项：配置表单纯逻辑与 JSON 格式化、扩展中心 SSR、LAN 脱敏/403 边界、桌面桥接与真实 SDK 端到端）。
 
 ---
 

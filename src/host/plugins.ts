@@ -211,6 +211,7 @@ export class PluginRegistry {
   private readonly ownedStateListeners: Array<OwnedEntry<(state: JsonObject) => void>> = [];
   private readonly ownedConfigChangeListeners: Array<OwnedEntry<PluginConfigChangeListener>> = [];
   private readonly ownedModelAdapters: Array<OwnedEntry<(models: Record<string, ModelConfig>, config: ClawConfig) => ModelAdapter>> = [];
+  private readonly ownedModelFetchWrappers: Array<OwnedEntry<(defaultFetch: typeof globalThis.fetch, config: ClawConfig) => typeof globalThis.fetch>> = [];
   private readonly ownedRunnerWrappers: Array<OwnedEntry<(defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig) => Runner>> = [];
   private readonly ownedTuiHosts: Array<OwnedEntry<CliTuiHost>> = [];
   private readonly ownedUiContributions: PluginUiContribution[] = [];
@@ -294,6 +295,7 @@ export class PluginRegistry {
     prune(this.ownedStateListeners);
     prune(this.ownedConfigChangeListeners);
     prune(this.ownedModelAdapters);
+    prune(this.ownedModelFetchWrappers);
     prune(this.ownedRunnerWrappers);
     prune(this.ownedTuiHosts);
     prune(this.ownedUiContributions);
@@ -410,6 +412,10 @@ export class PluginRegistry {
         if (typeof factory !== 'function') throw new Error('setModelAdapter expects a factory function');
         this.ownedModelAdapters.push({ pluginId, value: factory });
         this.rebuildDerivedSlots();
+      },
+      setModelFetch: wrapper => {
+        if (typeof wrapper !== 'function') throw new Error('setModelFetch expects a wrapper function');
+        this.ownedModelFetchWrappers.push({ pluginId, value: wrapper });
       },
       setRunner: factory => {
         if (typeof factory !== 'function') throw new Error('setRunner expects a factory function');
@@ -650,6 +656,31 @@ export class PluginRegistry {
     }
   }
 
+  buildModelFetch(defaultFetch: typeof globalThis.fetch, config: ClawConfig): typeof globalThis.fetch {
+    let current = defaultFetch;
+    for (const item of this.ownedModelFetchWrappers) {
+      try {
+        const next = item.value(current, config);
+        if (typeof next !== 'function') {
+          this.pushDiagnostic(item.pluginId, {
+            level: 'error',
+            stage: 'runtime',
+            message: 'setModelFetch wrapper must return a fetch function',
+          });
+          continue;
+        }
+        current = next;
+      } catch (err) {
+        this.pushDiagnostic(item.pluginId, {
+          level: 'error',
+          stage: 'runtime',
+          message: `setModelFetch error: ${formatErr(err)}`,
+        });
+      }
+    }
+    return current;
+  }
+
   buildRunner(defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig): Runner {
     let current = defaultRunner;
     for (const item of this.ownedRunnerWrappers) {
@@ -701,6 +732,7 @@ export class PluginRegistry {
     if (this.ownedStateListeners.some(h => h.pluginId === pluginId)) hooks.push('state');
     if (this.ownedRunnerWrappers.some(h => h.pluginId === pluginId)) hooks.push('runner');
     if (this.ownedModelAdapters.some(h => h.pluginId === pluginId)) hooks.push('modelAdapter');
+    if (this.ownedModelFetchWrappers.some(h => h.pluginId === pluginId)) hooks.push('modelFetch');
     if (this.ownedTuiHosts.some(h => h.pluginId === pluginId)) hooks.push('tuiHost');
     if (this.ownedConfigChangeListeners.some(h => h.pluginId === pluginId)) hooks.push('configChange');
 
@@ -772,6 +804,7 @@ export class PluginRegistry {
     this.ownedStateListeners.length = 0;
     this.ownedConfigChangeListeners.length = 0;
     this.ownedModelAdapters.length = 0;
+    this.ownedModelFetchWrappers.length = 0;
     this.ownedRunnerWrappers.length = 0;
     this.ownedTuiHosts.length = 0;
     this.ownedUiContributions.length = 0;

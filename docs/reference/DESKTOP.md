@@ -108,8 +108,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | [`ExtensionsModal.tsx`](../../desktop/src/components/extensions/ExtensionsModal.tsx) | **编排层**：插件/MCP/技能三标签页切换、搜索筛选、重载、脚手架创建与配置/命令调用状态 |
 | [`extensions/PluginListPane.tsx`](../../desktop/src/components/extensions/PluginListPane.tsx) | 插件左侧清单（状态徽章、来源/贡献计数、快速开关与新建入口） |
 | [`extensions/PluginDetailPane.tsx`](../../desktop/src/components/extensions/PluginDetailPane.tsx) | 插件详情页（清单元数据、能力/命令运行、钩子、诊断日志与声明式槽位） |
-| [`extensions/PluginConfigForm.tsx`](../../desktop/src/components/extensions/PluginConfigForm.tsx) | 基于 `configSchema` 动态渲染 7 种字段表单，支持 `global` / `project` 双层切换、重置与 `secret` 显隐 |
-| [`extensions/configDraft.ts`](../../desktop/src/components/extensions/configDraft.ts) | 无 React 依赖的纯函数模块：双层草稿构建、覆盖检测、字段校验序列化与插件 ID 校验 |
+| [`extensions/PluginConfigForm.tsx`](../../desktop/src/components/extensions/PluginConfigForm.tsx) | 基于 `configSchema` 动态渲染 7 种字段表单，支持 `global` / `project` 双层切换、重置、`secret` 显隐、`string[]` 行计数以及 `json` 实时语法状态与一键格式化 |
+| [`extensions/configDraft.ts`](../../desktop/src/components/extensions/configDraft.ts) | 无 React 依赖的纯函数模块：双层草稿构建、覆盖检测、字段校验序列化、`formatJsonDraftValue` 与插件 ID 校验 |
 | [`extensions/PluginScaffoldDialog.tsx`](../../desktop/src/components/extensions/PluginScaffoldDialog.tsx) | 新建插件脚手架向导（4 种模板、`global`/`project` 作用域） |
 | [`extensions/PluginSlotRenderer.tsx`](../../desktop/src/components/extensions/PluginSlotRenderer.tsx) + [`slots.ts`](../../desktop/src/components/extensions/slots.ts) | 声明式 `card`/`action`/`theme` 槽位安全渲染器（`plugin-detail`/`extensions-header`/`workbench-badge`，底栏 `FooterBar` 消费 `workbench-badge`） |
 | [`extensions/McpSkillsTabs.tsx`](../../desktop/src/components/extensions/McpSkillsTabs.tsx) | MCP 服务与 `SKILL.md` 技能管理标签页 |

@@ -157,7 +157,7 @@ export function ExtensionsModal({
     return () => {
       active = false;
     };
-  }, [open, tab, selectedPlugin?.id, selectedPlugin?.hasConfigSchema, selectedPlugin?.configSchema, tauriAvailable]);
+  }, [open, tab, selectedPlugin?.id, selectedPlugin?.hasConfigSchema, tauriAvailable]);
 
   const headerContributions = useMemo(
     () => collectSlotContributions(resources, 'extensions-header'),

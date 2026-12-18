@@ -35,6 +35,7 @@ const HOOK_LABELS: Record<string, string> = {
   state: '状态监听',
   runner: 'Runner 包装',
   modelAdapter: '模型适配器',
+  modelFetch: '模型请求传输',
   tuiHost: '前端宿主',
   configChange: '配置热响应',
 };

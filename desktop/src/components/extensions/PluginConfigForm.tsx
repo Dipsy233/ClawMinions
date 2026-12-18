@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import { Dialog } from '../Dialog';
 import {
   buildScopeDraft,
+  formatJsonDraftValue,
   groupSchemaFields,
   isScopeFieldOverridden,
   validateAndSerializeDraft,
@@ -48,23 +49,28 @@ export function PluginConfigForm({
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [pendingScope, setPendingScope] = useState<PluginConfigScope | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+  const lastPluginIdRef = useRef<string | null>(null);
 
   const sameConfigFile = Boolean(config?.globalFile && config?.projectFile && config.globalFile === config.projectFile);
 
   useEffect(() => {
     if (!config) return;
-    const defaultScope: PluginConfigScope = sameConfigFile
+    const isNewPlugin = lastPluginIdRef.current !== pluginId;
+    lastPluginIdRef.current = pluginId;
+    const nextScope: PluginConfigScope = sameConfigFile
       ? 'global'
-      : Object.keys(config.project ?? {}).length > 0
-        ? 'project'
-        : 'global';
-    const nextDraft = buildScopeDraft(config, defaultScope);
-    setScope(defaultScope);
+      : isNewPlugin
+        ? Object.keys(config.project ?? {}).length > 0
+          ? 'project'
+          : 'global'
+        : scope;
+    const nextDraft = buildScopeDraft(config, nextScope);
+    setScope(nextScope);
     setDraft(nextDraft);
     setBaseline(JSON.stringify(nextDraft));
     setFieldErrors({});
     setSubmitError('');
-    setRevealedSecrets({});
+    if (isNewPlugin) setRevealedSecrets({});
     setConfirmReset(false);
   }, [config, pluginId, sameConfigFile]);
 
@@ -221,31 +227,71 @@ export function PluginConfigForm({
         );
       }
 
-      case 'string[]':
+      case 'string[]': {
+        const text = String(val ?? '');
+        const nonEmptyCount = text
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean).length;
+        const rows = Math.min(10, Math.max(3, text.split(/\r?\n/).length));
         return (
-          <textarea
-            id={inputId}
-            className="ftextarea mono"
-            rows={3}
-            disabled={busy}
-            value={String(val ?? '')}
-            placeholder={field.placeholder ?? '每行输入一项'}
-            onChange={(e) => updateField(field.key, e.target.value)}
-          />
+          <div className="ext-multiline-wrap">
+            <textarea
+              id={inputId}
+              className="ftextarea mono ext-textarea-resize"
+              rows={rows}
+              disabled={busy}
+              value={text}
+              placeholder={field.placeholder ?? '每行输入一项'}
+              onChange={(e) => updateField(field.key, e.target.value)}
+            />
+            <div className="ext-textarea-bar">
+              <span className="ext-textarea-hint">每行一项 · 当前 {nonEmptyCount} 项</span>
+            </div>
+          </div>
         );
+      }
 
-      case 'json':
+      case 'json': {
+        const text = String(val ?? '');
+        const rows = Math.min(12, Math.max(6, text.split(/\r?\n/).length));
+        const check = formatJsonDraftValue(text);
         return (
-          <textarea
-            id={inputId}
-            className="ftextarea mono"
-            rows={4}
-            disabled={busy}
-            value={String(val ?? '')}
-            placeholder={field.placeholder ?? '{\n  "key": "value"\n}'}
-            onChange={(e) => updateField(field.key, e.target.value)}
-          />
+          <div className="ext-multiline-wrap">
+            <textarea
+              id={inputId}
+              className="ftextarea mono ext-textarea-resize ext-json-textarea"
+              rows={rows}
+              spellCheck={false}
+              disabled={busy}
+              value={text}
+              placeholder={field.placeholder ?? '{\n  "key": "value"\n}'}
+              onChange={(e) => updateField(field.key, e.target.value)}
+            />
+            <div className="ext-textarea-bar">
+              <span className={`ext-json-status ${check.ok ? (check.empty ? 'is-empty' : 'is-valid') : 'is-invalid'}`}>
+                {check.ok ? (check.empty ? '未填写（沿用默认）' : 'JSON 格式有效') : 'JSON 语法有误'}
+              </span>
+              <button
+                type="button"
+                className="play-btn ext-json-fmt-btn"
+                disabled={busy || !text.trim()}
+                onClick={() => {
+                  const formatted = formatJsonDraftValue(text);
+                  if (!formatted.ok) {
+                    setFieldErrors((prev) => ({ ...prev, [field.key]: formatted.error }));
+                    return;
+                  }
+                  updateField(field.key, formatted.text);
+                }}
+              >
+                <Icon name="code" className="ico-xs" />
+                <span>格式化 JSON</span>
+              </button>
+            </div>
+          </div>
         );
+      }
 
       case 'string':
       default: {

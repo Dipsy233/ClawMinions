@@ -105,6 +105,19 @@ test('configDraft pure helpers round-trip all 7 field types, validate constraint
   assert.equal(configDraftMod.validatePluginScaffoldId('my-kit_01'), null);
   assert.notEqual(configDraftMod.validatePluginScaffoldId('../escape'), null);
   assert.notEqual(configDraftMod.validatePluginScaffoldId('UpperCase'), null);
+
+  const formatted = configDraftMod.formatJsonDraftValue('[{"url":"http://127.0.0.1:7890","weight":2}]');
+  assert.equal(formatted.ok, true);
+  assert.equal(formatted.empty, false);
+  assert.match(formatted.text, /\n  \{/);
+
+  const emptyFmt = configDraftMod.formatJsonDraftValue('   ');
+  assert.equal(emptyFmt.ok, true);
+  assert.equal(emptyFmt.empty, true);
+
+  const badFmt = configDraftMod.formatJsonDraftValue('[{"url":]');
+  assert.equal(badFmt.ok, false);
+  assert.match(badFmt.error, /JSON 语法错误/);
 });
 
 test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagnostics and declarative slots', () => {
@@ -131,7 +144,7 @@ test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagn
         capabilities: [{ name: 'workflow.deploy', description: 'Deploy service', bundle: 'workflow', readOnly: false }],
         commands: [{ name: 'wf-check', description: '检查发布状态', argHint: '[env]', group: 'ops' }],
         snapshotModes: ['custom-snap'],
-        hooks: ['configChange', 'modelSwitch'],
+        hooks: ['configChange', 'modelSwitch', 'modelFetch'],
         uiContributions: [
           {
             id: 'header-pill',
@@ -189,6 +202,7 @@ test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagn
   assert.match(html, /环境状态/);
   assert.match(html, /一键检查/);
   assert.match(html, /海渊青/);
+  assert.match(html, /钩子 · 模型请求传输/);
   assert.match(html, /未设置生产环境密钥/);
   assert.match(html, /新建插件/);
 
@@ -210,7 +224,8 @@ test('LAN projector redacts plugin secrets, paths, configSchema and uiContributi
         id: 'acme-kit',
         name: 'Acme Kit',
         version: '2.0.1',
-        description: 'Connects with sk-1234567890abcdefghij',
+        description: 'Connects with sk-1234567890abcdefghij via http://alice:supersecret@10.0.0.2:7890',
+        error: 'Proxy failed: socks5://bob:topsecret@10.0.0.3:1080',
         source: 'project',
         enabled: true,
         loaded: true,
@@ -219,8 +234,9 @@ test('LAN projector redacts plugin secrets, paths, configSchema and uiContributi
         tags: ['ops', 'internal'],
         tools: ['acme.ping'],
         commands: [{ name: 'acme-ping', description: 'Ping', pluginId: 'acme-kit' }],
+        hooks: ['modelFetch'],
         hasConfigSchema: true,
-        configSchema: { fields: [{ key: 'apiKey', type: 'string', label: 'Key', secret: true }] },
+        configSchema: { fields: [{ key: 'apiKey', type: 'string', label: 'Key', secret: true }, { key: 'proxies', type: 'json', label: 'Proxies', secret: true }] },
         uiContributions: [{ id: 'x', pluginId: 'acme-kit', kind: 'action', slot: 'plugin-detail', label: 'Run', command: 'acme-ping' }],
       },
     ],
@@ -240,7 +256,9 @@ test('LAN projector redacts plugin secrets, paths, configSchema and uiContributi
   assert.equal(pl.entryPath, undefined);
   assert.equal(pl.configSchema, undefined);
   assert.equal(pl.uiContributions, undefined);
-  assert.doesNotMatch(JSON.stringify(projected), /sk-1234567890|\/secret\/workspace/);
+  assert.doesNotMatch(JSON.stringify(projected), /sk-1234567890|\/secret\/workspace|supersecret|topsecret|alice:|bob:/);
+  assert.match(pl.description, /http:\/\/\[redacted\]:\[redacted\]@10\.0\.0\.2:7890/);
+  assert.match(pl.error, /socks5:\/\/\[redacted\]:\[redacted\]@10\.0\.0\.3:1080/);
 });
 
 test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginScaffold and blocks them over LAN', { timeout: 25000 }, async (t) => {

@@ -198,6 +198,7 @@ export type PluginHookKind =
   | 'state'
   | 'runner'
   | 'modelAdapter'
+  | 'modelFetch'
   | 'tuiHost'
   | 'configChange';
 

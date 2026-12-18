@@ -217,6 +217,20 @@ export function groupSchemaFields(
   return Array.from(groups.entries()).map(([group, list]) => ({ group, fields: list }));
 }
 
+export function formatJsonDraftValue(
+  raw: unknown,
+): { ok: true; text: string; empty: boolean } | { ok: false; error: string } {
+  const text = String(raw ?? '').trim();
+  if (!text) return { ok: true, text: '', empty: true };
+  try {
+    const parsed = JSON.parse(text);
+    return { ok: true, text: JSON.stringify(parsed, null, 2), empty: false };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : '语法错误';
+    return { ok: false, error: `JSON 语法错误：${detail}` };
+  }
+}
+
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-_]{0,63}$/;
 
 export function validatePluginScaffoldId(raw: string): string | null {

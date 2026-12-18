@@ -53,6 +53,8 @@ export interface OpenAIAdapterOptions {
   requestTimeoutMs?: number;
   /** Max silence without receiving headers or body/SSE chunks before aborting and retrying. Default 90000 ms. */
   streamIdleTimeoutMs?: number;
+  /** Optional custom HTTP fetch implementation (e.g. forward proxy transport injected by a plugin). Defaults to global `fetch`. */
+  fetch?: typeof globalThis.fetch;
 }
 
 function integerOption(value: number | undefined, fallback: number, name: string, minimum: number): number {
@@ -73,6 +75,7 @@ export class OpenAIAdapter implements ModelAdapter {
   private maxRetryDelayMs: number;
   private requestTimeoutMs: number;
   private streamIdleTimeoutMs: number;
+  private fetchImpl: typeof globalThis.fetch;
 
   constructor(models: Record<string, ModelConfig>, options: OpenAIAdapterOptions = {}) {
     this.models = Object.fromEntries(Object.entries(models).map(([alias, config]) => [
@@ -84,6 +87,7 @@ export class OpenAIAdapter implements ModelAdapter {
     this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
     this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
     this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
+    this.fetchImpl = options.fetch ?? globalThis.fetch;
   }
 
   /** Optional context window lookup per alias for adaptive wire-history folding. */
@@ -120,6 +124,7 @@ export class OpenAIAdapter implements ModelAdapter {
       if (options.maxRetryDelayMs !== undefined) this.maxRetryDelayMs = integerOption(options.maxRetryDelayMs, 30_000, 'maxRetryDelayMs', 1);
       if (options.requestTimeoutMs !== undefined) this.requestTimeoutMs = integerOption(options.requestTimeoutMs, 300_000, 'requestTimeoutMs', 1);
       if (options.streamIdleTimeoutMs !== undefined) this.streamIdleTimeoutMs = integerOption(options.streamIdleTimeoutMs, 90_000, 'streamIdleTimeoutMs', 1);
+      if (options.fetch !== undefined) this.fetchImpl = options.fetch;
     }
   }
 
@@ -305,7 +310,7 @@ export class OpenAIAdapter implements ModelAdapter {
     };
     try {
       let response: Response;
-      try { response = await fetch(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
+      try { response = await this.fetchImpl(url, { method: 'POST', headers, body, signal }); } catch (error) { return transport(error); }
       touch();
       if (!response.ok) {
         let text: string;
