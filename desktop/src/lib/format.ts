@@ -1,14 +1,73 @@
-import { buildWords, tr } from '@claw-tui/i18n/words';
+import { buildWords, tr, type Language, type WordStyle } from '@claw-tui/i18n/words';
 import {
   isMemberCostKnown,
   isRunCostKnown,
   rootId,
+  type ConvItem,
   type Member,
   type Phrase,
   type RunView,
 } from '@claw-view';
+import { getUserPreferences } from './preferences';
 
-const WORDS = buildWords('zh', 'plain');
+type WordsPack = ReturnType<typeof buildWords>;
+
+const WORDS_CACHE: Record<string, WordsPack> = {
+  'zh:plain': buildWords('zh', 'plain'),
+  'zh:ship': buildWords('zh', 'ship'),
+  'en:plain': buildWords('en', 'plain'),
+  'en:ship': buildWords('en', 'ship'),
+};
+
+let wordConfigOverride: { language: Language; wordStyle: WordStyle } | null = null;
+
+/** Allow Mobile or tests to override active UI wording pack without mutating Desktop localStorage. */
+export function setActiveWordConfigOverride(
+  config: { language: Language; wordStyle: WordStyle } | null,
+): void {
+  wordConfigOverride = config;
+}
+
+export function getActiveWordConfig(): { language: Language; wordStyle: WordStyle } {
+  if (wordConfigOverride) return wordConfigOverride;
+  const prefs = getUserPreferences();
+  return { language: prefs.language, wordStyle: prefs.wordStyle };
+}
+
+export function getActiveWords(): WordsPack {
+  const { language, wordStyle } = getActiveWordConfig();
+  return WORDS_CACHE[`${language}:${wordStyle}`] ?? WORDS_CACHE['zh:plain']!;
+}
+
+/** UI-only role/term helper respecting plain vs ship nautical skin & zh/en. Never touches prompts or ledger. */
+export function uiTerm(
+  key: 'root' | 'you' | 'crew' | 'group' | 'system' | 'deliver' | 'ask' | 'inbox',
+): string {
+  const { language, wordStyle } = getActiveWordConfig();
+  const words = getActiveWords().map;
+  switch (key) {
+    case 'root':
+      return words['role.root'];
+    case 'you':
+      return words['role.you'];
+    case 'crew':
+      return words['role.crew'];
+    case 'group':
+      return wordStyle === 'ship'
+        ? (language === 'en' ? 'Deck Radio' : '甲板群聊')
+        : (language === 'en' ? 'Team Chat' : '团队群聊');
+    case 'inbox':
+      return wordStyle === 'ship'
+        ? (language === 'en' ? "Captain's Cabin" : '船长室 (我的消息)')
+        : (language === 'en' ? 'My Messages' : '我的消息');
+    case 'system':
+      return words['role.system'];
+    case 'deliver':
+      return words['chat.deliver'];
+    case 'ask':
+      return words['chat.ask'];
+  }
+}
 
 export const SPIN_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'] as const;
 
@@ -40,7 +99,7 @@ export const TEAM_REALTIME_TPS_HINT = '所有成员最近 10 秒可观测输出�
 export const TEAM_AVERAGE_TPS_HINT = '所有成员累计已确认输出 Token ÷ 累计运行时间。包含工具执行、模型等待与重试，排除等待用户、停止及续跑间隔；进行中的请求用量在结束后计入。';
 
 export function fmtCost(cost: number, known: boolean): string {
-  if (!known) return '未设置';
+  if (!known) return getActiveWords().map['cost.unset'] ?? '未设置';
   if (cost < 0.005) return '≈ $0.00';
   return `≈ $${cost.toFixed(2)}`;
 }
@@ -73,15 +132,16 @@ export function fmtCacheHit(view: RunView): string {
 
 export function actorLabel(view: RunView, id: string | undefined): string {
   if (!id) return '?';
-  if (id === 'user' || id === 'you') return '你';
-  if (id === 'system') return '系统';
-  if (id === rootId(view)) return '领队';
+  const words = getActiveWords().map;
+  if (id === 'user' || id === 'you') return words['role.you'];
+  if (id === 'system') return words['role.system'];
+  if (id === rootId(view)) return words['role.root'];
   return view.members[id]?.name ?? id;
 }
 
 export function renderPhrase(view: RunView, p?: Phrase, fallback = ''): string {
   if (!p) return fallback;
-  return tr(WORDS, p.k, p.a ?? {}, (id: string) => actorLabel(view, id));
+  return tr(getActiveWords(), p.k, p.a ?? {}, (id: string) => actorLabel(view, id));
 }
 
 export type SemanticMemberTone =
@@ -121,24 +181,33 @@ export function resolveMemberTone(view: RunView, m: Member | undefined, asking =
 export function formatWaitProgress(view: RunView, m: Member): string | undefined {
   const ws = m.waitState;
   if (!ws || !ws.waitingFor.length) return undefined;
+  const { language } = getActiveWordConfig();
   const total = Math.max(ws.waitTargets.length, ws.waitingFor.length + ws.waitReported.length);
   const done = Math.max(ws.waitReported.length, total - ws.waitingFor.length);
-  const names = ws.waitingFor.slice(0, 2).map((id) => actorLabel(view, id)).join('、');
-  const suffix = ws.waitingFor.length > 2 ? ` 等 ${ws.waitingFor.length} 人` : '';
+  const sep = language === 'en' ? ', ' : '、';
+  const names = ws.waitingFor.slice(0, 2).map((id) => actorLabel(view, id)).join(sep);
+  const suffix = ws.waitingFor.length > 2
+    ? (language === 'en' ? ` +${ws.waitingFor.length - 2}` : ` 等 ${ws.waitingFor.length} 人`)
+    : '';
   const ratio = total > 1 ? ` (${done}/${total})` : '';
-  return `等待 ${names}${suffix}${ratio}`;
+  return language === 'en'
+    ? `Waiting on ${names}${suffix}${ratio}`
+    : `等待 ${names}${suffix}${ratio}`;
 }
 
 export function memberStatusText(view: RunView, m: Member): string {
+  const { language, wordStyle } = getActiveWordConfig();
+  const en = language === 'en';
+  const ship = wordStyle === 'ship';
   if (m.status === 'running') {
-    if (m.liveText) return `输出中：${m.liveText}`;
-    if (m.liveTool) return `准备调用：${m.liveTool}`;
-    if (m.liveThink) return `思考中：${m.liveThink}`;
+    if (m.liveText) return en ? `Writing: ${m.liveText}` : `输出中：${m.liveText}`;
+    if (m.liveTool) return en ? `Calling: ${m.liveTool}` : `准备调用：${m.liveTool}`;
+    if (m.liveThink) return en ? `Thinking: ${m.liveThink}` : `思考中：${m.liveThink}`;
   }
   if (m.status === 'waiting') {
     const waitLabel = formatWaitProgress(view, m);
     if (waitLabel) return waitLabel;
-    return '等你回复';
+    return en ? (ship ? 'Awaiting Captain' : 'Waiting for you') : (ship ? '请示船长中' : '等你回复');
   }
   if (m.status === 'queued') {
     const cap = view.limits?.maxConcurrent;
@@ -146,30 +215,42 @@ export function memberStatusText(view: RunView, m: Member): string {
       ? (m as { queuePosition: number }).queuePosition
       : undefined;
     const details = [
-      pos && pos > 0 ? `第 ${pos} 位` : '',
-      cap ? `上限 ${cap}` : '',
+      pos && pos > 0 ? (en ? `#${pos}` : `第 ${pos} 位`) : '',
+      cap ? (en ? `max ${cap}` : `上限 ${cap}`) : '',
     ].filter(Boolean).join(' · ');
-    return details ? `排队等待模型请求槽位 (${details})` : '排队等待模型请求槽位';
+    return en
+      ? (details ? `Queued (${details})` : 'Queued for slot')
+      : (details ? `排队等待模型请求槽位 (${details})` : '排队等待模型请求槽位');
   }
   if (m.activity) return renderPhrase(view, m.activity);
   const rId = rootId(view);
-  if (m.id === rId && m.stepBack && m.status === 'idle') return '幕后统筹 · 团队推进中';
+  if (m.id === rId && m.stepBack && m.status === 'idle') {
+    return en
+      ? (ship ? 'On bridge · 0 tok standby' : 'Stepped back · 0 tok')
+      : (ship ? '舰桥统筹 · 0 tok 休眠' : '幕后统筹 · 团队推进中');
+  }
   switch (m.status) {
     case 'running':
-      return '思考中…';
+      return en ? 'Thinking…' : '思考中…';
     case 'retry':
-      return '异常退避重试中…';
+      return en ? 'Retrying with backoff…' : '异常退避重试中…';
     case 'done':
-      return '已完成交付';
+      return en ? (ship ? 'Docked & delivered' : 'Completed') : (ship ? '靠岸交付' : '已完成交付');
     case 'failed':
-      return m.lastError ? `失败：${m.lastError.slice(0, 44)}` : '执行失败';
+      return m.lastError
+        ? (en ? `Failed: ${m.lastError.slice(0, 44)}` : `失败：${m.lastError.slice(0, 44)}`)
+        : (en ? 'Execution failed' : '执行失败');
     case 'retired':
-      return '已结束离开';
+      return en ? (ship ? 'Ashore' : 'Retired') : (ship ? '已离舰' : '已结束离开');
     default:
-      if (m.id === rId && view.status === 'completed') return '已交付 · 随时待命';
-      if (m.standby && m.requests === 0) return '待命 · 尚未唤醒';
-      if (m.note) return `休眠 · ${m.note.slice(0, 36)}`;
-      return m.requests > 0 ? '已完成本轮 · 休眠待命' : '休眠待命';
+      if (m.id === rId && view.status === 'completed') {
+        return en ? 'Delivered · standing by' : (ship ? '已靠岸 · 随时起航' : '已交付 · 随时待命');
+      }
+      if (m.standby && m.requests === 0) return en ? 'Standby · 0 tok' : '待命 · 尚未唤醒';
+      if (m.note) return en ? `Idle · ${m.note.slice(0, 36)}` : `休眠 · ${m.note.slice(0, 36)}`;
+      return m.requests > 0
+        ? (en ? 'Settled · sleeping (0 tok)' : '已完成本轮 · 休眠待命')
+        : (en ? 'Sleeping (0 tok)' : '休眠待命');
   }
 }
 
@@ -203,34 +284,108 @@ export interface TouchedFileEntry {
   op: 'A' | 'M' | 'D';
 }
 
+interface TouchedFilesCache {
+  runId?: string;
+  processedCount: number;
+  lastUserSeq: number;
+  /** Map from tool item seq -> normalized written file path (parsed once per completed item). */
+  writePathBySeq: Map<number, string>;
+  /** All write seqs after `lastUserSeq`. */
+  currentPaths: Set<string>;
+}
+
+const touchedCacheByView = new WeakMap<RunView, TouchedFilesCache>();
+
+function extractWritePathOnce(item: ConvItem): string | undefined {
+  if (item.kind !== 'act' || item.status !== 'done' || !/^(workspace\.)?(write|edit)$/.test(item.toolName ?? '')) {
+    return undefined;
+  }
+  if (item.toolArgs) {
+    try {
+      const args = JSON.parse(item.toolArgs) as { path?: unknown };
+      if (typeof args.path === 'string' && args.path.trim()) {
+        return args.path.trim().replace(/\\/g, '/');
+      }
+    } catch { /* Historical records may have no structured arguments. */ }
+  }
+  if (item.toolTarget?.trim()) {
+    return item.toolTarget.trim().replace(/:\d+(?::\d+)?$/, '').replace(/\\/g, '/');
+  }
+  return undefined;
+}
+
+function syncTouchedFilesCache(view: RunView): TouchedFilesCache {
+  let cache = touchedCacheByView.get(view);
+  const items = view.items;
+  if (!cache || cache.runId !== view.runId || items.length < cache.processedCount) {
+    cache = {
+      runId: view.runId,
+      processedCount: 0,
+      lastUserSeq: -1,
+      writePathBySeq: new Map(),
+      currentPaths: new Set(),
+    };
+    touchedCacheByView.set(view, cache);
+  }
+
+  for (let i = cache.processedCount; i < items.length; i++) {
+    const item = items[i]!;
+    if (item.kind === 'user') {
+      cache.lastUserSeq = item.seq;
+      cache.currentPaths.clear();
+      for (const [seq, path] of cache.writePathBySeq) {
+        if (seq > cache.lastUserSeq) cache.currentPaths.add(path);
+      }
+      continue;
+    }
+    if (item.kind === 'act') {
+      if (item.status !== 'done') {
+        // An in-flight tool item at the tail isn't finalized yet; stop advancing cursor past it if running.
+        // Note: older completed items after it will still be scanned once it completes, or scan without advancing cursor.
+        continue;
+      }
+      if (!cache.writePathBySeq.has(item.seq)) {
+        const p = extractWritePathOnce(item);
+        if (p) {
+          cache.writePathBySeq.set(item.seq, p);
+          if (item.seq > cache.lastUserSeq) cache.currentPaths.add(p);
+        }
+      }
+    }
+  }
+
+  // Advance processedCount up to the first still-running item so in-flight acts get re-checked upon completion.
+  let nextCursor = cache.processedCount;
+  while (nextCursor < items.length) {
+    const it = items[nextCursor]!;
+    if (it.kind === 'act' && it.status === 'running') break;
+    nextCursor++;
+  }
+  cache.processedCount = nextCursor;
+  return cache;
+}
+
 export function collectTouchedFiles(
   view: RunView,
   gitFiles: Array<{ path: string; op: 'A' | 'M' | 'D' }>,
 ): TouchedFileEntry[] {
   const byPath = new Map<string, TouchedFileEntry>();
   const gitMap = new Map(gitFiles.map((g) => [g.path.replace(/\\/g, '/'), g.op]));
+  const { currentPaths } = syncTouchedFilesCache(view);
 
-  const lastInput = [...view.items].reverse().find(item => item.kind === 'user')?.seq ?? -1;
-  const currentPaths = new Set<string>();
-  for (const item of view.items) {
-    if (item.seq <= lastInput || item.kind !== 'act' || item.status !== 'done' || !/^(workspace\.)?(write|edit)$/.test(item.toolName ?? '')) continue;
-    try {
-      const args = JSON.parse(item.toolArgs || '{}');
-      if (typeof args.path === 'string') currentPaths.add(args.path.replace(/\\/g, '/'));
-    } catch { /* Historical records may have no structured arguments. */ }
-  }
   for (const id of view.order) {
     const m = view.members[id];
     if (!m) continue;
     for (const raw of m.touchedFiles) {
       const normalized = raw.replace(/\\/g, '/');
       const slash = normalized.lastIndexOf('/');
+      const prev = byPath.get(normalized);
       byPath.set(normalized, {
         path: normalized,
         name: slash >= 0 ? normalized.slice(slash + 1) : normalized,
         dir: slash >= 0 ? normalized.slice(0, slash + 1) : '',
-        ownerId: byPath.get(normalized)?.ownerId ?? m.id,
-        ownerIds: [...(byPath.get(normalized)?.ownerIds ?? []), m.id],
+        ownerId: prev?.ownerId ?? m.id,
+        ownerIds: prev?.ownerIds ? (prev.ownerIds.includes(m.id) ? prev.ownerIds : [...prev.ownerIds, m.id]) : [m.id],
         gitChanged: gitMap.has(normalized),
         currentInputTouched: currentPaths.has(normalized),
         op: gitMap.get(normalized) ?? 'M',

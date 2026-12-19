@@ -2,6 +2,32 @@
 
 按真实黑盒测试反馈持续迭代。自 `0.0.3` 起，每次修复合并至 `main` 时递增修订号并同步打 Git Tag（`v0.0.x` / `v0.1.x`）。
 
+## 0.3.0 (2026-12-19)
+
+- **多模态图片链路（CLI / TUI / 桌面端 / 移动端）**：
+  - `read` 工具支持惰性 `image_ref` 持久化，事件流与 `state.json` 零 base64；用户与队友附件按需水合为 `[Attachments]` 信封；
+  - CLI 新增可重复 `--attach`，TUI 新增 `/attach`、`/paste` 与拖入路径识别；桌面端新增懒加载图片附件渲染与纯图片消息 `[图片]` 预览；
+  - `compactWireHistory` 支持媒体窗口折叠，缺失图片自动降级而不阻断推理。
+- **局域网手机端（Capacitor 7 + React 19）**：
+  - 新增 `desktop/bridge/lan/` HTTP + SSE 通道：配对码、令牌、CORS、请求去重、有序回放与吊销；
+  - 桌面端 `LanAccessDialog` 管理启停、轮换配对码与吊销客户端；移动端实现 IM 会话列表、团队面板与产物查看；
+  - 桥接层新增 `sessionKey` 路由，长驻 Host 与按工作区 worker 解耦。
+- **插件系统现代化**：
+  - 插件目录支持清单元数据、事务回滚、归属追踪、声明式 UI 贡献、双层 `plugin-configs` 校验/脱敏与项目级禁用切换；
+  - 新增 `setModelFetch` 钩子供插件链式包裹模型请求，CLI 插件禁用后自动还原 `globalThis.fetch`；
+  - 插件 JSON 配置面板重构，代理 URL 凭据自动脱敏。
+- **桌面端交互与偏好**：
+  - 新增引用回复（`> [@成员 #seq]: 摘要`）解析与卡片渲染、`@成员`/`#文件` 光标感知补全、双人对话聚光筛选；
+  - 新增 `wordStyle`（plain/ship）、`language`（zh/en）、`avatarPreset`（kaomoji/claw/minimal）、独立 UI 与代码字号偏好，航海皮肤仍严格隔离于提示词与账本；
+  - 聊天视图投影引入 WeakMap 缓存（去重、发送证据、shell 测试命令、touched files），避免流式 tick 上重复 `JSON.parse`；
+  - 修复扩展面板 CSS 层叠塌陷，重做插件面板布局；修复聊天收件人与历史操作稳定性。
+- **运行时与工程化**：
+  - 新增成员控制、手动 Compact、归档导入导出与别名匹配的 profile 切换；流隔离与 `0` 上限的全局 FIFO 请求队列；
+  - 单会话改为按运行隔离的无状态结构，压缩与 checkpoint 后崩溃恢复保持一致；
+  - 新增双层 `AGENTS.md` 指令支持（全局 + 项目 + 工作区合并）；
+  - 构建与打包缓存优化，新增 `npm run pack -- --target=cli|release|desktop|all` 统一入口与 LAN 桥接自启动；
+  - 测试规模扩至 **252 项**单元测试 + **45 项**桌面桥接 + **21 项**移动端单测 + **24 项**桌面 Playwright E2E。
+
 ## 0.2.0 (2026-12-17)
 
 - **版本更新检测与品牌标识升级**：

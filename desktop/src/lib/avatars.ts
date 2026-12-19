@@ -1,5 +1,11 @@
 import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '@claw-tui/skin/presets';
 import type { Member, RunView } from '@claw-view';
+import { getUserPreferences, type AvatarPreset } from './preferences';
+
+const CLAW_FACES = ['(\\/)', '[><]', '{oo}', '<••>', '(°°)', '[°°]', '{><}'] as const;
+const CLAW_ROOT_FACE = '(\\/)';
+const MINIMAL_ROOT_FACE = '◆';
+const MINIMAL_CREW_FACE = '●';
 
 const MEMBER_CLASSES = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] as const;
 const MEMBER_COLORS = [
@@ -20,12 +26,12 @@ function hashSeed(text: string): number {
   return h >>> 0;
 }
 
-let cachedSeed: string | undefined;
+let cachedKey: string | undefined;
 let cachedPool: number[] = [];
 
-function shuffledPool(seed: string): number[] {
-  if (cachedSeed === seed) return cachedPool;
-  const len = DEFAULT_KAOMOJI_FACES.length;
+function shuffledPool(seed: string, len: number): number[] {
+  const key = `${seed}:${len}`;
+  if (cachedKey === key) return cachedPool;
   const indices = Array.from({ length: len }, (_, i) => i);
   let state = hashSeed(seed || 'clawminions') || 1;
   const nextRand = () => {
@@ -40,9 +46,20 @@ function shuffledPool(seed: string): number[] {
     indices[i] = indices[j]!;
     indices[j] = tmp;
   }
-  cachedSeed = seed;
+  cachedKey = key;
   cachedPool = indices;
   return indices;
+}
+
+let avatarPresetOverride: AvatarPreset | null = null;
+
+/** Optional runtime override used by Mobile settings when consuming shared avatar visuals. */
+export function setActiveAvatarPresetOverride(preset: AvatarPreset | null): void {
+  avatarPresetOverride = preset;
+}
+
+export function getActiveAvatarPreset(): AvatarPreset {
+  return avatarPresetOverride ?? getUserPreferences().avatarPreset;
 }
 
 export interface MemberVisual {
@@ -56,15 +73,29 @@ export function resolveMemberVisual(
   view: RunView,
   member: Member | undefined,
   isRoot: boolean,
+  presetOverride?: AvatarPreset,
 ): MemberVisual {
+  const preset = presetOverride ?? getActiveAvatarPreset();
   if (isRoot) {
-    const face = DEFAULT_ROOT_FACE;
+    const face =
+      preset === 'claw'
+        ? CLAW_ROOT_FACE
+        : preset === 'minimal'
+          ? MINIMAL_ROOT_FACE
+          : DEFAULT_ROOT_FACE;
     return { face, cls: 'aroot', color: 'var(--y)', dimmed: false };
   }
   const orderIdx = member ? Math.max(0, view.order.indexOf(member.id) - 1) : 0;
-  const pool = shuffledPool(view.runId || 'clawminions');
-  const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
-  const face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
+  let face: string;
+  if (preset === 'claw') {
+    face = CLAW_FACES[orderIdx % CLAW_FACES.length]!;
+  } else if (preset === 'minimal') {
+    face = MINIMAL_CREW_FACE;
+  } else {
+    const pool = shuffledPool(view.runId || 'clawminions', DEFAULT_KAOMOJI_FACES.length);
+    const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
+    face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
+  }
   const active = member?.status === 'running' || member?.status === 'retry';
   const cls = MEMBER_CLASSES[orderIdx % MEMBER_CLASSES.length]!;
   const color = MEMBER_COLORS[orderIdx % MEMBER_COLORS.length]!;

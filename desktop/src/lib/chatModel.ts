@@ -1,5 +1,5 @@
 import { type ConvItem, type RunView, rootId } from '@claw-view';
-import { actorLabel, renderPhrase } from './format';
+import { actorLabel, getActiveWordConfig, renderPhrase } from './format';
 
 export type FeedEntry =
   | { kind: 'item'; item: ConvItem }
@@ -24,6 +24,8 @@ export interface RoomFeedOptions {
   typeFilter?: MessageFilter;
   showTraces?: boolean;
   memberFilter?: string;
+  /** Optional peer-pair spotlight filter (`[memberA, memberB]`) in team chat. */
+  pairFilter?: [string, string] | null;
   searchQuery?: string;
 }
 
@@ -33,12 +35,51 @@ export interface RoomLastPreview {
   kind: ConvItem['kind'];
   fromId?: string;
   toId?: string;
+  hasAttachments?: boolean;
 }
 
 export interface MentionCandidate {
   id: string;
   label: string;
   aliases: string[];
+}
+
+/** Zero-protocol-intrusion frontend quote reply reference. */
+export interface ReplyQuoteRef {
+  seq: number;
+  entryKey?: string;
+  senderId?: string;
+  senderName: string;
+  senderColor?: string;
+  excerpt: string;
+}
+
+const QUOTE_HEADER_RE = /^>\s*\[@([^\]]+?)(?:\s+#(\d+))?\]:\s*(.+?)(?:\r?\n\r?\n|\r?\n(?=>)|$)/;
+
+/** Format a compact leading Markdown quote block for outgoing quoted replies. */
+export function formatOutgoingReplyQuote(reply: ReplyQuoteRef, bodyText: string): string {
+  const cleanExcerpt = reply.excerpt.replace(/\s+/g, ' ').trim().slice(0, 110);
+  const seqTag = reply.seq >= 0 ? ` #${reply.seq}` : '';
+  const header = `> [@${reply.senderName}${seqTag}]: ${cleanExcerpt || '[图片]'}`;
+  return bodyText.trim() ? `${header}\n\n${bodyText}` : header;
+}
+
+/** Parse a leading quote reply header back out of message text for clickable `MessageReply` card rendering. */
+export function parseLeadingReplyQuote(rawText: string): {
+  quote: { senderName: string; seq?: number; excerpt: string } | null;
+  body: string;
+} {
+  if (!rawText.startsWith('> [@')) return { quote: null, body: rawText };
+  const match = QUOTE_HEADER_RE.exec(rawText);
+  if (!match) return { quote: null, body: rawText };
+  const senderName = match[1]!.trim();
+  const seq = match[2] ? Number.parseInt(match[2], 10) : undefined;
+  const excerpt = match[3]!.trim();
+  const body = rawText.slice(match[0].length).replace(/^\r?\n/, '');
+  return {
+    quote: { senderName, ...(Number.isFinite(seq) ? { seq } : {}), excerpt },
+    body,
+  };
 }
 
 /**
@@ -57,6 +98,96 @@ export function memberToRoomId(memberId: string | undefined, rId: string | undef
   if (!memberId || memberId === 'user' || memberId === 'you' || memberId === 'system') return undefined;
   if (memberId === rId) return 'root';
   return `member:${memberId}`;
+}
+
+interface ParsedSendMeta {
+  queued: boolean;
+  recipients: string[];
+  content?: string;
+}
+
+interface ProjectionCache {
+  runId?: string;
+  lastLen: number;
+  lastSeq: number;
+  deduped: ConvItem[];
+  sendMetaBySeq: Map<number, ParsedSendMeta | null>;
+  shellTestCmdBySeq: Map<number, string | null>;
+}
+
+const projectionCacheByView = new WeakMap<RunView, ProjectionCache>();
+const sendMetaByItem = new WeakMap<ConvItem, ParsedSendMeta | null>();
+const shellTestCmdByItem = new WeakMap<ConvItem, string | null>();
+
+function getParsedSendMeta(item: ConvItem): ParsedSendMeta | null {
+  if (item.kind !== 'act' || item.status !== 'done' || !item.from || !['send', 'org.send'].includes(item.toolName ?? '')) {
+    return null;
+  }
+  const cached = sendMetaByItem.get(item);
+  if (cached !== undefined) return cached;
+
+  if (!item.toolArgs && item.sendQueued && item.sendTo?.length) {
+    const meta: ParsedSendMeta = { queued: true, recipients: [...new Set(item.sendTo)] };
+    sendMetaByItem.set(item, meta);
+    return meta;
+  }
+  if (!item.toolArgs) {
+    sendMetaByItem.set(item, null);
+    return null;
+  }
+  try {
+    const args = JSON.parse(item.toolArgs) as { to?: unknown; content?: unknown };
+    const result = JSON.parse(item.toolResult ?? '{}') as { queued?: unknown };
+    if (result.queued !== true || typeof args.content !== 'string') {
+      sendMetaByItem.set(item, null);
+      return null;
+    }
+    const rawTo = typeof args.to === 'string' ? [args.to] : args.to;
+    if (!Array.isArray(rawTo) || !rawTo.length || rawTo.some((to) => typeof to !== 'string' || !to)) {
+      sendMetaByItem.set(item, null);
+      return null;
+    }
+    const meta: ParsedSendMeta = {
+      queued: true,
+      recipients: [...new Set(rawTo as string[])],
+      content: args.content,
+    };
+    sendMetaByItem.set(item, meta);
+    return meta;
+  } catch {
+    sendMetaByItem.set(item, null);
+    return null;
+  }
+}
+
+/** Cached shell test command extractor (parses `toolArgs` at most once per completed ConvItem). */
+export function getCachedTestCommand(item: ConvItem): string | undefined {
+  if (item.kind !== 'act' || item.toolName?.replace(/^workspace\./, '') !== 'shell' || item.exitCode === undefined) {
+    return undefined;
+  }
+  const cached = shellTestCmdByItem.get(item);
+  if (cached !== undefined) return cached ?? undefined;
+  let command = item.toolTarget || item.text;
+  if (item.toolArgs) {
+    try {
+      const args = JSON.parse(item.toolArgs) as { command?: unknown };
+      if (typeof args.command === 'string') command = args.command;
+    } catch { /* fallback to toolTarget */ }
+  }
+  const matched = /\b(test|check|pytest|vitest|jest|playwright)\b/i.test(command) ? command : null;
+  shellTestCmdByItem.set(item, matched);
+  return matched ?? undefined;
+}
+
+/** Pre-collect delivery verification shell items for a given sender before `beforeSeq` without O(N) JSON.parse. */
+export function collectDeliveryChecks(view: RunView, fromId: string | undefined, beforeSeq: number): ConvItem[] {
+  const out: ConvItem[] = [];
+  for (const trace of view.items) {
+    if (trace.seq >= beforeSeq) break;
+    if (fromId && trace.from !== fromId) continue;
+    if (getCachedTestCommand(trace)) out.push(trace);
+  }
+  return out;
 }
 
 /**
@@ -80,51 +211,64 @@ export function dedupeViewItems(items: ConvItem[]): ConvItem[] {
   return out;
 }
 
+/** Fast memoized `dedupeViewItems` keyed on `(RunView, items.length, lastSeq)`. */
+export function getDedupedViewItems(view: RunView): ConvItem[] {
+  const items = view.items;
+  const len = items.length;
+  const lastSeq = len > 0 ? items[len - 1]!.seq : -1;
+  const cached = projectionCacheByView.get(view);
+  if (cached && cached.runId === view.runId && cached.lastLen === len && cached.lastSeq === lastSeq) {
+    return cached.deduped;
+  }
+  const deduped = dedupeViewItems(items);
+  projectionCacheByView.set(view, {
+    runId: view.runId,
+    lastLen: len,
+    lastSeq,
+    deduped,
+    sendMetaBySeq: cached?.sendMetaBySeq ?? new Map(),
+    shellTestCmdBySeq: cached?.shellTestCmdBySeq ?? new Map(),
+  });
+  return deduped;
+}
+
 /** Collapse a successful send only when every recipient has exact visible message evidence.
- * Messages have no call ID, so consume each evidence row once; never infer by time.
+ * Uses WeakMap-memoized tool argument parsing so historical `send` items are never re-parsed on streaming ticks.
  */
 export function redundantSendSeqs(items: ConvItem[], evidence: ConvItem[]): Set<number> {
   const hidden = new Set<number>();
   const available = new Map<string, number[]>();
   const availableByPair = new Map<string, number[]>();
-  const key = (from: string, to: string, text: string) => JSON.stringify([from, to, text]);
-  const pairKey = (from: string, to: string) => JSON.stringify([from, to]);
+  const key = (from: string, to: string, text: string) => `${from}\u0000${to}\u0000${text}`;
+  const pairKey = (from: string, to: string) => `${from}\u0000${to}`;
   for (const item of evidence) {
     if ((item.kind !== 'msg' && item.kind !== 'deliver') || !item.from) continue;
     const to = item.kind === 'deliver' ? 'user' : item.to;
     if (!to) continue;
     const k = key(item.from, to, item.text);
-    const rows = available.get(k) ?? [];
-    rows.push(item.seq);
-    available.set(k, rows);
+    const rows = available.get(k);
+    if (rows) rows.push(item.seq);
+    else available.set(k, [item.seq]);
     const pk = pairKey(item.from, to);
-    const prows = availableByPair.get(pk) ?? [];
-    prows.push(item.seq);
-    availableByPair.set(pk, prows);
+    const prows = availableByPair.get(pk);
+    if (prows) prows.push(item.seq);
+    else availableByPair.set(pk, [item.seq]);
   }
   for (const item of items) {
-    if (item.kind !== 'act' || item.status !== 'done' || !item.from ||
-      !['send', 'org.send'].includes(item.toolName ?? '')) continue;
-    if (!item.toolArgs && item.sendQueued && item.sendTo?.length) {
-      const pkeys = [...new Set(item.sendTo)].map(to => pairKey(item.from!, to));
-      if (pkeys.every(pk => (availableByPair.get(pk)?.length ?? 0) > 0)) {
-        pkeys.forEach(pk => availableByPair.get(pk)!.shift());
+    const meta = getParsedSendMeta(item);
+    if (!meta || !item.from) continue;
+    if (meta.content === undefined) {
+      const pkeys = meta.recipients.map((to) => pairKey(item.from!, to));
+      if (pkeys.every((pk) => (availableByPair.get(pk)?.length ?? 0) > 0)) {
+        pkeys.forEach((pk) => availableByPair.get(pk)!.shift());
         hidden.add(item.seq);
       }
       continue;
     }
-    if (!item.toolArgs) continue;
-    try {
-      const args = JSON.parse(item.toolArgs) as { to?: unknown; content?: unknown };
-      const result = JSON.parse(item.toolResult ?? '{}') as { queued?: unknown };
-      if (result.queued !== true || typeof args.content !== 'string') continue;
-      const recipients = typeof args.to === 'string' ? [args.to] : args.to;
-      if (!Array.isArray(recipients) || !recipients.length || recipients.some(to => typeof to !== 'string' || !to)) continue;
-      const keys = [...new Set(recipients as string[])].map(to => key(item.from!, to, args.content as string));
-      if (!keys.every(k => (available.get(k)?.length ?? 0) > 0)) continue;
-      keys.forEach(k => available.get(k)!.shift());
-      hidden.add(item.seq);
-    } catch { /* Missing or malformed evidence keeps the trace visible. */ }
+    const keys = meta.recipients.map((to) => key(item.from!, to, meta.content!));
+    if (!keys.every((k) => (available.get(k)?.length ?? 0) > 0)) continue;
+    keys.forEach((k) => available.get(k)!.shift());
+    hidden.add(item.seq);
   }
   return hidden;
 }
@@ -135,15 +279,6 @@ const DM_SYS_KEYS = new Set([
   'evt.gateRejected',
 ]);
 
-/**
- * Room membership rules (4-room symmetric IM model):
- * - `dm` (私聊收件箱): ONLY messages between User and ANY agent (`user`, `ask`, `deliver`, `notify`, `msg(to='user')`, plus key run milestones). Never buried by internal peer chatter or tool traces!
- * - `team` (团队群聊): Complete team feed (every message, ask, delivery, milestone, and member trace).
- * - `root` / `member:<id>` (所有成员含领队，完全统一):
- *     1) User <-> Member messages
- *     2) Member <-> Other teammates (including 领队) peer conversations
- *     3) Member's own thinking & tool traces
- */
 export function itemBelongsToRoom(
   item: ConvItem,
   room: string,
@@ -227,10 +362,6 @@ export function getAskerMemberRoomId(view: RunView): string {
   return `member:${askerId}`;
 }
 
-/**
- * Find the most recent alive member who sent a direct message (`msg` to `'user'`, `deliver`,
- * `notify`, or `ask`) to the user in this run. Returns `undefined` if none or retired.
- */
 export function resolveLastDmSenderId(view: RunView): string | undefined {
   for (let i = view.items.length - 1; i >= 0; i--) {
     const item = view.items[i]!;
@@ -250,11 +381,6 @@ export function resolveLastDmSenderId(view: RunView): string | undefined {
   return undefined;
 }
 
-/**
- * Resolve the default `@` target in the "My Messages" (`dm`) inbox room.
- * When `autoFollow` is enabled, prefers the latest live member who messaged the user;
- * otherwise falls back to root (`rId ?? '__root__'`).
- */
 export function resolveDefaultDmTarget(
   view: RunView,
   autoFollow: boolean,
@@ -268,9 +394,6 @@ export function resolveDefaultDmTarget(
   return rId ?? fallbackRoot;
 }
 
-/**
- * Parse a leading `@memberName message...` prefix when the user types `@谁 内容` directly.
- */
 export function parseLeadingMention(
   rawText: string,
   candidates: MentionCandidate[],
@@ -288,10 +411,6 @@ export function parseLeadingMention(
   };
 }
 
-/**
- * Detect if the user is actively typing an `@query` token at the end of input
- * (either at start of input or after whitespace) to open the inline `@mention` autocomplete popup.
- */
 export function extractTrailingMentionQuery(
   rawText: string,
 ): { query: string; startIdx: number } | null {
@@ -302,6 +421,25 @@ export function extractTrailingMentionQuery(
   const atOffset = fullMatch.lastIndexOf('@');
   const startIdx = (match.index ?? 0) + atOffset;
   return { query, startIdx };
+}
+
+/**
+ * Cursor-aware inline trigger detector for `@member` or `#file` anywhere in the textarea
+ * (not just at the very end of the string).
+ */
+export function extractCursorTriggerQuery(
+  rawText: string,
+  cursorIdx: number,
+): { trigger: '@' | '#'; query: string; startIdx: number; endIdx: number } | null {
+  const clamped = Math.max(0, Math.min(rawText.length, cursorIdx));
+  const before = rawText.slice(0, clamped);
+  const match = before.match(/(?:^|\s)([@#])([^\s@#]*)$/);
+  if (!match) return null;
+  const trigger = match[1] as '@' | '#';
+  const query = match[2] ?? '';
+  const triggerOffset = match[0]!.lastIndexOf(trigger);
+  const startIdx = (match.index ?? 0) + triggerOffset;
+  return { trigger, query, startIdx, endIdx: clamped };
 }
 
 function itemMatchesSearch(view: RunView, item: ConvItem, needle: string): boolean {
@@ -324,24 +462,29 @@ function itemMatchesMemberFilter(item: ConvItem, memberFilter: string): boolean 
   return item.from === memberFilter || item.to === memberFilter || item.subjectId === memberFilter;
 }
 
-/**
- * Build the chronological feed entries for a chat room, applying deduplication,
- * room visibility rules, trace toggle, optional member filter, search query,
- * and consecutive `evt.join` pill merging.
- */
+function itemMatchesPairFilter(item: ConvItem, pair: [string, string]): boolean {
+  const [a, b] = pair;
+  const from = item.from ?? (item.kind === 'user' ? 'user' : undefined);
+  const to = item.to ?? (item.kind === 'deliver' || item.kind === 'ask' || item.kind === 'notify' ? 'user' : undefined);
+  return (from === a && to === b) || (from === b && to === a);
+}
+
 export function buildRoomFeed(
   view: RunView,
   room: string,
   options: RoomFeedOptions = {},
 ): FeedEntry[] {
-  const { showTraces = true, memberFilter = '', searchQuery = '', typeFilter = '' } = options;
+  const { showTraces = true, memberFilter = '', pairFilter = null, searchQuery = '', typeFilter = '' } = options;
   const rId = rootId(view);
   const needle = searchQuery.trim().toLowerCase();
-  const deduped = dedupeViewItems(view.items);
+  const deduped = getDedupedViewItems(view);
 
-  const evidence = deduped.filter(item => itemBelongsToRoom(item, room, rId) &&
+  const evidence = deduped.filter((item) =>
+    itemBelongsToRoom(item, room, rId) &&
     (!memberFilter || itemMatchesMemberFilter(item, memberFilter)) &&
-    (!typeFilter || messageCategory(item.kind) === typeFilter));
+    (!pairFilter || itemMatchesPairFilter(item, pairFilter)) &&
+    (!typeFilter || messageCategory(item.kind) === typeFilter),
+  );
   const hiddenSends = redundantSendSeqs(deduped, evidence);
   const filtered: ConvItem[] = [];
   for (const item of deduped) {
@@ -350,11 +493,11 @@ export function buildRoomFeed(
     if (typeFilter && messageCategory(item.kind) !== typeFilter) continue;
     if (!showTraces && (item.kind === 'think' || item.kind === 'act')) continue;
     if (memberFilter && !itemMatchesMemberFilter(item, memberFilter)) continue;
+    if (pairFilter && !itemMatchesPairFilter(item, pairFilter)) continue;
     if (needle && !itemMatchesSearch(view, item, needle)) continue;
     filtered.push(item);
   }
 
-  // Merge consecutive `evt.join` system pills from the same inviter (e.g. spawn_team)
   const entries: FeedEntry[] = [];
   for (const item of filtered) {
     if (item.kind === 'sys' && item.phrase?.k === 'evt.join' && item.subjectId) {
@@ -387,9 +530,6 @@ export function buildRoomFeed(
   return entries;
 }
 
-/**
- * Count unread incoming chat messages in `room` with `seq > seenSeq`.
- */
 export function countRoomUnread(
   view: RunView,
   room: string,
@@ -397,7 +537,7 @@ export function countRoomUnread(
   dedupedItems?: ConvItem[],
 ): number {
   const rId = rootId(view);
-  const items = dedupedItems ?? dedupeViewItems(view.items);
+  const items = dedupedItems ?? getDedupedViewItems(view);
   let count = 0;
   for (const item of items) {
     if (item.seq <= seenSeq) continue;
@@ -408,8 +548,15 @@ export function countRoomUnread(
   return count;
 }
 
+function attachmentFallbackText(count: number): string {
+  const { language } = getActiveWordConfig();
+  if (language === 'en') return count > 1 ? `[Image ×${count}]` : '[Image]';
+  return count > 1 ? `[图片 ×${count}]` : '[图片]';
+}
+
 /**
  * Get the latest chat message preview for a room (for IM-style contact list previews in LeftRail).
+ * Pure-image messages (empty `text` with `attachments`) gracefully preview as `[图片]`.
  */
 export function getRoomLastPreview(
   view: RunView,
@@ -417,7 +564,7 @@ export function getRoomLastPreview(
   dedupedItems?: ConvItem[],
 ): RoomLastPreview | null {
   const rId = rootId(view);
-  const items = dedupedItems ?? dedupeViewItems(view.items);
+  const items = dedupedItems ?? getDedupedViewItems(view);
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!;
     if (
@@ -430,7 +577,12 @@ export function getRoomLastPreview(
       continue;
     }
     if (!itemBelongsToRoom(item, room, rId)) continue;
-    const raw = (item.text || renderPhrase(view, item.phrase)).replace(/\s+/g, ' ').trim();
+    const parsedQuote = parseLeadingReplyQuote(item.text || '');
+    const cleanBody = (parsedQuote.body || renderPhrase(view, item.phrase)).replace(/\s+/g, ' ').trim();
+    const attCount = item.attachments?.length ?? 0;
+    const raw = cleanBody
+      ? (attCount > 0 ? `${attachmentFallbackText(attCount)} ${cleanBody}` : cleanBody)
+      : (attCount > 0 ? attachmentFallbackText(attCount) : '');
     if (!raw) continue;
     return {
       text: raw,
@@ -438,48 +590,46 @@ export function getRoomLastPreview(
       kind: item.kind,
       fromId: item.from,
       toId: item.to,
+      hasAttachments: attCount > 0,
     };
   }
   return null;
 }
 
-/**
- * Format a concise single-line preview string for LeftRail contact list items.
- */
 export function formatRoomPreviewLine(
   view: RunView,
   room: string,
   preview: RoomLastPreview,
 ): string {
   const rId = rootId(view);
+  const you = actorLabel(view, 'user');
   if (room === 'dm') {
     if (preview.kind === 'user') {
       const toLabel = preview.toId && preview.toId !== rId ? `@${actorLabel(view, preview.toId)} ` : '';
-      return `你：${toLabel}${preview.text}`;
+      return `${you}：${toLabel}${preview.text}`;
     }
     return `${actorLabel(view, preview.fromId)}：${preview.text}`;
   }
   if (room === 'team') {
-    const fromLabel = preview.kind === 'user' ? '你' : actorLabel(view, preview.fromId);
-    if (preview.toId && preview.toId !== 'user') {
-      const toLabel = actorLabel(view, preview.toId);
-      return `${fromLabel} → ${toLabel}：${preview.text}`;
-    }
-    if (preview.kind === 'ask' || preview.kind === 'deliver' || preview.kind === 'notify') {
-      return `${fromLabel} → 你：${preview.text}`;
-    }
-    return `${fromLabel}：${preview.text}`;
+    const from = preview.kind === 'user' ? you : actorLabel(view, preview.fromId);
+    const to =
+      preview.kind === 'deliver' || preview.kind === 'ask' || preview.kind === 'notify'
+        ? you
+        : preview.toId
+          ? actorLabel(view, preview.toId)
+          : '';
+    const route = to ? `${from} → ${to}` : from;
+    return `${route}：${preview.text}`;
+  }
+  if (preview.kind === 'user') {
+    return `${you}：${preview.text}`;
   }
   const memberId = resolveRoomMemberId(room, rId);
-  if (memberId) {
-    if (preview.kind === 'user') return `你：${preview.text}`;
+  if (preview.kind === 'msg' && preview.toId && preview.toId !== 'user') {
     if (preview.fromId === memberId) {
-      if (preview.toId && preview.toId !== 'user') {
-        return `→ ${actorLabel(view, preview.toId)}：${preview.text}`;
-      }
-      return preview.text;
+      return `→ ${actorLabel(view, preview.toId)}：${preview.text}`;
     }
-    return `${actorLabel(view, preview.fromId)}：${preview.text}`;
+    return `${actorLabel(view, preview.fromId)} →：${preview.text}`;
   }
   return preview.text;
 }
