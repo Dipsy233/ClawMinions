@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { type RunView, rootId } from '@claw-view';
+import { type AttachmentView, type RunView, rootId } from '@claw-view';
+import { DesktopAttachmentCards } from './AttachmentCards';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { MarkdownText } from './MarkdownText';
@@ -22,6 +23,8 @@ export interface WorkDrawerProps {
   view: RunView;
   tab: DrawerTab;
   touchedFiles: TouchedFileEntry[];
+  activeSessionKey?: string;
+  activeWorkspaceKey?: string;
   selectedFilePath: string;
   fileDiff: FileDiffPayload | null;
   fileDiffLoading: boolean;
@@ -83,6 +86,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
     view,
     tab,
     touchedFiles,
+    activeSessionKey,
+    activeWorkspaceKey,
     selectedFilePath,
     fileDiff,
     fileDiffLoading,
@@ -497,9 +502,37 @@ export function WorkDrawer(props: WorkDrawerProps) {
     const ownerVis = ownerMember
       ? resolveMemberVisual(view, ownerMember, ownerMember.id === rId)
       : null;
+    const runAttachments = (() => {
+      const seen = new Set<string>();
+      const list: AttachmentView[] = [];
+      for (const it of view.items) {
+        if (!it.attachments) continue;
+        for (const att of it.attachments) {
+          if (!seen.has(att.uri)) {
+            seen.add(att.uri);
+            list.push(att);
+          }
+        }
+      }
+      return list;
+    })();
+    const attachmentRouting = (activeSessionKey || activeWorkspaceKey)
+      ? {
+          ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
+          ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
+        }
+      : undefined;
 
     return (
       <div className="scroll sheet">
+        {runAttachments.length > 0 && (
+          <div className="drawer-att-section">
+            <div className="d mono" style={{ fontSize: 11.5, marginBottom: 6 }}>
+              会话图片附件 ({runAttachments.length})
+            </div>
+            <DesktopAttachmentCards attachments={runAttachments} routing={attachmentRouting} />
+          </div>
+        )}
         {touchedFiles.length === 0 ? (
           <div className="d mono" style={{ fontSize: 12 }}>
             当前工作区尚无文件变更记录。

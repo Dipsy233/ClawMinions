@@ -3,6 +3,7 @@ import { graphemeWidth, splitGraphemes } from './width.js';
 export type KeyEvent =
   | { kind: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end' | 'tab' | 'shiftTab' | 'enter' | 'newline' | 'backspace' | 'delete' | 'escape' }
   | { kind: 'ctrl'; key: string }
+  | { kind: 'alt'; key: string }
   | { kind: 'text'; text: string; pasted?: boolean };
 
 const PASTE_START = '\x1b[200~';
@@ -82,6 +83,7 @@ export class KeyParser {
         if (seq.startsWith('\x1b[6~')) { out.push({ kind: 'pageDown' }); i += 4; continue; }
         if (seq.startsWith('\x1b[3~')) { out.push({ kind: 'delete' }); i += 4; continue; }
         if (seq.startsWith('\x1b[Z')) { out.push({ kind: 'shiftTab' }); i += 3; continue; }
+        if (seq.length >= 2 && (seq[1] === 'v' || seq[1] === 'V')) { out.push({ kind: 'alt', key: 'v' }); i += 2; continue; }
         const csi = seq.match(/^\x1b\[[0-9;?]*[A-Za-z~u]/);
         if (csi) { i += csi[0].length; continue; }
         out.push({ kind: 'escape' });

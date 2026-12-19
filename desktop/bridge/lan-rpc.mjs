@@ -90,7 +90,7 @@ export function createLanRpcDispatcher({
       throw Object.assign(new Error('Workspace overrides are forbidden'), { code: 'FORBIDDEN_PARAM', status: 400 });
     }
     if (method === 'startGoal' || method === 'startNewSession') {
-      if (Object.keys(params).some((key) => key !== 'goal' && key !== 'detached' && key !== 'workspaceKey')) {
+      if (Object.keys(params).some((key) => key !== 'goal' && key !== 'detached' && key !== 'workspaceKey' && key !== 'attachments')) {
         throw Object.assign(new Error('Unsupported session parameters'), { code: 'INVALID_PARAMS', status: 400 });
       }
       if (params.workspaceKey !== undefined) {

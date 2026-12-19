@@ -1,4 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { sameAttachments, type AttachmentView } from '@claw-view';
+import type { SessionRoutingOptions } from '../lib/transport';
+import { DesktopAttachmentCards } from './AttachmentCards';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { useEntryExpansion } from './chat/FeedEntry';
@@ -21,6 +24,10 @@ export interface ChatBubbleProps {
   badge?: string;
   /** Raw text used for Markdown rendering (when children not passed) and Copy action */
   text: string;
+  /** Optional image attachments carried as lazy metadata refs */
+  attachments?: AttachmentView[];
+  /** Routing context for resolving attachment thumbnails in multi-workspace sessions */
+  attachmentRouting?: SessionRoutingOptions;
   /** Optional custom content (e.g. text + inline action button); if omitted, renders trimmed MarkdownText */
   children?: React.ReactNode;
   evidence?: React.ReactNode;
@@ -112,6 +119,8 @@ const ChatBubbleImpl = function ChatBubble({
   variant = 'default',
   badge,
   text,
+  attachments,
+  attachmentRouting,
   children,
   evidence,
   animatePop = false,
@@ -202,7 +211,14 @@ const ChatBubbleImpl = function ChatBubble({
               style={isClamped ? { maxHeight: `${clampHeight}px` } : undefined}
               onFocus={isClamped ? () => setExpanded(true) : undefined}
             >
-              {children ?? (isUser ? <div className="chat-plain">{cleanedText}</div> : <MarkdownText text={cleanedText} />)}
+              {children ?? (
+                cleanedText ? (
+                  isUser ? <div className="chat-plain">{cleanedText}</div> : <MarkdownText text={cleanedText} />
+                ) : null
+              )}
+              {attachments && attachments.length > 0 && (
+                <DesktopAttachmentCards attachments={attachments} routing={attachmentRouting} />
+              )}
             </div>
             {overflows && (
               <button
@@ -274,6 +290,8 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.variant === next.variant &&
   prev.badge === next.badge &&
   prev.text === next.text &&
+  sameAttachments(prev.attachments, next.attachments) &&
+  prev.attachmentRouting?.workspaceKey === next.attachmentRouting?.workspaceKey &&
   prev.compact === next.compact &&
   prev.grouped === next.grouped &&
   prev.animatePop === next.animatePop &&

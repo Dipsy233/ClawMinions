@@ -16,6 +16,41 @@ import {
 // 2. Anthropic Messages (`/v1/messages`)
 // ============================================================================
 
+export const ANTHROPIC_MAX_BASE64_BYTES = Math.floor(4.5 * 1024 * 1024);
+
+function serializeAnthropicPart(part: ChatContentPart): JsonObject | undefined {
+  if (part.type === 'text') {
+    return part.text ? { type: 'text', text: part.text } : undefined;
+  }
+  if (part.type === 'image_ref') {
+    return { type: 'text', text: `[Unresolved image reference: ${part.ref.uri}]` };
+  }
+  const parsed = parseDataUrl(part.image_url.url);
+  if (parsed) {
+    if (parsed.data.length > ANTHROPIC_MAX_BASE64_BYTES) {
+      throw new ModelRequestError(
+        `Anthropic image base64 payload (${parsed.data.length} bytes) exceeds the safe ${ANTHROPIC_MAX_BASE64_BYTES}-byte ceiling (~5 MiB wire limit). Resize or compress the image before reading it.`,
+        400,
+        false,
+        1,
+        undefined,
+        undefined,
+        undefined,
+        'image_too_large',
+        'upstream',
+      );
+    }
+    return {
+      type: 'image',
+      source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data },
+    };
+  }
+  return {
+    type: 'image',
+    source: { type: 'url', url: part.image_url.url },
+  };
+}
+
 export function sanitizeAnthropicToolId(id: string): string {
   const cleaned = id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
   return cleaned || 'toolu_call';
@@ -94,22 +129,8 @@ export function buildAnthropicMessagesBody(
       const blocks: JsonObject[] = [];
       if (msg.contentParts?.length) {
         for (const part of msg.contentParts) {
-          if (part.type === 'text') {
-            if (part.text) blocks.push({ type: 'text', text: part.text });
-          } else {
-            const parsed = parseDataUrl(part.image_url.url);
-            if (parsed) {
-              blocks.push({
-                type: 'image',
-                source: { type: 'base64', media_type: parsed.mimeType, data: parsed.data },
-              });
-            } else {
-              blocks.push({
-                type: 'image',
-                source: { type: 'url', url: part.image_url.url },
-              });
-            }
-          }
+          const serialized = serializeAnthropicPart(part);
+          if (serialized) blocks.push(serialized);
         }
       } else {
         blocks.push({ type: 'text', text: msg.content && msg.content.length > 0 ? msg.content : ' ' });
@@ -148,10 +169,21 @@ export function buildAnthropicMessagesBody(
       continue;
     }
     if (msg.role === 'tool') {
+      const isError = isObject(msg.providerData) && msg.providerData.isError === true;
+      let toolContent: string | JsonObject[] = msg.content ?? '';
+      if (!isError && msg.contentParts?.length && msg.contentParts.some(p => p.type !== 'text')) {
+        const blocks: JsonObject[] = [];
+        for (const part of msg.contentParts) {
+          const serialized = serializeAnthropicPart(part);
+          if (serialized) blocks.push(serialized);
+        }
+        if (blocks.length) toolContent = blocks;
+      }
       appendMessage('user', [{
         type: 'tool_result',
         tool_use_id: sanitizeAnthropicToolId(msg.toolCallId ?? 'toolu_call'),
-        content: msg.content ?? '',
+        ...(isError ? { is_error: true } : {}),
+        content: toolContent,
       }]);
     }
   }

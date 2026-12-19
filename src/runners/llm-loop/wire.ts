@@ -1,4 +1,4 @@
-import type { ChatMessage, JsonObject, ToolCall } from '../../core/types/index.js';
+import type { ChatContentPart, ChatMessage, JsonObject, ToolCall } from '../../core/types/index.js';
 
 export const MAX_TOOL_RESULT_CHARACTERS = 32_000;
 
@@ -6,6 +6,7 @@ export const WIRE_FOLD_THRESHOLD_CHARS = 200_000;
 export const WIRE_FOLD_KEEP_RECENT = 6;
 export const WIRE_FOLD_STRIDE = 16;
 export const WIRE_FOLD_MIN_TOOL_CHARS = 1_200;
+export const WIRE_MAX_ACTIVE_IMAGES = 6;
 export const asciiCompare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 export const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
 export function shortCacheKey(input: string): string {
@@ -183,6 +184,34 @@ export function messageWireChars(message: ChatMessage): number {
   return chars;
 }
 
+function isMediaPart(part: ChatContentPart): boolean {
+  return part.type === 'image_ref' || part.type === 'image_url';
+}
+
+function degradedMediaText(part: ChatContentPart): string {
+  if (part.type === 'image_ref') {
+    const dims = part.ref.width !== undefined && part.ref.height !== undefined
+      ? ` (${part.ref.width}x${part.ref.height})`
+      : '';
+    return `[Previously inspected image: ${part.ref.uri}${dims}; call read("${part.ref.uri}") to view again]`;
+  }
+  if (part.type === 'image_url') {
+    return '[Previously inspected image folded; call read to view again]';
+  }
+  return part.text;
+}
+
+function foldMessageMedia(message: ChatMessage, keepIndices?: ReadonlySet<number>): ChatMessage {
+  if (!message.contentParts?.length) return message;
+  let changed = false;
+  const contentParts = message.contentParts.map((part, idx) => {
+    if (!isMediaPart(part) || keepIndices?.has(idx)) return part;
+    changed = true;
+    return { type: 'text' as const, text: degradedMediaText(part) };
+  });
+  return changed ? { ...message, contentParts } : message;
+}
+
 export function foldToolCallArguments(call: ToolCall): ToolCall {
   if (call.arguments.length <= WIRE_FOLD_MIN_TOOL_CHARS) return call;
   let parsed: unknown;
@@ -238,53 +267,97 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
   const serialized = JSON.stringify(folded);
   return serialized.length + 120 < call.arguments.length ? { ...call, arguments: serialized } : call;
 }
-
-/** Deterministic wire-only folding of old bulky tool outputs and write/spawn arguments in fixed stride blocks so consecutive steps keep an identical KV cache prefix. */
+/** Deterministic wire-only folding of old bulky tool outputs, write/spawn arguments, and active media window so consecutive steps keep an identical KV cache prefix. */
 export function compactWireHistory(
   history: ChatMessage[],
   threshold = WIRE_FOLD_THRESHOLD_CHARS,
-  options: { keepRecent?: number; aggressive?: boolean } = {},
+  options: { keepRecent?: number; aggressive?: boolean; maxActiveImages?: number } = {},
 ): ChatMessage[] {
   const keepRecent = options.keepRecent ?? WIRE_FOLD_KEEP_RECENT;
   const aggressive = options.aggressive === true;
+  const maxActiveImages = options.maxActiveImages ?? (aggressive ? 2 : WIRE_MAX_ACTIVE_IMAGES);
   let totalChars = 0;
-  for (const m of history) totalChars += messageWireChars(m);
-  if ((!aggressive && totalChars <= threshold) || history.length <= keepRecent) return history;
-  const rawCutoff = history.length - keepRecent;
-  const cutoff = aggressive
-    ? rawCutoff
-    : rawCutoff >= WIRE_FOLD_STRIDE
-      ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
-      : rawCutoff >= 6
-        ? 6
-        : rawCutoff >= 3
-          ? 3
-          : rawCutoff;
-  return history.map((m, index) => {
-    if (index >= cutoff) return m;
-    if (m.role === 'tool' && m.content && m.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
-      const omitted = m.content.length - 700;
-      return {
-        ...m,
-        content: `${m.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; pass force:true to re-read if needed ...]\n${m.content.slice(-300)}`,
-      };
+  let totalImages = 0;
+  for (const m of history) {
+    totalChars += messageWireChars(m);
+    if (m.contentParts?.length) {
+      for (const part of m.contentParts) if (isMediaPart(part)) totalImages++;
     }
-    if (aggressive && m.role === 'user' && m.source && m.source.from !== 'user' && index > 0 && m.content && m.content.length > 2_400 && !m.contentParts?.length) {
-      const omitted = m.content.length - 1_000;
-      return {
-        ...m,
-        content: `${m.content.slice(0, 600)}\n[... ${omitted} chars of earlier message folded to fit context window ...]\n${m.content.slice(-400)}`,
-      };
+  }
+  const shouldFoldText = (aggressive || totalChars > threshold) && history.length > keepRecent;
+  const shouldFoldImages = totalImages > maxActiveImages;
+  if (!shouldFoldText && !shouldFoldImages) return history;
+
+  let folded = history;
+  if (shouldFoldText) {
+    const rawCutoff = history.length - keepRecent;
+    const cutoff = aggressive
+      ? rawCutoff
+      : rawCutoff >= WIRE_FOLD_STRIDE
+        ? Math.floor(rawCutoff / WIRE_FOLD_STRIDE) * WIRE_FOLD_STRIDE
+        : rawCutoff >= 6
+          ? 6
+          : rawCutoff >= 3
+            ? 3
+            : rawCutoff;
+    folded = history.map((m, index) => {
+      if (index >= cutoff) return m;
+      let current = m;
+      if (current.contentParts?.some(isMediaPart)) {
+        current = foldMessageMedia(current);
+      }
+      if (current.role === 'tool' && current.content && current.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
+        const omitted = current.content.length - 700;
+        return {
+          ...current,
+          content: `${current.content.slice(0, 400)}\n[... ${omitted} chars of earlier tool output folded; pass force:true to re-read if needed ...]\n${current.content.slice(-300)}`,
+        };
+      }
+      if (aggressive && current.role === 'user' && current.source && current.source.from !== 'user' && index > 0 && current.content && current.content.length > 2_400 && !current.contentParts?.length) {
+        const omitted = current.content.length - 1_000;
+        return {
+          ...current,
+          content: `${current.content.slice(0, 600)}\n[... ${omitted} chars of earlier message folded to fit context window ...]\n${current.content.slice(-400)}`,
+        };
+      }
+      if (current.role === 'assistant' && current.toolCalls?.some(c => c.arguments.length > WIRE_FOLD_MIN_TOOL_CHARS)) {
+        let changed = false;
+        const nextCalls = current.toolCalls.map(c => {
+          const next = foldToolCallArguments(c);
+          if (next !== c) changed = true;
+          return next;
+        });
+        return changed ? { ...current, toolCalls: nextCalls } : current;
+      }
+      return current;
+    });
+  }
+
+  let activeImages = 0;
+  for (const m of folded) {
+    if (m.contentParts?.length) {
+      for (const part of m.contentParts) if (isMediaPart(part)) activeImages++;
     }
-    if (m.role === 'assistant' && m.toolCalls?.some(c => c.arguments.length > WIRE_FOLD_MIN_TOOL_CHARS)) {
-      let changed = false;
-      const nextCalls = m.toolCalls.map(c => {
-        const next = foldToolCallArguments(c);
-        if (next !== c) changed = true;
-        return next;
-      });
-      return changed ? { ...m, toolCalls: nextCalls } : m;
+  }
+  if (activeImages <= maxActiveImages) return folded;
+
+  const retainedByMsg = new Map<number, Set<number>>();
+  let kept = 0;
+  for (let i = folded.length - 1; i >= 0 && kept < maxActiveImages; i--) {
+    const parts = folded[i]!.contentParts;
+    if (!parts?.length) continue;
+    for (let j = parts.length - 1; j >= 0 && kept < maxActiveImages; j--) {
+      if (isMediaPart(parts[j]!)) {
+        let set = retainedByMsg.get(i);
+        if (!set) {
+          set = new Set<number>();
+          retainedByMsg.set(i, set);
+        }
+        set.add(j);
+        kept++;
+      }
     }
-    return m;
-  });
+  }
+
+  return folded.map((m, i) => (m.contentParts?.some(isMediaPart) ? foldMessageMedia(m, retainedByMsg.get(i)) : m));
 }

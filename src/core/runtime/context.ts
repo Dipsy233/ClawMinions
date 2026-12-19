@@ -2,6 +2,7 @@ import type { CapabilityRegistry } from '../capability/index.js';
 import type { Mailboxes } from '../mailbox/index.js';
 import type {
   AcceptanceGate,
+  AttachmentRef,
   JsonObject,
   Message,
   Minion,
@@ -56,7 +57,7 @@ export interface RuntimeContext {
   tokensExhausted: boolean;
   tokenWarned: boolean;
   lastRequestTokens: number;
-  userMessages: Array<{ id: string; from: string; content: string; timestamp: string }>;
+  userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }>;
   driving?: Promise<RuntimeResult>;
   wakeup?: () => void;
   readonly persistence: Promise<void>;
@@ -102,7 +103,7 @@ export interface RuntimeContext {
   settleWaiter(waiter: Actor, fallbackDetail?: string): void;
   emitWait(actor: Actor, pending: string[]): void;
   notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void;
-  enqueue(from: string, to: string, content: string, metadata?: JsonObject): Message;
+  enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message;
   deadLetter(message: Message, reason: string): void;
   addUsage(id: string, usage: Usage): void;
   budgetTokens(): number;

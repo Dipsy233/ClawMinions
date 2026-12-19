@@ -1,6 +1,6 @@
 import { stderr, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
-import type { JsonObject, RuntimeResult } from '../core/types/index.js';
+import type { AttachmentRef, JsonObject, RuntimeResult } from '../core/types/index.js';
 import { formatSkillUserPrompt } from '../capabilities/skills/index.js';
 import { loadPrimeInstructions } from './prompt.js';
 import type { ResourceCoordinator } from './resource-coordinator.js';
@@ -9,6 +9,7 @@ import { formatRunSummary } from './summary.js';
 
 export interface RunHeadlessOptions {
   goal: string;
+  initialAttachments?: AttachmentRef[];
   hydratedState?: JsonObject;
   resumedFromRunId?: string;
   resumedDirectory?: string;
@@ -32,6 +33,7 @@ export interface RunHeadlessOptions {
 export async function runHeadlessCli(options: RunHeadlessOptions): Promise<number> {
   const {
     goal,
+    initialAttachments,
     hydratedState,
     resumedFromRunId,
     resumedDirectory,
@@ -60,7 +62,7 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
     let result: RuntimeResult;
     if (hydratedState) {
       let resumeInput: string | undefined = goal || undefined;
-      if (hydratedState.status === 'waiting' && !resumeInput) {
+      if (hydratedState.status === 'waiting' && !resumeInput && !initialAttachments?.length) {
         if (!isInteractive) {
           throw new Error('Resuming a waiting run requires an answer argument in non-interactive mode');
         }
@@ -74,9 +76,10 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
           ? { maxTurns: resources.activeLimitsConfig.limits.maxTurns }
           : {}),
         resumedFrom: resumedFromRunId,
+        ...(initialAttachments?.length ? { attachments: initialAttachments } : {}),
       });
     } else {
-      let effectiveGoal = goal;
+      let effectiveGoal = goal || (initialAttachments?.length ? '[Attached image]' : '');
       const skillPrefix = /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(goal);
       if (skillPrefix) {
         const [, sName, sTask] = skillPrefix;
@@ -93,7 +96,7 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
         model: resources.config.defaultModel,
         capabilities: initialGrants,
         initialMessage: effectiveGoal,
-      });
+      }, initialAttachments?.length ? { attachments: initialAttachments } : undefined);
       result = await activeRuntime.run();
     }
 

@@ -25,11 +25,12 @@ export interface ParsedCliArgs {
   checkOnly: boolean;
   force: boolean;
   pluginPaths: string[];
+  attachPaths: string[];
   positional: string[];
 }
 
 const VALUE_OPTIONS = new Set([
-  '--config', '--model', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin',
+  '--config', '--model', '--workspace', '--snapshot', '--max-tokens', '--log', '--html', '--plugin', '--attach',
   '--skin', '--avatar', '--speed', '--dump',
 ]);
 
@@ -55,6 +56,7 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
     checkOnly: false,
     force: false,
     pluginPaths: [],
+    attachPaths: [],
     positional: [],
   };
   let optionsEnded = false;
@@ -101,6 +103,7 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
         case '--log': parsed.logPathOverride = resolve(value); break;
         case '--html': parsed.htmlPath = resolve(value); break;
         case '--plugin': parsed.pluginPaths.push(value); break;
+        case '--attach': parsed.attachPaths.push(value); break;
         case '--skin': parsed.skinArg = value.trim(); break;
         case '--avatar': parsed.avatarOverride = value.trim(); break;
         case '--speed': parsed.watchSpeed = Math.max(0.1, Number(value) || 1); break;

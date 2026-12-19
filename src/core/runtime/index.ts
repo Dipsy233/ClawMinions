@@ -25,8 +25,9 @@ import {
 } from './wait-coordinator.js';
 import { MAX_REPLY_CHARS, clipWithNotice, isWaitingOnPeers } from './waiting.js';
 import type {
-  AcceptanceGate, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeContinueOverrides,
-  RuntimeEvent, RuntimeLimits, RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
+  AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeContinueOverrides,
+  RuntimeEvent, RuntimeLimits, RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, RuntimeStartOptions,
+  SpawnOptions, SpawnTeamOptions, Usage, WaitMode,
 } from '../types/index.js';
 
 export { USER_CONTACT_ID } from './actor.js';
@@ -63,7 +64,7 @@ export class Runtime implements RuntimePort {
   private question?: string;
   private askingActor?: string;
   private readonly askingActors: string[] = [];
-  private userMessages: Array<{ id: string; from: string; content: string; timestamp: string }> = [];
+  private userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }> = [];
   private lastUserResponder?: string;
   private readonly gatesByOwner = new Map<string, AcceptanceGate>();
   private goal?: string;
@@ -160,7 +161,7 @@ export class Runtime implements RuntimePort {
   list(): Minion[] { return [...this.actors.values()].map(actor => this.view(actor)); }
   get(id: string): Minion { return this.view(this.actor(id)); }
 
-  async start(spec: MinionSpec): Promise<Minion> {
+  async start(spec: MinionSpec, options?: RuntimeStartOptions): Promise<Minion> {
     if (this.root) throw new Error('Runtime has already started');
     this.assertRunning();
     const expanded = { ...spec, name: spec.name.trim(), capabilities: this.registry.expandGrants(spec.capabilities) };
@@ -170,6 +171,7 @@ export class Runtime implements RuntimePort {
     this.root = actor.minion.id;
     this.mail.connect(this.root, USER_CONTACT_ID);
     const goalText = expanded.initialMessage ?? 'Begin the task described in your instructions.';
+    const startAttachments = options?.attachments?.length ? structuredClone(options.attachments) : undefined;
     this.goal = goalText;
     this.emit({
       type: 'runtime.start',
@@ -179,6 +181,7 @@ export class Runtime implements RuntimePort {
         limits: { ...this.limits },
         workspace: this.options.workspace,
         ...(this.options.availableSkills?.length ? { skills: this.options.availableSkills.map(s => s.name) } : {}),
+        ...(startAttachments ? { attachments: startAttachments } : {}),
       },
     });
     this.emit({
@@ -187,7 +190,7 @@ export class Runtime implements RuntimePort {
       model: actor.minion.model,
       data: this.buildSpawnData(actor, null, undefined, { ...expanded, initialMessage: goalText }, []),
     });
-    this.enqueue('user', this.root, goalText);
+    this.enqueue('user', this.root, goalText, undefined, startAttachments);
     this.changed();
     await this.persistence;
     return this.view(actor);
@@ -213,11 +216,11 @@ export class Runtime implements RuntimePort {
     connectMembers(this.ctx(), actorId, leftId, rightId);
   }
 
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
     this.sendMany(fromId, [toId], content, metadata, options);
   }
 
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
     const sender = this.authorize(fromId, 'send');
     if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
 
@@ -250,23 +253,43 @@ export class Runtime implements RuntimePort {
     this.changed();
   }
 
-  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
+    const attachments = options?.attachments?.length ? structuredClone(options.attachments) : undefined;
     if (toId === USER_CONTACT_ID) {
       const messageId = `message-${this.nextMessage++}`;
       const timestamp = new Date().toISOString();
-      this.userMessages.push({ id: messageId, from: sender.minion.id, content, timestamp });
+      this.userMessages.push({
+        id: messageId,
+        from: sender.minion.id,
+        content,
+        timestamp,
+        ...(attachments ? { attachments } : {}),
+      });
       this.lastUserResponder = sender.minion.id;
       this.output = content;
       const touched = this.formatIncrementalTouched(sender.minion.id, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
         minionId: sender.minion.id,
-        data: { to: USER_CONTACT_ID, messageId, content, ...(touched ? { touchedFiles: touched } : {}), ...(metadata ? { metadata } : {}) },
+        data: {
+          to: USER_CONTACT_ID,
+          messageId,
+          content,
+          ...(touched ? { touchedFiles: touched } : {}),
+          ...(metadata ? { metadata } : {}),
+          ...(attachments ? { attachments } : {}),
+        },
       });
       this.emit({
         type: 'user.message',
         minionId: sender.minion.id,
-        data: { messageId, content, ...(touched ? { touchedFiles: touched } : {}), ...(metadata ? { metadata } : {}) },
+        data: {
+          messageId,
+          content,
+          ...(touched ? { touchedFiles: touched } : {}),
+          ...(metadata ? { metadata } : {}),
+          ...(attachments ? { attachments } : {}),
+        },
       });
       if (options?.yield === true) {
         sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
@@ -286,7 +309,7 @@ export class Runtime implements RuntimePort {
     }
     const awaitingSender = Boolean(recipient.waitingFor?.has(sender.minion.id));
     if (awaitingSender) sender.sentInWake?.add(resolvedTo);
-    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata);
+    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, attachments);
     // Direct sends from an already idle member represent a completed report. Running
     // members settle waiters later from executeActorWake after their wake ends.
     if (awaitingSender && sender.minion.status === 'idle' && !sender.suspended) {
@@ -418,9 +441,12 @@ export class Runtime implements RuntimePort {
       if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 0) throw new Error('maxTurns must be a nonnegative integer (0 = unlimited)');
       this.limits.maxTurns = overrides.maxTurns;
     }
+    const continueAttachments = overrides.attachments?.length ? structuredClone(overrides.attachments) : undefined;
     const previousPhase = this.phase;
     if (previousPhase === 'completed') {
-      if (!input?.trim()) throw new Error('Continuing a completed run requires a follow-up user instruction');
+      if (!input?.trim() && !continueAttachments?.length) {
+        throw new Error('Continuing a completed run requires a follow-up user instruction');
+      }
       this.usage.inputTokens = 0;
       this.usage.outputTokens = 0;
       this.usage.totalTokens = 0;
@@ -445,9 +471,9 @@ export class Runtime implements RuntimePort {
       throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns (or 0 for unlimited) to resume`);
     }
     if (previousPhase === 'waiting') {
-      if (!input?.trim()) throw new Error('Resuming a waiting run requires a user answer');
+      if (!input?.trim() && !continueAttachments?.length) throw new Error('Resuming a waiting run requires a user answer');
       this.emit({ type: 'runtime.resume', minionId: this.askingActor ?? this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
-      return this.resume(input);
+      return this.resume(input?.trim() || '[Attached image]', continueAttachments);
     }
     this.phase = 'running';
     this.output = undefined;
@@ -455,7 +481,7 @@ export class Runtime implements RuntimePort {
     this.deadlockWakeups = 0;
     if (previousPhase === 'completed') this.userMessages = [];
     this.notifiedFailureKeys.clear();
-    const trimmedInput = input?.trim();
+    const trimmedInput = input?.trim() || (continueAttachments?.length ? '[Attached image]' : undefined);
     if (trimmedInput) this.goal = trimmedInput;
     const replyTarget = explicitTarget ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
       ? this.lastUserResponder
@@ -467,12 +493,13 @@ export class Runtime implements RuntimePort {
         ...(trimmedInput ? { goal: trimmedInput } : (this.goal ? { goal: this.goal } : {})),
         limits: { ...this.limits },
         ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}),
+        ...(continueAttachments ? { attachments: continueAttachments } : {}),
         continuedFromPhase: previousPhase,
       },
     });
     const hasPending = [...this.actors.values()].some(actor => actor.minion.status !== 'retired' && !actor.suspended && this.mail.pending(actor.minion.id) > 0);
     if (trimmedInput) {
-      this.enqueue('user', replyTarget, trimmedInput);
+      this.enqueue('user', replyTarget, trimmedInput, undefined, continueAttachments);
     } else if (explicitTarget !== undefined || !hasPending) {
       this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
     }
@@ -485,12 +512,16 @@ export class Runtime implements RuntimePort {
   }
 
   /** Queue a non-preemptive user note to a live minion (defaults to rootId) without aborting in-flight turns. */
-  sendFromUser(content: string, targetId = this.root): Message {
+  sendFromUser(content: string, targetId = this.root, attachments?: AttachmentRef[]): Message {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.phase !== 'running') throw new Error(`Cannot send live user note while runtime is ${this.phase}; use resume or continueRun`);
-    if (typeof content !== 'string' || !content.trim()) throw new Error('Message content must not be empty');
+    const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
+    const textContent = typeof content === 'string' && content.trim()
+      ? content
+      : (clonedAttachments?.length ? '[Attached image]' : '');
+    if (!textContent) throw new Error('Message content must not be empty');
     const resolvedTarget = this.liveActor(targetId).minion.id;
-    const msg = this.enqueue('user', resolvedTarget, content);
+    const msg = this.enqueue('user', resolvedTarget, textContent, undefined, clonedAttachments);
     this.changed();
     return msg;
   }
@@ -501,7 +532,7 @@ export class Runtime implements RuntimePort {
     return this.driving;
   }
   /** Answer a pending user question and continue from the preserved actor histories and mailboxes. */
-  async resume(content: string): Promise<RuntimeResult> {
+  async resume(content: string, attachments?: AttachmentRef[]): Promise<RuntimeResult> {
     if (this.phase !== 'waiting' || (!this.askingActor && !this.askingActors.length)) {
       throw new Error('Runtime is not waiting for user input');
     }
@@ -514,6 +545,7 @@ export class Runtime implements RuntimePort {
     if (!recipients.length) this.liveActor(rawRecipients[0]!);
     const primaryRecipient = recipients[0]!;
     const recipientSet = new Set(recipients);
+    const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
     this.phase = 'running';
     this.question = undefined;
     this.askingActor = undefined;
@@ -521,7 +553,7 @@ export class Runtime implements RuntimePort {
     this.deadlockWakeups = 0;
     const resumedPeers = [...this.interrupted];
     for (const targetId of recipients) {
-      this.enqueue('user', targetId, content);
+      this.enqueue('user', targetId, content, undefined, clonedAttachments);
     }
     for (const id of this.interrupted) {
       const actor = this.actors.get(id);
@@ -536,6 +568,7 @@ export class Runtime implements RuntimePort {
       data: {
         answer: content,
         ...(recipients.length > 1 ? { recipients } : {}),
+        ...(clonedAttachments ? { attachments: clonedAttachments } : {}),
         resumedPeers,
       },
     });
@@ -831,7 +864,7 @@ export class Runtime implements RuntimePort {
     }
     return this.root;
   }
-  private enqueue(from: string, to: string, content: string, metadata?: JsonObject): Message {
+  private enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message {
     if (typeof content !== 'string') throw new Error('Message content must be a string');
     const actor = this.liveActor(to);
     // A user-initiated direct message establishes the return path for this recipient only.
@@ -839,7 +872,16 @@ export class Runtime implements RuntimePort {
       this.mail.connect(to, USER_CONTACT_ID);
       this.emit({ type: 'mailbox.connect', minionId: to, data: { leftId: to, rightId: USER_CONTACT_ID } });
     }
-    const message: Message = { id: `message-${this.nextMessage++}`, from, to, content, metadata, timestamp: new Date().toISOString() };
+    const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
+    const message: Message = {
+      id: `message-${this.nextMessage++}`,
+      from,
+      to,
+      content,
+      metadata,
+      ...(clonedAttachments ? { attachments: clonedAttachments } : {}),
+      timestamp: new Date().toISOString(),
+    };
     this.mail.enqueue(message);
     // A new message is the explicit signal that ends a failure/user-pause suspension.
     actor.suspended = false;
@@ -856,7 +898,15 @@ export class Runtime implements RuntimePort {
     this.emit({
       type: 'mailbox.send',
       minionId: from,
-      data: { to, messageId: message.id, content, metadata, recipientStatus: actor.minion.status, pending: this.mail.pending(to) },
+      data: {
+        to,
+        messageId: message.id,
+        content,
+        metadata,
+        ...(clonedAttachments ? { attachments: clonedAttachments } : {}),
+        recipientStatus: actor.minion.status,
+        pending: this.mail.pending(to),
+      },
     });
     this.wakeup?.();
     return message;

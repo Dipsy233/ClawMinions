@@ -22,6 +22,12 @@ import {
   slimStateForUi,
 } from './lan-projector.mjs';
 import { sanitizeProfileId, fetchRemoteModels } from './remote-models.mjs';
+import {
+  resolveWorkspaceAttachmentFileInfo,
+  sanitizeAttachmentRefs,
+  stageWorkspaceAttachmentBytes,
+  stageWorkspaceAttachmentPath,
+} from './attachments.mjs';
 
 export function createBridgeRpcHandler({
   bridge,
@@ -277,20 +283,27 @@ export function createBridgeRpcHandler({
         }
         case 'startGoal': {
           if (!bridge.startGoal) throw new Error('startGoal unavailable');
-          if (typeof params.goal !== 'string' || !params.goal.trim() || params.goal.length > 20000) {
+          const attachments = sanitizeAttachmentRefs(params.attachments);
+          const rawGoal = typeof params.goal === 'string' ? params.goal.trim() : '';
+          if ((!rawGoal && !attachments?.length) || (typeof params.goal === 'string' && params.goal.length > 20000)) {
             throw new Error('Invalid goal');
           }
+          const effectiveGoal = rawGoal || '[Attached image]';
           const detached = remote || params.detached === true;
           if (isHostMode) {
-            result = await bridge.startGoal(params.goal.trim(), {
+            result = await bridge.startGoal(effectiveGoal, {
               detached,
               remote,
+              ...(attachments ? { attachments } : {}),
               workspaceKey: typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
               workspace: !remote && typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : undefined,
               allowUnregisteredPath: !remote,
             });
           } else {
-            const createdRunId = await bridge.startGoal(params.goal.trim(), detached ? { detached: true } : undefined);
+            const startOpts = (detached || attachments)
+              ? { ...(detached ? { detached: true } : {}), ...(attachments ? { attachments } : {}) }
+              : undefined;
+            const createdRunId = await bridge.startGoal(effectiveGoal, startOpts);
             const resolvedRunId = typeof createdRunId === 'string' && createdRunId ? createdRunId : sessionId();
             result = {
               ok: true,
@@ -302,28 +315,33 @@ export function createBridgeRpcHandler({
         }
         case 'startNewSession': {
           if (!bridge.startNewSession) throw new Error('startNewSession unavailable');
+          const attachments = sanitizeAttachmentRefs(params.attachments);
           if (params.goal !== undefined && (typeof params.goal !== 'string' || params.goal.length > 20000)) {
             throw new Error('Invalid goal');
           }
-          const trimmedGoal = typeof params.goal === 'string' && params.goal.trim() ? params.goal.trim() : undefined;
+          const trimmedGoal = typeof params.goal === 'string' && params.goal.trim()
+            ? params.goal.trim()
+            : (attachments?.length ? '[Attached image]' : undefined);
           if (isHostMode) {
             result = await bridge.startNewSession(trimmedGoal, {
               remote,
+              ...(attachments ? { attachments } : {}),
               workspaceKey: typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined,
               workspace: !remote && typeof params.workspace === 'string' && params.workspace.trim() ? params.workspace.trim() : undefined,
               allowUnregisteredPath: !remote,
             });
           } else {
-            await bridge.startNewSession(trimmedGoal);
+            await bridge.startNewSession(trimmedGoal, attachments ? { attachments } : undefined);
             result = { ok: true, ...(bridge.runDir ? { runDir: bridge.runDir } : {}) };
           }
           break;
         }
         case 'replyQuestion': {
           const target = extractTargetSpec(params, remote);
+          const attachments = sanitizeAttachmentRefs(params.attachments);
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
-            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target).catch((err) => emitScopedError(resolved, err));
+            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target, attachments).catch((err) => emitScopedError(resolved, err));
             result = {
               ok: true,
               ...(resolved.runId ? { runId: resolved.runId } : {}),
@@ -332,7 +350,7 @@ export function createBridgeRpcHandler({
             };
           } else {
             const targetRunId = target.runId;
-            void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''), targetRunId)).catch((err) => {
+            void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''), targetRunId, attachments)).catch((err) => {
               emitFrame({
                 type: 'bridge_error',
                 ...(targetRunId ? { runId: targetRunId } : {}),
@@ -345,6 +363,7 @@ export function createBridgeRpcHandler({
         }
         case 'continueRun': {
           const target = extractTargetSpec(params, remote);
+          const attachments = sanitizeAttachmentRefs(params.attachments);
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
             const targetRunId = resolved.runId;
@@ -358,6 +377,7 @@ export function createBridgeRpcHandler({
                 ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
                 ...(targetRunId ? { runId: targetRunId } : {}),
                 ...(detached ? { detached: true } : {}),
+                ...(attachments ? { attachments } : {}),
               },
               target,
             ).catch((err) => emitScopedError(resolved, err));
@@ -379,6 +399,7 @@ export function createBridgeRpcHandler({
                 ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
                 ...(targetRunId ? { runId: targetRunId } : {}),
                 ...(detached ? { detached: true } : {}),
+                ...(attachments ? { attachments } : {}),
               },
             ).catch((err) => {
               emitFrame({
@@ -393,6 +414,7 @@ export function createBridgeRpcHandler({
         }
         case 'sendFromUser': {
           const target = extractTargetSpec(params, remote);
+          const attachments = sanitizeAttachmentRefs(params.attachments);
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
             await bridge.sendFromUser(
@@ -400,6 +422,7 @@ export function createBridgeRpcHandler({
               params.targetId ? String(params.targetId) : undefined,
               resolved.runId,
               target,
+              attachments,
             );
             result = {
               ok: true,
@@ -413,9 +436,78 @@ export function createBridgeRpcHandler({
               String(params.content ?? ''),
               params.targetId ? String(params.targetId) : undefined,
               targetRunId,
+              attachments,
             );
             result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
           }
+          break;
+        }
+        case 'attachment.stagePath':
+        case 'stageAttachmentPath': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          const filePath = String(params.path ?? '').trim();
+          const caption = typeof params.caption === 'string' && params.caption.trim() ? params.caption.trim() : undefined;
+          const name = typeof params.name === 'string' && params.name.trim() ? params.name.trim() : undefined;
+          if (!isHostMode && typeof bridge.stageAttachment === 'function') {
+            result = await bridge.stageAttachment({ path: filePath, ...(name ? { name } : {}), ...(caption ? { caption } : {}) });
+          } else {
+            result = await stageWorkspaceAttachmentPath(ws, filePath, { name, caption });
+          }
+          break;
+        }
+        case 'attachment.stageBytes':
+        case 'stageAttachmentBytes': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          const name = typeof params.name === 'string' && params.name.trim() ? params.name.trim() : undefined;
+          const caption = typeof params.caption === 'string' && params.caption.trim() ? params.caption.trim() : undefined;
+          let rawBytes;
+          if (typeof params.base64 === 'string' && params.base64.trim()) {
+            const cleanB64 = params.base64.trim().replace(/^data:[^;]+;base64,/i, '');
+            rawBytes = Buffer.from(cleanB64, 'base64');
+          } else if (Array.isArray(params.bytes)) {
+            rawBytes = Uint8Array.from(params.bytes);
+          } else {
+            throw new Error('base64 or bytes is required');
+          }
+          if (!isHostMode && typeof bridge.stageAttachment === 'function') {
+            result = await bridge.stageAttachment({ bytes: rawBytes, ...(name ? { name } : {}), ...(caption ? { caption } : {}) });
+          } else {
+            result = await stageWorkspaceAttachmentBytes(ws, rawBytes, { name, caption });
+          }
+          break;
+        }
+        case 'attachment.resolvePath':
+        case 'resolveAttachmentPath': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          const idOrUri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
+          const info = await resolveWorkspaceAttachmentFileInfo(ws, idOrUri);
+          if (!info) throw Object.assign(new Error(`Attachment not found: ${idOrUri}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+          result = info;
+          break;
+        }
+        case 'attachment.read':
+        case 'readAttachment': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          const idOrUri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
+          let loaded;
+          if (!isHostMode && typeof bridge.readAttachment === 'function') {
+            loaded = await bridge.readAttachment(idOrUri);
+          } else {
+            const { readWorkspaceAttachmentBytes } = await import('./attachments.mjs');
+            loaded = await readWorkspaceAttachmentBytes(ws, idOrUri);
+          }
+          if (!loaded) throw Object.assign(new Error(`Attachment not found: ${idOrUri}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
+          result = {
+            mime: loaded.mime,
+            sha256: loaded.sha256,
+            bytes: loaded.bytes.length,
+            ...(loaded.name ? { name: loaded.name } : {}),
+            dataUrl: `data:${loaded.mime};base64,${Buffer.from(loaded.bytes).toString('base64')}`,
+          };
           break;
         }
         case 'stop': {

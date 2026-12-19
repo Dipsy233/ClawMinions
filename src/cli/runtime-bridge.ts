@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
+import type { AttachmentRef, JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
 import { runShell } from '../capabilities/workspace/index.js';
 import {
   buildRunSummaryFromState,
@@ -286,7 +286,10 @@ export class RuntimeBridgeController {
     return hydrated;
   }
 
-  private async launchFreshGoal(goalText: string, options?: { detached?: boolean }): Promise<string | undefined> {
+  private async launchFreshGoal(
+    goalText: string,
+    options?: { detached?: boolean; attachments?: AttachmentRef[] },
+  ): Promise<string | undefined> {
     const detached = options?.detached === true;
     if (!this.preflightModelCheck(detached)) return undefined;
     const session = !detached && this.activeSession && this.activeSession.runtime.list().length === 0
@@ -294,13 +297,14 @@ export class RuntimeBridgeController {
       : await this.initRunSession(undefined, undefined, undefined, { detached });
     const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
     const initialGrants = this.resources.buildInitialGrants(session.capabilities);
+    const effectiveGoal = goalText.trim() || (options?.attachments?.length ? '[Attached image]' : '');
     await session.runtime.start({
       name: 'orchestrator',
       instructions,
       model: this.resources.config.defaultModel,
       capabilities: initialGrants,
-      initialMessage: goalText,
-    });
+      initialMessage: effectiveGoal,
+    }, options?.attachments?.length ? { attachments: options.attachments } : undefined);
     void this.trackTurn(session, session.runtime.run()).catch(() => {});
     return session.runId;
   }
@@ -394,10 +398,10 @@ export class RuntimeBridgeController {
         return live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
       },
       startGoal: async (nextGoal, options) => this.launchFreshGoal(nextGoal, options),
-      startNewSession: async nextGoal => {
+      startNewSession: async (nextGoal, options) => {
         this.syncFocusedPointers(undefined, undefined);
-        if (nextGoal?.trim()) {
-          await this.launchFreshGoal(nextGoal.trim());
+        if (nextGoal?.trim() || options?.attachments?.length) {
+          await this.launchFreshGoal(nextGoal?.trim() ?? '', options);
         }
       },
       listRecentRuns: () => listRecentRuns(this.workspace),
@@ -524,26 +528,44 @@ export class RuntimeBridgeController {
       checkForUpdates: () => checkForUpdates(),
       listPluginCommands: () => this.resources.pluginRegistry.commands,
       runPluginCommand: (name, cmdArgs, notify) => this.resources.runPluginCommand(name, cmdArgs, notify),
-      replyQuestion: async (answer, targetRunId) => {
+      stageAttachment: async input => {
+        if (input.bytes instanceof Uint8Array && input.bytes.length > 0) {
+          return this.resources.attachmentStore.stageBytes(input.bytes, {
+            name: input.name,
+            mime: input.mime,
+            caption: input.caption,
+          });
+        }
+        if (typeof input.path === 'string' && input.path.trim()) {
+          return this.resources.attachmentStore.resolveInput(input.path, {
+            caption: input.caption,
+          });
+        }
+        throw new Error('stageAttachment requires either a non-empty path or bytes');
+      },
+      readAttachment: idOrUri => this.resources.attachmentStore.readBytes(idOrUri),
+      replyQuestion: async (answer, targetRunId, attachments) => {
         const session = targetRunId
           ? await this.ensureHydratedSessionByRunId(targetRunId, true)
           : await this.ensureHydratedActiveSession();
         if (!session) return;
+        const effectiveAnswer = answer.trim() ? answer : (attachments?.length ? '[Attached image]' : answer);
         if (session.pendingHydratedWaiting) {
           session.pendingHydratedWaiting = false;
           if (this.resources.activeLimitsConfig.limits) {
             session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
           }
-          await this.trackTurn(session, session.runtime.continueRun(answer, {
+          await this.trackTurn(session, session.runtime.continueRun(effectiveAnswer, {
             ...(this.maxTokensOverride === undefined ? {} : { maxTokens: this.maxTokensOverride }),
             ...(this.resources.activeLimitsConfig.limits?.maxTurns !== undefined
               ? { maxTurns: this.resources.activeLimitsConfig.limits.maxTurns }
               : {}),
             resumedFrom: session.resumedFromRunId,
+            ...(attachments?.length ? { attachments } : {}),
           }));
           return;
         }
-        await this.trackTurn(session, session.runtime.resume(answer));
+        await this.trackTurn(session, session.runtime.resume(effectiveAnswer, attachments));
       },
       continueRun: async (followUp, overrides) => {
         const explicitRunId = overrides?.runId?.trim();
@@ -553,7 +575,7 @@ export class RuntimeBridgeController {
           : await this.ensureHydratedActiveSession();
         if (!session) {
           if (overrides?.targetId !== undefined) throw new Error('Cannot target a minion before a run has started');
-          return this.launchFreshGoal(followUp, { detached });
+          return this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments });
         }
         if (!this.preflightModelCheck(detached)) return session.runId;
         const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
@@ -574,14 +596,14 @@ export class RuntimeBridgeController {
         }));
         return session.runId;
       },
-      sendFromUser: (content, targetId, targetRunId) => {
+      sendFromUser: (content, targetId, targetRunId, attachments) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;
         if (!target) {
           throw new Error(targetRunId
             ? `Run "${targetRunId}" is not currently live; continue it instead of sending a live note.`
             : 'No active session; start or resume a session before sending a message.');
         }
-        target.runtime.sendFromUser(content, targetId);
+        target.runtime.sendFromUser(content, targetId, attachments);
       },
       stop: (reason, targetRunId) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;

@@ -1,5 +1,5 @@
 import {
-  emptyUsage, phrase, type CapabilityGrantView, type Member, type Phrase, type RunView,
+  emptyUsage, phrase, type AttachmentView, type CapabilityGrantView, type Member, type Phrase, type RunView,
 } from './view-model.js';
 
 export const str = (v: unknown): string =>
@@ -7,6 +7,54 @@ export const str = (v: unknown): string =>
 
 export const strList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())) : [];
+
+const DATA_URL_RE = /^data:/i;
+
+/** Parse and sanitize metadata-only attachment envelopes (never accepts or retains base64 / data URLs). */
+export function parseAttachments(raw: unknown): AttachmentView[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: AttachmentView[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const obj = item as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+    const uri = typeof obj.uri === 'string' ? obj.uri.trim() : '';
+    const mime = typeof obj.mime === 'string' ? obj.mime.trim() : '';
+    const kind = obj.kind === 'workspace' || obj.kind === 'staged'
+      ? obj.kind
+      : (uri.startsWith('attachment://') ? 'staged' : 'workspace');
+    if (!id || !uri || !mime || DATA_URL_RE.test(uri) || DATA_URL_RE.test(id)) continue;
+    const bytes = typeof obj.bytes === 'number' && Number.isFinite(obj.bytes) && obj.bytes >= 0 ? Math.floor(obj.bytes) : 0;
+    const sha256 = typeof obj.sha256 === 'string' && /^[0-9a-f]{16,64}$/i.test(obj.sha256.trim()) ? obj.sha256.trim() : undefined;
+    const width = typeof obj.width === 'number' && Number.isFinite(obj.width) && obj.width > 0 ? Math.floor(obj.width) : undefined;
+    const height = typeof obj.height === 'number' && Number.isFinite(obj.height) && obj.height > 0 ? Math.floor(obj.height) : undefined;
+    const name = typeof obj.name === 'string' && obj.name.trim() && !DATA_URL_RE.test(obj.name.trim()) ? obj.name.trim().slice(0, 256) : undefined;
+    const caption = typeof obj.caption === 'string' && obj.caption.trim() && !DATA_URL_RE.test(obj.caption.trim()) ? obj.caption.trim().slice(0, 512) : undefined;
+    out.push({
+      id,
+      kind,
+      uri,
+      mime,
+      bytes,
+      ...(sha256 ? { sha256 } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(name ? { name } : {}),
+      ...(caption ? { caption } : {}),
+    });
+  }
+  return out;
+}
+
+export function sameAttachments(a?: readonly AttachmentView[], b?: readonly AttachmentView[]): boolean {
+  const al = a?.length ?? 0;
+  const bl = b?.length ?? 0;
+  if (al !== bl) return false;
+  for (let i = 0; i < al; i++) {
+    if (a![i]!.id !== b![i]!.id || a![i]!.uri !== b![i]!.uri) return false;
+  }
+  return true;
+}
 
 export function parseCapabilityGrants(raw: unknown): CapabilityGrantView[] {
   if (!Array.isArray(raw)) return [];

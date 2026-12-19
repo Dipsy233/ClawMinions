@@ -39,9 +39,18 @@ export function ChatPane(props: ChatPaneProps) {
 }
 
 function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey: string; saved: RoomHistory }) {
-  const { mode, view, room, revision, disconnected, bridgeError, switchingSession, resetDirectedTargetAfterSend = true, profiles, recentRuns, limits, resources, pluginCommands,
+  const { mode, view, room, revision, disconnected, bridgeError, switchingSession, resetDirectedTargetAfterSend = true,
+    workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
+    profiles, recentRuns, limits, resources, pluginCommands,
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, drafts, draftKey, saved } = props;
+  const routing = useMemo(
+    () => ({
+      ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
+      ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
+    }),
+    [activeSessionKey, activeWorkspaceKey],
+  );
   const composerRef = useRef<ComposerHandle>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scroll = useRef(() => {});
@@ -95,7 +104,7 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     {before}
     <ChatComposer ref={composerRef}
     draft={drafts.get(draftKey)} onDraft={draft => {
-      if (!draft.text && !draft.targetId) drafts.delete(draftKey); else drafts.set(draftKey, draft);
+      if (!draft.text && !draft.targetId && !(draft.attachments && draft.attachments.length > 0)) drafts.delete(draftKey); else drafts.set(draftKey, draft);
     }} context={{
       profiles,
       recentRuns,
@@ -108,11 +117,12 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
         .map(m => ({ id: m.id, name: actorLabel(view, m.id), status: m.status })),
     }}
     recipients={inbox || group ? allMentionOptions : undefined} defaultTarget={defaultTarget} placeholder={placeholder}
+    routing={routing} workspacePath={workspacePath} onError={onErrorToast}
     disconnected={disconnected} busy={switchingSession} resetDirectedTargetAfterSend={resetDirectedTargetAfterSend} commandsOnly={mode === 'live' && !tauriAvailable} onCommand={onRunSlashCommand}
-    onSend={async (text, target) => {
+    onSend={async (text, target, attachments) => {
       scrollToBottom();
-      if (mode === 'demo') { onSubmitDemoFollowUp(text, activeRoom, Number(target)); return true; }
-      return onSubmitLiveInput(text, target === '__root__' ? undefined : target);
+      if (mode === 'demo') { onSubmitDemoFollowUp(text || (attachments?.length ? `[已附加 ${attachments.length} 张图片]` : ''), activeRoom, Number(target)); return true; }
+      return onSubmitLiveInput(text, target === '__root__' ? undefined : target, attachments);
     }} onStop={mode === 'live' && view.status === 'running' && !disconnected ? onStopLiveRun : undefined} />
   </>;
   const common = { props, inbox, group, searchQuery, teamMemberFilter, typeFilter, tracesEnabled, expandedTraces,

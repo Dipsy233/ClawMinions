@@ -4,6 +4,7 @@ import type { FeedEntry } from '../../lib/chatModel';
 import type { Draft } from '../ChatComposer';
 import type {
   AppMode,
+  AttachmentRef,
   LimitsConfig,
   ModelProfileInfo,
   PluginCommandInfo,
@@ -36,6 +37,9 @@ export interface ChatPaneProps {
   fileSearch: { path: string } | null;
   onFileSearchHandled: () => void;
   workspacePath: string;
+  activeSessionKey?: string;
+  activeWorkspaceKey?: string;
+  onErrorToast?: (message: string) => void;
   profiles: ModelProfileInfo[];
   recentRuns: RecentRunSummary[];
   limits: LimitsConfig;
@@ -59,9 +63,9 @@ export interface ChatPaneProps {
   onSubmitDemoAnswer: () => void;
   onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
   // Live handlers
-  onSubmitLiveInput: (text: string, targetId?: string) => Promise<boolean>;
+  onSubmitLiveInput: (text: string, targetId?: string, attachments?: AttachmentRef[]) => Promise<boolean>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
-  onReplyLiveQuestion: (answer: string) => Promise<boolean>;
+  onReplyLiveQuestion: (answer: string, attachments?: AttachmentRef[]) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;

@@ -2,6 +2,7 @@
  * LAN security projection, secret redaction, UI state slimming, and per-run artifact registry.
  */
 import { validateArtifactPath } from './lan/index.mjs';
+import { parseAttachmentUri } from './attachments.mjs';
 
 const LAN_RUN_STATUSES = new Set([
   'running',
@@ -251,9 +252,48 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     const copy = (...keys) => {
       for (const k of keys) if (d[k] !== undefined) data[k] = redact(d[k]);
     };
+    const copyAttachments = () => {
+      if (!Array.isArray(d.attachments) || d.attachments.length === 0) return;
+      const safeList = [];
+      for (const item of d.attachments.slice(0, 16)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rawUri = typeof item.uri === 'string' ? item.uri.trim() : '';
+        const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+        if (!rawUri || /^data:/i.test(rawUri) || /^data:/i.test(rawId)) continue;
+        const parsed = parseAttachmentUri(rawUri, false) || (item.kind === 'staged' ? parseAttachmentUri(rawId, true) : undefined);
+        const isSafeWs = !parsed && isSafeLanWorkspacePath(rawUri);
+        if (!parsed && !isSafeWs) continue;
+        const cleanUri = parsed ? parsed.uri : rawUri.replaceAll('\\', '/');
+        const mime = parsed ? parsed.mime : (typeof item.mime === 'string' && /^image\/(?:png|jpeg|gif|webp)$/i.test(item.mime.trim()) ? item.mime.trim().toLowerCase() : 'image/png');
+        const sha256 = parsed ? parsed.sha256 : (typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256.trim()) ? item.sha256.trim().toLowerCase() : undefined);
+        const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0 ? Math.floor(item.bytes) : 0;
+        const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.floor(item.width) : undefined;
+        const height = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.floor(item.height) : undefined;
+        const name = typeof item.name === 'string' && item.name.trim() && !/^data:/i.test(item.name.trim())
+          ? redact(item.name.trim()).slice(0, 180)
+          : undefined;
+        const caption = typeof item.caption === 'string' && item.caption.trim() && !/^data:/i.test(item.caption.trim())
+          ? redact(item.caption.trim()).slice(0, 512)
+          : undefined;
+        safeList.push({
+          id: parsed ? parsed.id : (rawId || cleanUri),
+          kind: parsed ? 'staged' : 'workspace',
+          uri: cleanUri,
+          mime,
+          bytes,
+          ...(sha256 ? { sha256 } : {}),
+          ...(width !== undefined ? { width } : {}),
+          ...(height !== undefined ? { height } : {}),
+          ...(name ? { name } : {}),
+          ...(caption ? { caption } : {}),
+        });
+      }
+      if (safeList.length > 0) data.attachments = safeList;
+    };
     switch (event.type) {
       case 'runtime.start':
         copy('goal', 'rootId', 'limits');
+        copyAttachments();
         break;
       case 'runtime.complete':
         copy('output', 'reason', 'stats');
@@ -385,7 +425,10 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         } else if (/^(workspace\.)?(read|ls|search|glob|list)$/.test(toolName)) {
           if (typeof args?.path === 'string') {
             const p = args.path.replaceAll('\\', '/');
-            if (isSafeLanWorkspacePath(p)) {
+            const parsedAtt = parseAttachmentUri(p, false);
+            if (parsedAtt) {
+              argsPreview = parsedAtt.uri;
+            } else if (isSafeLanWorkspacePath(p)) {
               const range =
                 typeof args.startLine === 'number' && typeof args.endLine === 'number'
                   ? `:${args.startLine}-${args.endLine}`
@@ -424,6 +467,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'message':
       case 'user.message':
         copy('id', 'from', 'to', 'content', 'kind', 'replyTo', 'messageId');
+        copyAttachments();
         break;
       case 'user.question':
       case 'user.ask':
@@ -432,6 +476,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'user.resume':
       case 'user.answer':
         copy('id', 'to', 'answer', 'content', 'recipients', 'resumedPeers');
+        copyAttachments();
         break;
       case 'user.notify':
         copy('message');

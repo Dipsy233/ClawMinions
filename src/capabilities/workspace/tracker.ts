@@ -97,10 +97,20 @@ export class WorkspaceTracker {
     return undefined;
   }
 
+  /** Check whether a minion has already seen the exact current digest of a path/attachment. */
+  hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean {
+    if (!currentDigest) return false;
+    const entry = this.files.get(this.key(resolvedPath));
+    return entry?.seenDigest.get(minionId) === currentDigest;
+  }
+
   clearMinionReads(minionId: string): void {
     const prefix = `${minionId}\0`;
     for (const k of this.seenSlices.keys()) {
       if (k.startsWith(prefix)) this.seenSlices.delete(k);
+    }
+    for (const entry of this.files.values()) {
+      entry.seenDigest.delete(minionId);
     }
   }
 

@@ -943,7 +943,11 @@ export function createWorkspaceHost({
       const { result, entry, worker } = await callTarget(
         targetSpec,
         'startGoal',
-        { goal, ...(options.detached ? { detached: true } : {}) },
+        {
+          goal,
+          ...(options.detached ? { detached: true } : {}),
+          ...(Array.isArray(options.attachments) && options.attachments.length ? { attachments: options.attachments } : {}),
+        },
         Boolean(options.remote),
       );
       if (result?.runDir) worker.ready = { ...(worker.ready || {}), runDir: result.runDir };
@@ -964,7 +968,10 @@ export function createWorkspaceHost({
       const { result, entry, worker } = await callTarget(
         targetSpec,
         'startNewSession',
-        { ...(goal ? { goal } : {}) },
+        {
+          ...(goal ? { goal } : {}),
+          ...(Array.isArray(options.attachments) && options.attachments.length ? { attachments: options.attachments } : {}),
+        },
         Boolean(options.remote),
       );
       if (result?.runDir) worker.ready = { ...(worker.ready || {}), runDir: result.runDir };
@@ -978,12 +985,29 @@ export function createWorkspaceHost({
       };
     },
 
-    replyQuestion: (answer, runId, targetSpec = {}) =>
-      callTarget({ ...targetSpec, runId }, 'replyQuestion', { answer, ...(runId ? { runId } : {}) }),
+    replyQuestion: (answer, runId, targetSpec = {}, attachments) =>
+      callTarget(
+        { ...targetSpec, runId },
+        'replyQuestion',
+        {
+          answer,
+          ...(runId ? { runId } : {}),
+          ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
+        },
+      ),
     continueRun: (followUp, overrides = {}, targetSpec = {}) =>
       callTarget({ ...targetSpec, runId: overrides.runId }, 'continueRun', { followUp, ...overrides }),
-    sendFromUser: (content, targetId, runId, targetSpec = {}) =>
-      callTarget({ ...targetSpec, runId }, 'sendFromUser', { content, ...(targetId ? { targetId } : {}), ...(runId ? { runId } : {}) }),
+    sendFromUser: (content, targetId, runId, targetSpec = {}, attachments) =>
+      callTarget(
+        { ...targetSpec, runId },
+        'sendFromUser',
+        {
+          content,
+          ...(targetId ? { targetId } : {}),
+          ...(runId ? { runId } : {}),
+          ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
+        },
+      ),
     stop: (reason, runId, targetSpec = {}) =>
       callTarget({ ...targetSpec, runId }, 'stop', { reason, ...(runId ? { runId } : {}) }),
     stopMinion: (targetId, reason, runId, targetSpec = {}) =>

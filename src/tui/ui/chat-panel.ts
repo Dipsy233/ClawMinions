@@ -1,4 +1,4 @@
-import type { ConvItem, Member, RunView } from '../../shared/view/view-model.js';
+import type { AttachmentView, ConvItem, Member, RunView } from '../../shared/view/view-model.js';
 import { buildForest, flattenForest } from '../model/tree.js';
 import { rootId } from '../../shared/view/reduce.js';
 import type { UiSkin } from '../skin/types.js';
@@ -7,6 +7,7 @@ import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from
 import {
   actorName, itemText, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
 } from './format.js';
+import { formatAttachmentChipsLine } from './attachments.js';
 
 export type MemberSortMode = 'tree' | 'activity';
 
@@ -64,6 +65,7 @@ interface DisplayEntry {
   from?: string;
   to?: string;
   count?: number;
+  attachments?: AttachmentView[];
 }
 
 function collapseItems(items: ConvItem[], foldActions: boolean, v: RunView, skin: UiSkin): DisplayEntry[] {
@@ -81,7 +83,14 @@ function collapseItems(items: ConvItem[], foldActions: boolean, v: RunView, skin
       out.push({ kind: 'folded_acts', at: it.at, from: it.from, text, count: 1 });
       continue;
     }
-    out.push({ kind: it.kind, at: it.at, text, from: it.from, to: it.to });
+    out.push({
+      kind: it.kind,
+      at: it.at,
+      text,
+      from: it.from,
+      to: it.to,
+      ...(it.attachments?.length ? { attachments: it.attachments } : {}),
+    });
   }
   return out;
 }
@@ -101,15 +110,20 @@ function renderEntryLines(
   const av = renderAvatar(senderMember, v, skin, st);
   const who = actorName(v, entry.from, skin);
   const verbatim = t(skin, 'chat.original');
+  const chipsLine = entry.attachments?.length ? formatAttachmentChipsLine(entry.attachments) : '';
 
   switch (entry.kind) {
     case 'user': {
       const toNote = entry.to && entry.to !== rId ? ` ${g.arrowRight} ${actorName(v, entry.to, skin)}` : '';
       const hdr = padLeft(`${st.dim(time)} ${st.bold(t(skin, 'role.you') + toNote, 'userText')}`, width);
       const wrapped = wrapAnsi(entry.text, Math.max(12, width - 6));
+      const chipRows = chipsLine
+        ? wrapAnsi(chipsLine, Math.max(12, width - 6)).map(line => padLeft(`${st.fg('brand', line)} ${st.fg('brand', '┃')}`, width))
+        : [];
       return [
         hdr,
         ...wrapped.map(line => padLeft(`${st.fg('userText', line)} ${st.fg('brand', '┃')}`, width)),
+        ...chipRows,
         '',
       ];
     }
@@ -117,7 +131,8 @@ function renderEntryLines(
       const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.progress')} · ${verbatim}`)}`;
       const bar = st.fg('brand', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
-      return [truncateAnsi(hdr, width), ...body, ''];
+      const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
+      return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
     case 'ask': {
       const pausedCount = v.question?.interrupted.length ?? 0;
@@ -125,20 +140,23 @@ function renderEntryLines(
       const hdr = `${av}${st.bold(who, 'waiting')} ${st.dim(`${time} · ${t(skin, 'chat.ask')} · ${verbatim}`)}${st.muted(pauseNote)}`;
       const bar = st.fg('waiting', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('waiting', l)}`);
-      return [truncateAnsi(hdr, width), ...body, ''];
+      const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
+      return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
     case 'deliver': {
       const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · ${t(skin, 'chat.deliver')} · ${verbatim}`)}`;
       const bar = st.fg('done', '┃ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('done', l)}`);
-      return [truncateAnsi(hdr, width), ...body, ''];
+      const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
+      return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
     case 'msg': {
       const target = actorName(v, entry.to, skin);
       const hdr = `${av}${st.bold(who)} ${st.dim(`${g.arrowRight} ${target} · ${time} · ${verbatim}`)}`;
       const bar = st.dim('│ ');
       const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${l}`);
-      return [truncateAnsi(hdr, width), ...body, ''];
+      const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
+      return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
     case 'sys':
       return [truncateAnsi(st.dim(`── ${time}  ${entry.text} ──`), width)];

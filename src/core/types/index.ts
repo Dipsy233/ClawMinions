@@ -6,6 +6,33 @@ export interface CapabilityGrant {
   /** When true, the minion holds & can delegate this capability, but its tool schema is omitted until activated via cap.activate. */
   deferred?: boolean;
 }
+export interface AttachmentRef {
+  /** Stable identifier: "<sha256>.<ext>" for staged attachments, or "<sha256>" / relative key for workspace attachments. */
+  id: string;
+  /** 'staged' lives in .clawminions/attachments/<sha2>/<sha256>.<ext>; 'workspace' references a relative workspace file zero-copy. */
+  kind: 'workspace' | 'staged';
+  /** 'attachment://<sha256>.<ext>' for staged attachments, or relative POSIX workspace path for workspace attachments. */
+  uri: string;
+  mime: string;
+  bytes: number;
+  sha256: string;
+  width?: number;
+  height?: number;
+  name?: string;
+  caption?: string;
+}
+export interface AttachmentResolver {
+  /** Stage raw image bytes into content-addressed .clawminions/attachments/<sha2>/<sha256>.<ext>. */
+  stageBytes?(bytes: Uint8Array, options?: { name?: string; caption?: string; mime?: string }): Promise<AttachmentRef>;
+  /** Stage an external file path or reference an in-workspace file zero-copy. */
+  resolveInput?(inputPath: string, options?: { caption?: string; signal?: AbortSignal }): Promise<AttachmentRef>;
+  /** Resolve a workspace path or attachment://<sha256>.<ext> URI into AttachmentRef metadata (validates magic bytes & limits). */
+  inspect(uri: string, signal?: AbortSignal): Promise<AttachmentRef | undefined>;
+  /** Lazily hydrate an AttachmentRef into a data URL (data:<mime>;base64,...) for LLM wire transmission (with LRU cache). */
+  toDataUrl(ref: AttachmentRef, options?: { signal?: AbortSignal; maxBase64Bytes?: number }): Promise<string>;
+  /** Read raw bytes + mime for serving previews (e.g. LAN GET /v1/attachments/:id). */
+  readBytes?(idOrUri: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; mime: string; sha256: string; name?: string } | undefined>;
+}
 export interface Message {
   id: string;
   from: string;
@@ -13,6 +40,7 @@ export interface Message {
   content: string;
   timestamp: string;
   metadata?: JsonObject;
+  attachments?: AttachmentRef[];
 }
 export interface ToolCall {
   id: string;
@@ -23,7 +51,8 @@ export interface ToolCall {
 }
 export type ChatContentPart =
   | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } };
+  | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+  | { type: 'image_ref'; ref: AttachmentRef; detail?: 'auto' | 'low' | 'high' };
 export interface CompactConfig {
   enabled?: boolean;
   thresholdPercent?: number;
@@ -203,6 +232,9 @@ export interface CompactRunResult {
   after?: number;
   reason?: string;
 }
+export interface RuntimeStartOptions {
+  attachments?: AttachmentRef[];
+}
 export interface RuntimeContinueOverrides {
   maxTokens?: number;
   maxTurns?: number;
@@ -210,6 +242,7 @@ export interface RuntimeContinueOverrides {
   targetId?: string;
   /** When true (and targetId is set), pause other live minions with leftover queued mail so only targetId wakes. */
   onlyTarget?: boolean;
+  attachments?: AttachmentRef[];
 }
 export interface Runner {
   run(context: RunnerContext): Promise<RunnerResult>;
@@ -282,8 +315,8 @@ export interface RuntimePort {
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void;
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void;
   wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
   getGate(): AcceptanceGate | undefined;
   setGate(actorId: string, gate: AcceptanceGate | null): void;
@@ -292,7 +325,7 @@ export interface RuntimePort {
   resetHistory(actorId: string, targetId: string, lesson: string): void;
   activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> };
   /** Queue a non-preemptive user message to a live minion (defaults to rootId) without aborting in-flight steps. */
-  sendFromUser?(content: string, targetId?: string): Message;
+  sendFromUser?(content: string, targetId?: string, attachments?: AttachmentRef[]): Message;
 }
 export interface CapabilityContext {
   minionId: string;

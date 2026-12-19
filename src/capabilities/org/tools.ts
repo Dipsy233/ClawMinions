@@ -1,4 +1,5 @@
-import type { Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
+import type { AttachmentRef, AttachmentResolver, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
+import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { localPath } from '../workspace/index.js';
 import type { WorkspaceTracker } from '../workspace/index.js';
 import { configurePatchProperties, schema, spawnSchema, spawnTeamSchema, string, text, waitModeEnum } from './schemas.js';
@@ -94,9 +95,10 @@ export const undeliveredView = (message: Message, formatActor?: (id: string) => 
  */
 export function createOrgCapabilities(
   snapshot?: SnapshotAdapter,
-  options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number } = {},
+  options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number; attachments?: AttachmentResolver } = {},
 ): Capability[] {
   const tracker = options.tracker;
+  const attachmentResolver = options.attachments;
   const tool = (
     name: string,
     legacySuffix: string,
@@ -282,9 +284,14 @@ export function createOrgCapabilities(
       };
     }),
     tool('connect', 'connect', 'Connect two live members (or a managed member and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('send', 'send', 'Send a message to connected peer(s) or "user" (set yield:true to sleep immediately).', schema({
+    tool('send', 'send', 'Send a message (with optional image attachments) to connected peer(s) or "user" (set yield:true to sleep immediately).', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
       content: text,
+      attachments: {
+        type: 'array',
+        items: text,
+        description: 'Optional relative workspace image paths or attachment://<sha256>.<ext> URIs to attach by reference.',
+      },
       yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' },
     }, ['to', 'content']), async (args, ctx) => {
       const content = string(args, 'content');
@@ -311,6 +318,26 @@ export function createOrgCapabilities(
       addTarget(args.toId, 'toId');
       addTarget(args.toIds, 'toIds');
       if (!targets.length) throw new Error('Provide recipient in "to" (peer ID/name, array, or "user")');
+      let resolvedAttachments: AttachmentRef[] | undefined;
+      if (args.attachments !== undefined && args.attachments !== null) {
+        const rawList = stringList(args.attachments, 'attachments');
+        if (rawList.length) {
+          const resolver = attachmentResolver ?? createAttachmentStore(ctx.workspace);
+          const refs: AttachmentRef[] = [];
+          const seenUris = new Set<string>();
+          for (const rawItem of rawList) {
+            const ref = await resolver.inspect(rawItem, ctx.signal);
+            if (!ref) {
+              throw new Error(`Attachment "${rawItem}" is not a supported image (PNG, JPEG, GIF, or WebP).`);
+            }
+            if (!seenUris.has(ref.uri)) {
+              seenUris.add(ref.uri);
+              refs.push(ref);
+            }
+          }
+          resolvedAttachments = refs;
+        }
+      }
       const explicitYield = typeof args.yield === 'boolean' ? args.yield : undefined;
       const shouldYield = explicitYield === true;
       const statuses: Record<string, string> = {};
@@ -323,11 +350,27 @@ export function createOrgCapabilities(
           ? 'user'
           : (before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued'));
       }
-      ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, explicitYield === undefined ? undefined : { yield: explicitYield });
+      const sendOptions = (explicitYield !== undefined || resolvedAttachments?.length)
+        ? {
+          ...(explicitYield !== undefined ? { yield: explicitYield } : {}),
+          ...(resolvedAttachments?.length ? { attachments: resolvedAttachments } : {}),
+        }
+        : undefined;
+      ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
       if (targets.length === 1) {
-        return { queued: true, recipientStatus: statuses[targets[0]!], ...(shouldYield ? { yielding: true } : {}) };
+        return {
+          queued: true,
+          recipientStatus: statuses[targets[0]!],
+          ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
+          ...(shouldYield ? { yielding: true } : {}),
+        };
       }
-      return { queued: true, recipients: statuses, ...(shouldYield ? { yielding: true } : {}) };
+      return {
+        queued: true,
+        recipients: statuses,
+        ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
+        ...(shouldYield ? { yielding: true } : {}),
+      };
     }),
     tool('wait', 'wait', 'Collect unread final replies and sleep until members (default: direct children) settle ("all" or "any").', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;

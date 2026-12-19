@@ -10,7 +10,7 @@
 
 | 命令 | 作用 |
 | :--- | :--- |
-| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（234 项，按层分目录） |
+| `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `tsx --test tests/**/*.test.ts`（252 项，按层分目录） |
 | `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
 | `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标，支持 `.clawminions-cache/` 增量跳过） |
 | `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
@@ -28,13 +28,13 @@
 
 ## 2. 子命令、常用参数与退出码
 
-- `clawminions [options] [--] ["goal"]`：主运行（交互 TTY 省略 goal 进入待命；`--plain`/`--verbose` 无 goal 报 `1`）
-- `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行
+- `clawminions [options] [--] ["goal"]`：主运行（交互 TTY 省略 goal 且无 `--attach` 进入待命；`--plain`/`--verbose` 既无 goal 也无 `--attach` 报 `1`）
+- `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加图片引用）
 - `clawminions watch [runDir|latest|mock] [...]`：只读旁路观察或离线演示（不调 `preflight`）
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
 - `clawminions update [--check] [--force]`：检测 GitHub Releases (`Dipsy233/ClawMinions`) 最新版本并自动下载解压更新（`--check` 仅检测、`--force` 强制重装；设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测）
 
-常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
+常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path>`（可重复，工作区内图片零拷贝引用、外部图片暂存至 `.clawminions/attachments/`）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
 
 退出码：`0`（help/trace/watch 完成、`completed`，或待命/未启动运行的 TUI 退出）、`1`（参数/配置/启动错误）、`2`（`stopped`、非 TTY 下 `waiting`，或运行中被中止退出 TUI）。`SIGINT`/`SIGTERM` 触发合作式 `runtime.stop('Interrupted by user')`。
 
@@ -51,7 +51,7 @@
    - `settings.json`：记录 `activeModelProfile`、`disabledPlugins`/`disabledMcp`/`disabledSkills`、`promptFile`。
    - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。
    - `AGENTS.md`：可选全局与项目指令（依次读取 `~/.clawminions/AGENTS.md`、`<workspace>/.clawminions/AGENTS.md` 与 `<workspace>/AGENTS.md`，默认留空；非空时注入所有成员共享的系统提示词前缀）。
-   - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
+   - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`attachments/<sha2>/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
 2. **显式单文件模式（`--config <path>`）**：仅加载指定文件（参考 [claw.config.example.json](../../claw.config.example.json)）与 `--plugin`，不扫描全局目录，确保黑盒脚本确定性。
 
 | 配置项 | 默认值 | 说明 |

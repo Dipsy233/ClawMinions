@@ -12,6 +12,7 @@ import { actorName, fmtCacheHitPair, fmtTps, itemText, renderAvatar, renderSquad
 import { brandGlyph, runMeters, runStatusText, shortenPath } from './top-bar.js';
 import { renderMarkdownLines } from './markdown.js';
 import { SLASH_COMMANDS, buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
+import { formatAttachmentChipsLine, type AttachmentLike } from './attachments.js';
 
 /** Acts are noisy in a scrollback; the live status line & squad strip show what everyone is doing instead. */
 export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think';
@@ -25,9 +26,14 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
   const sender = it.from ? v.members[it.from] : undefined;
   const av = renderAvatar(sender, v, skin, st);
   const text = itemText(v, skin, it);
+  const chipsLine = it.attachments?.length ? formatAttachmentChipsLine(it.attachments) : '';
   const body = (role: 'waiting' | 'done' | 'brand' | 'text') => {
     const bar = role === 'text' ? st.dim('┃ ') : st.fg(role, '┃ ');
-    return renderMarkdownLines(text, w - 4, st, role).map(l => `  ${bar}${l}`);
+    const mdLines = text.trim() ? renderMarkdownLines(text, w - 4, st, role).map(l => `  ${bar}${l}`) : [];
+    const attLines = chipsLine
+      ? wrapAnsi(chipsLine, Math.max(8, w - 4)).map(l => `  ${bar}${st.fg('brand', l)}`)
+      : [];
+    return [...mdLines, ...attLines];
   };
 
   switch (it.kind) {
@@ -35,8 +41,15 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       const rId = rootId(v);
       const to = it.to && it.to !== rId ? ` ${skin.glyphs.arrowRight} ${actorName(v, it.to, skin)}` : '';
       const label = `${t(skin, 'role.you')}${to} ${skin.glyphs.prompt} `;
+      const pad = ' '.repeat(visWidth(label));
       const lines = text.split('\n').flatMap(seg => wrapAnsi(seg || ' ', Math.max(8, w - visWidth(label))));
-      return lines.map((l, i) => (i === 0 ? `${st.bold(label, 'userText')}${st.fg('userText', l)}` : `${' '.repeat(visWidth(label))}${st.fg('userText', l)}`));
+      const rendered = lines.map((l, i) => (i === 0 ? `${st.bold(label, 'userText')}${st.fg('userText', l)}` : `${pad}${st.fg('userText', l)}`));
+      if (chipsLine) {
+        for (const cl of wrapAnsi(chipsLine, Math.max(8, w - visWidth(label)))) {
+          rendered.push(`${pad}${st.fg('brand', cl)}`);
+        }
+      }
+      return rendered;
     }
     case 'ask':
       return [`${av}${st.bold(who, 'waiting')} ${st.dim(t(skin, 'chat.ask'))}`, ...body('waiting')];
@@ -48,7 +61,8 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       const target = actorName(v, it.to, skin);
       const first = text.split('\n')[0] ?? '';
       const more = text.includes('\n') ? ' …' : '';
-      return [truncateAnsi(`  ${av}${st.muted(who)} ${st.dim(`${skin.glyphs.arrowRight} ${target}`)}  ${st.dim(first + more)}`, w)];
+      const attSuffix = chipsLine ? `  ${st.fg('brand', chipsLine)}` : '';
+      return [truncateAnsi(`  ${av}${st.muted(who)} ${st.dim(`${skin.glyphs.arrowRight} ${target}`)}  ${st.dim(first + more)}${attSuffix}`, w)];
     }
     case 'sys':
       return wrapAnsi(`· ${text}`, w - 2, '  ').map(l => `  ${st.dim(l)}`);
@@ -73,6 +87,7 @@ export interface LiveContext {
   canReply: boolean;
   canNote: boolean;
   canFollowUp: boolean;
+  pendingAttachments?: readonly AttachmentLike[];
   suggestCtx?: SuggestionContext;
 }
 
@@ -107,6 +122,11 @@ export function renderLiveRegion(
     });
   }
   lines.push(st.fg('border', '─'.repeat(Math.max(1, width - 1))));
+  if (ctx.pendingAttachments?.length) {
+    const chipsText = formatAttachmentChipsLine(ctx.pendingAttachments);
+    const clearHint = st.dim(' (/attach clear)');
+    lines.push(truncateAnsi(` ${st.fg('brand', chipsText)}${clearHint}`, Math.max(20, width - 1)));
+  }
 
   // Just the prompt glyph; its colour and the placeholder say what Enter will do.
   let role: 'waiting' | 'brand' | 'dim' = 'brand';

@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FileTelemetry, type LedgerSummary } from '../adapters/telemetry/index.js';
 import { buildWorkspaceOverview, WorkspaceTracker } from '../capabilities/workspace/index.js';
-import type { Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
+import type { AttachmentResolver, Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
 import { Runtime } from '../core/runtime/index.js';
 import {
   buildRunSummaryFromState,
@@ -26,6 +26,7 @@ export interface RunSessionInitHost {
   modelConfigs: Record<string, ModelConfig>;
   liveAdapter: ModelAdapter;
   pluginRegistry: PluginRegistry;
+  attachments?: AttachmentResolver;
   resumedFromRunId?: string;
   createWorkspaceTracker?(runId: string): WorkspaceTracker;
   buildCapabilitiesList(tracker: WorkspaceTracker): Capability[];
@@ -173,6 +174,7 @@ export async function createRunSession(
     compact: config.compact,
     maxSteps: activeLimitsConfig.maxSteps ?? config.maxSteps,
     maxStalledSteps: activeLimitsConfig.maxStalledSteps ?? config.maxStalledSteps,
+    ...(host.attachments ? { attachments: host.attachments } : {}),
   });
   const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
   const skillCatalog = host.getPromptSkillCatalog();

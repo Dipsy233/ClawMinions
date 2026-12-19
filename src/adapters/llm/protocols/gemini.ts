@@ -75,6 +75,28 @@ export function mapGeminiThinkingConfig(modelId: string, level: string): JsonObj
   return { includeThoughts: true, thinkingBudget: budgetMap[normalized] ?? -1 };
 }
 
+function isValidGeminiFileUri(url: string): boolean {
+  return /^(?:https?:|gs:)\/\//i.test(url.trim());
+}
+
+function serializeGeminiPart(part: ChatContentPart): JsonObject | undefined {
+  if (part.type === 'text') {
+    return part.text ? { text: part.text } : undefined;
+  }
+  if (part.type === 'image_ref') {
+    return { text: `[Unresolved image reference: ${part.ref.uri}]` };
+  }
+  const url = part.image_url.url;
+  const parsed = parseDataUrl(url);
+  if (parsed) {
+    return { inlineData: { mimeType: parsed.mimeType, data: parsed.data } };
+  }
+  if (isValidGeminiFileUri(url)) {
+    return { fileData: { fileUri: url } };
+  }
+  return { text: `[Unsupported Gemini image URI: ${url.slice(0, 120)}]` };
+}
+
 export function buildGoogleGeminiBody(
   config: ModelConfig,
   request: ModelRequest,
@@ -87,13 +109,15 @@ export function buildGoogleGeminiBody(
   const callIdToWireName = new Map<string, string>();
   const includeIds = requiresGeminiToolCallId(config.model);
 
-  const appendTurn = (role: 'user' | 'model', parts: JsonObject[]): void => {
+  const appendTurn = (role: 'user' | 'model', parts: JsonObject[], options?: { functionTurn?: boolean }): void => {
     if (!parts.length) return;
+    const isFunctionTurn = options?.functionTurn === true;
     const prev = contents[contents.length - 1];
-    if (prev && prev.role === role) {
+    const prevHasFunctionResponse = Boolean(prev && prev.role === 'user' && prev.parts.some(p => p.functionResponse !== undefined));
+    if (prev && prev.role === role && (isFunctionTurn === prevHasFunctionResponse || role === 'model')) {
       const prevLast = prev.parts[prev.parts.length - 1];
       const nextFirst = parts[0];
-      if (role === 'user' && typeof prevLast?.text === 'string' && typeof nextFirst?.text === 'string') {
+      if (role === 'user' && !isFunctionTurn && typeof prevLast?.text === 'string' && typeof nextFirst?.text === 'string') {
         prev.parts.push({ text: '\n\n' });
       }
       prev.parts.push(...parts);
@@ -115,13 +139,8 @@ export function buildGoogleGeminiBody(
       const parts: JsonObject[] = [];
       if (msg.contentParts?.length) {
         for (const part of msg.contentParts) {
-          if (part.type === 'text') {
-            if (part.text) parts.push({ text: part.text });
-          } else {
-            const parsed = parseDataUrl(part.image_url.url);
-            if (parsed) parts.push({ inlineData: { mimeType: parsed.mimeType, data: parsed.data } });
-            else parts.push({ fileData: { fileUri: part.image_url.url } });
-          }
+          const serialized = serializeGeminiPart(part);
+          if (serialized) parts.push(serialized);
         }
       } else {
         parts.push({ text: msg.content ?? '' });
@@ -176,7 +195,25 @@ export function buildGoogleGeminiBody(
           name: wireName,
           response: { output: msg.content ?? '' },
         },
-      }]);
+      }], { functionTurn: true });
+      if (request.messages[i + 1]?.role !== 'tool') {
+        let batchStart = i;
+        while (batchStart > 0 && request.messages[batchStart - 1]?.role === 'tool') batchStart--;
+        const mediaBatch: JsonObject[] = [];
+        for (let k = batchStart; k <= i; k++) {
+          const tm = request.messages[k]!;
+          if (!tm.contentParts?.some(p => p.type !== 'text')) continue;
+          mediaBatch.push({ text: `Tool result ${tm.toolCallId ?? ''}: ${tm.content ?? ''}` });
+          for (const part of tm.contentParts) {
+            if (part.type === 'text') continue;
+            const serialized = serializeGeminiPart(part);
+            if (serialized) mediaBatch.push(serialized);
+          }
+        }
+        if (mediaBatch.length) {
+          contents.push({ role: 'user', parts: mediaBatch });
+        }
+      }
     }
   }
 

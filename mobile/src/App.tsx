@@ -226,8 +226,10 @@ export default function App() {
             onSwitchRoom={handleOpenRoom}
             onOpenArtifacts={() => navigate('artifacts', 'forward')}
             onRetryConnect={() => { void conn.connect(); }}
-            onSend={async (text, targetId) => { await conn.send(text, targetId); }}
-            onAnswer={async text => { await conn.reply(text); }}
+            onUploadAttachment={conn.uploadAttachment}
+            onFetchAttachmentBlob={conn.fetchAttachmentBlob}
+            onSend={async (text, targetId, attachments) => { await conn.send(text, targetId, attachments); }}
+            onAnswer={async (text, attachments) => { await conn.reply(text, attachments); }}
             onStop={async () => { await conn.stop(); }}
             onStopMinion={async targetId => { await conn.stopMinion(targetId); }}
             onRetryMinion={async targetId => { await conn.retryMinion(targetId); }}

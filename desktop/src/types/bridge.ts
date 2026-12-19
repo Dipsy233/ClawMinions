@@ -434,6 +434,24 @@ export type BridgeFrame =
 
 export type AppMode = 'live' | 'demo';
 export type DrawerTab = 'preview' | 'diff' | 'trace';
+
+export interface AttachmentRef {
+  id: string;
+  kind: 'workspace' | 'staged';
+  uri: string;
+  mime: string;
+  bytes: number;
+  sha256?: string;
+  width?: number;
+  height?: number;
+  name?: string;
+  caption?: string;
+}
+
+export interface StagedDraftAttachment extends AttachmentRef {
+  previewUrl?: string;
+}
+
 export interface CompactConfig {
   enabled: boolean;
   thresholdPercent: number;

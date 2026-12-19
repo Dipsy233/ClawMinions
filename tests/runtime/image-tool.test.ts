@@ -1,28 +1,57 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createAttachmentStore } from '../../src/adapters/attachments/index.js';
+import { ANTHROPIC_MAX_BASE64_BYTES, buildProtocolRequestBody } from '../../src/adapters/llm/protocols/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities } from '../../src/capabilities/workspace/index.js';
-import { buildProtocolRequestBody } from '../../src/adapters/llm/protocols/index.js';
-import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import type { CapabilityContext, ModelAdapter, RunnerContext } from '../../src/core/types/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import {
+  LlmRunner,
+  WIRE_MAX_ACTIVE_IMAGES,
+  attachStepContext,
+  compactWireHistory,
+} from '../../src/runners/llm-loop/index.js';
+import { compactPrefix, messageTokens, planCompact } from '../../src/runners/llm-loop/compact.js';
+import type {
+  AttachmentRef,
+  CapabilityContext,
+  ChatMessage,
+  ModelAdapter,
+  RunnerContext,
+  RuntimeEvent,
+} from '../../src/core/types/index.js';
 
-test('read tool projects workspace image into the next multimodal model request', async t => {
+function makePng(width = 64, height = 32): Buffer {
+  const buf = Buffer.alloc(33);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(buf, 0);
+  buf.writeUInt32BE(13, 8);
+  buf.write('IHDR', 12, 'ascii');
+  buf.writeUInt32BE(width, 16);
+  buf.writeUInt32BE(height, 20);
+  buf[24] = 8;
+  buf[25] = 6;
+  return buf;
+}
+
+test('read tool emits lazy image_ref in persisted history and hydrates to image_url on wire across all 4 protocols', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'claw-image-read-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
-  const png = Buffer.from('89504e470d0a1a0a0000000049454e44', 'hex');
+  const png = makePng(120, 80);
   await writeFile(join(workspace, 'screen.png'), png);
 
-  const read = createWorkspaceCapabilities().find(capability => capability.name === 'read')!;
+  const store = createAttachmentStore(workspace);
+  const read = createWorkspaceCapabilities({ attachments: store }).find(capability => capability.name === 'read')!;
   const signal = new AbortController().signal;
   const capabilityContext: CapabilityContext = {
     workspace, signal, minionId: 'm0', runtime: {} as any, emit: () => {},
   };
-  const requests: Array<{ messages: RunnerContext['history']; capabilities: RunnerContext['capabilities'] }> = [];
+  const requests: Array<{ messages: ChatMessage[]; capabilities: RunnerContext['capabilities'] }> = [];
   const adapter: ModelAdapter = {
     complete: async request => {
-      requests.push({ messages: request.messages as RunnerContext['history'], capabilities: request.capabilities });
+      requests.push({ messages: structuredClone(request.messages), capabilities: request.capabilities });
       if (requests.length === 1) {
         return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'read-image', name: 'read', arguments: '{"path":"screen.png"}' }] } };
       }
@@ -42,25 +71,373 @@ test('read tool projects workspace image into the next multimodal model request'
     emit: () => {},
   };
 
-  const result = await new LlmRunner(adapter).run(context);
+  const result = await new LlmRunner(adapter, { attachments: store }).run(context);
   assert.equal(result.text, 'The image is available.');
   assert.equal(requests.length, 2);
+
+  // Persisted history MUST store only lazy image_ref (zero base64)!
+  const persistedTool = result.history?.find(m => m.role === 'tool' && m.toolCallId === 'read-image');
+  assert.ok(persistedTool?.contentParts?.some(p => p.type === 'image_ref'), 'persisted history keeps image_ref');
+  assert.ok(!JSON.stringify(result.history).includes('data:image/png;base64,'), 'persisted history contains zero base64');
+
+  // Wire request to model MUST have hydrated image_url
   const secondMessages = requests[1]!.messages;
-  assert.ok(secondMessages.some(message => message.role === 'tool' && message.toolCallId === 'read-image'));
-  const imageResult = secondMessages.find(message => message.role === 'tool' && message.toolCallId === 'read-image');
-  assert.ok(imageResult?.contentParts?.some(part => part.type === 'image_url'), 'tool history retains structured image content');
-  if (imageResult?.contentParts?.[1]?.type === 'image_url') {
-    assert.equal(imageResult.contentParts[1].image_url.url, `data:image/png;base64,${png.toString('base64')}`);
+  const wireTool = secondMessages.find(message => message.role === 'tool' && message.toolCallId === 'read-image');
+  assert.ok(wireTool?.contentParts?.some(part => part.type === 'image_url'), 'wire messages receive hydrated image_url');
+  if (wireTool?.contentParts?.[1]?.type === 'image_url') {
+    assert.equal(wireTool.contentParts[1].image_url.url, `data:image/png;base64,${png.toString('base64')}`);
   }
+
+  // Verify each of the 4 protocol serializers handles tool-result media natively/cleanly:
   const request = { model: 'fixture', messages: secondMessages, capabilities: [] };
   const toWire = new Map([['read', 'read']]);
+
+  // 1. OpenAI Chat: projects tool media into synthetic follow-up user turn
   const chat = buildProtocolRequestBody('openai-chat', { model: 'fixture' }, request, toWire, 0, false) as any;
-  const chatImage = chat.messages.find((message: any) => Array.isArray(message.content) && message.content.some((part: any) => part.type === 'image_url'));
-  assert.ok(chatImage, 'OpenAI Chat receives image content after its tool response');
+  const chatTool = chat.messages.find((m: any) => m.role === 'tool');
+  assert.equal(typeof chatTool.content, 'string', 'OpenAI Chat tool result stays plain string');
+  const chatImage = chat.messages.find((m: any) => m.role === 'user' && Array.isArray(m.content) && m.content.some((part: any) => part.type === 'image_url'));
+  assert.ok(chatImage, 'OpenAI Chat receives synthetic user turn with image_url');
+
+  // 2. OpenAI Responses: emits native function_call_output.output array with input_text + input_image (no synthetic user turn)
   const responses = buildProtocolRequestBody('openai-responses', { model: 'fixture' }, request, toWire, 0, false) as any;
-  assert.ok(responses.input.some((message: any) => message.role === 'user' && Array.isArray(message.content) && message.content.some((part: any) => part.type === 'input_image')));
+  const fnOut = responses.input.find((item: any) => item.type === 'function_call_output');
+  assert.ok(Array.isArray(fnOut?.output), 'Responses emits native multimodal function_call_output array');
+  assert.ok(fnOut.output.some((p: any) => p.type === 'input_image'), 'Responses function_call_output contains input_image');
+  assert.equal(responses.input.filter((item: any) => item.role === 'user').length, 1, 'Responses does not inject synthetic user turn');
+
+  // 3. Anthropic Messages: emits native tool_result.content array with text + image blocks
   const anthropic = buildProtocolRequestBody('anthropic-messages', { model: 'fixture' }, request, toWire, 0, false) as any;
-  assert.ok(anthropic.messages.some((message: any) => message.role === 'user' && message.content?.some((part: any) => part.type === 'image')));
-  const gemini = buildProtocolRequestBody('google-gemini', { model: 'fixture' }, request, toWire, 0, false) as any;
-  assert.ok(gemini.contents.some((turn: any) => turn.role === 'user' && turn.parts?.some((part: any) => part.inlineData?.mimeType === 'image/png')));
+  const anthToolUser = anthropic.messages.find((m: any) => m.role === 'user' && m.content.some((b: any) => b.type === 'tool_result'));
+  const toolResultBlock = anthToolUser.content.find((b: any) => b.type === 'tool_result');
+  assert.ok(Array.isArray(toolResultBlock.content), 'Anthropic emits native tool_result.content block array');
+  assert.ok(toolResultBlock.content.some((b: any) => b.type === 'image' && b.source.type === 'base64'), 'Anthropic tool_result contains native base64 image block');
+
+  // Anthropic is_error fallback + ~4.5 MiB base64 ceiling guard
+  const errReq = {
+    model: 'fixture',
+    capabilities: [],
+    messages: [
+      ...secondMessages.slice(0, -1),
+      { ...wireTool!, providerData: { isError: true } },
+    ],
+  };
+  const anthErr = buildProtocolRequestBody('anthropic-messages', { model: 'fixture' }, errReq, toWire, 0, false) as any;
+  const errBlock = anthErr.messages.at(-1).content.find((b: any) => b.type === 'tool_result');
+  assert.equal(errBlock.is_error, true);
+  assert.equal(typeof errBlock.content, 'string', 'Anthropic is_error tool_result falls back to plain string');
+
+  const hugeB64 = 'A'.repeat(ANTHROPIC_MAX_BASE64_BYTES + 16);
+  assert.throws(
+    () => buildProtocolRequestBody('anthropic-messages', { model: 'fixture' }, {
+      model: 'fixture',
+      capabilities: [],
+      messages: [{ role: 'user', content: 'huge', contentParts: [{ type: 'image_url', image_url: { url: `data:image/png;base64,${hugeB64}` } }] }],
+    }, toWire, 0, false),
+    /exceeds the safe .* ceiling/,
+  );
+
+  // 4. Google Gemini: keeps functionResponse in its own user turn without merging inlineData into the same parts[] block
+  const gemini = buildProtocolRequestBody('google-gemini', { model: 'fixture-3' }, request, toWire, 0, false) as any;
+  const fnTurnIdx = gemini.contents.findIndex((turn: any) => turn.parts?.some((p: any) => p.functionResponse));
+  assert.ok(fnTurnIdx >= 0, 'Gemini emits functionResponse turn');
+  assert.ok(!gemini.contents[fnTurnIdx].parts.some((p: any) => p.inlineData), 'Gemini never merges inlineData into functionResponse turn');
+  const mediaTurn = gemini.contents[fnTurnIdx + 1];
+  assert.equal(mediaTurn?.role, 'user');
+  assert.ok(mediaTurn?.parts?.some((p: any) => p.inlineData?.mimeType === 'image/png'), 'Gemini emits separate media turn after functionResponse');
+
+  // Gemini fileData URI safety: allows https:// and gs://, degrades invalid local URIs safely
+  const geminiUriCheck = buildProtocolRequestBody('google-gemini', { model: 'fixture-3' }, {
+    model: 'fixture-3',
+    capabilities: [],
+    messages: [{
+      role: 'user',
+      content: 'uris',
+      contentParts: [
+        { type: 'image_url', image_url: { url: 'gs://bucket/chart.png' } },
+        { type: 'image_url', image_url: { url: 'file:///etc/passwd' } },
+      ],
+    }],
+  }, toWire, 0, false) as any;
+  assert.deepEqual(geminiUriCheck.contents[0].parts[0], { fileData: { fileUri: 'gs://bucket/chart.png' } });
+  assert.match(geminiUriCheck.contents[0].parts[1].text, /Unsupported Gemini image URI/);
+});
+
+test('universal lazy attachment references: user & peer messages emit zero base64 in events/history and degrade gracefully if missing', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-lazy-att-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const png = makePng(200, 100);
+  await writeFile(join(workspace, 'diagram.png'), png);
+
+  const store = createAttachmentStore(workspace);
+  const staged = await store.stageBytes(makePng(40, 40), { name: 'paste.png', caption: 'login error' });
+  const wsTools = createWorkspaceCapabilities({ attachments: store });
+  const orgTools = createOrgCapabilities(undefined, { attachments: store });
+  const events: RuntimeEvent[] = [];
+  const wirePerActor = new Map<string, ChatMessage[][]>();
+
+  const adapter: ModelAdapter = {
+    async complete(req) {
+      const sys = req.messages[0]?.content ?? '';
+      const actor = sys.includes('Current actor: worker') ? 'worker' : 'lead';
+      const list = wirePerActor.get(actor) ?? [];
+      list.push(structuredClone(req.messages));
+      wirePerActor.set(actor, list);
+
+      if (actor === 'lead') {
+        if (list.length === 1) {
+          // Step 1 on lead: must NOT have eager image_url pixels; only [Attachments] text lines!
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                {
+                  id: 'sp1',
+                  name: 'spawn',
+                  arguments: JSON.stringify({
+                    name: 'worker',
+                    model: 'm',
+                    instructions: 'inspect forwarded images',
+                    capabilities: ['read', 'send'],
+                    start: 'standby',
+                  }),
+                },
+              ],
+            },
+          };
+        }
+        if (list.length === 2) {
+          return {
+            message: {
+              role: 'assistant',
+              content: null,
+              toolCalls: [
+                {
+                  id: 's1',
+                  name: 'send',
+                  arguments: JSON.stringify({
+                    to: 'worker',
+                    content: 'Check both images',
+                    attachments: ['diagram.png', staged.uri],
+                  }),
+                },
+                { id: 'w1', name: 'wait', arguments: JSON.stringify({ members: ['worker'] }) },
+              ],
+            },
+          };
+        }
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Verified!', yield: true }) }],
+          },
+        };
+      }
+
+      // Worker: Step 1 sees lazy [Attachments], calls read on diagram.png, then diagram.png is deleted before next turn to test graceful degradation
+      if (list.length === 1) {
+        return {
+          message: {
+            role: 'assistant',
+            content: null,
+            toolCalls: [
+              { id: 'wr1', name: 'read', arguments: JSON.stringify({ path: 'diagram.png' }) },
+              { id: 'wr2', name: 'read', arguments: JSON.stringify({ path: staged.uri }) },
+            ],
+          },
+        };
+      }
+      if (list.length === 2) {
+        // Delete diagram.png after cache eviction (or test fresh runner store) -> verify wire has hydrated both right now
+        return { message: { role: 'assistant', content: 'Inspected both images.' } };
+      }
+      return { message: { role: 'assistant', content: 'done' } };
+    },
+  };
+
+  let persistedSnapshot: unknown;
+  const runtime = new Runtime({
+    workspace,
+    capabilities: [...wsTools, ...orgTools],
+    runner: new LlmRunner(adapter, { attachments: store }),
+    telemetry: { emit: e => events.push(e), flush: async () => {} },
+    persistState: state => { persistedSnapshot = state; },
+  });
+
+  await runtime.start(
+    {
+      name: 'lead',
+      model: 'm',
+      instructions: 'Delegate image inspection',
+      capabilities: [...wsTools, ...orgTools].map(c => ({ name: c.name, delegable: true })),
+      initialMessage: 'Here is a pasted screenshot',
+    },
+    { attachments: [staged] },
+  );
+  const res = await runtime.run();
+  assert.equal(res.status, 'completed');
+  assert.equal(res.output, 'Verified!');
+
+  // 1. Lead step 1 saw [Attachments] text with read("<uri>") instruction and ZERO image_url parts
+  const leadStep1User = wirePerActor.get('lead')![0]![1]!;
+  assert.match(leadStep1User.content ?? '', /\[Attachments\]/);
+  assert.match(leadStep1User.content ?? '', new RegExp(`inspect with read\\("${staged.uri}"\\)`));
+  assert.equal(leadStep1User.contentParts, undefined, 'user attachments must never eagerly inject pixels');
+
+  // 2. Worker step 1 saw peer-forwarded [Attachments] for both workspace & staged URIs, ZERO eager pixels
+  const workerStep1User = wirePerActor.get('worker')![0]![1]!;
+  assert.match(workerStep1User.content ?? '', /inspect with read\("diagram\.png"\)/);
+  assert.match(workerStep1User.content ?? '', new RegExp(`inspect with read\\("${staged.uri}"\\)`));
+  assert.equal(workerStep1User.contentParts, undefined);
+
+  // 3. Worker step 2 hydrated both reads on wire
+  const workerStep2Tools = wirePerActor.get('worker')![1]!.filter(m => m.role === 'tool');
+  assert.equal(workerStep2Tools.length, 2);
+  assert.ok(workerStep2Tools.every(tMsg => tMsg.contentParts?.some(p => p.type === 'image_url')));
+
+  // 4. ZERO base64 anywhere in telemetry events or state.json snapshot!
+  assert.ok(!JSON.stringify(events).includes('base64,'), 'events.jsonl must contain zero base64');
+  assert.ok(!JSON.stringify(persistedSnapshot).includes('base64,'), 'state.json must contain zero base64');
+
+  // 5. Missing file during wire hydration degrades cleanly to [Unavailable image attachment: <uri>] without crashing
+  await unlink(join(workspace, 'diagram.png'));
+  const uncachedStore = createAttachmentStore(workspace);
+  const missingRef: AttachmentRef = {
+    id: 'missing.png',
+    kind: 'workspace',
+    uri: 'diagram.png',
+    mime: 'image/png',
+    bytes: png.length,
+    sha256: '0'.repeat(64),
+  };
+  let capturedWire: ChatMessage[] = [];
+  const fallbackRunner = new LlmRunner({
+    complete: async req => {
+      capturedWire = req.messages;
+      return { message: { role: 'assistant', content: 'handled missing image' } };
+    },
+  }, { attachments: uncachedStore });
+  const fallbackRes = await fallbackRunner.run({
+    minion: { id: 'm1', name: 'm1', model: 'm', instructions: 'work', capabilities: [], status: 'running', history: [] },
+    history: [
+      { role: 'user', content: 'start', source: { id: 'u1', from: 'user' } },
+      { role: 'assistant', content: null, toolCalls: [{ id: 'tc1', name: 'read', arguments: '{"path":"diagram.png"}' }] },
+      { role: 'tool', toolCallId: 'tc1', content: 'Image read', contentParts: [{ type: 'image_ref', ref: missingRef }] },
+    ],
+    messages: [{ id: 'u2', from: 'user', to: 'm1', content: 'continue', timestamp: new Date().toISOString() }],
+    capabilities: [],
+    workspace,
+    signal: new AbortController().signal,
+    invoke: async () => ({}),
+    emit: () => {},
+  });
+  assert.equal(fallbackRes.error, undefined);
+  assert.equal(fallbackRes.text, 'handled missing image');
+  const degradedTool = capturedWire.find(m => m.role === 'tool' && m.toolCallId === 'tc1');
+  assert.deepEqual(degradedTool?.contentParts, [{ type: 'text', text: '[Unavailable image attachment: diagram.png]' }]);
+});
+
+test('wire media window folding, attachStepContext deduplication, and planCompact over image_ref history', async () => {
+  const makeRef = (idx: number): AttachmentRef => ({
+    id: `img-${idx}.png`,
+    kind: 'workspace',
+    uri: `shots/img-${idx}.png`,
+    mime: 'image/png',
+    bytes: 4096,
+    sha256: String(idx).padStart(64, '0'),
+    width: 640,
+    height: 480,
+  });
+
+  // 1. Wire media window folding retains the latest WIRE_MAX_ACTIVE_IMAGES (6) images and degrades older ones to text with URI
+  const history: ChatMessage[] = [{ role: 'user', content: 'inspect 8 screenshots', source: { id: 'u0', from: 'user' } }];
+  for (let i = 1; i <= 8; i++) {
+    history.push(
+      { role: 'assistant', content: null, toolCalls: [{ id: `c${i}`, name: 'read', arguments: `{"path":"shots/img-${i}.png"}` }] },
+      {
+        role: 'tool',
+        toolCallId: `c${i}`,
+        content: `Image read from shots/img-${i}.png`,
+        contentParts: [
+          { type: 'text', text: `Image content ${i}` },
+          { type: 'image_ref', ref: makeRef(i) },
+        ],
+      },
+    );
+  }
+
+  const folded = compactWireHistory(history);
+  const activeRefs: string[] = [];
+  const degradedNotes: string[] = [];
+  for (const m of folded) {
+    for (const p of m.contentParts ?? []) {
+      if (p.type === 'image_ref') activeRefs.push(p.ref.uri);
+      else if (p.type === 'text' && p.text.includes('[Previously inspected image:')) degradedNotes.push(p.text);
+    }
+  }
+  assert.equal(activeRefs.length, WIRE_MAX_ACTIVE_IMAGES);
+  assert.deepEqual(activeRefs, [
+    'shots/img-3.png',
+    'shots/img-4.png',
+    'shots/img-5.png',
+    'shots/img-6.png',
+    'shots/img-7.png',
+    'shots/img-8.png',
+  ]);
+  assert.equal(degradedNotes.length, 2);
+  assert.match(degradedNotes[0]!, /shots\/img-1\.png \(640x480\); call read\("shots\/img-1\.png"\)/);
+  assert.match(degradedNotes[1]!, /shots\/img-2\.png \(640x480\); call read\("shots\/img-2\.png"\)/);
+
+  // Within budget (<= 6 images and below char threshold): returns exact history reference untouched (preserving KV prefix cache)
+  const smallHistory = history.slice(0, 1 + 6 * 2);
+  assert.equal(compactWireHistory(smallHistory), smallHistory);
+
+  // 2. attachStepContext replaces rather than duplicates [Runtime status] when contentParts are present
+  const toolWithParts: ChatMessage[] = [{
+    role: 'tool',
+    toolCallId: 'c1',
+    content: 'Image read',
+    contentParts: [
+      { type: 'text', text: 'Image content' },
+      { type: 'image_ref', ref: makeRef(1) },
+    ],
+  }];
+  const once = attachStepContext(toolWithParts, 'Live teammates: a');
+  const twice = attachStepContext(once, 'Live teammates: b');
+  const tail = twice[0]!;
+  assert.equal((tail.content?.match(/\[Runtime status\]/g) ?? []).length, 1);
+  assert.match(tail.content ?? '', /Live teammates: b/);
+  const statusParts = tail.contentParts?.filter(p => p.type === 'text' && p.text.includes('[Runtime status]')) ?? [];
+  assert.equal(statusParts.length, 1);
+  assert.equal(statusParts[0]?.type === 'text' ? statusParts[0].text : '', '\n\n[Runtime status]\nLive teammates: b');
+
+  // 3. planCompact compacts past image_ref tool groups instead of breaking early, preserving URIs in the summary input
+  const longHistory: ChatMessage[] = [
+    {
+      role: 'user',
+      content: 'Initial user visual request',
+      source: { id: 'u-pin', from: 'user' },
+      contentParts: [
+        { type: 'text', text: 'Initial user visual request' },
+        { type: 'image_ref', ref: makeRef(0) },
+      ],
+    },
+    ...history.slice(1),
+    { role: 'assistant', content: 'Latest observation ' + 'x'.repeat(300) },
+  ];
+  assert.ok(messageTokens(longHistory) > 8 * 1024, 'image_ref parts contribute token weight');
+  const plan = planCompact(longHistory, undefined, 16_000, { force: true });
+  assert.ok(plan, 'planCompact must succeed across image_ref messages');
+  assert.ok(plan.end >= 17, `expected plan.end to advance past image tool turns, got ${plan.end}`);
+  const summaryPrompt = plan.messages[1]!.content ?? '';
+  assert.match(summaryPrompt, /shots\/img-1\.png/);
+  assert.match(summaryPrompt, /640x480/);
+  assert.ok(!summaryPrompt.includes('base64,'));
+
+  const committed = plan.commit('Summarized screenshots shots/img-1.png..shots/img-8.png.');
+  const prefix = compactPrefix(longHistory, committed);
+  assert.equal(prefix[0]!.contentParts, undefined, 'compactPrefix strips raw image parts from pinned prefix messages');
+  assert.match(prefix[0]!.content ?? '', /shots\/img-0\.png/);
 });

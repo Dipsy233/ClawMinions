@@ -1,7 +1,7 @@
 import { createModelStream } from './stream.js';
 import { DEFAULT_COMPACT } from '../../core/types/index.js';
 import { createHash } from 'node:crypto';
-import type { ChatMessage, CompactState, ModelAdapter, ModelErrorKind, RuntimeEvent, Usage } from '../../core/types/index.js';
+import type { ChatContentPart, ChatMessage, CompactState, ModelAdapter, ModelErrorKind, RuntimeEvent, Usage } from '../../core/types/index.js';
 
 export function compactLimits(window: number, reserve = 0, thresholdPercent: number = DEFAULT_COMPACT.thresholdPercent) {
   return {
@@ -17,10 +17,15 @@ export function textTokens(text: string): number {
   return wide + Math.ceil((text.length - wide) / 3);
 }
 
+function partTokens(part: ChatContentPart): number {
+  if (part.type === 'text') return textTokens(part.text);
+  return 1024;
+}
+
 function estimate(message: ChatMessage): number {
   const { content, contentParts, toolCalls, providerData, reasoningContent } = message;
   const body = contentParts?.length
-    ? contentParts.reduce((n, part) => n + (part.type === 'text' ? textTokens(part.text) : 1024), 0)
+    ? contentParts.reduce((n, part) => n + partTokens(part), 0)
     : textTokens(content ?? '');
   return 5 + body + (toolCalls ? textTokens(JSON.stringify(toolCalls)) : 0)
     + (providerData ? textTokens(JSON.stringify(providerData)) : textTokens(reasoningContent ?? ''));
@@ -45,12 +50,39 @@ function pinned(message: ChatMessage, index: number): boolean {
   return message.role === 'system' || (message.role === 'user' && (index === 0 || !message.source || message.source.from === 'user'));
 }
 
+function describePart(part: ChatContentPart): string {
+  if (part.type === 'text') {
+    return /^(?:\n\n)?\[Runtime status\]\n/.test(part.text) ? '' : part.text;
+  }
+  if (part.type === 'image_ref') {
+    const dims = part.ref.width !== undefined && part.ref.height !== undefined
+      ? `, ${part.ref.width}x${part.ref.height}`
+      : '';
+    const sizeKb = Math.max(1, Math.ceil(part.ref.bytes / 1024));
+    return `[image: ${part.ref.uri} (${part.ref.mime}${dims}, ${sizeKb} KiB)]`;
+  }
+  const url = part.image_url.url;
+  const dataMatch = url.match(/^data:([^;]+);base64,/);
+  return dataMatch ? `[image: inline ${dataMatch[1]}]` : `[image: ${url.slice(0, 120)}]`;
+}
+
 function body(message: ChatMessage): string {
-  return message.content?.slice(0, message.bodyLength) ?? '';
+  const base = message.content?.slice(0, message.bodyLength) ?? '';
+  if (!message.contentParts?.length) return base;
+  const partsText = message.contentParts
+    .map(describePart)
+    .filter(Boolean)
+    .join(' ');
+  if (!partsText) return base;
+  if (!base || partsText.includes(base)) return partsText;
+  return `${base} ${partsText}`;
 }
 
 export function compactPrefix(history: ChatMessage[], state: CompactState): ChatMessage[] {
-  const prefix = history.slice(0, state.end).filter(pinned).map(m => ({ ...m, content: body(m) }));
+  const prefix = history.slice(0, state.end).filter(pinned).map(m => {
+    const { contentParts: _droppedParts, bodyLength: _droppedLen, ...rest } = m;
+    return { ...rest, content: body(m) };
+  });
   prefix.push({ role: 'user', content: `[Earlier history summary, not a new request. Workspace contents may have changed. Use force:true on read to refresh.]\n${state.summary}` });
   return prefix;
 }
@@ -87,7 +119,6 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
     return plan.commit(message.content.trim());
   }
 }
-
 /** Select an append-only interval of complete assistant/tool groups. Never cut into unprocessed mail. */
 export function planCompact(
   history: ChatMessage[],
@@ -119,9 +150,9 @@ export function planCompact(
     const m = history[i]!;
     const calls = m.toolCalls ?? [];
     const next = i + calls.length + 1;
-    if (next > end || m.role === 'tool' || m.contentParts?.length || calls.some((call, j) => {
+    if (next > end || m.role === 'tool' || calls.some((call, j) => {
       const result = history[i + j + 1]!;
-      return result.role !== 'tool' || result.toolCallId !== call.id || result.contentParts?.length;
+      return result.role !== 'tool' || result.toolCallId !== call.id;
     })) { end = i; break; }
     const group = history.slice(i, next);
     // Discard replay metadata and runtime suffixes. Bound bulky tool inputs and results before summarizing.

@@ -1,4 +1,4 @@
-import type { AcceptanceGate, JsonObject, Message, Minion, RuntimeLimits, Usage } from '../types/index.js';
+import type { AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, RuntimeLimits, Usage } from '../types/index.js';
 import { USER_CONTACT_ID, zeroUsage, type Actor } from './actor.js';
 import type { CapabilityRegistry } from '../capability/index.js';
 import type { Mailboxes } from '../mailbox/index.js';
@@ -24,7 +24,7 @@ export interface RuntimeHydrationState {
   output?: string;
   reason?: string;
   lastUserResponder?: string;
-  userMessages: Array<{ id: string; from: string; content: string; timestamp: string }>;
+  userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }>;
   interrupted: Set<string>;
   tokensExhausted: boolean;
   tokenWarned: boolean;

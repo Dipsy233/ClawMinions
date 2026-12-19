@@ -1,3 +1,4 @@
+import type { AttachmentRef } from '../../core/types/index.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { Store } from '../../shared/view/store.js';
 import type { RunSource } from '../source/types.js';
@@ -12,6 +13,7 @@ import type { PanelId } from './top-bar.js';
 import { nextThemeName } from './controller.js';
 import { renderHelp } from './inline-render.js';
 import { findCommand } from './inline-suggestions.js';
+import { formatAttachmentChip, normalizeDroppedImagePath, stageClipboardAttachment } from './attachments.js';
 import { APP_VERSION, GITHUB_REPO_URL, checkForUpdates } from '../../shared/update.js';
 
 export interface InlineCommandHost {
@@ -20,6 +22,10 @@ export interface InlineCommandHost {
   readonly skin: UiSkin;
   readonly st: Styler;
   readonly recentRuns: readonly RecentRunSummary[];
+  readonly pendingAttachments: readonly AttachmentRef[];
+  addPendingAttachment(att: AttachmentRef): void;
+  clearPendingAttachments(): void;
+  pasteClipboardAttachment?(): Promise<void>;
   setSkin(skin: UiSkin): void;
   note(what: WordKey, value: string): void;
   save(patch: Parameters<typeof saveUserPreference>[0]): void;
@@ -80,6 +86,63 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
   }
 
   switch (cmd.name) {
+    case 'attach': {
+      if (!host.source.stageAttachment) {
+        host.showToast(t(host.skin, 'inl.cannotSend'));
+        return;
+      }
+      if (!arg) {
+        if (!host.pendingAttachments.length) {
+          host.pushInfoLines([`  ${host.st.dim('· ' + t(host.skin, 'inl.attachEmpty'))}`]);
+        } else {
+          host.pushInfoLines([
+            ...host.pendingAttachments.map((a, idx) => `  ${host.st.fg('brand', formatAttachmentChip(a, idx))} ${host.st.dim(`(${a.uri})`)}`),
+            '',
+          ]);
+        }
+        return;
+      }
+      if (arg.toLowerCase() === 'clear') {
+        host.clearPendingAttachments();
+        host.pushInfoLines([`  ${host.st.dim('· ' + t(host.skin, 'inl.attachCleared'))}`]);
+        return;
+      }
+      try {
+        const cleanPath = normalizeDroppedImagePath(arg);
+        const staged = await host.source.stageAttachment({ path: cleanPath });
+        host.addPendingAttachment(staged);
+        const chip = formatAttachmentChip(staged, host.pendingAttachments.length - 1);
+        host.showToast(t(host.skin, 'inl.attached', { chip }));
+        host.paint();
+      } catch (err) {
+        host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
+      }
+      return;
+    }
+    case 'paste': {
+      if (host.pasteClipboardAttachment) {
+        await host.pasteClipboardAttachment();
+        return;
+      }
+      if (!host.source.stageAttachment) {
+        host.showToast(t(host.skin, 'inl.cannotSend'));
+        return;
+      }
+      try {
+        const staged = await stageClipboardAttachment(input => host.source.stageAttachment!(input));
+        if (!staged) {
+          host.pushInfoLines([`  ${host.st.dim('· ' + t(host.skin, 'inl.clipEmpty'))}`]);
+          return;
+        }
+        host.addPendingAttachment(staged);
+        const chip = formatAttachmentChip(staged, host.pendingAttachments.length - 1);
+        host.showToast(t(host.skin, 'inl.attached', { chip }));
+        host.paint();
+      } catch (err) {
+        host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
+      }
+      return;
+    }
     case 'crew': void host.openOverlay('tree'); return;
     case 'stats': void host.openOverlay('stats'); return;
     case 'files': void host.openOverlay('diff'); return;
@@ -202,9 +265,11 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
     }
     case 'new': {
       if (!host.source.startNewSession) { host.showToast(t(host.skin, 'inl.cannotSend')); return; }
+      const pending = host.pendingAttachments.length ? [...host.pendingAttachments] : undefined;
+      host.clearPendingAttachments();
       host.resetTranscript();
       host.pushInfoLines([`  ${host.st.dim('· ' + t(host.skin, 'inl.newDone'))}`, '']);
-      await host.source.startNewSession(arg || undefined);
+      await host.source.startNewSession(arg || undefined, pending);
       host.paint();
       return;
     }

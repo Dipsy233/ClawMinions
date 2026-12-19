@@ -305,8 +305,10 @@ export function extractTrailingMentionQuery(
 }
 
 function itemMatchesSearch(view: RunView, item: ConvItem, needle: string): boolean {
+  const attText = item.attachments?.map((a) => `${a.name ?? ''} ${a.uri}`).join(' ') ?? '';
   const fields = [
     item.text,
+    attText,
     renderPhrase(view, item.phrase),
     actorLabel(view, item.from),
     item.to ? actorLabel(view, item.to) : '',

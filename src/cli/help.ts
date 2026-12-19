@@ -8,7 +8,7 @@ Usage: clawminions [options] [--] ["goal"]
 
 Interactive standby:
   Run "clawminions" with no goal in any folder to enter interactive TUI mode.
-  Inside TUI, use /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /update, /help.
+  Inside TUI, use /attach, /paste, /model, /budget, /plugins, /mcp, /skills, /resume, /new, /stop, /reload, /trace, /update, /help.
 
 Configuration directories (auto-scanned when --config is not specified):
   Global:  ~/.clawminions/{models,plugins,mcp,skills} + compact.json + limits.json + settings.json + .env
@@ -25,6 +25,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on clarification/waiting pause
+  --attach path      Attach an image (PNG/JPEG/GIF/WebP) to the initial prompt or resume follow-up (repeatable)
   --plugin path      Load an extension plugin module (repeatable)
   --log path         Also write human-readable event log to path (always written to .clawminions/runs/<runId>/run.log)
   --html path        (trace) Write self-contained HTML swimlane report to path

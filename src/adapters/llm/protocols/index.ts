@@ -9,8 +9,8 @@ export {
   type ProtocolSseAccumulator,
 } from './shared.js';
 import { buildOpenAIResponsesBody, createResponsesSseAccumulator, parseOpenAIResponsesPayload } from './responses.js';
-import { anthropicOutputLimit, buildAnthropicMessagesBody, createAnthropicSseAccumulator, parseAnthropicPayload } from './anthropic.js';
-export { anthropicOutputLimit };
+import { anthropicOutputLimit, ANTHROPIC_MAX_BASE64_BYTES, buildAnthropicMessagesBody, createAnthropicSseAccumulator, parseAnthropicPayload } from './anthropic.js';
+export { anthropicOutputLimit, ANTHROPIC_MAX_BASE64_BYTES };
 import { buildGoogleGeminiBody, createGeminiSseAccumulator, parseGoogleGeminiPayload } from './gemini.js';
 import { buildOpenAIChatBody, createOpenAIChatSseAccumulator, parseOpenAIChatPayload } from './openai-chat.js';
 
@@ -26,31 +26,6 @@ export function buildProtocolRequestBody(
   lastUserIndex: number,
   useStream: boolean,
 ): JsonObject {
-  // Keep canonical multimodal tool results paired in history, but project media into a user
-  // message after the complete tool batch for provider compatibility. Preserve the original
-  // user boundary so signed reasoning from the tool turn remains eligible for replay.
-  if (request.messages.some(message => message.role === 'tool' && message.contentParts?.length)) {
-    const messages: ChatMessage[] = [];
-    let parts: ChatContentPart[] = [];
-    let projectedLastUser = -1;
-    for (let i = 0; i < request.messages.length; i++) {
-      const message = request.messages[i]!;
-      if (i === lastUserIndex) projectedLastUser = messages.length;
-      if (message.role === 'tool' && message.contentParts?.length) {
-        const { contentParts, ...textResult } = message;
-        messages.push(textResult);
-        parts.push({ type: 'text', text: `Tool result ${message.toolCallId ?? ''}: ${message.content ?? ''}` }, ...contentParts);
-      } else {
-        messages.push(message);
-      }
-      if (parts.length && request.messages[i + 1]?.role !== 'tool') {
-        messages.push({ role: 'user', content: '[Tool result media]', contentParts: parts });
-        parts = [];
-      }
-    }
-    request = { ...request, messages };
-    lastUserIndex = projectedLastUser;
-  }
   const isSummary = request.summaryTokens !== undefined;
   const effectiveThinking = !isSummary && config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
     ? config.thinkingLevel

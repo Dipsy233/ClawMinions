@@ -1,9 +1,10 @@
 import { createModelStream } from './stream.js';
+import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { DEFAULT_COMPACT, type CompactConfig } from '../../core/types/index.js';
 import { compactLimits, compactPrefix, messageTokens, planCompact, restoreCompact, summarize, textTokens } from './compact.js';
 import type {
-  ChatMessage, CompactRunContext, CompactRunResult, ModelAdapter, Runner, RunnerContext, RunnerErrorKind,
-  RunnerResult, RuntimeEvent, Usage,
+  AttachmentRef, AttachmentResolver, ChatContentPart, ChatMessage, CompactRunContext, CompactRunResult, ModelAdapter,
+  Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, Usage,
 } from '../../core/types/index.js';
 import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
@@ -24,6 +25,59 @@ export interface LlmRunnerOptions {
   maxConsecutiveErrorSteps?: number;
   /** Max concurrent executions within a contiguous read-only tool batch. Default 8. */
   maxReadConcurrency?: number;
+  /** Optional attachment resolver for hydrating `image_ref` parts on the wire (defaults to `createAttachmentStore(context.workspace)`). */
+  attachments?: AttachmentResolver;
+}
+
+export function formatMessageAttachments(attachments?: readonly AttachmentRef[]): string {
+  if (!attachments?.length) return '';
+  const lines = attachments.map(att => {
+    const dims = att.width !== undefined && att.height !== undefined ? `, ${att.width}x${att.height}` : '';
+    const sizeKiB = Math.max(1, Math.ceil(att.bytes / 1024));
+    const extras: string[] = [];
+    if (att.name && att.name !== att.uri && att.name !== att.id) extras.push(att.name);
+    if (att.caption) extras.push(`"${att.caption}"`);
+    const meta = extras.length ? ` [${extras.join(' — ')}]` : '';
+    return `- ${att.id}: ${att.uri} (${att.mime}${dims}, ${sizeKiB} KiB)${meta} — inspect with read("${att.uri}")`;
+  });
+  return `\n[Attachments]\n${lines.join('\n')}`;
+}
+
+async function hydrateWireMessages(
+  messages: ChatMessage[],
+  resolver: AttachmentResolver,
+  signal: AbortSignal,
+): Promise<ChatMessage[]> {
+  if (!messages.some(m => m.contentParts?.some(p => p.type === 'image_ref'))) return messages;
+  const out: ChatMessage[] = [];
+  for (const message of messages) {
+    if (!message.contentParts?.some(p => p.type === 'image_ref')) {
+      out.push(message);
+      continue;
+    }
+    const hydratedParts: ChatContentPart[] = [];
+    for (const part of message.contentParts) {
+      if (part.type !== 'image_ref') {
+        hydratedParts.push(part);
+        continue;
+      }
+      try {
+        const dataUrl = await resolver.toDataUrl(part.ref, { signal });
+        hydratedParts.push({
+          type: 'image_url',
+          image_url: { url: dataUrl, ...(part.detail ? { detail: part.detail } : {}) },
+        });
+      } catch (err) {
+        if (signal.aborted) throw err;
+        hydratedParts.push({
+          type: 'text',
+          text: `[Unavailable image attachment: ${part.ref.uri}]`,
+        });
+      }
+    }
+    out.push({ ...message, contentParts: hydratedParts });
+  }
+  return out;
 }
 
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
@@ -42,10 +96,12 @@ export class LlmRunner implements Runner {
   private readonly maxStalledSteps: number;
   private readonly maxConsecutiveErrorSteps: number;
   private readonly maxReadConcurrency: number;
+  private readonly attachments?: AttachmentResolver;
+  private readonly fallbackStores = new Map<string, AttachmentResolver>();
 
   constructor(
     private readonly adapter: ModelAdapter,
-    { compact, maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps, maxReadConcurrency = 8 }: LlmRunnerOptions = {},
+    { compact, maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps, maxReadConcurrency = 8, attachments }: LlmRunnerOptions = {},
   ) {
     this.compactConfig = { ...DEFAULT_COMPACT, ...compact };
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
@@ -57,6 +113,17 @@ export class LlmRunner implements Runner {
     this.maxStalledSteps = maxStalledSteps;
     this.maxConsecutiveErrorSteps = errorLimit;
     this.maxReadConcurrency = maxReadConcurrency;
+    this.attachments = attachments;
+  }
+
+  private resolverFor(workspace: string): AttachmentResolver {
+    if (this.attachments) return this.attachments;
+    let store = this.fallbackStores.get(workspace);
+    if (!store) {
+      store = createAttachmentStore(workspace);
+      this.fallbackStores.set(workspace, store);
+    }
+    return store;
   }
 
   async compact(context: CompactRunContext): Promise<CompactRunResult> {
@@ -150,7 +217,7 @@ export class LlmRunner implements Runner {
         history.push({
           role: 'user',
           source: { id: message.id, from: message.from },
-          content: `[From: ${senderLabel(message.from)}]\n${message.content}`,
+          content: `[From: ${senderLabel(message.from)}]\n${message.content}${formatMessageAttachments(message.attachments)}`,
         });
       }
     };
@@ -321,9 +388,12 @@ export class LlmRunner implements Runner {
       const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
       let response;
       try {
+        const wireForComplete = messages.some(m => m.contentParts?.some(p => p.type === 'image_ref'))
+          ? await hydrateWireMessages(messages, this.resolverFor(context.workspace), context.signal)
+          : messages;
         response = await this.adapter.complete({
           model,
-          messages, capabilities, signal: context.signal, cacheKey,
+          messages: wireForComplete, capabilities, signal: context.signal, cacheKey,
           onQueued,
           onAcquired,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
@@ -354,7 +424,8 @@ export class LlmRunner implements Runner {
           // Retrying an identical oversized request only consumes another step.
           const smaller = projectHistory(true, foldThreshold);
           const chars = (items: ChatMessage[]) => items.reduce((sum, item) => sum + messageWireChars(item), 0);
-          if (chars(smaller) >= chars(wireHistory)) overflowError = classified.message;
+          const images = (items: ChatMessage[]) => items.reduce((sum, item) => sum + (item.contentParts?.filter(p => p.type !== 'text').length ?? 0), 0);
+          if (chars(smaller) >= chars(wireHistory) && images(smaller) >= images(wireHistory)) overflowError = classified.message;
           forceAggressiveFold = true;
           consecutiveErrorSteps++;
           continue;

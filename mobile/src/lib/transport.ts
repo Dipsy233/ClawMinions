@@ -1,4 +1,5 @@
 import type {
+  AttachmentRef,
   Credentials,
   LanEvent,
   LanFrame,
@@ -102,6 +103,102 @@ export class LanTransport {
 
   runSnapshot(sessionKeyOrRunId: string, signal?: AbortSignal) {
     return this.request<LanRunSnapshot>(`/v1/runs/${encodeURIComponent(sessionKeyOrRunId)}/snapshot`, undefined, signal);
+  }
+
+  async uploadAttachment(
+    bytes: Uint8Array,
+    options: { mime: string; name?: string; workspaceKey?: string; sessionKey?: string; signal?: AbortSignal },
+  ): Promise<AttachmentRef> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    if (options.signal?.aborted) controller.abort();
+    const timer = setTimeout(abort, Math.max(this.timeoutMs, 45000));
+    try {
+      const qs = new URLSearchParams();
+      if (options.workspaceKey?.trim()) qs.set('workspaceKey', options.workspaceKey.trim());
+      if (options.sessionKey?.trim()) qs.set('sessionKey', options.sessionKey.trim());
+      if (options.name?.trim()) qs.set('name', options.name.trim());
+      const query = qs.toString();
+      const response = await this.fetcher.call(
+        globalThis,
+        `${this.credentials.address}/v1/attachments${query ? `?${query}` : ''}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${this.credentials.token}`,
+            'Content-Type': options.mime || 'application/octet-stream',
+            ...(options.name?.trim() ? { 'X-Attachment-Name': encodeURIComponent(options.name.trim()) } : {}),
+            ...(options.workspaceKey?.trim() ? { 'X-Attachment-Workspace-Key': options.workspaceKey.trim() } : {}),
+          },
+          body: bytes as unknown as BodyInit,
+          signal: controller.signal,
+        },
+      );
+      const payload = await response.json();
+      if (!response.ok || payload?.error || !payload?.attachment) {
+        const error = payload?.error;
+        throw new LanError(
+          typeof error === 'string' ? error : error?.message || `图片上传失败 (${response.status})`,
+          response.status === 401 ? 'UNAUTHORIZED' : error?.code || `HTTP_${response.status}`,
+        );
+      }
+      return payload.attachment as AttachmentRef;
+    } catch (error) {
+      if (error instanceof LanError) throw error;
+      throw new LanError(
+        controller.signal.aborted ? '图片上传超时或已取消' : '图片上传失败，请检查局域网连接',
+        'NETWORK',
+      );
+    } finally {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', abort);
+    }
+  }
+
+  async fetchAttachmentBlob(
+    idOrUri: string,
+    options?: { workspaceKey?: string; sessionKey?: string; signal?: AbortSignal },
+  ): Promise<Blob> {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    options?.signal?.addEventListener('abort', abort, { once: true });
+    if (options?.signal?.aborted) controller.abort();
+    const timer = setTimeout(abort, Math.max(this.timeoutMs, 30000));
+    try {
+      const normalizedId = idOrUri.startsWith('attachment://') ? idOrUri.slice('attachment://'.length) : idOrUri;
+      const qs = new URLSearchParams();
+      if (options?.workspaceKey?.trim()) qs.set('workspaceKey', options.workspaceKey.trim());
+      if (options?.sessionKey?.trim()) qs.set('sessionKey', options.sessionKey.trim());
+      const query = qs.toString();
+      const response = await this.fetcher.call(
+        globalThis,
+        `${this.credentials.address}/v1/attachments/${encodeURIComponent(normalizedId)}${query ? `?${query}` : ''}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${this.credentials.token}`,
+          },
+          signal: controller.signal,
+        },
+      );
+      if (!response.ok) {
+        throw new LanError(
+          `加载图片失败 (${response.status})`,
+          response.status === 401 ? 'UNAUTHORIZED' : `HTTP_${response.status}`,
+        );
+      }
+      return await response.blob();
+    } catch (error) {
+      if (error instanceof LanError) throw error;
+      throw new LanError(
+        controller.signal.aborted ? '图片加载超时或已取消' : '无法加载图片，请检查局域网连接',
+        'NETWORK',
+      );
+    } finally {
+      clearTimeout(timer);
+      options?.signal?.removeEventListener('abort', abort);
+    }
   }
 
   async rpc<T>(method: LanMethod, params: Record<string, unknown> = {}, expectedRunId?: string): Promise<T> {

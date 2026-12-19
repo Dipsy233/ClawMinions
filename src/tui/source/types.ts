@@ -1,3 +1,4 @@
+import type { AttachmentRef } from '../../core/types/index.js';
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type {
@@ -23,17 +24,18 @@ export interface RunSource {
   start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void>;
   /** Execute a user-requested shell command through the host execution port. */
   runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
-  startGoal?(goal: string): void | Promise<void>;
+  stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;
+  startGoal?(goal: string, attachments?: AttachmentRef[]): void | Promise<void>;
   /** Submit answer when status === 'waiting' (`org.ask_user`). */
-  reply?(answer: string): void | Promise<void>;
+  reply?(answer: string, attachments?: AttachmentRef[]): void | Promise<void>;
   /** Submit follow-up goal when status === 'completed' or 'stopped' (`runtime.continueRun`). */
-  followUp?(goal: string): void | Promise<void>;
+  followUp?(goal: string, attachments?: AttachmentRef[]): void | Promise<void>;
   /** Queue a non-preemptive user note while status === 'running' (`runtime.sendFromUser`). */
-  sendNote?(content: string, targetId?: string): void;
+  sendNote?(content: string, targetId?: string, attachments?: AttachmentRef[]): void;
   /** Cooperatively stop only the active turn without tearing down the interactive TUI session (`/stop` or Esc). */
   cancelRun?(reason?: string): void;
   /** Reset and start a clean new session (`/new`). */
-  startNewSession?(goal?: string): Promise<void>;
+  startNewSession?(goal?: string, attachments?: AttachmentRef[]): Promise<void>;
   /** List recent runs in workspace for `/resume`. */
   listRecentRuns?(): Promise<RecentRunSummary[]>;
   /** Switch active session to a previous run (`/resume <id>`). */

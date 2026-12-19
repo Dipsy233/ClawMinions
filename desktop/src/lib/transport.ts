@@ -1,4 +1,5 @@
 import type {
+  AttachmentRef,
   BridgeFrame,
   BridgeReadyPayload,
   CompactSettings,
@@ -168,6 +169,30 @@ class DesktopTransport {
     return typeof selected === 'string' ? selected : null;
   }
 
+  async pickImageFiles(defaultPath?: string): Promise<string[]> {
+    if (!isTauriRuntime()) return [];
+    const { open } = await import('@tauri-apps/plugin-dialog');
+    const selected = await open({
+      directory: false,
+      multiple: true,
+      defaultPath: defaultPath || undefined,
+      title: '选择图片附件 · ClawMinions',
+      filters: [{ name: '图片 (PNG / JPEG / GIF / WebP)', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp'] }],
+    });
+    if (Array.isArray(selected)) return selected.filter((x): x is string => typeof x === 'string' && Boolean(x));
+    return typeof selected === 'string' && selected ? [selected] : [];
+  }
+
+  async convertLocalFileSrc(filePath: string): Promise<string> {
+    if (!isTauriRuntime()) return '';
+    try {
+      const { convertFileSrc } = await import('@tauri-apps/api/core');
+      return convertFileSrc(filePath);
+    } catch {
+      return '';
+    }
+  }
+
   async openPathExternal(path: string): Promise<void> {
     if (!isTauriRuntime()) return;
     const { openPath } = await import('@tauri-apps/plugin-opener');
@@ -270,7 +295,7 @@ class DesktopTransport {
     });
   }
 
-  startGoal(goal: string, options: { detached?: boolean; workspaceKey?: string | null } = {}) {
+  startGoal(goal: string, options: { detached?: boolean; workspaceKey?: string | null; attachments?: AttachmentRef[] } = {}) {
     return this.rpc<{
       ok: boolean;
       runId?: string;
@@ -281,11 +306,12 @@ class DesktopTransport {
     }>('startGoal', {
       goal,
       ...(options.detached ? { detached: true } : {}),
+      ...(options.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams({ workspaceKey: options.workspaceKey }),
     });
   }
 
-  startNewSession(goal?: string, options?: { workspaceKey?: string | null }) {
+  startNewSession(goal?: string, options?: { workspaceKey?: string | null; attachments?: AttachmentRef[] }) {
     return this.rpc<{
       ok: boolean;
       runId?: string;
@@ -294,14 +320,16 @@ class DesktopTransport {
       runDir?: string;
     }>('startNewSession', {
       ...(goal ? { goal } : {}),
+      ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams({ workspaceKey: options?.workspaceKey }),
     });
   }
 
-  replyQuestion(answer: string, runId?: string, options?: SessionRoutingOptions) {
+  replyQuestion(answer: string, runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[] }) {
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('replyQuestion', {
       answer,
       ...(runId ? { runId } : {}),
+      ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams(options),
     });
   }
@@ -315,23 +343,58 @@ class DesktopTransport {
       onlyTarget?: boolean;
       runId?: string;
       detached?: boolean;
+      attachments?: AttachmentRef[];
       sessionKey?: string | null;
       workspaceKey?: string | null;
     } = {},
   ) {
-    const { sessionKey, workspaceKey, ...rest } = options;
+    const { sessionKey, workspaceKey, attachments, ...rest } = options;
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('continueRun', {
       followUp,
       ...rest,
+      ...(attachments?.length ? { attachments: attachments } : {}),
       ...routingParams({ sessionKey, workspaceKey }),
     });
   }
 
-  sendFromUser(content: string, targetId?: string, runId?: string, options?: SessionRoutingOptions) {
+  sendFromUser(content: string, targetId?: string, runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[] }) {
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('sendFromUser', {
       content,
       ...(targetId ? { targetId } : {}),
       ...(runId ? { runId } : {}),
+      ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
+      ...routingParams(options),
+    });
+  }
+
+  stageAttachmentPath(path: string, options?: SessionRoutingOptions & { name?: string; caption?: string }) {
+    return this.rpc<AttachmentRef>('attachment.stagePath', {
+      path,
+      ...(options?.name ? { name: options.name } : {}),
+      ...(options?.caption ? { caption: options.caption } : {}),
+      ...routingParams(options),
+    });
+  }
+
+  stageAttachmentBytes(base64: string, options?: SessionRoutingOptions & { name?: string; caption?: string }) {
+    return this.rpc<AttachmentRef>('attachment.stageBytes', {
+      base64,
+      ...(options?.name ? { name: options.name } : {}),
+      ...(options?.caption ? { caption: options.caption } : {}),
+      ...routingParams(options),
+    });
+  }
+
+  resolveAttachmentPath(idOrUri: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ id: string; uri: string; mime: string; sha256?: string; bytes: number; filePath: string }>('attachment.resolvePath', {
+      idOrUri,
+      ...routingParams(options),
+    });
+  }
+
+  readAttachmentDataUrl(idOrUri: string, options?: SessionRoutingOptions) {
+    return this.rpc<{ mime: string; sha256: string; bytes: number; name?: string; dataUrl: string }>('attachment.read', {
+      idOrUri,
       ...routingParams(options),
     });
   }

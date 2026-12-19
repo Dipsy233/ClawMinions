@@ -7,6 +7,7 @@ import { actorLabel, type TouchedFileEntry } from '../lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from '../lib/slashCommands';
 import type {
   AppMode,
+  AttachmentRef,
   DrawerTab,
   LimitsConfig,
   ModalKind,
@@ -158,7 +159,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleSubmitLiveInput = useCallback(
-    async (text: string, targetId?: string) => {
+    async (text: string, targetId?: string, attachments?: AttachmentRef[]) => {
       try {
         bridgeSession.current.assertReady();
         setTaskError('');
@@ -166,28 +167,33 @@ export function useChatActions(opts: UseChatActionsOptions) {
         const targetRunId = activeRunIdRef.current || currentView.runId || undefined;
         const targetSessionKey = activeSessionKeyRef.current || undefined;
         const targetWorkspaceKey = activeWorkspaceKeyRef.current || undefined;
+        const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+        const effectiveText = text.trim() || (cleanAttachments ? '请查看附件图片。' : '');
         if (currentView.status === 'idle' || !targetRunId) {
           const loadSeq = ++snapshotLoadSeqRef.current;
-          const res = await transport.startGoal(text, {
+          const res = await transport.startGoal(effectiveText, {
             detached: true,
             workspaceKey: targetWorkspaceKey,
+            ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
           });
           const createdId = res?.runId?.trim();
           if (createdId && loadSeq === snapshotLoadSeqRef.current) {
             await hydrateFreshRun(createdId, loadSeq, res?.sessionKey, res?.workspaceKey);
           }
         } else if (currentView.status === 'running') {
-          await transport.sendFromUser(text, targetId, targetRunId, {
+          await transport.sendFromUser(effectiveText, targetId, targetRunId, {
             sessionKey: targetSessionKey,
             workspaceKey: targetWorkspaceKey,
+            ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
           });
         } else {
-          await transport.continueRun(text, {
+          await transport.continueRun(effectiveText, {
             targetId,
             runId: targetRunId,
             sessionKey: targetSessionKey,
             workspaceKey: targetWorkspaceKey,
             ...(targetId ? { onlyTarget: true } : {}),
+            ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
           });
         }
         return true;
@@ -210,13 +216,16 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleReplyLiveQuestion = useCallback(
-    async (answer: string) => {
+    async (answer: string, attachments?: AttachmentRef[]) => {
       try {
         bridgeSession.current.assertReady();
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
-        await transport.replyQuestion(answer, targetRunId, {
+        const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+        const effectiveAnswer = answer.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+        await transport.replyQuestion(effectiveAnswer, targetRunId, {
           sessionKey: activeSessionKeyRef.current || undefined,
           workspaceKey: activeWorkspaceKeyRef.current || undefined,
+          ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
         });
         return true;
       } catch (err) {

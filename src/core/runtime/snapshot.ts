@@ -1,9 +1,13 @@
-import type { AcceptanceGate, JsonObject, Message, Minion, RuntimeLimits, Usage } from '../types/index.js';
+import type { AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, RuntimeLimits, Usage } from '../types/index.js';
 import { clip, type Actor } from './actor.js';
 
 /** Compact message preview persisted in state.json (full mailboxes are kept separately, bounded by the caller). */
 export const snapshotMessagePreview = (message: Message): JsonObject => ({
-  id: message.id, from: message.from, to: message.to, content: clip(message.content, 300),
+  id: message.id,
+  from: message.from,
+  to: message.to,
+  content: clip(message.content, 300),
+  ...(message.attachments?.length ? { attachments: structuredClone(message.attachments) } : {}),
 });
 
 export function waitStatesSnapshot(actors: Map<string, Actor>): Record<string, JsonObject> {
@@ -66,7 +70,7 @@ export interface RuntimeSnapshotInput {
   askingActors: string[];
   interrupted: Set<string>;
   lastUserResponder?: string;
-  userMessages: Array<{ id: string; from: string; content: string; timestamp: string }>;
+  userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }>;
   output?: string;
   question?: string;
   reason?: string;

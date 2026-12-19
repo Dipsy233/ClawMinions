@@ -1,8 +1,9 @@
-import { useState, type ReactNode, type RefObject } from 'react';
-import { type ConvItem, type RunView, rootId } from '@claw-view';
+import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@desktop-lib/avatars';
 import { type FeedEntry, memberToRoomId } from '@desktop-lib/chatModel';
 import { actorLabel, renderPhrase } from '@desktop-lib/format';
+import { formatAttachmentBytes } from '@desktop-lib/imageResize';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import { MarkdownText } from '../MarkdownText';
@@ -17,6 +18,123 @@ const BADGE_LABEL: Partial<Record<ConvItem['kind'], string>> = {
   warn: '警告',
   err: '错误',
 };
+
+const MAX_MOBILE_BLOB_CACHE = 48;
+const mobileAttachmentBlobUrlCache = new Map<string, string>();
+const mobileAttachmentInFlight = new Map<string, Promise<string>>();
+
+export function rememberMobileAttachmentBlobUrl(uri: string, blobUrl: string): void {
+  if (!uri || !blobUrl) return;
+  if (mobileAttachmentBlobUrlCache.has(uri)) {
+    const prev = mobileAttachmentBlobUrlCache.get(uri)!;
+    if (prev !== blobUrl && prev.startsWith('blob:')) {
+      try { URL.revokeObjectURL(prev); } catch { /* ignore */ }
+    }
+    mobileAttachmentBlobUrlCache.delete(uri);
+  }
+  mobileAttachmentBlobUrlCache.set(uri, blobUrl);
+  while (mobileAttachmentBlobUrlCache.size > MAX_MOBILE_BLOB_CACHE) {
+    const oldest = mobileAttachmentBlobUrlCache.keys().next().value;
+    if (oldest === undefined) break;
+    const evicted = mobileAttachmentBlobUrlCache.get(oldest);
+    mobileAttachmentBlobUrlCache.delete(oldest);
+    if (evicted && evicted.startsWith('blob:')) {
+      try { URL.revokeObjectURL(evicted); } catch { /* ignore */ }
+    }
+  }
+}
+
+function MobileAttachmentCards({
+  attachments,
+  fetchAttachmentBlob,
+  onPreview,
+}: {
+  attachments: AttachmentView[];
+  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
+  onPreview: (att: AttachmentView, url: string) => void;
+}) {
+  const [urls, setUrls] = useState<Record<string, string>>(() => {
+    const init: Record<string, string> = {};
+    for (const att of attachments) {
+      const hit = mobileAttachmentBlobUrlCache.get(att.uri);
+      if (hit) init[att.uri] = hit;
+    }
+    return init;
+  });
+
+  useEffect(() => {
+    if (!fetchAttachmentBlob) return;
+    let cancelled = false;
+    for (const att of attachments) {
+      const cached = mobileAttachmentBlobUrlCache.get(att.uri);
+      if (cached) {
+        setUrls(prev => (prev[att.uri] === cached ? prev : { ...prev, [att.uri]: cached }));
+        continue;
+      }
+      let pending = mobileAttachmentInFlight.get(att.uri);
+      if (!pending) {
+        pending = fetchAttachmentBlob(att.uri)
+          .then(blob => {
+            const url = URL.createObjectURL(blob);
+            rememberMobileAttachmentBlobUrl(att.uri, url);
+            return url;
+          })
+          .finally(() => {
+            mobileAttachmentInFlight.delete(att.uri);
+          });
+        mobileAttachmentInFlight.set(att.uri, pending);
+      }
+      void pending
+        .then(url => {
+          if (!cancelled && url) {
+            setUrls(prev => ({ ...prev, [att.uri]: url }));
+          }
+        })
+        .catch(() => { /* fallback placeholder */ });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [attachments, fetchAttachmentBlob]);
+
+  if (!attachments.length) return null;
+
+  return (
+    <div className="mobile-msg-att-grid">
+      {attachments.map((att, idx) => {
+        const url = urls[att.uri] || '';
+        const label = att.name || att.uri.replace(/^attachment:\/\//, '').slice(0, 16) || 'image';
+        const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
+        const size = att.bytes > 0 ? formatAttachmentBytes(att.bytes) : '';
+        const meta = [dims, size].filter(Boolean).join(' · ');
+        return (
+          <button
+            key={`${att.id}_${idx}`}
+            type="button"
+            className="mobile-msg-att-card"
+            disabled={!url}
+            onClick={() => url && onPreview(att, url)}
+          >
+            <div className="mobile-msg-att-thumb">
+              {url ? (
+                <img src={url} alt={label} loading="lazy" />
+              ) : (
+                <div className="mobile-msg-att-placeholder">
+                  <Icon name="image" className="ico-xs" />
+                  <span>加载中…</span>
+                </div>
+              )}
+            </div>
+            <div className="mobile-msg-att-info">
+              <span className="mobile-msg-att-name">{label}</span>
+              {meta && <span className="mobile-msg-att-meta">{meta}</span>}
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 function TraceRow({ view, item }: { view: RunView; item: ConvItem }) {
   const [open, setOpen] = useState(false);
@@ -53,11 +171,15 @@ function MessageItem({
   view,
   item,
   grouped,
+  fetchAttachmentBlob,
+  onPreviewAttachment,
   onClickMember,
 }: {
   view: RunView;
   item: ConvItem;
   grouped: boolean;
+  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
+  onPreviewAttachment: (att: AttachmentView, url: string) => void;
   onClickMember: (room: ChatRoomId) => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -146,7 +268,14 @@ function MessageItem({
 
         <div className={`msg-bubble ${isLong && !expanded ? 'is-clamped' : ''}`}>
           <div className="msg-bubble-content">
-            {isUser ? <div className="msg-plain">{rawText}</div> : <MarkdownText text={rawText} />}
+            {rawText ? (isUser ? <div className="msg-plain">{rawText}</div> : <MarkdownText text={rawText} />) : null}
+            {item.attachments && item.attachments.length > 0 && (
+              <MobileAttachmentCards
+                attachments={item.attachments}
+                fetchAttachmentBlob={fetchAttachmentBlob}
+                onPreview={onPreviewAttachment}
+              />
+            )}
           </div>
           <div className="msg-bubble-foot">
             {isLong && (
@@ -175,6 +304,7 @@ export interface ChatFeedProps {
   expandedGroups: Record<string, boolean>;
   atBottom: boolean;
   feedRef: RefObject<HTMLDivElement | null>;
+  fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
   onScroll: () => void;
   onLoadOlder: () => void;
   onToggleGroup: (groupKey: string, nextOpen: boolean) => void;
@@ -191,12 +321,26 @@ export function ChatFeed({
   expandedGroups,
   atBottom,
   feedRef,
+  fetchAttachmentBlob,
   onScroll,
   onLoadOlder,
   onToggleGroup,
   onSwitchRoom,
   onScrollToBottom,
 }: ChatFeedProps) {
+  const [lightbox, setLightbox] = useState<{ att: AttachmentView; url: string } | null>(null);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onBack = (e: Event) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      setLightbox(null);
+    };
+    window.addEventListener('android-back', onBack, true);
+    return () => window.removeEventListener('android-back', onBack, true);
+  }, [lightbox]);
+
   const visible = entries.slice(-limit);
   const renderedRows: ReactNode[] = [];
   const isCompletedTrace = (entry: FeedEntry | undefined) =>
@@ -269,6 +413,8 @@ export function ChatFeed({
         view={view}
         item={item}
         grouped={grouped}
+        fetchAttachmentBlob={fetchAttachmentBlob}
+        onPreviewAttachment={(att, url) => setLightbox({ att, url })}
         onClickMember={onSwitchRoom}
       />,
     );
@@ -290,7 +436,7 @@ export function ChatFeed({
               {query
                 ? '没有找到匹配的消息'
                 : !view.runId || view.status === 'idle'
-                  ? '在下方输入任务目标，电脑端的 AI 团队会立即开始协作。'
+                  ? '在下方输入任务目标（支持上传手机相册图片），电脑端的 AI 团队会立即开始协作。'
                   : '暂无消息记录'}
             </p>
           </div>
@@ -303,6 +449,43 @@ export function ChatFeed({
         <button type="button" className="scroll-down-fab" onClick={onScrollToBottom} aria-label="回到底部">
           <Icon name="down" className="ico-xs" />
         </button>
+      )}
+
+      {lightbox && (
+        <div
+          className="mobile-att-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightbox.att.name || '图片预览'}
+          onClick={() => setLightbox(null)}
+        >
+          <div className="mobile-att-lightbox-head" onClick={e => e.stopPropagation()}>
+            <div className="mobile-att-lightbox-title">
+              <strong>{lightbox.att.name || lightbox.att.uri}</strong>
+              <span>
+                {[
+                  lightbox.att.width && lightbox.att.height ? `${lightbox.att.width}×${lightbox.att.height}` : '',
+                  lightbox.att.bytes > 0 ? formatAttachmentBytes(lightbox.att.bytes) : '',
+                ].filter(Boolean).join(' · ')}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="mobile-att-lightbox-close"
+              aria-label="关闭预览"
+              onClick={() => setLightbox(null)}
+            >
+              <Icon name="x" className="ico-xs" />
+            </button>
+          </div>
+          <div className="mobile-att-lightbox-body">
+            <img
+              src={lightbox.url}
+              alt={lightbox.att.name || lightbox.att.uri}
+              onClick={e => e.stopPropagation()}
+            />
+          </div>
+        </div>
       )}
     </div>
   );

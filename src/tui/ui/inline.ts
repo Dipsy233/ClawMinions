@@ -1,5 +1,6 @@
 import { mkdir, readdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { AttachmentRef } from '../../core/types/index.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { Store } from '../../shared/view/store.js';
@@ -25,8 +26,24 @@ import {
   inlineVisible, isBlock, renderInlineItem, renderInlineHeader, renderHelp, renderLiveRegion,
   scanWorkspacePaths, shouldShowStyleTip,
 } from './inline-render.js';
+import {
+  detectDroppedImagePath,
+  formatAttachmentChip,
+  formatAttachmentChipsLine,
+  stageClipboardAttachment,
+  type ClipboardImageResult,
+} from './attachments.js';
 
 export * from './inline-suggestions.js';
+export {
+  detectDroppedImagePath,
+  formatAttachmentBytes,
+  formatAttachmentChip,
+  formatAttachmentChipsLine,
+  normalizeDroppedImagePath,
+  readClipboardImage,
+  stageClipboardAttachment,
+} from './attachments.js';
 export {
   inlineVisible, renderInlineHeader, renderHelp, renderInlineItem, renderInlineTranscript, renderLiveRegion,
 } from './inline-render.js';
@@ -39,6 +56,8 @@ export interface InlineAppOptions {
   persist?: boolean;
   /** Terminal streams (tests inject fakes). */
   io?: TerminalIo;
+  /** Optional custom clipboard image reader (tests inject fakes). */
+  clipboardReader?: () => Promise<ClipboardImageResult | undefined>;
 }
 
 export interface TerminalIo {
@@ -76,6 +95,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   let recentRuns: RecentRunSummary[] = [];
   let workspaceFiles: string[] = [];
   let filesScannedAt = 0;
+  let pendingAttachments: AttachmentRef[] = [];
 
   pending.push(...renderInlineHeader(skin, st, source.workspace, screen.columns, source));
   if (await shouldShowStyleTip(source.workspace)) {
@@ -112,6 +132,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     source,
     recentRuns,
     workspaceFiles,
+    pendingAttachmentCount: pendingAttachments.length,
     beforeCursor: editor.beforeCursor,
   });
 
@@ -154,7 +175,9 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   /** Keep the highlight while the input stays the same; reset it whenever the typed text changes. */
   function currentSelection(): number {
     const value = editor.value;
-    if (value.includes('@')) refreshWorkspaceFiles();
+    if (value.includes('@') || value.startsWith('/attach') || value.startsWith('/img') || value.startsWith('/image')) {
+      refreshWorkspaceFiles();
+    }
     if (value.startsWith('/resume')) refreshRecentRuns();
     if (value !== selectedFor) {
       selectedFor = value;
@@ -177,6 +200,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
       canReply: canReply(),
       canNote: canNote(),
       canFollowUp: canFollowUp(),
+      pendingAttachments,
       selected: currentSelection(),
       suggestCtx: suggestContext(),
     });
@@ -204,20 +228,65 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     paint();
   };
 
-  const dispatchUserPrompt = (promptText: string) => {
+  const addPendingAttachment = (att: AttachmentRef) => {
+    if (!pendingAttachments.some(existing => existing.id === att.id && existing.uri === att.uri)) {
+      pendingAttachments = [...pendingAttachments, att];
+    }
+  };
+
+  const clearPendingAttachments = () => {
+    pendingAttachments = [];
+  };
+
+  const pasteClipboardAttachment = async (): Promise<void> => {
+    if (!source.stageAttachment) {
+      showToast(t(skin, 'inl.cannotSend'));
+      return;
+    }
+    try {
+      const staged = await stageClipboardAttachment(input => source.stageAttachment!(input), options.clipboardReader);
+      if (!staged) {
+        pushInfoLines([`  ${st.dim('· ' + t(skin, 'inl.clipEmpty'))}`]);
+        return;
+      }
+      addPendingAttachment(staged);
+      const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+      showToast(t(skin, 'inl.attached', { chip }));
+      paint();
+    } catch (err) {
+      pushInfoLines([`  ${st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
+    }
+  };
+
+  const dispatchUserPrompt = (promptText: string, explicitAttachments?: AttachmentRef[]) => {
     const v = store.getSnapshot().view;
-    if (canReply()) { void source.reply?.(promptText); return; }
-    if (canStart()) { void source.startGoal?.(promptText); return; }
+    const attachments = explicitAttachments ?? (pendingAttachments.length ? [...pendingAttachments] : undefined);
+    const effectiveText = promptText || (attachments?.length ? '[Attached image]' : '');
+    if (canReply()) {
+      pendingAttachments = [];
+      void source.reply?.(effectiveText, attachments);
+      return;
+    }
+    if (canStart()) {
+      pendingAttachments = [];
+      void source.startGoal?.(effectiveText, attachments);
+      return;
+    }
     if (canNote()) {
       try {
-        source.sendNote?.(promptText);
+        source.sendNote?.(effectiveText, undefined, attachments);
+        pendingAttachments = [];
         showToast(t(skin, 'inl.noted', { who: actorName(v, rootId(v), skin) }));
       } catch (err) {
         showToast(t(skin, 'toast.noteFail', { e: err instanceof Error ? err.message : String(err) }));
       }
       return;
     }
-    if (canFollowUp()) { void source.followUp?.(promptText); return; }
+    if (canFollowUp()) {
+      pendingAttachments = [];
+      void source.followUp?.(effectiveText, attachments);
+      return;
+    }
     showToast(t(skin, 'inl.cannotSend'));
   };
 
@@ -228,6 +297,10 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     get skin() { return skin; },
     get st() { return st; },
     get recentRuns() { return recentRuns; },
+    get pendingAttachments() { return pendingAttachments; },
+    addPendingAttachment,
+    clearPendingAttachments,
+    pasteClipboardAttachment,
     setSkin: next => { skin = next; st = createStyler(skin); },
     note,
     save,
@@ -271,8 +344,8 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
 
   const submit = () => {
     const text = editor.submitValue().trim();
-    if (!text) return;
-    editor.recordHistory(text);
+    if (!text && !pendingAttachments.length) return;
+    if (text) editor.recordHistory(text);
     editor.clear();
     if (text.startsWith('!')) { void runBangCommand(text); return; }
     if (text.startsWith('/')) { void runSlashCommand(text, commandHost); return; }
@@ -287,6 +360,24 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
       clearTimeout(ctrlCTimer);
       ctrlCTimer = setTimeout(() => { ctrlCArmed = false; paint(); }, 2000);
       return false;
+    }
+    if ((ev.kind === 'alt' && ev.key === 'v') || (ev.kind === 'ctrl' && ev.key === 'v')) {
+      void pasteClipboardAttachment();
+      return false;
+    }
+    if (ev.kind === 'text' && ev.pasted && source.stageAttachment) {
+      const dropped = detectDroppedImagePath(ev.text, source.workspace);
+      if (dropped) {
+        void source.stageAttachment({ path: dropped }).then(staged => {
+          addPendingAttachment(staged);
+          const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+          showToast(t(skin, 'inl.attached', { chip }));
+          paint();
+        }).catch(err => {
+          pushInfoLines([`  ${st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
+        });
+        return false;
+      }
     }
     const list = buildSuggestions(editor.value, skin, suggestContext());
     if (list.length) {

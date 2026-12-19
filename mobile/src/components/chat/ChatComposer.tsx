@@ -1,6 +1,8 @@
-import type { RefObject } from 'react';
+import { useRef, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@desktop-lib/format';
+import { formatAttachmentBytes } from '@desktop-lib/imageResize';
+import type { MobileDraftAttachment } from '../../types/lan';
 import { Icon } from '../Icons';
 import type { ChatRoomId } from '../MemberListScreen';
 
@@ -23,8 +25,10 @@ export interface ChatComposerProps {
   enterToSend: boolean;
   canSend: boolean;
   sending: boolean;
+  preparingImages?: boolean;
   canSubmitNow: boolean;
   draft: string;
+  attachments?: MobileDraftAttachment[];
   placeholder: string;
   error: string;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -32,6 +36,8 @@ export interface ChatComposerProps {
   onSelectChoice: (key: string) => void;
   onChangeDirectedTarget: (targetId: string) => void;
   onChangeDraft: (value: string) => void;
+  onPickImages?: (files: FileList) => void;
+  onRemoveAttachment?: (localId: string) => void;
   onSubmit: () => void;
 }
 
@@ -52,8 +58,10 @@ export function ChatComposer({
   enterToSend,
   canSend,
   sending,
+  preparingImages = false,
   canSubmitNow,
   draft,
+  attachments = [],
   placeholder,
   error,
   textareaRef,
@@ -61,8 +69,12 @@ export function ChatComposer({
   onSelectChoice,
   onChangeDirectedTarget,
   onChangeDraft,
+  onPickImages,
+  onRemoveAttachment,
   onSubmit,
 }: ChatComposerProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   return (
     <>
       {!pendingQuestion && workingMembers.length > 0 && !showTraces && (
@@ -138,7 +150,65 @@ export function ChatComposer({
             ))}
           </div>
         )}
+
+        {attachments.length > 0 && (
+          <div className="mobile-att-strip" aria-label="待发送图片附件">
+            {attachments.map(att => {
+              const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
+              const size = formatAttachmentBytes(att.bytes.length);
+              const meta = [dims, size].filter(Boolean).join(' · ');
+              return (
+                <div key={att.localId} className="mobile-att-chip">
+                  <div className="mobile-att-thumb">
+                    <img src={att.previewUrl} alt={att.name} />
+                  </div>
+                  <div className="mobile-att-copy">
+                    <span className="mobile-att-name">{att.name}</span>
+                    <span className="mobile-att-meta">{meta}</span>
+                  </div>
+                  {onRemoveAttachment && (
+                    <button
+                      type="button"
+                      className="mobile-att-remove"
+                      disabled={sending}
+                      aria-label={`移除附件 ${att.name}`}
+                      onClick={() => onRemoveAttachment(att.localId)}
+                    >
+                      <Icon name="x" className="ico-xs" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
         <div className={`im-composer-box ${directedTarget ? 'is-directed' : ''}`}>
+          {onPickImages && (
+            <>
+              <button
+                type="button"
+                className={`im-attach-btn ${attachments.length > 0 ? 'is-active' : ''}`}
+                disabled={!canSend || sending || preparingImages}
+                aria-label="添加图片附件"
+                title="添加图片附件"
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <Icon name="image" className="ico-xs" />
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                hidden
+                onChange={e => {
+                  if (e.target.files?.length) onPickImages(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </>
+          )}
           <textarea
             ref={textareaRef}
             rows={1}
@@ -146,9 +216,11 @@ export function ChatComposer({
             placeholder={
               !canSend
                 ? '离线 · 重连中…'
-                : directedTarget
-                  ? `定向发给 @${actorLabel(view, directedTarget)}${resetDirectedTargetAfterSend ? '（发后归位）' : ''}…`
-                  : placeholder
+                : preparingImages
+                  ? '正在压缩并准备图片…'
+                  : directedTarget
+                    ? `定向发给 @${actorLabel(view, directedTarget)}${resetDirectedTargetAfterSend ? '（发后归位）' : ''}…`
+                    : placeholder
             }
             value={draft}
             onChange={event => onChangeDraft(event.target.value)}

@@ -1,5 +1,6 @@
 import { initialView, syncPricingView, type Prices } from '@claw-view';
 import type {
+  AttachmentRef,
   CompactConfig,
   Credentials,
   LanMethod,
@@ -417,17 +418,19 @@ export class LanConnection {
     }
   };
 
-  startNewSession = async (goal?: string, workspaceKey?: string) => {
+  startNewSession = async (goal?: string, workspaceKey?: string, attachments?: AttachmentRef[]) => {
     const trimmed = goal?.trim();
-    if (!trimmed) {
+    const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+    if (!trimmed && !cleanAttachments) {
       this.enterStandby(workspaceKey);
       return { ok: true };
     }
-    return this.startGoal(trimmed, workspaceKey);
+    return this.startGoal(trimmed || '请查看附件图片。', workspaceKey, cleanAttachments);
   };
 
-  startGoal = async (goal: string, workspaceKey?: string) => {
-    const trimmed = goal.trim();
+  startGoal = async (goal: string, workspaceKey?: string, attachments?: AttachmentRef[]) => {
+    const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+    const trimmed = goal.trim() || (cleanAttachments ? '请查看附件图片。' : '');
     if (!trimmed) throw new LanError('任务内容不能为空', 'INPUT');
     const resolvedWsKey = (workspaceKey ?? this.state.activeWorkspaceKey ?? '').trim();
     const res = await this.rpc<{ ok: boolean; runId?: string; sessionKey?: string; workspaceKey?: string; workspaceName?: string }>(
@@ -435,6 +438,7 @@ export class LanConnection {
       {
         goal: trimmed,
         ...(resolvedWsKey ? { workspaceKey: resolvedWsKey } : {}),
+        ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
       },
       true,
     );
@@ -445,12 +449,13 @@ export class LanConnection {
     return res;
   };
 
-  send = async (content: string, targetId?: string) => {
-    const trimmed = content.trim();
+  send = async (content: string, targetId?: string, attachments?: AttachmentRef[]) => {
+    const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
+    const trimmed = content.trim() || (cleanAttachments ? '请查看附件图片。' : '');
     if (!trimmed) throw new LanError('消息不能为空', 'INPUT');
     const runId = this.activeRunId();
     if (!runId || this.state.view.status === 'idle') {
-      return this.startGoal(trimmed, this.state.activeWorkspaceKey || undefined);
+      return this.startGoal(trimmed, this.state.activeWorkspaceKey || undefined, cleanAttachments);
     }
     const sessionKey = this.state.activeSessionKey || '';
     const running = this.state.view.status === 'running';
@@ -459,12 +464,38 @@ export class LanConnection {
       {
         ...(sessionKey ? { sessionKey } : {}),
         runId,
-        [running ? 'content' : 'followUp']: content,
+        [running ? 'content' : 'followUp']: trimmed,
         ...(targetId ? { targetId } : {}),
         ...(!running && targetId ? { onlyTarget: true } : {}),
+        ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
       },
       true,
     );
+  };
+
+  uploadAttachment = async (
+    bytes: Uint8Array,
+    options: { mime: string; name?: string; signal?: AbortSignal },
+  ): Promise<AttachmentRef> => {
+    if (!this.client || this.state.status !== 'connected' || !this.state.canControl) {
+      throw new LanError('当前离线，请等待恢复连接后再试', 'NOT_READY');
+    }
+    return this.client.uploadAttachment(bytes, {
+      ...options,
+      workspaceKey: this.state.activeWorkspaceKey || undefined,
+      sessionKey: this.state.activeSessionKey || undefined,
+    });
+  };
+
+  fetchAttachmentBlob = async (idOrUri: string, signal?: AbortSignal): Promise<Blob> => {
+    if (!this.client || this.state.status !== 'connected') {
+      throw new LanError('当前离线，暂无法加载图片', 'NOT_READY');
+    }
+    return this.client.fetchAttachmentBlob(idOrUri, {
+      workspaceKey: this.state.activeWorkspaceKey || undefined,
+      sessionKey: this.state.activeSessionKey || undefined,
+      signal,
+    });
   };
 
   deleteRun = async (sessionKeyOrRunId: string) => {
@@ -501,7 +532,7 @@ export class LanConnection {
     void this.refreshSessions().catch(() => {});
     return res;
   };
-  reply = (answer: string) => this.runActions.reply(answer);
+  reply = (answer: string, attachments?: AttachmentRef[]) => this.runActions.reply(answer, attachments);
   stop = () => this.runActions.stop();
   stopMinion = (targetId: string, reason?: string) => this.runActions.stopMinion(targetId, reason);
   retryMinion = (targetId: string) => this.runActions.retryMinion(targetId);

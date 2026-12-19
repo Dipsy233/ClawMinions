@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Capability, CompactConfig, ModelAdapter, ModelConfig } from '../core/types/index.js';
+import { createAttachmentStore, type WorkspaceAttachmentStore } from '../adapters/attachments/index.js';
 import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
@@ -65,6 +66,7 @@ export class ResourceCoordinator {
   readonly pluginRegistry = new PluginRegistry();
   readonly defaultAdapter: OpenAIAdapter;
   readonly concurrencyAdapter: ConcurrencyModelAdapter;
+  readonly attachmentStore: WorkspaceAttachmentStore;
 
   config: ClawConfig;
   discoveredEnv?: DiscoveredEnvironment;
@@ -98,6 +100,7 @@ export class ResourceCoordinator {
     this.sessionManager = options.sessionManager;
     this.modelConfigs = options.config.models;
     this.currentSkills = options.discoveredEnv?.skills ?? [];
+    this.attachmentStore = createAttachmentStore(this.workspace);
 
     this.defaultAdapter = new OpenAIAdapter(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter = new ConcurrencyModelAdapter(this.defaultAdapter, {
@@ -496,10 +499,12 @@ export class ResourceCoordinator {
         maxOutputChars: this.activeLimitsConfig.maxOutputChars ?? this.config.maxOutputChars,
         commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
         tracker: workspaceTracker,
+        attachments: this.attachmentStore,
       }),
       ...createOrgCapabilities(snapshotAdapter, {
         tracker: workspaceTracker,
         commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
+        attachments: this.attachmentStore,
       }),
       ...(enabledSkills.length ? [createSkillCapability(() => this.currentSkills)] : []),
       ...(this.mcpSession?.capabilities ?? []),

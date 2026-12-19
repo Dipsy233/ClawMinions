@@ -459,6 +459,38 @@ test('connection forwards stopMinion, retryMinion, compactMinion with activeRunI
     assert.deepEqual(rpcs[1], { method: 'retryMinion', params: { runId: 'run-m', targetId: 'minion-0' } });
     assert.deepEqual(rpcs[2], { method: 'compactMinion', params: { runId: 'run-m', targetId: 'minion-0', resumeAfter: true } });
     assert.deepEqual(rpcs[3], { method: 'continueRun', params: { runId: 'run-m', followUp: 'ping one', targetId: 'minion-0', onlyTarget: true } });
+
+    const sampleAttachment = {
+      id: `${'c'.repeat(64)}.png`,
+      kind: 'staged' as const,
+      uri: `attachment://${'c'.repeat(64)}.png`,
+      mime: 'image/png',
+      bytes: 1024,
+      sha256: 'c'.repeat(64),
+      width: 400,
+      height: 300,
+      name: 'ui.png',
+    };
+    await connection.send('', 'minion-0', [sampleAttachment]);
+    await connection.reply('Option A', [sampleAttachment]);
+    assert.deepEqual(rpcs[4], {
+      method: 'continueRun',
+      params: {
+        runId: 'run-m',
+        followUp: '请查看附件图片。',
+        targetId: 'minion-0',
+        onlyTarget: true,
+        attachments: [sampleAttachment],
+      },
+    });
+    assert.deepEqual(rpcs[5], {
+      method: 'replyQuestion',
+      params: {
+        runId: 'run-m',
+        answer: 'Option A',
+        attachments: [sampleAttachment],
+      },
+    });
   } finally {
     connection.disconnect();
     for (const s of streams) s.close();

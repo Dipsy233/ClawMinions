@@ -3,6 +3,11 @@ import { networkInterfaces } from 'node:os';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
 import { resolve, relative, isAbsolute } from 'node:path';
+import {
+  MAX_ATTACHMENT_IMAGE_BYTES,
+  readWorkspaceAttachmentBytes,
+  stageWorkspaceAttachmentBytes,
+} from '../attachments.mjs';
 
 const READ = new Set([
   'ping',
@@ -299,6 +304,29 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     for await (const chunk of req) { size += chunk.length; if (size > 64 * 1024) throw fail('TOO_LARGE', 'Request exceeds 64 KiB', 413); chunks.push(chunk); }
     try { const value = JSON.parse(Buffer.concat(chunks).toString()); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(); return value; } catch { throw fail('INVALID_JSON', 'Expected JSON object'); }
   };
+  const rawImageBody = async req => {
+    let size = 0; const chunks = [];
+    for await (const chunk of req) {
+      size += chunk.length;
+      if (size > MAX_ATTACHMENT_IMAGE_BYTES) throw fail('IMAGE_TOO_LARGE', 'Image exceeds 8 MiB limit', 413);
+      chunks.push(chunk);
+    }
+    if (size === 0) throw fail('EMPTY_IMAGE', 'Image body must not be empty', 400);
+    return Buffer.concat(chunks);
+  };
+  const resolveLanWorkspaceRoot = async (url, reqHeaders = {}) => {
+    const rawSk = url.searchParams.get('sessionKey') || reqHeaders['x-attachment-session'] || '';
+    const rawWsKey = url.searchParams.get('workspaceKey') || url.searchParams.get('workspace') || reqHeaders['x-attachment-workspace-key'] || reqHeaders['x-attachment-workspace'] || '';
+    const sessionKey = typeof rawSk === 'string' && rawSk.trim() ? rawSk.trim() : undefined;
+    const workspaceKey = typeof rawWsKey === 'string' && rawWsKey.trim() ? rawWsKey.trim() : undefined;
+    if (sessionKey && !parseSessionKey(sessionKey)) throw fail('INVALID_SESSION', 'Invalid sessionKey');
+    if (workspaceKey && !WORKSPACE_KEY_RE.test(workspaceKey)) throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
+    const root = typeof resolveWorkspace === 'function'
+      ? await resolveWorkspace({ sessionKey, workspaceKey })
+      : (typeof workspace === 'function' ? workspace() : workspace);
+    if (!root) throw fail('WORKSPACE_UNAVAILABLE', 'Workspace unavailable', 404);
+    return root;
+  };
   const consume = (key, limit) => {
     const now = Date.now();
     if (rates.size > 2048) for (const [k, v] of rates) if (now - v.since > 60000) rates.delete(k);
@@ -314,7 +342,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       if (origin && !allowedOrigins.includes(origin)) throw fail('ORIGIN_DENIED', 'Origin is not allowed', 403);
       if (origin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
       if (req.method === 'OPTIONS') {
-        res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID', 'Access-Control-Max-Age': '600' }); return res.end();
+        res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID, If-None-Match, X-Attachment-Name, X-Attachment-Workspace, X-Attachment-Workspace-Key, X-Attachment-Session', 'Access-Control-Max-Age': '600' }); return res.end();
       }
       const url = new URL(req.url, 'http://localhost');
       consume(`ip:${req.socket.remoteAddress}`, 240);
@@ -335,6 +363,56 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       const client = clients.get(token);
       if (!client || client.expiresAt <= Date.now()) { if (client) revoke(client.id); throw fail('UNAUTHORIZED', 'Pair this device again', 401); }
       consume(`client:${client.id}`, 180);
+      if (req.method === 'POST' && url.pathname === '/v1/attachments') {
+        consume(`upload:${client.id}`, 60);
+        const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+        if (contentType && !['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/octet-stream'].includes(contentType)) {
+          throw fail('UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be image/png, image/jpeg, image/gif, or image/webp', 415);
+        }
+        const root = await resolveLanWorkspaceRoot(url, req.headers);
+        const rawBytes = await rawImageBody(req);
+        const rawHeaderName = req.headers['x-attachment-name'];
+        let decodedName = url.searchParams.get('name') || '';
+        if (!decodedName && typeof rawHeaderName === 'string' && rawHeaderName.trim()) {
+          try { decodedName = decodeURIComponent(rawHeaderName.trim()); } catch { decodedName = rawHeaderName.trim(); }
+        }
+        const caption = url.searchParams.get('caption') || undefined;
+        const attachment = await stageWorkspaceAttachmentBytes(root, rawBytes, {
+          ...(decodedName ? { name: decodedName } : {}),
+          ...(caption ? { caption } : {}),
+        });
+        return json(res, 200, { attachment: sanitize(attachment) });
+      }
+      if (req.method === 'GET' && url.pathname.startsWith('/v1/attachments/')) {
+        let targetId;
+        try {
+          targetId = decodeURIComponent(url.pathname.slice('/v1/attachments/'.length));
+        } catch {
+          throw fail('INVALID_ATTACHMENT', 'Invalid attachment identifier', 400);
+        }
+        if (!targetId || targetId === '.' || targetId === '..') {
+          throw fail('INVALID_ATTACHMENT', 'Invalid attachment identifier', 400);
+        }
+        const root = await resolveLanWorkspaceRoot(url, req.headers);
+        const loaded = await readWorkspaceAttachmentBytes(root, targetId);
+        if (!loaded) throw fail('ATTACHMENT_NOT_FOUND', 'Attachment not found', 404);
+        const etag = `"${loaded.sha256}"`;
+        const inm = req.headers['if-none-match'];
+        if (typeof inm === 'string' && inm.split(',').map((s) => s.trim()).some((tag) => tag === etag || tag === `W/${etag}` || tag === '*')) {
+          res.writeHead(304, {
+            ETag: etag,
+            'Cache-Control': 'private, max-age=31536000, immutable',
+          });
+          return res.end();
+        }
+        res.writeHead(200, {
+          'Content-Type': loaded.mime,
+          'Content-Length': String(loaded.bytes.length),
+          ETag: etag,
+          'Cache-Control': 'private, max-age=31536000, immutable',
+        });
+        return res.end(loaded.bytes);
+      }
       if (req.method === 'GET' && url.pathname === '/v1/snapshot') return json(res, 200, snapshot());
       if (req.method === 'GET' && url.pathname === '/v1/runs') {
         if (typeof getRunsMeta !== 'function') throw fail('NOT_FOUND', 'Runs endpoint unavailable', 404);

@@ -236,3 +236,72 @@ test('multi-workspace runsMeta?workspaceKey=, runSnapshot(sessionKey), openStrea
     await server.close();
   }
 });
+
+test('uploadAttachment sends raw binary with Bearer auth and fetchAttachmentBlob loads preview via Authorization header without leaking token in URL', async () => {
+  const rawImage = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+  const attId = `${'b'.repeat(64)}.png`;
+  const seenRequests: Array<{ url: string; method: string; auth?: string; contentType?: string; bodyLen: number }> = [];
+
+  const server = await fixture((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      seenRequests.push({
+        url: req.url || '',
+        method: req.method || 'GET',
+        auth: req.headers.authorization,
+        contentType: req.headers['content-type'],
+        bodyLen: body.length,
+      });
+      if (req.method === 'POST' && req.url?.startsWith('/v1/attachments')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          attachment: {
+            id: attId,
+            kind: 'staged',
+            uri: `attachment://${attId}`,
+            mime: 'image/png',
+            bytes: body.length,
+            sha256: 'b'.repeat(64),
+            width: 320,
+            height: 240,
+            name: 'photo.png',
+          },
+        }));
+        return;
+      }
+      if (req.method === 'GET' && req.url?.startsWith(`/v1/attachments/${attId}`)) {
+        res.writeHead(200, { 'Content-Type': 'image/png' });
+        res.end(Buffer.from(rawImage));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  try {
+    const client = new LanTransport({ address: server.address, token: 'secret-bearer-token' });
+    const ref = await client.uploadAttachment(rawImage, {
+      mime: 'image/png',
+      name: 'photo.png',
+      workspaceKey: 'ws_1',
+    });
+    assert.equal(ref.uri, `attachment://${attId}`);
+    assert.equal(seenRequests[0]?.method, 'POST');
+    assert.equal(seenRequests[0]?.auth, 'Bearer secret-bearer-token');
+    assert.equal(seenRequests[0]?.contentType, 'image/png');
+    assert.equal(seenRequests[0]?.bodyLen, rawImage.length);
+    assert.equal(seenRequests[0]?.url.includes('secret-bearer-token'), false);
+
+    const blob = await client.fetchAttachmentBlob(ref.uri, { workspaceKey: 'ws_1' });
+    assert.equal(blob.type, 'image/png');
+    assert.deepEqual(new Uint8Array(await blob.arrayBuffer()), rawImage);
+    assert.equal(seenRequests[1]?.method, 'GET');
+    assert.equal(seenRequests[1]?.auth, 'Bearer secret-bearer-token');
+    assert.equal(seenRequests[1]?.url.includes('secret-bearer-token'), false);
+  } finally {
+    await server.close();
+  }
+});

@@ -298,6 +298,29 @@ export interface ArtifactDiffPayload {
   truncated?: boolean;
 }
 
+export interface AttachmentRef {
+  id: string;
+  kind: 'workspace' | 'staged';
+  uri: string;
+  mime: string;
+  bytes: number;
+  sha256?: string;
+  width?: number;
+  height?: number;
+  name?: string;
+  caption?: string;
+}
+
+export interface MobileDraftAttachment {
+  localId: string;
+  bytes: Uint8Array;
+  mime: string;
+  name: string;
+  width?: number;
+  height?: number;
+  previewUrl: string;
+}
+
 export type LanMethod =
   | 'listRecentRuns'
   | 'getRunSnapshot'

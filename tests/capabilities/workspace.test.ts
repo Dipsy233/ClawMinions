@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { BoundedText, buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import { createAttachmentStore } from '../../src/adapters/attachments/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createSnapshotAdapter } from '../../src/adapters/snapshot/index.js';
-import type { CapabilityContext } from '../../src/core/types/index.js';
+import type { AttachmentRef, CapabilityContext } from '../../src/core/types/index.js';
 
 async function fixture(t: { after(fn: () => Promise<void>): void }) { const dir = await mkdtemp(join(tmpdir(), 'claw-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
 const git = (dir: string, ...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
@@ -23,11 +24,19 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   assert.equal(ranged.content, '2| two\n');
   assert.equal(ranged.endLine, 2);
   await writeFile(join(dir, 'pixel.png'), Buffer.from('89504e470d0a1a0a0000000049454e44', 'hex'));
-  const image = await call('read', { path: 'pixel.png' }) as { kind: string; content: string; contentParts: Array<{ type: string; image_url?: { url: string } }> };
+  const image = await call('read', { path: 'pixel.png' }) as { kind: string; content: string; contentParts: Array<{ type: string; ref?: AttachmentRef }> };
   assert.equal(image.kind, 'content');
   assert.match(image.content, /image\/png/);
-  assert.equal(image.contentParts[1]?.type, 'image_url');
-  assert.equal(image.contentParts[1]?.image_url?.url, `data:image/png;base64,${Buffer.from('89504e470d0a1a0a0000000049454e44', 'hex').toString('base64')}`);
+  assert.equal(image.contentParts[1]?.type, 'image_ref');
+  assert.equal(image.contentParts[1]?.ref?.uri, 'pixel.png');
+  assert.equal(image.contentParts[1]?.ref?.mime, 'image/png');
+  assert.equal(image.contentParts[1]?.ref?.kind, 'workspace');
+  const repeatedImage = await call('read', { path: 'pixel.png' }) as { unchanged?: boolean; content: string };
+  assert.equal(repeatedImage.unchanged, true);
+  assert.match(repeatedImage.content, /Image unchanged/);
+  const forcedImage = await call('read', { path: 'pixel.png', force: true }) as { kind: string; contentParts: Array<{ type: string }> };
+  assert.equal(forcedImage.kind, 'content');
+  assert.equal(forcedImage.contentParts[1]?.type, 'image_ref');
   await assert.rejects(call('read', { path: 'pixel.png', startLine: 2 }), /Line ranges do not apply/);
   await writeFile(join(dir, 'broken.png'), 'not an image');
   await assert.rejects(call('read', { path: 'broken.png' }), /Unsupported or invalid image/);
@@ -37,8 +46,9 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
     ['picture.webp', '524946460400000057454250', 'image/webp'],
   ]) {
     await writeFile(join(dir, filename!), Buffer.from(header!, 'hex'));
-    const media = await call('read', { path: filename }) as { contentParts: Array<{ image_url?: { url: string } }> };
-    assert.ok(media.contentParts[1]?.image_url?.url.startsWith(`data:${mime};base64,`));
+    const media = await call('read', { path: filename }) as { contentParts: Array<{ type: string; ref?: AttachmentRef }> };
+    assert.equal(media.contentParts[1]?.type, 'image_ref');
+    assert.equal(media.contentParts[1]?.ref?.mime, mime);
   }
   const oversized = Buffer.alloc(8 * 1024 * 1024 + 1);
   Buffer.from('89504e470d0a1a0a', 'hex').copy(oversized);
@@ -527,6 +537,88 @@ test('workspace tools tolerate strict-schema empty/zero placeholders and report 
   assert.equal(searchRes.count, 1);
   const listRes = await call('ls', { path: '', recursive: false }) as { entries: string };
   assert.match(listRes.entries, /sample\.txt/);
+});
+
+test('attachment store parses image dimensions, stages attachments safely, deduplicates scoped attachment:// reads, and blocks .clawminions paths', async t => {
+  const dir = await fixture(t);
+  const store = createAttachmentStore(dir);
+  const tools = createWorkspaceCapabilities({ attachments: store });
+  const call = (name: string, args: Record<string, unknown>, minionId = 'reader-1') =>
+    tools.find(c => c.name === name)!.execute(args, { workspace: dir, signal: new AbortController().signal, minionId, runtime: {} as any, emit: () => {} });
+
+  // Valid PNG with IHDR 320x200
+  const pngIhdr = Buffer.alloc(33);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(pngIhdr, 0);
+  pngIhdr.writeUInt32BE(13, 8);
+  pngIhdr.write('IHDR', 12, 'ascii');
+  pngIhdr.writeUInt32BE(320, 16);
+  pngIhdr.writeUInt32BE(200, 20);
+  pngIhdr[24] = 8; // bit depth
+  pngIhdr[25] = 6; // RGBA
+
+  // Valid GIF89a 64x48
+  const gif = Buffer.alloc(14);
+  gif.write('GIF89a', 0, 'ascii');
+  gif.writeUInt16LE(64, 6);
+  gif.writeUInt16LE(48, 8);
+
+  // Valid JPEG with SOF0 800x600
+  const jpeg = Buffer.from([
+    0xff, 0xd8,
+    0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+    0xff, 0xc0, 0x00, 0x0b, 0x08, 0x02, 0x58, 0x03, 0x20, 0x01, 0x01, 0x11, 0x00,
+    0xff, 0xd9,
+  ]);
+
+  // Valid WebP VP8L 128x96 (127 = 0x7f, 95 = 0x5f; packed: 127 | (95 << 14))
+  const webpBits = (127 & 0x3fff) | ((95 & 0x3fff) << 14);
+  const webp = Buffer.alloc(25);
+  webp.write('RIFF', 0, 'ascii');
+  webp.writeUInt32LE(17, 4);
+  webp.write('WEBP', 8, 'ascii');
+  webp.write('VP8L', 12, 'ascii');
+  webp.writeUInt32LE(5, 16);
+  webp[20] = 0x2f;
+  webp.writeUInt32LE(webpBits >>> 0, 21);
+
+  await writeFile(join(dir, 'chart.png'), pngIhdr);
+  await writeFile(join(dir, 'icon.gif'), gif);
+  await writeFile(join(dir, 'photo.jpg'), jpeg);
+  await writeFile(join(dir, 'hero.webp'), webp);
+
+  const chartRead = await call('read', { path: 'chart.png' }) as { content: string; contentParts: Array<{ type: string; ref?: AttachmentRef }> };
+  assert.match(chartRead.content, /320x200/);
+  assert.deepEqual({ w: chartRead.contentParts[1]?.ref?.width, h: chartRead.contentParts[1]?.ref?.height }, { w: 320, h: 200 });
+
+  const gifRef = await store.inspect('icon.gif');
+  assert.deepEqual({ w: gifRef?.width, h: gifRef?.height }, { w: 64, h: 48 });
+  const jpegRef = await store.inspect('photo.jpg');
+  assert.deepEqual({ w: jpegRef?.width, h: jpegRef?.height }, { w: 800, h: 600 });
+  const webpRef = await store.inspect('hero.webp');
+  assert.deepEqual({ w: webpRef?.width, h: webpRef?.height }, { w: 128, h: 96 });
+
+  // Staged attachment scoped read via attachment://<sha256>.png
+  const staged = await store.stageBytes(pngIhdr, { name: 'clipboard.png', caption: 'UI bug' });
+  assert.equal(staged.kind, 'staged');
+  assert.match(staged.uri, /^attachment:\/\/[0-9a-f]{64}\.png$/);
+  assert.equal(staged.width, 320);
+  assert.equal(staged.height, 200);
+
+  const stagedRead = await call('read', { path: staged.uri }) as { kind: string; content: string; contentParts: Array<{ type: string; ref?: AttachmentRef }> };
+  assert.equal(stagedRead.kind, 'content');
+  assert.equal(stagedRead.contentParts[1]?.type, 'image_ref');
+  assert.equal(stagedRead.contentParts[1]?.ref?.uri, staged.uri);
+
+  // Duplicate read of attachment:// URI returns unchanged notice unless force:true
+  const dupStaged = await call('read', { path: staged.uri }) as { unchanged?: boolean };
+  assert.equal(dupStaged.unchanged, true);
+  const forcedStaged = await call('read', { path: staged.uri, force: true }) as { kind: string };
+  assert.equal(forcedStaged.kind, 'content');
+
+  // Direct filesystem paths into .clawminions/ remain strictly blocked by RESERVED_DIRS
+  const internalRel = `.clawminions/attachments/${staged.sha256.slice(0, 2)}/${staged.id}`;
+  await assert.rejects(() => call('read', { path: internalRel }), /reserved|not allowed|\.clawminions/i);
+  await assert.rejects(() => call('read', { path: 'attachment://../../etc/passwd' }), /Invalid attachment URI/);
 });
 
 

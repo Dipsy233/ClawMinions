@@ -1,21 +1,27 @@
 import { createHash } from 'node:crypto';
 import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import type { Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
+import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
 import { compilePathPattern, isPathAllowedByScope } from './path-scope.js';
 import { WorkspaceTracker, computeFileDigest } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { snapshotGitDirtyStats, snapshotWorkspaceStats } from './snapshot.js';
-import { readWorkspaceImage } from './image.js';
+import { isAttachmentUri, readImageAttachment } from './image.js';
 import { assertWriteAllowed, prepareTrackedRead } from './read.js';
 import { applyTextEdit } from './edit.js';
 import { runShell } from './shell.js';
 
-export function createWorkspaceCapabilities(options: { maxOutputChars?: number; commandTimeoutMs?: number; tracker?: WorkspaceTracker } = {}): Capability[] {
+export function createWorkspaceCapabilities(options: {
+  maxOutputChars?: number;
+  commandTimeoutMs?: number;
+  tracker?: WorkspaceTracker;
+  attachments?: AttachmentResolver;
+} = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');
   const timeout = integer(options.commandTimeoutMs, 120000, 'commandTimeoutMs');
   const tracker = options.tracker ?? new WorkspaceTracker();
+  const attachments = options.attachments;
   const shellLabel = resolveShell().label;
   const make = (
     name: string,
@@ -46,20 +52,47 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated text reads return a compact notice unless force:true.', {
+    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
-      force: { type: 'boolean', description: 'Return full lines even if unchanged since your earlier read.' },
+      force: { type: 'boolean', description: 'Return full lines or image even if unchanged since your earlier read.' },
     }, ['path'], async (args, ctx) => {
       const rawPath = textArg(args, 'path');
       const rawStart = integer(args.startLine, 1, 'startLine');
       const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
-      const file = await localPath(ctx.workspace, rawPath);
-      const image = await readWorkspaceImage(file, rawPath, ctx.signal);
-      if (image) {
-        if (rawStart !== 1 || rawEnd !== Number.MAX_SAFE_INTEGER) {
+      const hasLineRange = rawStart !== 1 || rawEnd !== Number.MAX_SAFE_INTEGER;
+      if (isAttachmentUri(rawPath)) {
+        if (hasLineRange) {
           throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
+        }
+        const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
+        if (!image) throw new Error(`Attachment not found: ${rawPath}`);
+        const trackKey = image.ref.uri;
+        if (args.force !== true && tracker.hasSeenDigest(trackKey, ctx.minionId, image.digest)) {
+          tracker.recordRead(trackKey, ctx.minionId, image.digest);
+          return {
+            path: rawPath,
+            content: `[Image unchanged since your earlier read (${image.ref.mime}); pass force:true to reload into context.]`,
+            unchanged: true,
+          };
+        }
+        tracker.recordRead(trackKey, ctx.minionId, image.digest);
+        return image.result;
+      }
+      const file = await localPath(ctx.workspace, rawPath);
+      const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
+      if (image) {
+        if (hasLineRange) {
+          throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
+        }
+        if (args.force !== true && tracker.hasSeenDigest(file, ctx.minionId, image.digest)) {
+          tracker.recordRead(file, ctx.minionId, image.digest);
+          return {
+            path: rawPath,
+            content: `[Image unchanged since your earlier read (${image.ref.mime}); pass force:true to reload into context.]`,
+            unchanged: true,
+          };
         }
         tracker.recordRead(file, ctx.minionId, image.digest);
         return image.result;

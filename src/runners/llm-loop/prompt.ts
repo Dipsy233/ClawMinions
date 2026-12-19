@@ -170,11 +170,19 @@ export function attachStepContext(messages: ChatMessage[], stepContext?: string)
   if (!stepContext || messages.length === 0) return messages;
   const last = messages[messages.length - 1]!;
   if (last.role !== 'user' && last.role !== 'tool') return messages;
-  const prefix = last.content ?? '';
+  const baseLength = last.bodyLength ?? (last.content ?? '').length;
+  const prefix = (last.content ?? '').slice(0, baseLength);
   const suffix = `${prefix ? '\n\n' : ''}[Runtime status]\n${stepContext}`;
-  const contentParts = last.contentParts?.length
-    ? [...last.contentParts, { type: 'text' as const, text: `\n\n[Runtime status]\n${stepContext}` }]
-    : undefined;
-  return [...messages.slice(0, -1), { ...last, bodyLength: last.bodyLength ?? prefix.length, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
+  let contentParts: ChatMessage['contentParts'];
+  if (last.contentParts?.length) {
+    const baseParts = last.contentParts.slice();
+    const tailPart = baseParts[baseParts.length - 1];
+    if (tailPart?.type === 'text' && /^(?:\n\n)?\[Runtime status\]\n/.test(tailPart.text)) {
+      baseParts.pop();
+    }
+    const hasLeadingText = baseParts.some(p => p.type === 'text' && p.text.length > 0) || Boolean(prefix);
+    contentParts = [...baseParts, { type: 'text' as const, text: `${hasLeadingText ? '\n\n' : ''}[Runtime status]\n${stepContext}` }];
+  }
+  return [...messages.slice(0, -1), { ...last, bodyLength: baseLength, content: prefix + suffix, ...(contentParts ? { contentParts } : {}) }];
 }
 

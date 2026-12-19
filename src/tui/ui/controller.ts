@@ -1,3 +1,4 @@
+import type { AttachmentRef } from '../../core/types/index.js';
 import type { Store } from '../../shared/view/store.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
@@ -20,6 +21,14 @@ import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
 import { shouldAutoCheckUpdates } from '../../shared/update.js';
 import type { RunView } from '../../shared/view/view-model.js';
+import {
+  detectDroppedImagePath,
+  formatAttachmentChip,
+  formatAttachmentChipsLine,
+  normalizeDroppedImagePath,
+  stageClipboardAttachment,
+  type ClipboardImageResult,
+} from './attachments.js';
 
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
 const AVATAR_CYCLE = ['kaomoji', 'claw', 'minimal', 'none'] as const;
@@ -55,6 +64,8 @@ export interface TuiAppOptions {
   embedded?: boolean;
   /** Terminal streams (tests inject fakes). */
   io?: { stdin: NodeJS.ReadStream; stdout: NodeJS.WriteStream };
+  /** Optional custom clipboard image reader (tests inject fakes). */
+  clipboardReader?: () => Promise<ClipboardImageResult | undefined>;
 }
 
 /** Full-screen dashboard. Resolves with the (possibly re-themed) skin when the user leaves. */
@@ -93,6 +104,33 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
   let prevStatus = store.getSnapshot().view.status;
   let toast = '';
   let toastTimer: NodeJS.Timeout | undefined;
+  let pendingAttachments: AttachmentRef[] = [];
+
+  const addPendingAttachment = (att: AttachmentRef) => {
+    if (!pendingAttachments.some(existing => existing.id === att.id && existing.uri === att.uri)) {
+      pendingAttachments = [...pendingAttachments, att];
+    }
+  };
+
+  const pasteClipboardIntoDraft = async () => {
+    if (!source.stageAttachment) {
+      showToast(t(skin, 'inl.cannotSend'));
+      return;
+    }
+    try {
+      const staged = await stageClipboardAttachment(input => source.stageAttachment!(input), options.clipboardReader);
+      if (!staged) {
+        showToast(t(skin, 'inl.clipEmpty'));
+        return;
+      }
+      addPendingAttachment(staged);
+      const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+      showToast(t(skin, 'inl.attached', { chip }));
+      paint();
+    } catch (err) {
+      showToast(`✗ ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   const showToast = (msg: string) => {
     toast = msg;
@@ -162,7 +200,8 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     const showSquad = skin.behavior.showSquadStrip && rows >= 18 && !sidebarOnScreen;
     const showHints = rows >= 16;
     const headerRows = 1 + (showSquad ? 1 : 0) + 1;
-    const footerRows = 2 + (showHints ? 1 : 0);
+    const hasPendingAtt = pendingAttachments.length > 0;
+    const footerRows = 2 + (hasPendingAtt ? 1 : 0) + (showHints ? 1 : 0);
     const bodyH = Math.max(4, rows - headerRows - footerRows);
 
     const outLines: string[] = [];
@@ -190,6 +229,10 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     while (outLines.length < headerRows + bodyH) outLines.push('');
 
     outLines.push(styler.fg('border', '─'.repeat(cols)));
+    if (hasPendingAtt) {
+      const chipsText = formatAttachmentChipsLine(pendingAttachments);
+      outLines.push(truncateAnsi(` ${styler.fg('brand', chipsText)} ${styler.dim('(/attach clear)')}`, cols));
+    }
     const liveNoteTarget = noteRecipientId();
     const cursor = (c: string) => styler.inverse(c);
     let inputLine: string;
@@ -297,7 +340,69 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       const followUpReady = canSendFollowUp();
       const noteTarget = noteRecipientId();
       const canCompose = initialReady || followUpReady || Boolean(noteTarget);
-      const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty));
+      const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty || pendingAttachments.length > 0));
+
+      const tryHandleAttachmentCommand = (rawText: string): boolean => {
+        const trimmed = rawText.trim();
+        if (!trimmed.startsWith('/')) return false;
+        const [head = '', ...rest] = trimmed.slice(1).split(/\s+/);
+        const arg = rest.join(' ').trim();
+        const lower = head.toLowerCase();
+        if (lower === 'paste') {
+          void pasteClipboardIntoDraft();
+          return true;
+        }
+        if (lower === 'attach' || lower === 'img' || lower === 'image') {
+          if (!source.stageAttachment) {
+            showToast(t(skin, 'inl.cannotSend'));
+            return true;
+          }
+          if (!arg) {
+            showToast(pendingAttachments.length ? formatAttachmentChipsLine(pendingAttachments) : t(skin, 'inl.attachEmpty'));
+            return true;
+          }
+          if (arg.toLowerCase() === 'clear') {
+            pendingAttachments = [];
+            showToast(t(skin, 'inl.attachCleared'));
+            return true;
+          }
+          const cleanPath = normalizeDroppedImagePath(arg);
+          void source.stageAttachment({ path: cleanPath }).then(staged => {
+            addPendingAttachment(staged);
+            const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+            showToast(t(skin, 'inl.attached', { chip }));
+            paint();
+          }).catch(err => {
+            showToast(`✗ ${err instanceof Error ? err.message : String(err)}`);
+          });
+          return true;
+        }
+        return false;
+      };
+
+      if ((ev.kind === 'alt' && ev.key === 'v') || (ev.kind === 'ctrl' && ev.key === 'v')) {
+        if (answering || canCompose) {
+          composerFocused = true;
+          void pasteClipboardIntoDraft();
+        }
+        return false;
+      }
+
+      if (ev.kind === 'text' && ev.pasted && (answering || canCompose) && source.stageAttachment) {
+        const dropped = detectDroppedImagePath(ev.text, source.workspace);
+        if (dropped) {
+          composerFocused = true;
+          void source.stageAttachment({ path: dropped }).then(staged => {
+            addPendingAttachment(staged);
+            const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+            showToast(t(skin, 'inl.attached', { chip }));
+            paint();
+          }).catch(err => {
+            showToast(`✗ ${err instanceof Error ? err.message : String(err)}`);
+          });
+          return false;
+        }
+      }
 
       if (ev.kind === 'ctrl' && ev.key === 'c') {
         if (embedded || ctrlCArmed || done) return finishExit();
@@ -318,13 +423,20 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       }
 
       if (answering) {
-        if (ev.kind === 'escape' && embedded && editor.isEmpty) return finishExit();
+        if (ev.kind === 'escape' && embedded && editor.isEmpty && pendingAttachments.length === 0) return finishExit();
         if (ev.kind === 'enter') {
           const text = editor.submitValue().trim();
-          if (text) {
+          if (text && tryHandleAttachmentCommand(text)) {
             editor.recordHistory(text);
             editor.clear();
-            void source.reply?.(text);
+            return false;
+          }
+          if (text || pendingAttachments.length > 0) {
+            if (text) editor.recordHistory(text);
+            editor.clear();
+            const attachments = pendingAttachments.length ? [...pendingAttachments] : undefined;
+            pendingAttachments = [];
+            void source.reply?.(text || '[Attached image]', attachments);
           }
           return false;
         }
@@ -342,18 +454,28 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
         }
         if (ev.kind === 'enter') {
           const content = editor.submitValue().trim();
-          if (content) {
+          if (content && tryHandleAttachmentCommand(content)) {
             editor.recordHistory(content);
+            editor.clear();
+            return false;
+          }
+          if (content || pendingAttachments.length > 0) {
+            if (content) editor.recordHistory(content);
             editor.clear();
             composerFocused = false;
             chatScroll = 0;
+            const attachments = pendingAttachments.length ? [...pendingAttachments] : undefined;
+            const effectiveText = content || '[Attached image]';
             if (initialReady) {
-              void source.startGoal?.(content);
+              pendingAttachments = [];
+              void source.startGoal?.(effectiveText, attachments);
             } else if (followUpReady) {
-              void source.followUp?.(content);
+              pendingAttachments = [];
+              void source.followUp?.(effectiveText, attachments);
             } else if (noteTarget) {
               try {
-                source.sendNote?.(content, noteTarget === rootId(v) ? undefined : noteTarget);
+                source.sendNote?.(effectiveText, noteTarget === rootId(v) ? undefined : noteTarget, attachments);
+                pendingAttachments = [];
                 showToast(t(skin, 'toast.noted', { who: actorName(v, noteTarget, skin) }));
               } catch (err) {
                 showToast(t(skin, 'toast.noteFail', { e: err instanceof Error ? err.message : String(err) }));

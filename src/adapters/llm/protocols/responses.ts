@@ -14,6 +14,18 @@ import {
 // 1. OpenAI Responses (`/responses`)
 // ============================================================================
 
+function serializeResponsesContentParts(parts: ChatContentPart[]): JsonObject[] {
+  return parts.map(part => {
+    if (part.type === 'text') return { type: 'input_text', text: part.text };
+    if (part.type === 'image_ref') return { type: 'input_text', text: `[Unresolved image reference: ${part.ref.uri}]` };
+    return {
+      type: 'input_image',
+      image_url: part.image_url.url,
+      ...(part.image_url.detail ? { detail: part.image_url.detail } : {}),
+    };
+  });
+}
+
 export function buildOpenAIResponsesBody(
   config: ModelConfig,
   request: ModelRequest,
@@ -33,13 +45,7 @@ export function buildOpenAIResponsesBody(
       if (msg.contentParts?.length) {
         input.push({
           role: 'user',
-          content: msg.contentParts.map(part => part.type === 'text'
-            ? { type: 'input_text', text: part.text }
-            : {
-                type: 'input_image',
-                image_url: part.image_url.url,
-                ...(part.image_url.detail ? { detail: part.image_url.detail } : {}),
-              }),
+          content: serializeResponsesContentParts(msg.contentParts),
         });
       } else {
         input.push({ role: 'user', content: msg.content ?? '' });
@@ -77,10 +83,13 @@ export function buildOpenAIResponsesBody(
       continue;
     }
     if (msg.role === 'tool') {
+      const hasMedia = msg.contentParts?.some(p => p.type === 'image_url' || p.type === 'image_ref');
       input.push({
         type: 'function_call_output',
         call_id: msg.toolCallId ?? '',
-        output: msg.content ?? '',
+        output: hasMedia && msg.contentParts?.length
+          ? serializeResponsesContentParts(msg.contentParts)
+          : (msg.content ?? ''),
       });
     }
   }

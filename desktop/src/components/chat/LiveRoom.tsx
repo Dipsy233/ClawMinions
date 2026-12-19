@@ -71,11 +71,18 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   } = input;
   const {
     view, profiles, recentRuns, limits, resources, pluginCommands,
-    workspacePath, tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
+    workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
+    tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion, onStopLiveRun,
     onStopMinion, onRetryMinion, onCompactMinion,
     onResumeRun, onOpenModal, onSubmitLiveInput, onRunSlashCommand, onSwitchMode,
   } = props;
+  const attachmentRouting = (activeSessionKey || activeWorkspaceKey)
+    ? {
+        ...(activeSessionKey ? { sessionKey: activeSessionKey } : {}),
+        ...(activeWorkspaceKey ? { workspaceKey: activeWorkspaceKey } : {}),
+      }
+    : undefined;
   const { drafts, draftKey, liveFeedEntries, activeRoom, activeMember, baseline, composerRef } = input;
   const rId = rootId(view);
 
@@ -244,6 +251,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           }
           time={time}
           text={bodyText}
+          attachments={item.attachments}
+          attachmentRouting={attachmentRouting}
           grouped={grouped}
           animatePop={shouldPop}
         />
@@ -360,6 +369,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           onOpenFile={onOpenLiveFile} /> : undefined}
         badge={badge}
         text={bodyText}
+        attachments={item.attachments}
+        attachmentRouting={attachmentRouting}
         grouped={grouped}
         animatePop={shouldPop}
       />
@@ -554,10 +565,13 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return (
         <LiveAnswer
           key={key} initial={drafts.get(key)} name={asker!} choices={choices}
+          routing={attachmentRouting}
+          workspacePath={workspacePath}
+          onError={onErrorToast}
           save={(draft) => drafts.set(key, draft)}
-          send={async (text) => {
+          send={async (text, attachments) => {
             scrollToBottom();
-            const sent = await onReplyLiveQuestion(text);
+            const sent = await onReplyLiveQuestion(text, attachments);
             if (sent) drafts.delete(key);
             return sent;
           }}

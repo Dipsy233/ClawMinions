@@ -4,7 +4,7 @@ import { writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stderr, stdin, stdout } from 'node:process';
-import type { JsonObject } from '../core/types/index.js';
+import type { AttachmentRef, JsonObject } from '../core/types/index.js';
 import {
   flushRunsIndex,
   getGlobalClawDir,
@@ -65,6 +65,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     checkOnly,
     force,
     pluginPaths: cliPluginPaths,
+    attachPaths: cliAttachPaths,
     positional,
   } = parsed;
 
@@ -111,7 +112,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     : undefined;
   const goal = (mode === 'resume' ? positional.slice(1) : positional).join(' ').trim();
 
-  if (mode === 'run' && !goal && !useTui) {
+  if (mode === 'run' && !goal && cliAttachPaths.length === 0 && !useTui) {
     stdout.write(help);
     return 1;
   }
@@ -195,8 +196,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     await resources.initialize();
     resources.validateInitialSnapshot();
 
+    const initialAttachments: AttachmentRef[] = [];
+    for (const rawAttachPath of cliAttachPaths) {
+      const resolvedInput = isAbsolutePathOrUri(rawAttachPath) ? rawAttachPath : resolve(process.cwd(), rawAttachPath);
+      initialAttachments.push(await resources.attachmentStore.resolveInput(resolvedInput));
+    }
+
     // Strict preflight upfront unless entering zero-arg interactive standby (where user can run /model or /reload first).
-    const isStandbyEntry = useTui && mode === 'run' && !goal;
+    const isStandbyEntry = useTui && mode === 'run' && !goal && initialAttachments.length === 0;
     if (!resources.hasCustomModelAdapter && !isStandbyEntry) {
       const problems = resources.defaultAdapter.preflight();
       if (problems.length) {
@@ -253,6 +260,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         modelConfigs: res.modelConfigs,
         liveAdapter: res.liveAdapter,
         pluginRegistry: res.pluginRegistry,
+        attachments: res.attachmentStore,
         ...(resumedFrom ? { resumedFromRunId: resumedFrom } : {}),
         ...(res.discoveredEnv?.agentsInstructions ? { agentsInstructions: res.discoveredEnv.agentsInstructions } : {}),
         ...(res.activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: res.activeLimitsConfig.runsMaxCount } : {}),
@@ -312,7 +320,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       const initial = bridgeController.activeSession;
       if (!isStandbyEntry && initial) {
         if (hydratedState) {
-          const needsUserTextFirst = !goal && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
+          const needsUserTextFirst = !goal && initialAttachments.length === 0
+            && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
           if (!needsUserTextFirst) {
             void bridgeController.trackTurn(initial, initial.runtime.continueRun(goal || undefined, {
               ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
@@ -320,6 +329,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
                 ? { maxTurns: resources.activeLimitsConfig.limits.maxTurns }
                 : {}),
               resumedFrom: resumedFromRunId,
+              ...(initialAttachments.length ? { attachments: initialAttachments } : {}),
             })).catch(() => {});
           }
         } else {
@@ -330,8 +340,8 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
             instructions,
             model: resources.config.defaultModel,
             capabilities: initialGrants,
-            initialMessage: goal,
-          });
+            initialMessage: goal || (initialAttachments.length ? '[Attached image]' : ''),
+          }, initialAttachments.length ? { attachments: initialAttachments } : undefined);
           void bridgeController.trackTurn(initial, initial.runtime.run()).catch(() => {});
         }
       }
@@ -346,6 +356,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
 
     const exitCode = await runHeadlessCli({
       goal,
+      ...(initialAttachments.length ? { initialAttachments } : {}),
       hydratedState,
       resumedFromRunId,
       resumedDirectory,
@@ -361,6 +372,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
   } finally {
     await resources?.shutdown();
   }
+}
+
+function isAbsolutePathOrUri(input: string): boolean {
+  const trimmed = input.trim();
+  return trimmed.startsWith('attachment://') || resolve(trimmed) === trimmed || /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('/');
 }
 
 function isCliDirectEntry(): boolean {

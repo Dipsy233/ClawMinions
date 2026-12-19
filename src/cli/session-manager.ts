@@ -58,6 +58,9 @@ export function createScopedWorkspaceTracker(shared: WorkspaceTracker, runId: st
     ): { actualEndLine: number } | undefined {
       return shared.findUnchangedSlice(resolvedPath, scopeActor(minionId), startLine, endLine, currentDigest);
     },
+    hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean {
+      return shared.hasSeenDigest(resolvedPath, scopeActor(minionId), currentDigest);
+    },
     clearMinionReads(minionId: string): void {
       shared.clearMinionReads(scopeActor(minionId));
     },

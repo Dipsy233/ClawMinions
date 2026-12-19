@@ -104,6 +104,19 @@ export interface Member {
 
 export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'sys' | 'act' | 'think' | 'warn' | 'err';
 
+export interface AttachmentView {
+  id: string;
+  kind: 'workspace' | 'staged';
+  uri: string;
+  mime: string;
+  bytes: number;
+  sha256?: string;
+  width?: number;
+  height?: number;
+  name?: string;
+  caption?: string;
+}
+
 export interface ConvItem {
   seq: number;
   at: number;
@@ -129,6 +142,8 @@ export interface ConvItem {
   sendTo?: string[];
   /** True when a `send` / `org.send` tool completed and queued its message(s). */
   sendQueued?: boolean;
+  /** Sanitized image attachment metadata envelopes (zero base64). */
+  attachments?: AttachmentView[];
 }
 
 export interface ActiveQuestion {

@@ -1,3 +1,4 @@
+import type { AttachmentRef } from '../../core/types/index.js';
 import type { ClawLimitsConfig } from '../../config/types.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type {
@@ -32,13 +33,20 @@ export class BridgeSource implements RunSource {
     this.appVersion = bridge.appVersion;
     this.prices = bridge.models;
     if (bridge.startGoal) {
-      this.startGoal = async goal => { await bridge.startGoal!(goal); };
+      this.startGoal = async (goal, attachments) => {
+        await bridge.startGoal!(goal, attachments?.length ? { attachments } : undefined);
+      };
+    }
+    if (bridge.stageAttachment) {
+      this.stageAttachment = input => bridge.stageAttachment!(input);
     }
     if (bridge.runCommand) {
       this.runCommand = (command, options) => bridge.runCommand!(command, options);
     }
     if (bridge.startNewSession) {
-      this.startNewSession = async goal => { await bridge.startNewSession!(goal); };
+      this.startNewSession = async (goal, attachments) => {
+        await bridge.startNewSession!(goal, attachments?.length ? { attachments } : undefined);
+      };
     }
     if (bridge.listRecentRuns) {
       this.listRecentRuns = () => bridge.listRecentRuns!();
@@ -101,9 +109,10 @@ export class BridgeSource implements RunSource {
     }
   }
 
-  startGoal?: (goal: string) => Promise<void>;
+  startGoal?: (goal: string, attachments?: AttachmentRef[]) => Promise<void>;
+  stageAttachment?: (input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }) => Promise<AttachmentRef>;
   runCommand?: (command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }) => Promise<ShellCommandResult>;
-  startNewSession?: (goal?: string) => Promise<void>;
+  startNewSession?: (goal?: string, attachments?: AttachmentRef[]) => Promise<void>;
   listRecentRuns?: () => Promise<RecentRunSummary[]>;
   switchSessionToRun?: (runIdOrDir: string) => Promise<void>;
   listModelProfiles?: () => ModelProfileInfo[];
@@ -134,16 +143,16 @@ export class BridgeSource implements RunSource {
     this.unsubEvent = this.bridge.onEvent(e => onEvent(e as RawEvent));
   }
 
-  async reply(answer: string): Promise<void> {
-    await this.bridge.replyQuestion(answer);
+  async reply(answer: string, attachments?: AttachmentRef[]): Promise<void> {
+    await this.bridge.replyQuestion(answer, undefined, attachments);
   }
 
-  async followUp(goal: string): Promise<void> {
-    await this.bridge.continueRun(goal);
+  async followUp(goal: string, attachments?: AttachmentRef[]): Promise<void> {
+    await this.bridge.continueRun(goal, attachments?.length ? { attachments } : undefined);
   }
 
-  sendNote(content: string, targetId?: string): void {
-    this.bridge.sendFromUser(content, targetId);
+  sendNote(content: string, targetId?: string, attachments?: AttachmentRef[]): void {
+    this.bridge.sendFromUser(content, targetId, undefined, attachments);
   }
 
   cancelRun(reason?: string): void {

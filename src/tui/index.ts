@@ -37,7 +37,20 @@ export {
   buildWords, parseLanguage, parseStyle, tr, WORD_PACKS, ALL_WORD_KEYS,
   type Language, type WordKey, type WordStyle, type Words,
 } from './i18n/words.js';
-export { renderInlineItem, renderInlineTranscript, renderLiveRegion, SLASH_COMMANDS, suggestCommands } from './ui/inline.js';
+export {
+  detectDroppedImagePath,
+  formatAttachmentBytes,
+  formatAttachmentChip,
+  formatAttachmentChipsLine,
+  normalizeDroppedImagePath,
+  readClipboardImage,
+  renderInlineItem,
+  renderInlineTranscript,
+  renderLiveRegion,
+  SLASH_COMMANDS,
+  stageClipboardAttachment,
+  suggestCommands,
+} from './ui/inline.js';
 export { renderMarkdownLines } from './ui/markdown.js';
 export {
   ASCII_GLYPHS,
@@ -66,10 +79,12 @@ export {
   isMemberCostKnown,
   isRunCacheSavedKnown,
   isRunCostKnown,
+  parseAttachments,
   reduce,
   Store,
   summarizeToolArgs,
   syncPricingView,
+  type AttachmentView,
   type ModelPrice,
   type Prices,
   type RawEvent,

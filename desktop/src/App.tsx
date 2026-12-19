@@ -864,6 +864,9 @@ export function App() {
           fileSearch={fileSearch}
           onFileSearchHandled={() => setFileSearch(null)}
           workspacePath={workspacePath}
+          activeSessionKey={activeSessionKey}
+          activeWorkspaceKey={activeWorkspaceKey}
+          onErrorToast={(msg) => showToast(msg, true)}
           profiles={profiles}
           recentRuns={recentRuns}
           limits={limits}
@@ -913,6 +916,8 @@ export function App() {
           view={view}
           tab={drawerTab}
           touchedFiles={touchedFiles}
+          activeSessionKey={activeSessionKey}
+          activeWorkspaceKey={activeWorkspaceKey}
           selectedFilePath={selectedFilePath}
           fileDiff={fileDiff}
           fileDiffLoading={fileDiffLoading}

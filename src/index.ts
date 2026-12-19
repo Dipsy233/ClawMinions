@@ -26,6 +26,19 @@ export {
   type OpenAIAdapterOptions,
 } from './adapters/llm/index.js';
 export {
+  ATTACHMENT_URI_PREFIX,
+  MAX_WORKSPACE_IMAGE_BYTES,
+  WorkspaceAttachmentStore,
+  createAttachmentStore,
+  hasSupportedImageExtension,
+  inspectImageHeader,
+  isAttachmentUri,
+  parseAttachmentUri,
+  type ImageHeaderInfo,
+  type ParsedAttachmentUri,
+  type WorkspaceAttachmentStoreOptions,
+} from './adapters/attachments/index.js';
+export {
   createSnapshotAdapter,
   type SnapshotAdapterOptions,
 } from './adapters/snapshot/index.js';
@@ -45,10 +58,12 @@ export {
   cleanShellOutput,
   computeFileDigest,
   createWorkspaceCapabilities,
+  formatImageReadResult,
   isPathAllowedByScope,
   listWorkspaceRelativeFiles,
   localPath,
   matchesPathPattern,
+  readImageAttachment,
   readWorkspaceSlice,
   runShell,
   shellEnvironmentSummary,

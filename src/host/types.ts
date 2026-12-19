@@ -1,6 +1,6 @@
 import type { McpServerStatus } from '../capabilities/mcp/index.js';
 import type { ClawLimitsConfig, ClawRunArchiveV1, RecentRunSummary } from '../config/index.js';
-import type { CompactConfig, JsonObject, ModelConfig, RuntimeEvent } from '../core/types/index.js';
+import type { AttachmentRef, CompactConfig, JsonObject, ModelConfig, RuntimeEvent } from '../core/types/index.js';
 import type { UpdateCheckResult } from '../shared/update.js';
 import type {
   ClawPluginAPI as GenericClawPluginAPI,
@@ -120,11 +120,15 @@ export interface CliRuntimeBridge {
   /** Return buffered live events with `seq > sinceSeq` without disk I/O, or `undefined` when unavailable / truncated. */
   getRunEventsSince?(runIdOrDir: string, sinceSeq: number): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
-  replyQuestion(answer: string, runId?: string): Promise<void>;
+  replyQuestion(answer: string, runId?: string, attachments?: AttachmentRef[]): Promise<void>;
   /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
-  continueRun(followUp: string, overrides?: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean }): Promise<string | void>;
+  continueRun(followUp: string, overrides?: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean; attachments?: AttachmentRef[] }): Promise<string | void>;
   /** Queue a non-preemptive user note to a live minion (defaults to rootId) while running. */
-  sendFromUser(content: string, targetId?: string, runId?: string): void;
+  sendFromUser(content: string, targetId?: string, runId?: string, attachments?: AttachmentRef[]): void;
+  /** Stage an external image file or raw image bytes (or reference a workspace image zero-copy) into an AttachmentRef. */
+  stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;
+  /** Read raw image bytes + mime for a staged attachment id/URI or relative workspace image path. */
+  readAttachment?(idOrUri: string): Promise<{ bytes: Uint8Array; mime: string; sha256: string; name?: string } | undefined>;
   /** Cooperatively stop the active run (e.g. Esc / `/stop` / double Ctrl+C), or a specific live runId. */
   stop(reason?: string, runId?: string): void;
   /** Stop a single minion without stopping the rest of the team. */
@@ -147,9 +151,9 @@ export interface CliRuntimeBridge {
 
   /* ---- Interactive session & dual-layer resource controls (optional for custom programmatic bridges) ---- */
   /** Start the initial goal when launched in zero-argument interactive standby mode (returns created runId). */
-  startGoal?(goal: string, options?: { detached?: boolean }): Promise<string | void>;
+  startGoal?(goal: string, options?: { detached?: boolean; attachments?: AttachmentRef[] }): Promise<string | void>;
   /** Start a brand-new clean session within the same TUI window (`/new`). */
-  startNewSession?(goal?: string): Promise<void>;
+  startNewSession?(goal?: string, options?: { attachments?: AttachmentRef[] }): Promise<void>;
   /** List recent workspace runs for `/resume`. */
   listRecentRuns?(): Promise<RecentRunSummary[]>;
   /** Hydrate and switch to an existing workspace run (`/resume <runId>`). */

@@ -1,6 +1,6 @@
 import { phrase, type Phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { classifyError, ensureMember, friendlyActivity, parseCapabilityGrants, rootId, str, strList, summarizeToolArgs } from './reduce-utils.js';
+import { classifyError, ensureMember, friendlyActivity, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, summarizeToolArgs } from './reduce-utils.js';
 
 export function handleCapabilityActivated(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
@@ -60,17 +60,24 @@ export function handleMailboxSend(ctx: ReduceContext): void {
       if (!m.touchedFiles.includes(fp)) m.touchedFiles.push(fp);
     }
   }
+  const attachments = parseAttachments(d.attachments);
   if (sender === 'user') {
     if (to && to !== 'user' && to !== 'system') {
       const recipient = ensureMember(v, to, at);
       if (!recipient.contacts.includes('user')) recipient.contacts.push('user');
     }
     const content = str(d.content).trim();
-    if (content) {
-      if (!v.goal) v.goal = content;
+    if (content || attachments.length) {
+      if (!v.goal && content) v.goal = content;
       const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
       if (!lastUser || lastUser.text !== content || lastUser.to !== to) {
-        push('user', content, { from: 'user', to });
+        push('user', content, {
+          from: 'user',
+          to,
+          ...(attachments.length ? { attachments } : {}),
+        });
+      } else if (attachments.length && !lastUser.attachments?.length) {
+        lastUser.attachments = attachments;
       }
     }
     return;
@@ -87,7 +94,11 @@ export function handleMailboxSend(ctx: ReduceContext): void {
     }
   }
   if (sender === 'system') return;
-  push('msg', str(d.content), { from: id, to });
+  push('msg', str(d.content), {
+    from: id,
+    to,
+    ...(attachments.length ? { attachments } : {}),
+  });
 }
 
 export function handleMailboxDeadLetter(ctx: ReduceContext): void {

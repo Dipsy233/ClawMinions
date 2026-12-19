@@ -1,5 +1,5 @@
 import { phrase, type MemberStatus, type RunView } from './view-model.js';
-import { ensureMember, parseCapabilityGrants, strList } from './reduce.js';
+import { ensureMember, parseAttachments, parseCapabilityGrants, strList } from './reduce.js';
 import { updateThroughputClock } from './throughput.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -170,10 +170,24 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     }
   } else if (state.status === 'completed') {
     v.status = 'completed';
-    if (typeof state.output === 'string') {
-      v.deliveryOutput = state.output;
-      if (!v.items.some(it => it.kind === 'deliver' && it.text === state.output)) {
-        v.items.push({ seq: v.seq++, at: v.lastAt, kind: 'deliver', text: state.output, from: rootId });
+    const rawUserMsgs = Array.isArray(state.userMessages) ? state.userMessages : [];
+    const lastUserMsg = rawUserMsgs.length ? rawUserMsgs[rawUserMsgs.length - 1] : undefined;
+    const deliveryAttachments = isObj(lastUserMsg) ? parseAttachments(lastUserMsg.attachments) : [];
+    if (typeof state.output === 'string' || deliveryAttachments.length) {
+      const outputText = typeof state.output === 'string' ? state.output : '';
+      if (outputText) v.deliveryOutput = outputText;
+      const existingDeliver = [...v.items].reverse().find(it => it.kind === 'deliver' && it.text === outputText);
+      if (!existingDeliver) {
+        v.items.push({
+          seq: v.seq++,
+          at: v.lastAt,
+          kind: 'deliver',
+          text: outputText,
+          from: isObj(lastUserMsg) && typeof lastUserMsg.from === 'string' ? lastUserMsg.from : rootId,
+          ...(deliveryAttachments.length ? { attachments: deliveryAttachments } : {}),
+        });
+      } else if (deliveryAttachments.length && !existingDeliver.attachments?.length) {
+        existingDeliver.attachments = deliveryAttachments;
       }
     }
   } else if (state.status === 'stopped') {

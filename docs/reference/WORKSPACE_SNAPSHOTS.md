@@ -1,12 +1,12 @@
 # 工作区能力与快照参考
 
-实现：[`src/capabilities/workspace/index.ts`](../../src/capabilities/workspace/index.ts)、[`src/adapters/snapshot/index.ts`](../../src/adapters/snapshot/index.ts)。工作区工具只依赖 Node 内置库，是编排防踩踏软边界而非 OS 安全沙箱。
+实现：[`src/capabilities/workspace/index.ts`](../../src/capabilities/workspace/index.ts)、[`src/adapters/attachments/index.ts`](../../src/adapters/attachments/index.ts)、[`src/adapters/snapshot/index.ts`](../../src/adapters/snapshot/index.ts)。工作区工具与内容寻址图片附件仓只依赖 Node 内置库（零第三方图像处理依赖），是编排防踩踏软边界而非 OS 安全沙箱。
 
 ---
 
-## 1. 路径边界、写域与 CAS
+## 1. 路径边界、受控附件仓、写域与 CAS
 
-- **保留目录**：`localPath` 拒绝解析出工作区根、拒绝任何 `.git`/`.claw`/`.clawminions` 分段及指向它们的符号链接（Windows 拒绝相对路径 `:`）。不存在目标报错引导模型结束本轮等消息而非空转轮询。
+- **保留目录与受控 `attachment://` URI**：`localPath` 严格拒绝解析出工作区根、拒绝任何 `.git`/`.claw`/`.clawminions` 分段及指向它们的符号链接（Windows 拒绝相对路径 `:`）。外部或剪贴板暂存图片由 [`WorkspaceAttachmentStore`](../../src/adapters/attachments/index.ts)（`createAttachmentStore(workspace)`）按 SHA-256 内容寻址原子落盘至 `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>`（`0o600`），工作区内图片保持相对 POSIX 路径零拷贝引用；`read` **仅允许通过显式 `attachment://<64位hex>.<ext>` URI 经注入的 `AttachmentResolver` 受控读取暂存图片**，任何直接访问 `.clawminions/...` 文件路径的请求仍被 `localPath` 拦截。纯 TS 二进制头解析（`inspectImageHeader`）校验 PNG/JPEG/GIF/WebP 魔数并提取 `width`/`height`，内置有界内存 LRU Data-URL 水合缓存。不存在目标报错引导模型结束本轮等消息而非空转轮询。
 - **`writablePaths` 与 `protectedPaths`**：`write`/`edit` 执行前先校验成员 `writablePaths`（支持 `!` 排除项）及 `ctx.runtime.getGate()?.protectedPaths`，越界则发出 `workspace.denied` 并拒绝（不限制只读工具及 `shell` 内宿主机命令）。
 - **乐观并发冲突（`WorkspaceTracker` CAS）**：成员 `read`（及 `seedFiles`）登记当前读到的文件摘要；若 `write`/`edit` 时文件已被其他成员或 `shell`/外部改动，发出 `workspace.conflict` 并拒绝，提示重新 `read`。`shell` 在 Git 仓库中通过 `git status --porcelain=v1 -z -uall` 快速追踪改动并更新 `touchedFiles`。
 
@@ -14,11 +14,11 @@
 
 ## 2. 六个工作区能力
 
-`createWorkspaceCapabilities({ maxOutputChars = 16000, commandTimeoutMs = 120000, tracker? })` 注册无前缀短名（通过 `aliases` 兼容 `workspace.*`）：
+`createWorkspaceCapabilities({ maxOutputChars = 16000, commandTimeoutMs = 120000, tracker?, attachments? })` 注册无前缀短名（通过 `aliases` 兼容 `workspace.*`）：
 
 | 工具 | 只读 | 参数与核心行为 |
 | :--- | :---: | :--- |
-| `read` | 是 | `path, startLine?=1, endLine?, force?=false`；文本按 UTF-8 返回 `N\| ` 行号流（支持 ≤16 MiB 单次读+摘要复算、CRLF 归一）；反转行号区间自动交换并标记 `rangeSwapped: true`；文本同摘要重复读返回 `unchanged: true`（`force: true` 强制返回）；按文件签名识别 PNG/JPEG/GIF/WebP 并将图片内容加入模型历史（单图上限 8 MiB），图片不支持行范围 |
+| `read` | 是 | `path, startLine?=1, endLine?, force?=false`；文本按 UTF-8 返回 `N\| ` 行号流（支持 ≤16 MiB 单次读+摘要复算、CRLF 归一）；反转行号区间自动交换并标记 `rangeSwapped: true`；同摘要重复读（含文本与图片 SHA-256）返回 `unchanged: true`（`force: true` 强制返回）；支持工作区相对路径图片与 `attachment://<sha256>.<ext>` 暂存图片，按魔数校验 PNG/JPEG/GIF/WebP、解析宽高并在历史中记录轻量 `image_ref`（单图上限 `MAX_WORKSPACE_IMAGE_BYTES = 8 MiB`，零 base64 落盘），图片不支持行范围 |
 | `write` | 否 | `path, content`；同路径串行队列 → 写域/CAS 校验 → 同目录 `.claw-tmp-*` 原子替换 |
 | `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
 | `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions`；不递归 `IGNORED_TREE_DIRS`（13 个：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）；返回 `{ entries, count, truncated }` |

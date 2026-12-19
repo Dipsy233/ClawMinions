@@ -5,4 +5,5 @@ export { WorkspaceTracker, computeFileDigest, type WorkspaceSliceRef } from './t
 export { snapshotProtectedDigests, buildWorkspaceOverview, listWorkspaceRelativeFiles } from './snapshot.js';
 export { assertWriteAllowed, readWorkspaceSlice, prepareTrackedRead } from './read.js';
 export { createWorkspaceCapabilities } from './tools.js';
+export { MAX_WORKSPACE_IMAGE_BYTES, formatImageReadResult, isAttachmentUri, readImageAttachment } from './image.js';
 export { runShell, type ShellRunResult } from './shell.js';

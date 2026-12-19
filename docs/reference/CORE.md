@@ -8,12 +8,12 @@
 
 - **统一成员模型**：所有成员均为同一种 `Minion` 实体（状态：`idle`/`queued`/`running`/`waiting`/`failed`/`retired`），不按名称赋予特权。
 - **`Runtime` 生命周期**：
-  - `start(spec)`：仅可调一次；验证 `spec`（含可选 `validModels`）、展开 `bundle:<name>`、创建 `root`（`parentId: null`）、连通 `"user"` 并投递 `initialMessage`（或默认开场消息）。
+  - `start(spec, options?)`：仅可调一次；验证 `spec`（含可选 `validModels`）、展开 `bundle:<name>`、创建 `root`（`parentId: null`）、连通 `"user"` 并投递 `initialMessage`（或默认开场消息；`options.attachments` 可附带惰性 `AttachmentRef[]` 元数据信封，绝不存储或传输 base64）。
   - `run()`：single-flight 驱动循环；仅在邮箱有消息时按 `maxConcurrent` 并发唤醒成员，同成员绝不重入，无消息即 `idle`。
-  - `sendFromUser(content, targetId?)`：运行中向存活成员（默认 `root`）非打断注入 `user` 消息，并为收件人幂等建立 `"user"` 回信联系（不授工具权）。
-  - `resume(content)` / `askUser(actorId, question)`：程序级提问暂停（`phase: 'waiting'`），`resume` 将答复投递给原提问方；支持多成员并发提问合并。
+  - `sendFromUser(content, targetId?, attachments?)`：运行中向存活成员（默认 `root`）非打断注入 `user` 消息（可携带 `AttachmentRef[]`），并为收件人幂等建立 `"user"` 回信联系（不授工具权）。
+  - `resume(content, attachments?)` / `askUser(actorId, question)`：程序级提问暂停（`phase: 'waiting'`），`resume` 将答复（及可选附件引用）投递给原提问方；支持多成员并发提问合并。
   - `complete(actorId, output)` / `stop(reason?)`：程序级完成或合作式 `AbortSignal` 停止。
-  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含 `waitStates`、`lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion`），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写；`options.targetId` 可定向单成员，配合 `options.onlyTarget: true` 仅唤醒目标成员并挂起其他残留队列成员，不误拉起整队。
+  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含 `waitStates`、`lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion` 与消息 `attachments` 引用），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写（`options.attachments` 支持附带图片引用）；`options.targetId` 可定向单成员，配合 `options.onlyTarget: true` 仅唤醒目标成员并挂起其他残留队列成员，不误拉起整队。
   - **单成员精细控制**：`stopMinion(targetRef, reason?)` 仅合作式中止指定存活成员（置 `pausedByUser`/`suspended`，发 `minion.stopped`，不打断队友与全局运行）；`retryMinion(targetRef)` 对失败/暂停/截断成员清理损坏尾部并零污染原地重试（不向历史注入伪造用户消息，终态会话仅唤醒该成员）；`compactMinion(targetRef, { resumeAfter? })` 立即压缩空闲成员或标记运行中成员在下一步压缩（可选压缩后无缝续跑）。
   - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
 
@@ -22,7 +22,7 @@
 ## 2. 授权、邮箱与等待拓扑
 
 - **授权校验（`CapabilityRegistry`）**：`spawn`/`spawnTeam`/`configure` 要求操作方持有对应能力，且授予的每项能力都必须自身持有并 `delegable: true`；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；`connect` 须管理至少一端（连接 `"user"` 须自身已连通 `"user"`）。
-- **`"user"` 联系端点与自然收敛**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护 FIFO 队列与双向联系。成员向 `"user"` 发 `send` 会发出 `user.message` 并记录 `lastUserResponder`（不打断活跃队友）；全员 `idle` 且存在 `"user"` 消息即收敛为 `completed`。
+- **`"user"` 联系端点与自然收敛**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护 FIFO 队列与双向联系（`Message.attachments?: AttachmentRef[]` 在用户与队友间统一传递纯元数据惰性引用，收件模型按需调用 `read(uri)` 查看像素；外部 IO 统一通过 `AttachmentResolver` 端口倒置注入，`src/core/` 保持零外部依赖）。成员向 `"user"` 发 `send` 会发出 `user.message` 并记录 `lastUserResponder`（不打断活跃队友）；全员 `idle` 且存在 `"user"` 消息即收敛为 `completed`。
 - **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 立即休眠。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。
 - **结算与热重配**：`lastReplies` 按接收人去重结算；`configure` 仅传 `waitMode` 保留已有等待进度，重设 `waitFor` 时提前完工的 `idle` 目标由 `reconcileIdleWaiters` 自动结算。
 - **验收门禁（`AcceptanceGate`）**：`setGate` 允许 `root`、持有 `"user"` 联系权与可转授 `send` 的主管（以及兼容的 `delegable` `org.complete` 管理者）设置/清除门禁，各拥有者规则合并叠加（子管理者传 `null` 仅清自身规则）。当前运行时在写文件时强制执行 `protectedPaths`（见 [WORKSPACE_SNAPSHOTS.md](WORKSPACE_SNAPSHOTS.md)）；`Runtime.complete` 本身不再运行 `requiredFiles`/`forbiddenPatterns`/`command` 检查。

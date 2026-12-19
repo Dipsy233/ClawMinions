@@ -1,6 +1,7 @@
 import type {
   ArtifactDiffPayload,
   ArtifactPreview,
+  AttachmentRef,
   CompactConfig,
   CompactSettings,
   FetchRemoteModelsResult,
@@ -61,8 +62,12 @@ export function createRunRpcActions(
     };
   };
 
-  const reply = (answer: string) =>
-    rpc('replyQuestion', { ...sessionParams(), answer }, true);
+  const reply = (answer: string, attachments?: AttachmentRef[]) =>
+    rpc('replyQuestion', {
+      ...sessionParams(),
+      answer,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    }, true);
 
   const stop = () =>
     rpc('stop', sessionParams(), true);

@@ -11,6 +11,17 @@ const READ_ONLY_CAPS = new Set([
   'workspace.read', 'workspace.list', 'workspace.search', 'org.list', 'org.diff',
 ]);
 
+function isAttachmentRefShape(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const ref = value as Record<string, unknown>;
+  return (ref.kind === 'workspace' || ref.kind === 'staged')
+    && typeof ref.id === 'string'
+    && typeof ref.uri === 'string'
+    && typeof ref.mime === 'string'
+    && typeof ref.bytes === 'number'
+    && typeof ref.sha256 === 'string';
+}
+
 export function addRunnerUsage(target: Usage, delta?: Usage): void {
   if (!delta) return;
   target.inputTokens += delta.inputTokens;
@@ -131,7 +142,8 @@ function isCapabilityContentResult(value: unknown): value is CapabilityContentRe
   if (result.kind !== 'content' || typeof result.content !== 'string' || !Array.isArray(result.contentParts)) return false;
   return result.contentParts.every(part => part && typeof part === 'object'
     && (part.type === 'text' && typeof part.text === 'string'
-      || part.type === 'image_url' && !!part.image_url && typeof part.image_url.url === 'string'));
+      || part.type === 'image_url' && !!part.image_url && typeof part.image_url.url === 'string'
+      || part.type === 'image_ref' && isAttachmentRefShape(part.ref)));
 }
 
 /**

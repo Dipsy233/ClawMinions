@@ -1,3 +1,4 @@
+import { hasSupportedImageExtension } from '../../adapters/attachments/index.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { RecentRunSummary } from '../../config/types.js';
 import type { RunSource } from '../source/types.js';
@@ -14,6 +15,8 @@ export interface SlashCommand {
 }
 
 export const SLASH_COMMANDS: readonly SlashCommand[] = [
+  { name: 'attach', aliases: ['img', 'image'], desc: 'cmd.attach', arg: '<path|clear>' },
+  { name: 'paste', desc: 'cmd.paste' },
   { name: 'model', desc: 'cmd.model', arg: '[profile]' },
   { name: 'budget', aliases: ['limits'], desc: 'cmd.budget', arg: '[tokens|preset]' },
   { name: 'stop', desc: 'cmd.stop' },
@@ -85,11 +88,28 @@ export interface SuggestionContext {
   source?: RunSource;
   recentRuns?: ReadonlyArray<RecentRunSummary>;
   workspaceFiles?: ReadonlyArray<string>;
+  pendingAttachmentCount?: number;
   beforeCursor?: string;
 }
 
 function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionContext): CommandOption[] | undefined {
   const src = ctx?.source;
+  if (cmdName === 'attach') {
+    const imgFiles = (ctx?.workspaceFiles ?? []).filter(f => !f.endsWith('/') && hasSupportedImageExtension(f)).slice(0, 10);
+    const opts: CommandOption[] = [];
+    if ((ctx?.pendingAttachmentCount ?? 0) > 0) {
+      opts.push({
+        value: 'clear',
+        label: skin.words.lang === 'zh'
+          ? `清空 ${ctx!.pendingAttachmentCount} 张待发送图片`
+          : `Clear ${ctx!.pendingAttachmentCount} pending image(s)`,
+      });
+    }
+    for (const f of imgFiles) {
+      opts.push({ value: f, label: skin.words.lang === 'zh' ? '工作区图片' : 'workspace image' });
+    }
+    return opts.length ? opts : undefined;
+  }
   if (cmdName === 'model' && src?.listModelProfiles) {
     return src.listModelProfiles().map(p => ({
       value: p.id,
@@ -196,7 +216,8 @@ export function buildSuggestions(input: string, skin: UiSkin, ctx?: SuggestionCo
     const q = input.slice(1).toLowerCase();
     const builtins = suggestCommands(input).map(c => {
       const hasStaticMenu = Boolean(COMMAND_OPTIONS[c.name]);
-      const hasDynMenu = (c.name === 'model' && Boolean(ctx?.source?.listModelProfiles))
+      const hasDynMenu = c.name === 'attach'
+        || (c.name === 'model' && Boolean(ctx?.source?.listModelProfiles))
         || (c.name === 'budget' && Boolean(ctx?.source?.getLimitsConfig))
         || (c.name === 'resume' && Boolean(ctx?.recentRuns?.length));
       const menu = hasStaticMenu || hasDynMenu;

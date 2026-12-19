@@ -1,6 +1,6 @@
 import { phrase, type Phrase, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { classifyError, friendlyActivity, parseCapabilityGrants, rootId, str, strList, summarizeToolArgs } from './reduce-utils.js';
+import { classifyError, friendlyActivity, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, summarizeToolArgs } from './reduce-utils.js';
 
 export function handleRuntimeStart(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
@@ -23,12 +23,17 @@ const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'compl
     if (typeof lim.warnTokens === 'number') v.budget.warn = lim.warnTokens;
     v.limits = { ...v.limits, ...(lim as RunView['limits']) };
   }
-  if (typeof d.goal === 'string' && d.goal.trim()) {
-    const goal = d.goal.trim();
-    v.goal = goal;
+  const startAttachments = parseAttachments(d.attachments);
+  if ((typeof d.goal === 'string' && d.goal.trim()) || startAttachments.length) {
+    const goal = typeof d.goal === 'string' ? d.goal.trim() : '';
+    if (goal) v.goal = goal;
     const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
-    if (!lastUser || lastUser.text !== goal) {
-      push('user', goal, { from: 'user', to: id });
+    if (!lastUser || lastUser.text !== goal || !sameAttachments(lastUser.attachments, startAttachments)) {
+      push('user', goal, {
+        from: 'user',
+        to: id,
+        ...(startAttachments.length ? { attachments: startAttachments } : {}),
+      });
     }
   }
   if (m && v.order.length === 1) m.parentId = null;
@@ -307,22 +312,33 @@ v.status = 'running';
     v.members[prevAsker]!.status = 'queued';
     v.members[prevAsker]!.activity = undefined;
   }
-  if (typeof d.answer === 'string' && d.answer.trim()) {
-    const ans = d.answer.trim();
+  const resumeAttachments = parseAttachments(d.attachments);
+  if ((typeof d.answer === 'string' && d.answer.trim()) || resumeAttachments.length) {
+    const ans = typeof d.answer === 'string' ? d.answer.trim() : '';
     const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
     if (!lastUser || lastUser.text !== ans) {
-      push('user', ans, { from: 'user', to: prevAsker });
+      push('user', ans, {
+        from: 'user',
+        to: prevAsker,
+        ...(resumeAttachments.length ? { attachments: resumeAttachments } : {}),
+      });
+    } else if (resumeAttachments.length && !lastUser.attachments?.length) {
+      lastUser.attachments = resumeAttachments;
     }
   }
 }
 
 export function handleUserMessage(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-const content = str(d.content);
-  if (content) {
+  const content = str(d.content);
+  const attachments = parseAttachments(d.attachments);
+  if (content || attachments.length) {
     v.deliveryActorId = id;
-    v.deliveryOutput = content;
-    push('deliver', content, { from: id });
+    if (content) v.deliveryOutput = content;
+    push('deliver', content, {
+      from: id,
+      ...(attachments.length ? { attachments } : {}),
+    });
   }
 }
 

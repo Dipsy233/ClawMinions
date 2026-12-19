@@ -15,12 +15,39 @@ import {
 // ============================================================================
 
 export function serializeChatContentParts(parts: ChatContentPart[]): JsonObject[] {
-  return parts.map(part => part.type === 'text'
-    ? { type: 'text', text: part.text }
-    : {
-        type: 'image_url',
-        image_url: { url: part.image_url.url, ...(part.image_url.detail ? { detail: part.image_url.detail } : {}) },
-      });
+  return parts.map(part => {
+    if (part.type === 'text') return { type: 'text', text: part.text };
+    if (part.type === 'image_ref') return { type: 'text', text: `[Unresolved image reference: ${part.ref.uri}]` };
+    return {
+      type: 'image_url',
+      image_url: { url: part.image_url.url, ...(part.image_url.detail ? { detail: part.image_url.detail } : {}) },
+    };
+  });
+}
+
+function projectOpenAIChatToolMedia(messages: ChatMessage[], lastUserIndex: number): { messages: ChatMessage[]; lastUserIndex: number } {
+  if (!messages.some(message => message.role === 'tool' && message.contentParts?.length)) {
+    return { messages, lastUserIndex };
+  }
+  const projected: ChatMessage[] = [];
+  let parts: ChatContentPart[] = [];
+  let projectedLastUser = -1;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (i === lastUserIndex) projectedLastUser = projected.length;
+    if (message.role === 'tool' && message.contentParts?.length) {
+      const { contentParts, ...textResult } = message;
+      projected.push(textResult);
+      parts.push({ type: 'text', text: `Tool result ${message.toolCallId ?? ''}: ${message.content ?? ''}` }, ...contentParts);
+    } else {
+      projected.push(message);
+    }
+    if (parts.length && messages[i + 1]?.role !== 'tool') {
+      projected.push({ role: 'user', content: '[Tool result media]', contentParts: parts });
+      parts = [];
+    }
+  }
+  return { messages: projected, lastUserIndex: projectedLastUser };
 }
 
 export function toOpenAIChatWireMessage(message: ChatMessage, includeReasoning: boolean, toWire: Map<string, string>): JsonObject {
@@ -56,10 +83,11 @@ export function buildOpenAIChatBody(
   useStream: boolean,
   effectiveThinking?: string,
 ): JsonObject {
+  const projected = projectOpenAIChatToolMedia(request.messages, lastUserIndex);
   const body: JsonObject = {
     ...(isObject(config.requestOptions) ? config.requestOptions : {}),
     model: config.model,
-    messages: request.messages.map((message, index) => toOpenAIChatWireMessage(message, index > lastUserIndex, toWire)),
+    messages: projected.messages.map((message, index) => toOpenAIChatWireMessage(message, index > projected.lastUserIndex, toWire)),
     stream: useStream,
     ...(useStream ? { stream_options: { include_usage: true } } : {}),
     ...(effectiveThinking !== undefined

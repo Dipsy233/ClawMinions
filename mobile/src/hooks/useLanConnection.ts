@@ -20,6 +20,7 @@ export function useLanConnection() {
     refreshSessions: connection.refreshSessions, selectSession: connection.selectSession, enterStandby: connection.enterStandby,
     deleteRun: connection.deleteRun, startNewSession: connection.startNewSession, startGoal: connection.startGoal,
     send: connection.send, reply: connection.reply, stop: connection.stop,
+    uploadAttachment: connection.uploadAttachment, fetchAttachmentBlob: connection.fetchAttachmentBlob,
     stopMinion: connection.stopMinion, retryMinion: connection.retryMinion, compactMinion: connection.compactMinion,
     readArtifact: connection.readArtifact, readDiff: connection.readDiff, listFiles: connection.listFiles,
     listModelProfiles: connection.listModelProfiles, getModelProfileRaw: connection.getModelProfileRaw,
