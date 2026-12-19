@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **240 项**（31 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **41 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **245 项**（32 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **41 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **18 项**桌面端 Playwright E2E 回归（8 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -9,7 +9,9 @@
 
 | 测试文件 | 数量 | 核心覆盖范围 |
 | :--- | ---: | :--- |
+| [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 5 | 运行阶段保护、wake 完成后等待结算、未完成成员禁止自然完成、多目标发送原子性与 `wait` 拓扑边界 |
 | [`tests/core/runtime.test.ts`](../../tests/core/runtime.test.ts) | 21 | 动态递归委派、默认 `0` 上限、多级 `AcceptanceGate` 叠加、`delegable` 鉴权、邮箱并发、等待环检测、增量 `configure` 与 `manager` 移交、严格 Schema 占位容错、卡死原因诊断分类 |
+| [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/runtime/recovery.test.ts`](../../tests/runtime/recovery.test.ts) | 34 | 未确认领取消息与 checkpoint/压缩后的崩溃恢复、worker 续跑及依赖等待、失败交还与 `dead_letter`、`stalled`/`error_loop`/`max_steps` 暂停、`spawn_team` 互通/`brief`/`stepBack`、`waitFor`/`waitMode` 结算、`recursive` 退役、`hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
 | [`tests/runtime/model-sse.test.ts`](../../tests/runtime/model-sse.test.ts) | 11 | 四协议 SSE 完成状态、提前 EOF 拒绝与重试、失败帧、reader 清理、重试耗尽 |
 | [`tests/cli/reconnect.test.ts`](../../tests/cli/reconnect.test.ts) | 1 | 待命发送明确失败、历史 running 快照恢复为 stopped、首条跟进到达模型并复用 run |
@@ -24,8 +26,7 @@
 | [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 本地 HTTP 端到端、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions`、`resume` 复用运行目录并累计账本 |
 | [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts) | 8 | `loadPluginModule`/`PluginRegistry`、目录清单元数据、事务回滚与归属追踪、声明式 UI 贡献、双层 `plugin-configs` 校验/脱敏、脚手架安全、`onState` 接线、项目级禁用切换与 `/reload` 热重载 |
 | [`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts) | 3 | `PluginRegistry.setModelFetch` 链式包裹/构造异常隔离/事务回滚/重置、`OpenAIAdapter` 自定义 `fetch` 非流式与 SSE 增量及 `setModels` 保留、CLI 插件禁用后自动还原 `globalThis.fetch` |
-| [`tests/cli/productization.test.ts`](../../tests/cli/productization.test.ts) | 7 | 双层目录发现、旧配置与 `.claw` 运行目录迁移、运行 GC、顶层凭据继承、`/model` 联动 `onModelSwitch`、`/skill:<name>`、单文件 bundle 交付与粘贴折叠/`@文件` |
-| [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
+
 | [`tests/capabilities/ergonomic-tools.test.ts`](../../tests/capabilities/ergonomic-tools.test.ts) | 5 | 无点号短名与旧别名兼容、`edit` 模糊匹配与 `"N\| "` 误粘检测、`spawn_team` 省略 `capabilities`、`send({ to })` 与未授权自纠提示 |
 | [`tests/cli/session-reload-and-fast-ready.test.ts`](../../tests/cli/session-reload-and-fast-ready.test.ts) | 2 | 多会话 `reloadResources`/`toggleResource` 同步、`exportTraceReport(runId)` 与 `deferMcp` 异步就绪 |
 | [`tests/cli/concurrency-and-cursor.test.ts`](../../tests/cli/concurrency-and-cursor.test.ts) | 2 | 插件自定义适配器经 `ConcurrencyModelAdapter` 全局限流热更新、`getRunSnapshot.lastSeq` 与 `getRunEventsSince` 零盘增量 |
@@ -54,7 +55,7 @@
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 240 项测试
+npm run check                                           # tsc 类型检查（src/）+ 245 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）

@@ -23,7 +23,7 @@
 | `configure` | `targetId, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（不可与对应全量非空字段混传）；`contacts` 保留直属上下级与活跃等待边；支持独立切换 `waitMode` |
 | `retire` | `targetId, recursive?` | 仅限自己或后代；默认裁撤本人，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
 | `connect` | `leftId, rightId` | 须管理至少一端（连 `"user"` 须自身已连通 `"user"`）；建立双向信箱连接 |
-| `send` | `to, content, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；自动附带客观 `touchedFiles`；若结单正在等待自己的队友，默认自动 `yield` 休眠（可传 `yield:false` 关闭） |
+| `send` | `to, content, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；自动附带客观 `touchedFiles`；若成员正在等待自己的队友，默认自动 `yield` 休眠，等待者会在发送者真正结束当前 wake 后结算（可传 `yield:false` 关闭） |
 | `wait` | `minionIds?, mode?` | 缺省等待未落定或有未读回复的直接子成员；`mode:"all"`（默认）或 `"any"`；自动透传末轮回复与 `touchedFiles`，按调用者去重 |
 | `activate_tools` | `bundle?, names?` | 激活已持有的 `deferred: true` 能力，使其从下一步进入模型 Schema |
 | `snapshot` / `diff` | `label?` / `snapshotId` | 仅挂载快照适配器时可用；`diff` 为 `readOnly`，返回路径级 `A/M/D` 摘要 |

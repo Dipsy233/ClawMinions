@@ -277,6 +277,7 @@ export interface RuntimePort {
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean }): void;
   wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
   getGate(): AcceptanceGate | undefined;
   setGate(actorId: string, gate: AcceptanceGate | null): void;

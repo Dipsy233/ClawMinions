@@ -227,8 +227,9 @@ test('contact reconfiguration replaces links and lifetime minion budget survives
   await runtime.configure(root.id, b.id, { contacts: [] });
   await runtime.configure(root.id, root.id, { contacts: [] });
   runtime.send(a.id, root.id, 'manager link survives narrowing from either side');
-  runtime.send(b.id, a.id, 'active dependency link also survives');
-  assert.equal(runtime.get(a.id).status, 'queued');
+  runtime.send(b.id, a.id, 'active dependency link survives narrowing');
+  assert.equal(runtime.get(a.id).status, 'waiting', 'b has reported but has not completed a wake');
+  await runtime.configure(root.id, a.id, { waitFor: [] });
   await runtime.configure(root.id, b.id, { contacts: [] });
   assert.throws(() => runtime.send(b.id, a.id, 'dependency is no longer active'), /connect/i);
   await runtime.retire(root.id, b.id);
@@ -241,10 +242,10 @@ test('changing only waitMode preserves partial reports, releases immediately and
   const events: import('../../src/core/types/index.js').RuntimeEvent[] = [];
   const runtime = new Runtime({ ...opts({ run: async () => ({}) }), telemetry: { emit: e => events.push(e) } });
   const root = await runtime.start(spec());
-  const a = await runtime.spawn(root.id, spec('a'));
+  const a = await runtime.spawn(root.id, spec('a', { start: 'standby', initialMessage: undefined }));
   const b = await runtime.spawn(root.id, spec('b'));
   const c = await runtime.spawn(root.id, spec('c', { waitFor: [a.id, b.id], waitMode: 'any' }));
-  await runtime.configure(root.id, c.id, { waitMode: 'all' });
+  await runtime.configure(root.id, c.id, { waitFor: [a.id, b.id], waitMode: 'all' });
   runtime.send(a.id, c.id, 'partial result');
   assert.equal(runtime.get(c.id).status, 'waiting');
   await runtime.configure(root.id, c.id, { waitMode: 'any' });
@@ -253,9 +254,13 @@ test('changing only waitMode preserves partial reports, releases immediately and
   assert.deepEqual(settled.map(e => e.data), [{ settledBy: [a.id], mode: 'any', stillActive: [b.id] }]);
   await assert.rejects(runtime.configure(root.id, c.id, { waitMode: 'all' }), /active wait/);
   const { undelivered } = await runtime.retire(root.id, c.id);
-  assert.deepEqual(undelivered.slice(0, 2).map(m => m.content), ['begin', 'partial result']);
-  assert.equal(undelivered.length, 3);
-  assert.match(undelivered[2]!.content, /Still active:/);
+  const undeliveredContents = undelivered.map(message => message.content);
+  assert.ok(undeliveredContents.includes('begin'));
+  assert.ok(undeliveredContents.includes('partial result'));
+  assert.equal(undeliveredContents.filter(content => content === 'begin').length, 1);
+  assert.equal(undeliveredContents.filter(content => content === 'partial result').length, 1);
+  assert.ok(undeliveredContents.some(content => /Waited minions settled/.test(content)));
+  assert.ok(undeliveredContents.some(content => /Still active:/.test(content)));
 
   const d = await runtime.spawn(root.id, spec('d', { waitFor: [root.id] }));
   await runtime.configure(root.id, d.id, { waitFor: [b.id], initialMessage: 'new assignment' });

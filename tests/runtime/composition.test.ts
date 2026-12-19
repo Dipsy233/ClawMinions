@@ -1170,7 +1170,7 @@ test('scoped org.restore (scope:"target") reverts only target minion files witho
   assert.equal(freshRead.content, '1| a0\n');
 });
 
-test('org.send to a peer awaiting the sender auto-yields without a redundant goodbye model step unless yield:false', async () => {
+test('org.send to a peer awaiting the sender auto-yields without a redundant goodbye model step, while wait settles after the wake ends', async () => {
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   let worker1Calls = 0;
@@ -1226,6 +1226,7 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
         return { message: { role: 'assistant', content: 'w2 extra step ok' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
       }
       if (sys.includes('Current actor: verifier')) {
+        assert.equal(worker2Calls, 2, 'verifier must wait for the yield:false sender to finish its extra step');
         return {
           message: {
             role: 'assistant',

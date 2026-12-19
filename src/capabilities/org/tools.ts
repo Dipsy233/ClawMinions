@@ -314,21 +314,16 @@ export function createOrgCapabilities(
       const explicitYield = typeof args.yield === 'boolean' ? args.yield : undefined;
       const shouldYield = explicitYield === true;
       const statuses: Record<string, string> = {};
-      for (let i = 0; i < targets.length; i++) {
-        const toId = targets[i]!;
+      for (const toId of targets) {
         let before: string | undefined;
         if (toId !== 'user') {
-          try { before = ctx.runtime.get(toId).status; } catch { /* let send report validation error */ }
+          try { before = ctx.runtime.get(toId).status; } catch { /* sendMany performs the authoritative validation */ }
         }
-        const isLast = i === targets.length - 1;
-        const sendOpts = explicitYield === false
-          ? { yield: false }
-          : (shouldYield && isLast ? { yield: true } : undefined);
-        ctx.runtime.send(ctx.minionId, toId, content, undefined, sendOpts);
         statuses[toId] = toId === 'user'
           ? 'user'
           : (before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued'));
       }
+      ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, explicitYield === undefined ? undefined : { yield: explicitYield });
       if (targets.length === 1) {
         return { queued: true, recipientStatus: statuses[targets[0]!], ...(shouldYield ? { yielding: true } : {}) };
       }

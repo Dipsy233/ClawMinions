@@ -48,6 +48,9 @@ export function armActorWaitFor(
     rt.emitWait(actor, pendingWait);
     return;
   }
+  if (actor.minion.status === 'waiting') {
+    actor.minion.status = rt.mail.pending(actor.minion.id) > 0 ? 'queued' : 'idle';
+  }
   const summaries = formatSettledReplies(earlySettled, actor.minion.id, id => rt.formatTouched(id));
   const activeTag = formatStillActive(pendingWait, rt.actors);
   if (summaries.length) {
@@ -70,6 +73,11 @@ export function waitForPeers(
       .map(candidate => candidate.minion.id);
   const targets = resolvedIds.map(id => rt.actors.get(id)!);
   if (targets.some(target => target.minion.id === actorId)) throw new Error('A minion cannot wait on itself');
+  for (const target of targets) {
+    if (!rt.isManaged(actorId, target.minion.id) && !rt.mail.connected(actorId, target.minion.id)) {
+      throw new Error(`Minion ${actorId} cannot wait on unrelated member ${target.minion.id}; connect to it or wait on a managed member`);
+    }
+  }
   const active = targets.filter(target => target.minion.status === 'running' || target.minion.status === 'queued' || target.minion.status === 'waiting');
   const activeIds = active.map(target => target.minion.id);
   const settled: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> = [];

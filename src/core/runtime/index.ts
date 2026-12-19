@@ -214,56 +214,90 @@ export class Runtime implements RuntimePort {
   }
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+    this.sendMany(fromId, [toId], content, metadata, options);
+  }
+
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
     const sender = this.authorize(fromId, 'send');
-    if (toId === USER_CONTACT_ID) {
-      if (!this.mail.connected(fromId, USER_CONTACT_ID)) {
-        throw new Error(`Minion ${fromId} is not connected to "user".${this.formatContacts(fromId)}`);
+    if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
+
+    // Resolve and validate every recipient before delivering any message. This keeps a
+    // multi-recipient send from partially succeeding when a later target is invalid.
+    const resolvedTargets: string[] = [];
+    const seen = new Set<string>();
+    for (const toId of toIds) {
+      if (typeof toId !== 'string' || !toId.trim()) throw new Error('Recipient must be a nonempty string');
+      if (toId === USER_CONTACT_ID) {
+        if (!this.mail.connected(fromId, USER_CONTACT_ID)) {
+          throw new Error(`Minion ${fromId} is not connected to "user".${this.formatContacts(fromId)}`);
+        }
+      } else {
+        const recipient = this.liveActor(toId);
+        if (!this.mail.connected(fromId, recipient.minion.id)) {
+          throw new Error(`Minions ${fromId} and ${recipient.minion.id} are not connected.${this.formatContacts(fromId)}`);
+        }
       }
+      const resolved = toId === USER_CONTACT_ID ? USER_CONTACT_ID : this.liveActor(toId).minion.id;
+      if (!seen.has(resolved)) {
+        seen.add(resolved);
+        resolvedTargets.push(resolved);
+      }
+    }
+
+    for (const resolvedTo of resolvedTargets) {
+      this.sendOne(sender, resolvedTo, content, metadata, options);
+    }
+    this.changed();
+  }
+
+  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean }): void {
+    if (toId === USER_CONTACT_ID) {
       const messageId = `message-${this.nextMessage++}`;
       const timestamp = new Date().toISOString();
-      this.userMessages.push({ id: messageId, from: fromId, content, timestamp });
-      this.lastUserResponder = fromId;
+      this.userMessages.push({ id: messageId, from: sender.minion.id, content, timestamp });
+      this.lastUserResponder = sender.minion.id;
       this.output = content;
-      const touched = this.formatIncrementalTouched(fromId, USER_CONTACT_ID);
+      const touched = this.formatIncrementalTouched(sender.minion.id, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
-        minionId: fromId,
+        minionId: sender.minion.id,
         data: { to: USER_CONTACT_ID, messageId, content, ...(touched ? { touchedFiles: touched } : {}), ...(metadata ? { metadata } : {}) },
       });
       this.emit({
         type: 'user.message',
-        minionId: fromId,
+        minionId: sender.minion.id,
         data: { messageId, content, ...(touched ? { touchedFiles: touched } : {}), ...(metadata ? { metadata } : {}) },
       });
       if (options?.yield === true) {
         sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
         sender.wakeYield = 'sent_and_yielded';
       }
-      this.changed();
       return;
     }
+
     const recipient = this.liveActor(toId);
     const resolvedTo = recipient.minion.id;
-    if (!this.mail.connected(fromId, resolvedTo)) {
-      throw new Error(`Minions ${fromId} and ${resolvedTo} are not connected.${this.formatContacts(fromId)}`);
-    }
-    const touched = this.formatIncrementalTouched(fromId, resolvedTo);
+    const touched = this.formatIncrementalTouched(sender.minion.id, resolvedTo);
     let delivered = content;
     if (touched) {
-      const fromHandle = this.handleOf(fromId);
+      const fromHandle = this.handleOf(sender.minion.id);
       const needsNote = !content.includes(touched.split(', ')[0]!);
       if (needsNote) delivered = `${content}\n[Files touched by ${fromHandle}: ${touched}]`;
     }
-    const settledWaiter = Boolean(recipient.waitingFor?.has(fromId));
-    if (settledWaiter) sender.sentInWake?.add(resolvedTo);
-    this.enqueue(fromId, resolvedTo, delivered, metadata);
-    // Auto-yield when messaging a peer currently awaiting us (unless explicitly opted out with yield:false),
-    // preventing a wasted follow-up model step just to echo "Done".
-    if (options?.yield === true || (settledWaiter && options?.yield !== false)) {
+    const awaitingSender = Boolean(recipient.waitingFor?.has(sender.minion.id));
+    if (awaitingSender) sender.sentInWake?.add(resolvedTo);
+    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata);
+    // Direct sends from an already idle member represent a completed report. Running
+    // members settle waiters later from executeActorWake after their wake ends.
+    if (awaitingSender && sender.minion.status === 'idle' && !sender.suspended) {
+      this.notifyWaiters(sender.minion.id, 'idle');
+    }
+    // A message is a report, not proof that a running sender has finished. The waiter is
+    // settled later by notifyWaiters() when that sender actually becomes idle/failed.
+    if (options?.yield === true || (awaitingSender && options?.yield !== false)) {
       sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
       sender.wakeYield = 'sent_and_yielded';
     }
-    this.changed();
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all') {
@@ -563,13 +597,20 @@ export class Runtime implements RuntimePort {
       if ([...this.actors.values()].some(actor => this.schedulable(actor))) continue;
       if (reconcileIdlePeerWaiters(this.ctx())) continue;
       if (this.userMessages.length > 0) {
-        // Natural convergence: all minions settled and at least one message was sent to "user".
-        this.phase = 'completed';
-        const last = this.userMessages[this.userMessages.length - 1]!;
-        this.output = last.content;
-        this.emit({ type: 'runtime.complete', minionId: last.from, data: { output: last.content, messageCount: this.userMessages.length } });
-        this.changed();
-        break;
+        const unresolved = [...this.actors.values()].some(actor =>
+          actor.minion.status === 'running'
+          || actor.minion.status === 'queued'
+          || actor.minion.status === 'waiting',
+        );
+        if (!unresolved) {
+          // Natural convergence: all live minions settled and at least one message was sent to "user".
+          const last = this.userMessages[this.userMessages.length - 1]!;
+          this.phase = 'completed';
+          this.output = last.content;
+          this.emit({ type: 'runtime.complete', minionId: last.from, data: { output: last.content, messageCount: this.userMessages.length } });
+          this.changed();
+          break;
+        }
       }
       if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups || this.actors.get(this.root)?.minion.status === 'retired') {
         this.emitStall('stalled', {
@@ -579,9 +620,17 @@ export class Runtime implements RuntimePort {
         this.stop('stalled (no progress after deadlock wakeup)');
         break;
       }
+      const unresolved = [...this.actors.values()].some(actor =>
+        actor.minion.status === 'running'
+        || actor.minion.status === 'queued'
+        || actor.minion.status === 'waiting',
+      );
       this.deadlockWakeups++;
       this.emitStall('no_delivery', { wakeup: this.deadlockWakeups });
-      this.enqueue('system', this.root, `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`);
+      const recoveryMessage = unresolved
+        ? `Some minions remain unresolved while no wake is schedulable.${this.roster()}\nCoordinate/reconfigure, retry, or retire blocked members. Reply to "user" only after the remaining work is settled.`
+        : `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`;
+      this.enqueue('system', this.root, recoveryMessage);
       this.changed();
     }
     await Promise.all(this.active.values());
@@ -795,23 +844,11 @@ export class Runtime implements RuntimePort {
     // A new message is the explicit signal that ends a failure/user-pause suspension.
     actor.suspended = false;
     actor.pausedByUser = false;
-    if (actor.waitingFor) {
-      // Keep org.wait intact for non-urgent system notices (like budget.warning while workers are still wrapping up)
-      // so the coordinator doesn't wake prematurely before its awaited workers finish.
-      if (from === 'user' || (from === 'system' && metadata?.keepWait !== true)) {
-        clearWait(actor);
-      } else if (actor.waitingFor.delete(from)) {
-        actor.waitReported?.add(from);
-        if (actor.waitMode === 'any' || actor.waitingFor.size === 0) {
-          this.emit({
-            type: 'mailbox.send',
-            minionId: from,
-            data: { to, messageId: message.id, content, metadata, recipientStatus: actor.minion.status, pending: this.mail.pending(to) },
-          });
-          this.settleWaiter(actor);
-          return message;
-        }
-      }
+    if (actor.waitingFor && (from === 'user' || (from === 'system' && metadata?.keepWait !== true))) {
+      // User input and non-deferred system instructions intentionally replace an active wait.
+      // Peer messages stay queued while the wait remains active; the sender's later idle/failed
+      // transition is the authoritative settlement signal.
+      clearWait(actor);
     }
     if (actor.minion.status !== 'running') {
       actor.minion.status = (actor.waitingFor && actor.waitingFor.size > 0) ? 'waiting' : 'queued';
@@ -832,6 +869,7 @@ export class Runtime implements RuntimePort {
     return this.phase === 'waiting';
   }
   private assertRunning(): void {
+    if (this.phase !== 'running') throw new Error(`Runtime is ${this.phase}`);
   }
   private abortActive(reason: string): void {
     for (const actor of this.actors.values()) actor.controller?.abort(reason);
