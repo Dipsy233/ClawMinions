@@ -79,7 +79,9 @@ export function createBridgeRpcHandler({
           break;
         case 'startLan':
           await refreshLanRecentRuns(false);
-          await lan.start();
+          await lan.start({
+            endpoints: Array.isArray(params.endpoints) ? params.endpoints : undefined,
+          });
           result = lanStatus();
           break;
         case 'stopLan':
@@ -87,7 +89,7 @@ export function createBridgeRpcHandler({
           result = lanStatus();
           break;
         case 'rotateLanPairing':
-          lan.rotatePairing();
+          lan.rotatePairing(typeof params.endpointId === 'string' ? params.endpointId : undefined);
           result = lanStatus();
           break;
         case 'revokeLanClient':

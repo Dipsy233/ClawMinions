@@ -14,7 +14,6 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { networkInterfaces } from 'node:os';
 import { createLanServer } from './lan/index.mjs';
 import {
   safeResolveRunDir,
@@ -154,16 +153,7 @@ async function boot() {
       getSessionId: sessionId,
     });
 
-    const lanAddressList = (port) =>
-      Object.values(networkInterfaces())
-        .flat()
-        .filter((i) => i && i.family === 'IPv4' && !i.internal && !i.address.startsWith('169.254.'))
-        .map((i) => `http://${i.address}:${port}`);
-
-    const lanStatus = () => {
-      const current = lan.status();
-      return { ...current, addresses: current.enabled && current.port ? lanAddressList(current.port) : [] };
-    };
+    const lanStatus = () => lan.status();
 
     const refreshLanRecentRuns = async (broadcast = false) => {
       const { runs, workspaces } = await bridge.listAllRecentRuns();

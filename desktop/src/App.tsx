@@ -994,10 +994,10 @@ export function App() {
 
       <LanAccessDialog open={lanDialogOpen} status={lanStatus} busy={lanBusy} error={lanError}
         onClose={() => setLanDialogOpen(false)}
-        onStart={async () => { await runLanRpc('startLan'); }}
+        onStart={async endpoints => { await runLanRpc('startLan', { endpoints }); }}
         onStop={async () => { await runLanRpc('stopLan'); }}
         onRefresh={async () => { await runLanRpc('getLanStatus'); }}
-        onRotatePairing={async () => { await runLanRpc('rotateLanPairing'); }}
+        onRotatePairing={async endpointId => { await runLanRpc('rotateLanPairing', endpointId ? { endpointId } : {}); }}
         onRevokeClient={async clientId => { await runLanRpc('revokeLanClient', { clientId }); }} />
 
       {modal === 'models' && <Suspense fallback={<div className="toast" role="status">正在打开模型配置…</div>}><ModelConfigModal

@@ -33,6 +33,9 @@ const GLOBAL_WRITE = new Set([
 const ORIGINS = ['http://localhost', 'https://localhost', 'capacitor://localhost', 'http://localhost:5174', 'http://127.0.0.1:5174'];
 const fail = (code, message, status = 400) => Object.assign(new Error(message), { code, status });
 const equal = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const listLanInterfaces = () => Object.entries(networkInterfaces()).flatMap(([name, entries]) => (entries ?? [])
+  .filter(entry => entry && entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'))
+  .map(entry => ({ name, address: entry.address })));
 
 // Credentials and raw secrets are never part of the mobile protocol.
 // Profile/model/resource metadata structures are allowed after server-side redaction/projection.
@@ -198,7 +201,7 @@ const shouldDeliverToStream = (sub, entry) => {
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
 export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
-  let server, address, pairing, sequence = 0, queue = Promise.resolve();
+  let servers = [], address, pairing, endpoints = [], configurations = [], sequence = 0, queue = Promise.resolve();
   const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
   const snapshot = () => ({ sequence, frames: getSnapshot().map(sanitizeFrame).filter(Boolean) });
   const writeEvent = (res, event, data, id) => {
@@ -212,18 +215,55 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       for (const [res, sub] of streams) if (sub.clientId === client.id) { res.end(); streams.delete(res); }
     }
   };
-  const rotatePairing = () => {
-    pairing = { code: String(randomInt(0, 10000)).padStart(4, '0'), expiresAt: Date.now() + pairingTtlMs };
+  const createPairing = (code) => ({ code: /^\d{4}$/.test(String(code ?? '')) ? String(code) : String(randomInt(0, 10000)).padStart(4, '0'), expiresAt: Date.now() + pairingTtlMs });
+  const endpointAddresses = endpoint => {
+    const hosts = endpoint.host === '0.0.0.0' || endpoint.host === '::'
+      ? listLanInterfaces().map(item => item.address)
+      : [endpoint.host];
+    return [...new Set(hosts)].map(host => `http://${host}:${endpoint.port}`);
+  };
+  const rotatePairing = (endpointId) => {
+    const targets = endpointId ? endpoints.filter(endpoint => endpoint.id === endpointId) : endpoints;
+    if (targets.length) {
+      for (const endpoint of targets) {
+        endpoint.pairing = createPairing();
+        endpoint.configuredPairingCode = undefined;
+      }
+      pairing = endpoints[0]?.pairing;
+      return { ...targets[0].pairing };
+    }
+    pairing = createPairing();
     return { ...pairing };
   };
-  const status = () => ({ enabled: !!server?.listening, host: address?.address, port: address?.port, addresses: address ? Object.values(networkInterfaces()).flat().filter(n => n && n.family === 'IPv4' && !n.internal).map(n => `http://${n.address}:${address.port}`) : [], pairing: pairing && { ...pairing }, clients: [...clients.values()].map(({ id, name, expiresAt }) => ({ id, name, expiresAt })) });
+  const status = () => {
+    const active = servers.some(item => item.listening);
+    const endpointStatus = (endpoints.length ? endpoints : configurations).map(endpoint => ({
+      id: endpoint.id,
+      host: endpoint.host,
+      port: endpoint.port || endpoint.requestedPort || 0,
+      addresses: active && endpoint.port ? endpointAddresses(endpoint) : [],
+      ...(endpoint.configuredPairingCode ? { configuredPairingCode: endpoint.configuredPairingCode } : {}),
+      ...(endpoint.pairing ? { pairing: { ...endpoint.pairing } } : {}),
+    }));
+    const addresses = [...new Set(endpointStatus.flatMap(endpoint => endpoint.addresses))];
+    return {
+      enabled: active,
+      host: address?.address,
+      port: address?.port,
+      addresses,
+      interfaces: listLanInterfaces(),
+      endpoints: endpointStatus,
+      pairing: endpoints[0]?.pairing ? { ...endpoints[0].pairing } : (pairing && active ? { ...pairing } : undefined),
+      clients: [...clients.values()].map(({ id, name, expiresAt }) => ({ id, name, expiresAt })),
+    };
+  };
   const isEphemeralFrame = frame => (
     frame?.type === 'event'
     && (frame.event?.ephemeral === true || frame.event?.type === 'model.delta')
   );
   const publish = (frame, targetRef) => {
     const safe = sanitizeFrame(frame);
-    if (!safe || !server?.listening) return;
+    if (!safe || !servers.some(item => item.listening)) return;
     const identity = extractFrameIdentity(safe, targetRef);
     for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
     if (isEphemeralFrame(safe)) {
@@ -266,7 +306,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     if (!item || now - item.since > 60000) return rates.set(key, { since: now, count: 1 });
     if (++item.count > limit) throw fail('RATE_LIMIT', 'Too many requests; try again in a minute', 429);
   };
-  const handler = async (req, res) => {
+  const handler = async (req, res, endpoint = endpoints[0]) => {
     let id;
     try {
       res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -282,7 +322,8 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         consume('pair:global', 30);
         consume(`pair:${req.socket.remoteAddress}`, 10);
         const data = await body(req);
-        if (!pairing || pairing.expiresAt <= Date.now() || !equal(data.code, pairing.code)) throw fail('PAIRING_DENIED', 'Invalid or expired pairing code', 401);
+        const activePairing = endpoint?.pairing ?? pairing;
+        if (!activePairing || activePairing.expiresAt <= Date.now() || !equal(data.code, activePairing.code)) throw fail('PAIRING_DENIED', 'Invalid or expired pairing code', 401);
         if (clients.size >= maxClients) throw fail('CLIENT_LIMIT', 'Revoke a device before pairing another', 409);
         const token = randomBytes(32).toString('base64url');
         const client = { id: randomBytes(12).toString('hex'), name: String(data.clientName || 'Android').slice(0, 80), expiresAt: Date.now() + tokenTtlMs, requests: new Map() };
@@ -467,17 +508,51 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       throw fail('NOT_FOUND', 'Unknown endpoint', 404);
     } catch (error) { if (!res.headersSent) json(res, error.status || 400, { ...(id ? { id } : {}), error: { code: error.code || 'BAD_REQUEST', message: error.code ? error.message : 'Invalid request' } }); else res.end(); }
   };
-  const start = async ({ host = '0.0.0.0', port = 0 } = {}) => {
-    if (server?.listening) return status();
-    sequence = 0; ring.length = 0; rates.clear(); rotatePairing();
-    server = createServer(handler); server.requestTimeout = 15000; server.headersTimeout = 10000;
-    await new Promise((resolveStart, reject) => { server.once('error', reject); server.listen(port, host, resolveStart); });
-    address = server.address(); return status();
+  const start = async ({ host = '0.0.0.0', port = 0, pairingCode, endpoints: requestedEndpoints } = {}) => {
+    if (servers.some(item => item.listening)) return status();
+    const rawEndpoints = Array.isArray(requestedEndpoints) && requestedEndpoints.length
+      ? requestedEndpoints
+      : [{ host, port, pairingCode }];
+    const normalized = rawEndpoints.map((input, index) => {
+      const selectedHost = typeof input?.host === 'string' && input.host.trim() ? input.host.trim() : '0.0.0.0';
+      const selectedPort = input?.port === undefined || input?.port === '' ? 0 : Number(input.port);
+      if (!Number.isInteger(selectedPort) || selectedPort < 0 || selectedPort > 65535) throw fail('INVALID_PORT', 'Port must be between 0 and 65535');
+      const selectedCode = input?.pairingCode === undefined || input?.pairingCode === '' ? undefined : String(input.pairingCode).trim();
+      if (selectedCode !== undefined && !/^\d{4}$/.test(selectedCode)) throw fail('INVALID_PAIRING_CODE', 'Pairing code must be four digits');
+      return { id: `endpoint-${index + 1}`, host: selectedHost, requestedPort: selectedPort, port: selectedPort, configuredPairingCode: selectedCode, pairing: createPairing(selectedCode) };
+    });
+    sequence = 0; ring.length = 0; rates.clear();
+    const opened = [];
+    try {
+      for (const endpoint of normalized) {
+        const current = createServer((req, res) => handler(req, res, endpoint));
+        current.requestTimeout = 15000;
+        current.headersTimeout = 10000;
+        await new Promise((resolveStart, reject) => { current.once('error', reject); current.listen(endpoint.requestedPort, endpoint.host, resolveStart); });
+        endpoint.port = current.address().port;
+        opened.push(current);
+      }
+      configurations = normalized.map(endpoint => ({ id: endpoint.id, host: endpoint.host, requestedPort: endpoint.requestedPort, port: endpoint.requestedPort, configuredPairingCode: endpoint.configuredPairingCode }));
+      endpoints = normalized;
+      servers = opened;
+      address = servers[0]?.address();
+      pairing = endpoints[0]?.pairing;
+      return status();
+    } catch (error) {
+      await Promise.all(opened.map(current => new Promise(resolveStop => current.close(resolveStop))));
+      throw error;
+    }
   };
   const stop = async () => {
-    pairing = undefined; revoke(); ring.length = 0; rates.clear();
-    const current = server; server = undefined; address = undefined;
-    if (current) await new Promise(resolveStop => { current.close(resolveStop); current.closeAllConnections(); });
+    pairing = undefined;
+    revoke();
+    ring.length = 0;
+    rates.clear();
+    const current = servers;
+    servers = [];
+    endpoints = [];
+    address = undefined;
+    await Promise.all(current.map(item => new Promise(resolveStop => { item.close(resolveStop); item.closeAllConnections(); })));
   };
   return { start, stop, status, publish, rotatePairing, revoke };
 }

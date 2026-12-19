@@ -68,11 +68,33 @@ export interface FetchRemoteModelsResult {
   endpointUsed: string;
 }
 
+export interface LanInterfaceInfo {
+  name: string;
+  address: string;
+}
+
+export interface LanEndpointInput {
+  host: string;
+  port?: number;
+  pairingCode?: string;
+}
+
+export interface LanEndpointStatus {
+  id: string;
+  host: string;
+  port: number;
+  addresses: string[];
+  pairing?: { code: string; expiresAt: number };
+  configuredPairingCode?: string;
+}
+
 export interface LanStatus {
   enabled: boolean;
   host?: string;
   port?: number;
   addresses: string[];
+  interfaces?: LanInterfaceInfo[];
+  endpoints?: LanEndpointStatus[];
   pairing?: { code: string; expiresAt: number };
   clients: Array<{ id: string; name: string; expiresAt: number }>;
 }
