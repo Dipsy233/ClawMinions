@@ -276,6 +276,67 @@ test('LAN projector redacts plugin secrets, paths, configSchema and uiContributi
   assert.match(pl.error, /socks5:\/\/\[redacted\]:\[redacted\]@10\.0\.0\.3:1080/);
 });
 
+test('LAN projector preserves runtime lifecycle fields consumed by the shared view reducer', () => {
+  const projector = createLanProjector({
+    bridge: { models: {} },
+    claw: {},
+    artifacts: { record: () => {}, recordFromState: () => {}, recordFromEvent: () => {} },
+    getSessionId: () => '',
+  });
+  const project = (type, data, minionId = 'root') => projector.safeEvent({ type, runId: 'run-1', minionId, data }, 'run-1');
+
+  assert.equal(project('runtime.complete', { output: '交付内容', reason: 'done' }).data.output, '交付内容');
+
+  const spawned = project('minion.spawn', {
+    name: 'worker',
+    model: 'model-a',
+    parentId: 'root',
+    spawnedBy: 'root',
+    capabilities: [{ name: 'workspace.read', delegable: true }],
+    writablePaths: ['src/**'],
+    contacts: ['root'],
+    waitFor: ['reviewer'],
+    waitMode: 'any',
+    initialMessage: '开始处理',
+    briefPreview: '处理源码',
+    instructionsPreview: '完成后汇报',
+  }, 'worker');
+  assert.deepEqual(spawned.data, {
+    name: 'worker',
+    model: 'model-a',
+    parentId: 'root',
+    spawnedBy: 'root',
+    capabilities: [{ name: 'workspace.read', delegable: true }],
+    writablePaths: ['src/**'],
+    contacts: ['root'],
+    waitFor: ['reviewer'],
+    waitMode: 'any',
+    initialMessage: '开始处理',
+    briefPreview: '处理源码',
+    instructionsPreview: '完成后汇报',
+  });
+
+  const configured = project('minion.configure', {
+    model: 'model-b',
+    writablePaths: ['desktop/**'],
+    waitFor: [],
+    fields: ['model', 'writablePaths'],
+  }, 'worker');
+  assert.deepEqual(configured.data, {
+    model: 'model-b',
+    writablePaths: ['desktop/**'],
+    waitFor: [],
+    fields: ['model', 'writablePaths'],
+  });
+
+  assert.deepEqual(project('user.resume', { answer: '继续', recipients: ['root'], resumedPeers: ['worker'] }).data, {
+    answer: '继续',
+    recipients: ['root'],
+    resumedPeers: ['worker'],
+  });
+  assert.deepEqual(project('user.notify', { message: '已完成检查' }).data, { message: '已完成检查' });
+});
+
 test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginScaffold and blocks them over LAN', { timeout: 25000 }, async (t) => {
   const scratch = await mkdtemp(join(tmpdir(), 'claw-plugin-bridge-'));
   t.after(() => rm(scratch, { recursive: true, force: true }));

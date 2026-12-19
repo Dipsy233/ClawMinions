@@ -256,14 +256,48 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         copy('goal', 'rootId', 'limits');
         break;
       case 'runtime.complete':
+        copy('output', 'reason', 'stats');
+        break;
       case 'runtime.stop':
         copy('reason', 'stats');
         break;
+      case 'minion.spawn':
       case 'minion.created':
-        copy('name', 'model', 'parentId', 'kind', 'capabilities');
+        copy(
+          'name',
+          'model',
+          'parentId',
+          'spawnedBy',
+          'kind',
+          'capabilities',
+          'writablePaths',
+          'contacts',
+          'start',
+          'waitFor',
+          'waitMode',
+          'initialMessage',
+          'brief',
+          'briefPreview',
+          'instructions',
+          'instructionsPreview',
+        );
         break;
+      case 'minion.configure':
       case 'minion.configured':
-        copy('name', 'model', 'capabilities');
+        copy(
+          'name',
+          'model',
+          'capabilities',
+          'writablePaths',
+          'contacts',
+          'waitFor',
+          'waitMode',
+          'brief',
+          'briefPreview',
+          'instructions',
+          'instructionsPreview',
+          'fields',
+        );
         break;
       case 'minion.retired':
         copy('reason');
@@ -395,8 +429,12 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'user.ask':
         copy('id', 'from', 'question', 'choices', 'options', 'context');
         break;
+      case 'user.resume':
       case 'user.answer':
-        copy('id', 'to', 'answer', 'content');
+        copy('id', 'to', 'answer', 'content', 'recipients', 'resumedPeers');
+        break;
+      case 'user.notify':
+        copy('message');
         break;
       case 'budget.warning':
       case 'budget.exhausted':

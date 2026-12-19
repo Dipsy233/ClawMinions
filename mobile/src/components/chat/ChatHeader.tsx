@@ -84,7 +84,7 @@ export function ChatHeader({
 
   return (
     <>
-      <header className="nav-header chat-header">
+      <header className="nav-bar">
         <button type="button" className="nav-icon-btn" onClick={onBack} aria-label="返回成员列表">
           <Icon name="back" />
         </button>

@@ -272,7 +272,7 @@ export function ChatScreen({
           : `发消息给 ${roomTitle}…`;
 
   return (
-    <div className="screen chat-screen">
+    <div className="page-shell chat-shell">
       <ChatHeader
         view={view}
         room={room}
