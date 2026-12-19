@@ -7,6 +7,7 @@ import { WorkspaceTracker, computeFileDigest } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { snapshotGitDirtyStats, snapshotWorkspaceStats } from './snapshot.js';
+import { readWorkspaceImage } from './image.js';
 import { assertWriteAllowed, prepareTrackedRead } from './read.js';
 import { applyTextEdit } from './edit.js';
 import { runShell } from './shell.js';
@@ -45,7 +46,7 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
   const relPosix = async (workspace: string, file: string): Promise<string> =>
     path.relative(await realpath(workspace), file).split(path.sep).join('/');
   return [
-    make('read', 'read', 'Read UTF-8 file lines ("N| text"), optionally bounded by 1-based startLine/endLine. Unchanged repeated reads return a compact notice unless force:true.', {
+    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated text reads return a compact notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
@@ -54,6 +55,15 @@ export function createWorkspaceCapabilities(options: { maxOutputChars?: number; 
       const rawPath = textArg(args, 'path');
       const rawStart = integer(args.startLine, 1, 'startLine');
       const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
+      const file = await localPath(ctx.workspace, rawPath);
+      const image = await readWorkspaceImage(file, rawPath, ctx.signal);
+      if (image) {
+        if (rawStart !== 1 || rawEnd !== Number.MAX_SAFE_INTEGER) {
+          throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
+        }
+        tracker.recordRead(file, ctx.minionId, image.digest);
+        return image.result;
+      }
       const rangeSwapped = rawEnd < rawStart;
       const start = rangeSwapped ? rawEnd : rawStart;
       const end = rangeSwapped ? rawStart : rawEnd;

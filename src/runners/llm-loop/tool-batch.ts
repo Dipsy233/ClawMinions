@@ -1,5 +1,5 @@
 import type {
-  ChatMessage, JsonObject, ModelErrorKind, RunnerContext, RunnerErrorKind, RuntimeEvent, ToolCall, Usage,
+  ChatMessage, CapabilityContentResult, JsonObject, ModelErrorKind, RunnerContext, RunnerErrorKind, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 import {
   REPEAT_NOTE, WIRE_FOLD_MIN_TOOL_CHARS, argumentsObject, callKey, errorText, formatToolResultPreview,
@@ -125,6 +125,15 @@ export interface ToolBatchSummary {
   stepSucceeded: boolean;
 }
 
+function isCapabilityContentResult(value: unknown): value is CapabilityContentResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const result = value as Partial<CapabilityContentResult>;
+  if (result.kind !== 'content' || typeof result.content !== 'string' || !Array.isArray(result.contentParts)) return false;
+  return result.contentParts.every(part => part && typeof part === 'object'
+    && (part.type === 'text' && typeof part.text === 'string'
+      || part.type === 'image_url' && !!part.image_url && typeof part.image_url.url === 'string'));
+}
+
 /**
  * Execute one assistant turn's tool calls: contiguous read-only calls run concurrently
  * (up to maxReadConcurrency), while mutating calls act as ordered barriers.
@@ -137,7 +146,7 @@ export async function executeToolBatch(
   state: ToolBatchState,
   maxReadConcurrency: number,
 ): Promise<ToolBatchSummary> {
-  type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string };
+  type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string; structured?: CapabilityContentResult };
   let progressed = false;
   let stepExecuted = 0;
   let stepSucceeded = false;
@@ -186,7 +195,8 @@ export async function executeToolBatch(
         },
       });
       const value = await context.invoke(call.name, parsedArgs);
-      const content = toolText(value);
+      const structured = isCapabilityContentResult(value) ? value : undefined;
+      const content = structured ? structured.content : toolText(value);
       const exitCode = (call.name === 'shell' || call.name === 'workspace.shell') && value && typeof value === 'object' && typeof (value as JsonObject).exitCode === 'number'
         ? (value as JsonObject).exitCode as number
         : undefined;
@@ -204,7 +214,7 @@ export async function executeToolBatch(
         },
       });
       const preview = (call.name === 'shell' || call.name === 'workspace.shell') && context.budgetStatus?.() ? shellPreview(value) : undefined;
-      return { call, content, skipped: false, failed: false, preview };
+      return { call, content, skipped: false, failed: false, preview, ...(structured ? { structured } : {}) };
     } catch (error) {
       const content = toolText({ error: errorText(error), tool: call.name });
       emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
@@ -244,7 +254,10 @@ export async function executeToolBatch(
       stepSucceeded = true;
       state.toolErrorStreak.delete(outcome.call.name);
     }
-    state.history.push({ role: 'tool', content: outcome.content + note, toolCallId: outcome.call.id });
+    state.history.push({
+      role: 'tool', content: outcome.content + note, toolCallId: outcome.call.id,
+      ...(outcome.structured ? { contentParts: structuredClone(outcome.structured.contentParts) } : {}),
+    });
   };
 
   for (let i = 0; i < calls.length; ) {

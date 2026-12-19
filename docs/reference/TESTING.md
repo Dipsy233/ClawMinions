@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **245 项**（32 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **41 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **24 项**桌面端 Playwright E2E 回归（9 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **246 项**（33 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **41 项**桌面桥接与组件独立回归（9 个测试文件）+ **19 项**移动端单测（5 个测试文件）+ **24 项**桌面端 Playwright E2E 回归（9 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -13,11 +13,12 @@
 | [`tests/core/runtime.test.ts`](../../tests/core/runtime.test.ts) | 21 | 动态递归委派、默认 `0` 上限、多级 `AcceptanceGate` 叠加、`delegable` 鉴权、邮箱并发、等待环检测、增量 `configure` 与 `manager` 移交、严格 Schema 占位容错、卡死原因诊断分类 |
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/runtime/recovery.test.ts`](../../tests/runtime/recovery.test.ts) | 34 | 未确认领取消息与 checkpoint/压缩后的崩溃恢复、worker 续跑及依赖等待、失败交还与 `dead_letter`、`stalled`/`error_loop`/`max_steps` 暂停、`spawn_team` 互通/`brief`/`stepBack`、`waitFor`/`waitMode` 结算、`recursive` 退役、`hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
+| [`tests/runtime/image-tool.test.ts`](../../tests/runtime/image-tool.test.ts) | 1 | `read` 读取图片后将结构化图像内容传入下一次多模态模型请求 |
 | [`tests/runtime/model-sse.test.ts`](../../tests/runtime/model-sse.test.ts) | 11 | 四协议 SSE 完成状态、提前 EOF 拒绝与重试、失败帧、reader 清理、重试耗尽 |
 | [`tests/cli/reconnect.test.ts`](../../tests/cli/reconnect.test.ts) | 1 | 待命发送明确失败、历史 running 快照恢复为 stopped、首条跟进到达模型并复用 run |
 | [`tests/cli/update.test.ts`](../../tests/cli/update.test.ts) | 4 | SemVer 比较与资产匹配、GitHub Releases 404/最新/有更新/错误处理、`clawminions update` 下载解压安装、TUI 启动提醒与 `/update` 命令 |
 | [`tests/runtime/model.test.ts`](../../tests/runtime/model.test.ts) | 34 | 四大协议假 HTTP/SSE 往返、混编团队、跨步推理签名重放、流假死/退避重试、`length` 截断自愈、多模态、云端缓存归一、静态前缀/步长折叠与有界只读并发 |
-| [`tests/capabilities/workspace.test.ts`](../../tests/capabilities/workspace.test.ts) | 13 | 原子写、行号/模糊编辑、`Delta Read`、CRLF 归一、`search` 并发与忽略目录、`shell` ANSI 清洗与 Git 快速追踪、`git-shadow` 零拷贝快照/GC、CAS 冲突检测 |
+| [`tests/capabilities/workspace.test.ts`](../../tests/capabilities/workspace.test.ts) | 13 | 原子写、行号/模糊编辑、`Delta Read`、CRLF 归一、`search` 并发与忽略目录、`shell` ANSI 清洗与 Git 快速追踪、`git-shadow` 零拷贝快照/GC、CAS 冲突检测、图片识别与大小/行范围限制 |
 | [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 20 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活、`writablePaths` 拦截、`seedFiles`、`trace`、`scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
 | [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 10 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、增量摘要、跨进程校验与四协议限额 |
 | [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 7 | 4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
@@ -55,7 +56,7 @@
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 245 项测试
+npm run check                                           # tsc 类型检查（src/）+ 246 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）

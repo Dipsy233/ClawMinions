@@ -39,6 +39,12 @@ export interface CompactState {
   digest: string;
   summary: string;
 }
+export interface CapabilityContentResult {
+  /** Structured content returned by a tool and projected into model history without flattening media into text. */
+  kind: 'content';
+  content: string;
+  contentParts: ChatContentPart[];
+}
 export interface ChatMessage {
   /** Local inbox provenance, never a provider message field. */
   source?: { id: string; from: string };

@@ -22,6 +22,32 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const ranged = await call('read', { path: 'note.txt', startLine: 2, endLine: 2 }) as { content: string; endLine: number };
   assert.equal(ranged.content, '2| two\n');
   assert.equal(ranged.endLine, 2);
+  await writeFile(join(dir, 'pixel.png'), Buffer.from('89504e470d0a1a0a0000000049454e44', 'hex'));
+  const image = await call('read', { path: 'pixel.png' }) as { kind: string; content: string; contentParts: Array<{ type: string; image_url?: { url: string } }> };
+  assert.equal(image.kind, 'content');
+  assert.match(image.content, /image\/png/);
+  assert.equal(image.contentParts[1]?.type, 'image_url');
+  assert.equal(image.contentParts[1]?.image_url?.url, `data:image/png;base64,${Buffer.from('89504e470d0a1a0a0000000049454e44', 'hex').toString('base64')}`);
+  await assert.rejects(call('read', { path: 'pixel.png', startLine: 2 }), /Line ranges do not apply/);
+  await writeFile(join(dir, 'broken.png'), 'not an image');
+  await assert.rejects(call('read', { path: 'broken.png' }), /Unsupported or invalid image/);
+  for (const [filename, header, mime] of [
+    ['photo.bin', 'ffd8ffe000104a464946', 'image/jpeg'],
+    ['anim.gif', '47494638396101000100', 'image/gif'],
+    ['picture.webp', '524946460400000057454250', 'image/webp'],
+  ]) {
+    await writeFile(join(dir, filename!), Buffer.from(header!, 'hex'));
+    const media = await call('read', { path: filename }) as { contentParts: Array<{ image_url?: { url: string } }> };
+    assert.ok(media.contentParts[1]?.image_url?.url.startsWith(`data:${mime};base64,`));
+  }
+  const oversized = Buffer.alloc(8 * 1024 * 1024 + 1);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(oversized);
+  await writeFile(join(dir, 'huge.png'), oversized);
+  await assert.rejects(call('read', { path: 'huge.png' }), /Image is too large/);
+  await writeFile(join(dir, 'pixel.png'), 'changed externally');
+  await assert.rejects(call('write', { path: 'pixel.png', content: 'clobber' }), /Conflict:/);
+  const aborted = new AbortController(); aborted.abort();
+  await assert.rejects(tools.find(c => c.name === 'read')!.execute({ path: 'pixel.png' }, ctx(dir, aborted.signal)), /abort/i);
   const pastEof = await call('read', { path: 'note.txt', startLine: 10, endLine: 20 }) as { content: string; endLine: number };
   assert.equal(pastEof.content, '');
   assert.equal(pastEof.endLine, 3);
