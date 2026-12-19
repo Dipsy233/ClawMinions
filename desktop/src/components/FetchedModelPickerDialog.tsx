@@ -34,7 +34,6 @@ export function FetchedModelPickerDialog({
   onClose,
 }: FetchedModelPickerDialogProps) {
   const [query, setQuery] = useState('');
-  const [chatOnly, setChatOnly] = useState(true);
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
 
   useEffect(() => {
@@ -49,14 +48,13 @@ export function FetchedModelPickerDialog({
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return models.filter((m) => {
-      if (chatOnly && !m.isChat) return false;
       if (!q) return true;
       return (
         m.id.toLowerCase().includes(q) ||
         Boolean(m.ownedBy && m.ownedBy.toLowerCase().includes(q))
       );
     });
-  }, [models, query, chatOnly]);
+  }, [models, query]);
 
   if (!open) return null;
 
@@ -115,14 +113,6 @@ export function FetchedModelPickerDialog({
               </button>
             )}
           </div>
-          <label className="picker-check">
-            <input
-              type="checkbox"
-              checked={chatOnly}
-              onChange={(e) => setChatOnly(e.target.checked)}
-            />
-            <span>仅对话模型</span>
-          </label>
         </div>
 
         {endpointUsed && (
@@ -134,7 +124,7 @@ export function FetchedModelPickerDialog({
         <div className="picker-list" aria-busy={fetching}>
           {fetching ? <div className="dd-empty" role="status">正在连接上游并获取模型列表…</div> : error ? <div className="form-err" role="alert">{error} 可点击刷新重试。</div> : visible.length === 0 ? (
             <div className="dd-empty" style={{ padding: 28 }}>
-              {models.length === 0 ? '连接成功，上游返回的模型列表为空。可手动填写模型 ID，或刷新重试。' : '未匹配到模型，可关闭「仅对话模型」或修改关键词'}
+              {models.length === 0 ? '连接成功，上游返回的模型列表为空。可手动填写模型 ID，或刷新重试。' : '未匹配到模型，请修改关键词'}
             </div>
           ) : (
             visible.map((m) => {

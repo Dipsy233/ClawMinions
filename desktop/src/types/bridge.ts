@@ -58,7 +58,6 @@ export interface RawModelProfilePayload {
 export interface FetchedRemoteModel {
   id: string;
   ownedBy: string | null;
-  isChat: boolean;
   contextWindowTokens?: number;
   maxTokens?: number;
 }

@@ -65,7 +65,6 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             value: m.id,
             label: m.id,
             hint: [m.ownedBy, ...capBits].filter(Boolean).join(' · ') || undefined,
-            badge: !m.isChat ? '非对话' : undefined,
             meta: m,
           };
         })
