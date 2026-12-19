@@ -1,8 +1,50 @@
 import {test,expect} from '@playwright/test';
-import {mockBridge,emitFrame} from './mockBridge';
+import {mockBridge,activateMockRun,emitFrame,calls} from './mockBridge';
+
+test('inbox locks the live recipient when new messages arrive',async({page})=>{
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const state={runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[
+    {id:'root',name:'领队甲',status:'idle',parentId:null},
+    {id:'alice',name:'成员甲',status:'idle',parentId:'root'},
+    {id:'bob',name:'成员乙',status:'idle',parentId:'root'},
+  ]};
+  await emitFrame(page,{type:'state',state});
+  await expect(page.locator('body')).toContainText('成员乙');
+  const direct=async(minionId:string,content:string)=>emitFrame(page,{type:'event',event:{type:'user.notify',runId:'qa-original-run',minionId,data:{message:content}}});
+  await direct('alice','Alice 的第一条消息');
+  await expect(page.locator('body')).toContainText('Alice 的第一条消息');
+  const input=page.getByRole('textbox',{name:'输入消息',exact:true});
+  await input.fill('回复 Alice 的草稿');
+  await direct('bob','Bob 的新消息');
+  await expect(page.locator('.composer-recipient-row')).toContainText('成员甲');
+  await page.locator('#reply').getByRole('button',{name:/发送/}).click();
+  await expect.poll(async()=>(await calls(page)).some(c=>c.method==='continueRun')).toBe(true);
+  expect((await calls(page)).find(c=>c.method==='continueRun')?.params.targetId).toBe('alice');
+});
+
+test('a retired locked recipient requires an explicit new selection',async({page})=>{
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const state={runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[
+    {id:'root',name:'领队甲',status:'idle',parentId:null},
+    {id:'alice',name:'成员甲',status:'idle',parentId:'root'},
+    {id:'bob',name:'成员乙',status:'idle',parentId:'root'},
+  ]};
+  await emitFrame(page,{type:'state',state});
+  await emitFrame(page,{type:'event',event:{type:'user.notify',runId:'qa-original-run',minionId:'alice',data:{message:'Alice 发来消息'}}});
+  await expect(page.locator('body')).toContainText('Alice 发来消息');
+  const input=page.getByRole('textbox',{name:'输入消息',exact:true});
+  await input.fill('发给 Alice 的草稿');
+  await emitFrame(page,{type:'state',state:{...state,minions:state.minions.map(member=>member.id==='alice'?{...member,status:'retired'}:member)}});
+  await expect(page.locator('.composer-recipient-row')).toContainText('成员已离开，请重选');
+  await expect(page.locator('#reply').getByRole('button',{name:'发送',exact:true})).toBeDisabled();
+  await page.locator('.composer-recipient').click();
+  await page.getByRole('option').filter({hasText:'成员乙'}).click();
+  await expect(page.locator('.composer-recipient-row')).toContainText('成员乙');
+  await expect(page.locator('#reply').getByRole('button',{name:'发送',exact:true})).toBeEnabled();
+});
 
 test('successful send trace with mailbox evidence is omitted while unmatched and failed sends remain',async({page})=>{
-  await mockBridge(page); await page.goto('/'); await expect(page.locator('body')).toContainText('离线验收任务');
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page,{type:'state',state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[{id:'root',name:'领队甲',status:'idle',parentId:null},{id:'bob',name:'成员乙',status:'idle',parentId:'root'}]}});
   await page.getByTitle('团队群聊',{exact:true}).click();
   const event=async(type:string,data:any)=>emitFrame(page,{type:'event',event:{type,runId:'qa-original-run',minionId:'root',data}});

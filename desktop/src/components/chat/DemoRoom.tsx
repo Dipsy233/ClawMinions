@@ -43,7 +43,7 @@ export interface DemoRoomInput {
   expandedTraces: Record<string, boolean>;
   toggleTrace: (key: string) => void;
   scrollToBottom: () => void;
-  messageComposer: (defaultTarget: string, placeholder?: string) => React.ReactNode;
+  messageComposer: (defaultTarget: string, placeholder?: string, before?: React.ReactNode) => React.ReactNode;
   composerRef: React.RefObject<import('../ChatComposer').ComposerHandle | null>;
   /** Whether the room shows thinking/tool traces. */
   showTraces: boolean;

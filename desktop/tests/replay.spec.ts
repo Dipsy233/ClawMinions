@@ -1,12 +1,12 @@
 import {test,expect} from '@playwright/test';
 import {readFileSync} from 'node:fs';
 const events=JSON.parse(readFileSync(new URL('./fixtures/real-interleaved.json',import.meta.url),'utf8'));
-import {mockBridge,emitFrame} from './mockBridge';
+import {mockBridge,activateMockRun,emitFrame} from './mockBridge';
 
 // Sanitized 180-event contiguous slice from local real run 2026-12-16T13-15-55-605Z-53a791.
 // Preserve ordering, event types, member/call identities and tool names; replace prose/arguments/results.
 test('real interleaved tools model completion and member lifecycle replay stays grouped',async({page})=>{
-  await mockBridge(page); await page.goto('/'); await expect(page.locator('body')).toContainText('离线验收任务');
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page,{type:'state',state:{runId:'qa-original-run',rootId:'minion-0',goal:'离线验收任务',status:'stopped',minions:Array.from({length:7},(_,i)=>({id:`minion-${i}`,name:`回放成员${i}`,parentId:i?'minion-0':null,status:'idle'}))}});
   await page.getByTitle('团队群聊',{exact:true}).click();
   await page.evaluate(events=>events.forEach(event=>(window as any).__qa.frame({type:'event',event})),events);

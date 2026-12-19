@@ -51,6 +51,11 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
   const [searchQuery, setSearchQuery] = useState(saved.query ?? '');
   const [typeFilter, setTypeFilter] = useState<MessageFilter>(saved.typeFilter ?? '');
   const [teamMemberFilter, setTeamMemberFilter] = useState(saved.filter ?? '');
+  const currentFilters = useRef({ typeFilter, teamMemberFilter });
+  currentFilters.current = { typeFilter, teamMemberFilter };
+  const filterSnapshot = useRef<typeof currentFilters.current | undefined>(undefined);
+  const searchOpenRef = useRef(searchOpen);
+  searchOpenRef.current = searchOpen;
   const [profileExpanded, setProfileExpanded] = useState(saved.profile ?? false);
   const [overviewExpanded, setOverviewExpanded] = useState(saved.overview ?? false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>(saved.expanded ?? {});
@@ -86,7 +91,9 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     memberFilter: teamMemberFilter, searchQuery, typeFilter,
   }), [mode, view, revision, safeLiveRoom, inbox, group, showTraces, teamMemberFilter, searchQuery, typeFilter]);
   const toggleTrace = (key: string) => setExpandedTraces(prev => ({ ...prev, [key]: !prev[key] }));
-  const messageComposer = (defaultTarget: string, placeholder?: string) => <ChatComposer ref={composerRef}
+  const messageComposer = (defaultTarget: string, placeholder?: string, before?: React.ReactNode) => <>
+    {before}
+    <ChatComposer ref={composerRef}
     draft={drafts.get(draftKey)} onDraft={draft => {
       if (!draft.text && !draft.targetId) drafts.delete(draftKey); else drafts.set(draftKey, draft);
     }} context={{
@@ -106,7 +113,8 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
       scrollToBottom();
       if (mode === 'demo') { onSubmitDemoFollowUp(text, activeRoom, Number(target)); return true; }
       return onSubmitLiveInput(text, target === '__root__' ? undefined : target);
-    }} onStop={mode === 'live' && view.status === 'running' && !disconnected ? onStopLiveRun : undefined} />;
+    }} onStop={mode === 'live' && view.status === 'running' && !disconnected ? onStopLiveRun : undefined} />
+  </>;
   const common = { props, inbox, group, searchQuery, teamMemberFilter, typeFilter, tracesEnabled, expandedTraces,
     toggleTrace, scrollToBottom, messageComposer, composerRef, activeRoom };
   const conversation = mode === 'demo' ? buildDemoConversation({ ...common, safeDemoRoom, showTraces })
@@ -114,8 +122,24 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
   const history = useRoomHistory(saved, conversation.keys, searchQuery.trim(), `${teamMemberFilter}:${tracesEnabled}:${typeFilter}`, revision);
   scroll.current = history.scrollToBottom;
   function changeSearch(value: string) { history.beforeSearch(); setSearchQuery(value); }
-  function openSearch() { setSearchOpen(true); requestAnimationFrame(() => searchInputRef.current?.focus()); }
-  function closeSearch() { setSearchQuery(''); setSearchOpen(false); }
+  function openSearch() {
+    if (!searchOpenRef.current) filterSnapshot.current = currentFilters.current;
+    searchOpenRef.current = true;
+    setSearchOpen(true);
+    requestAnimationFrame(() => searchInputRef.current?.focus());
+  }
+  function closeSearch() {
+    const snapshot = filterSnapshot.current;
+    filterSnapshot.current = undefined;
+    searchOpenRef.current = false;
+    history.restorePosition();
+    setSearchQuery('');
+    setSearchOpen(false);
+    if (snapshot) {
+      setTypeFilter(snapshot.typeFilter);
+      setTeamMemberFilter(snapshot.teamMemberFilter);
+    }
+  }
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
       if (!e.shiftKey && !e.altKey && !e.isComposing && !e.defaultPrevented && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !document.querySelector('.modal-backdrop')) {
@@ -143,7 +167,9 @@ function ChatRoom(props: ChatPaneProps & { drafts: Map<string, Draft>; draftKey:
     searchInputRef={searchInputRef} tracesEnabled={tracesEnabled} onToggleTraces={() => setTracesEnabled(v => !v)}
     profileExpanded={profileExpanded} onToggleProfile={() => setProfileExpanded(v => !v)}
     overviewExpanded={overviewExpanded} onToggleOverview={() => setOverviewExpanded(v => !v)} disconnected={disconnected}
-    typeFilter={typeFilter} onTypeFilter={setTypeFilter} teamMemberFilter={teamMemberFilter} onTeamMemberFilter={setTeamMemberFilter} onSelectRoom={onSelectRoom}
+    typeFilter={typeFilter} onTypeFilter={value => { history.beforeSearch(); setTypeFilter(value); }}
+    teamMemberFilter={teamMemberFilter} onTeamMemberFilter={id => { history.beforeSearch(); setTeamMemberFilter(id); }} onSelectRoom={onSelectRoom}
     feedRef={history.feedRef} onScroll={history.handleScroll} scrollToBottom={scrollToBottom} away={history.away} unread={history.unread}
-    start={history.start} end={history.end} onLoadOlder={history.loadOlder} match={history.index} onNavigate={history.navigate} />;
+    start={history.start} end={history.end} onLoadOlder={history.loadOlder} match={history.index} onNavigate={history.navigate}
+    onJumpToEntry={history.jumpTo} onReturnFromJump={history.returnToPreviousPosition} canReturnFromJump={history.canReturn} />;
 }

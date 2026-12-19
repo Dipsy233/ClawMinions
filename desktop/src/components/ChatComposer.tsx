@@ -15,6 +15,7 @@ export interface Recipient extends MentionCandidate {
 export interface Draft {
   text: string;
   targetId?: string;
+  autoTarget?: boolean;
 }
 
 export interface ComposerHandle {
@@ -108,7 +109,7 @@ export function ChatComposer({
   function selectMember(id: string) {
     if (sending) return;
     const next = mention ? text.slice(0, mention.startIdx) : text;
-    onDraft({ text: next, targetId: id });
+    onDraft({ text: next, targetId: id, autoTarget: false });
     setPicker('dismissed');
     input.current?.focus();
   }
@@ -211,50 +212,40 @@ export function ChatComposer({
           </div>
         </div>
       )}
+      {recipients && (
+        <div className="composer-recipient-row">
+          <span>发给</span>
+          <button type="button" disabled={sending} className="composer-recipient" aria-haspopup="listbox"
+            aria-expanded={members.length > 0} title="切换发送对象"
+            onClick={() => { setPicker(members.length ? 'dismissed' : 'members'); input.current?.focus(); }}>
+            <span style={{ color: recipient?.color }}>{recipient?.label ?? '成员已离开，请重选'}</span>
+            <Icon name="down" className="ico-xs" />
+          </button>
+          {isDirectedNonDefault && <button type="button" className="mention-reset-btn" title="恢复默认发送对象"
+            aria-label="恢复默认发送对象" onClick={() => { onDraft({ text, targetId: undefined }); input.current?.focus(); }}>
+            <Icon name="x" className="ico-xs" />
+          </button>}
+          {text && <span className="composer-target-lock">收件人已锁定</span>}
+        </div>
+      )}
       <textarea
         ref={input} rows={2} value={text} readOnly={sending}
         aria-label="输入消息" aria-controls={open ? 'chat-suggestions' : undefined}
         aria-activedescendant={open ? `suggestion-${selected}` : undefined}
         placeholder={placeholder ?? '输入消息，或输入 / 使用命令'}
         onChange={(e) => {
-          onDraft({ ...draft, text: e.target.value });
+          const hasText = Boolean(e.target.value);
+          onDraft({
+            ...draft,
+            text: e.target.value,
+            targetId: hasText ? (draft?.targetId ?? defaultTarget) : (draft?.autoTarget ? undefined : draft?.targetId),
+            autoTarget: hasText ? (draft?.targetId ? draft.autoTarget : true) : false,
+          });
           setPicker(null);
         }}
         onKeyDown={onKeyDown}
       />
       <div className="composer-tools">
-        {recipients && (
-          <div className="mention-pill-group">
-            <button
-              type="button" disabled={sending} className={`mention-pill ${members.length || isDirectedNonDefault ? 'on' : ''}`}
-              aria-haspopup="listbox" aria-expanded={members.length > 0}
-              title="选择发送对象，也可以输入 @"
-              onClick={() => {
-                setPicker(members.length ? 'dismissed' : 'members');
-                input.current?.focus();
-              }}
-            >
-              <span className="mention-pill-name" style={{ color: recipient?.color }}>
-                @{recipient?.label ?? '重新选择成员'}
-              </span>
-              <Icon name={members.length ? 'up' : 'down'} className="ico-xs" />
-            </button>
-            {isDirectedNonDefault && (
-              <button
-                type="button"
-                className="mention-reset-btn"
-                title="恢复默认发送对象"
-                aria-label="恢复默认发送对象"
-                onClick={() => {
-                  onDraft({ text, targetId: undefined });
-                  input.current?.focus();
-                }}
-              >
-                <Icon name="x" className="ico-xs" />
-              </button>
-            )}
-          </div>
-        )}
         <button
           type="button" disabled={sending} className={`slash-btn ${commands.length ? 'on' : ''}`}
           aria-haspopup="listbox" aria-expanded={commands.length > 0} title="打开斜杠命令菜单 (/)"

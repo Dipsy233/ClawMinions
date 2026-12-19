@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { mockBridge, emitFrame, exitBridge, calls } from './mockBridge';
+import { mockBridge, activateMockRun, emitFrame, exitBridge, calls } from './mockBridge';
 
 test('onboarding dismiss persists and command palette restores focus', async ({ page }) => {
   const errors: string[] = [];
@@ -37,6 +37,21 @@ test('search counts navigates highlights and restores full conversation', async 
   await expect(search).toHaveCount(0);
   await expect(page.locator('[data-entry]')).toHaveCount(before);
   expect(await page.evaluate(() => (CSS as any).highlights.has('message-search'))).toBe(false);
+
+  const memberFilter = page.locator('.team-members-strip .team-chip').nth(1);
+  await memberFilter.click();
+  const filteredCount = await page.locator('[data-entry]').count();
+  const chipLabel = (await memberFilter.textContent())!.trim();
+  await page.keyboard.press('Control+f');
+  const filteredSearch = page.getByRole('searchbox', { name: '搜索聊天记录' });
+  await page.locator('.chat-search-bar select[aria-label="按消息类型筛选"]').selectOption('deliver');
+  await filteredSearch.fill('没有这条消息');
+  await expect(page.locator('.sys-pill-row')).toContainText('没有匹配的聊天记录');
+  await filteredSearch.press('Escape');
+  await expect(page.locator('.chat-filter-tags')).toContainText(chipLabel);
+  await expect(page.locator('[data-entry]')).toHaveCount(filteredCount);
+  await page.locator('.chat-filter-tags').getByRole('button', { name: '清除成员筛选' }).click();
+  await expect(page.locator('.chat-filter-tags')).toHaveCount(0);
 });
 
 for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
@@ -59,8 +74,8 @@ for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
 test('native boundary mock: task error stays connected and reconnect restores original run', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');
+  await activateMockRun(page);
   await expect(page.locator('#chat')).toBeVisible();
-  await expect(page.locator('body')).toContainText('离线验收任务');
   await emitFrame(page, { type: 'bridge_error', error: 'QA任务失败' });
   await expect(page.locator('body')).toContainText('QA任务失败');
   await expect(page.getByRole('button', { name: /重新连接/ })).toHaveCount(0);

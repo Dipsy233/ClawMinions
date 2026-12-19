@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { mockBridge, exitBridge, calls } from './mockBridge';
+import { mockBridge, activateMockRun, emitFrame, exitBridge, calls } from './mockBridge';
 
 for (const failure of ['failRestore', 'omitSnapshot']) {
   test(`recovery ${failure} keeps draft gated and permits retry`, async ({ page }) => {
-    await mockBridge(page); await page.goto('/');
-    await expect(page.locator('body')).toContainText('离线验收任务');
+    await mockBridge(page); await page.goto('/'); await activateMockRun(page);
     const input = page.getByRole('textbox', { name: '输入消息', exact: true });
     await input.fill('断线草稿');
     await page.evaluate(flag => (window as any).__qa[flag] = true, failure);
@@ -12,42 +11,51 @@ for (const failure of ['failRestore', 'omitSnapshot']) {
     await expect(input).toBeEditable();
     await page.getByRole('button', { name: /重新连接/ }).click();
     await expect(page.locator('.connection-bar').filter({ hasText: '恢复会话失败' })).toBeVisible();
-    await expect(input).toHaveValue('断线草稿');
-    await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeDisabled();
+    await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeDisabled();
     expect((await calls(page)).some(c => ['startGoal','startNewSession','continueRun','sendFromUser'].includes(c.method))).toBe(false);
     await page.evaluate(flag => (window as any).__qa[flag] = false, failure);
     await page.getByRole('button', { name: /重新连接/ }).click();
-    await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeEnabled();
+    await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
     await expect(input).toHaveValue('断线草稿');
-    await page.locator('#reply').getByRole('button', { name: /发送/ }).click();
+    await page.locator('#reply').getByRole('button', { name: '发送', exact: true }).click();
     await expect.poll(async () => (await calls(page)).some(c => c.method === 'continueRun')).toBe(true);
-    expect((await calls(page)).filter(c => c.method === 'getRunSnapshot').map(c=>c.params.runId)).toEqual(['qa-original-run','qa-original-run']);
+    expect((await calls(page)).filter(c => c.method === 'getRunSnapshot').map(c=>c.params.runId)).toEqual(['qa-original-run','qa-original-run','qa-original-run']);
   });
 }
 
+test('paused inbox exposes the reason and in-place retry beside the composer', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await emitFrame(page, {type:'state',state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',stopReason:'QA重试原因',minions:[{id:'root',name:'验收领队',status:'idle',parentId:null}]}});
+  await emitFrame(page, {type:'event',event:{type:'runtime.stop',runId:'qa-original-run',minionId:'root',data:{reason:'QA重试原因'}}});
+  const notice=page.locator('.composer-pause-notice');
+  await expect(notice).toContainText('领队 已暂停');
+  await expect(notice).toContainText('QA重试原因');
+  await notice.getByRole('button',{name:/重试/}).click();
+  await expect.poll(async()=>(await calls(page)).some(call=>call.method==='retryMinion'&&call.params.targetId==='root')).toBe(true);
+});
+
 test('recovery pending disables send and IME Enter does not submit', async ({ page }) => {
-  await mockBridge(page); await page.goto('/');
-  await expect(page.locator('body')).toContainText('离线验收任务');
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   const input = page.getByRole('textbox', { name: '输入消息', exact: true });
   await input.fill('中文输入');
   await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, keyCode: 229 });
   expect((await calls(page)).some(c=>c.method === 'continueRun')).toBe(false);
+  const snapshotsBefore = (await calls(page)).filter(c=>c.method === 'getRunSnapshot').length;
   await page.evaluate(() => (window as any).__qa.holdRestore = true);
   await exitBridge(page); await page.getByRole('button', { name: /重新连接/ }).click();
-  await expect.poll(async () => (await calls(page)).some(c=>c.method === 'getRunSnapshot')).toBe(true);
-  await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeDisabled();
+  await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeDisabled();
+  await expect.poll(async () => (await calls(page)).filter(c=>c.method === 'getRunSnapshot').length).toBeGreaterThan(snapshotsBefore);
   await page.evaluate(() => (window as any).__qa.release());
-  await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeEnabled();
+  await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
 });
 
 test('returning from demo restores workspace connection and draft', async ({ page }) => {
-  await mockBridge(page); await page.goto('/');
-  await expect(page.locator('body')).toContainText('离线验收任务');
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('返回后继续');
-  await page.locator('.nav-dock').getByRole('button', { name: '交互演示', exact: true }).click();
+  await page.locator('#chat').getByRole('button', { name: /体验演示/ }).click();
   await expect(page.locator('body')).toContainText('DEMO');
   await page.locator('.nav-dock').getByRole('button', { name: '返回工作区', exact: true }).click();
   await expect(page.getByRole('textbox', { name: '输入消息', exact: true })).toHaveValue('返回后继续');
-  await expect(page.locator('#reply').getByRole('button', { name: /发送/ })).toBeEnabled();
+  await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
   expect((await calls(page)).some(c=>c.method === 'startGoal')).toBe(false);
 });

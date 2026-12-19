@@ -45,6 +45,12 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const [unread, setUnread] = useState(0);
   const [first, setFirst] = useState(saved.first);
   const [match, setMatch] = useState(saved.match ?? 0);
+  const [canReturn, setCanReturn] = useState(false);
+  const returnPosition = useRef<Position | undefined>(undefined);
+  const returnFirst = useRef<string | undefined>(first);
+  const pendingJump = useRef<string | undefined>(undefined);
+  const restoreRequested = useRef(false);
+  const [jumpRevision, setJumpRevision] = useState(0);
   const index = Math.min(match, Math.max(0, keys.length - 1));
   const start = search ? Math.floor(index / PAGE) * PAGE : first && keys.includes(first) ? keys.indexOf(first) : Math.max(0, keys.length - PAGE);
   const end = search ? start + PAGE : keys.length;
@@ -113,6 +119,68 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     scheduleAnchorSave();
   }
 
+  function jumpTo(key: string) {
+    const targetIndex = keys.indexOf(key);
+    const el = feedRef.current;
+    if (targetIndex < 0 || !el) return;
+    returnPosition.current = anchor(el, follow.current.pinned);
+    returnFirst.current = first;
+    setCanReturn(true);
+    follow.current.onUserDetach();
+    setAway(true);
+    pendingJump.current = key;
+    setJumpRevision((revision) => revision + 1);
+    setFirst(keys[Math.floor(targetIndex / PAGE) * PAGE]);
+  }
+
+  function returnToPreviousPosition() {
+    const savedPosition = returnPosition.current;
+    if (!savedPosition) return;
+    position.current = savedPosition;
+    setFirst(returnFirst.current);
+    requestAnimationFrame(() => {
+      const feed = feedRef.current;
+      if (feed) restore(feed, savedPosition);
+      if (savedPosition.pinned) {
+        follow.current.beginExplicitPin(performance.now());
+        setAway(false);
+        setUnread(0);
+      } else {
+        follow.current.onUserDetach();
+        setAway(true);
+      }
+      returnPosition.current = undefined;
+      returnFirst.current = undefined;
+      setCanReturn(false);
+    });
+  }
+
+  // Load the target page before scrolling; the row does not exist in the DOM otherwise.
+  useLayoutEffect(() => {
+    const key = pendingJump.current;
+    if (!key) return;
+    const node = Array.from(feedRef.current?.querySelectorAll<HTMLElement>('[data-entry]') ?? [])
+      .find((entry) => entry.dataset.entry === key);
+    if (!node) return;
+    pendingJump.current = undefined;
+    const feed = feedRef.current;
+    if (feed) {
+      const feedRect = feed.getBoundingClientRect();
+      const nodeRect = node.getBoundingClientRect();
+      const top = feed.scrollTop + nodeRect.top - feedRect.top - (feed.clientHeight - node.offsetHeight) / 2;
+      feed.scrollTop = Math.max(0, top);
+    }
+    node.classList.remove('is-attention-pulse');
+    void node.offsetWidth;
+    node.classList.add('is-attention-pulse');
+    follow.current.onUserDetach();
+    setAway(true);
+  }, [jumpRevision, start, end, keys.length]);
+
+  function restorePosition() {
+    restoreRequested.current = true;
+  }
+
   function loadOlder() {
     const el = feedRef.current;
     if (!el) return;
@@ -160,6 +228,21 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const initial = !mounted.current;
     mounted.current = true;
     previous.current = { count: keys.length, search, filter };
+    if (restoreRequested.current) {
+      restoreRequested.current = false;
+      if (position.current) {
+        restore(feed, position.current);
+        if (position.current.pinned) {
+          follow.current.beginExplicitPin(performance.now());
+          setAway(false);
+          setUnread(0);
+        } else {
+          follow.current.onUserDetach();
+          setAway(true);
+        }
+      } else scrollToBottom();
+      return;
+    }
     if (filter !== last.filter && !search && !last.search) { setFirst(undefined); position.current = undefined; }
     if (search) {
       if (last.search !== search || last.filter !== filter) setMatch(0);
@@ -214,5 +297,6 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   function navigate(delta: number) {
     if (keys.length) setMatch((index + delta + keys.length) % keys.length);
   }
-  return { feedRef, away, unread, handleScroll, scrollToBottom, start, end, loadOlder, beforeSearch, navigate, index };
+  return { feedRef, away, unread, handleScroll, scrollToBottom, start, end, loadOlder, beforeSearch, navigate, index,
+    jumpTo, returnToPreviousPosition, canReturn, restorePosition };
 }

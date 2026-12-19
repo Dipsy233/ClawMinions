@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { mockBridge, emitFrame } from './mockBridge';
+import { mockBridge, activateMockRun, emitFrame } from './mockBridge';
 
 for (const width of [820, 1600]) test(`team alternates members in compact completed groups and preserves search and boundaries at ${width}`, async ({page}) => {
   await page.setViewportSize({width,height:800});
-  await mockBridge(page); await page.goto('/');
-  await expect(page.locator('body')).toContainText('离线验收任务');
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page, {type:'state', state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[{id:'root',name:'验收领队',status:'idle',parentId:null},{id:'alice',name:'甲成员',status:'idle',parentId:'root'},{id:'bob',name:'乙成员',status:'idle',parentId:'root'}]}});
   if (width === 820) await page.getByRole('button',{name:'展开对话列表',exact:true}).click();
   await page.getByTitle('团队群聊', {exact:true}).click();

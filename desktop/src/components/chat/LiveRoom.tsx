@@ -50,7 +50,7 @@ export interface LiveRoomInput {
   expandedTraces: Record<string, boolean>;
   toggleTrace: (key: string) => void;
   scrollToBottom: () => void;
-  messageComposer: (defaultTarget: string, placeholder?: string) => React.ReactNode;
+  messageComposer: (defaultTarget: string, placeholder?: string, before?: React.ReactNode) => React.ReactNode;
   composerRef: React.RefObject<import('../ChatComposer').ComposerHandle | null>;
   drafts: Map<string, import('../ChatComposer').Draft>;
   draftKey: string;
@@ -593,7 +593,15 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         : member ? `发消息给 ${actorLabel(view, member.id)}`
           : inbox && defaultTargetLabel ? `回复 @${defaultTargetLabel}，或输入 @ 切换对象`
             : undefined;
-    return messageComposer(defaultInboxTarget, placeholder);
+    const pauseNotice = inbox && view.status === 'stopped' && retryTargetId && onRetryMinion && tauriAvailable && !disconnected ? (
+      <div className="composer-pause-notice" role="status">
+        <span><strong>{actorLabel(view, retryTargetId)} 已暂停</strong>{focus?.detail ? ` · ${focus.detail.replace(/ · 可原地重试或发消息继续$/, '')}` : ''}</span>
+        <button type="button" onClick={() => void onRetryMinion(retryTargetId)}>
+          <Icon name="refresh" className="ico-xs" /> 重试
+        </button>
+      </div>
+    ) : undefined;
+    return messageComposer(defaultInboxTarget, placeholder, pauseNotice);
   }
 
   const memberHeaderActions = (() => {

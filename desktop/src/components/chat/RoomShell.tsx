@@ -37,6 +37,9 @@ export interface RoomShellProps {
   onLoadOlder: () => void;
   match: number;
   onNavigate: (delta: number) => void;
+  onJumpToEntry: (key: string) => void;
+  onReturnFromJump: () => void;
+  canReturnFromJump: boolean;
 }
 
 const labels: Record<string, string> = { running: '执行', retry: '重试', waiting: '等待', queued: '排队', idle: '休眠', done: '完成', failed: '失败', retired: '已离开' };
@@ -46,11 +49,12 @@ export function RoomShell(props: RoomShellProps) {
     searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
     tracesEnabled, onToggleTraces, profileExpanded, onToggleProfile, overviewExpanded, onToggleOverview,
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter, onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
-    start, end, onLoadOlder, match, onNavigate } = props;
+    start, end, onLoadOlder, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump } = props;
   const { members, name, profile, pending, answering } = data;
   const filtered = members.find(m => m.id === teamMemberFilter);
   const content = useRef<HTMLDivElement>(null);
   const searching = Boolean(searchQuery.trim());
+  const hasActiveFilter = Boolean(typeFilter || teamMemberFilter);
   // Use DOM marks only within rendered messages; Markdown stays cached and source text remains intact.
   useLayoutEffect(() => {
     const node = content.current!;
@@ -106,6 +110,14 @@ export function RoomShell(props: RoomShellProps) {
       const nodeRect = node.getBoundingClientRect();
       const visible = nodeRect.height > 0 && nodeRect.bottom > feedRect.top + 8 && nodeRect.top < feedRect.bottom - 8;
       setAttentionInView(visible);
+      if (visible && attentionDismissible) {
+        setDismissedAttentionKeys((prev) => {
+          if (prev.has(attentionKey)) return prev;
+          const next = new Set(prev);
+          next.add(attentionKey);
+          return next;
+        });
+      }
     };
     checkVisible();
     feed.addEventListener('scroll', checkVisible, { passive: true });
@@ -116,30 +128,8 @@ export function RoomShell(props: RoomShellProps) {
 
   function jumpToAttention() {
     if (!attentionKey) return;
-    const node = content.current?.querySelector<HTMLElement>(`[data-entry="${CSS.escape(attentionKey)}"]`);
-    if (node) {
-      node.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      node.classList.remove('is-attention-pulse');
-      void node.offsetWidth;
-      node.classList.add('is-attention-pulse');
-      if (attentionDismissible) {
-        setDismissedAttentionKeys((prev) => {
-          if (prev.has(attentionKey)) return prev;
-          const next = new Set(prev);
-          next.add(attentionKey);
-          return next;
-        });
-      }
-    } else if (pending) {
-      onSelectRoom('dm');
-    } else if (attentionDismissible) {
-      setDismissedAttentionKeys((prev) => {
-        if (prev.has(attentionKey)) return prev;
-        const next = new Set(prev);
-        next.add(attentionKey);
-        return next;
-      });
-    }
+    if (!data.keys.includes(attentionKey) && pending) onSelectRoom('dm');
+    else onJumpToEntry(attentionKey);
   }
   const focusTitle = data.statusBadge ?? (
     data.statusTone === 'working' ? '工作中'
@@ -215,12 +205,20 @@ export function RoomShell(props: RoomShellProps) {
       {searching && <><span aria-live="polite">{data.count ? match + 1 : 0} / {data.count}</span><button disabled={!data.count} title="上一条 (Shift+Enter)" onClick={() => onNavigate(-1)}>↑</button><button disabled={!data.count} title="下一条 (Enter)" onClick={() => onNavigate(1)}>↓</button></>}
       <button type="button" className="chat-search-close" title="关闭搜索 (Esc)" onClick={onCloseSearch}><Icon name="x" /></button>
     </div>}
+    {!searchOpen && (typeFilter || teamMemberFilter) && <div className="chat-filter-tags" aria-label="当前聊天筛选">
+      {typeFilter && <button type="button" onClick={() => onTypeFilter('')} aria-label="清除消息类型筛选">
+        {({ message: '消息', deliver: '交付', trace: '执行过程', system: '系统与错误' } as Record<string, string>)[typeFilter]} <Icon name="x" className="ico-xs" />
+      </button>}
+      {teamMemberFilter && <button type="button" onClick={() => onTeamMemberFilter('')} aria-label="清除成员筛选">
+        {filtered?.name ?? '成员'} <Icon name="x" className="ico-xs" />
+      </button>}
+    </div>}
     {pending && !answering && <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}><Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" /></button>}
     <div className="feed-wrap"><div className="scroll" id="feed" ref={feedRef} onScroll={onScroll}>
       <div className="feed-col" ref={content}>
-        {!searching && start > 0 && <button className="load-history" onClick={onLoadOlder}>↑ 加载更早的 {Math.min(100, start)} 条消息</button>}
+        {!searching && start > 0 && <button className="load-history" onClick={onLoadOlder}>↑ 加载更早的 {Math.min(60, start)} 条消息</button>}
         {data.content}{data.renderPage?.(start, end)}{data.feedback}
-        {!data.count && !data.content && !data.feedback && <div className="sys-pill-row"><span>{searching ? '没有匹配的聊天记录' : '暂无消息'}</span></div>}
+        {!data.count && !data.content && !data.feedback && <div className="sys-pill-row"><span>{searching || hasActiveFilter ? '没有匹配的聊天记录' : '暂无消息'}</span></div>}
       </div>
     </div>{!searching && (away || showAttentionPill) && (
       <div className="corner-anchor-stack">
@@ -240,6 +238,7 @@ export function RoomShell(props: RoomShellProps) {
             <Icon name="down" />{unread > 0 ? `${unread} 条新消息` : '回到底部'}
           </button>
         )}
+        {canReturnFromJump && <button type="button" className="return-jump-pill" onClick={onReturnFromJump}>返回刚才位置</button>}
       </div>
     )}</div>
     <div id="reply">{data.composer}</div>
