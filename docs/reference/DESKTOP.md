@@ -77,8 +77,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 - `hooks/useBridgeConnection.ts` 管理长期 Host 首次启动与订阅生命周期，`hooks/useBridgeFrames.ts` 集中处理桥接帧投影（按 `workspaceKey` / `sessionKey` 严格隔离），`hooks/useSessionManager.ts` 管理已知工作区同步登记、无感 `selectWorkspace` 切换（不重启 Host、不中断其他工作区后台运行）、多会话切换与归档导入导出，`hooks/useChatActions.ts` 承载消息发送、单成员控制与斜杠命令（含 `/retry [@成员]`），`hooks/useDemoPlayback.ts` 管理演示播放；回调引用保持最新，卸载后异步恢复不再更新 UI。
 - `hooks/useToast.ts` 和 `useKeyboardShortcuts.ts` 管理提示计时及单一全局键盘监听；存在 `role="dialog"` 时让出键盘处理，避免同时关闭下层面板。
-- `hooks/useRoomHistory.ts` 结合 `lib/scrollFollow.ts` 保存每个工作区、运行与房间的草稿、收件人、搜索/成员/类型过滤、展开项和滚动锚点：通过原生 `wheel`/`pointerdown`/`touchstart`/`keydown` 事件即时脱离自动贴底（流式输出不劫持用户上滚）并带 150ms anchor 防抖；历史消息按 `PAGE = 60` 分段挂载，搜索索引仍覆盖整段会话。此机制不等于任意规模虚拟滚动压测结论。
-- `lib/chatModel.ts` 按 `RunView` 缓存房间投影、验证命令索引与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。新消息后的房间投影仍可能重建全历史，此优化不等于 FrozenHistory/LiveTail 分区或完整增量投影。
+工作台布局状态收口在 `hooks/useWorkbenchLayout.ts`（响应式侧栏、产物抽屉、会话列表、命令面板与焦点恢复）；当前运行/工作区身份与快照代际由 `hooks/WorkspaceSessionContext.tsx` 管理，并向工作台子树提供上下文。消息行通过 `FeedEntry` 的局部错误边界隔离异常。聊天历史按页挂载，保留锚点与搜索索引。
+- `lib/chatModel.ts` 按 `RunView` 缓存房间投影、验证命令索引与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。`ChatPane` 以冻结前缀与活动尾部分开渲染；前缀身份、筛选/展示配置或可见窗口变化时才重新生成历史块，仍不宣称任意事件形状下都是 O(1) 的完整增量投影。
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换工作区/卸载后忽略旧响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
@@ -87,7 +87,11 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 ### 产物与真实证据
 
-文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 可选 `truncated/additions/deletions` 提供完整统计与截断说明（diff 最多 600 行，原文回退 300 行，完整预览上限 1MiB）。预览支持代码行号/高亮/复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
+文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
+
+### 媒体传输与问题回答并发门禁
+
+Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON 只传暂存 ID 与惰性 `AttachmentRef` 元数据，短期来源绑定 Bearer ticket 用后即清；图片字节不会进入 stdout 帧或 `RunView`。移动端继续使用 LAN 鉴权上传与 Blob 预览。多端回答同一问题时，Host 以问题 ID 原子 claim，只有一个请求获准，过期问题返回冲突。
 
 ### 模型配置模块（`components/model-form/`）
 
@@ -123,11 +127,12 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 ## 3. 与终端前端的共享边界
 
-桌面端**只允许**从两个别名导入仓库内代码：
+桌面端**只允许**从仓库内的共享别名导入核心共享代码：
 
 | 别名 | 目标 | 允许内容 |
 | :--- | :--- | :--- |
 | `@claw-view` | [`src/shared/view/index.ts`](../../src/shared/view/index.ts) | 视图模型、`reduce`、`hydrateFromState`、`Store` —— **数据层全部从这里来** |
+| `@claw-web` | [`src/shared/web/`](../../src/shared/web/) | Desktop 与 Mobile 共用的纯 Web 组件、Markdown/GFM、图标、头像、聊天投影、模型草稿、偏好工具、图片缩放与错误边界 |
 | `@claw-tui/*` | `src/tui/` | 仅限**无终端副作用**的静态资源：`skin/presets`（头像/配色）、`i18n/words`（文案包） |
 
 禁止：`@claw-tui/model/*`、`@claw-tui/adapter/*`、`@claw-tui/state/*`、`@claw-tui/term/*`、`@claw-tui/ui/*`。
@@ -161,11 +166,12 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 ## 5. 验证
 
 ```powershell
-cd desktop
-npm run typecheck                                    # tsc --noEmit，覆盖 @claw-view 别名
-npm run build                                        # tsc + vite build
-cd ..
-node --test desktop/bridge/*.test.mjs                      # 桌面桥接与组件回归（数量见 TESTING.md）
+npm --prefix desktop run typecheck                        # Desktop 类型检查
+npm --prefix desktop run build                            # Desktop Vite 生产构建
+npm --prefix mobile run typecheck                         # Mobile 类型检查
+npm --prefix mobile test                                  # Mobile 单测
+npm --prefix desktop run test:e2e                         # Chromium 回归（含 LAN 移动网页）
+node --test desktop/bridge/*.test.mjs                     # Desktop 桥接及组件回归
 ```
 
 浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证演示交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

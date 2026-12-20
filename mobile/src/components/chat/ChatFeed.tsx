@@ -1,7 +1,8 @@
+import { DeliveryEvidence } from '@claw-web/components/DeliveryEvidence';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
-import { resolveMemberVisual } from '@desktop-lib/avatars';
+import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   collectDeliveryChecks,
   getCachedTestCommand,
@@ -9,9 +10,9 @@ import {
   parseLeadingReplyQuote,
   type FeedEntry,
   type ReplyQuoteRef,
-} from '@desktop-lib/chatModel';
-import { actorLabel, renderPhrase } from '@desktop-lib/format';
-import { formatAttachmentBytes } from '@desktop-lib/imageResize';
+} from '@claw-web/lib/chatModel';
+import { actorLabel, renderPhrase } from '@claw-web/lib/format';
+import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import { MarkdownText } from '../MarkdownText';
@@ -189,64 +190,7 @@ function MobileDeliveryEvidence({
 
   if (senderFiles.length === 0 && checkTraces.length === 0) return null;
 
-  const shownFiles = senderFiles.slice(0, 5);
-  const extraFileCount = senderFiles.length - shownFiles.length;
-
-  return (
-    <div className="mobile-delivery-evidence" aria-label="交付关联产物与验证证据">
-      {shownFiles.length > 0 && (
-        <div className="delivery-evidence-row">
-          {shownFiles.map(file => {
-            const name = file.split('/').pop() || file;
-            return (
-              <button
-                key={file}
-                type="button"
-                className="delivery-file-chip"
-                onClick={() => onOpenArtifact?.(file)}
-                disabled={!onOpenArtifact}
-                title={file}
-              >
-                <Icon name="file" className="ico-xs" />
-                <span>{name}</span>
-              </button>
-            );
-          })}
-          {extraFileCount > 0 && (
-            <button
-              type="button"
-              className="delivery-file-chip is-more"
-              onClick={() => onOpenArtifact?.()}
-              disabled={!onOpenArtifact}
-            >
-              +{extraFileCount} 个文件
-            </button>
-          )}
-        </div>
-      )}
-
-      {checkTraces.length > 0 && (
-        <div className="delivery-evidence-row">
-          {checkTraces.map(trace => {
-            const cmd = (getCachedTestCommand(trace) || trace.toolTarget || 'test').replace(/\s+/g, ' ').trim();
-            const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 34)}…` : cmd;
-            const passed = trace.exitCode === 0;
-            return (
-              <span
-                key={trace.seq}
-                className={`delivery-check-pill ${passed ? 'is-pass' : 'is-fail'}`}
-                title={`${cmd} (exit ${trace.exitCode})`}
-              >
-                <Icon name={passed ? 'check' : 'x'} className="ico-xs" />
-                <code>{shortCmd}</code>
-                <em>exit {trace.exitCode}</em>
-              </span>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
+  return <DeliveryEvidence files={senderFiles} checks={checkTraces} onOpenFile={file => onOpenArtifact?.(file)} variant="mobile" />;
 }
 
 function TraceRow({ view, item }: { view: RunView; item: ConvItem }) {

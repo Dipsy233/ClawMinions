@@ -15,7 +15,7 @@ test('real interleaved tools model completion and member lifecycle replay stays 
   const metrics=await page.locator('.feed-entry:has(>.process-group),.feed-entry:has(>.trace-row)').evaluateAll(nodes=>nodes.map(node=>({intrinsic:getComputedStyle(node).containIntrinsicSize,margin:getComputedStyle(node).marginTop,height:node.getBoundingClientRect().height})));
   console.log('REAL REPLAY',JSON.stringify({events:events.length,groups:await groups.count(),metrics}));
   expect(metrics.length).toBeGreaterThan(0);
-  expect(metrics.every(m=>m.intrinsic.includes('32px'))).toBe(true);
+  expect(metrics.every(m=>m.intrinsic.startsWith('auto ') && parseFloat(m.intrinsic.slice(5)) <= 36)).toBe(true);
   await expect(groups.first().locator('.process-summary')).toHaveAttribute('aria-expanded','false');
   await page.screenshot({path:'test-results/real-replay-collapsed.png',fullPage:true});
   await groups.first().locator('.process-summary').click();

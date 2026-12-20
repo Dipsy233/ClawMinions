@@ -18,6 +18,7 @@ export function useWorkspaceFiles(
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
   const [fileDiffLoading, setFileDiffLoading] = useState(false);
+  const [diffMoreLoading, setDiffMoreLoading] = useState(false);
   const [previewFile, setPreviewFile] = useState<WorkspaceFilePayload | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
@@ -30,6 +31,7 @@ export function useWorkspaceFiles(
     setPreviewFile(null);
     setPreviewError('');
     setFileDiffLoading(false);
+    setDiffMoreLoading(false);
     setPreviewLoading(false);
   }, []);
   useEffect(() => {
@@ -51,6 +53,17 @@ export function useWorkspaceFiles(
       if (id === diffRequest.current) setFileDiffLoading(false);
     }
   }, [enabled]);
+  const loadMoreDiff = async () => {
+    if (!fileDiff?.truncated || fileDiff.nextOffset === undefined || diffMoreLoading) return;
+    const id = diffRequest.current;
+    setDiffMoreLoading(true);
+    try {
+      const next = await transport.getFileDiff(fileDiff.path, { ...routingRef.current?.(), offset: fileDiff.nextOffset });
+      if (id === diffRequest.current) setFileDiff(previous => previous ? { ...next, lines: [...previous.lines, ...next.lines] } : next);
+    } catch (error) {
+      if (id === diffRequest.current) notifyRef.current(`加载差异失败: ${String(error)}`, true);
+    } finally { if (id === diffRequest.current) setDiffMoreLoading(false); }
+  };
   const loadLivePreviewFile = useCallback(async (path: string, refresh = false) => {
     if (!enabled || !path) return;
     const id = ++previewRequest.current;
@@ -82,5 +95,5 @@ export function useWorkspaceFiles(
       if (id === previewRequest.current) setPreviewLoading(false);
     }
   }, [enabled]);
-  return { selectedFilePath, fileDiff, fileDiffLoading, previewFile, previewLoading, previewError, clearFiles, loadLiveFileDiff, loadLivePreviewFile };
+  return { selectedFilePath, fileDiff, fileDiffLoading, diffMoreLoading, loadMoreDiff, previewFile, previewLoading, previewError, clearFiles, loadLiveFileDiff, loadLivePreviewFile };
 }

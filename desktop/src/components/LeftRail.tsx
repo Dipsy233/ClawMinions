@@ -46,6 +46,7 @@ import {
 import type { AppMode, DrawerTab, ModelProfileInfo } from '../types/bridge';
 
 export interface LeftRailProps {
+  compact?: boolean;
   mode: AppMode;
   view: RunView;
   profiles: ModelProfileInfo[];
@@ -377,6 +378,7 @@ export function RailSearch({ label, query, onChange, onEnter }: {
 }
 
 export function LeftRail({
+  compact = false,
   mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath, workspacePath,
   demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, active: running,
   onSelectRoom, onSelectLiveFile, onSelectDemoFile, onStopMinion, onRetryMinion,
@@ -388,13 +390,14 @@ export function LeftRail({
 
   const [query, setQuery] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
-  const [isMini, setIsMini] = useState<boolean>(() => {
+  const [manualMini, setIsMini] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(MINI_RAIL_STORAGE_KEY) === 'true';
     } catch {
       return false;
     }
   });
+  const isMini = compact || manualMini;
   const [customEventDrafts, setCustomEventDrafts] = useState<Record<string, string>>({});
   const [activeScopedWorkspace, setActiveScopedWorkspace] = useState<string>(workspacePath ?? '');
   const selected = useRef<HTMLButtonElement>(null);
@@ -574,7 +577,7 @@ export function LeftRail({
   }
 
   return (
-    <aside className={`left-rail ${isMini ? 'is-mini' : ''}`} aria-label="会话与成员">
+    <aside className={`left-rail ${isMini ? 'is-mini' : ''} ${compact ? 'is-responsive-mini' : ''}`} aria-label="会话与成员">
       <div className="rail-head">
         {!isMini && (
           <RailSearch

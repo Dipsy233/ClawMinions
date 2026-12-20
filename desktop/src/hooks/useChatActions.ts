@@ -223,6 +223,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
         const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
         const effectiveAnswer = answer.trim() || (cleanAttachments ? '请查看附件图片。' : '');
         await transport.replyQuestion(effectiveAnswer, targetRunId, {
+          expectedQuestion: viewRef.current.question ? { text: viewRef.current.question.text, at: viewRef.current.question.at } : undefined,
           sessionKey: activeSessionKeyRef.current || undefined,
           workspaceKey: activeWorkspaceKeyRef.current || undefined,
           ...(cleanAttachments ? { attachments: cleanAttachments } : {}),

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { usePresence } from '../hooks/usePresence';
 import { BrandLogo } from './BrandLogo';
 import { Icon, type IconName } from './Icons';
 import { THEMES, APPEARANCES, type ThemeId, type Appearance } from '../lib/theme';
@@ -95,6 +96,7 @@ export function NavDock({
   onSwitchMode,
 }: NavDockProps) {
   const [themeOpen, setThemeOpen] = useState(false);
+  const themePresence = usePresence(themeOpen, 140);
   const themeRef = useRef<HTMLDivElement>(null);
   const live = mode === 'live';
 
@@ -168,8 +170,8 @@ export function NavDock({
             expanded={themeOpen}
             onClick={() => setThemeOpen(!themeOpen)}
           />
-          {themeOpen && (
-            <div className="dock-pop" role="menu" aria-label="配色主题" onKeyDown={event => {
+          {themePresence.mounted && (
+            <div className="dock-pop" data-state={themePresence.state} inert={!themeOpen} role="menu" aria-label="配色主题" onKeyDown={event => {
               if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
               event.preventDefault();
               const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));

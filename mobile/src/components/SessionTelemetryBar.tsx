@@ -16,7 +16,7 @@ import {
   totalModelRequests,
   totalReworkOrRetries,
   totalViewTokens,
-} from '@desktop-lib/format';
+} from '@claw-web/lib/format';
 import { Icon } from './Icons';
 
 function useLiveClock(active: boolean): number {

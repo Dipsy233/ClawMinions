@@ -38,6 +38,7 @@ export interface RoomShellProps {
   start: number;
   end: number;
   onLoadOlder: () => void;
+  onLoadNewer: () => void;
   match: number;
   onNavigate: (delta: number) => void;
   onJumpToEntry: (key: string) => void;
@@ -64,7 +65,7 @@ export function RoomShell(props: RoomShellProps) {
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter,
     pairFilter, pairFilterLabel, onClearPairFilter,
     onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
-    start, end, onLoadOlder, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
+    start, end, onLoadOlder, onLoadNewer, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
   } = props;
   const { members, milestones, name, profile, pending, answering } = data;
   const filtered = members.find((m) => m.id === teamMemberFilter);
@@ -383,7 +384,8 @@ export function RoomShell(props: RoomShellProps) {
             )}
             {data.content}
             {data.renderPage?.(start, end)}
-            {data.feedback}
+            {!searching && end < data.count && <button className="load-history" onClick={onLoadNewer}>加载较新的消息 ↓</button>}
+            {end >= data.count && data.feedback}
             {!data.count && !data.content && !data.feedback && (
               <div className="sys-pill-row">
                 <span>{searching || hasActiveFilter ? '没有匹配的聊天记录' : '暂无消息'}</span>

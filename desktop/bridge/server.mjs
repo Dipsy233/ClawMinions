@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createDesktopMediaServer } from './desktop-media.mjs';
 import { createLanServer } from './lan/index.mjs';
 import {
   safeResolveRunDir,
@@ -653,6 +654,7 @@ async function boot() {
       return typeof claw.parseJsonc === 'function' ? claw.parseJsonc(rawText) : JSON.parse(rawText);
     };
 
+    const desktopMedia = createDesktopMediaServer();
     const buildSnapshot = async () => bridge.getSnapshotPayload();
 
     // Emit initial ready frame (already loaded from initial workspace worker)
@@ -688,6 +690,7 @@ async function boot() {
         unsubHostFrame();
         captureLanFrame = () => {};
         void lan?.stop();
+        desktopMedia.close();
         resolveHost();
       };
       rl.on('close', finish);
@@ -712,6 +715,7 @@ async function boot() {
         broadcastRunsUpdated,
         broadcastModelsUpdated,
         buildSnapshot,
+        desktopMedia,
         loadRawRunSnapshot,
         getProfileDirs,
         readProfileDoc,

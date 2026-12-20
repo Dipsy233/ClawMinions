@@ -76,5 +76,9 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
 
   const ctx: ReduceContext = { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent };
   handlers[e.type]?.(ctx);
+  if (m && e.type !== 'model.delta' && !m.liveText) m.liveDraft = undefined;
+  if (previousStatus !== v.status && v.status !== 'running') {
+    for (const member of Object.values(v.members)) member.liveDraft = undefined;
+  }
   updateThroughputClock(v, e.type, at, previousStatus, previousAt);
 }

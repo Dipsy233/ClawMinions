@@ -1,6 +1,8 @@
+import { SyntaxText } from '@claw-web/components/CodeBlock';
 import React, { useMemo, useState } from 'react';
 
 export interface DiffViewerProps {
+  path?: string;
   lines: string[];
   maxLines?: number;
   compact?: boolean;
@@ -388,7 +390,10 @@ const SIGN_STYLE: React.CSSProperties = {
   opacity: 0.75,
 };
 
-export function DiffViewer({ lines, maxLines, compact = false, onExpandAll }: DiffViewerProps) {
+export function DiffViewer({ lines, path, maxLines, compact = false, onExpandAll }: DiffViewerProps) {
+  const file = path ?? lines.find(line => line.startsWith('+++ '))?.slice(4) ?? '';
+  const extension = file.split('.').pop() ?? '';
+  const language = ({ ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', py: 'python', sh: 'bash', json: 'json', css: 'css', html: 'markup' } as Record<string, string>)[extension] ?? 'plain';
   const [expandedFolds, setExpandedFolds] = useState<Set<number>>(new Set());
   const [showAllLines, setShowAllLines] = useState(false);
 
@@ -450,16 +455,16 @@ export function DiffViewer({ lines, maxLines, compact = false, onExpandAll }: Di
         row.kind === 'add' ? 'is-add plus' : row.kind === 'del' ? 'is-del minus' : 'is-ctx';
       const sign = row.kind === 'add' ? '+' : row.kind === 'del' ? '-' : ' ';
 
-      let codeNode: React.ReactNode = row.content || ' ';
+      let codeNode: React.ReactNode = <SyntaxText text={row.content || ' '} language={language} />;
       if (row.pairContent !== undefined && (row.kind === 'del' || row.kind === 'add')) {
         const parts = splitIntraLineDiff(row.content, row.pairContent);
         if (parts.changed) {
           const markCls = row.kind === 'del' ? 'diff-word-del' : 'diff-word-add';
           codeNode = (
             <>
-              {parts.prefix}
-              <mark className={markCls}>{parts.changed}</mark>
-              {parts.suffix}
+              <SyntaxText text={parts.prefix} language={language} />
+              <mark className={markCls}><SyntaxText text={parts.changed} language={language} /></mark>
+              <SyntaxText text={parts.suffix} language={language} />
             </>
           );
         }

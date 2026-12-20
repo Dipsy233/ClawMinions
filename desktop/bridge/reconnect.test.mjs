@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from '../tests/helpers/bundle.mjs';
 const result = await build({ entryPoints: ['desktop/src/lib/bridgeSession.ts'], bundle: true, write: false, format: 'esm', platform: 'node' });
 const {
   BridgeSession,

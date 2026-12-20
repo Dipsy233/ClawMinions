@@ -21,7 +21,7 @@
     "paths": {
       "@claw-view": ["../src/shared/view/index.ts"],
       "@claw-tui/*": ["../src/tui/*"],
-      "@desktop-lib/*": ["../desktop/src/lib/*"]
+      "@claw-web/*": ["../src/shared/web/*"]
     }
   },
   "include": ["src", "vite.config.ts", "capacitor.config.ts"]

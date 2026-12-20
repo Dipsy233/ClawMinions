@@ -1,0 +1,23 @@
+:root {
+  --ui-font-size: 14px;
+  --code-font-size: 13px;
+  --text-xs: calc(var(--ui-font-size) - 2px);
+  --text-sm: calc(var(--ui-font-size) - 1px);
+  --text-base: var(--ui-font-size);
+  --text-md: calc(var(--ui-font-size) + 1px);
+  --text-lg: calc(var(--ui-font-size) + 3px);
+  --space-xs: 4px;
+  --space-sm: 8px;
+  --space-md: 12px;
+  --space-lg: 16px;
+}
+.md-table-wrap { max-width: 100%; overflow-x: auto; }
+.md table { border-collapse: collapse; width: 100%; }
+.md th, .md td { border: 1px solid var(--line, #ffffff25); padding: 6px 10px; text-align: start; }
+.md .code-block { overflow: hidden; border: 1px solid var(--line, #ffffff25); border-radius: 8px; margin: 8px 0; }
+.md .code-toolbar { display: flex; justify-content: space-between; gap: 8px; padding: 6px 10px; font-size: var(--text-xs); }
+.md .code-block pre { margin: 0; padding: 12px; overflow: auto; font-family: var(--mono, monospace); }
+.md .md-task-item { list-style: none; }
+.md .md-task-item > input { margin-right: 6px; }
+.web-image-preview button { border: 1px solid #ffffff30; border-radius: 8px; background: #ffffff12; color: #fff; padding: 6px 12px; cursor: pointer; }
+.web-image-preview button:focus-visible { outline: 2px solid #ffca54; }

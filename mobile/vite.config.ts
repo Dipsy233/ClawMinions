@@ -6,22 +6,23 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const sharedView = fileURLToPath(new URL('../src/shared/view/index.ts', import.meta.url));
 const sharedViewDir = fileURLToPath(new URL('../src/shared/view', import.meta.url));
 const tuiDir = fileURLToPath(new URL('../src/tui', import.meta.url));
-const desktopLibDir = fileURLToPath(new URL('../desktop/src/lib', import.meta.url));
+const sharedWebDir = fileURLToPath(new URL('../src/shared/web', import.meta.url));
 
 export default defineConfig({
   plugins: [react()],
   resolve: {
+    dedupe: ['react', 'react-dom'],
     alias: {
       '@claw-view': sharedView,
       '@claw-tui': tuiDir,
-      '@desktop-lib': desktopLibDir,
+      '@claw-web': sharedWebDir,
     },
   },
   server: {
     host: '127.0.0.1',
     port: 5174,
     strictPort: true,
-    fs: { allow: [root, sharedViewDir, tuiDir, desktopLibDir] },
+    fs: { allow: [root, sharedViewDir, tuiDir, sharedWebDir] },
   },
   build: {
     target: 'es2022',

@@ -5,7 +5,7 @@ for (const width of [820, 1600]) test(`team alternates members in compact comple
   await page.setViewportSize({width,height:800});
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page, {type:'state', state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[{id:'root',name:'验收领队',status:'idle',parentId:null},{id:'alice',name:'甲成员',status:'idle',parentId:'root'},{id:'bob',name:'乙成员',status:'idle',parentId:'root'}]}});
-  if (width === 820) await page.getByRole('button',{name:'展开对话列表',exact:true}).click();
+  if (width === 820) await expect(page.getByRole('button',{name:'展开完整成员栏',exact:true})).toHaveAttribute('aria-pressed','true');
   await page.getByTitle('团队群聊', {exact:true}).click();
   let n=0;
   const event = async (type:string, minionId:string, data:any) => emitFrame(page,{type:'event',event:{type,runId:'qa-original-run',minionId,data}});

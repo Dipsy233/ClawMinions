@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react';
-import { setActiveAvatarPresetOverride } from '@desktop-lib/avatars';
-import { setActiveWordConfigOverride } from '@desktop-lib/format';
-import type { AvatarPreset, UiLanguage, WordStyle } from '@desktop-lib/preferences';
+import { setActiveAvatarPresetOverride } from '@claw-web/lib/avatars';
+import { setActiveWordConfigOverride } from '@claw-web/lib/format';
+import { UI_FONT_SIZES, CODE_FONT_SIZES, type AvatarPreset, type UiLanguage, type WordStyle } from '@claw-web/lib/preferences';
 
 export type FontScale = 'compact' | 'standard' | 'comfortable';
 export type AppearanceMode = 'dark' | 'light' | 'system';
@@ -45,6 +45,7 @@ export interface MobileSettings {
   avatarPreset: AvatarPreset;
   defaultShowTraces: boolean;
   fontScale: FontScale;
+  codeFontScale: FontScale;
   reducedMotion: boolean;
   hapticAlerts: boolean;
   enterToSend: boolean;
@@ -60,6 +61,7 @@ export const DEFAULT_MOBILE_SETTINGS: MobileSettings = {
   avatarPreset: 'kaomoji',
   defaultShowTraces: false,
   fontScale: 'standard',
+  codeFontScale: 'standard',
   reducedMotion: false,
   hapticAlerts: true,
   enterToSend: false,
@@ -108,6 +110,7 @@ export function normalizeMobileSettings(raw: unknown): MobileSettings {
       ? input.defaultShowTraces
       : DEFAULT_MOBILE_SETTINGS.defaultShowTraces,
     fontScale,
+    codeFontScale: VALID_FONT_SCALES.has(input.codeFontScale as FontScale) ? input.codeFontScale as FontScale : 'standard',
     reducedMotion: typeof input.reducedMotion === 'boolean'
       ? input.reducedMotion
       : DEFAULT_MOBILE_SETTINGS.reducedMotion,
@@ -177,6 +180,8 @@ export function applyMobileSettingsToDocument(settings: MobileSettings): void {
   if (settings.theme === 'yellow') delete root.dataset.theme;
   else root.dataset.theme = settings.theme;
   root.dataset.fontScale = settings.fontScale;
+  root.style.setProperty('--ui-font-size', `${UI_FONT_SIZES[settings.fontScale]}px`);
+  root.style.setProperty('--code-font-size', `${CODE_FONT_SIZES[settings.codeFontScale]}px`);
   root.dataset.wordStyle = settings.wordStyle;
   root.dataset.lang = settings.language;
   root.dataset.motion = settings.reducedMotion ? 'reduced' : 'full';

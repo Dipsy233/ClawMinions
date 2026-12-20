@@ -325,9 +325,10 @@ class DesktopTransport {
     });
   }
 
-  replyQuestion(answer: string, runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[] }) {
+  replyQuestion(answer: string, runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[]; expectedQuestion?: { text: string; at: number } }) {
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('replyQuestion', {
       answer,
+      ...(options?.expectedQuestion ? { expectedQuestion: options.expectedQuestion } : {}),
       ...(runId ? { runId } : {}),
       ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams(options),
@@ -392,11 +393,24 @@ class DesktopTransport {
     });
   }
 
-  readAttachmentDataUrl(idOrUri: string, options?: SessionRoutingOptions) {
-    return this.rpc<{ mime: string; sha256: string; bytes: number; name?: string; dataUrl: string }>('attachment.read', {
-      idOrUri,
-      ...routingParams(options),
+  async stageAttachmentBlob(blob: Blob, options?: SessionRoutingOptions & { name?: string }) {
+    const media = await this.rpc<{ origin: string; token: string }>('attachment.openMedia', routingParams(options));
+    const url = new URL('/image', media.origin);
+    if (options?.name) url.searchParams.set('name', options.name);
+    const response = await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${media.token}` }, body: blob });
+    if (!response.ok) throw new Error(`Image upload failed (${response.status})`);
+    return await response.json() as AttachmentRef;
+  }
+
+  async readAttachmentBlob(idOrUri: string, options?: SessionRoutingOptions): Promise<Blob> {
+    const media = await this.rpc<{ origin: string; token: string; uri: string }>('attachment.read', {
+      idOrUri, ...routingParams(options),
     });
+    const url = new URL('/image', media.origin);
+    url.searchParams.set('uri', media.uri);
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${media.token}` } });
+    if (!response.ok) throw new Error(`Image preview failed (${response.status})`);
+    return response.blob();
   }
 
   stopRun(reason?: string, runId?: string, options?: SessionRoutingOptions) {
@@ -590,9 +604,11 @@ class DesktopTransport {
     });
   }
 
-  getFileDiff(path: string, options?: SessionRoutingOptions) {
+  getFileDiff(path: string, options?: SessionRoutingOptions & { offset?: number; limit?: number }) {
     return this.rpc<FileDiffPayload>('getFileDiff', {
       path,
+      offset: options?.offset,
+      limit: options?.limit,
       ...routingParams(options),
     });
   }

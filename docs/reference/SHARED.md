@@ -1,6 +1,6 @@
 # 共享层（`src/shared/`）参考
 
-`src/shared/` 是**跨模块复用的零副作用工具与前端无关数据层**。它既不属于内核（`src/core/` 只做调度与授权），也不属于任何单一前端，是 `config` / `adapters` / `tui` / `desktop` 共同依赖的最小公共底座。
+`src/shared/` 是跨模块复用的零副作用工具与数据层；其中 `src/shared/view/` 提供前端无关的 `RunView`，`src/shared/web/` 提供 Desktop 与 Mobile 共用的纯 Web 组件、投影和偏好工具。
 
 实现：[`src/shared/`](../../src/shared/view/index.ts)，视图层公开入口 [`src/shared/view/index.ts`](../../src/shared/view/index.ts)。
 
@@ -13,13 +13,14 @@
 现在边界是单向的：
 
 ```text
-src/core/  →  src/shared/  →  src/tui/  →  src/cli/
-                            ↘  desktop/ & mobile/（经 @claw-view 别名）
+src/core/ → src/shared/view/ → src/tui/ → src/cli/
+                    ↘ src/shared/web/ → desktop/ & mobile/
 ```
 
 - `src/shared/` **禁止**导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`；`src/shared/view/` 100% 零跨层外部导入（`jsonc.ts` 仅对 `core/types` 做纯类型导入，无运行时副作用）。
-- `src/shared/view/` **禁止**出现终端转义码、DOM、`process.stdout` 或任何渲染逻辑。
-- 前端只允许从 `src/shared/view/index.ts` 这一个 barrel 导入，不得引用 `src/shared/view/*` 深路径。
+- `src/shared/view/` 禁止出现终端转义码、DOM、`process.stdout` 或任何渲染逻辑。
+- `src/shared/web/` 只放纯前端模块；平台能力通过调用方注入的 props/transport 提供，不导入 Tauri 或 Capacitor API。
+- `desktop/` 与 `mobile/` 可从 `@claw-web` 导入 Markdown/GFM、图标、头像、房间投影、交付证据、模型草稿、偏好格式化、图片缩放和错误边界等共用模块。
 
 ---
 
@@ -45,7 +46,12 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 区分 DFS 当前路径和已完成节点，汇聚 DAG 不算环，TUI 仅重导出共享实现 |
 | [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/shared/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
-| [`view/store.ts`](../../src/shared/view/store.ts) | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
+| `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
+| `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx` | Desktop/Mobile 共用的安全 GFM、图标和头像组件 |
+| `web/lib/chatModel.ts`、`format.ts`、`avatars.ts` | 房间/消息投影、文案派生与头像偏好 |
+| `web/lib/modelDraft.ts`、`mobileModelDraft.ts` | 模型配置文档与移动端编辑草稿的纯转换 |
+| `web/components/DeliveryEvidence.tsx`、`ErrorBoundary.tsx` | 共用交付证据卡和渲染错误边界 |
+| `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |
 
 ---
 
@@ -55,7 +61,8 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | :--- | :--- |
 | `src/config/`、`src/adapters/snapshot/` | 直接导入 `jsonc` / `workspace-paths` / `run-locator` |
 | `src/tui/` | 通过 `../shared/view/index.js` 导入视图层；`src/tui/index.ts` 保留同名 re-export 以兼容既有 SDK 消费者 |
-| `desktop/` / `mobile/` | 通过 `@claw-view` 别名（各自 `tsconfig.json` 与 `vite.config.ts` 均指向 `src/shared/view/index.ts`） |
+| `desktop/` / `mobile/` | `@claw-view` 指向 `src/shared/view/index.ts`；`@claw-web` 指向 `src/shared/web/` |
+| `src/shared/web/` | React 与 Web API 依赖由根开发依赖提供，Desktop/Mobile 构建均从源码打包；不生成独立运行时包 |
 
 **验证边界是否被破坏**：
 

@@ -25,6 +25,7 @@ test('mobile settings normalize invalid input and persist cleanly', () => {
     avatarPreset: 'claw' as const,
     defaultShowTraces: true,
     fontScale: 'comfortable' as const,
+    codeFontScale: 'compact' as const,
     reducedMotion: true,
     hapticAlerts: false,
     enterToSend: true,

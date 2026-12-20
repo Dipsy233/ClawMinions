@@ -313,15 +313,7 @@ const ChatBubbleImpl = function ChatBubble({
                   </div>
                 )
               )}
-              {children ?? (
-                bodyText ? (
-                  isUser && !userRich ? (
-                    <div className="chat-plain">{bodyText}</div>
-                  ) : (
-                    <MarkdownText text={bodyText} streaming={streamingDraft} />
-                  )
-                ) : null
-              )}
+              {children ?? (bodyText ? <MarkdownText text={bodyText} streaming={streamingDraft} /> : null)}
               {streamingDraft && <span className="trace-cursor" aria-hidden="true" />}
               {attachments && attachments.length > 0 && (
                 <DesktopAttachmentCards attachments={attachments} routing={attachmentRouting} />

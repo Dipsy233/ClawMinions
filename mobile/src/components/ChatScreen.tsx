@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type MemberStatus, type RunView, rootId } from '@claw-view';
-import { resolveMemberVisual } from '@desktop-lib/avatars';
+import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   buildRoomFeed,
   formatOutgoingReplyQuote,
   isIncomingChatItem,
   resolveDefaultDmTarget,
   resolveRoomMemberId,
-} from '@desktop-lib/chatModel';
-import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@desktop-lib/format';
-import { prepareImageForUpload } from '@desktop-lib/imageResize';
-import { ScrollFollowState } from '@desktop-lib/scrollFollow';
+} from '@claw-web/lib/chatModel';
+import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@claw-web/lib/format';
+import { prepareImageForUpload } from '@claw-web/lib/imageResize';
+import { ScrollFollowState } from '@claw-web/lib/scrollFollow';
 import { buildMobileDraftKey, releaseMobileAttachment, updateMobileDraft, useMobileDrafts } from '../lib/mobileDrafts';
 import { useMobileSettings } from '../lib/settings';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../types/lan';

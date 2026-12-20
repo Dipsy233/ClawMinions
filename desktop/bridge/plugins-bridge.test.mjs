@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { build } from 'esbuild';
+import { build } from '../tests/helpers/bundle.mjs';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createLanProjector } from './lan-projector.mjs';

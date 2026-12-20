@@ -1,20 +1,20 @@
 import { useMemo, useState } from 'react';
 import { type MemberStatus, type RunView, rootId } from '@claw-view';
-import { resolveMemberVisual } from '@desktop-lib/avatars';
+import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   countRoomUnread,
   dedupeViewItems,
   formatRoomPreviewLine,
   getAskerMemberRoomId,
   getRoomLastPreview,
-} from '@desktop-lib/chatModel';
+} from '@claw-web/lib/chatModel';
 import {
   actorLabel,
   memberStatusText,
   resolveMemberTone,
   uiTerm,
   type SemanticMemberTone,
-} from '@desktop-lib/format';
+} from '@claw-web/lib/format';
 import { buildMobileDraftKey, useMobileDrafts } from '../lib/mobileDrafts';
 import { useMobileSettings } from '../lib/settings';
 import { Avatar, type AvatarProps } from './Avatar';

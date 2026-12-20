@@ -7,7 +7,7 @@ import {
   type ReplyQuoteRef,
 } from '../lib/chatModel';
 import type { TouchedFileEntry } from '../lib/format';
-import { formatAttachmentBytes, prepareImageForUpload, uint8ToBase64 } from '../lib/imageResize';
+import { formatAttachmentBytes, prepareImageForUpload } from '../lib/imageResize';
 import { buildSlashSuggestions, type SlashSuggestion, type SlashSuggestionContext } from '../lib/slashCommands';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../lib/transport';
 import type { AttachmentRef, StagedDraftAttachment } from '../types/bridge';
@@ -96,14 +96,13 @@ export async function stageDesktopImageBlobs(
   const out: StagedDraftAttachment[] = [];
   for (const item of blobs) {
     const prepared = await prepareImageForUpload(item.blob, { name: item.name });
-    const base64 = uint8ToBase64(prepared.bytes);
-    const previewUrl = `data:${prepared.mime};base64,${base64}`;
+    const previewUrl = URL.createObjectURL(prepared.blob);
     if (isTauriRuntime()) {
-      const staged = await transport.stageAttachmentBytes(base64, {
+      const staged = await transport.stageAttachmentBlob(prepared.blob, {
         ...routing,
         name: prepared.name,
       });
-      rememberDesktopAttachmentPreview(staged.uri, previewUrl, routing?.workspaceKey);
+      rememberDesktopAttachmentPreview(staged.uri, prepared.blob, routing?.workspaceKey);
       out.push({ ...staged, previewUrl });
     } else {
       const demoId = `demo-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.png`;
@@ -133,9 +132,9 @@ export async function stageDesktopImagePaths(
     const staged = await transport.stageAttachmentPath(filePath, routing);
     let previewUrl = '';
     try {
-      const loaded = await transport.readAttachmentDataUrl(staged.uri, routing);
-      previewUrl = loaded.dataUrl;
-      rememberDesktopAttachmentPreview(staged.uri, previewUrl, routing?.workspaceKey);
+      const loaded = await transport.readAttachmentBlob(staged.uri, routing);
+      previewUrl = URL.createObjectURL(loaded);
+      rememberDesktopAttachmentPreview(staged.uri, loaded, routing?.workspaceKey);
     } catch {
       /* optional preview */
     }
@@ -298,6 +297,8 @@ export function ChatComposer({
 
   function removeAttachment(idx: number) {
     const cur = draftRef.current ?? { text: '' };
+    const removed = cur.attachments?.[idx];
+    if (removed?.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(removed.previewUrl);
     const next = (cur.attachments ?? []).filter((_, i) => i !== idx);
     onDraft({ ...cur, attachments: next.length ? next : undefined });
   }
@@ -540,6 +541,7 @@ export function ChatComposer({
         await onCommand(trimmed);
       } else if (await onSend(outgoingText, parsed.targetId ?? target, stripPreviewFields(attachments))) {
         setLongPasteNotice(null);
+        for (const att of attachments) if (att.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
         onDraft({
           text: '',
           targetId: resetDirectedTargetAfterSend ? undefined : draft?.targetId,

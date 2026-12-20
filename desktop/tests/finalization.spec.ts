@@ -5,6 +5,13 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { mockBridge, activateMockRun, emitFrame } from './mockBridge';
 
+async function mockBinaryDesktopMedia(page: Page) {
+  await page.route('**/image?uri=**', async route => {
+    const dataUrl = await page.evaluate(() => (window as any).__qa.mediaImage as string);
+    await route.fulfill({ status: 200, contentType: 'image/png', body: Buffer.from(dataUrl.split(',')[1]!, 'base64') });
+  });
+}
+
 async function expectViewportPreview(page: Page, selector: string, bodySelector: string) {
   await expect.poll(() => page.locator(selector).evaluate((overlay, bodySelector) => {
     const body = overlay.querySelector<HTMLElement>(bodySelector)!;
@@ -32,13 +39,15 @@ test('desktop renders GFM, quoted replies and dimensioned image previews', async
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await mockBinaryDesktopMedia(page);
   await page.evaluate(() => {
     const canvas = document.createElement('canvas');
     canvas.width = 640; canvas.height = 360;
     const context = canvas.getContext('2d')!;
     context.fillStyle = '#25344c'; context.fillRect(0, 0, 640, 360);
     context.fillStyle = '#ffca54'; context.font = '32px sans-serif'; context.fillText('Attachment integration', 40, 190);
-    (window as any).__qa.rpcResults['attachment.read'] = { dataUrl: canvas.toDataURL('image/png') };
+    (window as any).__qa.mediaImage = canvas.toDataURL('image/png');
+    (window as any).__qa.rpcResults['attachment.read'] = { origin: location.origin, token: 'test-media', uri: 'image.png', mime: 'image/png' };
   });
   await emitFrame(page, { type: 'event', event: { type: 'mailbox.send', runId: 'qa-original-run', minionId: 'root', data: {
     to: 'user', content: '| Item | State |\n| --- | --- |\n| Image UI | Ready |\n\n- [x] Screenshot ready',
@@ -62,6 +71,7 @@ test('desktop renders GFM, quoted replies and dimensioned image previews', async
 
 test('desktop image preview escapes chat clipping and fits large landscape and portrait images on resize', async ({ page }, info) => {
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await mockBinaryDesktopMedia(page);
   for (const [index, [width, height]] of [[1800, 900], [900, 1800]].entries()) {
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.evaluate(({ width, height }) => {
@@ -69,7 +79,8 @@ test('desktop image preview escapes chat clipping and fits large landscape and p
       canvas.width = width!; canvas.height = height!;
       const context = canvas.getContext('2d')!;
       context.fillStyle = '#3c82d6'; context.fillRect(0, 0, canvas.width, canvas.height);
-      (window as any).__qa.rpcResults['attachment.read'] = { dataUrl: canvas.toDataURL('image/png') };
+      (window as any).__qa.mediaImage = canvas.toDataURL('image/png');
+      (window as any).__qa.rpcResults['attachment.read'] = { origin: location.origin, token: 'test-media', uri: 'image.png', mime: 'image/png' };
       // Model the containment introduced by chat history and message entrance animations.
       const feed = document.querySelector<HTMLElement>('#feed')!;
       feed.style.transform = 'translateZ(0)';

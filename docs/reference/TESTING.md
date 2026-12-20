@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **252 项**（34 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **47 项**桌面桥接与组件独立回归（11 个测试文件）+ **28 项**移动端单测（7 个测试文件）+ **27 项**Playwright E2E 回归（10 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **252 项**（34 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **55 项**桌面桥接与组件独立回归 + **28 项**移动端单测 + **27 项**Playwright E2E 回归（含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -47,7 +47,7 @@
 | [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
 | [`mobile/src/lib/finalization.test.ts`](../../mobile/src/lib/finalization.test.ts) | 3 | 真实 LAN 配置投影→表单→保存合并的高级参数保真；共享/TUI 等待链 DAG 与真环；跨电脑/工作区的完整草稿隔离与 Blob URL 释放 |
 | [`desktop/tests/finalization.spec.ts`](../../desktop/tests/finalization.spec.ts) | 3 | Chromium 桌面 GFM/引用/图片预览；大横图/竖图在聊天容器带 transform/contain 时仍覆盖窗口，调整窗口后等比完整显示、缩放复位；真实 LAN 网页配对、移动房间草稿保持、图片上传/内容引用发送/鉴权拉取；切房前后和发送后均断言图片解码成功，发送后草稿 Blob URL 释放；移动横竖屏及四边安全区下的多图预览适配。生成截图交由人工视觉确认，不以 DOM 通过替代观感验收 |
-| [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 3 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截 |
+| [`desktop/bridge/web-finalization.test.mjs`](../../desktop/bridge/web-finalization.test.mjs) | 7 | 增量投影和快照缓存失效、桌面/移动共用安全 GFM、完整流式草稿、桌面二进制媒体通道、完整 Diff 分页、多端问题回答 claim 并发门禁及模型配置合并 |
 | [`desktop/bridge/context-display.test.mjs`](../../desktop/bridge/context-display.test.mjs) | 3 | 真实事件与组件上下文占用显示、有窗口占比、缺窗口显示 token、模型窗口隔离 |
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 1 | 交付证据卡只引用真实 test 命令退出码并保留失败输出 |
 | [`desktop/bridge/model-profile-add.test.mjs`](../../desktop/bridge/model-profile-add.test.mjs) | 3 | 已保存配置列表添加按钮位置、空列表入口与 DESKTOP 文档一致性 |
@@ -57,16 +57,16 @@
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
 | [`desktop/bridge/multi-workspace-host.test.mjs`](../../desktop/bridge/multi-workspace-host.test.mjs) | 5 | 长期 Host + 多工作区端到端验收：待机登记历史工作区、PC 切工作区保活 Host/LAN/SSE、PC 与手机跨工作区并行操作、跨工作区同名 `runId` 全链路隔离与 LAN 安全边界拦截 |
 | [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs) | 7 | 插件 `configDraft` 7 字段校验往返与 JSON 格式化、`ExtensionsModal` SSR（含 `modelFetch` 钩子）、`extensions.css` 级联顺序防回归、LAN 投影脱敏（含代理凭据 URL）与敏感 RPC 403 拦截、桌面桥接路由及真实 `dist/` SDK 脚手架/配置/命令/开关端到端 |
+| [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 3 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截 |
+
 ---
 
 ## 2. 本地验证命令
-
-```powershell
 npm run check                                           # tsc 类型检查（src/）+ 252 项测试
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）
-node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 47 项回归
+node --test desktop/bridge/*.test.mjs                   # Desktop 桥接与组件 55 项回归
 npm --prefix mobile test                                # 移动端 28 项单测回归
 npm --prefix desktop run test:e2e                       # 27 项 Chromium 回归，含 LAN 移动网页
 ```

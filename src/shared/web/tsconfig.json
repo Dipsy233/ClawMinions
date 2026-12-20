@@ -1,0 +1,19 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "baseUrl": ".",
+    "paths": {
+      "@claw-view": ["../view/index.ts"],
+      "@claw-web/*": ["./*"],
+      "@claw-tui/*": ["../../tui/*"]
+    }
+  },
+  "include": ["lib", "components"]
+}

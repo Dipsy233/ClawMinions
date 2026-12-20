@@ -89,7 +89,8 @@ export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = 
   if (!oldDoc || typeof oldDoc !== 'object' || Array.isArray(oldDoc)) return nextProfile;
   const keepKey = options.keepExistingApiKey === true;
 
-  for (const key of PRESERVED_PROFILE_TOP_KEYS) {
+  for (const key of Object.keys(oldDoc)) {
+    if (['name', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'defaultModel', 'models'].includes(key)) continue;
     if (nextProfile[key] === undefined && oldDoc[key] !== undefined) {
       nextProfile[key] = structuredClone(oldDoc[key]);
     }
@@ -104,7 +105,8 @@ export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = 
       const prevEntry = oldDoc.models[alias];
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       if (!prevEntry || typeof prevEntry !== 'object' || Array.isArray(prevEntry)) continue;
-      for (const key of PRESERVED_PROFILE_ALIAS_KEYS) {
+      for (const key of Object.keys(prevEntry)) {
+        if (['model', 'apiKey', 'hasApiKey'].includes(key)) continue;
         if (key === 'apiKeyEnv' && (entry.apiKey || entry.apiKeyEnv)) continue;
         if (entry[key] === undefined && prevEntry[key] !== undefined) {
           entry[key] = structuredClone(prevEntry[key]);

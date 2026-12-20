@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react';
-import type { ReplyQuoteRef } from '@desktop-lib/chatModel';
+import type { ReplyQuoteRef } from '@claw-web/lib/chatModel';
 import type { MobileDraftAttachment } from '../types/lan';
 
 const DRAFT_STORAGE_KEY = 'clawminions.mobile.drafts.v2';

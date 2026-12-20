@@ -107,6 +107,7 @@ export function handleModelStart(ctx: ReduceContext): void {
   m.queuePosition = undefined;
   m.liveThink = undefined;
   m.liveText = undefined;
+  m.liveDraft = undefined;
   m.liveTool = undefined;
   if (m.status !== 'running') {
     m.status = 'running';
@@ -141,8 +142,8 @@ export function handleModelDelta(ctx: ReduceContext): void {
     const line = latestNonEmptyLine(item.text);
     if (line) m.liveThink = line;
   } else if (d.kind === 'text') {
-    const combined = `${m.liveText ?? ''}${deltaText}`.slice(-600);
-    const line = latestNonEmptyLine(combined);
+    m.liveDraft = `${m.liveDraft ?? ''}${deltaText}`;
+    const line = latestNonEmptyLine(m.liveDraft.slice(-600));
     if (line) m.liveText = line;
   } else if (d.kind === 'tool') {
     const combined = `${m.liveTool ?? ''}${deltaText}`.replace(/\s+/g, ' ').trim();
@@ -166,6 +167,7 @@ export function handleModelCompleteModelError(ctx: ReduceContext): void {
   m.queuePosition = undefined;
   m.liveThink = undefined;
   m.liveText = undefined;
+  m.liveDraft = undefined;
   m.liveTool = undefined;
   const existingThink = findCallItem('think', reqId);
   if (existingThink) {

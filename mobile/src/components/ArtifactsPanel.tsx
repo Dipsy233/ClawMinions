@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RunView } from '@claw-view';
-import { actorLabel } from '@desktop-lib/format';
+import { actorLabel } from '@claw-web/lib/format';
 import type { ArtifactDiffPayload, ArtifactPreview } from '../types/lan';
 import { Icon } from './Icons';
 

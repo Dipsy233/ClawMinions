@@ -128,6 +128,19 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
 
           <div className="settings-row is-column">
             <div className="settings-copy">
+              <strong>代码字号</strong>
+              <small>独立调整代码与 Diff，不放大界面布局</small>
+            </div>
+            <div className="settings-seg" role="radiogroup" aria-label="代码字号">
+              {FONT_OPTIONS.map(opt => <button key={opt.value} type="button" role="radio"
+                aria-checked={settings.codeFontScale === opt.value}
+                className={`settings-seg-btn ${settings.codeFontScale === opt.value ? 'is-on' : ''}`}
+                onClick={() => onUpdate({ codeFontScale: opt.value })}>{opt.label}</button>)}
+            </div>
+          </div>
+          <div className="settings-divider" />
+          <div className="settings-row is-column">
+            <div className="settings-copy">
               <strong>字体大小</strong>
               <small>实时调整消息正文与界面阅读密度</small>
             </div>

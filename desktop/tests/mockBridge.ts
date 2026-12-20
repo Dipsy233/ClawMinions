@@ -55,9 +55,9 @@ export async function mockBridge(page: Page) {
   });
 }
 export async function activateMockRun(page: Page) {
-  await page.getByRole('button', { name: /历史运行/ }).click();
-  const runs = page.getByRole('dialog', { name: '历史运行 (/resume)' });
-  await runs.getByRole('button', { name: /qa-original-run/ }).click();
+  await page.locator('.nav-dock').getByRole('button', { name: '历史会话与工作区', exact: true }).click();
+  const runs = page.getByRole('complementary', { name: '历史会话', exact: true });
+  await runs.locator('.ws-run').filter({ hasText: '离线验收任务' }).click();
   await page.getByRole('banner').getByText('离线验收任务').waitFor({ state: 'visible' });
 }
 export async function emitFrame(page: Page, frame: unknown) { await page.evaluate(frame => (window as any).__qa.frame(frame), frame); }

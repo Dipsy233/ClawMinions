@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
-import { build } from 'esbuild';
+import { build } from '../tests/helpers/bundle.mjs';
 import { createLanServer } from './lan/index.mjs';
 
 const require = createRequire(import.meta.url);

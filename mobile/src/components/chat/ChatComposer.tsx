@@ -1,8 +1,8 @@
 import { useRef, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
-import type { ReplyQuoteRef } from '@desktop-lib/chatModel';
-import { actorLabel, extractQuestionChoices, memberStatusText } from '@desktop-lib/format';
-import { formatAttachmentBytes } from '@desktop-lib/imageResize';
+import type { ReplyQuoteRef } from '@claw-web/lib/chatModel';
+import { actorLabel, extractQuestionChoices, memberStatusText } from '@claw-web/lib/format';
+import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import type { MobileDraftAttachment } from '../../types/lan';
 import { Icon } from '../Icons';
 import type { ChatRoomId } from '../MemberListScreen';

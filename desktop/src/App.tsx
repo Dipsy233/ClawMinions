@@ -4,6 +4,8 @@ import { TopBar } from './components/TopBar';
 import { CommandPalette, type CommandPaletteMemberItem } from './components/CommandPalette';
 import { ScopedErrorBoundary } from './components/ErrorBoundary';
 import { PaneGrip } from './components/PaneGrip';
+import { WorkspaceSessionContext, useWorkspaceSessionState } from './hooks/WorkspaceSessionContext';
+import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
 import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
 import { useDemoPlayback } from './hooks/useDemoPlayback';
 import { useBridgeFrames } from './hooks/useBridgeFrames';
@@ -55,8 +57,6 @@ import type {
   UpdateCheckResult,
 } from './types/bridge';
 
-const NARROW_WINDOW = '(max-width: 1099px)';
-const COMPACT_WINDOW = '(max-width: 1399px)';
 const ONBOARDING_KEY = 'clawminions.desktop.onboardingDismissed';
 
 const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
@@ -73,8 +73,9 @@ export function App() {
   // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
   const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
 
-  // History is opened on demand so it never takes space away from the conversation.
-  const [sessionsOpen, setSessionsOpen] = useState(false);
+  const { narrow, miniRail, railVisible, railOpen, setRailOpen, panelOpen, setPanelOpen,
+    sessionsOpen, setSessionsOpen, drawerTab, setDrawerTab, palette, setPalette,
+    paneTrigger, rememberPaneTrigger, closePanes, toggleRail } = useWorkbenchLayout();
   const [onboarding, setOnboarding] = useState(() => {
     try { return localStorage.getItem(ONBOARDING_KEY) !== 'true'; } catch { return true; }
   });
@@ -82,38 +83,18 @@ export function App() {
     setOnboarding(false);
     try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch { /* storage unavailable */ }
   };
-  const paneTrigger = useRef<HTMLElement | null>(null);
-  const rememberPaneTrigger = () => { paneTrigger.current = document.activeElement as HTMLElement | null; };
-  const closePanes = () => {
-    setPanelOpen(false); setRailOpen(false);
-    paneTrigger.current?.focus();
-  };
-  const [railOpen, setRailOpen] = useState(() => !window.matchMedia(NARROW_WINDOW).matches);
-  const [palette, setPalette] = useState<'commands' | 'sessions' | null>(null);
   const [fileSearch, setFileSearch] = useState<{ path: string } | null>(null);
-  const [panelOpen, setPanelOpen] = useState(false);
-  const [narrow, setNarrow] = useState(() => window.matchMedia(NARROW_WINDOW).matches);
-  const railVisible = railOpen && !(narrow && panelOpen);
-
-  useEffect(() => {
-    const query = window.matchMedia(NARROW_WINDOW);
-    const compact = window.matchMedia(COMPACT_WINDOW);
-    const updateWidth = () => { setNarrow(query.matches); setRailOpen(!query.matches); };
-    const updateDrawer = () => { if (compact.matches) setPanelOpen(false); };
-    query.addEventListener('change', updateWidth);
-    compact.addEventListener('change', updateDrawer);
-    return () => { query.removeEventListener('change', updateWidth); compact.removeEventListener('change', updateDrawer); };
+  const [room, setRoomState] = useState<string>('dm');
+  const setRoom = useCallback((next: React.SetStateAction<string>) => {
+    if (next === 'ledger') { setDrawerTab('trace'); setPanelOpen(true); return; }
+    setRoomState(next);
   }, []);
-
-  const toggleRail = () => {
-    rememberPaneTrigger();
-    if (narrow && panelOpen) setPanelOpen(false);
-    setRailOpen(!railVisible);
-  };
-  const [drawerTab, setDrawerTab] = useState<DrawerTab>('diff');
-  const [room, setRoom] = useState<string>('dm');
   const [windowMaximized, setWindowMaximized] = useState(false);
-  const [modal, setModal] = useState<ModalKind>(null);
+  const [modal, setModalState] = useState<ModalKind>(null);
+  const setModal = useCallback((next: ModalKind) => {
+    if (next === 'runs') { setSessionsOpen(true); return; }
+    setModalState(next);
+  }, []);
   const [extensionsTab, setExtensionsTab] = useState<ExtensionsTab>('plugins');
   const openExtensions = useCallback((nextTab: ExtensionsTab = 'plugins') => {
     setExtensionsTab(nextTab);
@@ -138,26 +119,9 @@ export function App() {
   const bridgeConnected = !tauriAvailable || isBridgeReady(bridgePhase);
   const bridgeError = bridgePhase.kind === 'error' ? bridgePhase.message : null;
   const [switchingSession, setSwitchingSession] = useState(false);
-  const [activeRunId, setActiveRunId] = useState('');
-  const activeRunIdRef = useRef('');
-  const [activeSessionKey, setActiveSessionKey] = useState('');
-  const activeSessionKeyRef = useRef('');
-  const [activeWorkspaceKey, setActiveWorkspaceKey] = useState('');
-  const activeWorkspaceKeyRef = useRef('');
-  const setFocusedSession = useCallback((nextRunId: string, nextSessionKey = '') => {
-    const runId = nextRunId.trim();
-    const sessionKey = nextSessionKey.trim();
-    activeRunIdRef.current = runId;
-    setActiveRunId(runId);
-    activeSessionKeyRef.current = sessionKey;
-    setActiveSessionKey(sessionKey);
-  }, []);
-  const setFocusedWorkspaceKey = useCallback((nextWorkspaceKey: string) => {
-    const wsKey = nextWorkspaceKey.trim();
-    activeWorkspaceKeyRef.current = wsKey;
-    setActiveWorkspaceKey(wsKey);
-  }, []);
-  const snapshotLoadSeqRef = useRef(0);
+  const session = useWorkspaceSessionState();
+  const { activeRunId, activeSessionKey, activeWorkspaceKey, activeRunIdRef, activeSessionKeyRef,
+    activeWorkspaceKeyRef, snapshotLoadSeqRef, setFocusedSession, setFocusedWorkspaceKey } = session;
   const [appVersion, setAppVersion] = useState(DESKTOP_APP_VERSION);
   const [repoUrl, setRepoUrl] = useState(GITHUB_REPO_URL);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
@@ -194,6 +158,8 @@ export function App() {
     selectedFilePath,
     fileDiff,
     fileDiffLoading,
+    diffMoreLoading,
+    loadMoreDiff,
     previewFile,
     previewLoading,
     previewError,
@@ -763,6 +729,7 @@ export function App() {
   const hasPendingAsk = mode === 'demo' ? demoStep === 3 : view.status === 'waiting' && Boolean(view.question);
 
   return (
+    <WorkspaceSessionContext.Provider value={session}>
     <div
       className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railVisible ? '' : 'slim'} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
       onPointerDownCapture={(event) => {
@@ -834,7 +801,7 @@ export function App() {
         <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
       </div>}
       <main className="workspace-grid">
-        {narrow && (railVisible || panelOpen) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
+        {narrow && !miniRail && (railVisible || panelOpen) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
         <SessionRail
           mode={mode}
           view={view}
@@ -862,6 +829,7 @@ export function App() {
         />
 
         <LeftRail
+          compact={miniRail}
           key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
           demoFollowUps={demoFollowUps}
           mode={mode}
@@ -879,7 +847,7 @@ export function App() {
           demoOpted={demoOpted}
           demoFileIdx={demoFileIdx}
           active={active}
-          onSelectRoom={id => { setRoom(id); if (narrow) setRailOpen(false); }}
+          onSelectRoom={id => { setRoom(id); if (narrow && !miniRail) setRailOpen(false); }}
           onSelectLiveFile={handleOpenLiveFile}
           onSelectDemoFile={handleOpenDemoFile}
           onStopMinion={tauriAvailable && !disconnected ? handleStopMinion : undefined}
@@ -967,6 +935,8 @@ export function App() {
           selectedFilePath={selectedFilePath}
           fileDiff={fileDiff}
           fileDiffLoading={fileDiffLoading}
+          diffMoreLoading={diffMoreLoading}
+          onLoadMoreDiff={() => void loadMoreDiff()}
           previewFile={previewFile}
           previewLoading={previewLoading}
           previewError={previewError}
@@ -1144,6 +1114,7 @@ export function App() {
         onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
     </div>
+    </WorkspaceSessionContext.Provider>
   );
 }
 

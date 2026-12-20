@@ -5,12 +5,12 @@ import { formatAttachmentBytes } from '../lib/imageResize';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../lib/transport';
 import { Icon } from './Icons';
 
-const previewCache = new Map<string, string>();
+const previewCache = new Map<string, Blob>();
 const MAX_PREVIEW_CACHE = 48;
 
-function cachePreview(key: string, url: string) {
+function cachePreview(key: string, blob: Blob) {
   if (previewCache.has(key)) previewCache.delete(key);
-  previewCache.set(key, url);
+  previewCache.set(key, blob);
   while (previewCache.size > MAX_PREVIEW_CACHE) {
     const first = previewCache.keys().next().value;
     if (first === undefined) break;
@@ -18,49 +18,42 @@ function cachePreview(key: string, url: string) {
   }
 }
 
-export function rememberDesktopAttachmentPreview(uriOrId: string, url: string, workspaceKey?: string | null) {
-  if (!uriOrId || !url) return;
-  const key = `${workspaceKey || 'default'}:${uriOrId}`;
-  cachePreview(key, url);
+export function rememberDesktopAttachmentPreview(uriOrId: string, blob: Blob, workspaceKey?: string | null) {
+  if (!uriOrId) return;
+  cachePreview(`${workspaceKey || 'default'}:${uriOrId}`, blob);
 }
 
 function useDesktopAttachmentUrl(att: AttachmentView, routing?: SessionRoutingOptions) {
   const cacheKey = `${routing?.workspaceKey || routing?.sessionKey || 'default'}:${att.uri}`;
-  const [url, setUrl] = useState<string>(() => previewCache.get(cacheKey) ?? '');
+  const [url, setUrl] = useState('');
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const cached = previewCache.get(cacheKey);
-    if (cached) {
-      setUrl(cached);
-      setFailed(false);
-      return;
-    }
-    if (!isTauriRuntime()) return;
     let cancelled = false;
+    let ownedUrl = '';
+    setUrl('');
     setFailed(false);
     void (async () => {
       try {
-        const res = await transport.readAttachmentDataUrl(att.uri, routing);
-        if (cancelled) return;
-        cachePreview(cacheKey, res.dataUrl);
-        if (att.id && att.id !== att.uri) {
-          cachePreview(`${routing?.workspaceKey || routing?.sessionKey || 'default'}:${att.id}`, res.dataUrl);
-        }
-        setUrl(res.dataUrl);
+        const blob = previewCache.get(cacheKey) ?? (isTauriRuntime() ? await transport.readAttachmentBlob(att.uri, routing) : undefined);
+        if (cancelled || !blob) return;
+        cachePreview(cacheKey, blob);
+        ownedUrl = URL.createObjectURL(blob);
+        setUrl(ownedUrl);
       } catch {
         if (!cancelled) setFailed(true);
       }
     })();
     return () => {
       cancelled = true;
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl);
     };
   }, [att.id, att.uri, cacheKey, routing?.sessionKey, routing?.workspaceKey]);
 
   return { url, failed };
 }
 
-const MIN_ZOOM = 0.5;
+const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 4;
 
 export function AttachmentLightbox({

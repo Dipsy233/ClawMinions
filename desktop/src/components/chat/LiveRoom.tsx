@@ -640,16 +640,10 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         (m.status === 'waiting' && Boolean(m.waitState?.waitingFor.length)))
     : [];
 
-  // Live streaming draft bubble in single-member room (`root` / `member:<id>`) when `m.liveText` is streaming
-  const showStreamingDraft = Boolean(
-    isMemberRoom &&
-    member &&
-    !disconnected &&
-    !searchQuery.trim() &&
-    member.status === 'running' &&
-    member.liveText &&
-    member.liveText.trim(),
-  );
+  const streamingMembers = !disconnected && !searchQuery.trim()
+    ? (isMemberRoom && member ? [member] : inbox ? allMembers.filter(m => m.id === rId || m.contacts?.includes('user')) : [])
+      .filter(m => m.status === 'running' && m.liveDraft?.trim())
+    : [];
 
   const feedbackNode: React.ReactNode = (() => {
     const parts: React.ReactNode[] = [];
@@ -681,7 +675,9 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       );
     }
 
-    if (showStreamingDraft && member?.liveText) {
+    for (const draftingMember of streamingMembers) {
+      const member = draftingMember;
+      const visual = resolveMemberVisual(view, member, member.id === rId);
       const isRootMember = member.id === rId;
       parts.push(
         <ChatBubble
@@ -694,7 +690,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           time={clock.format(member.lastAt || Date.now())}
           badge="输出中"
           roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, isRootMember) : undefined}
-          text={member.liveText}
+          text={member.liveDraft!}
           streamingDraft
         />,
       );

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from '../tests/helpers/bundle.mjs';
 import { createRequire } from 'node:module';
 
 // Bundle the real rail with the same view alias and JSX runtime as Vite.

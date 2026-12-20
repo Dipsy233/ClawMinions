@@ -2,7 +2,6 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { type Member, rootId } from '@claw-view';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
-import { LedgerView } from './LedgerView';
 import { resolveMemberVisual } from '../lib/avatars';
 import { buildRoomFeed, resolveRoomMemberId, type MessageFilter } from '../lib/chatModel';
 import { buildDraftScopeKey, setDraftPreview } from '../lib/draftPreviewStore';
@@ -12,6 +11,8 @@ import { DEMO_CREW } from '../lib/demoData';
 import { buildDemoConversation } from './chat/DemoRoom';
 import { buildLiveConversation } from './chat/LiveRoom';
 import { RoomShell } from './chat/RoomShell';
+import { FrozenFeedChunk, LiveTailChunk } from './chat/FeedChunks';
+import { getActiveWordConfig } from '../lib/format';
 import { type ChatPaneProps, type DemoFollowUp } from './chat/types';
 import { useRoomHistory, type RoomHistory } from '../hooks/useRoomHistory';
 
@@ -38,31 +39,6 @@ export function ChatPane(props: ChatPaneProps) {
     lastSeenRef.current = { scope: scopeStr, byRoom: new Map() };
   }
   const key = JSON.stringify([session, props.room]);
-  if (props.room === 'ledger') {
-    return (
-      <section id="chat">
-        <div className="pane-head">
-          <button className="back-btn" onClick={() => props.onSelectRoom('dm')}>
-            <Icon name="back" /><span>{uiTerm('inbox')}</span>
-          </button>
-          <Avatar kind="ledger" />
-          <span className="name">统计</span>
-          <span className="meta">实时运行指标</span>
-        </div>
-        <div className="scroll" id="feed">
-          <div className="feed-col">
-            <LedgerView
-              mode={props.mode}
-              view={props.view}
-              touchedFiles={props.touchedFiles}
-              demoStep={props.demoStep}
-              active={!props.disconnected && props.view.status === 'running'}
-            />
-          </div>
-        </div>
-      </section>
-    );
-  }
   if (!rooms.has(key)) rooms.set(key, {});
   return (
     <ChatRoom
@@ -338,6 +314,19 @@ function ChatRoom(
         unreadBaseline,
       });
 
+  const historyRender = conversation.renderPage;
+  const firstActive = mode === 'live' ? liveFeedEntries.findIndex(entry => entry.kind === 'item' && entry.item.status === 'running') : -1;
+  const frozenEnd = firstActive < 0 ? liveFeedEntries.length : firstActive;
+  const frozenLast = frozenEnd > 0 ? liveFeedEntries[frozenEnd - 1] : undefined;
+  const frozenStamp = frozenLast?.kind === 'item' ? frozenLast.item : frozenLast?.key;
+  const decoration = JSON.stringify([expandedTraces, getActiveWordConfig(), allMentionOptions.map(member => [member.id, member.label, member.canDirectReply]), pairFilter, searchQuery, typeFilter, unreadBaseline]);
+  const frozenRevision = useMemo(() => ({}), [frozenEnd, frozenStamp, decoration]);
+  if (mode === 'live' && historyRender) {
+    conversation.renderPage = (start, end) => <>
+      <FrozenFeedChunk start={start} end={Math.min(end, frozenEnd)} revision={frozenRevision} decoration={decoration} render={historyRender} />
+      <LiveTailChunk>{end > frozenEnd ? historyRender(Math.max(start, frozenEnd), end) : null}</LiveTailChunk>
+    </>;
+  }
   const filterKey = `${teamMemberFilter}:${tracesEnabled}:${typeFilter}:${pairFilter ? `${pairFilter[0]}-${pairFilter[1]}` : ''}`;
   const history = useRoomHistory(saved, conversation.keys, searchQuery.trim(), filterKey, revision);
   scroll.current = history.scrollToBottom;
@@ -457,6 +446,7 @@ function ChatRoom(
       start={history.start}
       end={history.end}
       onLoadOlder={history.loadOlder}
+      onLoadNewer={history.loadNewer}
       match={history.index}
       onNavigate={history.navigate}
       onJumpToEntry={history.jumpTo}

@@ -6,6 +6,7 @@
  * session/workspace-scoped RPCs route via `bridge.resolveEntry` / `sessionKey` /
  * `workspaceKey` without disturbing the active PC workspace.
  */
+import { createQuestionClaims } from './question-claims.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -49,12 +50,14 @@ export function createBridgeRpcHandler({
   broadcastRunsUpdated,
   broadcastModelsUpdated,
   buildSnapshot,
+  desktopMedia,
   loadRawRunSnapshot,
   getProfileDirs,
   readProfileDoc,
   isWorker = false,
 }) {
   const isHostMode = !isWorker && typeof bridge.resolveEntry === 'function';
+  const claimQuestion = createQuestionClaims(loadRawRunSnapshot);
 
   const extractTargetSpec = (params, remote) => ({
     sessionKey: typeof params?.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined,
@@ -341,7 +344,8 @@ export function createBridgeRpcHandler({
           const attachments = sanitizeAttachmentRefs(params.attachments);
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
-            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target, attachments).catch((err) => emitScopedError(resolved, err));
+            const release = params.expectedQuestion ? await claimQuestion(resolved, params.expectedQuestion) : undefined;
+            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target, attachments).catch((err) => { release?.(); emitScopedError(resolved, err); });
             result = {
               ok: true,
               ...(resolved.runId ? { runId: resolved.runId } : {}),
@@ -488,26 +492,21 @@ export function createBridgeRpcHandler({
           result = info;
           break;
         }
+        case 'attachment.openMedia': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          if (!desktopMedia) throw new Error('Desktop media is unavailable');
+          const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
+          result = await desktopMedia.open(ws);
+          break;
+        }
         case 'attachment.read':
         case 'readAttachment': {
           if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          if (!desktopMedia) throw new Error('Desktop media is unavailable');
           const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
-          const idOrUri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
-          let loaded;
-          if (!isHostMode && typeof bridge.readAttachment === 'function') {
-            loaded = await bridge.readAttachment(idOrUri);
-          } else {
-            const { readWorkspaceAttachmentBytes } = await import('./attachments.mjs');
-            loaded = await readWorkspaceAttachmentBytes(ws, idOrUri);
-          }
-          if (!loaded) throw Object.assign(new Error(`Attachment not found: ${idOrUri}`), { code: 'ATTACHMENT_NOT_FOUND', status: 404 });
-          result = {
-            mime: loaded.mime,
-            sha256: loaded.sha256,
-            bytes: loaded.bytes.length,
-            ...(loaded.name ? { name: loaded.name } : {}),
-            dataUrl: `data:${loaded.mime};base64,${Buffer.from(loaded.bytes).toString('base64')}`,
-          };
+          const uri = String(params.idOrUri ?? params.uri ?? params.id ?? '').trim();
+          const info = await resolveWorkspaceAttachmentFileInfo(ws, uri);
+          result = { ...await desktopMedia.open(ws), uri, mime: info.mime };
           break;
         }
         case 'stop': {
@@ -1122,7 +1121,7 @@ export function createBridgeRpcHandler({
         }
         case 'getFileDiff': {
           const ws = isHostMode ? bridge.resolveEntry(extractTargetSpec(params, remote)).entry.workspace : bridge.workspace;
-          result = await getFileDiff(ws, String(params.path ?? ''));
+          result = await getFileDiff(ws, String(params.path ?? ''), { offset: params.offset, limit: params.limit });
           break;
         }
         case 'readWorkspaceFile': {

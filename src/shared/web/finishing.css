@@ -1,0 +1,16 @@
+/* Cross-end finishing rules. All motion stays bounded and reduced-motion aware. */
+#feed { scrollbar-gutter: stable; }
+.dock-pop[data-state='closed'] { opacity: 0; transform: translateX(-4px) scale(.98); pointer-events: none; transition: opacity 140ms ease, transform 140ms ease; }
+@media (min-width: 640px) and (max-width: 1099px) {
+  .workbench aside.left-rail.is-responsive-mini { position: relative; inset: auto; box-shadow: none; z-index: auto; }
+  .app-shell:not(.slim) .workbench main.workspace-grid:has(> aside.left-rail.is-responsive-mini) { --rail-width: 64px; }
+}
+body { font-size: var(--ui-font-size); }
+:root[data-font-scale] { --base-font-size: var(--ui-font-size); --msg-font-size: var(--ui-font-size); }
+.im-composer textarea, .connect-card input { font-size: 16px; }
+.md pre, .md code, .diff-viewer { font-size: var(--code-font-size); }
+.ephemeral-presence-row { min-width: 0; }
+.presence-summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (prefers-reduced-motion: reduce) {
+  .dock-pop[data-state='closed'] { transition: none; }
+}

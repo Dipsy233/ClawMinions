@@ -54,6 +54,8 @@ export interface WorkDrawerProps {
   selectedFilePath: string;
   fileDiff: FileDiffPayload | null;
   fileDiffLoading: boolean;
+  diffMoreLoading?: boolean;
+  onLoadMoreDiff?: () => void;
   previewFile: WorkspaceFilePayload | null;
   previewLoading: boolean;
   previewError?: string;
@@ -134,6 +136,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
     selectedFilePath,
     fileDiff,
     fileDiffLoading,
+    diffMoreLoading,
+    onLoadMoreDiff,
     previewFile,
     previewLoading,
     previewError,
@@ -758,7 +762,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                       {fileDiff.deletions ??
                         fileDiff.lines.filter((l) => l.startsWith('-') && !l.startsWith('---')).length}
                     </span>
-                    <small>{fileDiff.truncated ? '差异已截断 · 可在预览中查看文件' : '当前 Git 差异'}</small>
+                    <small>{fileDiff.truncated ? `已加载 ${fileDiff.lines.length} / ${fileDiff.totalLines ?? '…'} 行` : '当前 Git 差异'}</small>
                   </div>
                 )}
                 {fileDiff && !fileDiff.isDiff && (
@@ -769,8 +773,12 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 )}
                 <DiffViewer
                   key={fileDiff?.path ?? ''}
+                  path={fileDiff?.path}
                   lines={fileDiff?.lines ?? ['(请选择文件查看差异)']}
                 />
+                {fileDiff?.truncated && onLoadMoreDiff && <button className="pill-btn" disabled={diffMoreLoading} onClick={onLoadMoreDiff}>
+                  {diffMoreLoading ? '正在加载…' : '加载剩余 Hunk（下一批）'}
+                </button>}
               </>
             )}
           </>

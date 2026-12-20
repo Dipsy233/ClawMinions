@@ -1,3 +1,4 @@
+import { ScopedErrorBoundary } from '../ErrorBoundary';
 import React, { useState } from 'react';
 import { Icon } from '../Icons';
 import { isValidHexAccent, readStoredCustomAccent, saveCustomAccent } from '../../lib/theme';
@@ -15,7 +16,10 @@ export interface PluginSlotRendererProps {
  * Safe declarative UI renderer for plugin-contributed cards, quick actions, and theme accents.
  * Never executes arbitrary scripts or raw HTML; all interactions go through validated commands or CSS variables.
  */
-export function PluginSlotRenderer({
+export function PluginSlotRenderer(props: PluginSlotRendererProps) {
+  return <ScopedErrorBoundary scope="插件槽位"><PluginSlotContent {...props} /></ScopedErrorBoundary>;
+}
+function PluginSlotContent({
   contributions,
   compact = false,
   disabled = false,

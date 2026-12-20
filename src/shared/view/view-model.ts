@@ -96,6 +96,8 @@ export interface Member {
   liveThink?: string;
   /** Latest rolling single-line preview while the model is streaming assistant text tokens. */
   liveText?: string;
+  /** Ephemeral full response for GUI live-tail previews; never serialized to the ledger. */
+  liveDraft?: string;
   /** Latest rolling tool name/args preview while the model is streaming tool call tokens. */
   liveTool?: string;
   lastError?: string;

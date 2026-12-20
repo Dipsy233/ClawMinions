@@ -1,3 +1,4 @@
+import { SwipeRow } from '@claw-web/components/SwipeRow';
 import { useEffect, useState } from 'react';
 import type { RunView } from '@claw-view';
 import brandShipUrl from '../assets/brand-ship.png';
@@ -478,7 +479,11 @@ export function HistoryScreen({
                 const wsTag = multiWorkspace && run.workspaceName ? run.workspaceName : '';
                 const pinned = isRunPinned(run);
                 return (
-                  <div key={sessionId} className={`session-row-wrap ${isOpening ? 'is-loading' : ''} ${pinned ? 'is-pinned' : ''}`}>
+                  <SwipeRow key={sessionId} actions={<>
+                    <button className="btn-ghost-sm" disabled={busy} onClick={() => togglePinSession(sessionId, run.runId)}>{pinned ? '取消置顶' : '置顶'}</button>
+                    <button className="btn-danger-sm" disabled={!canControl || busy} onClick={() => setConfirmDeleteId(sessionId)}>删除</button>
+                  </>}>
+                  <div className={`session-row-wrap ${isOpening ? 'is-loading' : ''} ${pinned ? 'is-pinned' : ''}`}>
                     <button
                       type="button"
                       className="session-card-main"
@@ -548,6 +553,7 @@ export function HistoryScreen({
                       )}
                     </div>
                   </div>
+                  </SwipeRow>
                 );
               })}
             </div>

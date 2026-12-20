@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { type MemberStatus, type RunView, rootId } from '@claw-view';
-import { resolveMemberVisual, type MemberVisual } from '@desktop-lib/avatars';
-import { uiTerm } from '@desktop-lib/format';
+import { resolveMemberVisual, type MemberVisual } from '@claw-web/lib/avatars';
+import { uiTerm } from '@claw-web/lib/format';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import { SessionTelemetryBar } from '../SessionTelemetryBar';

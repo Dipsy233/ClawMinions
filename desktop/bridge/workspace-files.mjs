@@ -60,7 +60,9 @@ export async function readWorkspaceFile(workspace, relPath) {
   };
 }
 
-export async function getFileDiff(workspace, relPath) {
+export async function getFileDiff(workspace, relPath, options = {}) {
+  const offset = Math.max(0, Number.isSafeInteger(options.offset) ? options.offset : 0);
+  const limit = Math.min(2000, Math.max(1, Number.isSafeInteger(options.limit) ? options.limit : 500));
   const fullPath = safeResolveWorkspacePath(workspace, relPath);
   const cleanRel = normalize(relPath).replaceAll('\\', '/');
   try {
@@ -77,12 +79,14 @@ export async function getFileDiff(workspace, relPath) {
         if (line.startsWith('+') && !line.startsWith('+++')) additions++;
         else if (line.startsWith('-') && !line.startsWith('---')) deletions++;
       }
-      const truncated = lines.length > 500;
+      const truncated = lines.length > offset + limit;
       return {
         path: relPath,
         op: 'M',
         isDiff: true,
-        lines: truncated ? lines.slice(0, 500) : lines,
+        lines: lines.slice(offset, offset + limit),
+        totalLines: lines.length,
+        nextOffset: truncated ? offset + limit : undefined,
         truncated,
         additions,
         deletions,
@@ -107,13 +111,15 @@ export async function getFileDiff(workspace, relPath) {
   try {
     const raw = await readFile(fullPath, 'utf8');
     const allLines = raw.split(/\r?\n/);
-    const preview = allLines.slice(0, 300);
+    const preview = allLines.slice(offset, offset + limit);
     return {
       path: relPath,
       op: isUntracked ? 'A' : 'M',
       isDiff: isUntracked,
       lines: isUntracked ? preview.map((line) => `+${line}`) : preview,
-      truncated: allLines.length > preview.length,
+      truncated: allLines.length > offset + limit,
+      totalLines: allLines.length,
+      nextOffset: allLines.length > offset + limit ? offset + limit : undefined,
       additions: isUntracked ? allLines.length : 0,
       deletions: 0,
     };

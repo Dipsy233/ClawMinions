@@ -9,6 +9,7 @@ import {
   readWorkspaceAttachmentBytes,
   sanitizeAttachmentRefs,
 } from './attachments.mjs';
+import { createDesktopMediaServer } from './desktop-media.mjs';
 import { createLanServer } from './lan/index.mjs';
 import { createBridgeRpcHandler } from './rpc-handlers.mjs';
 import { createLanRpcDispatcher } from './lan-rpc.mjs';
@@ -102,7 +103,10 @@ test('desktop attachment staging, reading, and RPC handlers stage files without 
     },
   };
 
+  const desktopMedia = createDesktopMediaServer();
+  t.after(() => desktopMedia.close());
   const handleRpc = createBridgeRpcHandler({
+    desktopMedia,
     bridge,
     claw: {},
     artifacts: { removeRun: () => {} },
@@ -148,7 +152,9 @@ test('desktop attachment staging, reading, and RPC handlers stage files without 
 
   const previewInfo = await callDesktopRpc('attachment.read', { uri: stagedViaPath.uri });
   assert.equal(previewInfo.mime, 'image/png');
-  assert.ok(previewInfo.dataUrl.startsWith('data:image/png;base64,'));
+  assert.ok(!JSON.stringify(previewInfo).includes('data:image'));
+  const binaryPreview = await fetch(`${previewInfo.origin}/image?uri=${encodeURIComponent(previewInfo.uri)}`, { headers: { Authorization: `Bearer ${previewInfo.token}` } });
+  assert.deepEqual(Buffer.from(await binaryPreview.arrayBuffer()), TINY_PNG);
 
   // Remote LAN RPC must not allow attachment.stagePath or attachment.read over JSON-RPC
   await assert.rejects(

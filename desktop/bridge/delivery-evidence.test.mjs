@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { build } from '../tests/helpers/bundle.mjs';
 const bundle = await build({ stdin: { contents: `export { DeliveryEvidence, testCommand } from './src/components/chat/DeliveryEvidence'; export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server';`, resolveDir: new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'), loader: 'tsx' }, bundle:true, write:false, platform:'node', format:'esm', banner:{js:`import { createRequire } from 'node:module'; const require = createRequire(${JSON.stringify(import.meta.url)});`}, logLevel:'silent' });
 const { DeliveryEvidence, testCommand, createElement, renderToStaticMarkup } = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 test('delivery evidence requires actual test command exit code and preserves failure output', () => {

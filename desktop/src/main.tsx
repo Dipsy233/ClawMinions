@@ -1,10 +1,12 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import '@claw-web/tokens.css';
 import './styles/app.css';
 import './styles/dock.css';
 import './styles/motion.css';
 import './styles/workbench.css';
 import './styles/extensions.css';
+import '@claw-web/finishing.css';
 import { App } from './App';
 import { AppErrorBoundary } from './components/ErrorBoundary';
 import { applyTypographyPreferences, getUserPreferences } from './lib/preferences';

@@ -335,6 +335,8 @@ export interface FileDiffPayload {
   isDiff: boolean;
   lines: string[];
   truncated?: boolean;
+  totalLines?: number;
+  nextOffset?: number;
   additions?: number;
   deletions?: number;
 }

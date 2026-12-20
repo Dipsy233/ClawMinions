@@ -46,6 +46,7 @@ export interface FetchRemoteModelsInput {
 export interface ActiveSessionRef {
   runId: string;
   sessionKey?: string;
+  question?: { text: string; at: number };
 }
 
 export function createRunRpcActions(
@@ -62,12 +63,15 @@ export function createRunRpcActions(
     };
   };
 
-  const reply = (answer: string, attachments?: AttachmentRef[]) =>
-    rpc('replyQuestion', {
+  const reply = (answer: string, attachments?: AttachmentRef[]) => {
+    const target = getActiveTarget();
+    return rpc('replyQuestion', {
       ...sessionParams(),
       answer,
+      ...(typeof target !== 'string' && target.question ? { expectedQuestion: { text: target.question.text, at: target.question.at } } : {}),
       ...(attachments && attachments.length > 0 ? { attachments } : {}),
     }, true);
+  };
 
   const stop = () =>
     rpc('stop', sessionParams(), true);

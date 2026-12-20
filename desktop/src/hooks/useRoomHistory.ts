@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ScrollFollowState } from '../lib/scrollFollow';
 
 const PAGE = 60;
+const WINDOW = 240;
 const ANCHOR_DEBOUNCE_MS = 150;
 
 interface Position { key?: string; offset: number; top: number; pinned: boolean }
@@ -39,7 +40,10 @@ function syncMeasuredHeights(feed: HTMLElement, cache: Map<string, number>): voi
     const key = el.dataset.entry;
     if (!key) continue;
     const h = el.offsetHeight;
-    if (h > 0) cache.set(key, h);
+    if (h > 0) {
+      cache.set(key, h);
+      el.style.containIntrinsicSize = `auto ${h}px`;
+    }
   }
 }
 
@@ -69,7 +73,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const [jumpRevision, setJumpRevision] = useState(0);
   const index = Math.min(match, Math.max(0, keys.length - 1));
   const start = search ? Math.floor(index / PAGE) * PAGE : first && keys.includes(first) ? keys.indexOf(first) : Math.max(0, keys.length - PAGE);
-  const end = search ? start + PAGE : keys.length;
+  const end = Math.min(keys.length, start + (search ? PAGE : WINDOW));
 
   function scheduleProgrammaticClear() {
     if (programmaticRaf.current !== null) window.cancelAnimationFrame(programmaticRaf.current);
@@ -109,6 +113,13 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   function handleScroll() {
     const el = feedRef.current;
     if (!el) return;
+    if (!search && end < keys.length) {
+      follow.current.onUserDetach();
+      setAway(true);
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 80) loadNewer();
+      scheduleAnchorSave();
+      return;
+    }
     const outcome = follow.current.onScroll(
       { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight },
       performance.now(),
@@ -216,6 +227,14 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
 
   function restorePosition() {
     restoreRequested.current = true;
+  }
+
+  function loadNewer() {
+    const el = feedRef.current;
+    if (!el || end >= keys.length) return;
+    syncMeasuredHeights(el, measuredHeights.current);
+    prepend.current = anchor(el, false);
+    setFirst(keys[Math.min(Math.max(0, keys.length - WINDOW), start + PAGE)]);
   }
 
   function loadOlder() {
@@ -361,6 +380,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     start,
     end,
     loadOlder,
+    loadNewer,
     beforeSearch,
     navigate,
     index,

@@ -65,6 +65,7 @@ export class LanConnection {
     this.runActions = createRunRpcActions(invokeRpc, () => ({
       runId: this.activeRunId(),
       sessionKey: this.state.activeSessionKey || undefined,
+      question: this.state.view.question,
     }));
     this.configActions = createConfigRpcActions(invokeRpc, patch => this.publish(patch));
   }
