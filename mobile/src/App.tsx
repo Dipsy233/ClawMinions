@@ -19,6 +19,8 @@ export default function App() {
   const [navDir, setNavDir] = useState<NavDirection>('none');
   const [settingsReturnScreen, setSettingsReturnScreen] = useState<Screen>('history');
   const [connectionReturnScreen, setConnectionReturnScreen] = useState<Screen>('history');
+  const [artifactsReturnScreen, setArtifactsReturnScreen] = useState<Screen>('members');
+  const [artifactInitialPath, setArtifactInitialPath] = useState<string>('');
   const [room, setRoom] = useState<ChatRoomId>('dm');
   const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
   const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
@@ -87,7 +89,8 @@ export default function App() {
     if (screen === 'chat') {
       navigate('members', 'back');
     } else if (screen === 'artifacts') {
-      navigate('members', 'back');
+      setArtifactInitialPath('');
+      navigate(artifactsReturnScreen, 'back');
     } else if (screen === 'members') {
       navigate('history', 'back');
       void conn.refreshSessions().catch(() => {});
@@ -96,7 +99,7 @@ export default function App() {
     } else if (screen === 'connection') {
       navigate(connectionReturnScreen, 'back');
     }
-  }, [screen, settingsReturnScreen, connectionReturnScreen, navigate, conn]);
+  }, [screen, artifactsReturnScreen, settingsReturnScreen, connectionReturnScreen, navigate, conn]);
 
   // Android hardware / gesture back button integration.
   useEffect(() => {
@@ -136,6 +139,12 @@ export default function App() {
       setSeenSeqByRoom(prev => ({ ...prev, [nextRoom]: Math.max(prev[nextRoom] ?? -1, latestSeq) }));
     }
     navigate('chat', 'forward');
+  }
+
+  function handleOpenArtifacts(fromScreen: Screen, filePath?: string) {
+    setArtifactsReturnScreen(fromScreen);
+    setArtifactInitialPath(filePath ?? '');
+    navigate('artifacts', 'forward');
   }
 
   function handleOpenConnection() {
@@ -205,7 +214,7 @@ export default function App() {
               void conn.refreshSessions().catch(() => {});
             }}
             onSelectRoom={handleOpenRoom}
-            onOpenArtifacts={() => navigate('artifacts', 'forward')}
+            onOpenArtifacts={() => handleOpenArtifacts('members')}
             onOpenSettings={handleOpenSettings}
             onRetryConnect={() => { void conn.connect(); }}
             onStop={async () => { await conn.stop(); }}
@@ -224,7 +233,7 @@ export default function App() {
             resetDirectedTargetAfterSend={settings.resetDirectedTargetAfterSend}
             onBack={() => navigate('members', 'back')}
             onSwitchRoom={handleOpenRoom}
-            onOpenArtifacts={() => navigate('artifacts', 'forward')}
+            onOpenArtifacts={filePath => handleOpenArtifacts('chat', filePath)}
             onRetryConnect={() => { void conn.connect(); }}
             onUploadAttachment={conn.uploadAttachment}
             onFetchAttachmentBlob={conn.fetchAttachmentBlob}
@@ -238,12 +247,13 @@ export default function App() {
 
         {screen === 'artifacts' && (
           <ArtifactsPanel
-            key={conn.activeSessionKey || conn.view.runId || 'blank'}
+            key={`${conn.activeSessionKey || conn.view.runId || 'blank'}:${artifactInitialPath}`}
             view={conn.view}
+            initialPath={artifactInitialPath || undefined}
             readFile={conn.readArtifact}
             readDiff={conn.readDiff}
             listFiles={conn.listFiles}
-            onBack={() => navigate('members', 'back')}
+            onBack={handleBack}
           />
         )}
         {screen === 'settings' && (

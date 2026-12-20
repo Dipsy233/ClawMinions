@@ -29,6 +29,29 @@ export interface HistoryScreenProps {
   onOpenSettings: () => void;
   onSwitchPc: () => void;
 }
+const PINNED_RUNS_KEY = 'clawminions.mobile.pinnedRuns.v1';
+
+export function loadPinnedSessionIds(storage?: Pick<Storage, 'getItem'>): string[] {
+  try {
+    const target = storage ?? globalThis.localStorage;
+    const raw = target?.getItem(PINNED_RUNS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePinnedSessionIds(ids: string[], storage?: Pick<Storage, 'setItem'>): void {
+  try {
+    const target = storage ?? globalThis.localStorage;
+    target?.setItem(PINNED_RUNS_KEY, JSON.stringify([...new Set(ids)]));
+  } catch {
+    /* ignore storage quota */
+  }
+}
+
 const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '待命',
   running: '执行中',
@@ -83,6 +106,23 @@ export function HistoryScreen({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [localError, setLocalError] = useState('');
+  const [pinnedIds, setPinnedIds] = useState<string[]>(() => loadPinnedSessionIds());
+
+  function togglePinSession(sessionId: string, runId: string) {
+    setPinnedIds(prev => {
+      const isPinned = prev.includes(sessionId) || prev.includes(runId);
+      const next = isPinned
+        ? prev.filter(id => id !== sessionId && id !== runId)
+        : [sessionId, ...prev];
+      savePinnedSessionIds(next);
+      return next;
+    });
+  }
+
+  const isRunPinned = (run: RecentRun) => {
+    const sessionId = run.sessionKey || run.runId;
+    return pinnedIds.includes(sessionId) || pinnedIds.includes(run.runId);
+  };
 
   const multiWorkspace = workspaces.length > 1;
   const effectiveFilter = multiWorkspace && selectedWorkspaceKey !== 'all'
@@ -122,7 +162,11 @@ export function HistoryScreen({
   const filteredRuns = effectiveFilter === 'all'
     ? recentRuns
     : recentRuns.filter(run => run.workspaceKey === effectiveFilter);
-  const historyList = filteredRuns.filter(run => !isRunActive(run));
+  const unpinnedAndPinned = filteredRuns.filter(run => !isRunActive(run));
+  const historyList = [
+    ...unpinnedAndPinned.filter(run => isRunPinned(run)),
+    ...unpinnedAndPinned.filter(run => !isRunPinned(run)),
+  ];
   const totalRunningCount = runningSessionKeys.length > 0 ? runningSessionKeys.length : runningRunIds.length;
   const currentWorkspaceLabel = activeWorkspaceName
     || workspaces.find(ws => ws.workspaceKey === activeWorkspaceKey)?.name
@@ -432,8 +476,9 @@ export function HistoryScreen({
                 const label = isBgRunning ? '后台运行中' : (RUN_STATUS_LABELS[run.status] ?? '历史会话');
                 const time = formatRunTime(run.updatedAt);
                 const wsTag = multiWorkspace && run.workspaceName ? run.workspaceName : '';
+                const pinned = isRunPinned(run);
                 return (
-                  <div key={sessionId} className={`session-row-wrap ${isOpening ? 'is-loading' : ''}`}>
+                  <div key={sessionId} className={`session-row-wrap ${isOpening ? 'is-loading' : ''} ${pinned ? 'is-pinned' : ''}`}>
                     <button
                       type="button"
                       className="session-card-main"
@@ -442,7 +487,10 @@ export function HistoryScreen({
                     >
                       <span className={`session-dot is-${effStatus}`} aria-hidden="true" />
                       <span className="session-copy">
-                        <strong>{run.goal || run.runId}</strong>
+                        <strong>
+                          {pinned && <span className="session-pin-badge">置顶</span>}
+                          {run.goal || run.runId}
+                        </strong>
                         <small className="session-meta-line">
                           {wsTag && <span className="session-ws-tag">{wsTag}</span>}
                           <span>
@@ -476,15 +524,27 @@ export function HistoryScreen({
                           </button>
                         </>
                       ) : (
-                        <button
-                          type="button"
-                          className="session-del-btn"
-                          disabled={!canControl || busy}
-                          onClick={() => setConfirmDeleteId(sessionId)}
-                          aria-label={`删除会话 ${run.goal || run.runId}`}
-                        >
-                          <Icon name="trash" className="ico-xs" />
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className={`session-pin-btn ${pinned ? 'is-on' : ''}`}
+                            disabled={busy}
+                            onClick={() => togglePinSession(sessionId, run.runId)}
+                            aria-label={`${pinned ? '取消置顶' : '置顶会话'} ${run.goal || run.runId}`}
+                            title={pinned ? '取消置顶' : '置顶会话'}
+                          >
+                            <Icon name="pin" className="ico-xs" />
+                          </button>
+                          <button
+                            type="button"
+                            className="session-del-btn"
+                            disabled={!canControl || busy}
+                            onClick={() => setConfirmDeleteId(sessionId)}
+                            aria-label={`删除会话 ${run.goal || run.runId}`}
+                          >
+                            <Icon name="trash" className="ico-xs" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>

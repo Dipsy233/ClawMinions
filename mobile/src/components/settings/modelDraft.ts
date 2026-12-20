@@ -14,12 +14,20 @@ export const PROTOCOL_OPTIONS: ReadonlyArray<{ value: ModelProtocol; label: stri
   { value: 'google-gemini', label: 'Google Gemini', hint: '/v1beta/models' },
 ];
 
+export type PreservedAliasFields = Omit<
+  ModelAliasEntry,
+  'model' | 'contextWindowTokens' | 'maxTokens' | 'hasApiKey'
+>;
+
+export type PreservedTopLevelFields = Record<string, unknown>;
+
 export interface AliasRow {
   uid: string;
   alias: string;
   model: string;
   contextWindowTokens: string;
   maxTokens: string;
+  preservedFields?: PreservedAliasFields;
 }
 
 export interface MobileProfileForm {
@@ -36,7 +44,54 @@ export interface MobileProfileForm {
   apiKeyEnv: string;
   defaultModel: string;
   aliases: AliasRow[];
+  preservedTopLevel?: PreservedTopLevelFields;
 }
+
+const PRESERVED_ALIAS_KEYS: ReadonlyArray<keyof PreservedAliasFields> = [
+  'protocol',
+  'description',
+  'baseUrl',
+  'apiKey',
+  'apiKeyEnv',
+  'thinkingLevel',
+  'thinkingField',
+  'stream',
+  'headers',
+  'requestOptions',
+  'inputCostPerMillion',
+  'cachedInputCostPerMillion',
+  'cacheWriteCostPerMillion',
+  'outputCostPerMillion',
+];
+
+const MANAGED_TOP_LEVEL_KEYS = new Set([
+  'name',
+  'protocol',
+  'baseUrl',
+  'apiKey',
+  'apiKeyEnv',
+  'hasApiKey',
+  'defaultModel',
+  'models',
+]);
+
+const ALLOWED_PRESERVED_TOP_KEYS = new Set([
+  '$schema',
+  'description',
+  'meta',
+  'model',
+  'contextWindowTokens',
+  'maxTokens',
+  'thinkingLevel',
+  'thinkingField',
+  'stream',
+  'headers',
+  'requestOptions',
+  'inputCostPerMillion',
+  'cachedInputCostPerMillion',
+  'cacheWriteCostPerMillion',
+  'outputCostPerMillion',
+]);
 
 let uidSeq = 1;
 
@@ -80,7 +135,30 @@ export function makeBlankForm(): MobileProfileForm {
   };
 }
 
-export function rawToForm(payload: RawModelProfilePayload): MobileProfileForm {
+function extractPreservedAliasFields(entry: ModelAliasEntry | undefined): PreservedAliasFields | undefined {
+  if (!entry || typeof entry !== 'object') return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of PRESERVED_ALIAS_KEYS) {
+    const val = entry[key];
+    if (val !== undefined) {
+      out[key] = typeof val === 'object' && val !== null ? structuredClone(val) : val;
+    }
+  }
+  return Object.keys(out).length > 0 ? (out as PreservedAliasFields) : undefined;
+}
+
+function extractPreservedTopLevel(raw: RawModelProfileDocument): PreservedTopLevelFields | undefined {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (MANAGED_TOP_LEVEL_KEYS.has(key) || !ALLOWED_PRESERVED_TOP_KEYS.has(key)) continue;
+    if (val !== undefined) {
+      out[key] = typeof val === 'object' && val !== null ? structuredClone(val) : val;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function fromRawProfile(payload: RawModelProfilePayload): MobileProfileForm {
   const raw = payload.raw ?? { defaultModel: 'default', models: {} };
   const rawModels = raw.models && typeof raw.models === 'object' ? raw.models : {};
   const entries = Object.entries(rawModels);
@@ -88,17 +166,28 @@ export function rawToForm(payload: RawModelProfilePayload): MobileProfileForm {
   const rawProto = String(raw.protocol ?? firstEntry?.protocol ?? 'openai-chat') as ModelProtocol;
   const protocol: ModelProtocol = PROTOCOL_OPTIONS.some(p => p.value === rawProto) ? rawProto : 'openai-chat';
   const baseUrl = String(raw.baseUrl ?? firstEntry?.baseUrl ?? defaultBaseUrl(protocol));
-  const hasEnv = Boolean(raw.apiKeyEnv || firstEntry?.apiKeyEnv);
-  const hasKey = Boolean(payload.hasApiKey || raw.hasApiKey || raw.apiKey || firstEntry?.apiKey);
+  const hasTopEnv = Boolean(raw.apiKeyEnv);
+  const hasAnyAliasEnv = entries.some(([, entry]) => Boolean(entry?.apiKeyEnv));
+  const hasEnv = hasTopEnv || hasAnyAliasEnv;
+  const hasKey = Boolean(
+    payload.hasApiKey
+    || raw.hasApiKey
+    || raw.apiKey
+    || entries.some(([, entry]) => Boolean(entry?.apiKey || entry?.hasApiKey)),
+  );
+  const topModelDefault = typeof raw.model === 'string' ? raw.model : '';
   const aliases: AliasRow[] = entries.length > 0
     ? entries.map(([alias, entry]) => ({
         uid: nextAliasUid(),
         alias,
-        model: String(entry?.model ?? ''),
+        model: String(entry?.model ?? topModelDefault ?? ''),
         contextWindowTokens: entry?.contextWindowTokens ? String(entry.contextWindowTokens) : '',
         maxTokens: entry?.maxTokens ? String(entry.maxTokens) : '',
+        preservedFields: extractPreservedAliasFields(entry),
       }))
-    : [{ uid: nextAliasUid(), alias: raw.defaultModel || 'default', model: '', contextWindowTokens: '', maxTokens: '' }];
+    : [{ uid: nextAliasUid(), alias: raw.defaultModel || 'default', model: topModelDefault, contextWindowTokens: '', maxTokens: '' }];
+
+  const preservedTopLevel = extractPreservedTopLevel(raw);
 
   return {
     editingId: payload.id,
@@ -109,16 +198,22 @@ export function rawToForm(payload: RawModelProfilePayload): MobileProfileForm {
     scope: payload.source === 'project' ? 'project' : 'global',
     protocol,
     baseUrl,
-    keyMode: hasEnv && !hasKey ? 'env' : 'key',
+    keyMode: hasTopEnv || (hasEnv && !hasKey) ? 'env' : 'key',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
     apiKeyEnv: String(raw.apiKeyEnv ?? firstEntry?.apiKeyEnv ?? ''),
     defaultModel: raw.defaultModel || aliases[0]!.alias,
     aliases,
+    ...(preservedTopLevel ? { preservedTopLevel } : {}),
   };
 }
 
+export const rawToForm = fromRawProfile;
+
 export function applyRemoteModelToForm(prev: MobileProfileForm, remote: FetchedRemoteModel): MobileProfileForm {
-  const next = prev.aliases.map(row => ({ ...row }));
+  const next = prev.aliases.map(row => ({
+    ...row,
+    ...(row.preservedFields ? { preservedFields: structuredClone(row.preservedFields) } : {}),
+  }));
   const empty = next.find(row => !row.model.trim());
   if (empty) {
     empty.model = remote.id;
@@ -189,7 +284,11 @@ export function buildProfilePayload(form: MobileProfileForm): BuildProfilePayloa
     if (models[alias]) {
       return { ok: false, error: `模型别名 "${alias}" 重复` };
     }
-    const entry: ModelAliasEntry = { model: modelId };
+    const preserved = row.preservedFields ? structuredClone(row.preservedFields) : {};
+    const entry: ModelAliasEntry = {
+      ...preserved,
+      model: modelId,
+    };
     if (row.contextWindowTokens.trim()) {
       const n = Number(row.contextWindowTokens.trim());
       if (!Number.isSafeInteger(n) || n < 1) {
@@ -212,9 +311,14 @@ export function buildProfilePayload(form: MobileProfileForm): BuildProfilePayloa
     return { ok: false, error: '请至少添加一个模型别名' };
   }
   const defaultModel = aliasKeys.includes(form.defaultModel) ? form.defaultModel : aliasKeys[0]!;
-  const keepExistingApiKey = Boolean(form.editingId && form.keyMode === 'key' && !form.apiKey.trim() && form.hasExistingKey);
+  const keepExistingApiKey = Boolean(form.editingId && (
+    (form.keyMode === 'key' && !form.apiKey.trim() && form.hasExistingKey)
+    || form.hasExistingKey
+  ));
 
+  const preservedTop = form.preservedTopLevel ? structuredClone(form.preservedTopLevel) : {};
   const payload: RawModelProfileDocument = {
+    ...preservedTop,
     name: form.name.trim() || id,
     protocol: form.protocol,
     baseUrl: form.baseUrl.trim(),

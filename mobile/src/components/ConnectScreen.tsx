@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import brandFlagUrl from '../assets/brand-flag.png';
-import { normalizeAddress } from '../lib/transport';
+import { normalizeAddress, parsePairingQueryParams } from '../lib/transport';
 import { Icon } from './Icons';
+
+export { parsePairingQueryParams };
 
 export interface ConnectScreenProps {
   initialAddress: string;
@@ -16,14 +18,40 @@ export function ConnectScreen({
   externalError,
   onConnect,
 }: ConnectScreenProps) {
-  const [address, setAddress] = useState(() => initialAddress.replace(/^https?:\/\//i, ''));
-  const [code, setCode] = useState('');
+  const [parsedQr] = useState(() =>
+    parsePairingQueryParams(
+      typeof window !== 'undefined' ? window.location.search : '',
+      typeof window !== 'undefined' ? window.location.origin : '',
+      initialAddress,
+    ),
+  );
+  const [address, setAddress] = useState(() => parsedQr.address);
+  const [code, setCode] = useState(() => parsedQr.code);
   const [error, setError] = useState('');
   const [codeFocused, setCodeFocused] = useState(false);
   const codeInputRef = useRef<HTMLInputElement>(null);
+  const submitBtnRef = useRef<HTMLButtonElement>(null);
 
   const digits = code.replace(/\D/g, '').slice(0, 4);
   const canSubmit = !connecting && address.trim().length > 0 && digits.length === 4;
+
+  useEffect(() => {
+    if (!parsedQr.fromQr) return;
+    // Strip one-time QR pairing code from URL bar after reading so refreshes don't replay stale code
+    try {
+      if (typeof window !== 'undefined' && window.location.search) {
+        const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
+        window.history.replaceState(null, '', cleanUrl);
+      }
+    } catch {
+      /* ignore history replace errors */
+    }
+    if (parsedQr.code.length === 4 && parsedQr.address) {
+      submitBtnRef.current?.focus();
+    } else {
+      codeInputRef.current?.focus();
+    }
+  }, [parsedQr]);
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -62,6 +90,13 @@ export function ConnectScreen({
         </div>
 
         <form className="connect-card" onSubmit={event => void handleSubmit(event)}>
+          {parsedQr.fromQr && digits.length === 4 && (
+            <div className="qr-prefill-strip" role="status">
+              <Icon name="check" className="ico-xs" />
+              <span>已通过扫码自动填入工作台地址与配对码</span>
+            </div>
+          )}
+
           <div className="field-block">
             <label htmlFor="lan-addr">
               <Icon name="desktop" className="ico-xs" />
@@ -91,7 +126,7 @@ export function ConnectScreen({
                 </button>
               )}
             </div>
-            <p className="field-sub">在电脑端顶部点击「手机连接」即可查看地址与端口</p>
+            <p className="field-sub">在电脑端顶部点击「手机连接」扫码或查看地址与端口</p>
           </div>
 
           <div className="field-block">
@@ -142,7 +177,7 @@ export function ConnectScreen({
             </p>
           )}
 
-          <button type="submit" className="btn-primary connect-submit" disabled={!canSubmit}>
+          <button ref={submitBtnRef} type="submit" className="btn-primary connect-submit" disabled={!canSubmit}>
             <span>{connecting ? '正在连接电脑…' : '连接工作台'}</span>
             {!connecting && <Icon name="right" className="ico-xs" />}
           </button>

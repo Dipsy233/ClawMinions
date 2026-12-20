@@ -48,6 +48,76 @@ const LAN_ALLOWED_METHODS = new Set([
 const FORBIDDEN_WORKSPACE_KEYS = new Set(['workspace', 'workspaces', 'runDir', 'outputPath', 'directory']);
 const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
+const PRESERVED_PROFILE_TOP_KEYS = [
+  '$schema',
+  'description',
+  'meta',
+  'model',
+  'contextWindowTokens',
+  'maxTokens',
+  'thinkingLevel',
+  'thinkingField',
+  'stream',
+  'headers',
+  'requestOptions',
+  'inputCostPerMillion',
+  'cachedInputCostPerMillion',
+  'cacheWriteCostPerMillion',
+  'outputCostPerMillion',
+];
+
+const PRESERVED_PROFILE_ALIAS_KEYS = [
+  'protocol',
+  'description',
+  'baseUrl',
+  'apiKeyEnv',
+  'thinkingLevel',
+  'thinkingField',
+  'stream',
+  'headers',
+  'requestOptions',
+  'inputCostPerMillion',
+  'cachedInputCostPerMillion',
+  'cacheWriteCostPerMillion',
+  'outputCostPerMillion',
+];
+
+export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = {}) {
+  if (!nextProfile || typeof nextProfile !== 'object' || Array.isArray(nextProfile)) return nextProfile;
+  if (!oldDoc || typeof oldDoc !== 'object' || Array.isArray(oldDoc)) return nextProfile;
+  const keepKey = options.keepExistingApiKey === true;
+
+  for (const key of PRESERVED_PROFILE_TOP_KEYS) {
+    if (nextProfile[key] === undefined && oldDoc[key] !== undefined) {
+      nextProfile[key] = structuredClone(oldDoc[key]);
+    }
+  }
+  if (keepKey && !nextProfile.apiKey && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && oldDoc.apiKey.trim()) {
+    nextProfile.apiKey = oldDoc.apiKey;
+  }
+
+  if (nextProfile.models && typeof nextProfile.models === 'object' && !Array.isArray(nextProfile.models)
+    && oldDoc.models && typeof oldDoc.models === 'object' && !Array.isArray(oldDoc.models)) {
+    for (const [alias, entry] of Object.entries(nextProfile.models)) {
+      const prevEntry = oldDoc.models[alias];
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+      if (!prevEntry || typeof prevEntry !== 'object' || Array.isArray(prevEntry)) continue;
+      for (const key of PRESERVED_PROFILE_ALIAS_KEYS) {
+        if (key === 'apiKeyEnv' && (entry.apiKey || entry.apiKeyEnv)) continue;
+        if (entry[key] === undefined && prevEntry[key] !== undefined) {
+          entry[key] = structuredClone(prevEntry[key]);
+        }
+      }
+      if (!entry.apiKey && !entry.apiKeyEnv && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
+        if (keepKey || (!nextProfile.apiKey && !nextProfile.apiKeyEnv)) {
+          entry.apiKey = prevEntry.apiKey;
+        }
+      }
+    }
+  }
+  return nextProfile;
+}
+
 export function createLanRpcDispatcher({
   bridge,
   claw,
@@ -213,7 +283,11 @@ export function createLanRpcDispatcher({
       const nextProfile = params.profile && typeof params.profile === 'object' && !Array.isArray(params.profile)
         ? structuredClone(params.profile)
         : params.profile;
-      if (params.keepExistingApiKey === true && nextProfile && typeof nextProfile === 'object') {
+      const isEditingExisting = Boolean(
+        (typeof params.previousId === 'string' && params.previousId.trim())
+        || params.keepExistingApiKey === true,
+      );
+      if (isEditingExisting && nextProfile && typeof nextProfile === 'object' && !Array.isArray(nextProfile)) {
         const lookupId = String(params.previousId ?? params.id ?? '').trim();
         if (lookupId) {
           const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
@@ -222,17 +296,9 @@ export function createLanRpcDispatcher({
             let oldDoc = null;
             try { oldDoc = await readProfileDoc(existing.filePath); } catch { /* ignore */ }
             if (oldDoc && typeof oldDoc === 'object') {
-              if (!nextProfile.apiKey && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && oldDoc.apiKey.trim()) {
-                nextProfile.apiKey = oldDoc.apiKey;
-              }
-              if (nextProfile.models && typeof nextProfile.models === 'object' && oldDoc.models && typeof oldDoc.models === 'object') {
-                for (const [alias, entry] of Object.entries(nextProfile.models)) {
-                  const prevEntry = oldDoc.models[alias];
-                  if (entry && typeof entry === 'object' && !entry.apiKey && !entry.apiKeyEnv && prevEntry && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
-                    entry.apiKey = prevEntry.apiKey;
-                  }
-                }
-              }
+              mergeLanSavedProfileWithExisting(nextProfile, oldDoc, {
+                keepExistingApiKey: params.keepExistingApiKey === true,
+              });
             }
           }
         }

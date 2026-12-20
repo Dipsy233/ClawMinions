@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { AttachmentView } from '@claw-view';
 import { formatAttachmentBytes } from '../lib/imageResize';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../lib/transport';
@@ -59,29 +59,138 @@ function useDesktopAttachmentUrl(att: AttachmentView, routing?: SessionRoutingOp
   return { url, failed };
 }
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4;
+
 export function AttachmentLightbox({
   attachment,
   src,
+  attachments,
+  activeIndex = 0,
+  routing,
+  onSelectIndex,
   onClose,
 }: {
   attachment: AttachmentView;
-  src: string;
+  src?: string;
+  attachments?: AttachmentView[];
+  activeIndex?: number;
+  routing?: SessionRoutingOptions;
+  onSelectIndex?: (index: number) => void;
   onClose: () => void;
 }) {
+  const list = attachments && attachments.length > 0 ? attachments : [attachment];
+  const safeIndex = Math.max(0, Math.min(list.length - 1, activeIndex));
+  const current = list[safeIndex] ?? attachment;
+  const { url: resolvedUrl, failed } = useDesktopAttachmentUrl(current, routing);
+  const displaySrc = (current === attachment && src) ? src : (resolvedUrl || src || '');
+
+  const [scale, setScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [dragging, setDragging] = useState(false);
+  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+
+  const canNavigate = list.length > 1 && Boolean(onSelectIndex);
+
+  useEffect(() => {
+    setScale(1);
+    setPan({ x: 0, y: 0 });
+    setDragging(false);
+    dragStartRef.current = null;
+  }, [current.id, current.uri, safeIndex]);
+
+  const clampZoom = (next: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(next * 100) / 100));
+
+  const adjustZoom = (delta: number) => {
+    setScale((prev) => {
+      const next = clampZoom(prev + delta);
+      if (next <= 1) setPan({ x: 0, y: 0 });
+      return next;
+    });
+  };
+
+  const resetZoom = () => {
+    setScale(1);
+    setPan({ x: 0, y: 0 });
+  };
+
+  const goPrev = () => {
+    if (!canNavigate || !onSelectIndex) return;
+    onSelectIndex((safeIndex - 1 + list.length) % list.length);
+  };
+
+  const goNext = () => {
+    if (!canNavigate || !onSelectIndex) return;
+    onSelectIndex((safeIndex + 1) % list.length);
+  };
+
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.key === 'Escape') {
         ev.preventDefault();
         onClose();
+      } else if (ev.key === 'ArrowLeft' && canNavigate) {
+        ev.preventDefault();
+        onSelectIndex?.((safeIndex - 1 + list.length) % list.length);
+      } else if (ev.key === 'ArrowRight' && canNavigate) {
+        ev.preventDefault();
+        onSelectIndex?.((safeIndex + 1) % list.length);
+      } else if (ev.key === '+' || ev.key === '=') {
+        ev.preventDefault();
+        adjustZoom(0.25);
+      } else if (ev.key === '-') {
+        ev.preventDefault();
+        adjustZoom(-0.25);
+      } else if (ev.key === '0') {
+        ev.preventDefault();
+        resetZoom();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [canNavigate, list.length, onClose, onSelectIndex, safeIndex]);
 
-  const label = attachment.name || attachment.uri.replace(/^attachment:\/\//, '');
-  const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
-  const size = attachment.bytes > 0 ? formatAttachmentBytes(attachment.bytes) : '';
+  const label = current.name || current.uri.replace(/^attachment:\/\//, '');
+  const dims = current.width && current.height ? `${current.width}×${current.height}` : '';
+  const size = current.bytes > 0 ? formatAttachmentBytes(current.bytes) : '';
+  const counter = list.length > 1 ? `${safeIndex + 1} / ${list.length}` : '';
+
+  function handleWheel(e: React.WheelEvent<HTMLDivElement>) {
+    e.preventDefault();
+    const step = e.deltaY < 0 ? 0.2 : -0.2;
+    adjustZoom(step);
+  }
+
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (scale <= 1 || e.button !== 0) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      panX: pan.x,
+      panY: pan.y,
+    };
+  }
+
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const start = dragStartRef.current;
+    if (!start) return;
+    setPan({
+      x: start.panX + (e.clientX - start.x),
+      y: start.panY + (e.clientY - start.y),
+    });
+  }
+
+  function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (!dragStartRef.current) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStartRef.current = null;
+    setDragging(false);
+  }
 
   return (
     <div
@@ -95,20 +204,99 @@ export function AttachmentLightbox({
         <div className="att-lightbox-head">
           <div className="att-lightbox-title">
             <strong>{label}</strong>
-            {(dims || size) && <span>{[dims, size].filter(Boolean).join(' · ')}</span>}
+            {(counter || dims || size) && (
+              <span>{[counter, dims, size].filter(Boolean).join(' · ')}</span>
+            )}
           </div>
-          <button type="button" className="att-lightbox-close" onClick={onClose} aria-label="关闭预览">
-            <Icon name="x" />
-          </button>
+          <div className="att-lightbox-tools att-lightbox-controls" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            {canNavigate && (
+              <>
+                <button
+                  type="button"
+                  className="att-lightbox-btn att-lightbox-close"
+                  onClick={goPrev}
+                  title="上一张 (←)"
+                  aria-label="上一张图片"
+                >
+                  ←
+                </button>
+                <button
+                  type="button"
+                  className="att-lightbox-btn att-lightbox-close"
+                  onClick={goNext}
+                  title="下一张 (→)"
+                  aria-label="下一张图片"
+                >
+                  →
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="att-lightbox-btn att-lightbox-close"
+              onClick={() => adjustZoom(-0.25)}
+              disabled={scale <= MIN_ZOOM}
+              title="缩小 (-)"
+              aria-label="缩小图片"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              className="att-lightbox-btn att-lightbox-zoom-reset"
+              onClick={resetZoom}
+              title="复位 1:1 (0)"
+              aria-label="复位缩放 1:1"
+              style={{ padding: '0 7px', height: 28, borderRadius: 7, fontSize: 11.5, fontFamily: 'var(--mono)', color: 'var(--mute)' }}
+            >
+              {scale === 1 ? '1:1' : `${Math.round(scale * 100)}%`}
+            </button>
+            <button
+              type="button"
+              className="att-lightbox-btn att-lightbox-close"
+              onClick={() => adjustZoom(0.25)}
+              disabled={scale >= MAX_ZOOM}
+              title="放大 (+)"
+              aria-label="放大图片"
+            >
+              +
+            </button>
+            <button type="button" className="att-lightbox-close" onClick={onClose} aria-label="关闭预览" title="关闭预览 (Esc)">
+              <Icon name="x" />
+            </button>
+          </div>
         </div>
-        <div className="att-lightbox-body">
-          {src ? (
-            <img src={src} alt={label} />
+        <div
+          className={`att-lightbox-body ${scale > 1 ? 'is-zoomed' : ''} ${dragging ? 'is-dragging' : ''}`}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onDoubleClick={() => (scale > 1 ? resetZoom() : setScale(2))}
+          style={{
+            overflow: 'hidden',
+            position: 'relative',
+            cursor: scale > 1 ? (dragging ? 'grabbing' : 'grab') : 'zoom-in',
+            userSelect: 'none',
+          }}
+        >
+          {displaySrc ? (
+            <img
+              src={displaySrc}
+              alt={label}
+              draggable={false}
+              style={{
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${scale})`,
+                transformOrigin: 'center center',
+                transition: dragging ? 'none' : 'transform 120ms ease-out',
+              }}
+            />
           ) : (
-            <div className="d mono">无法加载图片预览</div>
+            <div className="d mono">{failed ? '无法加载图片预览' : '正在加载图片…'}</div>
           )}
         </div>
-        {attachment.caption && <div className="att-lightbox-caption">{attachment.caption}</div>}
+        {current.caption && <div className="att-lightbox-caption">{current.caption}</div>}
       </div>
     </div>
   );
@@ -128,20 +316,35 @@ function AttachmentThumbCard({
   const dims = attachment.width && attachment.height ? `${attachment.width}×${attachment.height}` : '';
   const size = attachment.bytes > 0 ? formatAttachmentBytes(attachment.bytes) : '';
   const meta = [dims, size].filter(Boolean).join(' · ');
+  const hasAspect = Boolean(attachment.width && attachment.height && attachment.width > 0 && attachment.height > 0);
+  const thumbStyle: React.CSSProperties | undefined = hasAspect
+    ? {
+        aspectRatio: `${attachment.width} / ${attachment.height}`,
+        height: 'auto',
+        minHeight: 72,
+        maxHeight: 168,
+      }
+    : undefined;
 
   return (
     <button
       type="button"
-      className="msg-att-card"
+      className={`msg-att-card ${!url && !failed ? 'is-loading-skeleton' : ''}`}
       onClick={(e) => {
         e.stopPropagation();
         onOpen(attachment, url);
       }}
       title={`${label}${meta ? ` (${meta})` : ''} — 点击查看大图`}
     >
-      <div className="msg-att-thumb">
+      <div className="msg-att-thumb" style={thumbStyle}>
         {url ? (
-          <img src={url} alt={label} loading="lazy" />
+          <img
+            src={url}
+            alt={label}
+            loading="lazy"
+            width={attachment.width}
+            height={attachment.height}
+          />
         ) : (
           <div className="msg-att-placeholder">
             <Icon name="image" />
@@ -164,8 +367,10 @@ export function MessageAttachments({
   attachments?: AttachmentView[];
   routing?: SessionRoutingOptions;
 }) {
-  const [active, setActive] = useState<{ att: AttachmentView; src: string } | null>(null);
+  const [active, setActive] = useState<{ index: number; src: string } | null>(null);
   if (!attachments || attachments.length === 0) return null;
+
+  const activeAtt = active ? attachments[active.index] : undefined;
 
   return (
     <>
@@ -175,14 +380,18 @@ export function MessageAttachments({
             key={`${att.id || att.uri}_${idx}`}
             attachment={att}
             routing={routing}
-            onOpen={(target, src) => setActive({ att: target, src })}
+            onOpen={(_target, src) => setActive({ index: idx, src })}
           />
         ))}
       </div>
-      {active && (
+      {active && activeAtt && (
         <AttachmentLightbox
-          attachment={active.att}
+          attachment={activeAtt}
           src={active.src}
+          attachments={attachments}
+          activeIndex={active.index}
+          routing={routing}
+          onSelectIndex={(nextIndex) => setActive({ index: nextIndex, src: '' })}
           onClose={() => setActive(null)}
         />
       )}

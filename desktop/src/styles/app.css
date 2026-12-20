@@ -39,6 +39,13 @@
 
   --sans: Inter, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
   --mono: "JetBrains Mono", "Sarasa Mono SC", "Cascadia Mono", Consolas, monospace;
+  --ui-font-size: 14px;
+  --code-font-size: 13px;
+  --text-xs: calc(var(--ui-font-size) - 2px);
+  --text-sm: calc(var(--ui-font-size) - 1px);
+  --text-base: var(--ui-font-size);
+  --text-md: calc(var(--ui-font-size) + 1px);
+  --text-lg: calc(var(--ui-font-size) + 3px);
   --dock: 60px;
   --rail: 282px;
   --chat-head: 64px;
@@ -85,8 +92,11 @@ body,
   height: 100dvh;
   background: var(--bg);
   color: var(--fg);
-  font: 14px/1.65 var(--sans);
   overflow: hidden;
+}
+
+body {
+  font: var(--ui-font-size)/1.65 var(--sans);
 }
 
 .app-shell {
@@ -663,7 +673,7 @@ aside.session-rail {
 }
 
 .sheet pre {
-  font: 12.5px/1.75 var(--mono);
+  font: var(--code-font-size)/1.7 var(--mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   background: var(--paper);
@@ -1973,12 +1983,13 @@ footer.foot-bar {
 .d { color: var(--dim); }
 .w { font-weight: 600; }
 
-/* Lightweight Markdown inside message bubbles & preview */
+/* Lightweight & Complete GFM Markdown inside message bubbles & preview */
 .md {
   white-space: normal;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
+  font-size: var(--text-base);
 }
 
 .md p {
@@ -1989,15 +2000,57 @@ footer.foot-bar {
 
 .md h1,
 .md h2,
-.md h3 {
+.md h3,
+.md h4,
+.md h5,
+.md h6 {
   margin: 4px 0 2px;
-  font-size: 14px;
+  font-size: var(--text-md);
   font-weight: 650;
   color: var(--fg);
+  line-height: 1.4;
 }
 
 .md h1 {
-  font-size: 15px;
+  font-size: var(--text-lg);
+}
+
+.md h4,
+.md h5,
+.md h6 {
+  font-size: var(--text-base);
+}
+
+.md hr,
+.md .md-hr {
+  border: 0;
+  border-top: 1px solid var(--line2);
+  margin: 6px 0;
+}
+
+.md a,
+.md .md-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  text-underline-offset: 2px;
+  word-break: break-word;
+}
+
+.md a:hover,
+.md .md-link:hover {
+  text-decoration-color: var(--accent);
+}
+
+.is-user .md a,
+.is-user .md .md-link {
+  color: var(--accent-ink);
+  text-decoration-color: color-mix(in srgb, var(--accent-ink) 55%, transparent);
+}
+
+.md del {
+  color: var(--dim);
+  text-decoration: line-through;
 }
 
 .md ul,
@@ -2009,6 +2062,87 @@ footer.foot-bar {
   gap: 3px;
 }
 
+.md .md-task-item {
+  list-style: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-left: -14px;
+}
+
+.md .md-task-item.is-checked > span {
+  color: var(--mute);
+  text-decoration: line-through;
+  text-decoration-color: var(--ghost);
+}
+
+.md .md-task-checkbox {
+  margin-top: 4px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.md .md-table-wrap {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 3px 0;
+  border: 1px solid var(--line2);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg) 42%, var(--paper));
+}
+
+.md table,
+.md .md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+.md th,
+.md td {
+  padding: 6px 11px;
+  border-bottom: 1px solid var(--line);
+  border-right: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.md th:last-child,
+.md td:last-child {
+  border-right: 0;
+}
+
+.md tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.md th {
+  font-weight: 650;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--elev) 75%, var(--bar));
+  white-space: nowrap;
+}
+
+.md tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--fg) 2.2%, transparent);
+}
+
+.is-user .md .md-table-wrap {
+  border-color: color-mix(in srgb, var(--accent-ink) 26%, transparent);
+  background: color-mix(in srgb, var(--accent-ink) 8%, transparent);
+}
+
+.is-user .md th,
+.is-user .md td {
+  border-color: color-mix(in srgb, var(--accent-ink) 20%, transparent);
+  color: var(--accent-ink);
+}
+
+.is-user .md th {
+  background: color-mix(in srgb, var(--accent-ink) 14%, transparent);
+}
+
 .md blockquote {
   margin: 2px 0;
   padding: 2px 10px;
@@ -2018,7 +2152,7 @@ footer.foot-bar {
 
 .md code {
   font-family: var(--mono);
-  font-size: 12.2px;
+  font-size: calc(var(--code-font-size) - 0.5px);
   background: var(--paper);
   border: 1px solid var(--line2);
   border-radius: 4px;
@@ -2033,7 +2167,7 @@ footer.foot-bar {
   border: 1px solid var(--line);
   border-radius: 7px;
   overflow-x: auto;
-  font: 12px/1.65 var(--mono);
+  font: var(--code-font-size)/1.65 var(--mono);
   color: var(--fg);
 }
 
@@ -2529,6 +2663,184 @@ footer.foot-bar {
 .lan-device-row { margin-top: 7px; }
 .lan-footnote { margin: 0 2px 2px; }
 
+/* High-contrast QR pairing card inside LanAccessDialog (readable in both dark & light themes) */
+.lan-qr-row,
+.lan-qr-wrap {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.lan-qr-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.lan-qr-box {
+  position: relative;
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  padding: 10px;
+  border-radius: 11px;
+  background: #ffffff;
+  color: #09090b;
+  border: 1px solid color-mix(in srgb, var(--line2) 70%, #d4d4d8);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  overflow: hidden;
+}
+
+.lan-qr-box svg {
+  display: block;
+  width: 132px;
+  height: 132px;
+}
+
+.lan-qr-box.is-expired svg {
+  filter: blur(3px);
+  opacity: 0.28;
+}
+
+.lan-qr-expired {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #18181b;
+  background: rgba(255, 255, 255, 0.82);
+  backdrop-filter: blur(3px);
+}
+
+.lan-qr-caption {
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--dim);
+  text-align: center;
+}
+
+/* Layered ErrorBoundary fallback surfaces */
+.err-boundary-screen {
+  height: 100dvh;
+  width: 100%;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+  color: var(--fg);
+}
+
+.err-boundary-card {
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px;
+  border-radius: 13px;
+  background: var(--elev);
+  border: 1px solid color-mix(in srgb, var(--r) 42%, var(--line2));
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
+}
+
+.err-boundary-kicker {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: var(--text-md);
+}
+
+.err-boundary-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--r);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--r) 20%, transparent);
+  flex: none;
+}
+
+.err-boundary-desc {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--mute);
+  line-height: 1.6;
+}
+
+.err-boundary-detail {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 180px;
+  overflow: auto;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--r);
+  font-size: calc(var(--code-font-size) - 1px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.err-boundary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.scoped-err-card {
+  margin: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--r) 7%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--r) 38%, var(--line2));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.scoped-err-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+}
+
+.scoped-err-retry {
+  margin-left: auto;
+  border: 1px solid var(--line2);
+}
+
+.scoped-err-msg {
+  font-size: calc(var(--code-font-size) - 1px);
+  color: var(--mute);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Clickable member swimlanes in LedgerView */
+.lane-row.is-clickable {
+  cursor: pointer;
+  border-radius: 7px;
+  padding-inline: 6px;
+  margin-inline: -6px;
+}
+
+.lane-row.is-clickable:hover {
+  background: var(--sel);
+}
+
+.lane-row.is-clickable:hover .lane-name {
+  color: var(--accent);
+}
+
 @media (max-width: 680px) {
   .lan-config-fields { grid-template-columns: 1fr; }
   .lan-head-actions { gap: 4px; }
@@ -2537,4 +2849,6 @@ footer.foot-bar {
   .lan-code-row { align-items: flex-start; flex-direction: column; }
   .lan-code-actions { width: 100%; }
   .lan-code-actions .play-btn { flex: 1; justify-content: center; }
+  .lan-qr-row, .lan-qr-wrap { flex-direction: column; align-items: stretch; }
+  .lan-qr-box { align-self: center; }
 }

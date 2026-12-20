@@ -20,6 +20,9 @@ test('mobile settings normalize invalid input and persist cleanly', () => {
   const custom = {
     appearance: 'light' as const,
     theme: 'reef' as const,
+    wordStyle: 'ship' as const,
+    language: 'en' as const,
+    avatarPreset: 'claw' as const,
     defaultShowTraces: true,
     fontScale: 'comfortable' as const,
     reducedMotion: true,
@@ -30,6 +33,9 @@ test('mobile settings normalize invalid input and persist cleanly', () => {
   };
   saveMobileSettings(custom, storage);
   assert.deepEqual(loadMobileSettings(storage), custom);
+  assert.equal(DEFAULT_MOBILE_SETTINGS.wordStyle, 'plain');
+  assert.equal(DEFAULT_MOBILE_SETTINGS.language, 'zh');
+  assert.equal(DEFAULT_MOBILE_SETTINGS.avatarPreset, 'kaomoji');
   assert.equal(DEFAULT_MOBILE_SETTINGS.autoFollowDmTarget, true);
   assert.equal(DEFAULT_MOBILE_SETTINGS.resetDirectedTargetAfterSend, true);
 });

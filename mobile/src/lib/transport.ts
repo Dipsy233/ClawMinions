@@ -21,6 +21,35 @@ export function normalizeAddress(input: string): string {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) throw new LanError('地址只能包含 http(s)、主机和端口', 'ADDRESS');
   return url.origin;
 }
+
+export function parsePairingQueryParams(
+  search: string,
+  origin: string,
+  fallbackAddress: string,
+): { address: string; code: string; fromQr: boolean } {
+  const cleanFallback = fallbackAddress.replace(/^https?:\/\//i, '');
+  if (!search) {
+    return { address: cleanFallback, code: '', fromQr: false };
+  }
+  try {
+    const params = new URLSearchParams(search);
+    const rawPair = (params.get('pair') ?? params.get('code') ?? '').replace(/\D/g, '').slice(0, 4);
+    const rawHost = (params.get('host') ?? params.get('address') ?? params.get('addr') ?? '').trim();
+    let resolvedAddr = cleanFallback;
+    if (rawHost) {
+      resolvedAddr = rawHost.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    } else if (rawPair && origin && /^https?:\/\//i.test(origin)) {
+      resolvedAddr = origin.replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+    }
+    return {
+      address: resolvedAddr,
+      code: rawPair,
+      fromQr: Boolean(rawPair || rawHost),
+    };
+  } catch {
+    return { address: cleanFallback, code: '', fromQr: false };
+  }
+}
 const STORAGE_KEY = 'clawminions.lan.credentials.v1';
 const LAST_ADDRESS_KEY = 'clawminions.lan.lastAddress.v1';
 export function loadLastAddress(storage?: Pick<Storage, 'getItem'>): string {

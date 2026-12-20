@@ -1,7 +1,8 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { hydrateFromState, reduce, rootId, syncPricingView } from '@claw-view';
 import { TopBar } from './components/TopBar';
-import { CommandPalette } from './components/CommandPalette';
+import { CommandPalette, type CommandPaletteMemberItem } from './components/CommandPalette';
+import { ScopedErrorBoundary } from './components/ErrorBoundary';
 import { PaneGrip } from './components/PaneGrip';
 import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
 import { useDemoPlayback } from './hooks/useDemoPlayback';
@@ -34,8 +35,9 @@ import { useToast } from './hooks/useToast';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { playDmChime } from './lib/sound';
 import { useUserPreferences } from './lib/preferences';
-import { countRoomUnread, dedupeViewItems } from './lib/chatModel';
-import { actorLabel, collectTouchedFiles } from './lib/format';
+import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
+import { actorLabel, collectTouchedFiles, memberStatusText, uiTerm } from './lib/format';
+import { DEMO_CREW } from './lib/demoData';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import type {
   AppMode,
@@ -497,7 +499,7 @@ export function App() {
   const unreadByRoom = useMemo<Record<string, number>>(() => {
     if (mode === 'demo') return computeDemoUnread();
 
-    const deduped = dedupeViewItems(view.items);
+    const deduped = getDedupedViewItems(view);
     const rId = rootId(view);
     const out: Record<string, number> = {};
     const roomsToCheck = [
@@ -518,6 +520,41 @@ export function App() {
   const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
   const active = !disconnected && mode === 'live' && view.status === 'running';
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
+
+  const paletteMembers = useMemo<CommandPaletteMemberItem[]>(() => {
+    if (mode === 'demo') {
+      const crew = demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!];
+      return [
+        { id: 'dm', label: uiTerm('inbox'), room: 'dm', detail: '与成员直连往来' },
+        ...(demoStep >= 1 ? [{ id: 'team', label: uiTerm('group'), room: 'team', detail: '全队点对点协同流' }] : []),
+        ...crew.map((c) => ({
+          id: String(c.id),
+          label: c.name,
+          room: c.id === 0 ? 'root' : String(c.id),
+          detail: c.role,
+        })),
+      ];
+    }
+    const rId = rootId(view);
+    const items: CommandPaletteMemberItem[] = [
+      { id: 'dm', label: uiTerm('inbox'), room: 'dm', detail: '收件箱 · 直连交互' },
+    ];
+    if (view.order.length > 1) {
+      items.push({ id: 'team', label: uiTerm('group'), room: 'team', detail: '全队点对点协同流' });
+    }
+    for (const id of view.order) {
+      const m = view.members[id];
+      if (!m) continue;
+      const targetRoom = memberToRoomId(m.id, rId) ?? 'root';
+      items.push({
+        id: m.id,
+        label: actorLabel(view, m.id),
+        room: targetRoom,
+        detail: memberStatusText(view, m),
+      });
+    }
+    return items;
+  }, [mode, demoStep, view, viewTick, preferences.wordStyle, preferences.language]);
 
   useKeyboardShortcuts((e) => {
       if (modal || palette || document.querySelector('[role="dialog"]')) return;
@@ -836,6 +873,7 @@ export function App() {
           panelOpen={panelOpen}
           drawerTab={drawerTab}
           selectedFilePath={selectedFilePath}
+          workspacePath={workspacePath}
           demoStep={demoStep}
           demoAnswerText={demoAnswerText}
           demoOpted={demoOpted}
@@ -849,6 +887,7 @@ export function App() {
         />
 
         {railVisible && !narrow && <PaneGrip side="rail" />}
+        <ScopedErrorBoundary scope="对话面板">
         <ChatPane
           mode={mode}
           view={view}
@@ -908,16 +947,23 @@ export function App() {
           onOpenModal={(k) => setModal(k)}
           onSwitchMode={handleSwitchMode}
         />
+        </ScopedErrorBoundary>
 
-        {panelOpen && <WorkDrawer
+        {panelOpen && <ScopedErrorBoundary scope="工作区抽屉"><WorkDrawer
           key={workspacePath}
           onFindMessages={path => { setRoom('team'); setFileSearch({ path }); if (narrow) setPanelOpen(false); }}
+          onSelectMemberRoom={memberId => {
+            const rId = rootId(view);
+            setRoom(memberToRoomId(memberId, rId) ?? 'dm');
+            if (narrow) setPanelOpen(false);
+          }}
           mode={mode}
           view={view}
           tab={drawerTab}
           touchedFiles={touchedFiles}
           activeSessionKey={activeSessionKey}
           activeWorkspaceKey={activeWorkspaceKey}
+          workspacePath={workspacePath}
           selectedFilePath={selectedFilePath}
           fileDiff={fileDiff}
           fileDiffLoading={fileDiffLoading}
@@ -962,7 +1008,7 @@ export function App() {
           }}
           onToggleDemoDay={() => setDemoDay((v) => !v)}
           onToggleDemoMenu={() => setDemoMenu((v) => !v)}
-        />}
+        /></ScopedErrorBoundary>}
         {panelOpen && !narrow && <PaneGrip side="drawer" />}
       </main>
       </div>
@@ -1086,8 +1132,15 @@ export function App() {
         onRunSlashCommand={handleRunSlashCommand}
       />
 
-      {palette && <CommandPalette sessions={palette === 'sessions'} groups={workspaceGroups}
-        onClose={() => setPalette(null)} onCommand={handleRunSlashCommand}
+      {palette && <CommandPalette
+        sessions={palette === 'sessions'}
+        groups={workspaceGroups}
+        members={paletteMembers}
+        files={touchedFiles}
+        onClose={() => setPalette(null)}
+        onCommand={handleRunSlashCommand}
+        onSelectRoom={(targetRoom) => setRoom(targetRoom)}
+        onSelectFile={(filePath) => handleOpenLiveFile(filePath)}
         onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}
     </div>

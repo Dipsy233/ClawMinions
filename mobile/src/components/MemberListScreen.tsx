@@ -8,7 +8,15 @@ import {
   getAskerMemberRoomId,
   getRoomLastPreview,
 } from '@desktop-lib/chatModel';
-import { actorLabel, memberStatusText, resolveMemberTone, type SemanticMemberTone } from '@desktop-lib/format';
+import {
+  actorLabel,
+  memberStatusText,
+  resolveMemberTone,
+  uiTerm,
+  type SemanticMemberTone,
+} from '@desktop-lib/format';
+import { buildMobileDraftKey, useMobileDrafts } from '../lib/mobileDrafts';
+import { useMobileSettings } from '../lib/settings';
 import { Avatar, type AvatarProps } from './Avatar';
 import { Icon } from './Icons';
 import { SessionTelemetryBar } from './SessionTelemetryBar';
@@ -47,6 +55,7 @@ interface ContactRow {
   model?: string;
   avatar: AvatarProps;
   preview: string;
+  draftText?: string;
   liveActivity?: string;
   stateBadge?: string;
   tone?: SemanticMemberTone;
@@ -74,6 +83,8 @@ export function MemberListScreen({
   const [query, setQuery] = useState('');
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const drafts = useMobileDrafts();
+  const { settings } = useMobileSettings();
 
   const items = useMemo(() => dedupeViewItems(view.items), [view.items, view.items.length, view.seq]);
   const rId = rootId(view);
@@ -99,24 +110,29 @@ export function MemberListScreen({
     const unreadFor = (room: ChatRoomId) =>
       countRoomUnread(view, room, Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1), items);
 
+    const draftFor = (room: ChatRoomId) =>
+      (drafts[buildMobileDraftKey(view.runId, room)] ?? '').replace(/\s+/g, ' ').trim();
+
     const dmLatest = latest('dm', '发一条消息，开始协作');
     const list: ContactRow[] = [
       {
         id: 'dm',
-        name: '我的消息',
-        aliases: '私聊 收件箱 给我',
+        name: uiTerm('inbox'),
+        aliases: '私聊 收件箱 给我 我的消息',
         avatar: { kind: 'dm' },
         preview: question ? `${actorLabel(view, question.actorId ?? rId)}：${question.text}` : dmLatest.preview,
+        draftText: draftFor('dm'),
         time: question ? clock.format(question.at) : dmLatest.time,
         asking: Boolean(question),
         unread: unreadFor('dm'),
       },
       {
         id: 'team',
-        name: '团队群聊',
-        aliases: '群聊 协作 全队',
+        name: uiTerm('group'),
+        aliases: '群聊 协作 全队 团队群聊',
         avatar: { kind: 'group' },
         ...latest('team', peers.length ? `${peers.length + 1} 位成员协作中` : '团队协作动态与群消息'),
+        draftText: draftFor('team'),
         unread: unreadFor('team'),
       },
     ];
@@ -147,8 +163,8 @@ export function MemberListScreen({
 
       list.push({
         id: room,
-        name: isRoot ? '领队' : member!.name,
-        aliases: isRoot ? `orchestrator 总控 ${id ?? ''}` : id,
+        name: isRoot ? uiTerm('root') : member!.name,
+        aliases: isRoot ? `orchestrator 总控 领队 ${id ?? ''}` : id,
         model: member?.model,
         avatar: {
           face: visual.face,
@@ -165,13 +181,27 @@ export function MemberListScreen({
         asking,
         time: asking && question ? clock.format(question.at) : last.time,
         preview: last.preview,
+        draftText: draftFor(room),
         unread: unreadFor(room),
         retired: status === 'retired',
       });
     }
 
     return list;
-  }, [view, items, rId, peers, question, askerRoom, seenSeqByRoom, replayFloorSeq]);
+  }, [
+    view,
+    items,
+    rId,
+    peers,
+    question,
+    askerRoom,
+    seenSeqByRoom,
+    replayFloorSeq,
+    drafts,
+    settings.wordStyle,
+    settings.language,
+    settings.avatarPreset,
+  ]);
 
   const needle = query.trim().toLowerCase();
   const filtered = rows.filter(
@@ -220,15 +250,27 @@ export function MemberListScreen({
                   </span>
                 )}
               </span>
-              {row.preview && row.preview !== row.liveActivity && !row.asking && (
+              {row.draftText ? (
+                <span className="im-row-sub-preview">
+                  <em className="im-tag-draft">[草稿]</em>
+                  {row.draftText}
+                </span>
+              ) : row.preview && row.preview !== row.liveActivity && !row.asking ? (
                 <span className="im-row-sub-preview">{row.preview}</span>
-              )}
+              ) : null}
             </>
           ) : (
             <span className="im-row-bottom">
               <span className="im-row-preview">
                 {row.asking && <em className="im-tag-ask">待回复</em>}
-                {row.preview}
+                {row.draftText ? (
+                  <>
+                    <em className="im-tag-draft">[草稿]</em>
+                    {row.draftText}
+                  </>
+                ) : (
+                  row.preview
+                )}
               </span>
               {row.unread > 0 && (
                 <span className="im-unread" aria-label={`${row.unread} 条未读`}>

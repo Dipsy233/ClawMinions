@@ -713,7 +713,14 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
   const members = DEMO_CREW.slice(0, demoStep >= 1 ? DEMO_CREW.length : 1).map((m) => ({
     activity: DEMO_STATES[m.id]?.[demoStep] ?? '已休眠，收到新消息后自动唤醒',
     state: isDemoWorking(demoStep, m.id) ? 'running' : demoStep === 5 ? 'done' : 'idle',
-    id: String(m.id), name: m.name, room: demoRoomForMemberIdx(m.id), working: isDemoWorking(demoStep, m.id),
+    id: String(m.id),
+    name: m.name,
+    room: demoRoomForMemberIdx(m.id),
+    working: isDemoWorking(demoStep, m.id),
+    depth: m.id === 0 ? 0 : 1,
+    parentName: m.id === 0 ? undefined : DEMO_CREW[0]!.name,
+    zeroTokSleeping: !isDemoWorking(demoStep, m.id) && demoStep < 5,
+    roleBadge: m.id === 0 ? '领队' : m.id === 2 ? '直连' : '内部邮箱',
   }));
   const pending = demoStep === 3 ? DEMO_CREW[0]!.name : undefined;
   const answering = !!pending && (inbox || group || activeRoom === 'root');

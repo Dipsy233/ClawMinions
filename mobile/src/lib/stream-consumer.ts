@@ -89,10 +89,21 @@ export function createInitialConnectionState(
   };
 }
 
+export function isModelDeltaFrame(frame: LanFrame): boolean {
+  if (frame.type === 'event' && frame.event) {
+    return (frame.event as { type?: string }).type === 'model.delta';
+  }
+  if (frame.type === 'events_batch' && Array.isArray(frame.events) && frame.events.length > 0) {
+    return frame.events.every(ev => (ev as { type?: string })?.type === 'model.delta');
+  }
+  return false;
+}
+
 export function isEphemeralFrame(frame: LanFrame): boolean {
+  if (isModelDeltaFrame(frame)) return true;
   if (frame.type !== 'event' || !frame.event) return false;
   const ev = frame.event as { type?: string; ephemeral?: boolean };
-  return ev.ephemeral === true || ev.type === 'model.delta';
+  return ev.ephemeral === true;
 }
 
 export function applyRunsMetaToState(ctx: StreamProjectionContext, meta: LanRunsMeta): void {
@@ -314,6 +325,8 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
 }
 export class StreamFlushScheduler {
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private scheduledAt = 0;
+  private scheduledDelay = 0;
   private pendingReady = false;
 
   constructor(private readonly delayMs = 40) {}
@@ -323,17 +336,30 @@ export class StreamFlushScheduler {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    this.scheduledAt = 0;
+    this.scheduledDelay = 0;
     this.pendingReady = false;
   }
 
-  schedule(ready: boolean, onFlush: (ready: boolean) => void): void {
+  schedule(ready: boolean, onFlush: (ready: boolean) => void, overrideDelayMs?: number): void {
     this.pendingReady = ready;
-    if (this.timer) return;
+    const requestedDelay = overrideDelayMs ?? this.delayMs;
+    const now = Date.now();
+    if (this.timer) {
+      const remaining = Math.max(0, this.scheduledAt + this.scheduledDelay - now);
+      if (requestedDelay >= remaining) return;
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.scheduledAt = now;
+    this.scheduledDelay = requestedDelay;
     this.timer = setTimeout(() => {
       this.timer = null;
+      this.scheduledAt = 0;
+      this.scheduledDelay = 0;
       const flushedReady = this.pendingReady;
       this.pendingReady = false;
       onFlush(flushedReady);
-    }, this.delayMs);
+    }, requestedDelay);
   }
 }

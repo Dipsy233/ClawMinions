@@ -40,6 +40,12 @@ const HOOK_LABELS: Record<string, string> = {
   configChange: '配置热响应',
 };
 
+const SLOT_LABELS: Record<string, string> = {
+  'plugin-detail': '插件详情',
+  'extensions-header': '扩展顶栏',
+  'workbench-badge': '工作台底栏',
+};
+
 export function PluginDetailPane({
   plugin,
   config,
@@ -80,18 +86,36 @@ export function PluginDetailPane({
   const status = resolvePluginStatus(plugin);
   const canToggle = plugin.source === 'global' || plugin.source === 'project';
   const capabilities = plugin.capabilities ?? [];
+  const tools = plugin.tools ?? [];
   const commands = plugin.commands ?? [];
   const snapshotModes = plugin.snapshotModes ?? [];
   const hooks = plugin.hooks ?? [];
+  const uiContributions = plugin.uiContributions ?? [];
   const diagnostics = plugin.diagnostics ?? [];
-  const detailContributions = (plugin.uiContributions ?? []).filter(
+  const detailContributions = uiContributions.filter(
     (item) => item.kind === 'theme' || item.slot === 'plugin-detail',
   );
   const hasTechMeta =
     capabilities.length > 0 ||
-    (plugin.tools?.length ?? 0) > 0 ||
+    tools.length > 0 ||
     snapshotModes.length > 0 ||
     hooks.length > 0;
+
+  // Effect Ledger: Declared Manifest Contract vs Runtime Host Mounts
+  const schemaFieldsCount = config?.schema?.fields.length ?? plugin.configSchema?.fields.length ?? 0;
+  const hasHotReloadHook = hooks.includes('configChange');
+  const isMounted = status === 'active' && plugin.loaded !== false;
+  const errCount =
+    diagnostics.filter((d) => d.level === 'error').length +
+    (plugin.error && !diagnostics.some((d) => d.message === plugin.error) ? 1 : 0);
+  const warnCount = diagnostics.filter((d) => d.level === 'warn').length;
+  const infoCount = diagnostics.filter((d) => d.level === 'info').length;
+  const highestDiagLevel: 'error' | 'warn' | 'info' | 'clean' =
+    errCount > 0 ? 'error' : warnCount > 0 ? 'warn' : infoCount > 0 ? 'info' : 'clean';
+
+  const mountedCapCount = capabilities.length || tools.length;
+  const deferredCapCount = capabilities.filter((c) => Boolean(c.bundle) && !c.immediate).length;
+  const immediateCapCount = Math.max(0, mountedCapCount - deferredCapCount);
 
   const handleRunCommand = async (cmdName: string, overrideArgs?: string) => {
     if (!tauriAvailable || runningCmd) return;
@@ -189,6 +213,188 @@ export function PluginDetailPane({
           </div>
         )}
 
+        {/* Declared Contract vs Runtime Host Effect Ledger */}
+        <section className="ext-block ext-effect-ledger">
+          <div className="ext-block-head" style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <h4>声明契约 vs 运行时挂载 (Effect Ledger)</h4>
+            <span
+              className={`tagv mono ${
+                highestDiagLevel === 'error'
+                  ? 'r'
+                  : highestDiagLevel === 'warn'
+                    ? 'o'
+                    : isMounted
+                      ? 'g'
+                      : 'd'
+              }`}
+              style={{ marginLeft: 'auto' }}
+            >
+              {highestDiagLevel === 'error'
+                ? `诊断: ${errCount} 错误${warnCount ? ` · ${warnCount} 警告` : ''}`
+                : highestDiagLevel === 'warn'
+                  ? `诊断: ${warnCount} 警告`
+                  : isMounted
+                    ? '诊断: 0 异常 · 契约已对齐'
+                    : '未挂载 (已禁用)'}
+            </span>
+          </div>
+
+          <div
+            className="ext-effect-grid"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gap: 10,
+              marginTop: 6,
+            }}
+          >
+            {/* Column 1: Manifest & Declared Contract */}
+            <div
+              className="ext-effect-col"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: 'var(--bar)',
+                border: '1px solid var(--line)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                <strong className="mu">Manifest 声明契约</strong>
+                <span className="mono d" style={{ fontSize: 11 }}>
+                  {formatPluginSourceLabel(plugin.source)}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <span className="ext-effect-item is-declared tagv mono">
+                  ID: {plugin.id}
+                  {plugin.version ? `@${plugin.version}` : ''}
+                </span>
+                <span
+                  className={`ext-effect-item tagv mono ${
+                    plugin.hasConfigSchema ? 'is-declared y' : 'd'
+                  }`}
+                  data-tip={
+                    plugin.hasConfigSchema
+                      ? '插件在 Manifest 中声明了结构化配置 Schema，支持双层持久化校验'
+                      : '未声明 configSchema'
+                  }
+                >
+                  ConfigSchema: {plugin.hasConfigSchema ? `${schemaFieldsCount || '已声明'} 字段` : '无'}
+                </span>
+                {plugin.hasConfigSchema && (
+                  <span
+                    className={`ext-effect-item tagv mono ${
+                      hasHotReloadHook ? 'is-mounted g' : 'is-mismatch o'
+                    }`}
+                    data-tip={
+                      hasHotReloadHook
+                        ? '已注册 api.onConfigChange 热响应钩子，修改配置无需重载'
+                        : '声明了配置 Schema 但未注册 onConfigChange，保存配置将自动触发重载'
+                    }
+                  >
+                    {hasHotReloadHook ? '✓ 热更新就绪' : '↻ 保存触发重载'}
+                  </span>
+                )}
+                {(plugin.hasGlobalConfig || plugin.hasProjectConfig) && (
+                  <span className="ext-effect-item is-mounted tagv mono b2">
+                    落盘:{' '}
+                    {[plugin.hasGlobalConfig ? '全局' : '', plugin.hasProjectConfig ? '项目' : '']
+                      .filter(Boolean)
+                      .join('+')}
+                  </span>
+                )}
+                <span className="ext-effect-item tagv mono d">
+                  开关: {plugin.enabled ? 'Enabled' : 'Disabled'}
+                </span>
+              </div>
+            </div>
+
+            {/* Column 2: Runtime Host Mounted Slots */}
+            <div
+              className="ext-effect-col"
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                background: 'var(--bar)',
+                border: '1px solid var(--line)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+                <strong className="mu">Host 运行时实测挂载</strong>
+                <span className={`mono ${isMounted ? 'g' : status === 'error' ? 'r' : 'd'}`} style={{ fontSize: 11 }}>
+                  {isMounted
+                    ? `Active${typeof plugin.loadTimeMs === 'number' ? ` · ${plugin.loadTimeMs}ms` : ''}`
+                    : status === 'error'
+                      ? '事务已回滚 (0 挂载)'
+                      : '未激活'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <span
+                  className={`ext-effect-item tagv mono ${mountedCapCount > 0 ? 'is-mounted g' : 'd'}`}
+                  data-tip={
+                    mountedCapCount > 0
+                      ? `常驻能力 ${immediateCapCount} 项 · 延迟激活 (deferred) ${deferredCapCount} 项`
+                      : '当前未向 CapabilityRegistry 挂载工具能力'
+                  }
+                >
+                  能力: {mountedCapCount}
+                  {deferredCapCount > 0 ? ` (${deferredCapCount} 延迟)` : ''}
+                </span>
+
+                <span
+                  className={`ext-effect-item tagv mono ${commands.length > 0 ? 'is-mounted b2' : 'd'}`}
+                  data-tip={
+                    commands.length > 0
+                      ? `已激活斜杠命令：${commands.map((c) => `/${c.name}`).join(', ')}`
+                      : '当前未挂载斜杠命令'
+                  }
+                >
+                  命令: {commands.length}
+                </span>
+
+                <span
+                  className={`ext-effect-item tagv mono ${hooks.length > 0 ? 'is-mounted y' : 'd'}`}
+                  data-tip={
+                    hooks.length > 0
+                      ? `已挂载生命周期钩子：${hooks.map((h) => HOOK_LABELS[h] ?? h).join('、')}`
+                      : '当前未挂载宿主钩子'
+                  }
+                >
+                  钩子: {hooks.length}
+                </span>
+
+                <span
+                  className={`ext-effect-item tagv mono ${uiContributions.length > 0 ? 'is-mounted b2' : 'd'}`}
+                  data-tip={
+                    uiContributions.length > 0
+                      ? `仅前端隔离渲染槽位：${uiContributions
+                          .map((u) => (u.kind === 'theme' ? `主题:${u.label}` : `${SLOT_LABELS[u.slot] ?? u.slot}`))
+                          .join('、')}`
+                      : '当前未挂载声明式 UI 槽位'
+                  }
+                >
+                  UI 槽位: {uiContributions.length}
+                </span>
+
+                {snapshotModes.length > 0 && (
+                  <span className="ext-effect-item is-mounted tagv mono g">
+                    快照模式: {snapshotModes.length}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
         {(plugin.error || diagnostics.length > 0) && (
           <section className="ext-block">
             <div className="ext-block-head">
@@ -204,7 +410,9 @@ export function PluginDetailPane({
               )}
               {diagnostics.map((diag, idx) => (
                 <div key={`${diag.stage}-${idx}`} className={`ext-diag-row is-${diag.level}`}>
-                  <span className="ext-diag-badge">{diag.stage}</span>
+                  <span className="ext-diag-badge">
+                    {diag.level.toUpperCase()} · {diag.stage}
+                  </span>
                   <span className="ext-diag-msg">{diag.message}</span>
                 </div>
               ))}

@@ -13,3 +13,14 @@ export * from './reduce.js';
 export { hydrateFromState } from './state.js';
 export { getTeamThroughput, TEAM_TPS_WINDOW_MS, type TeamThroughput } from './throughput.js';
 export { Store, type Snapshot } from './store.js';
+export {
+  buildForest,
+  subtreeTokens,
+  subtreeCost,
+  subtreeCostKnown,
+  traceWaitChain,
+  memberAuthorityFlags,
+  type TreeNode,
+  type TreeFilter,
+  type WaitChainInfo,
+} from './topology.js';

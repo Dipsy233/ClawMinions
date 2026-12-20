@@ -6,13 +6,14 @@ import { Icon } from './Icons';
 
 export interface ArtifactsPanelProps {
   view: RunView;
+  initialPath?: string;
   readFile: (path: string) => Promise<ArtifactPreview>;
   readDiff?: (path: string) => Promise<ArtifactDiffPayload>;
   listFiles?: () => Promise<Array<{ path: string; op?: 'A' | 'M' | 'D'; status?: string; additions?: number; deletions?: number }>>;
   onBack: () => void;
 }
 
-export function ArtifactsPanel({ view, readFile, readDiff, listFiles, onBack }: ArtifactsPanelProps) {
+export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFiles, onBack }: ArtifactsPanelProps) {
   const [preview, setPreview] = useState<ArtifactPreview>();
   const [diffPayload, setDiffPayload] = useState<ArtifactDiffPayload>();
   const [viewMode, setViewMode] = useState<'diff' | 'full'>('diff');
@@ -93,6 +94,13 @@ export function ArtifactsPanel({ view, readFile, readDiff, listFiles, onBack }: 
 
   const diffLines = diffPayload?.lines ?? (diffPayload?.diff ? diffPayload.diff.split(/\r?\n/) : []);
   const hasDiff = diffLines.length > 0;
+
+  useEffect(() => {
+    if (initialPath) {
+      void open(initialPath);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialPath]);
 
   return (
     <div className="page-shell">

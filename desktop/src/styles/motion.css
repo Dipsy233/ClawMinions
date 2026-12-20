@@ -118,14 +118,14 @@
     opacity var(--t-fast) ease;
 }
 
-/* NavDock tooltips: tiny hover-in intent delay, instant exit so sweeping feels razor-sharp. */
-.dock-btn[data-tip]::after {
+/* Global [data-tip] tooltips: tiny hover-in intent delay, instant exit so sweeping feels razor-sharp. */
+[data-tip]::after {
   transition:
     opacity var(--t-fast) var(--ease-out) 0ms,
     transform var(--t-fast) var(--ease-out) 0ms;
 }
 
-.dock-btn[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
   transition-delay: 80ms;
 }
 
@@ -332,12 +332,116 @@ body.resizing * {
   animation: popDown 150ms var(--ease-out);
 }
 
+.dd-menu {
+  transform-origin: top center;
+}
+
+.dd-menu[data-side="top"] {
+  transform-origin: bottom center;
+  animation: popUp 140ms var(--ease-out);
+}
+
 .modal-backdrop {
   animation: modalBackdropIn 140ms ease-out;
 }
 
 .modal-card {
   animation: modalCardIn 175ms var(--ease-out);
+}
+
+/* Exit transitions for usePresence / state-driven sheets & dropdowns */
+@keyframes modalBackdropOut {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes modalCardOut {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.975);
+  }
+}
+
+@keyframes popOutScale {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+
+.modal-backdrop[data-state="closed"] {
+  animation: modalBackdropOut 120ms ease-in forwards;
+  pointer-events: none;
+}
+
+.modal-card[data-state="closed"] {
+  animation: modalCardOut 120ms var(--ease-snap) forwards;
+  pointer-events: none;
+}
+
+.dd-menu[data-state="closed"] {
+  animation: popOutScale 120ms var(--ease-snap) forwards;
+  pointer-events: none;
+}
+
+/* ThoughtLine thinking shimmer & tool completion icon settle micro-interactions */
+@keyframes thoughtShimmer {
+  0% {
+    background-position: 180% 50%;
+  }
+  100% {
+    background-position: -80% 50%;
+  }
+}
+
+@keyframes toolDoneSettle {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.76);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+  100% {
+    opacity: 0.88;
+    transform: scale(1);
+  }
+}
+
+.trace-card.is-think.is-running .trace-kind {
+  background: linear-gradient(
+    105deg,
+    var(--accent) 15%,
+    color-mix(in srgb, #ffffff 78%, var(--accent)) 48%,
+    var(--accent) 82%
+  );
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: thoughtShimmer 2.1s linear infinite;
+}
+
+.trace-card.is-done .trace-head > .ico:first-child {
+  animation: toolDoneSettle 200ms var(--ease-out);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .modal-backdrop[data-state="closed"],
+  .modal-card[data-state="closed"],
+  .dd-menu[data-state="closed"],
+  .trace-card.is-think.is-running .trace-kind,
+  .trace-card.is-done .trace-head > .ico:first-child {
+    animation: none !important;
+  }
+  .trace-card.is-think.is-running .trace-kind {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--accent);
+  }
 }
 
 .rail-line .unread,

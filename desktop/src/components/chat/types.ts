@@ -1,6 +1,7 @@
 import type React from 'react';
 import type { ConvItem, RunView } from '@claw-view';
 import type { FeedEntry } from '../../lib/chatModel';
+import type { BubbleGroupPos } from '../ChatBubble';
 import type { Draft } from '../ChatComposer';
 import type {
   AppMode,
@@ -75,7 +76,7 @@ export interface ChatPaneProps {
   onSwitchMode: (mode: AppMode) => void;
 }
 
-/** A member row shown in a room header. */
+/** A member row shown in a room header / team topology overview. */
 export interface RoomMember {
   id: string;
   name: string;
@@ -85,6 +86,19 @@ export interface RoomMember {
   activity: string;
   state: string;
   lastAt?: number;
+  parentId?: string | null;
+  parentName?: string;
+  depth?: number;
+  waitProgress?: string;
+  zeroTokSleeping?: boolean;
+  roleBadge?: string;
+}
+
+/** Milestone tick rendered in the minimalist right-edge `.turn-navigator`. */
+export interface TurnMilestone {
+  key: string;
+  kind: 'user' | 'ask' | 'deliver';
+  tip: string;
 }
 
 /** Layout-agnostic description of one conversation surface. */
@@ -105,6 +119,7 @@ export interface Conversation {
   attentionLabel?: string;
   attentionDismissible?: boolean;
   members: RoomMember[];
+  milestones?: TurnMilestone[];
   avatar: React.ReactNode;
   profile?: React.ReactNode;
   pending?: string;
@@ -142,6 +157,8 @@ export function extractEditedFilePath(item: ConvItem): string | undefined {
   return m?.[1]?.trim();
 }
 
+export const TURN_GAP_MS = 15 * 60 * 1000;
+
 export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem): boolean {
   if (!prev || prev.kind !== 'item') return false;
   const p = prev.item;
@@ -149,6 +166,29 @@ export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem)
   if (curr.kind !== 'msg' && curr.kind !== 'user' && curr.kind !== 'notify') return false;
   if (p.from !== curr.from || p.to !== curr.to) return false;
   return Math.abs(curr.at - p.at) <= 120_000;
+}
+
+export function computeLiveBubbleGroupPos(
+  entries: FeedEntry[],
+  idx: number,
+  unreadAnchorIdx = -1,
+): { grouped: boolean; groupPos: BubbleGroupPos } {
+  const entry = entries[idx];
+  if (!entry || entry.kind !== 'item') return { grouped: false, groupPos: 'single' };
+  const curr = entry.item;
+  const prev = idx > 0 ? entries[idx - 1] : undefined;
+  const next = idx + 1 < entries.length ? entries[idx + 1] : undefined;
+  // Break consecutive grouping across an unread divider
+  const groupedPrev = idx !== unreadAnchorIdx && canGroupLiveBubbles(prev, curr);
+  const groupedNext =
+    idx + 1 !== unreadAnchorIdx &&
+    next?.kind === 'item' &&
+    canGroupLiveBubbles(entry, next.item);
+
+  if (!groupedPrev && !groupedNext) return { grouped: false, groupPos: 'single' };
+  if (!groupedPrev && groupedNext) return { grouped: false, groupPos: 'first' };
+  if (groupedPrev && groupedNext) return { grouped: true, groupPos: 'middle' };
+  return { grouped: true, groupPos: 'last' };
 }
 
 export const clock = new Intl.DateTimeFormat('zh-CN', {

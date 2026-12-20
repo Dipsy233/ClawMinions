@@ -9,6 +9,7 @@ import {
 } from '../lib/bridgeSession';
 import { transport } from '../lib/transport';
 import { playDmChime } from '../lib/sound';
+import { actorLabel, uiTerm } from '../lib/format';
 import { useBridgeConnection } from './useBridgeConnection';
 import type {
   BridgeFrame,
@@ -27,6 +28,34 @@ const isIncomingDmAlert = (item: ConvItem): boolean =>
   item.kind === 'deliver' ||
   item.kind === 'notify' ||
   (item.kind === 'msg' && item.to === 'user');
+
+/**
+ * Bounded background OS notification (DSH discipline):
+ * Only fires when window is hidden/unfocused and a top-level user-facing milestone
+ * (`ask`, `deliver`, or fatal `err`) arrives—never spams internal peer chatter.
+ */
+function maybeNotifyBackgroundAlert(view: RunView, newItems: ConvItem[]): void {
+  if (typeof document === 'undefined' || typeof Notification === 'undefined') return;
+  const unfocused = document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus());
+  if (!unfocused || Notification.permission !== 'granted') return;
+  const important = [...newItems].reverse().find(
+    (it) => it.kind === 'ask' || it.kind === 'deliver' || (it.kind === 'err' && !it.from),
+  );
+  if (!important) return;
+  const sender = actorLabel(view, important.from);
+  const title =
+    important.kind === 'ask'
+      ? `${sender} · ${uiTerm('ask')}`
+      : important.kind === 'deliver'
+        ? `${sender} · ${uiTerm('deliver')}`
+        : 'ClawMinions 运行异常';
+  const body = (important.text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || '点击返回工作台查看详情';
+  try {
+    new Notification(title, { body, tag: `claw-${view.runId || 'live'}-${important.kind}` });
+  } catch {
+    /* WebView/OS notification unavailable */
+  }
+}
 
 function matchesActiveWorkspace(activeWorkspaceKey: string, frameWorkspaceKey?: string): boolean {
   const active = activeWorkspaceKey.trim();
@@ -258,8 +287,12 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
             ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
             : -1;
         setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
-      } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
-        playDmChime();
+      } else {
+        const added = viewRef.current.items.slice(prevItemCount);
+        if (added.some(isIncomingDmAlert)) {
+          playDmChime();
+        }
+        maybeNotifyBackgroundAlert(viewRef.current, added);
       }
       scheduleViewFlush();
     } else if (frameMsg.type === 'event') {
@@ -307,8 +340,12 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
             ? viewRef.current.items[viewRef.current.items.length - 1]!.seq
             : -1;
         setReplayFloorSeq((prev) => Math.max(prev, maxSeq));
-      } else if (viewRef.current.items.slice(prevItemCount).some(isIncomingDmAlert)) {
-        playDmChime();
+      } else {
+        const added = viewRef.current.items.slice(prevItemCount);
+        if (added.some(isIncomingDmAlert)) {
+          playDmChime();
+        }
+        maybeNotifyBackgroundAlert(viewRef.current, added);
       }
       const isStreamingDelta =
         frameMsg.event.type === 'model.delta' ||

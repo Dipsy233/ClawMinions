@@ -1,8 +1,12 @@
 import { useSyncExternalStore } from 'react';
+import { setActiveAvatarPresetOverride } from '@desktop-lib/avatars';
+import { setActiveWordConfigOverride } from '@desktop-lib/format';
+import type { AvatarPreset, UiLanguage, WordStyle } from '@desktop-lib/preferences';
 
 export type FontScale = 'compact' | 'standard' | 'comfortable';
 export type AppearanceMode = 'dark' | 'light' | 'system';
 export type AccentTheme = 'yellow' | 'reef' | 'pink' | 'green';
+export type { AvatarPreset, UiLanguage, WordStyle };
 
 export const ACCENT_THEMES: ReadonlyArray<{ id: AccentTheme; label: string; swatch: string }> = [
   { id: 'yellow', label: '琥珀黄', swatch: '#ffd23f' },
@@ -17,9 +21,28 @@ export const APPEARANCE_MODES: ReadonlyArray<{ id: AppearanceMode; label: string
   { id: 'system', label: '跟随系统' },
 ];
 
+export const WORD_STYLE_OPTIONS: ReadonlyArray<{ id: WordStyle; label: string; hint: string }> = [
+  { id: 'plain', label: '标准专业', hint: '领队 / 成员' },
+  { id: 'ship', label: '航海皮肤', hint: '大副 / 船长' },
+];
+
+export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: UiLanguage; label: string; hint: string }> = [
+  { id: 'zh', label: '简体中文', hint: '中文' },
+  { id: 'en', label: 'English', hint: 'EN' },
+];
+
+export const AVATAR_PRESET_OPTIONS: ReadonlyArray<{ id: AvatarPreset; label: string; sample: string }> = [
+  { id: 'kaomoji', label: '颜文字', sample: '•ᴗ•' },
+  { id: 'claw', label: '钳爪风', sample: '(\\/)' },
+  { id: 'minimal', label: '极简点', sample: '◆ / ●' },
+];
+
 export interface MobileSettings {
   appearance: AppearanceMode;
   theme: AccentTheme;
+  wordStyle: WordStyle;
+  language: UiLanguage;
+  avatarPreset: AvatarPreset;
   defaultShowTraces: boolean;
   fontScale: FontScale;
   reducedMotion: boolean;
@@ -32,6 +55,9 @@ export interface MobileSettings {
 export const DEFAULT_MOBILE_SETTINGS: MobileSettings = {
   appearance: 'dark',
   theme: 'yellow',
+  wordStyle: 'plain',
+  language: 'zh',
+  avatarPreset: 'kaomoji',
   defaultShowTraces: false,
   fontScale: 'standard',
   reducedMotion: false,
@@ -45,6 +71,9 @@ const STORAGE_KEY = 'clawminions.mobile.settings.v1';
 const VALID_FONT_SCALES = new Set<FontScale>(['compact', 'standard', 'comfortable']);
 const VALID_APPEARANCES = new Set<AppearanceMode>(['dark', 'light', 'system']);
 const VALID_THEMES = new Set<AccentTheme>(['yellow', 'reef', 'pink', 'green']);
+const VALID_WORD_STYLES = new Set<WordStyle>(['plain', 'ship']);
+const VALID_LANGUAGES = new Set<UiLanguage>(['zh', 'en']);
+const VALID_AVATAR_PRESETS = new Set<AvatarPreset>(['kaomoji', 'claw', 'minimal']);
 
 export function normalizeMobileSettings(raw: unknown): MobileSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -60,9 +89,21 @@ export function normalizeMobileSettings(raw: unknown): MobileSettings {
   const theme = VALID_THEMES.has(input.theme as AccentTheme)
     ? (input.theme as AccentTheme)
     : DEFAULT_MOBILE_SETTINGS.theme;
+  const wordStyle = VALID_WORD_STYLES.has(input.wordStyle as WordStyle)
+    ? (input.wordStyle as WordStyle)
+    : DEFAULT_MOBILE_SETTINGS.wordStyle;
+  const language = VALID_LANGUAGES.has(input.language as UiLanguage)
+    ? (input.language as UiLanguage)
+    : DEFAULT_MOBILE_SETTINGS.language;
+  const avatarPreset = VALID_AVATAR_PRESETS.has(input.avatarPreset as AvatarPreset)
+    ? (input.avatarPreset as AvatarPreset)
+    : DEFAULT_MOBILE_SETTINGS.avatarPreset;
   return {
     appearance,
     theme,
+    wordStyle,
+    language,
+    avatarPreset,
     defaultShowTraces: typeof input.defaultShowTraces === 'boolean'
       ? input.defaultShowTraces
       : DEFAULT_MOBILE_SETTINGS.defaultShowTraces,
@@ -122,7 +163,13 @@ function resolveEffectiveAppearance(appearance: AppearanceMode): 'dark' | 'light
   return 'dark';
 }
 
+export function syncMobileOverrides(settings: MobileSettings): void {
+  setActiveWordConfigOverride({ language: settings.language, wordStyle: settings.wordStyle });
+  setActiveAvatarPresetOverride(settings.avatarPreset);
+}
+
 export function applyMobileSettingsToDocument(settings: MobileSettings): void {
+  syncMobileOverrides(settings);
   if (typeof document === 'undefined' || !document.documentElement) return;
   const root = document.documentElement;
   const effectiveAppearance = resolveEffectiveAppearance(settings.appearance);
@@ -130,6 +177,8 @@ export function applyMobileSettingsToDocument(settings: MobileSettings): void {
   if (settings.theme === 'yellow') delete root.dataset.theme;
   else root.dataset.theme = settings.theme;
   root.dataset.fontScale = settings.fontScale;
+  root.dataset.wordStyle = settings.wordStyle;
+  root.dataset.lang = settings.language;
   root.dataset.motion = settings.reducedMotion ? 'reduced' : 'full';
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {

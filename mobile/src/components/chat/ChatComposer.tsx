@@ -1,5 +1,6 @@
 import { useRef, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
+import type { ReplyQuoteRef } from '@desktop-lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@desktop-lib/format';
 import { formatAttachmentBytes } from '@desktop-lib/imageResize';
 import type { MobileDraftAttachment } from '../../types/lan';
@@ -18,6 +19,7 @@ export interface ChatComposerProps {
   pendingQuestion?: RunView['question'];
   choices: QuestionChoice[];
   selectedChoice: string;
+  replyQuote?: ReplyQuoteRef | null;
   directedTarget: string;
   defaultDmTargetId: string;
   defaultDmTargetLabel: string;
@@ -34,6 +36,7 @@ export interface ChatComposerProps {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onShowTraces: () => void;
   onSelectChoice: (key: string) => void;
+  onClearReplyQuote?: () => void;
   onChangeDirectedTarget: (targetId: string) => void;
   onChangeDraft: (value: string) => void;
   onPickImages?: (files: FileList) => void;
@@ -51,6 +54,7 @@ export function ChatComposer({
   pendingQuestion,
   choices,
   selectedChoice,
+  replyQuote = null,
   directedTarget,
   defaultDmTargetId,
   defaultDmTargetLabel,
@@ -67,6 +71,7 @@ export function ChatComposer({
   textareaRef,
   onShowTraces,
   onSelectChoice,
+  onClearReplyQuote,
   onChangeDirectedTarget,
   onChangeDraft,
   onPickImages,
@@ -129,6 +134,28 @@ export function ChatComposer({
           onSubmit();
         }}
       >
+        {replyQuote && (
+          <div className="mobile-reply-preview" role="status" aria-label="引用回复预览">
+            <Icon name="reply" className="ico-xs reply-preview-ico" />
+            <div className="mobile-reply-preview-body">
+              <strong style={replyQuote.senderColor ? { color: replyQuote.senderColor } : undefined}>
+                引用 @{replyQuote.senderName}
+              </strong>
+              <span>{replyQuote.excerpt || '[图片]'}</span>
+            </div>
+            {onClearReplyQuote && (
+              <button
+                type="button"
+                className="mobile-reply-preview-close"
+                aria-label="取消引用回复"
+                onClick={onClearReplyQuote}
+              >
+                <Icon name="x" className="ico-xs" />
+              </button>
+            )}
+          </div>
+        )}
+
         {!pendingQuestion && (room === 'dm' || room === 'team') && allMembers.length > 1 && (
           <div className="mobile-mention-bar" aria-label="选择定向发送成员">
             <button

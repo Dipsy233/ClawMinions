@@ -1269,6 +1269,59 @@
   overflow: hidden;
 }
 
+/* Plugin Declared Contract vs Runtime Host Mounted Effect Ledger */
+.ext-effect-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ext-effect-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ext-effect-col {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.ext-effect-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 5px;
+}
+
+.ext-effect-item.is-mounted {
+  border-color: color-mix(in srgb, currentColor 38%, var(--line2));
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.ext-effect-item.is-declared {
+  border-color: var(--line2);
+  background: var(--paper);
+}
+
+.ext-effect-item.is-mismatch {
+  border-color: color-mix(in srgb, var(--o) 48%, var(--line2));
+  background: color-mix(in srgb, var(--o) 12%, transparent);
+}
+
+@media (max-width: 720px) {
+  .ext-effect-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Light appearance adjustments */
 :root[data-appearance="light"] .ext-cmd-output {
   background: var(--bar);

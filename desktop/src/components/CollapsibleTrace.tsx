@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useClock } from '../hooks/useClock';
 import { Icon, type IconName } from './Icons';
 import { MessageCopyButton } from './ChatBubble';
+import { buildInlineEditDiffLines, DiffViewer } from './DiffViewer';
 
 export interface CollapsibleTraceProps {
   kind: 'think' | 'tool';
@@ -94,6 +95,19 @@ function formatReadableArgs(raw?: string, isShell = false): string {
   return trimmed;
 }
 
+function extractPathFromToolArgs(raw?: string, fallbackPath?: string): string | undefined {
+  if (fallbackPath) return fallbackPath;
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    const obj = JSON.parse(trimmed) as { path?: unknown };
+    return typeof obj.path === 'string' && obj.path.trim() ? obj.path.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function extractLatestLine(text: string): string {
   const lines = text.split('\n');
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -111,6 +125,8 @@ export function extractFirstLine(text: string): string {
   }
   return '';
 }
+
+const MAX_INLINE_DIFF_LINES = 24;
 
 const CollapsibleTraceImpl = function CollapsibleTrace({
   kind,
@@ -153,7 +169,15 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
   const toolPres = isThink ? null : classifyTool(toolName);
   const clock = useClock(status === 'running' && !!startedAt && !nowMs);
   const durLabel = fmtTraceDuration(durationMs, startedAt, nowMs ?? clock, status === 'running');
-  const readableArgs = !isOpen || isThink ? '' : formatReadableArgs(detailText, toolPres?.isShell);
+  const inlineDiffLines = useMemo(
+    () => (isOpen && !isThink && toolPres?.isFileEdit ? buildInlineEditDiffLines(detailText) : null),
+    [isOpen, isThink, toolPres?.isFileEdit, detailText],
+  );
+  const readableArgs = !isOpen || isThink || inlineDiffLines ? '' : formatReadableArgs(detailText, toolPres?.isShell);
+  const resolvedDiffPath = useMemo(
+    () => (toolPres?.isFileEdit ? extractPathFromToolArgs(detailText, diffFilePath) : diffFilePath),
+    [toolPres?.isFileEdit, detailText, diffFilePath],
+  );
 
   const kindLabel = isThink
     ? status === 'running'
@@ -169,8 +193,10 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
 
   const copyPayload = !isOpen ? '' : isThink
     ? (detailText || summary).trim()
-    : [readableArgs || summary, resultText].filter(Boolean).join('\n\n').trim();
-  const stateCls = status === 'running' ? 'is-running' : status === 'error' ? 'is-error' : '';
+    : inlineDiffLines
+      ? [inlineDiffLines.join('\n'), resultText].filter(Boolean).join('\n\n').trim()
+      : [readableArgs || summary, resultText].filter(Boolean).join('\n\n').trim();
+  const stateCls = status === 'running' ? 'is-running' : status === 'error' ? 'is-error' : 'is-done';
   const statusLabel = status === 'running' ? '运行中' : status === 'error' ? '失败' : '成功';
   const exitLabel = exitCode == null ? statusLabel : `exit ${exitCode}`;
   const meta = status === 'error' ? [exitLabel, durLabel].filter(Boolean).join(' · ') : durLabel;
@@ -203,12 +229,12 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
             {meta && <span className="trace-meta">{meta}</span>}
             <Icon name="right" className="trace-chev" />
           </button>
-          {diffFilePath && onOpenDiff && (
+          {resolvedDiffPath && onOpenDiff && (
             <button
               type="button"
               className="trace-diff-chip"
-              title={`查看 ${diffFilePath} 差异`}
-              onClick={() => onOpenDiff(diffFilePath)}
+              title={`查看 ${resolvedDiffPath} 差异`}
+              onClick={() => onOpenDiff(resolvedDiffPath)}
             >
               查看差异
             </button>
@@ -221,6 +247,33 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
                 {(detailText || summary).trim() || (status === 'running' ? '等待模型返回推理内容…' : '(无思考内容)')}
                 {status === 'running' && <span className="trace-cursor" />}
               </div>
+            ) : inlineDiffLines ? (
+              <>
+                <div className="trace-inline-diff">
+                  <DiffViewer
+                    lines={inlineDiffLines}
+                    maxLines={MAX_INLINE_DIFF_LINES}
+                    compact
+                    onExpandAll={resolvedDiffPath && onOpenDiff ? () => onOpenDiff(resolvedDiffPath) : undefined}
+                  />
+                  {resolvedDiffPath && onOpenDiff && (
+                    <div className="trace-inline-diff-foot" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className="trace-diff-chip"
+                        onClick={() => onOpenDiff(resolvedDiffPath)}
+                      >
+                        在侧栏查看完整差异 →
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {resultText && status === 'error' && (
+                  <div className="trace-cmd-out" ref={bodyScrollRef}>
+                    {resultText}
+                  </div>
+                )}
+              </>
             ) : (
               <>
                 {(readableArgs || summary) && (

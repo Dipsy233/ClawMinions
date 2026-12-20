@@ -6,14 +6,20 @@ import './styles/motion.css';
 import './styles/workbench.css';
 import './styles/extensions.css';
 import { App } from './App';
+import { AppErrorBoundary } from './components/ErrorBoundary';
+import { applyTypographyPreferences, getUserPreferences } from './lib/preferences';
 import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme, watchDisplayPreferences } from './lib/theme';
 
-// Apply the saved accent before the first paint so the window never flashes the default color.
+// Apply saved theme, accent, typography scale, and nautical skin before first paint.
 applyTheme(readStoredTheme());
 applyCustomAccent(readStoredCustomAccent());
+applyTypographyPreferences(getUserPreferences());
 watchDisplayPreferences();
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <App />
+    <AppErrorBoundary>
+      <App />
+    </AppErrorBoundary>
   </React.StrictMode>,
 );

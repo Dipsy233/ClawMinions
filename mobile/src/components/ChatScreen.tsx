@@ -1,9 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { type MemberStatus, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@desktop-lib/avatars';
-import { buildRoomFeed, resolveDefaultDmTarget, resolveRoomMemberId } from '@desktop-lib/chatModel';
-import { actorLabel, extractQuestionChoices, memberStatusText } from '@desktop-lib/format';
+import {
+  buildRoomFeed,
+  formatOutgoingReplyQuote,
+  isIncomingChatItem,
+  resolveDefaultDmTarget,
+  resolveRoomMemberId,
+  type ReplyQuoteRef,
+} from '@desktop-lib/chatModel';
+import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@desktop-lib/format';
 import { prepareImageForUpload } from '@desktop-lib/imageResize';
+import { ScrollFollowState } from '@desktop-lib/scrollFollow';
+import { buildMobileDraftKey, setMobileRoomDraft, useMobileDrafts } from '../lib/mobileDrafts';
+import { useMobileSettings } from '../lib/settings';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../types/lan';
 import type { ChatRoomId } from './MemberListScreen';
 import { ChatComposer } from './chat/ChatComposer';
@@ -21,7 +31,7 @@ export interface ChatScreenProps {
   resetDirectedTargetAfterSend?: boolean;
   onBack: () => void;
   onSwitchRoom: (nextRoom: ChatRoomId) => void;
-  onOpenArtifacts?: () => void;
+  onOpenArtifacts?: (filePath?: string) => void;
   onRetryConnect?: () => void;
   onUploadAttachment?: (bytes: Uint8Array, options: { mime: string; name?: string }) => Promise<AttachmentRef>;
   onFetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
@@ -53,8 +63,10 @@ export function ChatScreen({
   onStopMinion,
   onRetryMinion,
 }: ChatScreenProps) {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const drafts = useMobileDrafts();
+  const { settings } = useMobileSettings();
   const [draftAttachments, setDraftAttachments] = useState<Record<string, MobileDraftAttachment[]>>({});
+  const [replyQuotes, setReplyQuotes] = useState<Record<string, ReplyQuoteRef | null>>({});
   const [preparingImages, setPreparingImages] = useState(false);
   const [directedTarget, setDirectedTarget] = useState<string>('');
   const [selectedChoice, setSelectedChoice] = useState('');
@@ -68,17 +80,22 @@ export function ChatScreen({
   const [error, setError] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [atBottom, setAtBottom] = useState(true);
+  const [detachFloorSeq, setDetachFloorSeq] = useState<number>(-1);
 
   const feedRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const stickBottom = useRef(true);
+  const scrollFollowRef = useRef<ScrollFollowState>(new ScrollFollowState(true));
   const preloadAnchorHeight = useRef<number | null>(null);
 
   const rId = rootId(view);
   const memberId = resolveRoomMemberId(room, rId);
   const roomMember = memberId ? view.members[memberId] : undefined;
   const isRoot = room === 'root';
-  const visual = roomMember || isRoot ? resolveMemberVisual(view, roomMember, isRoot) : null;
+  const visual = useMemo(
+    () => (roomMember || isRoot ? resolveMemberVisual(view, roomMember, isRoot) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [view, roomMember, isRoot, settings.avatarPreset],
+  );
   const activeRun = view.status === 'running' || view.status === 'waiting';
   const pendingQuestion = view.status === 'waiting' ? view.question : undefined;
   const choices = useMemo(
@@ -86,14 +103,49 @@ export function ChatScreen({
     [pendingQuestion?.text],
   );
 
-  const draftKey = `${view.runId ?? 'blank'}:${room}`;
+  const draftKey = buildMobileDraftKey(view.runId, room);
   const draft = drafts[draftKey] ?? '';
   const currentAttachments = draftAttachments[draftKey] ?? [];
+  const currentReplyQuote = replyQuotes[draftKey] ?? null;
 
   const entries = useMemo(
     () => buildRoomFeed(view, room, { showTraces, searchQuery: query }),
     [view, view.items, view.items.length, view.seq, room, showTraces, query],
   );
+
+  const latestRoomEntrySeq = useMemo(() => {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i]!;
+      return e.kind === 'item' ? e.item.seq : e.seq;
+    }
+    return -1;
+  }, [entries]);
+
+  const latestRoomSeqRef = useRef(latestRoomEntrySeq);
+  latestRoomSeqRef.current = latestRoomEntrySeq;
+
+  const unreadBelowCount = useMemo(() => {
+    if (atBottom || detachFloorSeq < 0) return 0;
+    let count = 0;
+    for (const entry of entries) {
+      if (entry.kind !== 'item') continue;
+      if (entry.item.seq <= detachFloorSeq) continue;
+      if (isIncomingChatItem(entry.item)) count++;
+    }
+    return count;
+  }, [atBottom, detachFloorSeq, entries]);
+
+  const pendingAlertLabel = useMemo(() => {
+    if (atBottom) return undefined;
+    if (pendingQuestion) {
+      return `${actorLabel(view, pendingQuestion.actorId ?? rId)} 等你拍板`;
+    }
+    const failedMember = Object.values(view.members).find(m => m.status === 'failed');
+    if (failedMember) {
+      return `${actorLabel(view, failedMember.id)} 运行异常`;
+    }
+    return undefined;
+  }, [atBottom, pendingQuestion, view, rId]);
 
   useEffect(() => {
     setShowTraces(defaultShowTraces);
@@ -106,8 +158,9 @@ export function ChatScreen({
     setConfirmStop(false);
     setDirectedTarget('');
     setError('');
-    stickBottom.current = true;
+    scrollFollowRef.current.beginExplicitPin(Date.now());
     setAtBottom(true);
+    setDetachFloorSeq(-1);
   }, [room, view.runId]);
 
   // Intercept Android back when search or stop confirm overlay is open
@@ -123,13 +176,14 @@ export function ChatScreen({
     return () => window.removeEventListener('android-back', onBackEvent, true);
   }, [searchOpen, confirmStop]);
 
-  // Keep latest message visible when virtual keyboard resizes feed container
+  // Keep latest message visible when virtual keyboard resizes feed container (only if pinned)
   useEffect(() => {
     const el = feedRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (stickBottom.current) {
+      if (scrollFollowRef.current.beginAutoFollow()) {
         el.scrollTop = el.scrollHeight;
+        requestAnimationFrame(() => scrollFollowRef.current.clearProgrammatic());
       }
     });
     ro.observe(el);
@@ -148,8 +202,9 @@ export function ChatScreen({
       preloadAnchorHeight.current = null;
       return;
     }
-    if (stickBottom.current) {
+    if (scrollFollowRef.current.beginAutoFollow()) {
       el.scrollTop = el.scrollHeight;
+      requestAnimationFrame(() => scrollFollowRef.current.clearProgrammatic());
     }
   }, [entries.length, view.seq, room, limit]);
 
@@ -160,11 +215,20 @@ export function ChatScreen({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [draft]);
 
+  function handleUserDetach() {
+    if (scrollFollowRef.current.pinned) {
+      scrollFollowRef.current.onUserDetach();
+      setDetachFloorSeq(prev => (prev >= 0 ? prev : latestRoomSeqRef.current));
+    }
+  }
+
   function scrollToBottom() {
-    if (!feedRef.current) return;
-    stickBottom.current = true;
+    const el = feedRef.current;
+    if (!el) return;
+    scrollFollowRef.current.beginExplicitPin(Date.now(), 260);
     setAtBottom(true);
-    feedRef.current.scrollTo({ top: feedRef.current.scrollHeight, behavior: 'smooth' });
+    setDetachFloorSeq(-1);
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }
 
   async function handlePickImages(files: FileList) {
@@ -215,9 +279,12 @@ export function ChatScreen({
   async function handleSubmit() {
     if (!canSend || sending || preparingImages) return;
     const picked = choices.find(c => c.key === selectedChoice);
-    const composed = pendingQuestion
+    const baseComposed = pendingQuestion
       ? [picked ? `${picked.key}: ${picked.label}` : '', draft.trim()].filter(Boolean).join('。')
       : draft.trim();
+    const composed = currentReplyQuote
+      ? formatOutgoingReplyQuote(currentReplyQuote, baseComposed)
+      : baseComposed;
     if (!composed && currentAttachments.length === 0) return;
 
     setSending(true);
@@ -231,7 +298,6 @@ export function ChatScreen({
             mime: item.mime,
             name: item.name,
           });
-          // Seed preview cache with the local blob URL so message bubble renders immediately without a redundant download!
           rememberMobileAttachmentBlobUrl(ref.uri, item.previewUrl);
           uploadedRefs.push(ref);
         }
@@ -255,8 +321,10 @@ export function ChatScreen({
           setDirectedTarget('');
         }
       }
-      setDrafts(prev => ({ ...prev, [draftKey]: '' }));
+      setMobileRoomDraft(view.runId, room, '');
       setDraftAttachments(prev => ({ ...prev, [draftKey]: [] }));
+      setReplyQuotes(prev => ({ ...prev, [draftKey]: null }));
+      scrollToBottom();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -278,7 +346,13 @@ export function ChatScreen({
   }
 
   const roomTitle =
-    room === 'dm' ? '我的消息' : room === 'team' ? '团队群聊' : isRoot ? '领队' : roomMember?.name || memberId || '成员';
+    room === 'dm'
+      ? uiTerm('inbox')
+      : room === 'team'
+        ? uiTerm('group')
+        : isRoot
+          ? uiTerm('root')
+          : roomMember?.name || memberId || uiTerm('crew');
 
   let roomStatus: MemberStatus | undefined;
   if (roomMember || isRoot) {
@@ -319,11 +393,14 @@ export function ChatScreen({
   );
 
   const canSubmitNow =
-    canSend && !sending && !preparingImages && (Boolean(draft.trim()) || currentAttachments.length > 0 || (Boolean(pendingQuestion) && Boolean(selectedChoice)));
+    canSend
+    && !sending
+    && !preparingImages
+    && (Boolean(draft.trim()) || currentAttachments.length > 0 || Boolean(currentReplyQuote) || (Boolean(pendingQuestion) && Boolean(selectedChoice)));
   const defaultDmTargetId = room === 'dm'
     ? resolveDefaultDmTarget(view, autoFollowDmTarget, rId ?? '')
     : (rId ?? '');
-  const defaultDmTargetLabel = defaultDmTargetId ? actorLabel(view, defaultDmTargetId) : '领队';
+  const defaultDmTargetLabel = defaultDmTargetId ? actorLabel(view, defaultDmTargetId) : uiTerm('root');
 
   const placeholder = pendingQuestion
     ? choices.length
@@ -359,7 +436,8 @@ export function ChatScreen({
         confirmStop={confirmStop}
         connectionStatus={connectionStatus}
         onBack={onBack}
-        onOpenArtifacts={onOpenArtifacts}
+        onSwitchRoom={onSwitchRoom}
+        onOpenArtifacts={onOpenArtifacts ? () => onOpenArtifacts() : undefined}
         onToggleTraces={() => setShowTraces(v => !v)}
         onToggleSearch={() => setSearchOpen(v => !v)}
         onChangeQuery={setQuery}
@@ -391,23 +469,48 @@ export function ChatScreen({
         draftKey={draftKey}
         expandedGroups={expandedGroups}
         atBottom={atBottom}
+        unreadBelowCount={unreadBelowCount}
+        pendingAlertLabel={pendingAlertLabel}
         feedRef={feedRef}
         fetchAttachmentBlob={onFetchAttachmentBlob}
+        onUserDetach={handleUserDetach}
         onScroll={() => {
           const el = feedRef.current;
           if (!el) return;
-          const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 64;
-          stickBottom.current = nearBottom;
-          setAtBottom(nearBottom);
+          const res = scrollFollowRef.current.onScroll(
+            {
+              scrollTop: el.scrollTop,
+              scrollHeight: el.scrollHeight,
+              clientHeight: el.clientHeight,
+            },
+            Date.now(),
+          );
+          if (res.repin) {
+            el.scrollTop = el.scrollHeight;
+          }
+          setAtBottom(res.pinned);
+          if (res.pinned) {
+            setDetachFloorSeq(-1);
+          } else {
+            setDetachFloorSeq(prev => (prev >= 0 ? prev : latestRoomSeqRef.current));
+          }
         }}
         onLoadOlder={() => {
           if (feedRef.current) preloadAnchorHeight.current = feedRef.current.scrollHeight;
-          stickBottom.current = false;
+          scrollFollowRef.current.onUserDetach();
           setLimit(n => n + 120);
         }}
         onToggleGroup={(groupKey, nextOpen) => setExpandedGroups(prev => ({ ...prev, [groupKey]: nextOpen }))}
         onSwitchRoom={onSwitchRoom}
         onScrollToBottom={scrollToBottom}
+        onQuoteReply={quote => {
+          setReplyQuotes(prev => ({ ...prev, [draftKey]: quote }));
+          if ((room === 'dm' || room === 'team') && quote.senderId && quote.senderId !== 'user') {
+            setDirectedTarget(quote.senderId);
+          }
+          textareaRef.current?.focus();
+        }}
+        onOpenArtifact={onOpenArtifacts}
       />
 
       <ChatComposer
@@ -420,6 +523,7 @@ export function ChatScreen({
         pendingQuestion={pendingQuestion}
         choices={choices}
         selectedChoice={selectedChoice}
+        replyQuote={currentReplyQuote}
         directedTarget={directedTarget}
         defaultDmTargetId={defaultDmTargetId}
         defaultDmTargetLabel={defaultDmTargetLabel}
@@ -436,8 +540,9 @@ export function ChatScreen({
         textareaRef={textareaRef}
         onShowTraces={() => setShowTraces(true)}
         onSelectChoice={setSelectedChoice}
+        onClearReplyQuote={() => setReplyQuotes(prev => ({ ...prev, [draftKey]: null }))}
         onChangeDirectedTarget={setDirectedTarget}
-        onChangeDraft={value => setDrafts(prev => ({ ...prev, [draftKey]: value }))}
+        onChangeDraft={value => setMobileRoomDraft(view.runId, room, value)}
         onPickImages={onUploadAttachment ? handlePickImages : undefined}
         onRemoveAttachment={handleRemoveAttachment}
         onSubmit={() => void handleSubmit()}

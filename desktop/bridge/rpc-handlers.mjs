@@ -860,20 +860,50 @@ export function createBridgeRpcHandler({
             savedId = sanitizeProfileId(params.id);
             const modelsDir = join(scope === 'project' ? projectDir : globalDir, 'models');
             savedFilePath = join(modelsDir, `${savedId}.json`);
+            let finalPayload = structuredClone(payload);
+            if (params.keepExistingApiKey === true) {
+              const candidates = [];
+              if (typeof params.previousId === 'string' && params.previousId.trim()) {
+                const prevBase = params.previousScope === 'project' ? projectDir : globalDir;
+                const prevId = sanitizeProfileId(params.previousId);
+                candidates.push(join(prevBase, 'models', `${prevId}.json`), join(prevBase, 'models', `${prevId}.jsonc`));
+              }
+              candidates.push(savedFilePath, join(modelsDir, `${savedId}.jsonc`));
+              for (const cand of candidates) {
+                if (!existsSync(cand)) continue;
+                try {
+                  const existingDoc = await readProfileDoc(cand);
+                  if (existingDoc && typeof existingDoc === 'object') {
+                    if (!finalPayload.apiKey && !finalPayload.apiKeyEnv && typeof existingDoc.apiKey === 'string' && existingDoc.apiKey.trim()) {
+                      finalPayload.apiKey = existingDoc.apiKey;
+                    }
+                    if (finalPayload.models && typeof finalPayload.models === 'object' && existingDoc.models && typeof existingDoc.models === 'object') {
+                      for (const [alias, nextEntry] of Object.entries(finalPayload.models)) {
+                        const prevEntry = existingDoc.models[alias];
+                        if (nextEntry && typeof nextEntry === 'object' && !nextEntry.apiKey && !nextEntry.apiKeyEnv && prevEntry && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
+                          nextEntry.apiKey = prevEntry.apiKey;
+                        }
+                      }
+                    }
+                    break;
+                  }
+                } catch { /* ignore unreadable candidate */ }
+              }
+            }
             if (typeof claw.parseModelProfileObject === 'function') {
-              claw.parseModelProfileObject(savedId, payload, savedFilePath, scope);
+              claw.parseModelProfileObject(savedId, finalPayload, savedFilePath, scope);
             }
             await mkdir(modelsDir, { recursive: true });
             const oldJsonc = join(modelsDir, `${savedId}.jsonc`);
             if (existsSync(oldJsonc) && savedFilePath !== oldJsonc) await unlink(oldJsonc).catch(() => {});
-            if (typeof params.previousId === 'string' && params.previousId.trim() && params.previousId.trim() !== savedId) {
+            if (typeof params.previousId === 'string' && params.previousId.trim() && (params.previousId.trim() !== savedId || (params.previousScope && params.previousScope !== scope))) {
               const prevBase = params.previousScope === 'project' ? projectDir : globalDir;
               for (const ext of ['.json', '.jsonc']) {
                 const prevPath = join(prevBase, 'models', `${params.previousId.trim()}${ext}`);
-                if (existsSync(prevPath)) await unlink(prevPath).catch(() => {});
+                if (prevPath !== savedFilePath && existsSync(prevPath)) await unlink(prevPath).catch(() => {});
               }
             }
-            await writeFile(savedFilePath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+            await writeFile(savedFilePath, `${JSON.stringify(finalPayload, null, 2)}\n`, 'utf8');
           }
           if (bridge.reloadResources) await bridge.reloadResources();
           if (params.activate && bridge.switchModelProfile) await bridge.switchModelProfile(savedId);

@@ -1,11 +1,20 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sameAttachments, type AttachmentView } from '@claw-view';
+import { parseLeadingReplyQuote } from '../lib/chatModel';
 import type { SessionRoutingOptions } from '../lib/transport';
 import { DesktopAttachmentCards } from './AttachmentCards';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { useEntryExpansion } from './chat/FeedEntry';
 import { MarkdownText } from './MarkdownText';
+
+export type BubbleGroupPos = 'single' | 'first' | 'middle' | 'last';
+
+export interface RoleMicroBadge {
+  label: string;
+  tone: 'leader' | 'direct' | 'internal';
+  title?: string;
+}
 
 export interface ChatBubbleProps {
   /** 'user' aligns right; 'agent' aligns left */
@@ -22,6 +31,8 @@ export interface ChatBubbleProps {
   /** Visual variant for special agent bubbles */
   variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer';
   badge?: string;
+  /** Optional autonomy role micro-badge (Leader / Direct / Internal mailbox) */
+  roleBadge?: RoleMicroBadge;
   /** Raw text used for Markdown rendering (when children not passed) and Copy action */
   text: string;
   /** Optional image attachments carried as lazy metadata refs */
@@ -37,12 +48,24 @@ export interface ChatBubbleProps {
   compact?: boolean;
   /** Consecutive bubble from same sender/recipient: collapses duplicate avatar & header */
   grouped?: boolean;
+  /** Position inside a consecutive bubble group for stacked corner radii */
+  groupPos?: BubbleGroupPos;
+  /** Render live streaming draft appearance */
+  streamingDraft?: boolean;
+  /** Whether the peer-pair spotlight filter is active for this sender -> recipient pair */
+  pairSpotlightActive?: boolean;
   /** Click avatar or sender name to jump to sender's DM */
   onClickSender?: () => void;
   /** Click recipient name to jump to recipient's DM */
   onClickRecipient?: () => void;
+  /** Click `→` route capsule in team chat to toggle pair spotlight filter */
+  onTogglePairFilter?: () => void;
   /** Quick @mention sender in group chat composer */
   onMentionSender?: () => void;
+  /** Quote reply to this specific message */
+  onQuoteReply?: () => void;
+  /** Click leading reply quote card to jump to quoted sequence */
+  onJumpToQuote?: (seq?: number) => void;
   /** Optional quick retry action rendered inside the action bar (e.g. on failed member error bubbles) */
   onRetrySender?: () => void;
 }
@@ -50,6 +73,12 @@ export interface ChatBubbleProps {
 const DEFAULT_CLAMP_HEIGHT = 196;
 const DELIVER_CLAMP_HEIGHT = 252;
 const OVERFLOW_HYSTERESIS = 34;
+
+function shouldRenderUserMarkdown(bodyText: string): boolean {
+  if (!bodyText) return false;
+  if (bodyText.includes('```') || /`[^`\n]+`/.test(bodyText) || /\*\*[^*\n]+\*\*/.test(bodyText)) return true;
+  return /(?:^|\n)\s*(?:>\s|[-*•]\s+|\d+\.\s+|#{1,3}\s+)/.test(bodyText);
+}
 
 interface CopyButtonProps {
   content: string;
@@ -118,6 +147,7 @@ const ChatBubbleImpl = function ChatBubble({
   time,
   variant = 'default',
   badge,
+  roleBadge,
   text,
   attachments,
   attachmentRouting,
@@ -126,20 +156,37 @@ const ChatBubbleImpl = function ChatBubble({
   animatePop = false,
   compact = false,
   grouped = false,
+  groupPos = 'single',
+  streamingDraft = false,
+  pairSpotlightActive = false,
   onClickSender,
   onClickRecipient,
+  onTogglePairFilter,
   onMentionSender,
+  onQuoteReply,
+  onJumpToQuote,
   onRetrySender,
 }: ChatBubbleProps) {
   const isUser = role === 'user';
   const cleanedText = text.trim();
+  const parsedQuote = useMemo(() => parseLeadingReplyQuote(cleanedText), [cleanedText]);
+  const quote = parsedQuote.quote;
+  const bodyText = parsedQuote.body.trim();
+  const userRich = isUser && shouldRenderUserMarkdown(bodyText);
+
   const clampHeight = variant === 'deliver' ? DELIVER_CLAMP_HEIGHT : DEFAULT_CLAMP_HEIGHT;
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [overflows, setOverflows] = useState(false);
   const [internalExpanded, setInternalExpanded] = useState(false);
   const entryExpansion = useEntryExpansion();
   const expanded = entryExpansion?.open ?? internalExpanded;
-  const setExpanded = (value: boolean) => { if (entryExpansion) { if (value !== expanded) entryExpansion.toggle(); } else setInternalExpanded(value); };
+  const setExpanded = (value: boolean) => {
+    if (entryExpansion) {
+      if (value !== expanded) entryExpansion.toggle();
+    } else {
+      setInternalExpanded(value);
+    }
+  };
 
   useLayoutEffect(() => {
     const el = contentRef.current!;
@@ -150,9 +197,9 @@ const ChatBubbleImpl = function ChatBubble({
     return () => observer.disconnect();
   }, [cleanedText, children, clampHeight]);
 
-  const isClamped = overflows && !expanded;
+  const isClamped = overflows && !expanded && !streamingDraft;
   const handleBubbleClick = (event: React.MouseEvent<HTMLDivElement>) => {
-    if (!overflows || window.getSelection()?.toString()) return;
+    if (!overflows || streamingDraft || window.getSelection()?.toString()) return;
     const target = event.target as HTMLElement;
     if (target.closest('button, a, input, textarea')) return;
     if (isClamped || !target.closest('pre, code')) setExpanded(isClamped);
@@ -165,10 +212,18 @@ const ChatBubbleImpl = function ChatBubble({
       : <Avatar face={avatarFace} cls={avatarCls} dim={avatarDim} />;
   const timestamp = <time className="chat-msg-time">{time}</time>;
   const variantCls = variant === 'default' ? '' : variant;
+  const groupPosCls =
+    groupPos === 'first'
+      ? 'is-group-first is-group-start'
+      : groupPos === 'middle'
+        ? 'is-group-mid'
+        : groupPos === 'last'
+          ? 'is-group-last is-group-end'
+          : '';
 
   return (
     <div
-      className={`chat-msg is-${role} ${variantCls} ${compact ? 'is-compact' : ''} ${grouped ? 'is-grouped' : ''} ${animatePop ? 'is-pop' : ''}`}
+      className={`chat-msg is-${role} ${variantCls} ${compact ? 'is-compact' : ''} ${grouped ? 'is-grouped' : ''} ${groupPosCls} ${animatePop ? 'is-pop' : ''}`}
     >
       <div className="chat-msg-av">
         {grouped ? timestamp : onClickSender && !isUser ? (
@@ -188,10 +243,35 @@ const ChatBubbleImpl = function ChatBubble({
         {!grouped && (
           <div className="chat-msg-meta">
             <ActorName name={senderName} color={senderColor} onClick={!isUser ? onClickSender : undefined} />
+            {roleBadge && !isUser && (
+              <span
+                className={`chat-role-badge is-${roleBadge.tone}`}
+                title={roleBadge.title ?? roleBadge.label}
+              >
+                {roleBadge.label}
+              </span>
+            )}
             {recipientName && (
-              <span className="chat-msg-to">
-                <span className="chat-msg-arrow">→</span>
-                <ActorName name={recipientName} color={recipientColor} onClick={onClickRecipient} />
+              <span className={`chat-msg-to ${pairSpotlightActive ? 'is-spotlight' : ''}`}>
+                {onTogglePairFilter ? (
+                  <button
+                    type="button"
+                    className={`chat-msg-route-btn ${pairSpotlightActive ? 'on' : ''}`}
+                    onClick={onTogglePairFilter}
+                    title={pairSpotlightActive ? `取消聚焦 ${senderName} ↔ ${recipientName}` : `聚光灯：只看 ${senderName} ↔ ${recipientName} 往来对话`}
+                    aria-label={pairSpotlightActive ? `取消聚焦 ${senderName} 与 ${recipientName} 对话` : `聚焦 ${senderName} 与 ${recipientName} 对话`}
+                    aria-pressed={pairSpotlightActive}
+                  >
+                    <span className="chat-msg-arrow">→</span>
+                  </button>
+                ) : (
+                  <span className="chat-msg-arrow">→</span>
+                )}
+                <ActorName
+                  name={recipientName}
+                  color={recipientColor}
+                  onClick={onClickRecipient ?? onTogglePairFilter}
+                />
               </span>
             )}
             {badge && <span className="chat-msg-badge">{badge}</span>}
@@ -201,7 +281,7 @@ const ChatBubbleImpl = function ChatBubble({
 
         <div className="chat-msg-body">
           <div
-            className={`chat-bubble ${isClamped ? 'is-clamped' : ''}`}
+            className={`chat-bubble ${isClamped ? 'is-clamped' : ''} ${streamingDraft ? 'is-streaming-draft' : ''}`}
             onClick={handleBubbleClick}
             title={isClamped ? '点击展开完整消息' : undefined}
           >
@@ -211,16 +291,43 @@ const ChatBubbleImpl = function ChatBubble({
               style={isClamped ? { maxHeight: `${clampHeight}px` } : undefined}
               onFocus={isClamped ? () => setExpanded(true) : undefined}
             >
+              {quote && !children && (
+                onJumpToQuote && quote.seq !== undefined ? (
+                  <button
+                    type="button"
+                    className="chat-reply-quote is-clickable"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onJumpToQuote(quote.seq);
+                    }}
+                    title={`点击回跳到 @${quote.senderName} 的原消息`}
+                    aria-label={`跳转到 @${quote.senderName} 的被引用消息`}
+                  >
+                    <span className="reply-quote-author">@{quote.senderName}</span>
+                    <span className="reply-quote-text">{quote.excerpt}</span>
+                  </button>
+                ) : (
+                  <div className="chat-reply-quote">
+                    <span className="reply-quote-author">@{quote.senderName}</span>
+                    <span className="reply-quote-text">{quote.excerpt}</span>
+                  </div>
+                )
+              )}
               {children ?? (
-                cleanedText ? (
-                  isUser ? <div className="chat-plain">{cleanedText}</div> : <MarkdownText text={cleanedText} />
+                bodyText ? (
+                  isUser && !userRich ? (
+                    <div className="chat-plain">{bodyText}</div>
+                  ) : (
+                    <MarkdownText text={bodyText} />
+                  )
                 ) : null
               )}
+              {streamingDraft && <span className="trace-cursor" aria-hidden="true" />}
               {attachments && attachments.length > 0 && (
                 <DesktopAttachmentCards attachments={attachments} routing={attachmentRouting} />
               )}
             </div>
-            {overflows && (
+            {overflows && !streamingDraft && (
               <button
                 type="button"
                 className={`chat-bubble-corner-hint ${expanded ? 'is-expanded' : ''}`}
@@ -234,42 +341,55 @@ const ChatBubbleImpl = function ChatBubble({
             )}
           </div>
 
-          <div className="chat-bubble-actions">
-            {onRetrySender && !isUser && (
-              <button
-                type="button"
-                className="chat-bubble-act"
-                onClick={onRetrySender}
-                title={`原地重试 ${senderName}（不插入新消息）`}
-                aria-label={`原地重试 ${senderName}`}
-              >
-                <Icon name="refresh" />
-              </button>
-            )}
-            {onMentionSender && !isUser && (
-              <button
-                type="button"
-                className="chat-bubble-act"
-                onClick={onMentionSender}
-                title={`回复 @${senderName}`}
-                aria-label={`回复 @${senderName}`}
-              >
-                <Icon name="reply" />
-              </button>
-            )}
-            {onClickSender && !isUser && (
-              <button
-                type="button"
-                className="chat-bubble-act"
-                onClick={onClickSender}
-                title={`查看 ${senderName} 记录`}
-                aria-label={`查看 ${senderName} 记录`}
-              >
-                <Icon name="history" />
-              </button>
-            )}
-            {cleanedText && <MessageCopyButton content={cleanedText} label="复制消息内容" iconOnly />}
-          </div>
+          {!streamingDraft && (
+            <div className="chat-bubble-actions">
+              {onRetrySender && !isUser && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onRetrySender}
+                  title={`原地重试 ${senderName}（不插入新消息）`}
+                  aria-label={`原地重试 ${senderName}`}
+                >
+                  <Icon name="refresh" />
+                </button>
+              )}
+              {onQuoteReply && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onQuoteReply}
+                  title={`引用回复 ${isUser ? '这条消息' : `@${senderName}`}`}
+                  aria-label={`引用回复 ${isUser ? '这条消息' : `@${senderName}`}`}
+                >
+                  <Icon name="chat" />
+                </button>
+              )}
+              {onMentionSender && !isUser && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onMentionSender}
+                  title={`回复 @${senderName}`}
+                  aria-label={`回复 @${senderName}`}
+                >
+                  <Icon name="reply" />
+                </button>
+              )}
+              {onClickSender && !isUser && (
+                <button
+                  type="button"
+                  className="chat-bubble-act"
+                  onClick={onClickSender}
+                  title={`查看 ${senderName} 记录`}
+                  aria-label={`查看 ${senderName} 记录`}
+                >
+                  <Icon name="history" />
+                </button>
+              )}
+              {cleanedText && <MessageCopyButton content={bodyText || cleanedText} label="复制消息内容" iconOnly />}
+            </div>
+          )}
         </div>
         {evidence}
       </div>
@@ -289,16 +409,24 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.time === next.time &&
   prev.variant === next.variant &&
   prev.badge === next.badge &&
+  prev.roleBadge?.label === next.roleBadge?.label &&
+  prev.roleBadge?.tone === next.roleBadge?.tone &&
   prev.text === next.text &&
   sameAttachments(prev.attachments, next.attachments) &&
   prev.attachmentRouting?.workspaceKey === next.attachmentRouting?.workspaceKey &&
   prev.compact === next.compact &&
   prev.grouped === next.grouped &&
+  prev.groupPos === next.groupPos &&
+  prev.streamingDraft === next.streamingDraft &&
+  prev.pairSpotlightActive === next.pairSpotlightActive &&
   prev.animatePop === next.animatePop &&
   prev.children === next.children &&
   prev.evidence === next.evidence &&
   Boolean(prev.onClickSender) === Boolean(next.onClickSender) &&
   Boolean(prev.onClickRecipient) === Boolean(next.onClickRecipient) &&
+  Boolean(prev.onTogglePairFilter) === Boolean(next.onTogglePairFilter) &&
   Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&
+  Boolean(prev.onQuoteReply) === Boolean(next.onQuoteReply) &&
+  Boolean(prev.onJumpToQuote) === Boolean(next.onJumpToQuote) &&
   Boolean(prev.onRetrySender) === Boolean(next.onRetrySender)
 ));

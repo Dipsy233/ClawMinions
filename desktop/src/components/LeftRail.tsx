@@ -11,16 +11,23 @@ import {
   getRoomLastPreview,
 } from '../lib/chatModel';
 import {
+  buildDraftScopeKey,
+  useDraftPreviews,
+} from '../lib/draftPreviewStore';
+import {
   actorLabel,
   fmtElapsed,
   fmtRunCost,
   fmtTokens,
+  getActiveWordConfig,
   memberStatusText,
   resolveMemberTone,
   totalViewTokens,
+  uiTerm,
   type SemanticMemberTone,
   type TouchedFileEntry,
 } from '../lib/format';
+import { useUserPreferences } from '../lib/preferences';
 import {
   DEMO_CREW,
   DEMO_CONTEXT_PCT,
@@ -48,6 +55,7 @@ export interface LeftRailProps {
   panelOpen: boolean;
   drawerTab: DrawerTab;
   selectedFilePath: string;
+  workspacePath?: string;
   demoStep: number;
   demoAnswerText: string;
   demoOpted: number;
@@ -62,6 +70,7 @@ export interface LeftRailProps {
 }
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+const MINI_RAIL_STORAGE_KEY = 'clawminions.desktop.miniRail.v1';
 
 interface MemberContextInfo {
   label: string;
@@ -149,6 +158,11 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   const peers = view.order.filter((id) => id !== root && view.members[id]);
   const question = view.status === 'waiting' ? view.question : undefined;
   const askerRoom = question && getAskerMemberRoomId(view);
+  const { language } = getActiveWordConfig();
+  const isEn = language === 'en';
+  const inboxLabel = uiTerm('inbox');
+  const groupLabel = uiTerm('group');
+  const rootLabel = uiTerm('root');
 
   function latest(room: string, fallback: string) {
     const last = getRoomLastPreview(view, room, items);
@@ -159,8 +173,11 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   }
 
   const rows: RoomRow[] = [{
-    id: 'dm', name: '我的消息', aliases: '私聊 收件箱 给我', avatar: { kind: 'dm' },
-    ...latest('dm', '发一条消息，开始协作'),
+    id: 'dm',
+    name: inboxLabel,
+    aliases: '私聊 收件箱 给我 我的消息 inbox dm',
+    avatar: { kind: 'dm' },
+    ...latest('dm', isEn ? 'Send a message to start' : '发一条消息，开始协作'),
     asking: Boolean(question),
   }];
   if (question) {
@@ -169,8 +186,11 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   }
   if (peers.length || items.some((item) => item.kind === 'msg')) {
     rows.push({
-      id: 'team', name: '团队群聊', avatar: { kind: 'group' },
-      ...latest('team', '成员已加入群聊'),
+      id: 'team',
+      name: groupLabel,
+      aliases: '团队群聊 甲板群聊 team group',
+      avatar: { kind: 'group' },
+      ...latest('team', isEn ? 'Members joined chat' : '成员已加入群聊'),
     });
   }
 
@@ -185,7 +205,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     if (asking) status = 'waiting';
     else if (isRoot && view.status === 'completed') status = 'done';
     else if (isRoot && view.status === 'stopped') status = 'failed';
-    const activity = member ? memberStatusText(view, member) : '待命';
+    const activity = member ? memberStatusText(view, member) : (isEn ? 'Standby' : '待命');
     const tone = resolveMemberTone(view, member, asking);
     const liveIntent =
       asking ||
@@ -195,19 +215,19 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
       tone === 'retry' ||
       tone === 'failed';
     const stateBadge =
-      asking ? '待回复'
-        : tone === 'running' ? '执行'
-          : tone === 'peer-wait' ? '等待协同'
-            : tone === 'queued' ? '排队'
-              : tone === 'retry' ? '重试'
-                : tone === 'failed' ? '异常'
+      asking ? (isEn ? 'Reply' : '待回复')
+        : tone === 'running' ? (isEn ? 'Active' : '执行')
+          : tone === 'peer-wait' ? (isEn ? 'Waiting' : '等待协同')
+            : tone === 'queued' ? (isEn ? 'Queued' : '排队')
+              : tone === 'retry' ? (isEn ? 'Retry' : '重试')
+                : tone === 'failed' ? (isEn ? 'Failed' : '异常')
                   : undefined;
     const last = latest(room, activity);
     rows.push({
       id: room,
       memberId: id ?? undefined,
-      name: isRoot ? '领队' : member!.name,
-      aliases: isRoot ? `orchestrator 总包 ${id ?? ''}` : id,
+      name: isRoot ? rootLabel : member!.name,
+      aliases: isRoot ? `领队 大副 orchestrator 总包 ${id ?? ''}` : id,
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
       model: member?.model,
       status,
@@ -231,29 +251,40 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
   const plan = DEMO_PLAN;
   const update = DEMO_UPDATES[opted];
   const delivery = DEMO_LONG_DELIVERY.split('\n', 1)[0]!;
+  const inboxLabel = uiTerm('inbox');
+  const groupLabel = uiTerm('group');
+  const rootLabel = uiTerm('root');
+  const youLabel = uiTerm('you');
   const dm = [
-    { preview: `你：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
-    { preview: `领队：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `领队：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `领队：${ask}`, time: DEMO_TIMES[3] },
+    { preview: `${youLabel}：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
+    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
+    { preview: `${rootLabel}：${ask}`, time: DEMO_TIMES[3] },
     { preview: `nav：${update}`, time: '01:43' },
-    { preview: `领队：${delivery}`, time: DEMO_TIMES[5] },
+    { preview: `${rootLabel}：${delivery}`, time: DEMO_TIMES[5] },
   ][step]!;
   const rows: RoomRow[] = [{
-    id: 'dm', name: '我的消息', aliases: '私聊 收件箱 给我', avatar: { kind: 'dm' },
+    id: 'dm',
+    name: inboxLabel,
+    aliases: '私聊 收件箱 给我 我的消息',
+    avatar: { kind: 'dm' },
     ...dm,
     asking: step === 3,
   }];
   const team = messages.at(-1);
   if (team) {
     rows.push({
-      id: 'team', name: '团队群聊', avatar: { kind: 'group' },
+      id: 'team',
+      name: groupLabel,
+      aliases: '团队群聊 甲板群聊',
+      avatar: { kind: 'group' },
       preview: step === 3 || step === 5
-        ? `领队 → 你：${step === 3 ? ask : delivery}`
+        ? `${rootLabel} → ${youLabel}：${step === 3 ? ask : delivery}`
         : `${crew[team[1]]!.name} → ${crew[team[2]]!.name}：${team[4]}`,
       time: step === 3 || step === 5 ? DEMO_TIMES[step] : team[3],
     });
   }
+  const dummyDemoView = { runId: 'demo', order: crew.map((c) => String(c.id)) } as unknown as RunView;
   for (const m of crew) {
     const last = messages.findLast((msg) => msg[1] === m.id || msg[2] === m.id);
     const working = isDemoWorking(step, m.id);
@@ -272,11 +303,23 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
     }
     const demoPct = DEMO_CONTEXT_PCT[m.id]?.[step] ?? 0;
     const demoUsed = Math.round((demoPct / 100) * 128_000);
+    const status: MemberStatus = working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle';
+    const vis = resolveMemberVisual(
+      dummyDemoView,
+      { id: String(m.id), status } as unknown as RunView['members'][string],
+      Boolean(m.root),
+    );
     rows.push({
-      id: m.root ? 'root' : String(m.id), name: m.name, aliases: m.root ? 'orchestrator 总包' : undefined,
-      avatar: { face: m.face, cls: m.cls },
-      model: m.model, activity, asking, preview, time,
-      status: working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle',
+      id: m.root ? 'root' : String(m.id),
+      name: m.root ? rootLabel : m.name,
+      aliases: m.root ? '领队 大副 orchestrator 总包' : undefined,
+      avatar: { face: vis.face, cls: m.cls },
+      model: m.model,
+      activity,
+      asking,
+      preview,
+      time,
+      status,
       context: {
         label: `${demoPct}%`,
         percent: demoPct,
@@ -290,7 +333,7 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
     const last = followUps.findLast((msg) => row.id === 'dm' || row.id === 'team' ||
       msg.room === row.id || (msg.toIdx === 0 ? 'root' : String(msg.toIdx)) === row.id);
     if (last && last.t >= (row.time ?? '')) {
-      row.preview = `你：${last.text}`;
+      row.preview = `${youLabel}：${last.text}`;
       row.time = last.t;
     }
   }
@@ -334,18 +377,94 @@ export function RailSearch({ label, query, onChange, onEnter }: {
 }
 
 export function LeftRail({
-  mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath,
+  mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath, workspacePath,
   demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, active: running,
   onSelectRoom, onSelectLiveFile, onSelectDemoFile, onStopMinion, onRetryMinion,
 }: LeftRailProps) {
+  // Subscribe to user preferences so switching wordStyle / language / avatarPreset redraws the rail immediately.
+  const { preferences } = useUserPreferences();
+  const isEn = preferences.language === 'en';
+  const crewLabel = uiTerm('crew');
+
   const [query, setQuery] = useState('');
   const [filesOpen, setFilesOpen] = useState(false);
+  const [isMini, setIsMini] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(MINI_RAIL_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [customEventDrafts, setCustomEventDrafts] = useState<Record<string, string>>({});
+  const [activeScopedWorkspace, setActiveScopedWorkspace] = useState<string>(workspacePath ?? '');
   const selected = useRef<HTMLButtonElement>(null);
-  const items = useMemo(() => mode === 'live' ? dedupeViewItems(view.items) : [],
-    [mode, view.items, view.items.length, view.seq]);
+
+  useEffect(() => {
+    if (workspacePath !== undefined) setActiveScopedWorkspace(workspacePath);
+  }, [workspacePath]);
+
+  // Listen to optional CustomEvent('claw:drafts-change') for zero-coupling workspacePath & draft sync.
+  useEffect(() => {
+    const onDraftEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ workspacePath?: string; runId?: string; room?: string; preview?: string }>).detail;
+      if (!detail || !detail.room) return;
+      if (typeof detail.workspacePath === 'string') {
+        setActiveScopedWorkspace(detail.workspacePath);
+      }
+      if (mode === 'live' && detail.runId && view.runId && detail.runId !== view.runId) return;
+      const roomId = detail.room;
+      const preview = (detail.preview ?? '').trim();
+      setCustomEventDrafts((prev) => {
+        if (!preview) {
+          if (!(roomId in prev)) return prev;
+          const next = { ...prev };
+          delete next[roomId];
+          return next;
+        }
+        if (prev[roomId] === preview) return prev;
+        return { ...prev, [roomId]: preview };
+      });
+    };
+    window.addEventListener('claw:drafts-change', onDraftEvent);
+    return () => window.removeEventListener('claw:drafts-change', onDraftEvent);
+  }, [mode, view.runId]);
+
+  const toggleMini = () => {
+    setIsMini((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(MINI_RAIL_STORAGE_KEY, String(next));
+      } catch {
+        /* ignore restricted storage */
+      }
+      return next;
+    });
+  };
+
+  useEffect(() => {
+    const grid = document.querySelector<HTMLElement>('main.workspace-grid');
+    if (grid) {
+      grid.classList.toggle('is-mini-rail', isMini);
+    }
+    return () => {
+      grid?.classList.remove('is-mini-rail');
+    };
+  }, [isMini]);
+
+  const scopeWithWs = buildDraftScopeKey(mode, activeScopedWorkspace, view.runId);
+  const scopeNoWs = buildDraftScopeKey(mode, '', view.runId);
+  const draftsWithWs = useDraftPreviews(scopeWithWs);
+  const draftsNoWs = useDraftPreviews(scopeNoWs);
+
+  const items = useMemo(
+    () => (mode === 'live' ? dedupeViewItems(view.items) : []),
+    [mode, view.items, view.items.length, view.seq],
+  );
   const demo = mode === 'demo';
-  const rows = demo ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps) : liveRooms(view, items, profiles);
-  const needle = query.trim().toLowerCase();
+  const rows = demo
+    ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps)
+    : liveRooms(view, items, profiles);
+  const needle = !isMini ? query.trim().toLowerCase() : '';
   const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases]
     .some((field) => field?.toLowerCase().includes(needle)));
   const chats = matches.filter((row) => !row.status);
@@ -355,7 +474,8 @@ export function LeftRail({
   const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
     (running ? Date.now() : view.lastAt) - view.startedAt);
   const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
-  const stats = demo ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
+  const stats = demo
+    ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
     : `用时 ${fmtElapsed(elapsedMs)} · 并行 ${speedup.toFixed(1)}x · ${fmtRunCost(view)}`;
 
   useEffect(() => {
@@ -367,10 +487,18 @@ export function LeftRail({
     onSelectRoom(id);
   }
 
+  function resolveRoomDraft(roomId: string): string {
+    if (roomId === room) return '';
+    return draftsWithWs[roomId] || draftsNoWs[roomId] || customEventDrafts[roomId] || '';
+  }
+
   function renderRoom(row: RoomRow) {
     const active = room === row.id;
     const unread = unreadByRoom[row.id] ?? 0;
+    const draftText = resolveRoomDraft(row.id);
     const hint = [row.name, row.model, row.activity].filter(Boolean).join(' · ');
+    const draftTag = isEn ? '[Draft]' : '[草稿]';
+
     return (
       <button
         type="button"
@@ -378,13 +506,22 @@ export function LeftRail({
         ref={active ? selected : undefined}
         className={`li ${active ? 'on' : ''} ${row.status === 'retired' ? 'gone' : ''}`}
         data-room={row.id}
+        data-tip={isMini ? hint.slice(0, 120) : undefined}
+        data-tip-side={isMini ? 'right' : undefined}
         aria-current={active ? 'page' : undefined}
         title={hint.slice(0, 160)}
         onClick={() => open(row.id)}
       >
         <span className="avw">
-          <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}><Avatar {...row.avatar} /></span>
+          <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}>
+            <Avatar {...row.avatar} />
+          </span>
           {row.status && <span className={`status-ring ${row.status} ${row.tone ? `tone-${row.tone}` : ''}`} role="img" aria-label={row.activity} />}
+          {isMini && unread > 0 && (
+            <span className="mini-unread" aria-hidden="true">
+              {unread > 99 ? '99+' : unread}
+            </span>
+          )}
         </span>
         <span className="rail-line">
           <span className="nm">{row.name}</span>
@@ -418,9 +555,17 @@ export function LeftRail({
           {row.time && <span className="tm">{row.time}</span>}
         </span>
         <span className="rail-line">
-          <span className={`pv ${row.liveIntent ? `is-live tone-${row.tone}` : ''}`}>
-            {row.stateBadge ? <strong className={`tone-${row.tone ?? 'asking'}`}>{row.stateBadge}</strong> : row.asking ? <strong>待回复</strong> : null}
-            {row.preview.slice(0, 150)}
+          <span className={`pv ${draftText ? 'has-draft' : row.liveIntent ? `is-live tone-${row.tone}` : ''}`}>
+            {draftText ? (
+              <>
+                <strong className="draft-tag">{draftTag}</strong> {draftText.slice(0, 140)}
+              </>
+            ) : (
+              <>
+                {row.stateBadge ? <strong className={`tone-${row.tone ?? 'asking'}`}>{row.stateBadge}</strong> : row.asking ? <strong>{isEn ? 'Reply' : '待回复'}</strong> : null}
+                {row.preview.slice(0, 150)}
+              </>
+            )}
           </span>
           {unread > 0 && <span className="unread" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span>}
         </span>
@@ -429,31 +574,48 @@ export function LeftRail({
   }
 
   return (
-    <aside className="left-rail" aria-label="会话与成员">
+    <aside className={`left-rail ${isMini ? 'is-mini' : ''}`} aria-label="会话与成员">
       <div className="rail-head">
-        <RailSearch
-          label="搜索会话或成员"
-          query={query}
-          onChange={setQuery}
-          onEnter={() => { if (matches[0]) open(matches[0].id); }}
-        />
+        {!isMini && (
+          <RailSearch
+            label="搜索会话或成员"
+            query={query}
+            onChange={setQuery}
+            onEnter={() => { if (matches[0]) open(matches[0].id); }}
+          />
+        )}
+        <button
+          type="button"
+          className="rail-mini-toggle"
+          aria-pressed={isMini}
+          aria-label={isMini ? '展开完整成员栏' : '折叠为紧凑头像轨'}
+          data-tip={isMini ? '展开完整侧栏' : '折叠为头像轨'}
+          data-tip-side={isMini ? 'right' : 'bottom'}
+          onClick={toggleMini}
+        >
+          <Icon name="rail" className="ico" />
+        </button>
       </div>
       <nav className="rail-list" aria-label="聊天列表">
         {chats.map(renderRoom)}
         {members.length > 0 && (
-          <div className="grp">
-            成员 <span>{members.length}</span>
-            {workingCount > 0 && <em className="grp-live">{workingCount} 工作中</em>}
-          </div>
+          isMini ? (
+            <div className="rail-mini-sep" aria-hidden="true" />
+          ) : (
+            <div className="grp">
+              {crewLabel} <span>{members.length}</span>
+              {workingCount > 0 && <em className="grp-live">{workingCount} {isEn ? 'active' : '工作中'}</em>}
+            </div>
+          )
         )}
         {members.map(renderRoom)}
-        {!matches.length && <div className="rail-empty" role="status">没有匹配的会话或成员</div>}
+        {!matches.length && !isMini && <div className="rail-empty" role="status">没有匹配的会话或成员</div>}
       </nav>
       <div className="rail-foot">
-        {files.length > 0 && (
+        {!isMini && files.length > 0 && (
           <>
             <button type="button" className="grp grp-btn" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>
-              <Icon name="folder" /> 文件变更 <span>{files.length}</span>
+              <Icon name="folder" /> {isEn ? 'Changed Files' : '文件变更'} <span>{files.length}</span>
               <Icon name={filesOpen ? 'down' : 'right'} className="ico-xs" />
             </button>
             {filesOpen && (
@@ -479,10 +641,23 @@ export function LeftRail({
             )}
           </>
         )}
-        <button type="button" className={`li ledger-link ${room === 'ledger' ? 'on' : ''}`} title={stats}
-          aria-current={room === 'ledger' ? 'page' : undefined} onClick={() => open('ledger')}>
-          <Icon name="chart" /> 统计账本
-          <span>{demo ? DEMO_TOKENS[demoStep] : fmtTokens(totalViewTokens(view))} tokens</span>
+        <button
+          type="button"
+          className={`li ledger-link ${room === 'ledger' ? 'on' : ''}`}
+          title={stats}
+          data-tip={isMini ? `${isEn ? 'Ledger' : '统计账本'} · ${stats}` : undefined}
+          data-tip-side={isMini ? 'right' : undefined}
+          aria-label={isMini ? '统计账本' : undefined}
+          aria-current={room === 'ledger' ? 'page' : undefined}
+          onClick={() => open('ledger')}
+        >
+          <Icon name="chart" />
+          {!isMini && (
+            <>
+              {' '}{isEn ? 'Stats Ledger' : '统计账本'}
+              <span>{demo ? DEMO_TOKENS[demoStep] : fmtTokens(totalViewTokens(view))} tokens</span>
+            </>
+          )}
         </button>
       </div>
     </aside>

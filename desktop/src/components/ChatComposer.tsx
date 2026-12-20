@@ -1,5 +1,12 @@
 import React, { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { extractTrailingMentionQuery, parseLeadingMention, type MentionCandidate } from '../lib/chatModel';
+import {
+  extractCursorTriggerQuery,
+  formatOutgoingReplyQuote,
+  parseLeadingMention,
+  type MentionCandidate,
+  type ReplyQuoteRef,
+} from '../lib/chatModel';
+import type { TouchedFileEntry } from '../lib/format';
 import { formatAttachmentBytes, prepareImageForUpload, uint8ToBase64 } from '../lib/imageResize';
 import { buildSlashSuggestions, type SlashSuggestion, type SlashSuggestionContext } from '../lib/slashCommands';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../lib/transport';
@@ -14,6 +21,9 @@ export interface Recipient extends MentionCandidate {
   color: string;
   desc: string;
   canDirectReply?: boolean;
+  isLeader?: boolean;
+  roleBadgeLabel?: string;
+  modelName?: string;
 }
 
 export interface Draft {
@@ -21,10 +31,12 @@ export interface Draft {
   targetId?: string;
   autoTarget?: boolean;
   attachments?: StagedDraftAttachment[];
+  replyTo?: ReplyQuoteRef;
 }
 
 export interface ComposerHandle {
   mention: (id: string) => void;
+  quoteReply: (ref: ReplyQuoteRef) => void;
 }
 
 interface ChatComposerProps {
@@ -33,6 +45,8 @@ interface ChatComposerProps {
   onDraft: (draft: Draft) => void;
   context: SlashSuggestionContext;
   recipients?: Recipient[];
+  touchedFiles?: TouchedFileEntry[];
+  targetModelName?: string;
   defaultTarget: string;
   placeholder?: string;
   commandsOnly: boolean;
@@ -48,14 +62,25 @@ interface ChatComposerProps {
 }
 
 const IMAGE_PATH_RE = /\.(?:png|jpe?g|gif|webp)$/i;
+const LONG_PASTE_CHAR_THRESHOLD = 5120;
+const TEXT_ONLY_MODEL_RE = /(?:deepseek-(?:chat|reasoner|r1|v3|coder)|qwq|qwen2\.5-coder|codestral|o1-mini|o3-mini|llama-3(?:\.[13])?-(?:8b|70b))/i;
 
-function useAutosize(value: string) {
+function isLikelyTextOnlyModel(modelName?: string): boolean {
+  if (!modelName) return false;
+  if (/vl|vision|omni|multimodal/i.test(modelName)) return false;
+  return TEXT_ONLY_MODEL_RE.test(modelName);
+}
+
+function useAutosize(value: string, maxHeight = 220) {
   const ref = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
-    const el = ref.current!;
+    const el = ref.current;
+    if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  }, [value]);
+    const nextHeight = Math.min(el.scrollHeight, maxHeight);
+    el.style.height = `${nextHeight}px`;
+    el.style.overflowY = el.scrollHeight > maxHeight ? 'auto' : 'hidden';
+  }, [value, maxHeight]);
   return ref;
 }
 
@@ -81,7 +106,6 @@ export async function stageDesktopImageBlobs(
       rememberDesktopAttachmentPreview(staged.uri, previewUrl, routing?.workspaceKey);
       out.push({ ...staged, previewUrl });
     } else {
-      // Demo / browser preview fallback
       const demoId = `demo-${Date.now()}-${Math.random().toString(16).slice(2, 8)}.png`;
       out.push({
         id: demoId,
@@ -168,7 +192,7 @@ export function ComposerAttachmentStrip({
 }
 
 export function ChatComposer({
-  ref, draft: initialDraft, onDraft: saveDraft, context, recipients, defaultTarget, placeholder,
+  ref, draft: initialDraft, onDraft: saveDraft, context, recipients, touchedFiles, targetModelName, defaultTarget, placeholder,
   commandsOnly, disconnected, busy = false, resetDirectedTargetAfterSend = true, routing, workspacePath, onError, onCommand, onSend, onStop,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState(initialDraft);
@@ -181,19 +205,26 @@ export function ChatComposer({
   };
   const text = draft?.text ?? '';
   const attachments = draft?.attachments ?? [];
+  const replyTo = draft?.replyTo;
   const target = draft?.targetId ?? defaultTarget;
   const recipient = recipients?.find((m) => m.id === target);
   const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
+  const [cursorIdx, setCursorIdx] = useState<number>(() => text.length);
   const [highlight, setHighlight] = useState(0);
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [staging, setStaging] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [longPasteNotice, setLongPasteNotice] = useState<{ lines: number; kb: string; collapsed: boolean } | null>(null);
   const isDirectedNonDefault = Boolean(recipients && target && target !== defaultTarget);
-  const input = useAutosize(text);
+  const input = useAutosize(text, longPasteNotice?.collapsed ? 64 : 220);
   const area = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!text) setLongPasteNotice(null);
+  }, [text]);
 
   // Toolbar commands can run without discarding the message already in the editor.
   const commandText = picker === 'commands' && !text.startsWith('/') ? '/' : text;
@@ -202,24 +233,44 @@ export function ChatComposer({
     if (picker === 'dismissed' || picker === 'members') return [];
     return buildSlashSuggestions(commandText, { profiles, recentRuns, limits, resources, pluginCommands });
   }, [picker, commandText, profiles, recentRuns, limits, resources, pluginCommands]);
-  const mention = recipients && !picker && !text.startsWith('/') ? extractTrailingMentionQuery(text) : null;
-  const query = mention?.query.toLowerCase();
-  const members = picker === 'members' || mention
-    ? recipients?.filter((m) => !query || m.aliases.some((a) => a.toLowerCase().includes(query))) ?? []
+
+  const effectiveCursor = Math.min(text.length, Math.max(0, cursorIdx));
+  const cursorTrigger = !picker && !text.startsWith('/')
+    ? extractCursorTriggerQuery(text, effectiveCursor)
+    : null;
+
+  const mentionTrigger = recipients && cursorTrigger?.trigger === '@' ? cursorTrigger : null;
+  const fileTrigger = touchedFiles && touchedFiles.length > 0 && cursorTrigger?.trigger === '#' ? cursorTrigger : null;
+
+  const mentionQuery = mentionTrigger?.query.toLowerCase();
+  const members = picker === 'members' || mentionTrigger
+    ? recipients?.filter((m) => !mentionQuery || m.aliases.some((a) => a.toLowerCase().includes(mentionQuery))) ?? []
     : [];
-  const count = commands.length + members.length;
+
+  const fileQuery = fileTrigger?.query.toLowerCase();
+  const files = useMemo(() => {
+    if (!fileTrigger || !touchedFiles) return [];
+    return touchedFiles
+      .filter((f) => !fileQuery || f.path.toLowerCase().includes(fileQuery) || f.name.toLowerCase().includes(fileQuery))
+      .slice(0, 20);
+  }, [fileTrigger, fileQuery, touchedFiles]);
+
+  const count = commands.length + members.length + files.length;
   const open = count > 0;
-  const selected = Math.min(highlight, count - 1);
+  const selected = Math.min(highlight, Math.max(0, count - 1));
   const isSlash = text.trim().startsWith('/');
-  const hasPayload = Boolean(text.trim()) || (!isSlash && attachments.length > 0);
+  const hasPayload = Boolean(text.trim()) || (!isSlash && (attachments.length > 0 || Boolean(replyTo)));
   const canAttach = !commandsOnly && !disconnected && !sending && !staging;
   const canSend = !sending && !staging && !busy && hasPayload && (
     isSlash || (!disconnected && !commandsOnly && (!recipients || !!recipient))
   );
 
+  const effectiveModelName = recipient?.modelName || targetModelName;
+  const showVisionHint = attachments.length > 0 && isLikelyTextOnlyModel(effectiveModelName);
+
   useLayoutEffect(() => {
     setHighlight(Math.max(0, commands.findIndex((c) => c.current)));
-  }, [commands, query]);
+  }, [commands, mentionQuery, fileQuery]);
 
   useLayoutEffect(() => {
     list.current?.children[selected]?.scrollIntoView({ block: 'nearest' });
@@ -249,6 +300,12 @@ export function ChatComposer({
     const cur = draftRef.current ?? { text: '' };
     const next = (cur.attachments ?? []).filter((_, i) => i !== idx);
     onDraft({ ...cur, attachments: next.length ? next : undefined });
+  }
+
+  function clearReplyQuote() {
+    const cur = draftRef.current ?? { text: '' };
+    onDraft({ ...cur, replyTo: undefined });
+    input.current?.focus();
   }
 
   // Listen for native Tauri drag-drop file paths when inside Tauri runtime
@@ -314,8 +371,8 @@ export function ChatComposer({
     fileInputRef.current?.click();
   }
 
-  async function handleBrowserFiles(files: FileList | File[]) {
-    const listArr = Array.from(files).filter((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
+  async function handleBrowserFiles(filesList: FileList | File[]) {
+    const listArr = Array.from(filesList).filter((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
     if (listArr.length === 0) return;
     setStaging(true);
     try {
@@ -333,55 +390,126 @@ export function ChatComposer({
   }
 
   function handlePaste(e: React.ClipboardEvent<HTMLTextAreaElement>) {
-    if (!canAttach) return;
     const items = Array.from(e.clipboardData?.items ?? []);
     const imageBlobs: Array<{ blob: Blob; name?: string }> = [];
-    for (const item of items) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
-        const file = item.getAsFile();
-        if (file) imageBlobs.push({ blob: file, name: file.name || `clipboard-${Date.now()}.png` });
+    if (canAttach) {
+      for (const item of items) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const file = item.getAsFile();
+          if (file) imageBlobs.push({ blob: file, name: file.name || `clipboard-${Date.now()}.png` });
+        }
       }
     }
-    if (imageBlobs.length === 0) return;
-    e.preventDefault();
-    setStaging(true);
-    void stageDesktopImageBlobs(imageBlobs, routing)
-      .then((staged) => {
-        appendStagedAttachments(staged);
-      })
-      .catch((err) => {
-        onError?.(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        setStaging(false);
-      });
+    if (imageBlobs.length > 0) {
+      e.preventDefault();
+      setStaging(true);
+      void stageDesktopImageBlobs(imageBlobs, routing)
+        .then((staged) => {
+          appendStagedAttachments(staged);
+        })
+        .catch((err) => {
+          onError?.(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          setStaging(false);
+        });
+      return;
+    }
+
+    const hasAnyFiles = (e.clipboardData?.files?.length ?? 0) > 0;
+    const pastedText = e.clipboardData?.getData('text/plain') ?? '';
+    if (!hasAnyFiles && pastedText.length >= LONG_PASTE_CHAR_THRESHOLD) {
+      const lineCount = pastedText.split(/\r?\n/).length;
+      const kb = (new Blob([pastedText]).size / 1024).toFixed(1);
+      setLongPasteNotice({ lines: lineCount, kb, collapsed: true });
+    }
   }
 
   function handleDrop(e: React.DragEvent<HTMLDivElement>) {
     if (!canAttach) return;
-    const files = e.dataTransfer?.files;
-    if (!files || files.length === 0) return;
-    const hasImages = Array.from(files).some((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
+    const droppedFiles = e.dataTransfer?.files;
+    if (!droppedFiles || droppedFiles.length === 0) return;
+    const hasImages = Array.from(droppedFiles).some((f) => f.type.startsWith('image/') || IMAGE_PATH_RE.test(f.name));
     if (!hasImages) return;
     e.preventDefault();
     setDragOver(false);
-    void handleBrowserFiles(files);
+    void handleBrowserFiles(droppedFiles);
   }
 
   function selectMember(id: string) {
     if (sending) return;
-    const next = mention ? text.slice(0, mention.startIdx) : text;
-    onDraft({ ...draft, text: next, targetId: id, autoTarget: false });
+    const cur = draftRef.current ?? { text: '' };
+    const curText = cur.text ?? '';
+    let nextText = curText;
+    let nextCursor = curText.length;
+    if (mentionTrigger) {
+      const before = curText.slice(0, mentionTrigger.startIdx);
+      const after = curText.slice(mentionTrigger.endIdx);
+      nextText = `${before}${after}`;
+      nextCursor = before.length;
+    }
+    onDraft({ ...cur, text: nextText, targetId: id, autoTarget: false });
+    setCursorIdx(nextCursor);
     setPicker('dismissed');
-    input.current?.focus();
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
   }
-  useImperativeHandle(ref, () => ({ mention: selectMember }));
+
+  function selectFile(filePath: string) {
+    if (sending || !fileTrigger) return;
+    const cur = draftRef.current ?? { text: '' };
+    const curText = cur.text ?? '';
+    const before = curText.slice(0, fileTrigger.startIdx);
+    const after = curText.slice(fileTrigger.endIdx);
+    const insertion = `${filePath}${after.startsWith(' ') ? '' : ' '}`;
+    const nextText = `${before}${insertion}${after}`;
+    const nextCursor = before.length + insertion.length;
+    onDraft({
+      ...cur,
+      text: nextText,
+      targetId: cur.targetId ?? defaultTarget,
+      autoTarget: cur.targetId ? cur.autoTarget : true,
+    });
+    setCursorIdx(nextCursor);
+    setPicker('dismissed');
+    requestAnimationFrame(() => {
+      const el = input.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  }
+
+  function quoteReply(replyRef: ReplyQuoteRef) {
+    if (sending) return;
+    const cur = draftRef.current ?? { text: '' };
+    const targetOverride =
+      recipients && replyRef.senderId && recipients.some((r) => r.id === replyRef.senderId)
+        ? replyRef.senderId
+        : cur.targetId;
+    onDraft({
+      ...cur,
+      replyTo: replyRef,
+      ...(targetOverride ? { targetId: targetOverride, autoTarget: false } : {}),
+    });
+    requestAnimationFrame(() => input.current?.focus());
+  }
+
+  useImperativeHandle(ref, () => ({ mention: selectMember, quoteReply }));
 
   async function pickCommand(item: SlashSuggestion, complete = false) {
     if (sending) return;
     input.current?.focus();
     if (complete || item.insertOnly) {
-      onDraft({ ...draft, text: `${item.value.trimEnd()} ` });
+      const next = `${item.value.trimEnd()} `;
+      onDraft({ ...draft, text: next });
+      setCursorIdx(next.length);
       setPicker(null);
       return;
     }
@@ -399,26 +527,31 @@ export function ChatComposer({
     if (!canSend) return;
     const trimmed = text.trim();
     const parsed = recipients ? parseLeadingMention(trimmed, recipients) : { cleanText: trimmed };
+    const outgoingText = draft?.replyTo && !trimmed.startsWith('/')
+      ? formatOutgoingReplyQuote(draft.replyTo, parsed.cleanText)
+      : parsed.cleanText;
     setSending(true);
     setPicker(null);
     input.current?.focus();
     try {
       if (trimmed.startsWith('/')) {
         onDraft({ ...draft, text: '' });
+        setLongPasteNotice(null);
         await onCommand(trimmed);
-      } else if (await onSend(parsed.cleanText, parsed.targetId ?? target, stripPreviewFields(attachments))) {
-        // Respect user preference: reset directed @recipient back to defaultTarget after send,
-        // or preserve the manually chosen recipient when disabled.
+      } else if (await onSend(outgoingText, parsed.targetId ?? target, stripPreviewFields(attachments))) {
+        setLongPasteNotice(null);
         onDraft({
           text: '',
           targetId: resetDirectedTargetAfterSend ? undefined : draft?.targetId,
           attachments: undefined,
+          replyTo: undefined,
         });
       }
     } finally {
       setSending(false);
     }
   }
+
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     const enter = e.key === 'Enter' && !e.shiftKey;
@@ -431,13 +564,28 @@ export function ChatComposer({
       setPicker('dismissed');
     } else if (open && (e.key === 'Tab' || enter)) {
       e.preventDefault();
-      if (commands.length) void pickCommand(commands[selected]!, e.key === 'Tab');
-      else selectMember(members[selected]!.id);
+      if (commands.length && selected < commands.length) {
+        void pickCommand(commands[selected]!, e.key === 'Tab');
+      } else if (members.length && selected - commands.length < members.length) {
+        selectMember(members[selected - commands.length]!.id);
+      } else if (files.length) {
+        const f = files[selected - commands.length - members.length];
+        if (f) selectFile(f.path);
+      }
+    } else if (e.key === 'Escape' && replyTo) {
+      e.preventDefault();
+      clearReplyQuote();
     } else if (enter) {
       e.preventDefault();
       void send();
     }
   }
+
+  const popupAriaLabel = commands.length
+    ? '斜杠命令候选'
+    : files.length
+      ? '选择工作区文件'
+      : '选择发送对象';
 
   return (
     <div
@@ -456,8 +604,7 @@ export function ChatComposer({
     >
       {open && (
         <div className={commands.length ? 'cmd-popup' : 'mention-popup'}>
-          <div ref={list} className="cmd-popup-list" role="listbox" id="chat-suggestions"
-            aria-label={commands.length ? '斜杠命令候选' : '选择发送对象'}>
+          <div ref={list} className="cmd-popup-list" role="listbox" id="chat-suggestions" aria-label={popupAriaLabel}>
             {commands.map((item, i) => (
               <button
                 type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
@@ -472,23 +619,69 @@ export function ChatComposer({
                 {item.current && <Icon name="check" className="ico acc" />}
               </button>
             ))}
-            {members.map((m, i) => (
-              <button
-                type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
-                key={m.id} className={`mention-item ${i === selected ? 'on' : ''}`}
-                onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
-                onClick={() => selectMember(m.id)}
-              >
-                <Avatar face={m.face} cls={m.cls} sm />
-                <span className="mention-label" style={{ color: m.color }}>@{m.label}</span>
-                <span className="cmd-desc">{m.desc}</span>
-                {target === m.id && <Icon name="check" className="ico acc" />}
-              </button>
-            ))}
+            {members.map((m, idx) => {
+              const i = commands.length + idx;
+              const badgeLabel = m.roleBadgeLabel ?? (m.isLeader ? '领队' : m.canDirectReply ? '直连' : m.canDirectReply === false ? '内部邮箱' : undefined);
+              const badgeTone = m.isLeader ? 'leader' : m.canDirectReply ? 'direct' : 'internal';
+              return (
+                <button
+                  type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
+                  key={m.id} className={`mention-item ${i === selected ? 'on' : ''}`}
+                  onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectMember(m.id)}
+                >
+                  <Avatar face={m.face} cls={m.cls} sm />
+                  <span className="mention-label" style={{ color: m.color }}>@{m.label}</span>
+                  {badgeLabel && (
+                    <span className={`chat-role-badge is-${badgeTone}`}>{badgeLabel}</span>
+                  )}
+                  <span className="cmd-desc">{m.desc}</span>
+                  {target === m.id && <Icon name="check" className="ico acc" />}
+                </button>
+              );
+            })}
+            {files.map((f, idx) => {
+              const i = commands.length + members.length + idx;
+              return (
+                <button
+                  type="button" role="option" aria-selected={i === selected} id={`suggestion-${i}`}
+                  key={f.path} className={`mention-item ${i === selected ? 'on' : ''}`}
+                  onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => selectFile(f.path)}
+                >
+                  <Icon name="file" className="ico-xs" />
+                  <span className="mention-label mono">#{f.name}</span>
+                  <span className="cmd-desc mono">{f.path}</span>
+                  <span className="tagv">{f.op}</span>
+                </button>
+              );
+            })}
           </div>
           <div className="cmd-popup-foot">
-            ↑↓ 选择 · {commands.length ? 'Tab 补全 · Enter 执行' : 'Enter 确认'} · Esc 关闭
+            ↑↓ 选择 · {commands.length ? 'Tab 补全 · Enter 执行' : files.length ? 'Tab / Enter 插入路径' : 'Enter 确认'} · Esc 关闭
           </div>
+        </div>
+      )}
+      {replyTo && (
+        <div
+          className="composer-reply-bar"
+          style={replyTo.senderColor ? ({ '--reply-bar-color': replyTo.senderColor, borderLeftColor: replyTo.senderColor } as React.CSSProperties) : undefined}
+        >
+          <div className="reply-bar-main">
+            <span className="reply-bar-author" style={replyTo.senderColor ? { color: replyTo.senderColor } : undefined}>
+              回复 @{replyTo.senderName}
+            </span>
+            <span className="reply-bar-text">{replyTo.excerpt || '[图片]'}</span>
+          </div>
+          <button
+            type="button"
+            className="reply-bar-close"
+            onClick={clearReplyQuote}
+            title="取消引用回复"
+            aria-label="取消引用回复"
+          >
+            ×
+          </button>
         </div>
       )}
       {recipients && (
@@ -504,7 +697,7 @@ export function ChatComposer({
             aria-label="恢复默认发送对象" onClick={() => { onDraft({ ...draft, text, targetId: undefined }); input.current?.focus(); }}>
             <Icon name="x" className="ico-xs" />
           </button>}
-          {(text || attachments.length > 0) && <span className="composer-target-lock">收件人已锁定</span>}
+          {(text || attachments.length > 0 || Boolean(replyTo)) && <span className="composer-target-lock">收件人已锁定</span>}
         </div>
       )}
       <ComposerAttachmentStrip
@@ -512,17 +705,74 @@ export function ChatComposer({
         disabled={sending || staging}
         onRemove={removeAttachment}
       />
+      {showVisionHint && (
+        <div
+          className="composer-vision-hint"
+          role="note"
+          style={{ fontSize: 11.5, color: 'var(--o)', display: 'flex', alignItems: 'center', gap: 6 }}
+        >
+          <Icon name="info" className="ico-xs" />
+          <span>提示：当前目标绑定的模型（{effectiveModelName}）可能为纯文本模型，若不支持多模态图片可切换视觉模型。</span>
+        </div>
+      )}
+      {longPasteNotice && (
+        <div
+          className="composer-long-paste-bar"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            padding: '4px 9px',
+            borderRadius: 7,
+            border: '1px solid var(--line2)',
+            background: 'var(--elev)',
+            fontSize: 11.5,
+            color: 'var(--mute)',
+          }}
+        >
+          <span>[已粘贴长文本 · {longPasteNotice.lines} 行 / {longPasteNotice.kb} KB]</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <button
+              type="button"
+              className="inline-link"
+              style={{ marginLeft: 0 }}
+              onClick={() => setLongPasteNotice((prev) => (prev ? { ...prev, collapsed: !prev.collapsed } : null))}
+            >
+              {longPasteNotice.collapsed ? '展开编辑' : '紧凑折叠'}
+            </button>
+            <button
+              type="button"
+              className="inline-link"
+              style={{ marginLeft: 0, color: 'var(--r)' }}
+              onClick={() => {
+                setLongPasteNotice(null);
+                onDraft({ ...draft, text: '' });
+                input.current?.focus();
+              }}
+            >
+              清空
+            </button>
+          </div>
+        </div>
+      )}
       <textarea
         ref={input} rows={2} value={text} readOnly={sending}
+        style={{ maxHeight: longPasteNotice?.collapsed ? 64 : 220, overflowY: 'auto' }}
         aria-label="输入消息" aria-controls={open ? 'chat-suggestions' : undefined}
         aria-activedescendant={open ? `suggestion-${selected}` : undefined}
-        placeholder={placeholder ?? '输入消息（支持粘贴或拖拽图片），或输入 / 使用命令'}
+        placeholder={placeholder ?? '输入消息（支持 @成员、#文件、粘贴/拖拽图片），或输入 / 使用命令'}
         onPaste={handlePaste}
+        onSelect={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+        onClick={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+        onKeyUp={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onChange={(e) => {
-          const hasText = Boolean(e.target.value) || attachments.length > 0;
+          const val = e.target.value;
+          setCursorIdx(e.target.selectionStart ?? val.length);
+          const hasText = Boolean(val) || attachments.length > 0 || Boolean(replyTo);
           onDraft({
             ...draft,
-            text: e.target.value,
+            text: val,
             targetId: hasText ? (draft?.targetId ?? defaultTarget) : (draft?.autoTarget ? undefined : draft?.targetId),
             autoTarget: hasText ? (draft?.targetId ? draft.autoTarget : true) : false,
           });
@@ -573,7 +823,7 @@ export function ChatComposer({
                 ? `定向唤醒 @${recipient.label}（结论经上级汇总${resetDirectedTargetAfterSend ? ' · 发后归位' : ''}）`
                 : isDirectedNonDefault
                   ? `定向发给 @${recipient?.label ?? ''}${resetDirectedTargetAfterSend ? '（发后归位默认）' : '（保持当前对象）'}`
-                  : 'Enter 发送 · Shift+Enter 换行 · 支持粘贴/拖拽图片'}
+                  : 'Enter 发送 · Shift+Enter 换行 · 支持 @成员 / #文件 / 粘贴图片'}
         </span>
         {onStop && (
           <button
@@ -617,7 +867,7 @@ export function AnswerComposer({
 }: AnswerComposerProps) {
   const [sending, setSending] = useState(false);
   const [staging, setStaging] = useState(false);
-  const input = useAutosize(note);
+  const input = useAutosize(note, 140);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canSend = !sending && !staging && (!!selected || !!note.trim() || attachments.length > 0);
   const send = async () => {

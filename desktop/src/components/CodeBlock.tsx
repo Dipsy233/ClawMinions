@@ -1,4 +1,4 @@
-import React, { memo, useMemo, useRef, useState } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import Prism from 'prismjs';
 import 'prismjs/components/prism-typescript';
 import 'prismjs/components/prism-jsx';
@@ -7,18 +7,79 @@ import 'prismjs/components/prism-json';
 import 'prismjs/components/prism-bash';
 import 'prismjs/components/prism-python';
 import 'prismjs/components/prism-diff';
+import { getActiveWordConfig } from '../lib/format';
 
-export const CodeBlock = memo(function CodeBlock({ text, language = '', numbered = false }: { text: string; language?: string; numbered?: boolean }) {
-  const [status, setStatus] = useState('复制');
+const LANG_ALIASES: Record<string, string> = {
+  js: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  ts: 'typescript',
+  mts: 'typescript',
+  cts: 'typescript',
+  py: 'python',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  yml: 'json',
+  html: 'markup',
+  xml: 'markup',
+  svg: 'markup',
+  patch: 'diff',
+};
+
+function countLines(text: string): number {
+  let count = 1;
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 10) count++;
+  }
+  return count;
+}
+
+function buildLineNumbersText(count: number): string {
+  const nums = new Array<string>(count);
+  for (let i = 0; i < count; i++) nums[i] = String(i + 1);
+  return nums.join('\n');
+}
+
+export interface CodeBlockProps {
+  text: string;
+  language?: string;
+  numbered?: boolean;
+  /** When true, skip Prism syntax highlighting during high-frequency token streaming to prevent layout/CPU jitter. */
+  streaming?: boolean;
+}
+
+export const CodeBlock = memo(function CodeBlock({
+  text,
+  language = '',
+  numbered = false,
+  streaming = false,
+}: CodeBlockProps) {
+  const isEn = getActiveWordConfig().language === 'en';
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [expanded, setExpanded] = useState(false);
   const [line, setLine] = useState('1');
   const preRef = useRef<HTMLPreElement>(null);
-  const lang = ({ js: 'javascript', ts: 'typescript', py: 'python', sh: 'bash', html: 'markup', svg: 'markup' } as Record<string, string>)[language] ?? language;
-  const lineCount = useMemo(() => text.split('\n').length, [text]);
-  const code = useMemo(() => {
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
+
+  const rawLang = language.trim().toLowerCase();
+  const lang = LANG_ALIASES[rawLang] ?? rawLang;
+  const lineCount = useMemo(() => countLines(text), [text]);
+  const lineNumbersText = useMemo(
+    () => (numbered ? buildLineNumbersText(lineCount) : ''),
+    [numbered, lineCount],
+  );
+
+  const highlightedHtml = useMemo(() => {
+    if (streaming) return null;
     const grammar = Prism.languages[lang];
     return grammar && text.length < 150000 ? Prism.highlight(text, grammar, lang) : null;
-  }, [text, lang]);
+  }, [text, lang, streaming]);
+
   const jump = () => {
     const target = Math.max(1, Math.min(lineCount, Number.parseInt(line, 10) || 1));
     setLine(String(target));
@@ -28,14 +89,93 @@ export const CodeBlock = memo(function CodeBlock({ text, language = '', numbered
       pre.scrollTo({ top: Math.max(0, (target - 3) * height), behavior: 'auto' });
     }
   };
-  return <div className={`code-block ${numbered ? 'numbered' : ''} ${expanded ? 'expanded' : ''}`}>
-    <div className="code-toolbar"><span>{language || 'text'} · {lineCount} 行</span>
-      {numbered && lineCount > 30 && <><input type="number" min={1} max={lineCount} aria-label="跳转到代码行" value={line} onChange={e => setLine(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') jump(); }} /><button onClick={jump}>跳行</button><button aria-pressed={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '展开阅读'}</button></>}
-      <button onClick={async () => {
-        try { await navigator.clipboard.writeText(text); setStatus('已复制'); } catch { setStatus('复制失败'); }
-      }}>{status}</button></div>
-    <pre ref={preRef} tabIndex={0} style={numbered ? { maxHeight: expanded ? '75vh' : 420, overflow: 'auto', lineHeight: '20px' } : undefined}>{code ? <code dangerouslySetInnerHTML={{ __html: code }} /> : <code>{text}</code>}
-      {numbered && <span className="code-numbers" aria-hidden="true">{Array.from({ length: lineCount }, (_, i) => <span key={i}>{i + 1}</span>)}</span>}
-    </pre>
-  </div>;
+
+  const copyLabel =
+    copyState === 'copied'
+      ? (isEn ? 'Copied' : '已复制')
+      : copyState === 'failed'
+        ? (isEn ? 'Copy failed' : '复制失败')
+        : (isEn ? 'Copy' : '复制');
+
+  return (
+    <div
+      className={`code-block${numbered ? ' numbered' : ''}${expanded ? ' expanded' : ''}${streaming ? ' is-streaming' : ''}`}
+    >
+      <div className="code-toolbar">
+        <span>
+          {language || 'text'} · {lineCount} {isEn ? (lineCount === 1 ? 'line' : 'lines') : '行'}
+        </span>
+        <div className="code-toolbar-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+          {numbered && lineCount > 30 && (
+            <>
+              <input
+                type="number"
+                min={1}
+                max={lineCount}
+                aria-label={isEn ? 'Jump to line' : '跳转到代码行'}
+                value={line}
+                onChange={(e) => setLine(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') jump();
+                }}
+              />
+              <button type="button" onClick={jump}>
+                {isEn ? 'Go' : '跳行'}
+              </button>
+              <button type="button" aria-pressed={expanded} onClick={() => setExpanded((v) => !v)}>
+                {expanded ? (isEn ? 'Collapse' : '收起') : (isEn ? 'Expand' : '展开阅读')}
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={async () => {
+              if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+              try {
+                await navigator.clipboard.writeText(text);
+                setCopyState('copied');
+              } catch {
+                setCopyState('failed');
+              }
+              copyTimer.current = window.setTimeout(() => {
+                copyTimer.current = null;
+                setCopyState('idle');
+              }, 1800);
+            }}
+          >
+            {copyLabel}
+          </button>
+        </div>
+      </div>
+      <pre
+        ref={preRef}
+        tabIndex={0}
+        style={
+          numbered
+            ? {
+                maxHeight: expanded ? '75vh' : 420,
+                overflow: 'auto',
+                lineHeight: '20px',
+                fontSize: 'var(--code-font-size, 12px)',
+              }
+            : { fontSize: 'var(--code-font-size, 12px)' }
+        }
+      >
+        {highlightedHtml ? (
+          <code dangerouslySetInnerHTML={{ __html: highlightedHtml }} />
+        ) : (
+          <code>{text}</code>
+        )}
+        {numbered && (
+          <span
+            className="code-numbers"
+            aria-hidden="true"
+            style={{ whiteSpace: 'pre', lineHeight: 'inherit' }}
+          >
+            {lineNumbersText}
+          </span>
+        )}
+      </pre>
+    </div>
+  );
 });

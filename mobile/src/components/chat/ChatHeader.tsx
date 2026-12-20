@@ -1,5 +1,7 @@
-import { type MemberStatus, type RunView } from '@claw-view';
-import { type MemberVisual } from '@desktop-lib/avatars';
+import { useState } from 'react';
+import { type MemberStatus, type RunView, rootId } from '@claw-view';
+import { resolveMemberVisual, type MemberVisual } from '@desktop-lib/avatars';
+import { uiTerm } from '@desktop-lib/format';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import { SessionTelemetryBar } from '../SessionTelemetryBar';
@@ -24,6 +26,7 @@ export interface ChatHeaderProps {
   confirmStop: boolean;
   connectionStatus: ConnectionStatus;
   onBack: () => void;
+  onSwitchRoom?: (nextRoom: ChatRoomId) => void;
   onOpenArtifacts?: () => void;
   onToggleTraces: () => void;
   onToggleSearch: () => void;
@@ -54,6 +57,7 @@ export function ChatHeader({
   confirmStop,
   connectionStatus,
   onBack,
+  onSwitchRoom,
   onOpenArtifacts,
   onToggleTraces,
   onToggleSearch,
@@ -65,6 +69,9 @@ export function ChatHeader({
   onConfirmStopRun,
   onRetryConnect,
 }: ChatHeaderProps) {
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+
+  const rId = rootId(view);
   const roomMember = memberId ? view.members[memberId] : undefined;
   const canRetryMember = Boolean(
     memberId
@@ -82,6 +89,25 @@ export function ChatHeader({
     && onStopMinion,
   );
 
+  const quickRooms: Array<{ id: ChatRoomId; label: string; active: boolean; working?: boolean; face?: string }> = [
+    { id: 'dm', label: uiTerm('inbox'), active: room === 'dm' },
+    { id: 'team', label: uiTerm('group'), active: room === 'team' },
+  ];
+  for (const id of view.order) {
+    const m = view.members[id];
+    if (!m || m.status === 'retired') continue;
+    const isRootMember = id === rId;
+    const targetRoom: ChatRoomId = isRootMember ? 'root' : `member:${id}`;
+    const vis = resolveMemberVisual(view, m, isRootMember);
+    quickRooms.push({
+      id: targetRoom,
+      label: isRootMember ? uiTerm('root') : m.name,
+      active: room === targetRoom,
+      working: m.status === 'running' || m.status === 'retry',
+      face: vis.face,
+    });
+  }
+
   return (
     <>
       <header className="nav-bar">
@@ -89,26 +115,58 @@ export function ChatHeader({
           <Icon name="back" />
         </button>
 
-        <div className="chat-head-id">
-          {room === 'dm' ? (
-            <Avatar kind="dm" size="sm" />
-          ) : room === 'team' ? (
-            <Avatar kind="group" size="sm" />
-          ) : (
-            <Avatar
-              face={visual?.face}
-              cls={visual?.cls}
-              dim={visual?.dimmed}
-              status={roomStatus}
-              pulse={roomStatus === 'running' || roomStatus === 'retry'}
-              size="sm"
-            />
-          )}
-          <div className="nav-title-block">
-            <strong>{roomTitle}</strong>
-            <small>{roomSub}</small>
+        {onSwitchRoom ? (
+          <button
+            type="button"
+            className={`chat-head-id is-switchable ${switcherOpen ? 'is-open' : ''}`}
+            onClick={() => setSwitcherOpen(v => !v)}
+            aria-expanded={switcherOpen}
+            aria-label={`快速切换房间（当前：${roomTitle}）`}
+          >
+            {room === 'dm' ? (
+              <Avatar kind="dm" size="sm" />
+            ) : room === 'team' ? (
+              <Avatar kind="group" size="sm" />
+            ) : (
+              <Avatar
+                face={visual?.face}
+                cls={visual?.cls}
+                dim={visual?.dimmed}
+                status={roomStatus}
+                pulse={roomStatus === 'running' || roomStatus === 'retry'}
+                size="sm"
+              />
+            )}
+            <div className="nav-title-block">
+              <strong className="nav-title-with-chev">
+                <span>{roomTitle}</span>
+                <Icon name={switcherOpen ? 'up' : 'down'} className="ico-xs title-chev" />
+              </strong>
+              <small>{roomSub}</small>
+            </div>
+          </button>
+        ) : (
+          <div className="chat-head-id">
+            {room === 'dm' ? (
+              <Avatar kind="dm" size="sm" />
+            ) : room === 'team' ? (
+              <Avatar kind="group" size="sm" />
+            ) : (
+              <Avatar
+                face={visual?.face}
+                cls={visual?.cls}
+                dim={visual?.dimmed}
+                status={roomStatus}
+                pulse={roomStatus === 'running' || roomStatus === 'retry'}
+                size="sm"
+              />
+            )}
+            <div className="nav-title-block">
+              <strong>{roomTitle}</strong>
+              <small>{roomSub}</small>
+            </div>
           </div>
-        </div>
+        )}
 
         <div className="nav-actions">
           {onOpenArtifacts && touchedFileCount > 0 && (
@@ -174,6 +232,26 @@ export function ChatHeader({
           )}
         </div>
       </header>
+
+      {switcherOpen && onSwitchRoom && (
+        <div className="room-quick-strip" role="navigation" aria-label="房间快切条">
+          {quickRooms.map(item => (
+            <button
+              key={item.id}
+              type="button"
+              className={`room-quick-pill ${item.active ? 'is-active' : ''}`}
+              onClick={() => {
+                setSwitcherOpen(false);
+                if (item.id !== room) onSwitchRoom(item.id);
+              }}
+            >
+              {item.working && <i className="room-quick-dot" aria-hidden="true" />}
+              {item.face && <span className="room-quick-face">{item.face}</span>}
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       <SessionTelemetryBar view={view} variant="slim" />
 

@@ -21,6 +21,7 @@ import {
   applyRunsMetaToState,
   createInitialConnectionState,
   isEphemeralFrame,
+  isModelDeltaFrame,
   parseSessionKey,
   StreamFlushScheduler,
   type ConnectionState,
@@ -99,12 +100,12 @@ export class LanConnection {
     for (const listener of this.listeners) listener();
   }
 
-  private scheduleStreamFlush(ready: boolean) {
+  private scheduleStreamFlush(ready: boolean, delayMs?: number) {
     this.flushScheduler.schedule(ready, flushedReady => {
       const can = flushedReady && this.computeCanControl();
       this.state = { ...this.state, canControl: can, canSend: can, revision: this.state.revision + 1 };
       for (const listener of this.listeners) listener();
-    });
+    }, delayMs);
   }
 
   private handleFailure(generation: number, signal: AbortSignal, error: unknown, extra: Partial<ConnectionState> = {}) {
@@ -163,8 +164,10 @@ export class LanConnection {
         if (typeof seq === 'number' && seq > this.projection.sequence) this.projection.sequence = seq;
         applyLanFrameToState(this.projection, frame);
         const ready = this.computeCanControl();
-        if (isEphemeralFrame(frame)) {
-          this.scheduleStreamFlush(ready);
+        if (isModelDeltaFrame(frame)) {
+          this.scheduleStreamFlush(ready, 80);
+        } else if (isEphemeralFrame(frame)) {
+          this.scheduleStreamFlush(ready, 40);
         } else {
           this.publish({ canControl: ready, canSend: ready });
         }

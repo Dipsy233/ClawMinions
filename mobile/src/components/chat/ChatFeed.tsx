@@ -1,7 +1,14 @@
-import { useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@desktop-lib/avatars';
-import { type FeedEntry, memberToRoomId } from '@desktop-lib/chatModel';
+import {
+  collectDeliveryChecks,
+  getCachedTestCommand,
+  memberToRoomId,
+  parseLeadingReplyQuote,
+  type FeedEntry,
+  type ReplyQuoteRef,
+} from '@desktop-lib/chatModel';
 import { actorLabel, renderPhrase } from '@desktop-lib/format';
 import { formatAttachmentBytes } from '@desktop-lib/imageResize';
 import { Avatar } from '../Avatar';
@@ -44,14 +51,19 @@ export function rememberMobileAttachmentBlobUrl(uri: string, blobUrl: string): v
   }
 }
 
+export interface LightboxGalleryItem {
+  att: AttachmentView;
+  url: string;
+}
+
 function MobileAttachmentCards({
   attachments,
   fetchAttachmentBlob,
-  onPreview,
+  onPreviewGallery,
 }: {
   attachments: AttachmentView[];
   fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
-  onPreview: (att: AttachmentView, url: string) => void;
+  onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
 }) {
   const [urls, setUrls] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
@@ -107,17 +119,33 @@ function MobileAttachmentCards({
         const dims = att.width && att.height ? `${att.width}×${att.height}` : '';
         const size = att.bytes > 0 ? formatAttachmentBytes(att.bytes) : '';
         const meta = [dims, size].filter(Boolean).join(' · ');
+        const ratio = att.width && att.height && att.width > 0 && att.height > 0
+          ? `${att.width} / ${att.height}`
+          : '138 / 92';
         return (
           <button
             key={`${att.id}_${idx}`}
             type="button"
             className="mobile-msg-att-card"
             disabled={!url}
-            onClick={() => url && onPreview(att, url)}
+            onClick={() => {
+              if (!url) return;
+              const gallery: LightboxGalleryItem[] = [];
+              let targetIdx = 0;
+              for (let k = 0; k < attachments.length; k++) {
+                const candidate = attachments[k]!;
+                const cUrl = urls[candidate.uri];
+                if (cUrl) {
+                  if (k === idx) targetIdx = gallery.length;
+                  gallery.push({ att: candidate, url: cUrl });
+                }
+              }
+              onPreviewGallery(gallery.length > 0 ? gallery : [{ att, url }], targetIdx);
+            }}
           >
-            <div className="mobile-msg-att-thumb">
+            <div className="mobile-msg-att-thumb" style={{ aspectRatio: ratio }}>
               {url ? (
-                <img src={url} alt={label} loading="lazy" />
+                <img src={url} alt={label} loading="lazy" width={att.width || undefined} height={att.height || undefined} />
               ) : (
                 <div className="mobile-msg-att-placeholder">
                   <Icon name="image" className="ico-xs" />
@@ -132,6 +160,90 @@ function MobileAttachmentCards({
           </button>
         );
       })}
+    </div>
+  );
+}
+
+function MobileDeliveryEvidence({
+  view,
+  item,
+  onOpenArtifact,
+}: {
+  view: RunView;
+  item: ConvItem;
+  onOpenArtifact?: (filePath?: string) => void;
+}) {
+  const senderFiles = useMemo(() => {
+    const member = item.from ? view.members[item.from] : undefined;
+    if (member && member.touchedFiles.length > 0) {
+      return [...new Set(member.touchedFiles.map(f => f.replace(/\\/g, '/')))];
+    }
+    return [...new Set(Object.values(view.members).flatMap(m => m.touchedFiles.map(f => f.replace(/\\/g, '/'))))];
+  }, [view.members, view.seq, item.from]);
+
+  const checkTraces = useMemo(
+    () => collectDeliveryChecks(view, item.from, item.seq).slice(-4),
+    [view, view.items.length, view.seq, item.from, item.seq],
+  );
+
+  if (senderFiles.length === 0 && checkTraces.length === 0) return null;
+
+  const shownFiles = senderFiles.slice(0, 5);
+  const extraFileCount = senderFiles.length - shownFiles.length;
+
+  return (
+    <div className="mobile-delivery-evidence" aria-label="交付关联产物与验证证据">
+      {shownFiles.length > 0 && (
+        <div className="delivery-evidence-row">
+          {shownFiles.map(file => {
+            const name = file.split('/').pop() || file;
+            return (
+              <button
+                key={file}
+                type="button"
+                className="delivery-file-chip"
+                onClick={() => onOpenArtifact?.(file)}
+                disabled={!onOpenArtifact}
+                title={file}
+              >
+                <Icon name="file" className="ico-xs" />
+                <span>{name}</span>
+              </button>
+            );
+          })}
+          {extraFileCount > 0 && (
+            <button
+              type="button"
+              className="delivery-file-chip is-more"
+              onClick={() => onOpenArtifact?.()}
+              disabled={!onOpenArtifact}
+            >
+              +{extraFileCount} 个文件
+            </button>
+          )}
+        </div>
+      )}
+
+      {checkTraces.length > 0 && (
+        <div className="delivery-evidence-row">
+          {checkTraces.map(trace => {
+            const cmd = (getCachedTestCommand(trace) || trace.toolTarget || 'test').replace(/\s+/g, ' ').trim();
+            const shortCmd = cmd.length > 36 ? `${cmd.slice(0, 34)}…` : cmd;
+            const passed = trace.exitCode === 0;
+            return (
+              <span
+                key={trace.seq}
+                className={`delivery-check-pill ${passed ? 'is-pass' : 'is-fail'}`}
+                title={`${cmd} (exit ${trace.exitCode})`}
+              >
+                <Icon name={passed ? 'check' : 'x'} className="ico-xs" />
+                <code>{shortCmd}</code>
+                <em>exit {trace.exitCode}</em>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -172,22 +284,30 @@ function MessageItem({
   item,
   grouped,
   fetchAttachmentBlob,
-  onPreviewAttachment,
+  onPreviewGallery,
   onClickMember,
+  onQuoteReply,
+  onJumpToQuoteSeq,
+  onOpenArtifact,
 }: {
   view: RunView;
   item: ConvItem;
   grouped: boolean;
   fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
-  onPreviewAttachment: (att: AttachmentView, url: string) => void;
+  onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
   onClickMember: (room: ChatRoomId) => void;
+  onQuoteReply?: (quote: ReplyQuoteRef) => void;
+  onJumpToQuoteSeq?: (seq: number) => void;
+  onOpenArtifact?: (filePath?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const isUser = item.kind === 'user';
   const rId = rootId(view);
   const rawText = (item.phrase ? renderPhrase(view, item.phrase) : item.text).trim();
-  const isLong = rawText.length > 600 || rawText.split('\n').length > 14;
+  const parsedQuote = useMemo(() => parseLeadingReplyQuote(rawText), [rawText]);
+  const bodyText = parsedQuote.body.trim();
+  const isLong = bodyText.length > 600 || bodyText.split('\n').length > 14;
   const senderMember = item.from ? view.members[item.from] : undefined;
   const senderVisual = !isUser ? resolveMemberVisual(view, senderMember, item.from === rId) : null;
   const senderRoom = !isUser ? (memberToRoomId(item.from, rId) as ChatRoomId | undefined) : undefined;
@@ -203,9 +323,10 @@ function MessageItem({
   }
 
   async function copyText() {
-    if (!rawText) return;
+    const textToCopy = bodyText || rawText;
+    if (!textToCopy) return;
     try {
-      await navigator.clipboard.writeText(rawText);
+      await navigator.clipboard.writeText(textToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 1400);
     } catch {
@@ -213,8 +334,24 @@ function MessageItem({
     }
   }
 
+  function handleQuote() {
+    if (!onQuoteReply) return;
+    const senderName = isUser ? actorLabel(view, 'user') : actorLabel(view, item.from);
+    const excerpt = (bodyText || (item.attachments?.length ? '[图片]' : '')).replace(/\s+/g, ' ').trim().slice(0, 100);
+    onQuoteReply({
+      seq: item.seq,
+      senderId: isUser ? 'user' : item.from,
+      senderName,
+      senderColor: senderVisual?.color,
+      excerpt,
+    });
+  }
+
   return (
-    <article className={`msg-row is-${isUser ? 'user' : 'agent'} kind-${item.kind} ${grouped ? 'is-grouped' : ''}`}>
+    <article
+      data-msg-seq={item.seq}
+      className={`msg-row is-${isUser ? 'user' : 'agent'} kind-${item.kind} ${grouped ? 'is-grouped' : ''}`}
+    >
       {!isUser && (
         <div className="msg-av-col">
           {!grouped && (
@@ -267,23 +404,49 @@ function MessageItem({
         )}
 
         <div className={`msg-bubble ${isLong && !expanded ? 'is-clamped' : ''}`}>
+          {parsedQuote.quote && (
+            <button
+              type="button"
+              className="mobile-msg-quote-card"
+              onClick={() => {
+                if (parsedQuote.quote?.seq !== undefined && onJumpToQuoteSeq) {
+                  onJumpToQuoteSeq(parsedQuote.quote.seq);
+                }
+              }}
+              disabled={parsedQuote.quote.seq === undefined || !onJumpToQuoteSeq}
+            >
+              <strong>@{parsedQuote.quote.senderName}</strong>
+              <span>{parsedQuote.quote.excerpt}</span>
+            </button>
+          )}
           <div className="msg-bubble-content">
-            {rawText ? (isUser ? <div className="msg-plain">{rawText}</div> : <MarkdownText text={rawText} />) : null}
+            {bodyText ? (isUser ? <div className="msg-plain">{bodyText}</div> : <MarkdownText text={bodyText} />) : null}
             {item.attachments && item.attachments.length > 0 && (
               <MobileAttachmentCards
                 attachments={item.attachments}
                 fetchAttachmentBlob={fetchAttachmentBlob}
-                onPreview={onPreviewAttachment}
+                onPreviewGallery={onPreviewGallery}
               />
             )}
           </div>
+
+          {item.kind === 'deliver' && (
+            <MobileDeliveryEvidence view={view} item={item} onOpenArtifact={onOpenArtifact} />
+          )}
+
           <div className="msg-bubble-foot">
             {isLong && (
               <button type="button" className="bubble-mini-btn" onClick={() => setExpanded(v => !v)}>
                 {expanded ? '收起' : '展开全文'}
               </button>
             )}
-            {rawText && (
+            {onQuoteReply && (bodyText || (item.attachments?.length ?? 0) > 0) && (
+              <button type="button" className="bubble-mini-btn" onClick={handleQuote} aria-label="引用回复此消息">
+                <Icon name="reply" className="ico-xs" />
+                <span>引用</span>
+              </button>
+            )}
+            {(bodyText || rawText) && (
               <button type="button" className="bubble-mini-btn" onClick={() => void copyText()} aria-label="复制消息">
                 <Icon name={copied ? 'check' : 'copy'} className="ico-xs" />
               </button>
@@ -303,13 +466,18 @@ export interface ChatFeedProps {
   draftKey: string;
   expandedGroups: Record<string, boolean>;
   atBottom: boolean;
+  unreadBelowCount?: number;
+  pendingAlertLabel?: string;
   feedRef: RefObject<HTMLDivElement | null>;
   fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
   onScroll: () => void;
+  onUserDetach?: () => void;
   onLoadOlder: () => void;
   onToggleGroup: (groupKey: string, nextOpen: boolean) => void;
   onSwitchRoom: (room: ChatRoomId) => void;
   onScrollToBottom: () => void;
+  onQuoteReply?: (quote: ReplyQuoteRef) => void;
+  onOpenArtifact?: (filePath?: string) => void;
 }
 
 export function ChatFeed({
@@ -320,15 +488,22 @@ export function ChatFeed({
   draftKey,
   expandedGroups,
   atBottom,
+  unreadBelowCount = 0,
+  pendingAlertLabel,
   feedRef,
   fetchAttachmentBlob,
   onScroll,
+  onUserDetach,
   onLoadOlder,
   onToggleGroup,
   onSwitchRoom,
   onScrollToBottom,
+  onQuoteReply,
+  onOpenArtifact,
 }: ChatFeedProps) {
-  const [lightbox, setLightbox] = useState<{ att: AttachmentView; url: string } | null>(null);
+  const [lightbox, setLightbox] = useState<{ items: LightboxGalleryItem[]; index: number; zoom: number } | null>(null);
+  const pinchDistRef = useRef<number | null>(null);
+  const lastTapAtRef = useRef<number>(0);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -340,6 +515,15 @@ export function ChatFeed({
     window.addEventListener('android-back', onBack, true);
     return () => window.removeEventListener('android-back', onBack, true);
   }, [lightbox]);
+
+  function handleJumpToQuoteSeq(targetSeq: number) {
+    const el = feedRef.current?.querySelector(`[data-msg-seq="${targetSeq}"]`) as HTMLElement | null;
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      el.classList.add('is-quote-flash');
+      setTimeout(() => el.classList.remove('is-quote-flash'), 1200);
+    }
+  }
 
   const visible = entries.slice(-limit);
   const renderedRows: ReactNode[] = [];
@@ -414,16 +598,30 @@ export function ChatFeed({
         item={item}
         grouped={grouped}
         fetchAttachmentBlob={fetchAttachmentBlob}
-        onPreviewAttachment={(att, url) => setLightbox({ att, url })}
+        onPreviewGallery={(items, startIndex) => setLightbox({ items, index: startIndex, zoom: 1 })}
         onClickMember={onSwitchRoom}
+        onQuoteReply={onQuoteReply}
+        onJumpToQuoteSeq={handleJumpToQuoteSeq}
+        onOpenArtifact={onOpenArtifact}
       />,
     );
     prevMsg = item.kind === 'sys' ? null : item;
   }
 
+  const currentLb = lightbox ? lightbox.items[lightbox.index] : undefined;
+
   return (
     <div className="chat-feed-wrap">
-      <div ref={feedRef} className="chat-feed" aria-live="polite" onScroll={onScroll}>
+      <div
+        ref={feedRef}
+        className="chat-feed"
+        aria-live="polite"
+        onScroll={onScroll}
+        onTouchStart={onUserDetach}
+        onWheel={e => {
+          if (e.deltaY < 0) onUserDetach?.();
+        }}
+      >
         {entries.length > limit && (
           <button type="button" className="load-older-btn" onClick={onLoadOlder}>
             加载更早消息（还有 {entries.length - limit} 条）
@@ -446,44 +644,158 @@ export function ChatFeed({
       </div>
 
       {!atBottom && entries.length > 0 && (
-        <button type="button" className="scroll-down-fab" onClick={onScrollToBottom} aria-label="回到底部">
-          <Icon name="down" className="ico-xs" />
-        </button>
+        <div className="chat-float-stack">
+          {pendingAlertLabel && (
+            <button
+              type="button"
+              className="scroll-alert-pill"
+              onClick={onScrollToBottom}
+            >
+              <span>{pendingAlertLabel}</span>
+              <Icon name="down" className="ico-xs" />
+            </button>
+          )}
+          <button
+            type="button"
+            className={`scroll-down-fab ${unreadBelowCount > 0 ? 'has-unread' : ''}`}
+            onClick={onScrollToBottom}
+            aria-label={unreadBelowCount > 0 ? `回到底部（${unreadBelowCount} 条新消息）` : '回到底部'}
+          >
+            <Icon name="down" className="ico-xs" />
+            {unreadBelowCount > 0 && (
+              <span>{unreadBelowCount > 99 ? '99+' : unreadBelowCount} 条新消息</span>
+            )}
+          </button>
+        </div>
       )}
 
-      {lightbox && (
+      {lightbox && currentLb && (
         <div
           className="mobile-att-lightbox"
           role="dialog"
           aria-modal="true"
-          aria-label={lightbox.att.name || '图片预览'}
+          aria-label={currentLb.att.name || '图片预览'}
           onClick={() => setLightbox(null)}
         >
           <div className="mobile-att-lightbox-head" onClick={e => e.stopPropagation()}>
             <div className="mobile-att-lightbox-title">
-              <strong>{lightbox.att.name || lightbox.att.uri}</strong>
+              <strong>
+                {lightbox.items.length > 1 ? `[${lightbox.index + 1}/${lightbox.items.length}] ` : ''}
+                {currentLb.att.name || currentLb.att.uri}
+              </strong>
               <span>
                 {[
-                  lightbox.att.width && lightbox.att.height ? `${lightbox.att.width}×${lightbox.att.height}` : '',
-                  lightbox.att.bytes > 0 ? formatAttachmentBytes(lightbox.att.bytes) : '',
+                  currentLb.att.width && currentLb.att.height ? `${currentLb.att.width}×${currentLb.att.height}` : '',
+                  currentLb.att.bytes > 0 ? formatAttachmentBytes(currentLb.att.bytes) : '',
                 ].filter(Boolean).join(' · ')}
               </span>
             </div>
-            <button
-              type="button"
-              className="mobile-att-lightbox-close"
-              aria-label="关闭预览"
-              onClick={() => setLightbox(null)}
-            >
-              <Icon name="x" className="ico-xs" />
-            </button>
+            <div className="mobile-att-lightbox-tools">
+              <button
+                type="button"
+                className="mobile-att-lightbox-tool"
+                aria-label={lightbox.zoom > 1 ? '还原 1x 缩放' : '放大 2x'}
+                onClick={() => setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null))}
+              >
+                <Icon name={lightbox.zoom > 1 ? 'zoomOut' : 'zoomIn'} className="ico-xs" />
+                <span>{lightbox.zoom}x</span>
+              </button>
+              <button
+                type="button"
+                className="mobile-att-lightbox-close"
+                aria-label="关闭预览"
+                onClick={() => setLightbox(null)}
+              >
+                <Icon name="x" className="ico-xs" />
+              </button>
+            </div>
           </div>
-          <div className="mobile-att-lightbox-body">
+
+          <div
+            className={`mobile-att-lightbox-body ${lightbox.zoom > 1 ? 'is-zoomed' : ''}`}
+            onClick={e => {
+              if (e.target === e.currentTarget && lightbox.zoom === 1) {
+                setLightbox(null);
+              }
+            }}
+            onTouchStart={e => {
+              if (e.touches.length === 2) {
+                const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
+                const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
+                pinchDistRef.current = Math.hypot(dx, dy);
+              }
+            }}
+            onTouchMove={e => {
+              if (e.touches.length === 2 && pinchDistRef.current) {
+                const dx = e.touches[0]!.clientX - e.touches[1]!.clientX;
+                const dy = e.touches[0]!.clientY - e.touches[1]!.clientY;
+                const nextDist = Math.hypot(dx, dy);
+                const ratio = nextDist / pinchDistRef.current;
+                setLightbox(prev => {
+                  if (!prev) return null;
+                  const nextZoom = Math.min(3, Math.max(1, Math.round(prev.zoom * ratio * 10) / 10));
+                  return { ...prev, zoom: nextZoom };
+                });
+                pinchDistRef.current = nextDist;
+              }
+            }}
+            onTouchEnd={() => {
+              pinchDistRef.current = null;
+            }}
+          >
+            {lightbox.items.length > 1 && (
+              <button
+                type="button"
+                className="mobile-att-nav is-prev"
+                aria-label="上一张图片"
+                disabled={lightbox.index <= 0}
+                onClick={e => {
+                  e.stopPropagation();
+                  setLightbox(prev => (prev && prev.index > 0 ? { ...prev, index: prev.index - 1, zoom: 1 } : prev));
+                }}
+              >
+                <Icon name="back" className="ico" />
+              </button>
+            )}
+
             <img
-              src={lightbox.url}
-              alt={lightbox.att.name || lightbox.att.uri}
-              onClick={e => e.stopPropagation()}
+              src={currentLb.url}
+              alt={currentLb.att.name || currentLb.att.uri}
+              style={lightbox.zoom > 1 ? { width: `${lightbox.zoom * 94}vw`, maxWidth: 'none', maxHeight: 'none' } : undefined}
+              onClick={e => {
+                e.stopPropagation();
+                const now = Date.now();
+                if (now - lastTapAtRef.current < 300) {
+                  setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null));
+                  lastTapAtRef.current = 0;
+                } else {
+                  lastTapAtRef.current = now;
+                }
+              }}
+              onDoubleClick={e => {
+                e.stopPropagation();
+                setLightbox(prev => (prev ? { ...prev, zoom: prev.zoom > 1 ? 1 : 2 } : null));
+              }}
             />
+
+            {lightbox.items.length > 1 && (
+              <button
+                type="button"
+                className="mobile-att-nav is-next"
+                aria-label="下一张图片"
+                disabled={lightbox.index >= lightbox.items.length - 1}
+                onClick={e => {
+                  e.stopPropagation();
+                  setLightbox(prev => (
+                    prev && prev.index < prev.items.length - 1
+                      ? { ...prev, index: prev.index + 1, zoom: 1 }
+                      : prev
+                  ));
+                }}
+              >
+                <Icon name="right" className="ico" />
+              </button>
+            )}
           </div>
         </div>
       )}

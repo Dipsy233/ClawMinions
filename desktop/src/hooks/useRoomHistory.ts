@@ -18,6 +18,7 @@ export interface RoomHistory {
   query?: string;
   searching?: boolean;
   match?: number;
+  measuredHeights?: Map<string, number>;
 }
 
 function anchor(feed: HTMLElement, pinned: boolean): Position {
@@ -31,6 +32,17 @@ function restore(feed: HTMLElement, saved: Position) {
   feed.scrollTop = entry ? feed.scrollTop + entry.getBoundingClientRect().top - feed.getBoundingClientRect().top - saved.offset : saved.top;
 }
 
+function syncMeasuredHeights(feed: HTMLElement, cache: Map<string, number>): void {
+  const entries = feed.querySelectorAll<HTMLElement>('[data-entry]');
+  for (let i = 0; i < entries.length; i++) {
+    const el = entries[i]!;
+    const key = el.dataset.entry;
+    if (!key) continue;
+    const h = el.offsetHeight;
+    if (h > 0) cache.set(key, h);
+  }
+}
+
 /** Keep an entry + pixel offset, not just scrollTop: wrapping and the number of rows above can change. */
 export function useRoomHistory(saved: RoomHistory, keys: string[], search: string, filter: string, revision: number) {
   const feedRef = useRef<HTMLDivElement>(null);
@@ -41,6 +53,9 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const prepend = useRef<Position | undefined>(undefined);
   const anchorTimer = useRef<number | null>(null);
   const programmaticRaf = useRef<number | null>(null);
+  const measuredHeights = useRef<Map<string, number>>(saved.measuredHeights ?? new Map<string, number>());
+  saved.measuredHeights = measuredHeights.current;
+
   const [away, setAway] = useState(!follow.current.pinned);
   const [unread, setUnread] = useState(0);
   const [first, setFirst] = useState(saved.first);
@@ -49,6 +64,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   const returnPosition = useRef<Position | undefined>(undefined);
   const returnFirst = useRef<string | undefined>(first);
   const pendingJump = useRef<string | undefined>(undefined);
+  const pendingBottomReset = useRef(false);
   const restoreRequested = useRef(false);
   const [jumpRevision, setJumpRevision] = useState(0);
   const index = Math.min(match, Math.max(0, keys.length - 1));
@@ -70,6 +86,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       anchorTimer.current = null;
       const el = feedRef.current;
       if (!el || previous.current.search) return;
+      syncMeasuredHeights(el, measuredHeights.current);
       position.current = anchor(el, follow.current.pinned);
       saved.position = position.current;
     }, ANCHOR_DEBOUNCE_MS);
@@ -102,9 +119,12 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
       return;
     }
     setAway(!outcome.pinned);
-    if (outcome.pinned) setUnread(0);
-    // Fix the front of the current page while reading older messages.
-    else if (!search && !first) setFirst(keys[start]);
+    if (outcome.pinned) {
+      setUnread(0);
+    } else if (!search && !first) {
+      // Fix the front of the current page while reading older messages.
+      setFirst(keys[start]);
+    }
     scheduleAnchorSave();
   }
 
@@ -112,6 +132,14 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const el = feedRef.current;
     if (!el) return;
     follow.current.beginExplicitPin(performance.now());
+    // Unload extra older pages when explicitly returning to the bottom, reclaiming lightweight PAGE=60 DOM window.
+    if (!search && first !== undefined) {
+      pendingBottomReset.current = true;
+      setFirst(undefined);
+    }
+    returnPosition.current = undefined;
+    returnFirst.current = undefined;
+    setCanReturn(false);
     el.scrollTop = el.scrollHeight;
     scheduleProgrammaticClear();
     setAway(false);
@@ -123,13 +151,14 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const targetIndex = keys.indexOf(key);
     const el = feedRef.current;
     if (targetIndex < 0 || !el) return;
+    syncMeasuredHeights(el, measuredHeights.current);
     returnPosition.current = anchor(el, follow.current.pinned);
     returnFirst.current = first;
     setCanReturn(true);
     follow.current.onUserDetach();
     setAway(true);
     pendingJump.current = key;
-    setJumpRevision((revision) => revision + 1);
+    setJumpRevision((rev) => rev + 1);
     setFirst(keys[Math.floor(targetIndex / PAGE) * PAGE]);
   }
 
@@ -140,9 +169,16 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     setFirst(returnFirst.current);
     requestAnimationFrame(() => {
       const feed = feedRef.current;
-      if (feed) restore(feed, savedPosition);
+      if (feed) {
+        if (savedPosition.pinned) {
+          feed.scrollTop = feed.scrollHeight;
+        } else {
+          restore(feed, savedPosition);
+        }
+      }
       if (savedPosition.pinned) {
         follow.current.beginExplicitPin(performance.now());
+        scheduleProgrammaticClear();
         setAway(false);
         setUnread(0);
       } else {
@@ -165,6 +201,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     pendingJump.current = undefined;
     const feed = feedRef.current;
     if (feed) {
+      syncMeasuredHeights(feed, measuredHeights.current);
       const feedRect = feed.getBoundingClientRect();
       const nodeRect = node.getBoundingClientRect();
       const top = feed.scrollTop + nodeRect.top - feedRect.top - (feed.clientHeight - node.offsetHeight) / 2;
@@ -184,6 +221,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
   function loadOlder() {
     const el = feedRef.current;
     if (!el) return;
+    syncMeasuredHeights(el, measuredHeights.current);
     prepend.current = anchor(el, follow.current.pinned);
     setFirst(keys[Math.max(0, start - PAGE)]);
   }
@@ -228,6 +266,18 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const initial = !mounted.current;
     mounted.current = true;
     previous.current = { count: keys.length, search, filter };
+    syncMeasuredHeights(feed, measuredHeights.current);
+
+    if (pendingBottomReset.current) {
+      pendingBottomReset.current = false;
+      follow.current.beginExplicitPin(performance.now());
+      feed.scrollTop = feed.scrollHeight;
+      scheduleProgrammaticClear();
+      setAway(false);
+      setUnread(0);
+      return;
+    }
+
     if (restoreRequested.current) {
       restoreRequested.current = false;
       if (position.current) {
@@ -269,6 +319,7 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     const feed = feedRef.current!;
     const observer = new ResizeObserver(() => {
       if (search) return;
+      syncMeasuredHeights(feed, measuredHeights.current);
       if (follow.current.pinned) followToBottom();
     });
     observer.observe(feed);
@@ -286,17 +337,37 @@ export function useRoomHistory(saved: RoomHistory, keys: string[], search: strin
     return () => {
       if (anchorTimer.current !== null) window.clearTimeout(anchorTimer.current);
       if (programmaticRaf.current !== null) window.cancelAnimationFrame(programmaticRaf.current);
+      syncMeasuredHeights(feed, measuredHeights.current);
       if (!previous.current.search) saved.position = anchor(feed, follow.current.pinned);
     };
   }, [saved]);
 
   // Explicitly capture before the filtered DOM replaces the normal reading view.
   function beforeSearch() {
-    if (!search && feedRef.current) position.current = anchor(feedRef.current, follow.current.pinned);
+    if (!search && feedRef.current) {
+      syncMeasuredHeights(feedRef.current, measuredHeights.current);
+      position.current = anchor(feedRef.current, follow.current.pinned);
+    }
   }
   function navigate(delta: number) {
     if (keys.length) setMatch((index + delta + keys.length) % keys.length);
   }
-  return { feedRef, away, unread, handleScroll, scrollToBottom, start, end, loadOlder, beforeSearch, navigate, index,
-    jumpTo, returnToPreviousPosition, canReturn, restorePosition };
+  return {
+    feedRef,
+    away,
+    unread,
+    handleScroll,
+    scrollToBottom,
+    start,
+    end,
+    loadOlder,
+    beforeSearch,
+    navigate,
+    index,
+    jumpTo,
+    returnToPreviousPosition,
+    canReturn,
+    restorePosition,
+    measuredHeights: measuredHeights.current,
+  };
 }

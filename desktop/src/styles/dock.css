@@ -118,29 +118,86 @@
   opacity: 1;
 }
 
-/* Instant-feel floating tooltip on hover/focus (never blocks clicks). */
-.dock-btn[data-tip]::after {
+/* Global 4-directional fast-response floating tooltip ([data-tip] + optional [data-kbd], never blocks clicks). */
+[data-tip] {
+  position: relative;
+}
+
+[data-tip]::after {
   content: attr(data-tip);
   position: absolute;
-  left: calc(100% + 12px);
-  top: 50%;
-  transform: translate(-4px, -50%);
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translate(-50%, 4px);
   padding: 5px 10px;
   border-radius: 7px;
   background: var(--elev);
   border: 1px solid var(--line2);
   color: var(--fg);
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.3;
+  font: 500 12px/1.35 var(--sans);
   white-space: nowrap;
-  box-shadow: 0 10px 26px #000b;
+  max-width: 300px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
   opacity: 0;
   pointer-events: none;
-  z-index: 60;
+  z-index: 85;
 }
 
-.dock-btn[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+[data-tip][data-kbd]::after {
+  content: attr(data-tip) "  " attr(data-kbd);
+}
+
+:root[data-appearance="light"] [data-tip]::after {
+  background: #1f232b;
+  border-color: #2f3542;
+  color: #f8f9fb;
+  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.22);
+}
+
+/* Explicit & contextual 4-direction placement */
+[data-tip][data-tip-side="bottom"]::after {
+  bottom: auto;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translate(-50%, -4px);
+}
+
+.dock-btn[data-tip]::after,
+[data-tip][data-tip-side="right"]::after {
+  bottom: auto;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translate(-4px, -50%);
+}
+
+[data-tip][data-tip-side="left"]::after,
+.turn-nav-dot[data-tip]:not([data-tip-side])::after {
+  bottom: auto;
+  left: auto;
+  right: calc(100% + 10px);
+  top: 50%;
+  transform: translate(4px, -50%);
+}
+
+[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+[data-tip][data-tip-side="bottom"]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+  transform: translate(-50%, 0);
+}
+
+.dock-btn[data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after,
+[data-tip][data-tip-side="right"]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
+  opacity: 1;
+  transform: translate(0, -50%);
+}
+
+[data-tip][data-tip-side="left"]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after,
+.turn-nav-dot[data-tip]:not([data-tip-side]):not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
   opacity: 1;
   transform: translate(0, -50%);
 }

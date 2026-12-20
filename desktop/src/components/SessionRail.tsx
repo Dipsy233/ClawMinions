@@ -5,6 +5,49 @@ import { RailSearch } from './LeftRail';
 import { fmtTokens } from '../lib/format';
 import type { AppMode, RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
 
+const PINNED_SESSIONS_STORAGE_KEY = 'clawminions.desktop.pinnedSessions.v1';
+
+function loadPinnedSessions(): Record<string, true> {
+  try {
+    if (typeof window === 'undefined') return {};
+    const raw = window.localStorage.getItem(PINNED_SESSIONS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      const out: Record<string, true> = {};
+      for (const item of parsed) {
+        if (typeof item === 'string' && item) out[item] = true;
+      }
+      return out;
+    }
+    if (parsed && typeof parsed === 'object') {
+      const out: Record<string, true> = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (v && k) out[k] = true;
+      }
+      return out;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+function savePinnedSessions(pinned: Record<string, true>): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(PINNED_SESSIONS_STORAGE_KEY, JSON.stringify(Object.keys(pinned)));
+  } catch {
+    /* ignore restricted webview storage */
+  }
+}
+
+function buildPinKey(workspace: string, run: Pick<RecentRunSummary, 'runId' | 'sessionKey'>): string {
+  if (run.sessionKey) return run.sessionKey;
+  const normWs = workspace.replace(/[\\/]+$/, '').toLowerCase();
+  return `${normWs}::${run.runId}`;
+}
+
 function formatRelativeDate(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
@@ -48,7 +91,11 @@ const DEMO_GROUP: WorkspaceRunGroup = {
 };
 
 const STATUS_LABELS: Record<string, string> = {
-  demo: '演示中', running: '运行中', waiting: '待回复', completed: '已完成', stopped: '已停止',
+  demo: '演示中',
+  running: '运行中',
+  waiting: '待回复',
+  completed: '已完成',
+  stopped: '已停止',
 };
 
 export function SessionRail({
@@ -58,6 +105,7 @@ export function SessionRail({
 }: SessionRailProps) {
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [pinnedMap, setPinnedMap] = useState<Record<string, true>>(() => loadPinnedSessions());
   const [query, setQuery] = useState('');
   const demo = mode === 'demo';
   const canManage = !demo && tauriAvailable;
@@ -67,20 +115,40 @@ export function SessionRail({
 
   useEffect(() => {
     if (!confirmDeleteKey) return;
-    const timer = window.setTimeout(() => setConfirmDeleteKey(null), 3500);
+    const timer = window.setTimeout(() => setConfirmDeleteKey(null), 4000);
     return () => window.clearTimeout(timer);
   }, [confirmDeleteKey]);
+
+  const togglePin = (pinKey: string) => {
+    setPinnedMap((prev) => {
+      const next = { ...prev };
+      if (next[pinKey]) {
+        delete next[pinKey];
+      } else {
+        next[pinKey] = true;
+      }
+      savePinnedSessions(next);
+      return next;
+    });
+  };
 
   // Include a just-started run even before the first persisted summary arrives.
   const visibleGroups = (demo ? [DEMO_GROUP] : groups).flatMap((group) => {
     const current = demo || samePath(group.workspace, activeWorkspace);
     const pending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
     const workspaceMatch = !needle || group.name.toLowerCase().includes(needle) || group.workspace.toLowerCase().includes(needle);
-    const runs = workspaceMatch ? group.runs : group.runs.filter((r) =>
+    const filteredRuns = workspaceMatch ? group.runs : group.runs.filter((r) =>
       r.goal.toLowerCase().includes(needle) || r.runId.toLowerCase().includes(needle));
+    // Stable sort: pinned sessions float to the top of this workspace while preserving chronological order within each bucket.
+    const sortedRuns = [...filteredRuns].sort((a, b) => {
+      const aPinned = Boolean(pinnedMap[buildPinKey(group.workspace, a)]);
+      const bPinned = Boolean(pinnedMap[buildPinKey(group.workspace, b)]);
+      if (aPinned === bPinned) return 0;
+      return aPinned ? -1 : 1;
+    });
     const showPending = pending && (workspaceMatch || view.goal.toLowerCase().includes(needle));
-    if (!workspaceMatch && !runs.length && !showPending) return [];
-    return [{ ...group, current, runs, showPending }];
+    if (!workspaceMatch && !sortedRuns.length && !showPending) return [];
+    return [{ ...group, current, runs: sortedRuns, showPending }];
   });
 
   function select(workspace: string, run: RecentRunSummary) {
@@ -157,16 +225,22 @@ export function SessionRail({
                 </button>
                 {canManage && (
                   <button
-                    type="button" className="sr-action" onClick={() => onNewSessionInWorkspace(workspace)}
-                    title={`在 ${name} 中新建会话`} aria-label={`在 ${name} 中新建会话`}
+                    type="button"
+                    className="sr-action"
+                    onClick={() => onNewSessionInWorkspace(workspace)}
+                    title={`在 ${name} 中新建会话`}
+                    aria-label={`在 ${name} 中新建会话`}
                   >
                     <Icon name="plus" />
                   </button>
                 )}
                 {canManage && !current && (
                   <button
-                    type="button" className="sr-action" onClick={() => onRemoveWorkspace(workspace)}
-                    title="从列表移除此目录（不删除本地文件）" aria-label={`从列表移除 ${name}`}
+                    type="button"
+                    className="sr-action"
+                    onClick={() => onRemoveWorkspace(workspace)}
+                    title="从列表移除此目录（不删除本地文件）"
+                    aria-label={`从列表移除 ${name}`}
                   >
                     <Icon name="x" />
                   </button>
@@ -189,6 +263,8 @@ export function SessionRail({
                   )}
                   {runs.map((r) => {
                     const key = r.sessionKey || `${workspace}::${r.runId}`;
+                    const pinKey = buildPinKey(workspace, r);
+                    const pinned = Boolean(pinnedMap[pinKey]);
                     const active = demo || (
                       activeSessionKey && r.sessionKey
                         ? activeSessionKey === r.sessionKey
@@ -208,45 +284,97 @@ export function SessionRail({
                       r.totalTokens && `${fmtTokens(r.totalTokens)} tok`,
                     ].filter(Boolean).join(' · ');
                     return (
-                      <div key={key} className={`ws-run-row ${active ? 'on' : ''}`}>
+                      <div key={key} className={`ws-run-row ${active ? 'on' : ''} ${pinned ? 'is-pinned' : ''} ${confirming ? 'is-confirming' : ''}`}>
                         <button
-                          type="button" className="ws-run" aria-current={active ? 'page' : undefined}
-                          title={title} onClick={() => select(workspace, r)}
+                          type="button"
+                          className="ws-run"
+                          aria-current={active ? 'page' : undefined}
+                          title={title}
+                          onClick={() => select(workspace, r)}
                         >
                           <span className="ws-run-top">
                             <span className={`ws-dot ${status}`} />
+                            {pinned && <Icon name="star" className="ico-xs ws-pin-mark" />}
                             <span className="ws-run-title">{title}</span>
                             {background && <span className="ws-bg-badge">后台运行中</span>}
                           </span>
                           <span className="ws-run-meta" title={meta}>{meta}</span>
                         </button>
-                        {canManage && onExportSession && !confirming && (
-                          <button
-                            type="button"
-                            className="sr-action ws-run-del"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onExportSession(workspace, r.runId, r.directory, r.sessionKey);
-                            }}
-                            title="导出会话归档 (.clawrun.json)"
-                            aria-label="导出此会话"
-                          >
-                            <Icon name="download" className="ico-xs" />
-                          </button>
+                        {!confirming && (
+                          <div className="ws-run-actions">
+                            {!demo && (
+                              <button
+                                type="button"
+                                className={`sr-action ws-run-pin ${pinned ? 'on' : ''}`}
+                                aria-pressed={pinned}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  togglePin(pinKey);
+                                }}
+                                title={pinned ? '取消置顶会话' : '置顶常用会话'}
+                                aria-label={pinned ? '取消置顶此会话' : '置顶此会话'}
+                              >
+                                <Icon name="star" className="ico-xs" />
+                              </button>
+                            )}
+                            {canManage && onExportSession && (
+                              <button
+                                type="button"
+                                className="sr-action ws-run-del"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onExportSession(workspace, r.runId, r.directory, r.sessionKey);
+                                }}
+                                title="导出会话归档 (.clawrun.json)"
+                                aria-label="导出此会话"
+                              >
+                                <Icon name="download" className="ico-xs" />
+                              </button>
+                            )}
+                            {canManage && (
+                              <button
+                                type="button"
+                                className="sr-action ws-run-del"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteKey(key);
+                                }}
+                                title="删除此会话"
+                                aria-label="删除此会话"
+                              >
+                                <Icon name="trash" className="ico-xs" />
+                              </button>
+                            )}
+                          </div>
                         )}
-                        {canManage && (
-                          <button
-                            type="button"
-                            className={`sr-action ws-run-del ${confirming ? 'confirm' : ''}`}
-                            onClick={() => {
-                              setConfirmDeleteKey(confirming ? null : key);
-                              if (confirming) onDeleteSession(workspace, r.runId, r.directory, r.sessionKey);
-                            }}
-                            title={confirming ? '再次点击确认删除此会话' : '删除此会话'}
-                            aria-label={confirming ? '确认删除此会话' : '删除此会话'}
-                          >
-                            {confirming ? '确认删除' : <Icon name="trash" className="ico-xs" />}
-                          </button>
+                        {canManage && confirming && (
+                          <div className="ws-confirm-pill" role="group" aria-label="确认删除会话">
+                            <button
+                              type="button"
+                              className="sr-action ws-run-del confirm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteKey(null);
+                                onDeleteSession(workspace, r.runId, r.directory, r.sessionKey);
+                              }}
+                              title="确认删除此会话"
+                              aria-label="确认删除此会话"
+                            >
+                              确认删除
+                            </button>
+                            <button
+                              type="button"
+                              className="sr-action ws-confirm-cancel"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteKey(null);
+                              }}
+                              title="取消删除"
+                              aria-label="取消删除"
+                            >
+                              <Icon name="x" className="ico-xs" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     );
