@@ -683,4 +683,60 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
   assert.equal(rootWakes, 1, 'root must stay asleep after handing off team management and delivery');
 });
 
+test('continueRun preserves custom warnTokens unless maxTokens changes and emits gate.updated cleared event when resetting completed gates', async () => {
+  const events: RuntimeEvent[] = [];
+  let turn = 0;
+  let runtime!: Runtime;
+  runtime = new Runtime({
+    workspace: process.cwd(),
+    capabilities,
+    limits: { maxTokens: 10_000, warnTokens: 5_000 },
+    telemetry: { emit: e => events.push(e) },
+    runner: {
+      async run(ctx) {
+        turn++;
+        if (turn === 1) {
+          runtime.setGate(ctx.minion.id, { command: 'npm test', requiredFiles: ['out.txt'] });
+          runtime.send(ctx.minion.id, 'user', 'turn-1-done');
+          return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
+        }
+        if (turn === 2) {
+          runtime.send(ctx.minion.id, 'user', 'turn-2-done');
+          return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
+        }
+        runtime.send(ctx.minion.id, 'user', 'turn-3-done');
+        return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
+      },
+    },
+  });
+
+  await runtime.start(spec('root'));
+  const first = await runtime.run();
+  assert.equal(first.status, 'completed');
+  assert.equal(runtime.getLimits().warnTokens, 5_000);
+  assert.equal(runtime.getGate()?.command, 'npm test');
+
+  const eventsBeforeContinue = events.length;
+  // 1. continueRun without maxTokens override preserves custom warnTokens (5000) and emits gate.updated { cleared: true }
+  const second = await runtime.continueRun('follow-up 1');
+  assert.equal(second.status, 'completed');
+  assert.equal(runtime.getLimits().maxTokens, 10_000);
+  assert.equal(runtime.getLimits().warnTokens, 5_000, 'continueRun without maxTokens override must not reset custom warnTokens');
+  assert.equal(runtime.getGate(), undefined, 'completed run gate must be cleared on follow-up turn');
+
+  const continueEvents = events.slice(eventsBeforeContinue);
+  const clearGateEvents = continueEvents.filter(e => e.type === 'gate.updated');
+  assert.equal(clearGateEvents.length, 1, 'clearing prior gate on continueRun must emit gate.updated');
+  assert.deepEqual(clearGateEvents[0]!.data, { cleared: true });
+
+  // 2. continueRun passing the exact same maxTokens (10_000) also preserves custom warnTokens (5000), and emits no duplicate gate.updated when no gate existed
+  const eventsBeforeThird = events.length;
+  const third = await runtime.continueRun('follow-up 2', { maxTokens: 10_000 });
+  assert.equal(third.status, 'completed');
+  assert.equal(runtime.getLimits().maxTokens, 10_000);
+  assert.equal(runtime.getLimits().warnTokens, 5_000, 'passing unchanged maxTokens must preserve custom warnTokens instead of resetting to 8000 (80%)');
+  assert.equal(events.slice(eventsBeforeThird).filter(e => e.type === 'gate.updated').length, 0, 'must not emit gate.updated when no gate was active');
+});
+
+
 

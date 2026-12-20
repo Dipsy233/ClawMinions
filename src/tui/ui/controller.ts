@@ -1,5 +1,5 @@
 import type { AttachmentRef } from '../../core/types/index.js';
-import type { Store } from '../../shared/view/store.js';
+import { rootId, type RunView, type Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
@@ -11,7 +11,6 @@ import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
 import { DifferentialScreen } from '../term/screen.js';
 import { truncateAnsi } from '../term/width.js';
 import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
-import { rootId } from '../../shared/view/reduce.js';
 import { actorName, renderSquadStrip, t } from './format.js';
 import { PANELS, renderTopBar, type PanelId } from './top-bar.js';
 import { buildConvListIds, renderChatPanel, SIDEBAR_MIN_WIDTH, type MemberSortMode } from './chat-panel.js';
@@ -20,7 +19,6 @@ import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
 import { shouldAutoCheckUpdates } from '../../shared/update.js';
-import type { RunView } from '../../shared/view/view-model.js';
 import {
   detectDroppedImagePath,
   formatAttachmentChip,

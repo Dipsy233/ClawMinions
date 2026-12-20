@@ -93,7 +93,7 @@ test('per-member request threshold works without a window and resets across wake
   assert.equal((await new LlmRunner({ complete: async () => reply('done') }).run(context())).compact, undefined);
 });
 
-test('256K deep compact releases most of the window, preserves mail, charges a step and reuses a frozen prefix', async t => {
+test('256K deep compact releases most of the window, preserves mail, does not consume maxSteps and reuses a frozen prefix', async t => {
   const ctx = context(history(232));
   ctx.history.splice(3, 0, { role: 'user', content: 'user correction', source: { id: 'c', from: 'user' } });
   const events: RuntimeEvent[] = [];
@@ -128,8 +128,9 @@ test('256K deep compact releases most of the window, preserves mail, charges a s
   next.minion.compact = JSON.parse(JSON.stringify(result.compact));
   await runner.run(next);
   assert.equal(requests.length, 3);
-  // Step 1's tail message carried ephemeral Final step [Runtime status] on the wire only,
-  // while the persisted history prefix stays clean and identical on wake 2.
+  // Compaction did not consume a business step, so the first business model call ran at step 0 (not Final step),
+  // and the persisted history prefix stays clean and identical on wake 2.
+  assert.ok(!wire.at(-1)!.content!.includes('Final step'));
   assert.deepEqual(requests[2]!.messages.slice(0, wire.length - 1), wire.slice(0, -1));
   assert.ok(!requests[2]!.messages[wire.length - 1]!.content!.includes('[Runtime status]'));
   assert.ok(requests[2]!.messages[wire.length - 1]!.content!.includes('new mail'));
@@ -194,13 +195,47 @@ test('summary failures, unexpected calls, cancellation, soft budget and step lim
       if (mode === 'tools') return { message: { ...reply('bad').message, toolCalls: [{ id: 'bad', name: 'no', arguments: '{}' }] }, usage };
       return reply(mode === 'empty' ? ' ' : 'summary');
     } }, { maxSteps: mode === 'limit' ? 1 : 2 }).run(ctx);
-    // Soft budget warning (warn) still allows compaction so long runs can shrink context instead of overflowing.
-    assert.equal(calls, ['throw', 'tools', 'empty', 'warn'].includes(mode) ? 2 : 1, mode);
+    // Soft budget warning (warn) and tight maxSteps (limit=1) still allow compaction because compaction does not consume business maxSteps.
+    assert.equal(calls, ['throw', 'tools', 'empty', 'warn', 'limit'].includes(mode) ? 2 : 1, mode);
     assert.equal(result.usage!.totalTokens, calls * 12);
     assert.equal(result.history![1]!.content, ctx.history[1]!.content);
-    assert.equal(!!result.compact, ['spent', 'warn'].includes(mode), mode);
+    assert.equal(!!result.compact, ['spent', 'warn', 'limit'].includes(mode), mode);
     assert.equal(result.text, ['spent', 'cancel'].includes(mode) ? undefined : 'normal');
   }
+});
+
+test('automatic compact does not consume business maxSteps quota across multi-step tool wakes', async () => {
+  const ctx = context(history(30));
+  ctx.capabilities = [{ name: 'read', description: 'read', parameters: { type: 'object', properties: {} }, readOnly: true }];
+  let invoked = 0;
+  ctx.invoke = async () => { invoked++; return { ok: true }; };
+  let summaryCalls = 0;
+  let businessCalls = 0;
+  const runner = new LlmRunner({
+    contextWindowTokens: () => 32_000,
+    complete: async req => {
+      if (req.summaryTokens) {
+        summaryCalls++;
+        return reply('compact summary');
+      }
+      businessCalls++;
+      if (businessCalls === 1) {
+        return {
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'tc-1', name: 'read', arguments: '{}' }] },
+          usage,
+        };
+      }
+      return reply('two full business steps completed');
+    },
+  }, { maxSteps: 2 });
+
+  const result = await runner.run(ctx);
+  assert.equal(summaryCalls, 1, 'auto compaction must run once');
+  assert.equal(businessCalls, 2, 'member must still get all 2 business model steps under maxSteps:2');
+  assert.equal(invoked, 1);
+  assert.equal(result.yieldReason, undefined, 'must not fail early with max_steps');
+  assert.equal(result.text, 'two full business steps completed');
+  assert.equal(Boolean(result.compact), true);
 });
 
 test('unknown window recovers once from overflow and never repeats unchanged input on summary failure', async () => {

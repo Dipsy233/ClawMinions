@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { isRecord, readJsonOptional, writeFileAtomic } from '../config/paths.js';
+import { isRecord, readJsonOptional, writeFileAtomic } from '../config/index.js';
 import type {
   PluginConfigField,
   PluginConfigPayload,

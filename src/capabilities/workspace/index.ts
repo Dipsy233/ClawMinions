@@ -1,7 +1,7 @@
 export { BoundedText, cleanShellOutput } from './text.js';
 export { localPath, shellEnvironmentSummary } from './fs.js';
 export { matchesPathPattern, isPathAllowedByScope } from './path-scope.js';
-export { WorkspaceTracker, computeFileDigest, type WorkspaceSliceRef } from './tracker.js';
+export { WorkspaceTracker, computeFileDigest, type WorkspaceSliceRef, type WorkspaceTrackerPort } from './tracker.js';
 export { snapshotProtectedDigests, buildWorkspaceOverview, listWorkspaceRelativeFiles } from './snapshot.js';
 export { assertWriteAllowed, readWorkspaceSlice, prepareTrackedRead } from './read.js';
 export { createWorkspaceCapabilities } from './tools.js';

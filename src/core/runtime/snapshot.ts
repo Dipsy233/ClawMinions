@@ -17,7 +17,6 @@ export function waitStatesSnapshot(actors: Map<string, Actor>): Record<string, J
       .map(([id, a]) => [id, {
         waitingFor: [...a.waitingFor!],
         ...(a.waitTargets ? { waitTargets: [...a.waitTargets] } : {}),
-        ...(a.waitReported?.size ? { waitReported: [...a.waitReported] } : {}),
         ...(a.waitMode === 'any' ? { waitMode: 'any' } : {}),
       }]),
   );

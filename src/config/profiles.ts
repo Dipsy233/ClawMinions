@@ -75,7 +75,7 @@ export const EXAMPLE_MODEL_PROFILE_TEXT = `{
   //   "temperature": 0.2
   // },
 
-  // 初始入口（大副/领队）默认使用的模型别名
+  // 初始入口（orchestrator）默认使用的模型别名
   // Default model alias used by the entry root minion
   "defaultModel": "planner",
 

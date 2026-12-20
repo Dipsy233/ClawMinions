@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FileTelemetry, type LedgerSummary } from '../adapters/telemetry/index.js';
-import { buildWorkspaceOverview, WorkspaceTracker } from '../capabilities/workspace/index.js';
+import { buildWorkspaceOverview, WorkspaceTracker, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import type { AttachmentResolver, Capability, JsonObject, ModelAdapter, ModelConfig, RuntimeEvent, Usage } from '../core/types/index.js';
 import { Runtime } from '../core/runtime/index.js';
 import {
@@ -28,8 +28,8 @@ export interface RunSessionInitHost {
   pluginRegistry: PluginRegistry;
   attachments?: AttachmentResolver;
   resumedFromRunId?: string;
-  createWorkspaceTracker?(runId: string): WorkspaceTracker;
-  buildCapabilitiesList(tracker: WorkspaceTracker): Capability[];
+  createWorkspaceTracker?(runId: string): WorkspaceTrackerPort;
+  buildCapabilitiesList(tracker: WorkspaceTrackerPort): Capability[];
   getPromptSkillCatalog(): Array<{ name: string; description: string }>;
   createObserver(sessionRef: { current?: LiveSession }, logPath: string, runId: string): (event: RuntimeEvent & { runId?: string; seq?: number }) => void;
   onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;

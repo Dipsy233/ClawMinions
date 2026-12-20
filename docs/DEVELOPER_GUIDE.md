@@ -1,12 +1,12 @@
 # ClawMinions 开发指南
 
-当前版本 `v0.2.0`（Node.js >= 22，TypeScript ESM / NodeNext，零第三方运行时依赖）。**源码与测试是唯一事实来源**；各模块细节拆分在 `docs/reference/`，开发时按需直达对应文档即可。
+当前版本 `v0.3.0`（Node.js >= 22，TypeScript ESM / NodeNext，零第三方运行时依赖）。**源码与测试是唯一事实来源**；各模块细节拆分在 `docs/reference/`，开发时按需直达对应文档即可。
 
 ---
 
 ## 1. 源码地图
 
-核心代码共 **150 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 28 个、`src/shared/` 占 18 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
+核心代码共 **156 个 `.ts` 文件 + 1 个提示词资产**（`src/tui/` 占 29 个、`src/shared/` 占 21 个；逐文件索引见 [TUI 参考](reference/TUI.md) 与 [共享层参考](reference/SHARED.md)）：
 
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
@@ -30,11 +30,11 @@
 | [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
 | [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | 极薄 CLI 入口与组合根（`run`/`resume`/`watch`/`trace`/`update`/待命）；内聚子模块：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（交互式 `CliRuntimeBridge`）、`headless-runner.ts`（`--plain`/`--verbose` 非交互执行）、`session-manager.ts`/`session-factory.ts`/`session-observer.ts`/`session-types.ts`（多会话生命周期）、`args.ts`/`prompt.ts`/`help.ts`/`event-log.ts`/`summary.ts`/`profiles-view.ts`/`resource-status.ts`/`resume.ts`/`update.ts` |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
-| [`src/shared/`](../src/shared/view/index.ts)（18 文件） | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块零副作用工具（`jsonc`/`workspace-paths`/`run-locator`/`plugin-entry`/`update`）+ **前端无关视图数据层** `shared/view/`；终端、桌面端与移动端共用，详见 [SHARED.md](reference/SHARED.md) |
-| [`src/tui/`](../src/tui/index.ts)（28 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
+| [`src/shared/`](../src/shared/view/index.ts)（21 文件） | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块零副作用工具（`jsonc`/`workspace-paths`/`run-locator`/`plugin-entry`/`update`/`fs-safe`/`image-ext`）+ **前端无关视图数据层** `shared/view/`；终端、桌面端与移动端共用，详见 [SHARED.md](reference/SHARED.md) |
+| [`src/tui/`](../src/tui/index.ts)（29 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **240** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **256** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
 - `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
@@ -57,4 +57,4 @@
 - **无内置浏览器 Web 控制面**：仅提供终端 TUI、独立 Tauri 桌面端与 `trace --html` 离线报告；不做远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
 - **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 240 项单元测试（及 41 项桌面桥接、19 项移动端、18 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **验证分级**：仓内 256 项单元测试（及 47 项桌面桥接、28 项移动端、27 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

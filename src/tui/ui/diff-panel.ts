@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import type { RunView } from '../../shared/view/view-model.js';
+import type { RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padRight, truncateAnsi } from '../term/width.js';

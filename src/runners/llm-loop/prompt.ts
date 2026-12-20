@@ -8,7 +8,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
   if (gate.protectedPaths?.length) parts.push(`protectedPaths=[${gate.protectedPaths.join(', ')}]`);
   if (gate.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${gate.forbiddenPatterns.join(', ')}]`);
   if (gate.command) parts.push(`command="${gate.command}"`);
-  return parts.length ? `Acceptance gate (verified automatically before final delivery): ${parts.join('; ')}.` : undefined;
+  return parts.length ? `Acceptance gate (run and verify before final delivery): ${parts.join('; ')}.` : undefined;
 }
 
 /**

@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { lstat, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { checkAbort, isReservedPart } from './text.js';
+import { checkAbort, localPath } from '../../shared/fs-safe.js';
 
+export { localPath };
 let atomicWriteSeq = 0;
 /** Write via a sibling temp file + rename so concurrent readers never observe half-written files; preserves symlinks and Windows locks. */
 export async function atomicWriteUtf8(filePath: string, content: string, signal: AbortSignal): Promise<void> {
@@ -32,32 +33,6 @@ export async function atomicWriteUtf8(filePath: string, content: string, signal:
     await rm(tmp, { force: true }).catch(() => {});
     throw error;
   }
-}
-
-export async function localPath(workspace: string, input: string): Promise<string> {
-  const root = await realpath(workspace);
-  const target = path.resolve(root, input);
-  const relative = path.relative(root, target);
-  if (relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
-    throw new Error(`Path "${input}" is outside workspace; use a relative path inside the workspace (e.g. "file.md", not "/file.md")`);
-  }
-  if (relative.split(path.sep).some(isReservedPart)) throw new Error('Direct .git/.claw/.clawminions paths are not workspace artifacts');
-  if (process.platform === 'win32' && relative.includes(':')) throw new Error('Alternate data stream paths are not supported');
-  let current = target;
-  for (;;) {
-    try {
-      const actual = await realpath(current);
-      const rel = path.relative(root, actual);
-      if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) || rel.split(path.sep).some(isReservedPart)) throw new Error('Symlink resolves outside workspace or into .git/.claw/.clawminions');
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      const parent = path.dirname(current);
-      if (parent === current) throw error;
-      current = parent;
-    }
-  }
-  return target;
 }
 
 /** Serialize concurrent writes/edits to the same resolved path while keeping different files parallel. */

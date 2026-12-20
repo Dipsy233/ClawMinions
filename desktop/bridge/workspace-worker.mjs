@@ -22,6 +22,7 @@ import {
   slimStateForUi,
 } from './lan-projector.mjs';
 import { createBridgeRpcHandler } from './rpc-handlers.mjs';
+import { readEventsFromDisk } from './event-reader.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -94,28 +95,8 @@ async function loadSdk(cliEntry) {
 }
 
 async function replayRunEvents(runDir, runId) {
-  const eventsPath = join(runDir, 'events.jsonl');
-  if (!existsSync(eventsPath)) return;
-  try {
-    const content = await readFile(eventsPath, 'utf8');
-    const lines = content.split(/\r?\n/);
-    const parsed = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const item = JSON.parse(trimmed);
-        if (item && typeof item === 'object' && typeof item.type === 'string') {
-          parsed.push(item);
-        }
-      } catch {
-        /* ignore malformed trailing line */
-      }
-    }
-    if (parsed.length > 0) emitEventsBatched(parsed, true, runId || basename(runDir));
-  } catch {
-    /* ignore unreadable events.jsonl */
-  }
+  const parsed = await readEventsFromDisk(runDir);
+  if (parsed.length > 0) emitEventsBatched(parsed, true, runId || basename(runDir));
 }
 
 async function boot() {

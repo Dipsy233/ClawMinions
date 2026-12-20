@@ -582,16 +582,14 @@ export class RuntimeBridgeController {
         if (this.resources.activeLimitsConfig.limits) {
           session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
         }
-        const effectiveMaxTokens = runtimeOverrides.maxTokens ?? this.resources.activeLimitsConfig.limits?.maxTokens;
-        const effectiveMaxTurns = runtimeOverrides.maxTurns ?? this.resources.activeLimitsConfig.limits?.maxTurns;
         const effectiveOnlyTarget = runtimeOverrides.onlyTarget !== undefined
           ? runtimeOverrides.onlyTarget
           : (runtimeOverrides.targetId !== undefined ? true : undefined);
         await this.trackTurn(session, session.runtime.continueRun(followUp, {
-          ...(effectiveMaxTokens === undefined ? {} : { maxTokens: effectiveMaxTokens }),
-          ...(effectiveMaxTurns === undefined ? {} : { maxTurns: effectiveMaxTurns }),
           ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
           ...runtimeOverrides,
+          ...(runtimeOverrides.maxTokens !== undefined ? { maxTokens: runtimeOverrides.maxTokens } : {}),
+          ...(runtimeOverrides.maxTurns !== undefined ? { maxTurns: runtimeOverrides.maxTurns } : {}),
           ...(effectiveOnlyTarget === undefined ? {} : { onlyTarget: effectiveOnlyTarget }),
         }));
         return session.runId;

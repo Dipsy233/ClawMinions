@@ -3,7 +3,7 @@
  * the reducer stores language-neutral `Phrase`s and views render them with the active pack,
  * so `/language` and `/style` switch instantly.
  */
-import type { Phrase } from '../../shared/view/view-model.js';
+import type { Phrase } from '../../shared/view/index.js';
 
 export type Language = 'zh' | 'en';
 export type WordStyle = 'ship' | 'plain';

@@ -34,7 +34,7 @@ export function mergeAcceptanceGates(gatesByOwner: Map<string, AcceptanceGate>, 
   };
 }
 
-/** Compact gate payload for `gate.set` events. */
+/** Compact gate payload for `gate.updated` events. */
 export function gateEventData(effective: AcceptanceGate | undefined): JsonObject {
   return effective
     ? {

@@ -44,19 +44,16 @@ export interface WaitSettlement {
 /** Compute which targets settled vs remain active for a waiter, without mutating its wait state. */
 export function computeSettlement(waiter: Actor, actors: Map<string, Actor>): WaitSettlement {
   const targets = waiter.waitTargets ?? [];
-  const reported = waiter.waitReported ?? new Set<string>();
   const mode: WaitMode = waiter.waitMode === 'any' ? 'any' : 'all';
-  const unreported = targets
-    .filter(id => !reported.has(id))
+  const resolvedPeers = targets
     .map(id => actors.get(id))
     .filter((peer): peer is Actor => Boolean(peer));
-  const settledPeers = unreported.filter(peer => !ACTIVE_WAIT_STATUSES.has(peer.minion.status));
+  const settledPeers = resolvedPeers.filter(peer => !ACTIVE_WAIT_STATUSES.has(peer.minion.status));
   const stillActiveIds = targets.filter(id => {
-    if (reported.has(id)) return false;
     const peer = actors.get(id);
     return Boolean(peer && ACTIVE_WAIT_STATUSES.has(peer.minion.status));
   });
-  const settledBy = [...new Set([...reported, ...settledPeers.map(peer => peer.minion.id)])];
+  const settledBy = [...new Set(settledPeers.map(peer => peer.minion.id))];
   return { mode, settledPeers, stillActiveIds, settledBy };
 }
 

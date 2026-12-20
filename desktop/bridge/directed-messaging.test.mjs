@@ -18,8 +18,7 @@ await build({
     contents: `export { transport } from './src/lib/transport';
       export { parseLeadingMention } from './src/lib/chatModel';
       export { ChatPane } from './src/components/ChatPane';
-      export { initialView } from '../src/shared/view/view-model';
-      export { ensureMember } from '../src/shared/view/reduce';
+      export { ensureMember, initialView } from '../src/shared/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
     resolveDir: desktopDir, loader: 'tsx',

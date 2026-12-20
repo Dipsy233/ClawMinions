@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { WorkspaceTracker } from '../capabilities/workspace/index.js';
+import { WorkspaceTracker, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import type { LiveSession } from './session-types.js';
 
 export interface SessionManagerOptions {
@@ -23,117 +23,143 @@ function normalizeDir(dir: string): string {
  * - Per-run `touchedFiles()` / `allTouchedFiles()` / `hydrateTouched()` remain isolated to this session so one run's ledger
  *   never leaks touched files into another run.
  */
-export function createScopedWorkspaceTracker(shared: WorkspaceTracker, runId: string): WorkspaceTracker {
-  const scopeActor = (minionId: string): string => `${runId}:${minionId}`;
-  const localTouched = new Map<string, Set<string>>();
+class SessionScopedWorkspaceTracker implements WorkspaceTrackerPort {
+  private readonly localTouched = new Map<string, Set<string>>();
 
-  const addTouched = (minionId: string, relPath: string): void => {
-    if (!relPath) return;
-    let set = localTouched.get(minionId);
-    if (!set) { set = new Set<string>(); localTouched.set(minionId, set); }
+  constructor(
+    private readonly shared: WorkspaceTrackerPort,
+    private readonly runId: string,
+  ) {}
+
+  private scopeActor(minionId: string): string {
+    return `${this.runId}:${minionId}`;
+  }
+
+  private addTouched(minionId: string, relPath: string): void {
+    if (!minionId || !relPath) return;
+    let set = this.localTouched.get(minionId);
+    if (!set) {
+      set = new Set<string>();
+      this.localTouched.set(minionId, set);
+    }
     set.add(relPath);
-  };
+  }
 
-  return {
-    getDiskDigest(resolvedPath: string): string | null | undefined {
-      return shared.getDiskDigest(resolvedPath);
-    },
-    recordReadSlice(
-      resolvedPath: string,
-      minionId: string,
-      startLine: number,
-      endLine: number,
-      actualEndLine: number,
-      digest: string | null,
-      truncated: boolean,
-    ): void {
-      shared.recordReadSlice(resolvedPath, scopeActor(minionId), startLine, endLine, actualEndLine, digest, truncated);
-    },
-    findUnchangedSlice(
-      resolvedPath: string,
-      minionId: string,
-      startLine: number,
-      endLine: number,
-      currentDigest: string | null,
-    ): { actualEndLine: number } | undefined {
-      return shared.findUnchangedSlice(resolvedPath, scopeActor(minionId), startLine, endLine, currentDigest);
-    },
-    hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean {
-      return shared.hasSeenDigest(resolvedPath, scopeActor(minionId), currentDigest);
-    },
-    clearMinionReads(minionId: string): void {
-      shared.clearMinionReads(scopeActor(minionId));
-    },
-    resetPaths(resolvedPaths: string[]): void {
-      shared.resetPaths(resolvedPaths);
-    },
-    recordRead(resolvedPath: string, minionId: string, diskDigest?: string | null): void {
-      shared.recordRead(resolvedPath, scopeActor(minionId), diskDigest);
-    },
-    assertFreshForWrite(
-      resolvedPath: string,
-      rawPath: string,
-      minionId: string,
-      onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
-      currentDiskDigest?: string | null,
-      formatActor?: (id: string) => string,
-    ): void {
-      const stripScope = (id: string): string => {
-        const prefix = `${runId}:`;
-        if (id.startsWith(prefix)) {
-          const localId = id.slice(prefix.length);
-          return formatActor ? formatActor(localId) : localId;
-        }
-        const sep = id.indexOf(':');
-        if (sep > 0) {
-          return `another session (${id.slice(0, sep)})`;
-        }
-        return formatActor ? formatActor(id) : id;
-      };
-      shared.assertFreshForWrite(
-        resolvedPath,
-        rawPath,
-        scopeActor(minionId),
-        onConflict
-          ? info => {
-              const prefix = `${runId}:`;
-              const cleanWriter = info.lastWriter.startsWith(prefix)
-                ? info.lastWriter.slice(prefix.length)
-                : info.lastWriter;
-              onConflict({ ...info, lastWriter: cleanWriter });
-            }
-          : undefined,
-        currentDiskDigest,
-        stripScope,
-      );
-    },
-    recordWrite(resolvedPath: string, relPath: string, minionId: string, diskDigest?: string | null): void {
-      shared.recordWrite(resolvedPath, relPath, scopeActor(minionId), diskDigest);
-      addTouched(minionId, relPath);
-    },
-    recordDelete(resolvedPath: string, relPath: string, minionId: string): void {
-      shared.recordDelete(resolvedPath, relPath, scopeActor(minionId));
-    },
-    touchedFiles(minionId: string): string[] {
-      const set = localTouched.get(minionId);
-      return set ? [...set].sort() : [];
-    },
-    allTouchedFiles(): string[] {
-      const all = new Set<string>();
-      for (const set of localTouched.values()) for (const p of set) all.add(p);
-      return [...all].sort();
-    },
-    hydrateTouched(snapshot?: unknown): void {
-      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
-      for (const [minionId, paths] of Object.entries(snapshot as Record<string, unknown>)) {
-        if (!Array.isArray(paths)) continue;
-        for (const p of paths) if (typeof p === 'string' && p.trim()) addTouched(minionId, p);
+  getDiskDigest(resolvedPath: string): string | null | undefined {
+    return this.shared.getDiskDigest(resolvedPath);
+  }
+
+  recordReadSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    actualEndLine: number,
+    digest: string | null,
+    truncated: boolean,
+  ): void {
+    this.shared.recordReadSlice(resolvedPath, this.scopeActor(minionId), startLine, endLine, actualEndLine, digest, truncated);
+  }
+
+  findUnchangedSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    currentDigest: string | null,
+  ): { actualEndLine: number } | undefined {
+    return this.shared.findUnchangedSlice(resolvedPath, this.scopeActor(minionId), startLine, endLine, currentDigest);
+  }
+
+  hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean {
+    return this.shared.hasSeenDigest(resolvedPath, this.scopeActor(minionId), currentDigest);
+  }
+
+  clearMinionReads(minionId: string): void {
+    this.shared.clearMinionReads(this.scopeActor(minionId));
+  }
+
+  resetPaths(resolvedPaths: string[]): void {
+    this.shared.resetPaths(resolvedPaths);
+  }
+
+  recordRead(resolvedPath: string, minionId: string, diskDigest?: string | null): void {
+    this.shared.recordRead(resolvedPath, this.scopeActor(minionId), diskDigest);
+  }
+
+  assertFreshForWrite(
+    resolvedPath: string,
+    rawPath: string,
+    minionId: string,
+    onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
+    currentDiskDigest?: string | null,
+    formatActor?: (id: string) => string,
+  ): void {
+    const prefix = `${this.runId}:`;
+    const stripScope = (id: string): string => {
+      if (id.startsWith(prefix)) {
+        const localId = id.slice(prefix.length);
+        return formatActor ? formatActor(localId) : localId;
       }
-    },
-    resetConflicts(): void {
-      shared.resetConflicts();
-    },
-  } as unknown as WorkspaceTracker;
+      const sep = id.indexOf(':');
+      if (sep > 0) {
+        return `another session (${id.slice(0, sep)})`;
+      }
+      return formatActor ? formatActor(id) : id;
+    };
+    this.shared.assertFreshForWrite(
+      resolvedPath,
+      rawPath,
+      this.scopeActor(minionId),
+      onConflict
+        ? info => {
+            const cleanWriter = info.lastWriter.startsWith(prefix)
+              ? info.lastWriter.slice(prefix.length)
+              : info.lastWriter;
+            onConflict({ ...info, lastWriter: cleanWriter });
+          }
+        : undefined,
+      currentDiskDigest,
+      stripScope,
+    );
+  }
+
+  recordWrite(resolvedPath: string, relPath: string, minionId: string, diskDigest?: string | null): void {
+    this.shared.recordWrite(resolvedPath, relPath, this.scopeActor(minionId), diskDigest);
+    this.addTouched(minionId, relPath);
+  }
+
+  recordDelete(resolvedPath: string, relPath: string, minionId: string): void {
+    this.shared.recordDelete(resolvedPath, relPath, this.scopeActor(minionId));
+    this.addTouched(minionId, relPath);
+  }
+
+  touchedFiles(minionId: string): string[] {
+    const set = this.localTouched.get(minionId);
+    return set ? [...set].sort() : [];
+  }
+
+  allTouchedFiles(): string[] {
+    const all = new Set<string>();
+    for (const set of this.localTouched.values()) for (const p of set) all.add(p);
+    return [...all].sort();
+  }
+
+  hydrateTouched(snapshot?: unknown): void {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+    for (const [minionId, paths] of Object.entries(snapshot as Record<string, unknown>)) {
+      if (!Array.isArray(paths)) continue;
+      for (const p of paths) if (typeof p === 'string' && p.trim()) this.addTouched(minionId, p);
+    }
+  }
+
+  resetConflicts(): void {
+    this.shared.resetConflicts();
+  }
+}
+
+export function createScopedWorkspaceTracker(shared: WorkspaceTrackerPort, runId: string): WorkspaceTrackerPort {
+  return new SessionScopedWorkspaceTracker(shared, runId);
 }
 
 /**
@@ -166,7 +192,7 @@ export class SessionManager {
   }
 
   /** Return a run-scoped tracker backed by the shared workspace CAS tracker. */
-  createTrackerForRun(runId: string): WorkspaceTracker {
+  createTrackerForRun(runId: string): WorkspaceTrackerPort {
     return createScopedWorkspaceTracker(this.sharedTracker, runId);
   }
 

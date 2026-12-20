@@ -1,4 +1,4 @@
-import type { MemberStatus } from '../../shared/view/view-model.js';
+import type { MemberStatus } from '../../shared/view/index.js';
 import type { Language, LabelOverrides, WordStyle, Words } from '../i18n/words.js';
 
 export type CharsetMode = 'unicode' | 'ascii';

@@ -1,6 +1,5 @@
 import type { AttachmentRef } from '../../core/types/index.js';
-import type { ClawLimitsConfig } from '../../config/types.js';
-import type { RecentRunSummary } from '../../config/types.js';
+import type { ClawLimitsConfig, RecentRunSummary } from '../../config/index.js';
 import type {
   CliRuntimeBridge,
   CreatePluginScaffoldOptions,
@@ -13,7 +12,7 @@ import type {
   ShellCommandResult,
 } from '../../host/index.js';
 import type { UpdateCheckResult } from '../../shared/update.js';
-import type { Prices, RawEvent } from '../../shared/view/raw-event.js';
+import type { Prices, RawEvent } from '../../shared/view/index.js';
 import type { RunSource } from './types.js';
 
 export class BridgeSource implements RunSource {

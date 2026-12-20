@@ -1,5 +1,4 @@
-import type { ConvItem, Member, MemberStatus, Phrase, RunView } from '../../shared/view/view-model.js';
-import { displayName, rootId } from '../../shared/view/reduce.js';
+import { displayName, rootId, type ConvItem, type Member, type MemberStatus, type Phrase, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi } from '../term/width.js';

@@ -1170,6 +1170,51 @@ test('scoped org.restore (scope:"target") reverts only target minion files witho
   assert.equal(freshRead.content, '1| a0\n');
 });
 
+test('WorkspaceTracker.recordDelete tracks unread shell-deleted files and scoped restore(scope:"target") recovers them', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-delete-restore-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(join(dir, 'untouched-then-deleted.txt'), 'important-data\n', 'utf8');
+  await writeFile(join(dir, 'peer-kept.txt'), 'peer-v0\n', 'utf8');
+
+  const snapshot = createSnapshotAdapter(dir, 'git-shadow');
+  const tracker = new WorkspaceTracker();
+  const wsTools = createWorkspaceCapabilities({ tracker });
+  const orgTools = createOrgCapabilities(snapshot, { tracker });
+  const capabilities = [...wsTools, ...orgTools];
+  const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
+
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: { run: async () => ({}) }, touchedFiles: id => tracker.touchedFiles(id) });
+  const root = await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
+  const workerDel = await runtime.spawn(root.id, { name: 'worker-del', model: 'm', instructions: 'del', capabilities: [{ name: 'shell', delegable: false }], start: 'standby' });
+  const workerPeer = await runtime.spawn(root.id, { name: 'worker-peer', model: 'm', instructions: 'peer', capabilities: [{ name: 'write', delegable: false }], start: 'standby' });
+
+  const callAs = (minionId: string, name: string, args: Record<string, unknown>) =>
+    capabilities.find(c => c.name === name)!.execute(args, { minionId, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} });
+
+  const { id: s0 } = await callAs(root.id, 'snapshot', { label: 'before-delete' }) as { id: string };
+
+  // workerDel never calls read/write on untouched-then-deleted.txt; simulate direct deletion + recordDelete (and peer edit)
+  const deletedFullPath = join(dir, 'untouched-then-deleted.txt');
+  await rm(deletedFullPath);
+  tracker.recordDelete(deletedFullPath, 'untouched-then-deleted.txt', workerDel.id);
+  await callAs(workerPeer.id, 'write', { path: 'peer-kept.txt', content: 'peer-v1\n' });
+
+  assert.deepEqual(tracker.touchedFiles(workerDel.id), ['untouched-then-deleted.txt']);
+  await assert.rejects(readFile(deletedFullPath, 'utf8'), /ENOENT/);
+
+  const res = await callAs(root.id, 'restore', {
+    snapshotId: s0,
+    targetId: workerDel.id,
+    scope: 'target',
+    lesson: 'Do not delete untouched-then-deleted.txt',
+  }) as { restored: boolean; restoredPaths?: string[] };
+
+  assert.equal(res.restored, true);
+  assert.deepEqual(res.restoredPaths, ['untouched-then-deleted.txt']);
+  assert.equal(await readFile(deletedFullPath, 'utf8'), 'important-data\n', 'deleted file must be restored back to disk');
+  assert.equal(await readFile(join(dir, 'peer-kept.txt'), 'utf8'), 'peer-v1\n', 'teammate file must remain untouched');
+});
+
 test('org.send to a peer awaiting the sender auto-yields without a redundant goodbye model step, while wait settles after the wake ends', async () => {
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
