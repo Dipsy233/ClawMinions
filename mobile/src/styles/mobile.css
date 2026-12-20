@@ -2115,11 +2115,11 @@ svg {
   position: fixed;
   inset: 0;
   z-index: 1000;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  overflow: hidden;
   background: rgba(8, 10, 14, 0.92);
-  padding-top: var(--safe-top);
-  padding-bottom: var(--safe-bottom);
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
 }
 
 .mobile-att-lightbox-head {
@@ -2165,16 +2165,22 @@ svg {
 }
 
 .mobile-att-lightbox-body {
-  flex: 1;
+  min-width: 0;
+  min-height: 0;
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: 12px;
-  overflow: auto;
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .mobile-att-lightbox-body img {
-  max-width: 96vw;
-  max-height: 80vh;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
   object-fit: contain;
   border-radius: 8px;
 }
@@ -3842,8 +3848,8 @@ svg {
   z-index: 3;
 }
 
-.mobile-att-nav.is-prev { left: 10px; }
-.mobile-att-nav.is-next { right: 10px; }
+.mobile-att-nav.is-prev { left: calc(var(--safe-left) + 10px); }
+.mobile-att-nav.is-next { right: calc(var(--safe-right) + 10px); }
 
 /* ------------------------------------------------ Draft Tag, Pin Session & QR Banner */
 .im-tag-draft {

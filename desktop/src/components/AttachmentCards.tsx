@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { AttachmentView } from '@claw-view';
 import { formatAttachmentBytes } from '../lib/imageResize';
 import { isTauriRuntime, transport, type SessionRoutingOptions } from '../lib/transport';
@@ -89,6 +90,13 @@ export function AttachmentLightbox({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeButtonRef.current?.focus({ preventScroll: true });
+    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }); };
+  }, []);
 
   const canNavigate = list.length > 1 && Boolean(onSelectIndex);
 
@@ -192,13 +200,14 @@ export function AttachmentLightbox({
     setDragging(false);
   }
 
-  return (
+  // Escape chat history containment, clipping and transformed animation ancestors.
+  return createPortal(
     <div
       className="att-lightbox-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label={`预览图片 ${label}`}
-      onClick={onClose}
+      onClick={(event) => { event.stopPropagation(); onClose(); }}
     >
       <div className="att-lightbox-panel" onClick={(e) => e.stopPropagation()}>
         <div className="att-lightbox-head">
@@ -245,11 +254,11 @@ export function AttachmentLightbox({
               type="button"
               className="att-lightbox-btn att-lightbox-zoom-reset"
               onClick={resetZoom}
-              title="复位 1:1 (0)"
-              aria-label="复位缩放 1:1"
+              title="适应窗口 (0)"
+              aria-label="适应窗口"
               style={{ padding: '0 7px', height: 28, borderRadius: 7, fontSize: 11.5, fontFamily: 'var(--mono)', color: 'var(--mute)' }}
             >
-              {scale === 1 ? '1:1' : `${Math.round(scale * 100)}%`}
+              {scale === 1 ? '适应' : `${Math.round(scale * 100)}%`}
             </button>
             <button
               type="button"
@@ -261,7 +270,7 @@ export function AttachmentLightbox({
             >
               +
             </button>
-            <button type="button" className="att-lightbox-close" onClick={onClose} aria-label="关闭预览" title="关闭预览 (Esc)">
+            <button ref={closeButtonRef} type="button" className="att-lightbox-close" onClick={onClose} aria-label="关闭预览" title="关闭预览 (Esc)">
               <Icon name="x" />
             </button>
           </div>
@@ -298,7 +307,8 @@ export function AttachmentLightbox({
         </div>
         {current.caption && <div className="att-lightbox-caption">{current.caption}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

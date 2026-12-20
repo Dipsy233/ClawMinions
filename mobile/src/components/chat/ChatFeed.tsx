@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@desktop-lib/avatars';
 import {
@@ -504,17 +505,28 @@ export function ChatFeed({
   const [lightbox, setLightbox] = useState<{ items: LightboxGalleryItem[]; index: number; zoom: number } | null>(null);
   const pinchDistRef = useRef<number | null>(null);
   const lastTapAtRef = useRef<number>(0);
+  const closeLightboxRef = useRef<HTMLButtonElement>(null);
+  const lightboxOpen = lightbox !== null;
 
   useEffect(() => {
-    if (!lightbox) return;
+    if (!lightboxOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    // Move focus out of the composer so its virtual keyboard cannot cover the preview.
+    closeLightboxRef.current?.focus({ preventScroll: true });
     const onBack = (e: Event) => {
       e.preventDefault();
       e.stopImmediatePropagation();
       setLightbox(null);
     };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onBack(e); };
     window.addEventListener('android-back', onBack, true);
-    return () => window.removeEventListener('android-back', onBack, true);
-  }, [lightbox]);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('android-back', onBack, true);
+      window.removeEventListener('keydown', onKey, true);
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, [lightboxOpen]);
 
   function handleJumpToQuoteSeq(targetSeq: number) {
     const el = feedRef.current?.querySelector(`[data-msg-seq="${targetSeq}"]`) as HTMLElement | null;
@@ -669,13 +681,13 @@ export function ChatFeed({
         </div>
       )}
 
-      {lightbox && currentLb && (
+      {lightbox && currentLb && createPortal(
         <div
           className="mobile-att-lightbox"
           role="dialog"
           aria-modal="true"
           aria-label={currentLb.att.name || '图片预览'}
-          onClick={() => setLightbox(null)}
+          onClick={event => { event.stopPropagation(); setLightbox(null); }}
         >
           <div className="mobile-att-lightbox-head" onClick={e => e.stopPropagation()}>
             <div className="mobile-att-lightbox-title">
@@ -702,6 +714,7 @@ export function ChatFeed({
               </button>
               <button
                 type="button"
+                ref={closeLightboxRef}
                 className="mobile-att-lightbox-close"
                 aria-label="关闭预览"
                 onClick={() => setLightbox(null)}
@@ -797,7 +810,8 @@ export function ChatFeed({
               </button>
             )}
           </div>
-        </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

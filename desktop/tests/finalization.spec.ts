@@ -1,9 +1,32 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { mockBridge, activateMockRun, emitFrame } from './mockBridge';
+
+async function expectViewportPreview(page: Page, selector: string, bodySelector: string) {
+  await expect.poll(() => page.locator(selector).evaluate((overlay, bodySelector) => {
+    const body = overlay.querySelector<HTMLElement>(bodySelector)!;
+    const image = body.querySelector('img')!;
+    const rect = overlay.getBoundingClientRect();
+    const bounds = body.getBoundingClientRect();
+    const picture = image.getBoundingClientRect();
+    const padding = getComputedStyle(body);
+    return {
+      portal: overlay.parentElement === document.body,
+      viewport: Math.abs(rect.x) < 1 && Math.abs(rect.y) < 1 && Math.abs(rect.width - innerWidth) < 1 && Math.abs(rect.height - innerHeight) < 1,
+      decoded: image.complete && image.naturalWidth > 0,
+      fitted: picture.width > 0 && picture.height > 0
+        && picture.left >= bounds.left + parseFloat(padding.paddingLeft) - 1
+        && picture.right <= bounds.right - parseFloat(padding.paddingRight) + 1
+        && picture.top >= bounds.top + parseFloat(padding.paddingTop) - 1
+        && picture.bottom <= bounds.bottom - parseFloat(padding.paddingBottom) + 1,
+      proportional: Math.abs(picture.width / picture.height - image.naturalWidth / image.naturalHeight) < 0.01,
+      noScroll: body.scrollWidth <= body.clientWidth + 1 && body.scrollHeight <= body.clientHeight + 1,
+    };
+  }, bodySelector)).toEqual({ portal: true, viewport: true, decoded: true, fitted: true, proportional: true, noScroll: true });
+}
 
 test('desktop renders GFM, quoted replies and dimensioned image previews', async ({ page }, info) => {
   const errors: string[] = [];
@@ -35,6 +58,41 @@ test('desktop renders GFM, quoted replies and dimensioned image previews', async
   await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('请继续核对');
   await page.screenshot({ path: info.outputPath('desktop-gfm-quote.png') });
   expect(errors).toEqual([]);
+});
+
+test('desktop image preview escapes chat clipping and fits large landscape and portrait images on resize', async ({ page }, info) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  for (const [index, [width, height]] of [[1800, 900], [900, 1800]].entries()) {
+    await page.setViewportSize({ width: 1600, height: 1000 });
+    await page.evaluate(({ width, height }) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width!; canvas.height = height!;
+      const context = canvas.getContext('2d')!;
+      context.fillStyle = '#3c82d6'; context.fillRect(0, 0, canvas.width, canvas.height);
+      (window as any).__qa.rpcResults['attachment.read'] = { dataUrl: canvas.toDataURL('image/png') };
+      // Model the containment introduced by chat history and message entrance animations.
+      const feed = document.querySelector<HTMLElement>('#feed')!;
+      feed.style.transform = 'translateZ(0)';
+      feed.style.contain = 'paint';
+    }, { width, height });
+    const name = `large-${index}.png`;
+    await emitFrame(page, { type: 'event', event: { type: 'mailbox.send', runId: 'qa-original-run', minionId: 'root', data: {
+      to: 'user', content: name,
+      attachments: [{ kind: 'staged', id: `${String(index + 1).repeat(64)}.png`, uri: `attachment://${String(index + 1).repeat(64)}.png`, mime: 'image/png', bytes: 100, width, height, name,
+        caption: 'Image caption stays outside the fitted image area. '.repeat(12) }],
+    } } });
+    await page.locator('#feed .msg-att-card').filter({ hasText: name }).click();
+    for (const viewport of [{ width: 820, height: 560 }, { width: 1600, height: 1000 }, { width: 1024, height: 400 }]) {
+      await page.setViewportSize(viewport);
+      await expectViewportPreview(page, '.att-lightbox-backdrop', '.att-lightbox-body');
+    }
+    await page.getByRole('button', { name: '放大图片', exact: true }).click();
+    await page.getByRole('button', { name: '适应窗口', exact: true }).click();
+    await expectViewportPreview(page, '.att-lightbox-backdrop', '.att-lightbox-body');
+    await page.screenshot({ path: info.outputPath(`desktop-fitted-${index}.png`) });
+    await page.getByRole('button', { name: '关闭预览', exact: true }).click();
+    await expect(page.locator('.att-lightbox-backdrop')).toHaveCount(0);
+  }
 });
 
 test('LAN mobile web pairs from QR URL and retains attachment, quote and recipient across room navigation', async ({ page }, info) => {
@@ -76,16 +134,19 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await page.locator('.session-card-main').filter({ hasText: 'Mobile integration' }).first().click();
     await page.locator('.im-row').filter({ hasText: '我的消息' }).first().click();
     await page.getByRole('textbox', { name: '输入消息' }).fill('Retained room draft');
-    const png = await page.evaluate(() => {
+    const images = await page.evaluate(() => [[320, 180], [180, 1600]].map(([width, height]) => {
       const canvas = document.createElement('canvas');
-      canvas.width = 320; canvas.height = 180;
+      canvas.width = width!; canvas.height = height!;
       const context = canvas.getContext('2d')!;
-      context.fillStyle = '#3c82d6'; context.fillRect(0, 0, 320, 180);
+      context.fillStyle = '#3c82d6'; context.fillRect(0, 0, canvas.width, canvas.height);
       return canvas.toDataURL('image/png').split(',')[1]!;
-    });
-    await page.locator('input[type="file"]').setInputFiles({ name: 'draft-image.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
-    await expect(page.locator('.mobile-att-chip')).toContainText('draft-image.png');
-    const thumbnail = page.locator('.mobile-att-thumb img');
+    }));
+    await page.locator('input[type="file"]').setInputFiles(images.map((png, index) => ({
+      name: index === 0 ? 'draft-image.png' : 'portrait.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64'),
+    })));
+    await expect(page.locator('.mobile-att-chip')).toHaveCount(2);
+    await expect(page.locator('.mobile-att-chip').first()).toContainText('draft-image.png');
+    const thumbnail = page.locator('.mobile-att-thumb img').first();
     await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 320)).toBe(true);
     await page.locator('article').filter({ hasText: 'Review anchor' }).getByRole('button', { name: '引用回复此消息', exact: true }).click();
     await expect(page.locator('.mobile-reply-preview')).toBeVisible();
@@ -96,7 +157,8 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await page.getByRole('button', { name: /返回/ }).first().click();
     await page.locator('.im-row').filter({ hasText: '我的消息' }).first().click();
     await expect(page.getByRole('textbox', { name: '输入消息' })).toHaveValue('Retained room draft');
-    await expect(page.locator('.mobile-att-chip')).toContainText('draft-image.png');
+    await expect(page.locator('.mobile-att-chip')).toHaveCount(2);
+    await expect(page.locator('.mobile-att-chip').first()).toContainText('draft-image.png');
     await expect.poll(() => thumbnail.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 320)).toBe(true);
     await expect(page.locator('.mobile-reply-preview')).toBeVisible();
     await expect(page.locator('.mobile-mention-chip.is-on')).toContainText('Reviewer');
@@ -108,12 +170,39 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     expect(sent).toHaveLength(1);
     expect(sent[0]!.targetId).toBe('peer');
     expect(sent[0]!.followUp).toContain('> [@Reviewer');
-    expect(sent[0]!.attachments).toMatchObject([{ width: 320, height: 180, uri: expect.stringMatching(/^attachment:\/\/[a-f0-9]{64}\.png$/) }]);
+    expect(sent[0]!.attachments).toMatchObject([
+      { width: 320, height: 180, uri: expect.stringMatching(/^attachment:\/\/[a-f0-9]{64}\.png$/) },
+      { width: 180, height: 1600, uri: expect.stringMatching(/^attachment:\/\/[a-f0-9]{64}\.png$/) },
+    ]);
     expect(JSON.stringify(sent)).not.toContain('data:image');
-    const deliveredImage = page.locator('.mobile-msg-att-card img');
+    const deliveredImage = page.locator('.mobile-msg-att-card img').first();
     await expect.poll(() => deliveredImage.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth === 320)).toBe(true);
     expect(await page.evaluate(async url => { try { await fetch(url!); return false; } catch { return true; } }, previewUrl)).toBe(true);
     await page.screenshot({ path: info.outputPath('mobile-sent-attachment.png') });
+    await page.evaluate(() => {
+      const stage = document.querySelector<HTMLElement>('.screen-stage')!;
+      stage.style.maxWidth = '280px';
+      stage.style.maxHeight = '400px';
+      const root = document.documentElement;
+      root.style.setProperty('--safe-top', '24px');
+      root.style.setProperty('--safe-bottom', '20px');
+      root.style.setProperty('--safe-left', '30px');
+      root.style.setProperty('--safe-right', '30px');
+    });
+    await page.locator('.mobile-msg-att-card').first().click();
+    await expect(page.getByRole('button', { name: '关闭预览', exact: true })).toBeFocused();
+    for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
+      await page.setViewportSize(viewport);
+      await expectViewportPreview(page, '.mobile-att-lightbox', '.mobile-att-lightbox-body');
+      await page.getByRole('button', { name: '下一张图片', exact: true }).click();
+      await expect.poll(() => page.locator('.mobile-att-lightbox-body img').evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(1600);
+      await expectViewportPreview(page, '.mobile-att-lightbox', '.mobile-att-lightbox-body');
+      await page.screenshot({ path: info.outputPath(`mobile-portrait-preview-${viewport.width}.png`) });
+      await page.getByRole('button', { name: '上一张图片', exact: true }).click();
+    }
+    await page.screenshot({ path: info.outputPath('mobile-window-image-preview.png') });
+    await page.getByRole('button', { name: '关闭预览', exact: true }).click();
+    await expect(page.locator('.mobile-att-lightbox')).toHaveCount(0);
     expect(errors).toEqual([]);
   } finally {
     await page.goto('about:blank').catch(() => {});

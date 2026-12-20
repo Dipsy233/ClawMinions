@@ -81,6 +81,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `lib/chatModel.ts` 按 `RunView` 缓存房间投影、验证命令索引与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。新消息后的房间投影仍可能重建全历史，此优化不等于 FrozenHistory/LiveTail 分区或完整增量投影。
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换工作区/卸载后忽略旧响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
+- `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 支持命令与跨工作区会话搜索。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
 - `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。
 
