@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
 import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,6 +34,28 @@ async function stream(base, token, cursor) {
     }
   } };
 }
+test('occupied configured LAN port falls back to an ephemeral port', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-lan-port-'));
+  const blocker = createServer();
+  await new Promise(resolve => blocker.listen(0, '127.0.0.1', resolve));
+  const occupiedPort = blocker.address().port;
+  const lan = createLanServer({
+    getSnapshot: () => [],
+    getSessionId: () => 'run-a',
+    dispatch: async () => ({}),
+    configPath: join(dir, 'lan.json'),
+  });
+  t.after(async () => {
+    await lan.stop();
+    await new Promise(resolve => blocker.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const status = await lan.start({ host: '127.0.0.1', port: occupiedPort });
+  assert.equal(status.enabled, true);
+  assert.ok(status.port > 0);
+  assert.notEqual(status.port, occupiedPort);
+});
 
 test('real HTTP authentication, CORS, pair limits, redaction and narrow RPC', async t => {
   const f = await fixture(t);

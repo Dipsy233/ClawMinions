@@ -1,9 +1,9 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { DEFAULT_COMPACT, type CompactConfig } from '../core/types/index.js';
 import { parseJsonc } from '../shared/jsonc.js';
-import { readJsonOptional } from './paths.js';
+import { readJsonOptional, writeFileAtomic } from './paths.js';
 import { parseCompactConfig } from './schema.js';
 
 export interface ClawSettings {
@@ -59,8 +59,7 @@ export async function saveSettingsPatch(targetDir: string, patch: Partial<ClawSe
   const file = join(targetDir, 'settings.json');
   const current = (await readJsonOptional(file)) ?? {};
   const next = { ...current, ...patch };
-  await mkdir(targetDir, { recursive: true });
-  await writeFile(file, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+  await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
 }
 
 export async function readCompactFile(file: string): Promise<CompactConfig> {

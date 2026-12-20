@@ -649,8 +649,9 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         let serverForEndpoint = current;
         await new Promise((resolveStart, reject) => {
           current.once('error', (error) => {
+            // Preserve the configured port as the preference; only an occupied,
+            // explicitly configured port gets an ephemeral fallback.
             if (error?.code !== 'EADDRINUSE' || endpoint.requestedPort === 0) return reject(error);
-            // Preserve the configured port as the preference; only an occupied port gets an ephemeral fallback.
             current.close(() => {
               const fallback = createServer((req, res) => handler(req, res, endpoint));
               fallback.requestTimeout = 15000;

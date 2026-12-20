@@ -1,4 +1,5 @@
 import type { ConnectionStatus } from '../types/lan';
+import { shouldShowReconnect } from '../lib/connection-ui';
 import { Icon } from './Icons';
 
 export interface ConnectionScreenProps {
@@ -61,7 +62,7 @@ export function ConnectionScreen({
           {error && <p className="alert-banner" role="alert">{error}</p>}
 
           <div className="conn-actions">
-            {status !== 'connected' && hasCredentials && (
+            {shouldShowReconnect(status, hasCredentials) && (
               <button type="button" className="btn-primary" disabled={busy} onClick={() => void onReconnect()}>
                 重新连接
               </button>
