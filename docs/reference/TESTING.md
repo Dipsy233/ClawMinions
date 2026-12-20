@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **252 项**（34 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **45 项**桌面桥接与组件独立回归（10 个测试文件）+ **21 项**移动端单测（5 个测试文件）+ **24 项**桌面端 Playwright E2E 回归（9 个 spec 文件）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **252 项**（34 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **47 项**桌面桥接与组件独立回归（11 个测试文件）+ **28 项**移动端单测（7 个测试文件）+ **26 项**Playwright E2E 回归（10 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -44,6 +44,9 @@
 | [`tests/cli/member-controls-bridge.test.ts`](../../tests/cli/member-controls-bridge.test.ts) | 4 | `CliRuntimeBridge` 单成员停止/重试/手动压缩与 `onlyTarget` 定向续跑 |
 | [`tests/cli/profile-sync-limits-and-archive.test.ts`](../../tests/cli/profile-sync-limits-and-archive.test.ts) | 3 | `updateConfig` 模型广播与 `syncAllModels`、`hydrate` 失效别名迁移、`.clawrun.json` 归档导出/安全导入 |
 | [`tests/cli/productization.test.ts`](../../tests/cli/productization.test.ts) | 7 | 双层 `~/.clawminions` + `.clawminions` 配置发现与迁移、零参待命 TUI（`/model`、`/skill:<name>`、`/trace`）、单文件 bundle 独立运行、顶层配置继承、旧 `.claw` 迁移与多层 `AGENTS.md` 合并 |
+| [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
+| [`mobile/src/lib/finalization.test.ts`](../../mobile/src/lib/finalization.test.ts) | 3 | 真实 LAN 配置投影→表单→保存合并的高级参数保真；共享/TUI 等待链 DAG 与真环；跨电脑/工作区的完整草稿隔离与 Blob URL 释放 |
+| [`desktop/tests/finalization.spec.ts`](../../desktop/tests/finalization.spec.ts) | 2 | Chromium 桌面 GFM/引用/图片预览；真实 LAN 网页配对、移动房间草稿保持、图片上传/内容引用发送/鉴权拉取；切房前后和发送后均断言图片解码成功，发送后草稿 Blob URL 释放。生成截图交由人工视觉确认，不以 DOM 通过替代观感验收 |
 | [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 3 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截 |
 | [`desktop/bridge/context-display.test.mjs`](../../desktop/bridge/context-display.test.mjs) | 3 | 真实事件与组件上下文占用显示、有窗口占比、缺窗口显示 token、模型窗口隔离 |
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 1 | 交付证据卡只引用真实 test 命令退出码并保留失败输出 |
@@ -63,8 +66,9 @@ npm run check                                           # tsc 类型检查（src
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）
-node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 45 项回归
-npm --prefix mobile test                                # 移动端 21 项单测回归
+node --test desktop/bridge/*.test.mjs                   # 桌面桥接与组件 47 项回归
+npm --prefix mobile test                                # 移动端 28 项单测回归
+npm --prefix desktop run test:e2e                       # 26 项 Chromium 回归，含 LAN 移动网页
 ```
 
 ---

@@ -11,7 +11,7 @@ export async function mockBridge(page: Page) {
     const emit = (event: string, payload: unknown) => (listeners.get(event) ?? []).forEach(id => callbacks.get(id)?.({ event, id, payload }));
     const frame = (payload: unknown) => emit('claw://message', payload);
     const ready = () => frame({ type: 'ready', payload: { workspace: 'C:/qa-workspace', projectName: 'qa-workspace', runDir: '', models: {}, profiles: [], limits: {}, resources: null, recentRuns: [{ runId: 'qa-original-run', directory: 'qa-original-run', status: 'stopped', goal: '离线验收任务', updatedAt: new Date().toISOString() }], gitFiles: [] } });
-    w.__qa = { calls: [] as any[], frame, emit, failRestore: false, omitSnapshot: false, holdRestore: false, release: null as Function | null };
+    w.__qa = { rpcResults: {} as Record<string, unknown>, calls: [] as any[], frame, emit, failRestore: false, omitSnapshot: false, holdRestore: false, release: null as Function | null };
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     w.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -25,6 +25,10 @@ export async function mockBridge(page: Page) {
         const { id, method, params } = args.message;
         w.__qa.calls.push({ method, params });
         const respond = (result: unknown = { ok: true }) => frame({ type: 'response', id, ok: true, result });
+        if (Object.prototype.hasOwnProperty.call(w.__qa.rpcResults, method)) {
+          respond(w.__qa.rpcResults[method]);
+          return;
+        }
         if (method === 'switchSessionToRun' || method === 'getRunSnapshot') {
           const restore = () => {
             if (w.__qa.failRestore) { frame({ type: 'response', id, ok: false, error: 'QA恢复失败' }); return; }

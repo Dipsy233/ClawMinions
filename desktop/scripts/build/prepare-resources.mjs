@@ -8,6 +8,7 @@
  */
 import { chmod, copyFile, cp, mkdir, readdir, rm, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { computeInputsHash, isCacheHit, writeCacheStamp } from '../../../scripts/package/build-cache.mjs';
@@ -75,6 +76,26 @@ if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, [join(bridgeResDir, 'serv
   await cp(join(bridgeSrcDir, 'lan'), join(bridgeResDir, 'lan'), { recursive: true });
   writeCacheStamp(bridgeStamp, bridgeHash, { target: 'desktop-bridge' });
 }
+
+// Bundle the browser mobile client alongside the LAN gateway for QR pairing.
+const mobileOut = join(repoRoot, 'mobile', 'dist');
+const mobileStamp = join(cacheDir, 'desktop-mobile-web.json');
+const mobileHash = computeInputsHash(repoRoot, [
+  'mobile/src', 'mobile/index.html', 'mobile/package.json', 'mobile/tsconfig.json', 'mobile/vite.config.ts',
+  'src/shared', 'src/tui/i18n', 'src/tui/skin', 'desktop/src/lib',
+]);
+const mobileResDir = join(bridgeResDir, 'lan', 'mobile');
+if (forceBuild || !isCacheHit(mobileStamp, mobileHash, [join(mobileOut, 'index.html')])) {
+  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  const build = process.platform === 'win32'
+    ? spawnSync('cmd.exe', ['/d', '/s', '/c', npmCmd, 'run', 'build'], { cwd: join(repoRoot, 'mobile'), stdio: 'inherit' })
+    : spawnSync(npmCmd, ['run', 'build'], { cwd: join(repoRoot, 'mobile'), stdio: 'inherit' });
+  if (build.error) throw build.error;
+  if (build.status !== 0) process.exit(build.status ?? 1);
+  writeCacheStamp(mobileStamp, mobileHash, { target: 'desktop-mobile-web' });
+}
+await rm(mobileResDir, { recursive: true, force: true });
+await cp(mobileOut, mobileResDir, { recursive: true });
 
 // 3. Optionally embed Node.js binary for 100% standalone portable execution
 const runtimeDir = join(resDir, 'runtime');

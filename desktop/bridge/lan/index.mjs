@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { serveMobileWeb } from './mobile-web.mjs';
 import { networkInterfaces } from 'node:os';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
@@ -204,7 +205,7 @@ const shouldDeliverToStream = (sub, entry) => {
   return false;
 };
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
   let servers = [], address, pairing, endpoints = [], configurations = [], sequence = 0, queue = Promise.resolve();
   const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
@@ -339,13 +340,15 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     try {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const origin = req.headers.origin;
-      if (origin && !allowedOrigins.includes(origin)) throw fail('ORIGIN_DENIED', 'Origin is not allowed', 403);
+      const sameEndpointOrigin = origin && endpoint && endpointAddresses(endpoint).includes(origin);
+      if (origin && !allowedOrigins.includes(origin) && !sameEndpointOrigin) throw fail('ORIGIN_DENIED', 'Origin is not allowed', 403);
       if (origin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
       if (req.method === 'OPTIONS') {
         res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, Last-Event-ID, If-None-Match, X-Attachment-Name, X-Attachment-Workspace, X-Attachment-Workspace-Key, X-Attachment-Session', 'Access-Control-Max-Age': '600' }); return res.end();
       }
       const url = new URL(req.url, 'http://localhost');
       consume(`ip:${req.socket.remoteAddress}`, 240);
+      if (await serveMobileWeb(req, res, url.pathname, mobileWebRoot)) return;
       if (req.method === 'POST' && url.pathname === '/v1/pair') {
         consume('pair:global', 30);
         consume(`pair:${req.socket.remoteAddress}`, 10);

@@ -25,6 +25,7 @@ export type ChatRoomId = 'dm' | 'team' | 'root' | `member:${string}`;
 
 export interface MemberListScreenProps {
   view: RunView;
+  draftScope: string;
   connectionStatus?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'unauthorized';
   seenSeqByRoom: Record<string, number>;
   replayFloorSeq: number;
@@ -68,6 +69,7 @@ interface ContactRow {
 
 export function MemberListScreen({
   view,
+  draftScope,
   connectionStatus = 'connected',
   seenSeqByRoom,
   replayFloorSeq,
@@ -110,8 +112,11 @@ export function MemberListScreen({
     const unreadFor = (room: ChatRoomId) =>
       countRoomUnread(view, room, Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1), items);
 
-    const draftFor = (room: ChatRoomId) =>
-      (drafts[buildMobileDraftKey(view.runId, room)] ?? '').replace(/\s+/g, ' ').trim();
+    const draftFor = (room: ChatRoomId) => {
+      const draft = drafts[buildMobileDraftKey(view.runId, room, draftScope)];
+      return [draft?.attachments?.length ? `[图片 ×${draft.attachments.length}]` : '', draft?.text || (draft?.replyTo ? `回复 @${draft.replyTo.senderName}` : '')]
+        .filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    };
 
     const dmLatest = latest('dm', '发一条消息，开始协作');
     const list: ContactRow[] = [
@@ -198,6 +203,7 @@ export function MemberListScreen({
     seenSeqByRoom,
     replayFloorSeq,
     drafts,
+    draftScope,
     settings.wordStyle,
     settings.language,
     settings.avatarPreset,

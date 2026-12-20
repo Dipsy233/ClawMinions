@@ -42,6 +42,7 @@ src/core/  →  src/shared/  →  src/tui/  →  src/cli/
 | [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步 |
 | [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新 |
 | [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 组织拓扑、等待链与用户联系事件归约 |
+| [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 区分 DFS 当前路径和已完成节点，汇聚 DAG 不算环，TUI 仅重导出共享实现 |
 | [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/shared/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
 | [`view/store.ts`](../../src/shared/view/store.ts) | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |

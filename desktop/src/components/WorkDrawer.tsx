@@ -979,7 +979,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   <button
                     type="button"
                     style={{ fontWeight: 650, fontSize: 12.5, color: vis.color }}
-                    onClick={() => onSelectMemberRoom(isRoot ? 'dm' : m.id)}
+                    onClick={() => onSelectMemberRoom(m.id)}
                     data-tip={`点击直达 ${actorLabel(view, m.id)} 对话`}
                   >
                     {actorLabel(view, m.id)}

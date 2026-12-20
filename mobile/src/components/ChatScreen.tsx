@@ -7,21 +7,21 @@ import {
   isIncomingChatItem,
   resolveDefaultDmTarget,
   resolveRoomMemberId,
-  type ReplyQuoteRef,
 } from '@desktop-lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@desktop-lib/format';
 import { prepareImageForUpload } from '@desktop-lib/imageResize';
 import { ScrollFollowState } from '@desktop-lib/scrollFollow';
-import { buildMobileDraftKey, setMobileRoomDraft, useMobileDrafts } from '../lib/mobileDrafts';
+import { buildMobileDraftKey, releaseMobileAttachment, updateMobileDraft, useMobileDrafts } from '../lib/mobileDrafts';
 import { useMobileSettings } from '../lib/settings';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../types/lan';
 import type { ChatRoomId } from './MemberListScreen';
 import { ChatComposer } from './chat/ChatComposer';
-import { ChatFeed, rememberMobileAttachmentBlobUrl } from './chat/ChatFeed';
+import { ChatFeed } from './chat/ChatFeed';
 import { ChatHeader } from './chat/ChatHeader';
 
 export interface ChatScreenProps {
   view: RunView;
+  draftScope: string;
   room: ChatRoomId;
   canSend: boolean;
   connectionStatus?: ConnectionStatus;
@@ -44,6 +44,7 @@ export interface ChatScreenProps {
 
 export function ChatScreen({
   view,
+  draftScope,
   room,
   canSend,
   connectionStatus = 'connected',
@@ -65,10 +66,6 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const drafts = useMobileDrafts();
   const { settings } = useMobileSettings();
-  const [draftAttachments, setDraftAttachments] = useState<Record<string, MobileDraftAttachment[]>>({});
-  const [replyQuotes, setReplyQuotes] = useState<Record<string, ReplyQuoteRef | null>>({});
-  const [preparingImages, setPreparingImages] = useState(false);
-  const [directedTarget, setDirectedTarget] = useState<string>('');
   const [selectedChoice, setSelectedChoice] = useState('');
   const [showTraces, setShowTraces] = useState(defaultShowTraces);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -103,10 +100,14 @@ export function ChatScreen({
     [pendingQuestion?.text],
   );
 
-  const draftKey = buildMobileDraftKey(view.runId, room);
-  const draft = drafts[draftKey] ?? '';
-  const currentAttachments = draftAttachments[draftKey] ?? [];
-  const currentReplyQuote = replyQuotes[draftKey] ?? null;
+  const draftKey = buildMobileDraftKey(view.runId, room, draftScope);
+  const roomDraft = drafts[draftKey];
+  const draft = roomDraft?.text ?? '';
+  const currentAttachments = roomDraft?.attachments ?? [];
+  const currentReplyQuote = roomDraft?.replyTo;
+  const preparingImages = Boolean(roomDraft?.preparing);
+  const directedTarget = roomDraft?.targetId ?? '';
+  const setDirectedTarget = (targetId: string) => updateMobileDraft(draftKey, { targetId });
 
   const entries = useMemo(
     () => buildRoomFeed(view, room, { showTraces, searchQuery: query }),
@@ -156,12 +157,11 @@ export function ChatScreen({
     setQuery('');
     setSearchOpen(false);
     setConfirmStop(false);
-    setDirectedTarget('');
     setError('');
     scrollFollowRef.current.beginExplicitPin(Date.now());
     setAtBottom(true);
     setDetachFloorSeq(-1);
-  }, [room, view.runId]);
+  }, [draftKey]);
 
   // Intercept Android back when search or stop confirm overlay is open
   useEffect(() => {
@@ -228,6 +228,7 @@ export function ChatScreen({
     scrollFollowRef.current.beginExplicitPin(Date.now(), 260);
     setAtBottom(true);
     setDetachFloorSeq(-1);
+    setLimit(120);
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }
 
@@ -235,14 +236,13 @@ export function ChatScreen({
     if (!onUploadAttachment || preparingImages || sending) return;
     const picked = Array.from(files).filter(f => f.type.startsWith('image/') || /\.(?:png|jpe?g|gif|webp)$/i.test(f.name));
     if (!picked.length) return;
-    setPreparingImages(true);
+    updateMobileDraft(draftKey, { preparing: true });
     setError('');
+    const preparedItems: MobileDraftAttachment[] = [];
     try {
-      const preparedItems: MobileDraftAttachment[] = [];
       for (const file of picked) {
         const prepared = await prepareImageForUpload(file, { name: file.name });
-        const previewBlob = new Blob([prepared.bytes as unknown as BlobPart], { type: prepared.mime });
-        const previewUrl = URL.createObjectURL(previewBlob);
+        const previewUrl = URL.createObjectURL(prepared.blob);
         preparedItems.push({
           localId: `${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
           bytes: prepared.bytes,
@@ -253,27 +253,24 @@ export function ChatScreen({
           previewUrl,
         });
       }
-      setDraftAttachments(prev => ({
-        ...prev,
-        [draftKey]: [...(prev[draftKey] ?? []), ...preparedItems].slice(0, 12),
-      }));
+      updateMobileDraft(draftKey, previous => {
+        const available = Math.max(0, 12 - (previous.attachments?.length ?? 0));
+        preparedItems.slice(available).forEach(releaseMobileAttachment);
+        return { ...previous, attachments: [...(previous.attachments ?? []), ...preparedItems.slice(0, available)] };
+      });
     } catch (reason) {
+      preparedItems.forEach(releaseMobileAttachment);
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
-      setPreparingImages(false);
+      updateMobileDraft(draftKey, { preparing: false });
     }
   }
 
   function handleRemoveAttachment(localId: string) {
-    setDraftAttachments(prev => {
-      const list = prev[draftKey] ?? [];
-      const removed = list.find(x => x.localId === localId);
-      if (removed?.previewUrl.startsWith('blob:')) {
-        try { URL.revokeObjectURL(removed.previewUrl); } catch { /* ignore */ }
-      }
-      const next = list.filter(x => x.localId !== localId);
-      return { ...prev, [draftKey]: next };
-    });
+    updateMobileDraft(draftKey, previous => ({
+      ...previous,
+      attachments: previous.attachments?.filter(item => item.localId !== localId),
+    }));
   }
 
   async function handleSubmit() {
@@ -298,7 +295,6 @@ export function ChatScreen({
             mime: item.mime,
             name: item.name,
           });
-          rememberMobileAttachmentBlobUrl(ref.uri, item.previewUrl);
           uploadedRefs.push(ref);
         }
       }
@@ -321,9 +317,10 @@ export function ChatScreen({
           setDirectedTarget('');
         }
       }
-      setMobileRoomDraft(view.runId, room, '');
-      setDraftAttachments(prev => ({ ...prev, [draftKey]: [] }));
-      setReplyQuotes(prev => ({ ...prev, [draftKey]: null }));
+      updateMobileDraft(draftKey, {
+        text: '', attachments: undefined, replyTo: undefined,
+        targetId: resetDirectedTargetAfterSend ? '' : directedTarget,
+      });
       scrollToBottom();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -504,7 +501,7 @@ export function ChatScreen({
         onSwitchRoom={onSwitchRoom}
         onScrollToBottom={scrollToBottom}
         onQuoteReply={quote => {
-          setReplyQuotes(prev => ({ ...prev, [draftKey]: quote }));
+          updateMobileDraft(draftKey, { replyTo: quote });
           if ((room === 'dm' || room === 'team') && quote.senderId && quote.senderId !== 'user') {
             setDirectedTarget(quote.senderId);
           }
@@ -540,9 +537,9 @@ export function ChatScreen({
         textareaRef={textareaRef}
         onShowTraces={() => setShowTraces(true)}
         onSelectChoice={setSelectedChoice}
-        onClearReplyQuote={() => setReplyQuotes(prev => ({ ...prev, [draftKey]: null }))}
+        onClearReplyQuote={() => updateMobileDraft(draftKey, { replyTo: undefined })}
         onChangeDirectedTarget={setDirectedTarget}
-        onChangeDraft={value => setMobileRoomDraft(view.runId, room, value)}
+        onChangeDraft={text => updateMobileDraft(draftKey, { text })}
         onPickImages={onUploadAttachment ? handlePickImages : undefined}
         onRemoveAttachment={handleRemoveAttachment}
         onSubmit={() => void handleSubmit()}

@@ -11,6 +11,7 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 | 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx)、[`hooks/useLanConnection.ts`](src/hooks/useLanConnection.ts) | React 挂载、底部页签与会话/连接状态接线 |
 | 协议与连接 | [`types/lan.ts`](src/types/lan.ts)、[`lib/transport.ts`](src/lib/transport.ts)、[`lib/connection.ts`](src/lib/connection.ts)、[`lib/stream-consumer.ts`](src/lib/stream-consumer.ts)、[`lib/connection-rpc.ts`](src/lib/connection-rpc.ts) | LAN 配对/快照/RPC 客户端、SSE 断线重连与游标回放、多工作区 `sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
 | 视图投影与偏好 | [`lib/projectEvent.ts`](src/lib/projectEvent.ts)、[`lib/runtimeSnapshot.ts`](src/lib/runtimeSnapshot.ts)、[`lib/settings.ts`](src/lib/settings.ts) | `@claw-view` 事件归约适配、快照水合与本地偏好存储 |
+| 草稿 | [`lib/mobileDrafts.ts`](src/lib/mobileDrafts.ts) | 电脑地址、工作区/会话、运行与房间隔离的外部 Store；文字持久化，附件、引用、收件人和准备状态跨页面导航保留 |
 | 聊天界面 | [`components/ChatScreen.tsx`](src/components/ChatScreen.tsx) + [`components/chat/`](src/components/chat/)（`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`） | 房间顶栏、消息与思考/工具流、消息发送与定向回复输入 |
 | 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、多工作区筛选与历史会话列表、按 `sessionKey`/`runId` 隔离的产物预览与吞吐统计 |
 | 配对与通用原子 | [`components/ConnectScreen.tsx`](src/components/ConnectScreen.tsx)、[`components/ConnectionScreen.tsx`](src/components/ConnectionScreen.tsx)、[`components/Avatar.tsx`](src/components/Avatar.tsx)、[`components/Icons.tsx`](src/components/Icons.tsx)、[`components/MarkdownText.tsx`](src/components/MarkdownText.tsx) | 局域网扫码/配对码连接、连接状态页、头像与 Markdown 渲染 |
@@ -19,12 +20,20 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 
 ---
 
-## 2. 开发、测试与打包命令
+## 2. 扫码网页与草稿生命周期
+
+桌面 LAN 二维码指向网关托管的移动网页 `http://<电脑地址>:<端口>/?pair=<配对码>`，浏览器打开后预填配对信息，确认连接后访问会话。开发时先运行 `npm --prefix mobile run build`；桌面发行资源准备步骤会自动构建和复制网页。此路径无需 Android 深链接，但仍需在真实手机及实际局域网、防火墙条件下验收。
+
+房间草稿统一由 `mobileDrafts.ts` 管理，隔离键包含电脑地址、`sessionKey`（无会话时使用 `workspaceKey`）、`runId` 和房间；切房或返回成员列表不会丢失图片、引用或收件人。仅文字写入 v2 localStorage，图片字节和 Blob URL 不持久化，刷新/关闭页面后需重新添加图片。删除或发送成功后释放附件 Blob URL；HTML CSP 明确允许 `img-src blob:`，不将附件内容放入运行账本。
+
+---
+
+## 3. 开发、测试与打包命令
 
 在仓库根目录或 `mobile/` 目录运行：
 
 ```powershell
-# 安装依赖并运行 19 项单元测试 + TypeScript 类型检查
+# 安装依赖并运行单元测试 + TypeScript 类型检查（测试数量见 TESTING.md）
 npm --prefix mobile install
 npm --prefix mobile test
 npm --prefix mobile run typecheck

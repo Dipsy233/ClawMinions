@@ -67,6 +67,8 @@ const PRESERVED_PROFILE_TOP_KEYS = [
 ];
 
 const PRESERVED_PROFILE_ALIAS_KEYS = [
+  'contextWindowTokens',
+  'maxTokens',
   'protocol',
   'description',
   'baseUrl',

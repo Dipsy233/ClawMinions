@@ -514,7 +514,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return {};
     const out = {};
     const hasKey = typeof entry.apiKey === 'string' && entry.apiKey.trim().length > 0;
-    for (const key of ['model', 'protocol', 'description', 'baseUrl', 'apiKeyEnv', 'contextWindowTokens', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion']) {
+    for (const key of ['model', 'protocol', 'description', 'baseUrl', 'apiKeyEnv', 'contextWindowTokens', 'maxTokens', 'thinkingLevel', 'thinkingField', 'stream', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion']) {
       if (entry[key] !== undefined) out[key] = typeof entry[key] === 'string' ? redact(entry[key]) : entry[key];
     }
     if (hasKey) out.hasApiKey = true;
@@ -525,7 +525,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     if (!doc || typeof doc !== 'object') return {};
     const out = {};
     const hasKey = typeof doc.apiKey === 'string' && doc.apiKey.trim().length > 0;
-    for (const key of ['name', 'description', 'protocol', 'baseUrl', 'apiKeyEnv', 'defaultModel', 'default', 'contextWindowTokens', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion']) {
+    for (const key of ['name', 'description', 'protocol', 'baseUrl', 'apiKeyEnv', 'defaultModel', 'default', 'contextWindowTokens', 'maxTokens', 'thinkingLevel', 'thinkingField', 'stream', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion']) {
       if (doc[key] !== undefined) out[key] = typeof doc[key] === 'string' ? redact(doc[key]) : doc[key];
     }
     if (hasKey) out.hasApiKey = true;

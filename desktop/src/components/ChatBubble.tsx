@@ -318,7 +318,7 @@ const ChatBubbleImpl = function ChatBubble({
                   isUser && !userRich ? (
                     <div className="chat-plain">{bodyText}</div>
                   ) : (
-                    <MarkdownText text={bodyText} />
+                    <MarkdownText text={bodyText} streaming={streamingDraft} />
                   )
                 ) : null
               )}

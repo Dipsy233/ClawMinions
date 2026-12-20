@@ -79,9 +79,11 @@ test('native boundary mock: task error stays connected and reconnect restores or
   await emitFrame(page, { type: 'bridge_error', error: 'QA任务失败' });
   await expect(page.locator('body')).toContainText('QA任务失败');
   await expect(page.getByRole('button', { name: /重新连接/ })).toHaveCount(0);
+  const snapshotsBeforeReconnect = (await calls(page)).filter(c => c.method === 'getRunSnapshot').length;
   await exitBridge(page);
   await page.getByRole('button', { name: /重新连接/ }).click();
-  await expect.poll(async () => (await calls(page)).filter(c => c.method === 'getRunSnapshot').length).toBe(1);
-  expect((await calls(page)).find(c => c.method === 'getRunSnapshot')?.params.runId).toBe('qa-original-run');
+  await expect.poll(async () => (await calls(page)).filter(c => c.method === 'getRunSnapshot').length).toBe(snapshotsBeforeReconnect + 1);
+  const restoredSnapshots = (await calls(page)).filter(c => c.method === 'getRunSnapshot');
+  expect(restoredSnapshots.at(-1)?.params.runId).toBe('qa-original-run');
   expect((await calls(page)).some(c => ['startGoal','startNewSession'].includes(c.method))).toBe(false);
 });

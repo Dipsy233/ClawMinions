@@ -160,7 +160,7 @@ export function ChatComposer({
           <div className="mobile-mention-bar" aria-label="选择定向发送成员">
             <button
               type="button"
-              className={`mobile-mention-chip ${!directedTarget ? 'is-on' : ''}`}
+              className={`mobile-mention-chip ${!directedTarget || directedTarget === defaultDmTargetId ? 'is-on' : ''}`}
               onClick={() => onChangeDirectedTarget('')}
             >
               @{defaultDmTargetLabel} (默认)

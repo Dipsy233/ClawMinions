@@ -45,21 +45,26 @@ export interface WaitChainInfo {
 
 export function traceWaitChain(v: RunView, memberId: string): WaitChainInfo {
   const chain: string[] = [];
-  const visited = new Set<string>([memberId]);
+  const discovered = new Set<string>();
+  const active = new Set<string>();
+  const completed = new Set<string>();
   let hasCycle = false;
 
   const dfs = (curId: string) => {
-    const m = v.members[curId];
-    if (!m?.waitState?.waitingFor.length) return;
-    for (const targetId of m.waitState.waitingFor) {
-      if (!chain.includes(targetId)) chain.push(targetId);
-      if (visited.has(targetId)) {
-        hasCycle = true;
-        continue;
+    active.add(curId);
+    for (const targetId of v.members[curId]?.waitState?.waitingFor ?? []) {
+      if (!discovered.has(targetId)) {
+        discovered.add(targetId);
+        chain.push(targetId);
       }
-      visited.add(targetId);
-      dfs(targetId);
+      if (active.has(targetId)) {
+        hasCycle = true;
+      } else if (!completed.has(targetId)) {
+        dfs(targetId);
+      }
     }
+    active.delete(curId);
+    completed.add(curId);
   };
 
   dfs(memberId);

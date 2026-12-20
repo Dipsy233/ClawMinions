@@ -108,16 +108,75 @@ interface ParsedSendMeta {
 
 interface ProjectionCache {
   runId?: string;
+  items: ConvItem[];
   lastLen: number;
   lastSeq: number;
   deduped: ConvItem[];
-  sendMetaBySeq: Map<number, ParsedSendMeta | null>;
-  shellTestCmdBySeq: Map<number, string | null>;
 }
 
 const projectionCacheByView = new WeakMap<RunView, ProjectionCache>();
 const sendMetaByItem = new WeakMap<ConvItem, ParsedSendMeta | null>();
 const shellTestCmdByItem = new WeakMap<ConvItem, string | null>();
+
+interface HistoryIndex {
+  items: ConvItem[];
+  first?: ConvItem;
+  tail?: ConvItem;
+  cursor: number;
+  version: number;
+  root?: string;
+  memberCount: number;
+  pending: Map<ConvItem, ConvItem['status']>;
+  checks: Map<number, ConvItem>;
+  feeds: Map<string, { version: number; entries: FeedEntry[] }>;
+  deliveries: Map<string, { version: number; items: ConvItem[] }>;
+  unread: Map<string, { version: number; count: number }>;
+}
+const historyIndexes = new WeakMap<RunView, HistoryIndex>();
+
+/** Only inspect new items and in-flight records; completed history stays untouched on deltas. */
+function syncHistoryIndex(view: RunView): HistoryIndex {
+  let index = historyIndexes.get(view);
+  if (!index || index.items !== view.items || index.cursor > view.items.length || index.first !== view.items[0]
+    || (index.cursor > 0 && index.tail !== view.items[index.cursor - 1])) {
+    index = {
+      items: view.items, first: view.items[0], cursor: 0, version: 0,
+      memberCount: -1, pending: new Map(), checks: new Map(),
+      feeds: new Map(), deliveries: new Map(), unread: new Map(),
+    };
+    historyIndexes.set(view, index);
+  }
+  let changed = false;
+  const root = rootId(view);
+  if (root !== index.root || view.order.length !== index.memberCount) {
+    index.root = root;
+    index.memberCount = view.order.length;
+    changed = true;
+  }
+  for (const [item, status] of index.pending) {
+    if (item.status !== status) changed = true;
+    if (item.status !== 'running') {
+      index.pending.delete(item);
+      if (getCachedTestCommand(item)) index.checks.set(item.seq, item);
+    } else {
+      index.pending.set(item, item.status);
+    }
+  }
+  while (index.cursor < view.items.length) {
+    const item = view.items[index.cursor++]!;
+    if (item.status === 'running') index.pending.set(item, item.status);
+    if (getCachedTestCommand(item)) index.checks.set(item.seq, item);
+    changed = true;
+  }
+  index.tail = view.items[index.cursor - 1];
+  if (changed) {
+    index.version++;
+    index.feeds.clear();
+    index.deliveries.clear();
+    index.unread.clear();
+  }
+  return index;
+}
 
 function getParsedSendMeta(item: ConvItem): ParsedSendMeta | null {
   if (item.kind !== 'act' || item.status !== 'done' || !item.from || !['send', 'org.send'].includes(item.toolName ?? '')) {
@@ -181,13 +240,15 @@ export function getCachedTestCommand(item: ConvItem): string | undefined {
 
 /** Pre-collect delivery verification shell items for a given sender before `beforeSeq` without O(N) JSON.parse. */
 export function collectDeliveryChecks(view: RunView, fromId: string | undefined, beforeSeq: number): ConvItem[] {
-  const out: ConvItem[] = [];
-  for (const trace of view.items) {
-    if (trace.seq >= beforeSeq) break;
-    if (fromId && trace.from !== fromId) continue;
-    if (getCachedTestCommand(trace)) out.push(trace);
-  }
-  return out;
+  const index = syncHistoryIndex(view);
+  const key = JSON.stringify([fromId, beforeSeq]);
+  const cached = index.deliveries.get(key);
+  if (cached?.version === index.version) return cached.items;
+  const items = [...index.checks.values()]
+    .filter(item => item.seq < beforeSeq && (!fromId || item.from === fromId))
+    .sort((a, b) => a.seq - b.seq);
+  index.deliveries.set(key, { version: index.version, items });
+  return items;
 }
 
 /**
@@ -217,17 +278,16 @@ export function getDedupedViewItems(view: RunView): ConvItem[] {
   const len = items.length;
   const lastSeq = len > 0 ? items[len - 1]!.seq : -1;
   const cached = projectionCacheByView.get(view);
-  if (cached && cached.runId === view.runId && cached.lastLen === len && cached.lastSeq === lastSeq) {
+  if (cached && cached.runId === view.runId && cached.items === items && cached.lastLen === len && cached.lastSeq === lastSeq) {
     return cached.deduped;
   }
   const deduped = dedupeViewItems(items);
   projectionCacheByView.set(view, {
     runId: view.runId,
+    items,
     lastLen: len,
     lastSeq,
     deduped,
-    sendMetaBySeq: cached?.sendMetaBySeq ?? new Map(),
-    shellTestCmdBySeq: cached?.shellTestCmdBySeq ?? new Map(),
   });
   return deduped;
 }
@@ -477,6 +537,10 @@ export function buildRoomFeed(
   const { showTraces = true, memberFilter = '', pairFilter = null, searchQuery = '', typeFilter = '' } = options;
   const rId = rootId(view);
   const needle = searchQuery.trim().toLowerCase();
+  const index = syncHistoryIndex(view);
+  const cacheKey = JSON.stringify([room, showTraces, memberFilter, pairFilter, typeFilter]);
+  const cached = !needle ? index.feeds.get(cacheKey) : undefined;
+  if (cached?.version === index.version) return cached.entries;
   const deduped = getDedupedViewItems(view);
 
   const evidence = deduped.filter((item) =>
@@ -527,6 +591,10 @@ export function buildRoomFeed(
     entries.push({ kind: 'item', item });
   }
 
+  if (!needle) {
+    if (index.feeds.size >= 64) index.feeds.clear();
+    index.feeds.set(cacheKey, { version: index.version, entries });
+  }
   return entries;
 }
 
@@ -536,15 +604,22 @@ export function countRoomUnread(
   seenSeq: number,
   dedupedItems?: ConvItem[],
 ): number {
+  const index = syncHistoryIndex(view);
+  const key = JSON.stringify([room, seenSeq]);
+  const cached = index.unread.get(key);
+  if (cached?.version === index.version) return cached.count;
   const rId = rootId(view);
   const items = dedupedItems ?? getDedupedViewItems(view);
   let count = 0;
-  for (const item of items) {
-    if (item.seq <= seenSeq) continue;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.seq <= seenSeq) break;
     if (!isIncomingChatItem(item)) continue;
     if (!itemBelongsToRoom(item, room, rId)) continue;
     count++;
   }
+  if (index.unread.size >= 128) index.unread.clear();
+  index.unread.set(key, { version: index.version, count });
   return count;
 }
 

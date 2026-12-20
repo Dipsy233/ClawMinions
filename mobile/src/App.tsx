@@ -157,7 +157,8 @@ export default function App() {
     navigate('settings', 'forward');
   }
 
-  const stageKey = screen === 'chat' ? `chat:${room}` : screen;
+  const draftScope = JSON.stringify([conn.address, conn.activeSessionKey || conn.activeWorkspaceKey]);
+  const stageKey = screen === 'chat' ? `chat:${draftScope}:${conn.view.runId}:${room}` : screen;
 
   return (
     <div className="mobile-root">
@@ -204,6 +205,7 @@ export default function App() {
         {screen === 'members' && (
           <MemberListScreen
             view={conn.view}
+            draftScope={draftScope}
             connectionStatus={conn.status}
             seenSeqByRoom={seenSeqByRoom}
             replayFloorSeq={replayFloorSeq}
@@ -224,6 +226,7 @@ export default function App() {
         {screen === 'chat' && (
           <ChatScreen
             view={conn.view}
+            draftScope={draftScope}
             room={room}
             canSend={conn.canSend}
             connectionStatus={conn.status}
