@@ -237,6 +237,7 @@ export interface RuntimeStartOptions {
 }
 export interface RuntimeContinueOverrides {
   maxTokens?: number;
+  warnTokens?: number;
   maxTurns?: number;
   resumedFrom?: string;
   targetId?: string;

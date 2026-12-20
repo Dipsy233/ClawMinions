@@ -146,9 +146,6 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         actor.waitTargets = Array.isArray(rawWait.waitTargets)
           ? rawWait.waitTargets.filter((x): x is string => typeof x === 'string')
           : [...wf];
-        actor.waitReported = new Set(
-          Array.isArray(rawWait.waitReported) ? rawWait.waitReported.filter((x): x is string => typeof x === 'string') : [],
-        );
         actor.waitMode = rawWait.waitMode === 'any' ? 'any' : undefined;
         actor.minion.status = 'waiting';
       }

@@ -34,7 +34,6 @@ export type Actor = {
   wakeYield?: string;
   waitingFor?: Set<string>;
   waitTargets?: string[];
-  waitReported?: Set<string>;
   waitMode?: WaitMode;
   lastReply?: string;
   lastSentSummary?: string;
@@ -63,6 +62,5 @@ export const clip = (text: string, size: number): string => text.length > size ?
 export function clearWait(actor: Actor): void {
   actor.waitingFor = undefined;
   actor.waitTargets = undefined;
-  actor.waitReported = undefined;
   actor.waitMode = undefined;
 }

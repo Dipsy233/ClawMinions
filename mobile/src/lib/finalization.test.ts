@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { initialView, reduce, traceWaitChain } from '../../../src/shared/view/index';
-import { traceWaitChain as tuiTraceWaitChain } from '../../../src/tui/model/tree';
+import { traceWaitChain as tuiTraceWaitChain } from '../../../src/tui/index';
 import { fromRawProfile, buildProfilePayload } from '../components/settings/modelDraft';
 import type { RawModelProfilePayload } from '../types/lan';
 import { buildMobileDraftKey, getMobileRoomDraft, updateMobileDraft } from './mobileDrafts';

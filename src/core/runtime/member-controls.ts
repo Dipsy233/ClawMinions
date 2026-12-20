@@ -143,10 +143,21 @@ export async function compactSingleMinion(
     actor.compacting = false;
   }
   let resumed = false;
-  if (options?.resumeAfter === true && wasRetryable && actor.minion.status !== 'retired') {
-    resumed = true;
-    // Prepare retry synchronously so caller/await runtime.run() immediately observes running state.
-    void retrySingleMinion(rt, id).catch(() => {});
+  if (options?.resumeAfter === true) {
+    if (
+      wasRetryable
+      && actor.minion.status !== 'retired'
+      && !actor.controller
+      && actor.minion.status !== 'running'
+      && !rt.active.has(id)
+      && isActorRetryable(rt, actor, true)
+    ) {
+      // Prepare retry synchronously so caller/await runtime.run() immediately observes running/queued state;
+      // only report resumed:true if scheduling actually succeeded without synchronous rejection.
+      let rejected = false;
+      void retrySingleMinion(rt, id).catch(() => { rejected = true; });
+      resumed = !rejected && (actor.forceWake === true || actor.minion.status === 'queued' || actor.minion.status === 'running' || rt.active.has(id));
+    }
   }
   return {
     minionId: id,
@@ -154,7 +165,7 @@ export async function compactSingleMinion(
     ...(res.before !== undefined ? { before: res.before } : {}),
     ...(res.after !== undefined ? { after: res.after } : {}),
     ...(res.reason !== undefined ? { reason: res.reason } : {}),
-    ...(resumed ? { resumed: true } : {}),
+    ...(options?.resumeAfter !== undefined ? { resumed } : {}),
   };
 }
 

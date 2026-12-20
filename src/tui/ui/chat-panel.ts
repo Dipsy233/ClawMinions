@@ -1,6 +1,5 @@
-import type { AttachmentView, ConvItem, Member, RunView } from '../../shared/view/view-model.js';
+import { rootId, type AttachmentView, type ConvItem, type Member, type RunView } from '../../shared/view/index.js';
 import { buildForest, flattenForest } from '../model/tree.js';
-import { rootId } from '../../shared/view/reduce.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';

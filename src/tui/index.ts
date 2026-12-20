@@ -19,6 +19,19 @@ import { DiffCache, renderDiffPanel } from './ui/diff-panel.js';
 import { renderExitReceipt } from './ui/receipt.js';
 import { buildForest, flattenForest } from './model/tree.js';
 
+export {
+  buildForest,
+  flattenForest,
+  memberAuthorityFlags,
+  subtreeCost,
+  subtreeCostKnown,
+  subtreeTokens,
+  traceWaitChain,
+  type FlatTreeRow,
+  type TreeFilter,
+  type TreeNode,
+  type WaitChainInfo,
+} from './model/tree.js';
 export type {
   AuthoritySeals,
   AvatarBadge,

@@ -3,7 +3,7 @@ import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
 import { compilePathPattern, isPathAllowedByScope } from './path-scope.js';
-import { WorkspaceTracker, computeFileDigest } from './tracker.js';
+import { WorkspaceTracker, computeFileDigest, type WorkspaceTrackerPort } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { snapshotGitDirtyStats, snapshotWorkspaceStats } from './snapshot.js';
@@ -15,7 +15,7 @@ import { runShell } from './shell.js';
 export function createWorkspaceCapabilities(options: {
   maxOutputChars?: number;
   commandTimeoutMs?: number;
-  tracker?: WorkspaceTracker;
+  tracker?: WorkspaceTrackerPort;
   attachments?: AttachmentResolver;
 } = {}): Capability[] {
   const limit = integer(options.maxOutputChars, 16000, 'maxOutputChars');

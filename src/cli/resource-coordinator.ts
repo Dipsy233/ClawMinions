@@ -5,7 +5,7 @@ import { createAttachmentStore, type WorkspaceAttachmentStore } from '../adapter
 import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
-import { createWorkspaceCapabilities, type WorkspaceTracker } from '../capabilities/workspace/index.js';
+import { createWorkspaceCapabilities, type WorkspaceTracker, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../capabilities/mcp/index.js';
 import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import {
@@ -300,12 +300,12 @@ export class ResourceCoordinator {
       }
     }
 
-    const explicitSpecs: Array<{ spec: string; source: 'config' | 'cli' }> = [
-      ...(this.config.plugins ?? []).map(spec => ({ spec, source: 'config' as const })),
-      ...this.cliPluginPaths.map(spec => ({ spec, source: 'cli' as const })),
+    const explicitSpecs: Array<{ spec: string; source: 'config' | 'cli'; baseDir: string }> = [
+      ...(this.config.plugins ?? []).map(spec => ({ spec, source: 'config' as const, baseDir: this.workspace })),
+      ...this.cliPluginPaths.map(spec => ({ spec, source: 'cli' as const, baseDir: process.cwd() })),
     ];
-    for (const { spec, source } of explicitSpecs) {
-      const mod = await loadPluginModule(spec, process.cwd(), { cacheBust });
+    for (const { spec, source, baseDir } of explicitSpecs) {
+      const mod = await loadPluginModule(spec, baseDir, { cacheBust });
       const pluginId = (typeof mod !== 'function' && mod && typeof mod === 'object' && typeof mod.id === 'string' && mod.id.trim())
         ? mod.id.trim()
         : (typeof mod !== 'function' && mod && typeof mod === 'object' && typeof mod.name === 'string' && mod.name.trim())
@@ -322,7 +322,7 @@ export class ResourceCoordinator {
         name: (typeof mod !== 'function' && mod?.name) ? mod.name : spec,
         source,
         enabled: true,
-        entryPath: resolve(spec),
+        entryPath: resolve(baseDir, spec),
         configSchema: effectiveSchema,
         ...(cfgInfo ? {
           pluginConfig: cfgInfo.payload.effective,
@@ -482,7 +482,7 @@ export class ResourceCoordinator {
       .catch(() => { this.notifyResourcesChange(); });
   }
 
-  buildCapabilitiesList = (workspaceTracker: WorkspaceTracker): Capability[] => {
+  buildCapabilitiesList = (workspaceTracker: WorkspaceTrackerPort): Capability[] => {
     const snap = this.resolveEffectiveSnapshot();
     const customSnapshotFactory = this.pluginRegistry.snapshotModes.get(snap);
     const snapshotAdapter = snap === 'noop'
@@ -502,7 +502,7 @@ export class ResourceCoordinator {
         attachments: this.attachmentStore,
       }),
       ...createOrgCapabilities(snapshotAdapter, {
-        tracker: workspaceTracker,
+        tracker: workspaceTracker as WorkspaceTracker,
         commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
         attachments: this.attachmentStore,
       }),

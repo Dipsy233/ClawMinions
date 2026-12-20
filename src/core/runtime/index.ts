@@ -33,50 +33,50 @@ import type {
 export { USER_CONTACT_ID } from './actor.js';
 
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
-export class Runtime implements RuntimePort {
-  private readonly registry: CapabilityRegistry;
-  private readonly mail = new Mailboxes();
-  private readonly actors = new Map<string, Actor>();
-  private readonly active = new Map<string, Promise<void>>();
-  private readonly limits: Required<RuntimeLimits>;
-  private validModels?: Set<string>;
-  private defaultModel?: string;
-  private modelHints?: Record<string, string>;
-  private availableSkills?: Array<{ name: string; description: string }>;
-  private readonly usage: Usage = zeroUsage();
-  private readonly actorUsage = new Map<string, Usage>();
-  private readonly deliveryAttempts = new Map<string, number>();
-  private readonly deadLetters: Array<{ message: Message; reason: string }> = [];
-  private readonly priorTouched = new Map<string, Set<string>>();
-  private readonly lastTouchedByPair = new Map<string, Set<string>>();
-  private readonly interrupted = new Set<string>();
-  private readonly notifiedFailureKeys = new Set<string>();
-  private root = '';
-  private nextId = 0;
-  private nextMessage = 0;
-  private turns = 0;
-  private deadlockWakeups = 0;
-  private lastRequestTokens = 0;
-  private tokensExhausted = false;
-  private tokenWarned = false;
-  private phase: RuntimePhase = 'running';
-  private output?: string;
-  private question?: string;
-  private askingActor?: string;
-  private readonly askingActors: string[] = [];
-  private userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }> = [];
-  private lastUserResponder?: string;
-  private readonly gatesByOwner = new Map<string, AcceptanceGate>();
-  private goal?: string;
-  private reason?: string;
-  private driving?: Promise<RuntimeResult>;
-  private wakeup?: () => void;
-  private persistence: Promise<void> = Promise.resolve();
+export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationState {
+  readonly registry: CapabilityRegistry;
+  readonly mail = new Mailboxes();
+  readonly actors = new Map<string, Actor>();
+  readonly active = new Map<string, Promise<void>>();
+  readonly limits: Required<RuntimeLimits>;
+  validModels?: Set<string>;
+  defaultModel?: string;
+  modelHints?: Record<string, string>;
+  availableSkills?: Array<{ name: string; description: string }>;
+  readonly usage: Usage = zeroUsage();
+  readonly actorUsage = new Map<string, Usage>();
+  readonly deliveryAttempts = new Map<string, number>();
+  readonly deadLetters: Array<{ message: Message; reason: string }> = [];
+  readonly priorTouched = new Map<string, Set<string>>();
+  readonly lastTouchedByPair = new Map<string, Set<string>>();
+  readonly interrupted = new Set<string>();
+  readonly notifiedFailureKeys = new Set<string>();
+  root = '';
+  nextId = 0;
+  nextMessage = 0;
+  turns = 0;
+  deadlockWakeups = 0;
+  lastRequestTokens = 0;
+  tokensExhausted = false;
+  tokenWarned = false;
+  phase: RuntimePhase = 'running';
+  output?: string;
+  question?: string;
+  askingActor?: string;
+  readonly askingActors: string[] = [];
+  userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }> = [];
+  lastUserResponder?: string;
+  readonly gatesByOwner = new Map<string, AcceptanceGate>();
+  goal?: string;
+  reason?: string;
+  driving?: Promise<RuntimeResult>;
+  wakeup?: () => void;
+  persistence: Promise<void> = Promise.resolve();
   private persistDirty = false;
   private persistScheduled = false;
-  private readonly concurrencyScope: 'request' | 'wake';
+  readonly concurrencyScope: 'request' | 'wake';
 
-  constructor(private readonly options: RuntimeOptions) {
+  constructor(readonly options: RuntimeOptions) {
     this.limits = resolveRuntimeLimits(options.limits);
     this.mail.add(USER_CONTACT_ID);
     this.registry = new CapabilityRegistry(options.capabilities);
@@ -88,9 +88,9 @@ export class Runtime implements RuntimePort {
   }
 
   private ctx(): RuntimeContext {
-    return this as unknown as RuntimeContext;
+    return this;
   }
-  private asPort(): RuntimePort {
+  asPort(): RuntimePort {
     return this;
   }
 
@@ -414,7 +414,7 @@ export class Runtime implements RuntimePort {
       ? snapshot.limits as RuntimeLimits
       : {};
     const runtime = new Runtime({ ...options, limits: { ...savedLimits, ...options.limits } });
-    restoreRuntimeState(runtime as unknown as RuntimeHydrationState, snapshot);
+    restoreRuntimeState(runtime, snapshot);
     return runtime;
   }
 
@@ -434,8 +434,16 @@ export class Runtime implements RuntimePort {
     }
     if (overrides.maxTokens !== undefined) {
       if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 0) throw new Error('maxTokens must be a nonnegative integer (0 = unlimited)');
-      this.limits.maxTokens = overrides.maxTokens;
-      this.limits.warnTokens = overrides.maxTokens > 0 ? Math.floor(overrides.maxTokens * 0.8) : 0;
+      if (overrides.maxTokens !== this.limits.maxTokens) {
+        this.limits.maxTokens = overrides.maxTokens;
+        if (overrides.warnTokens === undefined) {
+          this.limits.warnTokens = overrides.maxTokens > 0 ? Math.floor(overrides.maxTokens * 0.8) : 0;
+        }
+      }
+    }
+    if (overrides.warnTokens !== undefined) {
+      if (!Number.isSafeInteger(overrides.warnTokens) || overrides.warnTokens < 0) throw new Error('warnTokens must be a nonnegative integer (0 = disabled)');
+      this.limits.warnTokens = overrides.warnTokens;
     }
     if (overrides.maxTurns !== undefined) {
       if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 0) throw new Error('maxTurns must be a nonnegative integer (0 = unlimited)');
@@ -459,7 +467,11 @@ export class Runtime implements RuntimePort {
       }
       this.turns = 0;
       this.lastRequestTokens = 0;
+      const hadGates = this.gatesByOwner.size > 0;
       this.gatesByOwner.clear();
+      if (hadGates) {
+        this.emit({ type: 'gate.updated', minionId: this.root, data: gateEventData(undefined) });
+      }
     }
     const usedBudget = this.budgetTokens();
     this.tokensExhausted = this.limits.maxTokens > 0 && usedBudget >= this.limits.maxTokens;
@@ -674,48 +686,48 @@ export class Runtime implements RuntimePort {
   private async execute(actor: Actor): Promise<void> {
     return executeActorWake(this.ctx(), actor);
   }
-  private assertCanOwnGate(actorId: string, actor: Actor): void {
+  assertCanOwnGate(actorId: string, actor: Actor): void {
     const hasUserContact = this.mail.connected(actorId, USER_CONTACT_ID);
     if (!canActorOwnGate(actorId, actor, this.root, hasUserContact)) {
       throw new Error('Only the orchestrator or a delegating supervisor with user-contact authority may set or clear the acceptance gate');
     }
   }
 
-  private applyGate(actorId: string, gate: AcceptanceGate | null): void {
+  applyGate(actorId: string, gate: AcceptanceGate | null): void {
     if (gate === null) this.gatesByOwner.delete(actorId);
     else this.gatesByOwner.set(actorId, structuredClone(gate));
     this.emit({ type: 'gate.updated', minionId: actorId, data: gateEventData(this.getGate()) });
   }
 
-  private checkWaitEdges(target: Actor, edges: string[], mode: WaitMode = 'all'): void {
+  checkWaitEdges(target: Actor, edges: string[], mode: WaitMode = 'all'): void {
     checkActorWaitEdges(this.ctx(), target, edges, mode);
   }
-  private armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
+  armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
     armActorWaitFor(this.ctx(), actor, waitActors, waitMode, prompt, senderId, forceAwaitNext);
   }
-  private settleWaiter(waiter: Actor, fallbackDetail?: string): void {
+  settleWaiter(waiter: Actor, fallbackDetail?: string): void {
     settlePeerWaiter(this.ctx(), waiter, fallbackDetail);
   }
-  private emitWait(actor: Actor, pending: string[]): void {
+  emitWait(actor: Actor, pending: string[]): void {
     emitActorWait(this.ctx(), actor, pending);
   }
-  private notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
+  notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
     notifyPeerWaiters(this.ctx(), targetId, state);
   }
 
-  private schedulable(actor: Actor): boolean {
+  schedulable(actor: Actor): boolean {
     return actor.minion.status !== 'retired'
       && !actor.suspended
       && !isWaitingOnPeers(actor)
       && (this.mail.pending(actor.minion.id) > 0 || actor.forceWake === true);
   }
-  private filesOf(minionId: string): string[] {
+  filesOf(minionId: string): string[] {
     const live = this.options.touchedFiles?.(minionId) ?? [];
     const prior = this.priorTouched.get(minionId);
     if (!prior?.size) return live;
     return [...new Set([...prior, ...live])].sort();
   }
-  private formatTouched(minionId: string): string | undefined {
+  formatTouched(minionId: string): string | undefined {
     const files = this.filesOf(minionId);
     if (!files?.length) return undefined;
     return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
@@ -731,7 +743,7 @@ export class Runtime implements RuntimePort {
     this.lastTouchedByPair.set(key, reported);
     return delta.length > 8 ? `${delta.slice(0, 8).join(', ')}, +${delta.length - 8} more` : delta.join(', ');
   }
-  private buildSpawnData(
+  buildSpawnData(
     actor: Actor,
     parentId: string | null,
     actorId: string | undefined,
@@ -761,7 +773,7 @@ export class Runtime implements RuntimePort {
   private roster(): string {
     return rosterText({ actors: this.actors, root: this.root, pending: id => this.mail.pending(id) });
   }
-  private createActor(spec: MinionSpec, parentId?: string): Actor {
+  createActor(spec: MinionSpec, parentId?: string): Actor {
     const id = `minion-${this.nextId++}`;
     const minion: Minion = {
       ...structuredClone(spec),
@@ -776,10 +788,10 @@ export class Runtime implements RuntimePort {
     this.actorUsage.set(id, zeroUsage());
     return actor;
   }
-  private validateSpec(spec: MinionSpec): void {
+  validateSpec(spec: MinionSpec): void {
     validateMinionSpec(spec, { registry: this.registry, validModels: this.validModels });
   }
-  private assertUniqueLiveName(name: string, excludeId?: string): void {
+  assertUniqueLiveName(name: string, excludeId?: string): void {
     const trimmed = name.trim();
     for (const actor of this.actors.values()) {
       if (actor.minion.status === 'retired' || actor.minion.id === excludeId) continue;
@@ -788,11 +800,11 @@ export class Runtime implements RuntimePort {
       }
     }
   }
-  private handleOf(id: string): string {
+  handleOf(id: string): string {
     if (id === USER_CONTACT_ID || id === 'system') return id;
     return this.actors.get(id)?.minion.name ?? id;
   }
-  private formatContacts(actorId: string): string {
+  formatContacts(actorId: string): string {
     const contacts = this.mail.contacts(actorId).map(cid => (cid === USER_CONTACT_ID ? '"user"' : this.handleOf(cid)));
     return contacts.length ? ` Your contacts: ${contacts.join(', ')}.` : ' You have no connected contacts.';
   }
@@ -811,10 +823,10 @@ export class Runtime implements RuntimePort {
       .map(actor => actor.minion.name);
     throw new Error(`Unknown minion: ${ref}${live.length ? `. Live members: ${live.join(', ')}` : ''}`);
   }
-  private actor(ref: string): Actor {
+  actor(ref: string): Actor {
     return this.actors.get(this.resolveActorId(ref))!;
   }
-  private resolveContactEndpoint(actorId: string, ref: string): string {
+  resolveContactEndpoint(actorId: string, ref: string): string {
     if (ref === USER_CONTACT_ID) {
       if (!this.mail.connected(actorId, USER_CONTACT_ID)) {
         throw new Error(`Actor ${actorId} does not hold "user" contact and cannot delegate it`);
@@ -823,22 +835,22 @@ export class Runtime implements RuntimePort {
     }
     return this.liveActor(ref).minion.id;
   }
-  private liveActor(id: string): Actor {
+  liveActor(id: string): Actor {
     const actor = this.actor(id);
     if (actor.minion.status === 'retired') throw new Error(`Minion is retired: ${actor.minion.id}`);
     return actor;
   }
-  private view(actor: Actor): Minion {
+  view(actor: Actor): Minion {
     return structuredClone({ ...actor.minion, contacts: this.mail.contacts(actor.minion.id) });
   }
-  private authorize(id: string, capability: string): Actor {
+  authorize(id: string, capability: string): Actor {
     this.assertRunning();
     const actor = this.liveActor(id);
     actor.controller?.signal.throwIfAborted();
     this.registry.require(actor.minion.capabilities, capability);
     return actor;
   }
-  private isManaged(actorId: string, targetId: string): boolean {
+  isManaged(actorId: string, targetId: string): boolean {
     if (actorId === targetId) return true;
     let current = this.actors.get(targetId)?.minion.parentId;
     while (current) {
@@ -847,7 +859,7 @@ export class Runtime implements RuntimePort {
     }
     return false;
   }
-  private managed(actorId: string, targetId: string): Actor {
+  managed(actorId: string, targetId: string): Actor {
     const target = this.liveActor(targetId);
     if (!this.isManaged(actorId, target.minion.id)) {
       throw new Error(`Minion ${actorId} does not manage ${target.minion.id}`);
@@ -855,7 +867,7 @@ export class Runtime implements RuntimePort {
     return target;
   }
   /** Nearest live ancestor: failures go to whoever manages the minion, not always to the initial one. */
-  private manager(actor: Actor): string {
+  manager(actor: Actor): string {
     let current = actor.minion.parentId;
     while (current) {
       const candidate = this.actors.get(current);
@@ -864,7 +876,7 @@ export class Runtime implements RuntimePort {
     }
     return this.root;
   }
-  private enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message {
+  enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message {
     if (typeof content !== 'string') throw new Error('Message content must be a string');
     const actor = this.liveActor(to);
     // A user-initiated direct message establishes the return path for this recipient only.
@@ -911,23 +923,23 @@ export class Runtime implements RuntimePort {
     this.wakeup?.();
     return message;
   }
-  private deadLetter(message: Message, reason: string): void {
+  deadLetter(message: Message, reason: string): void {
     this.deadLetters.push({ message, reason });
     this.emit({ type: 'mailbox.dead_letter', minionId: message.to, data: { messageId: message.id, from: message.from, reason } });
   }
-  private isWaiting(): boolean {
+  isWaiting(): boolean {
     return this.phase === 'waiting';
   }
-  private assertRunning(): void {
+  assertRunning(): void {
     if (this.phase !== 'running') throw new Error(`Runtime is ${this.phase}`);
   }
   private abortActive(reason: string): void {
     for (const actor of this.actors.values()) actor.controller?.abort(reason);
   }
-  private budgetTokens(): number {
+  budgetTokens(): number {
     return budgetTokensOf(this.usage);
   }
-  private addUsage(id: string, usage: Usage): void {
+  addUsage(id: string, usage: Usage): void {
     const actor = this.actorUsage.get(id)!;
     const stepBudget = budgetTokensOf(usage);
     if (Number.isFinite(stepBudget) && stepBudget > 0) this.lastRequestTokens = stepBudget;
@@ -935,10 +947,10 @@ export class Runtime implements RuntimePort {
     addUsageTo(actor, usage);
     evaluateTokenBudget(this.ctx(), this.usage);
   }
-  private emitStall(reason: RuntimeStallReason, data: JsonObject = {}): void {
+  emitStall(reason: RuntimeStallReason, data: JsonObject = {}): void {
     this.emit({ type: 'runtime.deadlock', data: { reason, ...data } });
   }
-  private emit(event: RuntimeEvent): void {
+  emit(event: RuntimeEvent): void {
     try { this.options.telemetry?.emit({ timestamp: new Date().toISOString(), ...event }); }
     catch { /* Observability must not crash or recursively emit into the scheduler. */ }
   }
@@ -955,7 +967,7 @@ export class Runtime implements RuntimePort {
     });
   }
   /** Coalesce bursts of synchronous/in-flight state mutations so only the latest snapshot is serialized & flushed. */
-  private changed(): void {
+  changed(): void {
     if (!this.options.persistState) return;
     this.persistDirty = true;
     if (this.persistScheduled) return;

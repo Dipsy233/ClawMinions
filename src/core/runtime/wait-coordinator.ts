@@ -42,7 +42,6 @@ export function armActorWaitFor(
   if (pendingWait.length && !(waitMode === 'any' && earlySettled.length > 0)) {
     actor.waitingFor = new Set(pendingWait);
     actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pendingWait];
-    actor.waitReported = new Set();
     actor.waitMode = waitMode === 'any' ? 'any' : undefined;
     actor.minion.status = 'waiting';
     rt.emitWait(actor, pendingWait);
@@ -104,7 +103,6 @@ export function waitForPeers(
   rt.checkWaitEdges(actor, activeIds, mode);
   actor.waitingFor = new Set(activeIds);
   actor.waitTargets = targets.map(target => target.minion.id);
-  actor.waitReported = new Set();
   actor.waitMode = mode === 'any' ? 'any' : undefined;
   if (actor.minion.status !== 'running') actor.minion.status = 'waiting';
   actor.wakeYield = 'waiting_on_peers';
@@ -194,7 +192,6 @@ export function emitActorWait(rt: RuntimeContext, actor: Actor, pending: string[
     data: {
       pending,
       ...(actor.waitTargets?.length ? { targets: [...actor.waitTargets] } : {}),
-      ...(actor.waitReported?.size ? { reported: [...actor.waitReported] } : {}),
       ...(actor.waitMode ? { mode: actor.waitMode } : {}),
     },
   });

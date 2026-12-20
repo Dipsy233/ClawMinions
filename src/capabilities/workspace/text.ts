@@ -1,5 +1,13 @@
 import type { JsonObject } from '../../core/types/index.js';
+import {
+  checkAbort,
+  isReservedPart,
+  notFound,
+  RESERVED_DIRS,
+  WAIT_HINT,
+} from '../../shared/fs-safe.js';
 
+export { checkAbort, isReservedPart, notFound, RESERVED_DIRS, WAIT_HINT };
 export class BoundedText {
   private head = '';
   private tail = '';
@@ -36,18 +44,6 @@ export function integer(value: unknown, fallback: number, key: string): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new Error(`${key} must be a positive integer`);
   return value;
 }
-export function checkAbort(signal: AbortSignal): void { signal.throwIfAborted(); }
-export const WAIT_HINT = 'If another minion is expected to create it, end this turn (reply without tool calls) and wait for its message instead of polling.';
-/** ENOENT/EISDIR become actionable guidance; a wake spent re-reading a missing file or directory only burns model requests. */
-export function notFound(error: unknown, input: string): never {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  if (code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
-  if (code === 'EISDIR') throw new Error(`Cannot read directory "${input}"; pass a file path or use ls.`);
-  throw error;
-}
-
-/** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
-export const RESERVED_DIRS = new Set(['.git', '.claw', '.clawminions']);
 export const IGNORED_TREE_DIRS = new Set([
   'node_modules', 'dist', 'build', 'coverage',
   '.next', '.turbo', '.cache', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache', 'target',
@@ -55,7 +51,6 @@ export const IGNORED_TREE_DIRS = new Set([
 export const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SEARCH_CONCURRENCY = 16;
 export const ANSI_ESCAPE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g;
-export const isReservedPart = (part: string): boolean => RESERVED_DIRS.has(process.platform === 'win32' ? part.toLowerCase() : part);
 export const isTempArtifact = (name: string): boolean => (process.platform === 'win32' ? name.toLowerCase() : name).startsWith('.claw-tmp-');
 
 /** Strip ANSI escape codes and collapse bare-CR progress-bar overwrites so noisy terminal output stays token-lean. */

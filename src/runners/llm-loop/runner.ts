@@ -257,16 +257,20 @@ export class LlmRunner implements Runner {
     let consecutiveTruncations = 0;
     let forceAggressiveFold = false;
     let compactBlocked = false;
+    let autoCompactions = 0;
+    const MAX_AUTO_COMPACTIONS = 3;
     let overflowError: string | undefined;
     let refreshStatus = false;
-    for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; step++) {
+    let shouldDrainIncoming = false;
+    for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; ) {
       if (context.signal.aborted) return result();
       const yieldReason = context.yieldRequested?.();
       if (yieldReason) {
         emit({ type: 'runner.yield', data: { reason: yieldReason, steps: step } });
         return result(undefined, yieldReason);
       }
-      if (step > 0) {
+      if (shouldDrainIncoming) {
+        shouldDrainIncoming = false;
         const incoming = context.drainMessages?.() ?? [];
         if (incoming.length) {
           appendMessages(incoming);
@@ -295,8 +299,8 @@ export class LlmRunner implements Runner {
       }
       const refreshAfterCompact = refreshStatus;
       refreshStatus = false;
-      const workspaceOverview = !overviewSent ? context.workspaceOverview : undefined;
-      if (workspaceOverview) overviewSent = true;
+      const overviewPending = !overviewSent && Boolean(context.workspaceOverview);
+      const workspaceOverview = overviewPending ? context.workspaceOverview : undefined;
       const isCoordinator = capabilities.some(c =>
         c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
         || c.name === 'configure' || c.name === 'org.configure',
@@ -341,7 +345,7 @@ export class LlmRunner implements Runner {
       const manualCompact = context.compactRequested?.() === true;
       const byCount = maxRequests > 0 && requests >= maxRequests;
       const canSummarize = manualCompact
-        || (enabled && !compactBlocked && context.yieldRequested?.() !== 'maxTokens' && (this.maxSteps === 0 || step + 1 < this.maxSteps));
+        || (enabled && !compactBlocked && autoCompactions < MAX_AUTO_COMPACTIONS && context.yieldRequested?.() !== 'maxTokens');
       if (canSummarize && (manualCompact || ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([{ role: 'system', content: system }]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(wireMessages);
@@ -352,7 +356,10 @@ export class LlmRunner implements Runner {
         const tail = plan ? compactWireHistory(history.slice(plan.end), foldThreshold) : [];
         const retained = fixed + messageTokens(tail);
         if (plan && (manualCompact || forceAggressiveFold || byCount || retained + summary < trigger)) {
-          if (!manualCompact) compactBlocked = true;
+          if (!manualCompact) {
+            compactBlocked = true;
+            autoCompactions++;
+          }
           const started = performance.now();
           const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage);
           if (context.signal.aborted) return result();
@@ -378,14 +385,19 @@ export class LlmRunner implements Runner {
           const compactReason = manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold';
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
             data: { before, after, end: plan.end, applied, reason: compactReason } });
-          // Count this request as a step. Recheck cancellation, budget, mail and live configuration.
+          // Compaction does not consume the member's business maxSteps quota; recheck cancellation, budget, mail and live configuration.
+          shouldDrainIncoming = true;
           continue;
         }
       }
+      if (overviewPending) overviewSent = true;
       if (overflowError) return result(overflowError, undefined, 'task_blocked');
+      const currentStep = step;
+      step++;
+      shouldDrainIncoming = true;
       const modelStarted = performance.now();
-      const requestId = `${context.minion.id}:s${step + 1}:${Math.round(modelStarted)}`;
-      const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: step + 1, requestId });
+      const requestId = `${context.minion.id}:s${currentStep + 1}:${Math.round(modelStarted)}`;
+      const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: currentStep + 1, requestId });
       let response;
       try {
         const wireForComplete = messages.some(m => m.contentParts?.some(p => p.type === 'image_ref'))
@@ -419,7 +431,7 @@ export class LlmRunner implements Runner {
           },
         });
         if (context.signal.aborted) return result();
-        const hasMoreSteps = this.maxSteps === 0 || step + 1 < this.maxSteps;
+        const hasMoreSteps = this.maxSteps === 0 || step < this.maxSteps;
         if (classified.kind === 'context_length' && !forceAggressiveFold && hasMoreSteps) {
           // Retrying an identical oversized request only consumes another step.
           const smaller = projectHistory(true, foldThreshold);
@@ -452,7 +464,7 @@ export class LlmRunner implements Runner {
       emit({
         type: 'model.complete', model, durationMs: performance.now() - modelStarted, usage: response.usage,
         data: {
-          step: step + 1,
+          step,
           requestId,
           toolCount: capabilities.length,
           promptCharacters: messages.reduce((sum, message) => sum + messageWireChars(message), 0),
@@ -471,7 +483,7 @@ export class LlmRunner implements Runner {
       if (assistant.content !== null) text = assistant.content;
       const calls = assistant.toolCalls ?? [];
       if (!calls.length) {
-        emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step + 1 } });
+        emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step } });
         return result();
       }
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
@@ -481,13 +493,13 @@ export class LlmRunner implements Runner {
       context.checkpoint?.(history, text, compactResult());
       stalled = stepExecuted > 0 && !progressed ? stalled + 1 : 0;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
-        emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step + 1 } });
+        emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step } });
         history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
         return result(undefined, 'stalled');
       }
       consecutiveErrorSteps = stepExecuted > 0 && !stepSucceeded ? consecutiveErrorSteps + 1 : 0;
       if (this.maxConsecutiveErrorSteps > 0 && consecutiveErrorSteps >= this.maxConsecutiveErrorSteps) {
-        emit({ type: 'runner.yield', data: { reason: 'error_loop', steps: step + 1 } });
+        emit({ type: 'runner.yield', data: { reason: 'error_loop', steps: step } });
         history.push({ role: 'user', content: `[Runtime: ${consecutiveErrorSteps} consecutive steps failed every tool call, so this wake paused. A new message will wake you; change approach or report what blocks you.]` });
         return result(undefined, 'error_loop');
       }

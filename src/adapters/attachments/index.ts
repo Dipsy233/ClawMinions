@@ -2,27 +2,22 @@ import { createHash } from 'node:crypto';
 import { mkdir, open, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { AttachmentRef, AttachmentResolver } from '../../core/types/index.js';
-import { localPath } from '../../capabilities/workspace/fs.js';
-import { checkAbort, isReservedPart, notFound } from '../../capabilities/workspace/text.js';
+import {
+  checkAbort,
+  isReservedPart,
+  localPath,
+  notFound,
+} from '../../shared/fs-safe.js';
+import {
+  hasSupportedImageExtension,
+  MIME_TO_CANONICAL_EXT,
+  SUPPORTED_EXT_TO_MIME,
+} from '../../shared/image-ext.js';
+
+export { hasSupportedImageExtension };
 
 export const MAX_WORKSPACE_IMAGE_BYTES = 8 * 1024 * 1024;
 export const ATTACHMENT_URI_PREFIX = 'attachment://';
-
-const SUPPORTED_EXT_TO_MIME: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-};
-
-const MIME_TO_CANONICAL_EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/gif': 'gif',
-  'image/webp': 'webp',
-};
-
 const ATTACHMENT_ID_RE = /^([0-9a-f]{64})\.(png|jpg|jpeg|gif|webp)$/;
 
 export interface ImageHeaderInfo {
@@ -64,11 +59,6 @@ export function parseAttachmentUri(input: string, allowBareId = false): ParsedAt
 
 export function isAttachmentUri(input: string): boolean {
   return typeof input === 'string' && input.trim().startsWith(ATTACHMENT_URI_PREFIX);
-}
-
-export function hasSupportedImageExtension(filePath: string): boolean {
-  const ext = path.extname(filePath).toLowerCase().replace(/^\./, '');
-  return Boolean(SUPPORTED_EXT_TO_MIME[ext]);
 }
 
 function readU16BE(buf: Uint8Array, offset: number): number {

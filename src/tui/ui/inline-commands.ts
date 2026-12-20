@@ -1,6 +1,6 @@
 import type { AttachmentRef } from '../../core/types/index.js';
-import type { RecentRunSummary } from '../../config/types.js';
-import type { Store } from '../../shared/view/store.js';
+import type { RecentRunSummary } from '../../config/index.js';
+import type { Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { listThemeNames, lookupTheme } from '../skin/presets.js';

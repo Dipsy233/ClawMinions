@@ -1,5 +1,5 @@
 import { homedir } from 'node:os';
-import { isRunCostKnown, type RunView } from '../../shared/view/view-model.js';
+import { isRunCostKnown, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi, visWidth } from '../term/width.js';

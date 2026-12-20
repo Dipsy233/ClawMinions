@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
+import { readEventsFromDisk } from './event-reader.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -159,22 +160,6 @@ export async function listGitChangedFiles(workspace) {
   }
 }
 
-export async function readRunEventsFile(runDir, fallbackRunId) {
-  const eventsPath = join(runDir, 'events.jsonl');
-  if (!existsSync(eventsPath)) return [];
-  const rawText = await readFile(eventsPath, 'utf8');
-  const parsed = [];
-  for (const line of rawText.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const item = JSON.parse(trimmed);
-      if (item && typeof item === 'object' && typeof item.type === 'string') {
-        parsed.push(item.runId ? item : { ...item, runId: fallbackRunId });
-      }
-    } catch {
-      /* ignore malformed trailing line */
-    }
-  }
-  return parsed;
+export async function readRunEventsFile(runDir, fallbackRunId, options = {}) {
+  return readEventsFromDisk(runDir, { ...options, fallbackRunId });
 }

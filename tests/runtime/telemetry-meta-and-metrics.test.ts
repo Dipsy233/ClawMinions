@@ -115,6 +115,6 @@ test('formatAcceptanceGate describes final delivery without exposing deprecated 
     command: 'npm test',
   });
   assert.ok(formatted);
-  assert.match(formatted, /verified automatically before final delivery/);
+  assert.match(formatted, /run and verify before final delivery/);
   assert.doesNotMatch(formatted, /org\.complete/);
 });

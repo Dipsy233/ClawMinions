@@ -39,13 +39,51 @@ export async function computeFileDigest(filePath: string, signal?: AbortSignal):
   return (await fingerprint(filePath, signal)).digest;
 }
 
+export interface WorkspaceTrackerPort {
+  getDiskDigest(resolvedPath: string): string | null | undefined;
+  recordReadSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    actualEndLine: number,
+    digest: string | null,
+    truncated: boolean,
+  ): void;
+  findUnchangedSlice(
+    resolvedPath: string,
+    minionId: string,
+    startLine: number,
+    endLine: number,
+    currentDigest: string | null,
+  ): { actualEndLine: number } | undefined;
+  hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean;
+  clearMinionReads(minionId: string): void;
+  resetPaths(resolvedPaths: string[]): void;
+  recordRead(resolvedPath: string, minionId: string, diskDigest?: string | null): void;
+  assertFreshForWrite(
+    resolvedPath: string,
+    rawPath: string,
+    minionId: string,
+    onConflict?: (info: { path: string; lastWriter: string; expectedVersion: number; actualVersion: number }) => void,
+    currentDiskDigest?: string | null,
+    formatActor?: (id: string) => string,
+  ): void;
+  recordWrite(resolvedPath: string, relPath: string, minionId: string, diskDigest?: string | null): void;
+  recordDelete(resolvedPath: string, relPath: string, minionId: string): void;
+  touchedFiles(minionId: string): string[];
+  allTouchedFiles(): string[];
+  hydrateTouched(snapshot?: unknown): void;
+  resetConflicts(): void;
+}
+
 /**
  * Lightweight per-run workspace tracker providing:
  * 1. Optimistic conflict detection (CAS): blocks silent clobbering when another minion, workspace.shell, or external editor modified a file after you last read it.
  * 2. Objective touched-file records per minion (including workspace.shell file creations/edits) for coordinator settlement & handoff summaries.
  * 3. Per-minion unchanged read-slice deduplication (Delta Read) so re-reading an untouched range does not re-inject bulky text into append-only history.
  */
-export class WorkspaceTracker {
+export class WorkspaceTracker implements WorkspaceTrackerPort {
   private readonly files = new Map<string, TrackedFile>();
   private readonly touched = new Map<string, Set<string>>();
   private readonly seenSlices = new Map<string, ReadSliceRecord[]>();
@@ -218,18 +256,24 @@ export class WorkspaceTracker {
   recordDelete(resolvedPath: string, relPath: string, minionId: string): void {
     const k = this.key(resolvedPath);
     const prev = this.files.get(k);
-    if (!prev) return;
-    const nextVersion = prev.version + 1;
-    prev.seenBy.set(minionId, nextVersion);
-    prev.seenDigest.set(minionId, null);
+    const nextVersion = (prev?.version ?? 0) + 1;
+    const seenBy = prev?.seenBy ?? new Map<string, number>();
+    const seenDigest = prev?.seenDigest ?? new Map<string, string | null>();
+    seenBy.set(minionId, nextVersion);
+    seenDigest.set(minionId, null);
     this.files.set(k, {
       version: nextVersion,
       lastWriter: minionId,
-      relPath: relPath || prev.relPath,
+      relPath: relPath || prev?.relPath || '',
       diskDigest: null,
-      seenBy: prev.seenBy,
-      seenDigest: prev.seenDigest,
+      seenBy,
+      seenDigest,
     });
+    if (minionId && relPath) {
+      let set = this.touched.get(minionId);
+      if (!set) { set = new Set<string>(); this.touched.set(minionId, set); }
+      set.add(relPath);
+    }
   }
 
   /** Return sorted relative POSIX paths written/edited by a minion. */
