@@ -440,7 +440,7 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
   }));
   assert.deepEqual(runtime.getLimits(), {
     maxMinions: 0,
-    maxConcurrent: 4,
+    maxConcurrent: 5,
     maxTurns: 0,
     maxTokens: 0,
     warnTokens: 0,

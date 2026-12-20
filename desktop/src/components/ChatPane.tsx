@@ -84,6 +84,7 @@ function ChatRoom(
   const scrollToBottom = () => scroll.current();
 
   const [tracesEnabled, setTracesEnabled] = useState(saved.traces ?? true);
+  const [systemEnabled, setSystemEnabled] = useState(saved.system ?? true);
   const [searchOpen, setSearchOpen] = useState(saved.searching ?? false);
   const [searchQuery, setSearchQuery] = useState(saved.query ?? '');
   const [typeFilter, setTypeFilter] = useState<MessageFilter>(saved.typeFilter ?? '');
@@ -136,6 +137,7 @@ function ChatRoom(
   }, [activeRoom, seenByRoom, view.items.length, revision]);
 
   const showTraces = tracesEnabled || typeFilter === 'trace' || Boolean(searchQuery.trim());
+  const showSystem = systemEnabled || typeFilter === 'system' || Boolean(searchQuery.trim());
 
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
   const resolveMemberActualModel = (aliasOrModel?: string): string | undefined => {
@@ -200,12 +202,13 @@ function ChatRoom(
         ? []
         : buildRoomFeed(view, safeLiveRoom, {
             showTraces: inbox ? Boolean(searchQuery.trim()) : showTraces,
+            showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
             memberFilter: teamMemberFilter,
             pairFilter: group ? pairFilter : null,
             searchQuery,
             typeFilter,
           }),
-    [mode, view, revision, safeLiveRoom, inbox, group, showTraces, teamMemberFilter, pairFilter, searchQuery, typeFilter],
+    [mode, view, revision, safeLiveRoom, inbox, group, showTraces, showSystem, teamMemberFilter, pairFilter, searchQuery, typeFilter],
   );
 
   const toggleTrace = (traceKey: string) =>
@@ -387,6 +390,7 @@ function ChatRoom(
   useLayoutEffect(() => {
     Object.assign(saved, {
       traces: tracesEnabled,
+      system: systemEnabled,
       expanded: expandedTraces,
       filter: teamMemberFilter,
       typeFilter,
@@ -425,6 +429,8 @@ function ChatRoom(
       searchInputRef={searchInputRef}
       tracesEnabled={tracesEnabled}
       onToggleTraces={() => setTracesEnabled((v) => !v)}
+      systemEnabled={systemEnabled}
+      onToggleSystem={() => setSystemEnabled((v) => !v)}
       profileExpanded={profileExpanded}
       onToggleProfile={() => setProfileExpanded((v) => !v)}
       overviewExpanded={overviewExpanded}

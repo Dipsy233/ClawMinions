@@ -25,6 +25,8 @@ export interface SettingsScreenProps {
   settings: MobileSettings;
   status: ConnectionStatus;
   address: string;
+  /** Active workspace identity; project-scoped panels reload on change. */
+  workspaceKey?: string;
   projectName: string;
   appVersion?: string;
   profiles: ModelProfileInfo[];
@@ -76,6 +78,7 @@ export function SettingsScreen({
   settings,
   status,
   address,
+  workspaceKey = '',
   projectName,
   appVersion = '0.2.0',
   profiles,
@@ -145,6 +148,7 @@ export function SettingsScreen({
       <div key="sub-models" className={`screen-stage nav-${subDir}`}>
         <ModelsSettingsPanel
           connected={connected}
+          scopeKey={workspaceKey}
           profiles={profiles}
           onRefresh={onListModelProfiles}
           onGetRaw={onGetModelProfileRaw}
@@ -163,6 +167,7 @@ export function SettingsScreen({
       <div key="sub-limits" className={`screen-stage nav-${subDir}`}>
         <LimitsSettingsPanel
           connected={connected}
+          scopeKey={workspaceKey}
           limits={limits}
           onRefresh={onGetLimitsConfig}
           onSave={onUpdateLimitsConfig}
@@ -177,6 +182,7 @@ export function SettingsScreen({
       <div key="sub-compact" className={`screen-stage nav-${subDir}`}>
         <CompactSettingsPanel
           connected={connected}
+          scopeKey={workspaceKey}
           onLoad={onGetCompactConfig}
           onSave={onUpdateCompactConfig}
           onBack={() => openSubPage('root')}
@@ -190,6 +196,7 @@ export function SettingsScreen({
       <div key="sub-resources" className={`screen-stage nav-${subDir}`}>
         <ResourcesSettingsPanel
           connected={connected}
+          scopeKey={workspaceKey}
           resources={resources}
           onRefresh={onGetResourceStatus}
           onToggle={onToggleResource}

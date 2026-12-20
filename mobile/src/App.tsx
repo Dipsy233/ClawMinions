@@ -264,6 +264,7 @@ export default function App() {
             settings={settings}
             status={conn.status}
             address={conn.address}
+            workspaceKey={conn.activeWorkspaceKey}
             projectName={conn.projectName}
             appVersion={conn.appVersion}
             profiles={conn.profiles}

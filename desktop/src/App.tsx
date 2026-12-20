@@ -60,7 +60,7 @@ import type {
 const ONBOARDING_KEY = 'clawminions.desktop.onboardingDismissed';
 
 const DEFAULT_DESKTOP_LIMITS: LimitsConfig = {
-  limits: { maxConcurrent: 4, maxTokens: 0, maxMinions: 0 },
+  limits: { maxConcurrent: 5, maxTokens: 0, maxMinions: 0 },
   requestTimeoutMs: 300_000,
   streamIdleTimeoutMs: 90_000,
   maxRetries: 2,

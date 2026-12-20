@@ -112,7 +112,7 @@ function buildDynamicOptions(cmdName: string, ctx: SlashSuggestionContext): Slas
 
   if (cmdName === 'budget') {
     const curTokens = ctx.limits.limits?.maxTokens ?? 0;
-    const curConc = ctx.limits.limits?.maxConcurrent ?? 4;
+    const curConc = ctx.limits.limits?.maxConcurrent ?? 5;
     const curSnap = ctx.limits.snapshot ?? 'noop';
     return [
       { value: '/budget 0', label: '0', desc: '不限 Token（默认）', current: curTokens === 0 },
@@ -120,7 +120,7 @@ function buildDynamicOptions(cmdName: string, ctx: SlashSuggestionContext): Slas
       { value: '/budget 500000', label: '500000', desc: '500k Token 上限', current: curTokens === 500_000 },
       { value: '/budget 1000000', label: '1000000', desc: '1M Token 上限', current: curTokens === 1_000_000 },
       { value: '/budget concurrent:2', label: 'concurrent:2', desc: '最大并发请求 = 2', current: curConc === 2 },
-      { value: '/budget concurrent:4', label: 'concurrent:4', desc: '最大并发请求 = 4', current: curConc === 4 },
+      { value: '/budget concurrent:5', label: 'concurrent:5', desc: '最大并发请求 = 5', current: curConc === 5 },
       { value: '/budget concurrent:8', label: 'concurrent:8', desc: '最大并发请求 = 8', current: curConc === 8 },
       { value: '/budget snapshot:noop', label: 'snapshot:noop', desc: '关闭快照回滚', current: curSnap === 'noop' },
       { value: '/budget snapshot:git-shadow', label: 'snapshot:git-shadow', desc: '启用 git-shadow 无痕快照', current: curSnap === 'git-shadow' },

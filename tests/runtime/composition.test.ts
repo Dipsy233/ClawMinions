@@ -1034,7 +1034,7 @@ test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsyn
   const scaffoldedLimits = await rootBarrel.loadLimitsFile(join(homeDir, 'limits.json'));
   assert.deepEqual(scaffoldedLimits.limits, {
     maxMinions: 0,
-    maxConcurrent: 4,
+    maxConcurrent: 5,
     maxTurns: 0,
     maxTokens: 0,
     warnTokens: 0,

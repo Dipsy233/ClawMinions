@@ -191,7 +191,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
         const cfg = host.source.getLimitsConfig();
         const lim = cfg.limits ?? {};
         host.pushInfoLines([
-          `  ${host.st.bold(t(host.skin, 'what.budget'))}: maxTokens=${fmtCap(lim.maxTokens)} · maxConcurrent=${lim.maxConcurrent ?? 4} · maxMinions=${fmtCap(lim.maxMinions)} · maxTurns=${fmtCap(lim.maxTurns)} · maxSteps=${fmtCap(cfg.maxSteps)} · snapshot=${cfg.snapshot ?? 'noop'}`,
+          `  ${host.st.bold(t(host.skin, 'what.budget'))}: maxTokens=${fmtCap(lim.maxTokens)} · maxConcurrent=${lim.maxConcurrent ?? 5} · maxMinions=${fmtCap(lim.maxMinions)} · maxTurns=${fmtCap(lim.maxTurns)} · maxSteps=${fmtCap(cfg.maxSteps)} · snapshot=${cfg.snapshot ?? 'noop'}`,
         ]);
         return;
       }

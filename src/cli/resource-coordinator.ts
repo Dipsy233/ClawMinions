@@ -104,7 +104,7 @@ export class ResourceCoordinator {
 
     this.defaultAdapter = new OpenAIAdapter(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter = new ConcurrencyModelAdapter(this.defaultAdapter, {
-      maxConcurrent: this.activeLimitsConfig.limits?.maxConcurrent ?? 4,
+      maxConcurrent: this.activeLimitsConfig.limits?.maxConcurrent ?? 5,
       cooldownMaxMs: this.activeLimitsConfig.maxRetryDelayMs ?? 30_000,
       resolveProviderKey: alias => this.resolveProviderKey(alias),
     });
@@ -169,7 +169,7 @@ export class ResourceCoordinator {
       ? this.pluginRegistry.modelAdapterFactory(this.modelConfigs, this.config)
       : this.defaultAdapter;
     this.concurrencyAdapter.setInner(nextInner);
-    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 4);
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
   }
 
   /** Single source of truth for syncing limits across config, adapter queue, and all live sessions. */
@@ -177,7 +177,7 @@ export class ResourceCoordinator {
     this.activeLimitsConfig = mergeLimitsConfigs([this.activeLimitsConfig, patch]);
     Object.assign(this.config, this.activeLimitsConfig);
     this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
-    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 4);
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
     const nextMaxSteps = this.activeLimitsConfig.maxSteps ?? 0;
     for (const s of this.sessionManager.values()) {
       s.runner.setMaxSteps(nextMaxSteps);

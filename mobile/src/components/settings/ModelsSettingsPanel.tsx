@@ -19,6 +19,8 @@ import { ModelsProfileList } from './ModelsProfileList';
 
 export interface ModelsSettingsPanelProps {
   connected: boolean;
+  /** Reload project-scoped profiles when the active workspace changes. */
+  scopeKey?: string;
   profiles: ModelProfileInfo[];
   onRefresh: () => Promise<ModelProfileInfo[]>;
   onGetRaw: (id: string) => Promise<RawModelProfilePayload>;
@@ -45,6 +47,7 @@ export interface ModelsSettingsPanelProps {
 
 export function ModelsSettingsPanel({
   connected,
+  scopeKey = '',
   profiles,
   onRefresh,
   onGetRaw,
@@ -80,7 +83,7 @@ export function ModelsSettingsPanel({
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [connected, onRefresh]);
+  }, [connected, scopeKey, onRefresh]);
 
   // Intercept Android back when inside create/edit form so user returns to profile list
   useEffect(() => {

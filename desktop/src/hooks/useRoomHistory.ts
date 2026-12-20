@@ -11,6 +11,7 @@ export interface RoomHistory {
   position?: Position;
   first?: string;
   traces?: boolean;
+  system?: boolean;
   expanded?: Record<string, boolean>;
   filter?: string;
   typeFilter?: MessageFilter;

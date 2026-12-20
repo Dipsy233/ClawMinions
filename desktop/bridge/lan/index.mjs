@@ -1,9 +1,10 @@
 import { createServer } from 'node:http';
 import { serveMobileWeb } from './mobile-web.mjs';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, homedir } from 'node:os';
 import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { readFileSync, mkdir, writeFile } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
-import { resolve, relative, isAbsolute } from 'node:path';
+import { resolve, relative, isAbsolute, join } from 'node:path';
 import {
   MAX_ATTACHMENT_IMAGE_BYTES,
   readWorkspaceAttachmentBytes,
@@ -42,6 +43,23 @@ const equal = (a, b) => typeof a === 'string' && Buffer.byteLength(a) === Buffer
 const listLanInterfaces = () => Object.entries(networkInterfaces()).flatMap(([name, entries]) => (entries ?? [])
   .filter(entry => entry && entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'))
   .map(entry => ({ name, address: entry.address })));
+const DEFAULT_LAN_PORT = 43125;
+// Bind one stable listener; 0.0.0.0 keeps mobile reachability without creating one server per NIC.
+const defaultLanHost = () => '0.0.0.0';
+const defaultLanConfigPath = () => join(homedir(), '.clawminions', 'desktop-lan.json');
+const readLanConfig = (path) => {
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8'));
+    if (!value || typeof value !== 'object' || !Array.isArray(value.endpoints)) return { enabled: false, endpoints: [], configured: true };
+    return { enabled: value.enabled === true, endpoints: value.endpoints, configured: true };
+  } catch { return { enabled: false, endpoints: [], configured: false }; }
+};
+const writeLanConfig = async (path, value) => {
+  try {
+    await mkdir(resolve(path, '..'), { recursive: true });
+    await writeFile(path, JSON.stringify(value) + '\n', 'utf8');
+  } catch { /* a missing preference must not break LAN access */ }
+};
 
 // Credentials and raw secrets are never part of the mobile protocol.
 // Profile/model/resource metadata structures are allowed after server-side redaction/projection.
@@ -205,10 +223,25 @@ const shouldDeliverToStream = (sub, entry) => {
   return false;
 };
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8 } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8, configPath = defaultLanConfigPath() } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
   let servers = [], address, pairing, endpoints = [], configurations = [], sequence = 0, queue = Promise.resolve();
+  let persisted = readLanConfig(configPath);
+  configurations = persisted.endpoints.map((endpoint, index) => ({
+    id: `endpoint-${index + 1}`,
+    host: typeof endpoint?.host === 'string' && endpoint.host.trim() ? endpoint.host.trim() : defaultLanHost(),
+    requestedPort: Number.isInteger(endpoint?.port) && endpoint.port > 0 ? endpoint.port : DEFAULT_LAN_PORT,
+    port: Number.isInteger(endpoint?.port) && endpoint.port > 0 ? endpoint.port : DEFAULT_LAN_PORT,
+    ...(typeof endpoint?.pairingCode === 'string' ? { configuredPairingCode: endpoint.pairingCode } : {}),
+  }));
   const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
+  const persist = (enabled) => writeLanConfig(configPath, {
+    enabled,
+    endpoints: (endpoints.length ? endpoints : configurations).map(endpoint => ({
+      host: endpoint.host,
+      port: endpoint.requestedPort || endpoint.port || DEFAULT_LAN_PORT,
+    })),
+  });
   const snapshot = () => ({ sequence, frames: getSnapshot().map(sanitizeFrame).filter(Boolean) });
   const writeEvent = (res, event, data, id) => {
     if (res.destroyed) return;
@@ -253,6 +286,8 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     }));
     const addresses = [...new Set(endpointStatus.flatMap(endpoint => endpoint.addresses))];
     return {
+      // `enabled` reports the live listener. Startup restores the persisted
+      // preference before the bridge advertises ready, so this is race-free.
       enabled: active,
       host: address?.address,
       port: address?.port,
@@ -589,14 +624,16 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
       throw fail('NOT_FOUND', 'Unknown endpoint', 404);
     } catch (error) { if (!res.headersSent) json(res, error.status || 400, { ...(id ? { id } : {}), error: { code: error.code || 'BAD_REQUEST', message: error.code ? error.message : 'Invalid request' } }); else res.end(); }
   };
-  const start = async ({ host = '0.0.0.0', port = 0, pairingCode, endpoints: requestedEndpoints } = {}) => {
+  const start = async ({ host, port, pairingCode, endpoints: requestedEndpoints } = {}) => {
     if (servers.some(item => item.listening)) return status();
     const rawEndpoints = Array.isArray(requestedEndpoints) && requestedEndpoints.length
       ? requestedEndpoints
-      : [{ host, port, pairingCode }];
+      : (host !== undefined || port !== undefined || pairingCode !== undefined
+        ? [{ host: host || defaultLanHost(), port: port === undefined ? (host !== undefined ? 0 : DEFAULT_LAN_PORT) : port, pairingCode }]
+        : (configurations.length ? configurations : [{ host: defaultLanHost(), port: DEFAULT_LAN_PORT, pairingCode }]));
     const normalized = rawEndpoints.map((input, index) => {
-      const selectedHost = typeof input?.host === 'string' && input.host.trim() ? input.host.trim() : '0.0.0.0';
-      const selectedPort = input?.port === undefined || input?.port === '' ? 0 : Number(input.port);
+      const selectedHost = typeof input?.host === 'string' && input.host.trim() ? input.host.trim() : defaultLanHost();
+      const selectedPort = input?.port === undefined || input?.port === '' ? DEFAULT_LAN_PORT : Number(input.port);
       if (!Number.isInteger(selectedPort) || selectedPort < 0 || selectedPort > 65535) throw fail('INVALID_PORT', 'Port must be between 0 and 65535');
       const selectedCode = input?.pairingCode === undefined || input?.pairingCode === '' ? undefined : String(input.pairingCode).trim();
       if (selectedCode !== undefined && !/^\d{4}$/.test(selectedCode)) throw fail('INVALID_PAIRING_CODE', 'Pairing code must be four digits');
@@ -609,15 +646,37 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         const current = createServer((req, res) => handler(req, res, endpoint));
         current.requestTimeout = 15000;
         current.headersTimeout = 10000;
-        await new Promise((resolveStart, reject) => { current.once('error', reject); current.listen(endpoint.requestedPort, endpoint.host, resolveStart); });
-        endpoint.port = current.address().port;
-        opened.push(current);
+        let serverForEndpoint = current;
+        await new Promise((resolveStart, reject) => {
+          current.once('error', (error) => {
+            if (error?.code !== 'EADDRINUSE' || endpoint.requestedPort === 0) return reject(error);
+            // Preserve the configured port as the preference; only an occupied port gets an ephemeral fallback.
+            current.close(() => {
+              const fallback = createServer((req, res) => handler(req, res, endpoint));
+              fallback.requestTimeout = 15000;
+              fallback.headersTimeout = 10000;
+              fallback.once('error', reject);
+              fallback.listen(0, endpoint.host, () => {
+                serverForEndpoint = fallback;
+                endpoint.port = fallback.address().port;
+                resolveStart();
+              });
+            });
+          });
+          current.listen(endpoint.requestedPort, endpoint.host, () => {
+            endpoint.port = current.address().port;
+            resolveStart();
+          });
+        });
+        opened.push(serverForEndpoint);
       }
       configurations = normalized.map(endpoint => ({ id: endpoint.id, host: endpoint.host, requestedPort: endpoint.requestedPort, port: endpoint.requestedPort, configuredPairingCode: endpoint.configuredPairingCode }));
       endpoints = normalized;
       servers = opened;
       address = servers[0]?.address();
       pairing = endpoints[0]?.pairing;
+      persisted = { enabled: true, endpoints: configurations };
+      void persist(true);
       return status();
     } catch (error) {
       await Promise.all(opened.map(current => new Promise(resolveStop => current.close(resolveStop))));
@@ -629,11 +688,21 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     revoke();
     ring.length = 0;
     rates.clear();
+    persisted = { ...persisted, enabled: false };
+    void persist(false);
     const current = servers;
     servers = [];
     endpoints = [];
     address = undefined;
     await Promise.all(current.map(item => new Promise(resolveStop => { item.close(resolveStop); item.closeAllConnections(); })));
   };
-  return { start, stop, status, publish, rotatePairing, revoke };
+  const restore = async () => {
+    persisted = readLanConfig(configPath);
+    if (servers.some(item => item.listening)) return status();
+    // Preserve the historical first-run behavior, while an explicit stop remains
+    // disabled on subsequent launches through the persisted preference.
+    if (!persisted.enabled && persisted.configured) return status();
+    return start({ endpoints: persisted.endpoints.length ? persisted.endpoints : [{ host: defaultLanHost(), port: DEFAULT_LAN_PORT }] });
+  };
+  return { start, stop, status, publish, rotatePairing, revoke, restore };
 }

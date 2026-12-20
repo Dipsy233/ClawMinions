@@ -1,7 +1,59 @@
 import { useEffect, useRef, useState } from 'react';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import brandFlagUrl from '../assets/brand-flag.png';
 import { normalizeAddress, parsePairingQueryParams } from '../lib/transport';
 import { Icon } from './Icons';
+
+interface BarcodeScannerPlugin {
+  requestPermissions?: () => Promise<{ camera?: 'granted' | 'denied' | 'prompt' }>;
+  scan: (options?: { formats?: string[] }) => Promise<{ barcodes?: Array<{ rawValue?: string; displayValue?: string }> }>;
+}
+
+// Optional on purpose: Android builds without a barcode plugin still retain manual pairing
+// and the image fallback below. A plugin can be added later without changing this screen.
+const barcodeScanner = registerPlugin<BarcodeScannerPlugin>('BarcodeScanner');
+
+async function scanWithNativePlugin(): Promise<string> {
+  if (!Capacitor.isNativePlatform()) throw new Error('native scanner unavailable');
+  try {
+    await barcodeScanner.requestPermissions?.();
+    const result = await barcodeScanner.scan({ formats: ['QR_CODE'] });
+    const value = result.barcodes?.find(barcode => barcode.rawValue || barcode.displayValue);
+    if (!value) throw new Error('未读取到二维码内容');
+    return value.rawValue || value.displayValue || '';
+  } catch (reason) {
+    const message = reason instanceof Error ? reason.message : String(reason);
+    if (/not implemented|unavailable|plugin|找不到/i.test(message)) throw new Error('native scanner unavailable');
+    throw reason;
+  }
+}
+
+async function readQrImage(file: File): Promise<string> {
+  const Detector = (globalThis as typeof globalThis & {
+    BarcodeDetector?: new (options?: { formats?: string[] }) => { detect: (source: ImageBitmap | HTMLImageElement) => Promise<Array<{ rawValue?: string }>> };
+  }).BarcodeDetector;
+  if (!Detector) throw new Error('当前设备未提供二维码识别能力，请安装扫码插件或手动输入');
+  const bitmap = await createImageBitmap(file);
+  try {
+    const codes = await new Detector({ formats: ['qr_code'] }).detect(bitmap);
+    const value = codes.find(code => code.rawValue)?.rawValue;
+    if (!value) throw new Error('图片中没有识别到二维码');
+    return value;
+  } finally {
+    bitmap.close();
+  }
+}
+
+function parseScannedValue(value: string, fallbackAddress: string) {
+  try {
+    const url = new URL(value.trim());
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('二维码不是有效的连接链接');
+    return parsePairingQueryParams(url.search, url.origin, fallbackAddress);
+  } catch {
+    // Also accept a QR payload containing only a query string (useful for older desktop builds).
+    return parsePairingQueryParams(value.trim().startsWith('?') ? value.trim() : `?${value.trim()}`, '', fallbackAddress);
+  }
+}
 
 export { parsePairingQueryParams };
 
@@ -10,6 +62,7 @@ export interface ConnectScreenProps {
   connecting: boolean;
   externalError?: string | null;
   onConnect: (address: string, code: string) => Promise<void>;
+  onScanQr?: (address: string, code: string) => void;
 }
 
 export function ConnectScreen({
@@ -17,6 +70,7 @@ export function ConnectScreen({
   connecting,
   externalError,
   onConnect,
+  onScanQr,
 }: ConnectScreenProps) {
   const [parsedQr] = useState(() =>
     parsePairingQueryParams(
@@ -29,7 +83,10 @@ export function ConnectScreen({
   const [code, setCode] = useState(() => parsedQr.code);
   const [error, setError] = useState('');
   const [codeFocused, setCodeFocused] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanError, setScanError] = useState('');
   const codeInputRef = useRef<HTMLInputElement>(null);
+  const imageInputRef = useRef<HTMLInputElement>(null);
   const submitBtnRef = useRef<HTMLButtonElement>(null);
 
   const digits = code.replace(/\D/g, '').slice(0, 4);
@@ -76,7 +133,52 @@ export function ConnectScreen({
     }
   }
 
-  const displayError = error || externalError || '';
+  const displayError = error || externalError || scanError || '';
+
+  async function handleScan() {
+    setScanError('');
+    setScanning(true);
+    try {
+      let value: string;
+      try {
+        value = await scanWithNativePlugin();
+      } catch (reason) {
+        if (!(reason instanceof Error) || reason.message !== 'native scanner unavailable') throw reason;
+        imageInputRef.current?.click();
+        return;
+      }
+      const parsed = parseScannedValue(value, initialAddress);
+      if (!parsed.fromQr || !parsed.address || parsed.code.length !== 4) {
+        throw new Error('二维码缺少电脑地址或 4 位配对码');
+      }
+      setAddress(parsed.address);
+      setCode(parsed.code);
+      onScanQr?.(parsed.address, parsed.code);
+      submitBtnRef.current?.focus();
+    } catch (reason) {
+      setScanError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function handleImageSelected(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) { setScanning(false); return; }
+    try {
+      const parsed = parseScannedValue(await readQrImage(file), initialAddress);
+      if (!parsed.fromQr || !parsed.address || parsed.code.length !== 4) throw new Error('二维码缺少电脑地址或 4 位配对码');
+      setAddress(parsed.address);
+      setCode(parsed.code);
+      onScanQr?.(parsed.address, parsed.code);
+      submitBtnRef.current?.focus();
+    } catch (reason) {
+      setScanError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setScanning(false);
+    }
+  }
 
   return (
     <div className="connect-page">
@@ -127,6 +229,14 @@ export function ConnectScreen({
               )}
             </div>
             <p className="field-sub">在电脑端顶部点击「手机连接」扫码或查看地址与端口</p>
+            <div className="scan-actions">
+              <button type="button" className="btn-secondary scan-button" disabled={connecting || scanning} onClick={() => void handleScan()}>
+                <Icon name="image" className="ico-xs" />
+                {scanning ? '正在识别二维码…' : '扫描电脑二维码'}
+              </button>
+              <input ref={imageInputRef} className="visually-hidden" type="file" accept="image/*" capture="environment" onChange={event => void handleImageSelected(event)} />
+              <small>无扫码插件时可选择二维码截图识别，或继续手动输入</small>
+            </div>
           </div>
 
           <div className="field-block">

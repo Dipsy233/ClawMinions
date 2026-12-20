@@ -4,6 +4,8 @@ import { Icon } from '../Icons';
 
 export interface CompactSettingsPanelProps {
   connected: boolean;
+  /** Workspace identity, used to reload layered project settings after a workspace switch. */
+  scopeKey?: string;
   onLoad: () => Promise<CompactSettings>;
   onSave: (scope: 'global' | 'project', value: Partial<CompactConfig>) => Promise<CompactSettings>;
   onBack: () => void;
@@ -17,6 +19,7 @@ const COMPACT_DEFAULTS: CompactConfig = {
 
 export function CompactSettingsPanel({
   connected,
+  scopeKey = '',
   onLoad,
   onSave,
   onBack,
@@ -49,7 +52,7 @@ export function CompactSettingsPanel({
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [connected, onLoad]);
+  }, [connected, scopeKey, onLoad]);
 
   const isProject = scope === 'project';
   const sameFile = Boolean(data?.projectFile && data.projectFile === data.globalFile);

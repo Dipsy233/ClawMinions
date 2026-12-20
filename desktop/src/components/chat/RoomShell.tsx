@@ -18,6 +18,8 @@ export interface RoomShellProps {
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   tracesEnabled: boolean;
   onToggleTraces: () => void;
+  systemEnabled: boolean;
+  onToggleSystem: () => void;
   profileExpanded: boolean;
   onToggleProfile: () => void;
   overviewExpanded: boolean;
@@ -61,7 +63,7 @@ export function RoomShell(props: RoomShellProps) {
   const {
     data, inbox, group, status, hasActivity, disconnected,
     searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
-    tracesEnabled, onToggleTraces, profileExpanded, onToggleProfile, overviewExpanded, onToggleOverview,
+    tracesEnabled, onToggleTraces, systemEnabled, onToggleSystem, profileExpanded, onToggleProfile, overviewExpanded, onToggleOverview,
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter,
     pairFilter, pairFilterLabel, onClearPairFilter,
     onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
@@ -196,6 +198,7 @@ export function RoomShell(props: RoomShellProps) {
           {members.length > 1 && <button className={`pane-tool-btn ${overviewExpanded ? 'on' : ''}`} aria-expanded={overviewExpanded} title="团队概览" onClick={onToggleOverview}><Icon name="group" /><span>团队</span></button>}
           {profile && <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`} title="成员资料" aria-expanded={profileExpanded} onClick={onToggleProfile}><Icon name="user" /><span>资料</span></button>}
           {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
+          <button type="button" className={`pane-tool-btn ${!systemEnabled ? 'on' : ''}`} title={systemEnabled ? '屏蔽错误与警告' : '显示错误与警告'} aria-pressed={!systemEnabled} onClick={onToggleSystem}><Icon name={systemEnabled ? 'volume' : 'volumeOff'} /><span>{systemEnabled ? '警告' : '已屏蔽'}</span></button>
           <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => (searchOpen ? onCloseSearch() : onOpenSearch())}><Icon name="search" /></button>
         </div>
       </div>
@@ -209,11 +212,6 @@ export function RoomShell(props: RoomShellProps) {
             <button type="button" className="focus-file-chip" onClick={data.onOpenFirstFile} title="打开最新变更文件差异">
               <Icon name="file" className="ico-xs" />
               <span>{data.touchedFileCount} 个变更文件</span>
-            </button>
-          )}
-          {members.length > 1 && (
-            <button type="button" className="focus-action is-subtle" onClick={onToggleOverview}>
-              {overviewExpanded ? '收起拓扑' : '团队态势'}
             </button>
           )}
           {data.statusAction}
@@ -233,7 +231,7 @@ export function RoomShell(props: RoomShellProps) {
                 : Object.entries(counts).map(([label, count]) => `${count} ${label}`).join(' · ')}
             </span>
           </div>
-          <div className="overview-members">
+          <div className="overview-members" role="tree" aria-label="团队成员树">
             {members.map((m) => {
               const depth = m.depth ?? 0;
               const sleepTag = m.zeroTokSleeping ? '0 tok 休眠' : (labels[m.state] ?? m.state);
@@ -250,9 +248,13 @@ export function RoomShell(props: RoomShellProps) {
                   className={m.retired ? 'gone' : ''}
                   style={depth > 0 ? { paddingLeft: `${12 + Math.min(depth, 3) * 14}px` } : undefined}
                   onClick={() => onSelectRoom(m.room)}
+                  role="treeitem"
+                  aria-level={depth + 1}
+                  aria-label={`${m.name} · ${sleepTag}`}
                 >
                   <strong>
-                    {depth > 0 && <span className="overview-tree-branch" aria-hidden="true" style={{ color: 'var(--dim)', marginRight: 4 }}>└</span>}
+                    {depth > 0 && <span className="overview-tree-branch" aria-hidden="true">└</span>}
+                    <span className="overview-avatar" aria-hidden="true">{m.name.trim().slice(0, 1) || '?'}</span>
                     <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />
                     {m.name}
                     {m.roleBadge && <span className="chat-role-badge">{m.roleBadge}</span>}

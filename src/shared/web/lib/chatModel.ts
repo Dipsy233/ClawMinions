@@ -26,6 +26,8 @@ export interface RoomFeedOptions {
   memberFilter?: string;
   /** Optional peer-pair spotlight filter (`[memberA, memberB]`) in team chat. */
   pairFilter?: [string, string] | null;
+  /** Hide system/error/warning entries from the conversation feed. */
+  showSystem?: boolean;
   searchQuery?: string;
 }
 
@@ -534,11 +536,11 @@ export function buildRoomFeed(
   room: string,
   options: RoomFeedOptions = {},
 ): FeedEntry[] {
-  const { showTraces = true, memberFilter = '', pairFilter = null, searchQuery = '', typeFilter = '' } = options;
+  const { showTraces = true, showSystem = true, memberFilter = '', pairFilter = null, searchQuery = '', typeFilter = '' } = options;
   const rId = rootId(view);
   const needle = searchQuery.trim().toLowerCase();
   const index = syncHistoryIndex(view);
-  const cacheKey = JSON.stringify([room, showTraces, memberFilter, pairFilter, typeFilter]);
+  const cacheKey = JSON.stringify([room, showTraces, showSystem, memberFilter, pairFilter, typeFilter]);
   const cached = !needle ? index.feeds.get(cacheKey) : undefined;
   if (cached?.version === index.version) return cached.entries;
   const deduped = getDedupedViewItems(view);
@@ -555,6 +557,7 @@ export function buildRoomFeed(
     if (hiddenSends.has(item.seq)) continue;
     if (!itemBelongsToRoom(item, room, rId)) continue;
     if (typeFilter && messageCategory(item.kind) !== typeFilter) continue;
+    if (!showSystem && (item.kind === 'sys' || item.kind === 'warn' || item.kind === 'err')) continue;
     if (!showTraces && (item.kind === 'think' || item.kind === 'act')) continue;
     if (memberFilter && !itemMatchesMemberFilter(item, memberFilter)) continue;
     if (pairFilter && !itemMatchesPairFilter(item, pairFilter)) continue;

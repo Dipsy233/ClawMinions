@@ -657,8 +657,7 @@ async function boot() {
     const desktopMedia = createDesktopMediaServer();
     const buildSnapshot = async () => bridge.getSnapshotPayload();
 
-    // Emit initial ready frame (already loaded from initial workspace worker)
-    emitFrame({ type: 'ready', payload: initialReadyPayload });
+    // LAN restore completes before advertising readiness so clients see a stable endpoint.
     let closed = false;
     void listGitChangedFiles(bridge.workspace)
       .then((gitFiles) => {
@@ -673,7 +672,7 @@ async function boot() {
       })
       .catch(() => {});
 
-    await new Promise((resolveHost) => {
+    await new Promise(async (resolveHost) => {
       const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
       const finish = () => {
         if (closed) return;
@@ -757,29 +756,29 @@ async function boot() {
         dispatch: dispatchLanRpc,
       });
 
-      // The LAN gateway belongs to the long-lived Host. Start it once on boot so
-      // paired mobile clients survive workspace switches and can query all registered workspaces.
-      void lan.start().then(() => {
-        rl.on('line', async (line) => {
-          const trimmed = line.trim();
-          if (!trimmed) return;
-          let msg;
-          try {
-            msg = JSON.parse(trimmed);
-          } catch (err) {
-            emitFrame({ type: 'bridge_error', error: `Invalid JSON request: ${err instanceof Error ? err.message : String(err)}` });
-            return;
-          }
-          if (msg.method === 'shutdown') {
-            emitFrame({ type: 'response', id: msg.id, ok: true, result: { ok: true } });
-            finish();
-            return;
-          }
-          void handleRpc(msg, false);
-        });
-      }).catch((error) => {
-        emitFrame({ type: 'bridge_error', error: `LAN 服务启动失败：${error instanceof Error ? error.message : String(error)}` });
-        finish();
+      // LAN restores the persisted global preference before the bridge becomes ready.
+      try {
+        await lan.restore();
+      } catch (error) {
+        emitFrame({ type: 'bridge_error', error: `LAN 服务恢复失败：${error instanceof Error ? error.message : String(error)}` });
+      }
+      emitFrame({ type: 'ready', payload: initialReadyPayload });
+      rl.on('line', async (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let msg;
+        try {
+          msg = JSON.parse(trimmed);
+        } catch (err) {
+          emitFrame({ type: 'bridge_error', error: `Invalid JSON request: ${err instanceof Error ? err.message : String(err)}` });
+          return;
+        }
+        if (msg.method === 'shutdown') {
+          emitFrame({ type: 'response', id: msg.id, ok: true, result: { ok: true } });
+          finish();
+          return;
+        }
+        void handleRpc(msg, false);
       });
     });
   };

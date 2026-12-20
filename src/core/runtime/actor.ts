@@ -48,7 +48,7 @@ export type Actor = {
 export const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
 
 export const DEFAULT_RUNTIME_LIMITS: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
-  maxMinions: 0, maxConcurrent: 4, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
+  maxMinions: 0, maxConcurrent: 5, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
 };
 
 /** Statuses that still count as active work when a waiter checks whether its targets settled. */

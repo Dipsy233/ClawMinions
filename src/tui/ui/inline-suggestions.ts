@@ -120,7 +120,7 @@ function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionCont
   if (cmdName === 'budget' && src?.getLimitsConfig) {
     const cfg = src.getLimitsConfig();
     const curTokens = cfg.limits?.maxTokens ?? 0;
-    const curConc = cfg.limits?.maxConcurrent ?? 4;
+    const curConc = cfg.limits?.maxConcurrent ?? 5;
     const curSnap = cfg.snapshot ?? 'noop';
     return [
       { value: '0', label: skin.words.lang === 'zh' ? '不限 Token（默认）' : 'Unlimited tokens (default)', current: curTokens === 0 },

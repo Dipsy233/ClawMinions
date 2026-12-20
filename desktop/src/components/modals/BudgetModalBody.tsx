@@ -40,7 +40,7 @@ export function BudgetModalBody({
   onSaved,
 }: BudgetModalBodyProps) {
   const [maxTokensStr, setMaxTokensStr] = useState(String(limits.limits?.maxTokens ?? 0));
-  const [maxConcurrentStr, setMaxConcurrentStr] = useState(String(limits.limits?.maxConcurrent ?? 4));
+  const [maxConcurrentStr, setMaxConcurrentStr] = useState(String(limits.limits?.maxConcurrent ?? 5));
   const [maxMinionsStr, setMaxMinionsStr] = useState(String(limits.limits?.maxMinions ?? 0));
   const [maxStepsStr, setMaxStepsStr] = useState(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
   const [maxTurnsStr, setMaxTurnsStr] = useState(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
@@ -60,7 +60,7 @@ export function BudgetModalBody({
 
   useEffect(() => {
     setMaxTokensStr(String(limits.limits?.maxTokens ?? 0));
-    setMaxConcurrentStr(String(limits.limits?.maxConcurrent ?? 4));
+    setMaxConcurrentStr(String(limits.limits?.maxConcurrent ?? 5));
     setMaxMinionsStr(String(limits.limits?.maxMinions ?? 0));
     setMaxStepsStr(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
     setMaxTurnsStr(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
@@ -73,7 +73,7 @@ export function BudgetModalBody({
 
   const budgetDirty =
     maxTokensStr !== String(limits.limits?.maxTokens ?? 0) ||
-    maxConcurrentStr !== String(limits.limits?.maxConcurrent ?? 4) ||
+    maxConcurrentStr !== String(limits.limits?.maxConcurrent ?? 5) ||
     maxMinionsStr !== String(limits.limits?.maxMinions ?? 0) ||
     maxStepsStr !== String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps) ||
     maxTurnsStr !== String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns) ||
@@ -103,7 +103,7 @@ export function BudgetModalBody({
     setError('');
     try {
       const maxTokens = Math.max(0, Math.floor(Number(maxTokensStr) || 0));
-      const maxConcurrent = Math.max(1, Math.floor(Number(maxConcurrentStr) || 4));
+      const maxConcurrent = Math.max(1, Math.floor(Number(maxConcurrentStr) || 5));
       const maxMinions = Math.max(0, Math.floor(Number(maxMinionsStr) || 0));
       const maxSteps = Math.max(0, Math.floor(Number(maxStepsStr) || 0));
       const maxTurns = Math.max(0, Math.floor(Number(maxTurnsStr) || 0));

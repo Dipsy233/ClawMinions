@@ -8,7 +8,7 @@ import type { ClawLimitsConfig } from './types.js';
 export const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
   limits: {
     maxMinions: 0,
-    maxConcurrent: 4,
+    maxConcurrent: 5,
     maxTurns: 0,
     maxTokens: 0,
     warnTokens: 0,
@@ -32,7 +32,7 @@ export const EXAMPLE_LIMITS_TEXT = `{
   // Scale & cost caps: 0 = unlimited (default) so large tasks never cut off mid-flight; set positive integers when needed
   "limits": {
     "maxMinions": 0,
-    "maxConcurrent": 4,
+    "maxConcurrent": 5,
     "maxTurns": 0,
     "maxTokens": 0,
     "warnTokens": 0,

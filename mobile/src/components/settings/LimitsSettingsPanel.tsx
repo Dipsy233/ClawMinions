@@ -4,6 +4,8 @@ import { Icon } from '../Icons';
 
 export interface LimitsSettingsPanelProps {
   connected: boolean;
+  /** Stable workspace identity; changing sessions in the same workspace must not reset drafts. */
+  scopeKey?: string;
   limits: LimitsConfig;
   onRefresh: () => Promise<LimitsConfig>;
   onSave: (patch: LimitsConfig, persist: boolean) => Promise<LimitsConfig>;
@@ -28,6 +30,7 @@ const msToSec = (ms: number | undefined, fallbackSec: number): number =>
 
 export function LimitsSettingsPanel({
   connected,
+  scopeKey = '',
   limits,
   onRefresh,
   onSave,
@@ -75,7 +78,7 @@ export function LimitsSettingsPanel({
       .catch(err => { if (alive) setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [connected, onRefresh]);
+  }, [connected, scopeKey, onRefresh]);
 
   function resetDefaults() {
     setMaxConcurrent(String(RETRY_DEFAULTS.maxConcurrent));

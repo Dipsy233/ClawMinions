@@ -4,6 +4,8 @@ import { Icon } from '../Icons';
 
 export interface ResourcesSettingsPanelProps {
   connected: boolean;
+  /** Reload project-scoped resources when the active workspace changes. */
+  scopeKey?: string;
   resources: ResourceStatusSummary | null;
   onRefresh: () => Promise<ResourceStatusSummary | null>;
   onToggle: (kind: 'plugin' | 'mcp' | 'skill', id: string) => Promise<unknown>;
@@ -13,6 +15,7 @@ export interface ResourcesSettingsPanelProps {
 
 export function ResourcesSettingsPanel({
   connected,
+  scopeKey = '',
   resources,
   onRefresh,
   onToggle,
@@ -33,7 +36,7 @@ export function ResourcesSettingsPanel({
       .catch(err => { if (alive) setError(err instanceof Error ? err.message : String(err)); })
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [connected, onRefresh]);
+  }, [connected, scopeKey, onRefresh]);
 
   async function handleToggle(kind: 'plugin' | 'mcp' | 'skill', id: string) {
     if (!connected || togglingKey || reloading) return;
