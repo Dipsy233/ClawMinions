@@ -12,16 +12,39 @@ const PASTE_END = '\x1b[201~';
 export class KeyParser {
   private pasting = false;
   private pasteBuf = '';
+  private pending = '';
+  private escapeTimer?: NodeJS.Timeout;
+
+  /** A lone ESC can also be the first byte of a terminal sequence. */
+  dispatch(chunk: string, emit: (events: KeyEvent[]) => void): void {
+    clearTimeout(this.escapeTimer);
+    const events = this.feed(chunk);
+    if (!this.pasting && this.pending === '\x1b') {
+      this.escapeTimer = setTimeout(() => {
+        this.pending = '';
+        emit([{ kind: 'escape' }]);
+      }, 30);
+    }
+    if (events.length) emit(events);
+  }
+
+  dispose(): void {
+    clearTimeout(this.escapeTimer);
+  }
 
   feed(chunk: string): KeyEvent[] {
     const events: KeyEvent[] = [];
-    let rest = chunk;
+    let rest = this.pending + chunk;
+    this.pending = '';
 
     while (rest.length > 0) {
       if (this.pasting) {
         const endIdx = rest.indexOf(PASTE_END);
         if (endIdx < 0) {
-          this.pasteBuf += rest;
+          // Retain only a possible split terminator, not the entire paste.
+          const esc = rest.lastIndexOf('\x1b');
+          if (esc >= 0 && PASTE_END.startsWith(rest.slice(esc))) this.pending = rest.slice(esc);
+          this.pasteBuf += rest.slice(0, rest.length - this.pending.length);
           break;
         }
         this.pasteBuf += rest.slice(0, endIdx);
@@ -45,7 +68,9 @@ export class KeyParser {
         continue;
       }
 
-      events.push(...this.parseNormal(rest));
+      // Incomplete CSI (including paste start), SS3, or Alt-key prefix.
+      this.pending = rest.match(/\x1b(?:\[[0-9;?]*|O)?$/)?.[0] ?? '';
+      events.push(...this.parseNormal(rest.slice(0, rest.length - this.pending.length)));
       break;
     }
 

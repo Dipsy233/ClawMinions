@@ -7,6 +7,7 @@
 ## 1. 核心机制
 
 - **统一成员模型**：所有成员均为同一种 `Minion` 实体（状态：`idle`/`queued`/`running`/`waiting`/`failed`/`retired`），不按名称赋予特权。
+- **成员快照**：`list()` 与 `get(id)` 默认返回含历史的独立副本。组织工具查询传 `{ includeHistory: false }`，跳过历史与压缩状态的深拷贝（`history` 为空数组，不含 `compact`），不改变运行与持久化数据。
 - **`Runtime` 生命周期**：
   - `start(spec, options?)`：仅可调一次；验证 `spec`（含可选 `validModels`）、展开 `bundle:<name>`、创建 `root`（`parentId: null`）、连通 `"user"` 并投递 `initialMessage`（或默认开场消息；`options.attachments` 可附带惰性 `AttachmentRef[]` 元数据信封，绝不存储或传输 base64）。
   - `run()`：single-flight 驱动循环；仅在邮箱有消息时按 `maxConcurrent` 并发唤醒成员，同成员绝不重入，无消息即 `idle`。

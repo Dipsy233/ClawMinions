@@ -114,8 +114,9 @@ export function createOrgCapabilities(
     ...(readOnly ? { readOnly: true } : {}),
     execute,
   });
-  const handleFormatter = (ctx: CapabilityContext): ((id: string) => string) => {
-    const names = new Map(ctx.runtime.list().map(m => [m.id, m.name]));
+  const metadataOnly = { includeHistory: false };
+  const handleFormatter = (ctx: CapabilityContext, members = ctx.runtime.list(metadataOnly)): ((id: string) => string) => {
+    const names = new Map(members.map(m => [m.id, m.name]));
     return (id: string) => (id === 'user' || id === 'system' ? id : (names.get(id) ?? id));
   };
   const pickMemberRef = (args: JsonObject, primary: string, legacy: string): string => {
@@ -127,12 +128,13 @@ export function createOrgCapabilities(
   };
   const org = [
     tool('members', 'list', 'List team members (compact summary; pass member name for full spec).', schema({ member: text, id: text }), async (args, ctx) => {
-      const formatActor = handleFormatter(ctx);
+      const members = ctx.runtime.list(metadataOnly);
+      const formatActor = handleFormatter(ctx, members);
       const ref = (typeof args.member === 'string' && args.member.trim())
         ? args.member.trim()
         : (typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined);
       if (ref) {
-        const { history: _history, compact: _compact, ...member } = ctx.runtime.get(ref);
+        const { history: _history, compact: _compact, ...member } = ctx.runtime.get(ref, metadataOnly);
         const canSeeError = member.id === ctx.minionId || member.parentId === ctx.minionId;
         const { lastError, ...rest } = member;
         return {
@@ -142,7 +144,7 @@ export function createOrgCapabilities(
           ...(lastError ? (canSeeError ? { lastError: clip(lastError, 300) } : { needsAttention: true }) : {}),
         };
       }
-      return ctx.runtime.list().map(m => compactMember(m, { formatActor, viewerId: ctx.minionId }));
+      return members.map(m => compactMember(m, { formatActor, viewerId: ctx.minionId }));
     }, true),
     tool('spawn', 'spawn', 'Spawn one minion (auto-links manager and waitFor peers).', spawnSchema, async (args, ctx) => {
       string(args, 'name'); string(args, 'instructions'); string(args, 'model');
@@ -220,7 +222,7 @@ export function createOrgCapabilities(
       const { addCapabilities, addWritablePaths, addContacts, ...basePatch } = cleanedPatch;
       const hasNonEmpty = (v: unknown): boolean => v !== undefined && !(Array.isArray(v) && v.length === 0);
       const needsExisting = hasNonEmpty(addCapabilities) || hasNonEmpty(addWritablePaths) || hasNonEmpty(addContacts);
-      const existing = needsExisting ? ctx.runtime.get(targetId) : undefined;
+      const existing = needsExisting ? ctx.runtime.get(targetId, metadataOnly) : undefined;
 
       if (hasNonEmpty(addCapabilities)) {
         if (basePatch.capabilities !== undefined) throw new Error('specify either capabilities or addCapabilities, not both');
@@ -284,7 +286,7 @@ export function createOrgCapabilities(
       };
     }),
     tool('connect', 'connect', 'Connect two live members (or a managed member and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('send', 'send', 'Send a message (with optional image attachments) to connected peer(s) or "user" (set yield:true to sleep immediately).', schema({
+    tool('send', 'send', 'Send a message with optional images to connected peers or "user".', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
       content: text,
       attachments: {
@@ -292,7 +294,7 @@ export function createOrgCapabilities(
         items: text,
         description: 'Optional relative workspace image paths or attachment://<sha256>.<ext> URIs to attach by reference.',
       },
-      yield: { type: 'boolean', description: 'If true, sleep immediately at 0 tokens after sending.' },
+      yield: { type: 'boolean', description: 'Sleep after sending. Defaults to true if a recipient is waiting for you; set false to continue.' },
     }, ['to', 'content']), async (args, ctx) => {
       const content = string(args, 'content');
       const targets: string[] = [];
@@ -344,7 +346,7 @@ export function createOrgCapabilities(
       for (const toId of targets) {
         let before: string | undefined;
         if (toId !== 'user') {
-          try { before = ctx.runtime.get(toId).status; } catch { /* sendMany performs the authoritative validation */ }
+          try { before = ctx.runtime.get(toId, metadataOnly).status; } catch { /* sendMany performs the authoritative validation */ }
         }
         statuses[toId] = toId === 'user'
           ? 'user'
@@ -415,10 +417,10 @@ export function createOrgCapabilities(
         }
       }
       // Validate every argument and the management boundary before changing the workspace.
-      const member = ctx.runtime.get(target);
+      const member = ctx.runtime.get(target, metadataOnly);
       let ancestor = member;
       const visited = new Set<string>();
-      while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId); }
+      while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId, metadataOnly); }
       if (ancestor.id !== ctx.minionId) throw new Error('Cannot reset unrelated minion history');
       if (!restorePaths && scope === 'target') {
         restorePaths = tracker?.touchedFiles(member.id) ?? [];

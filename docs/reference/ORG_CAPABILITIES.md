@@ -17,13 +17,13 @@
 
 | 工具 | 关键参数 | 行为与约束 |
 | :--- | :--- | :--- |
-| `members` | `id?` | `readOnly`；无 `id` 返回紧凑名单（不含 `instructions`/`history`）；传 `id`/唯一名返回成员完整 spec（不含 `history`） |
+| `members` | `member?`（兼容 `id`） | `readOnly`；无参数返回紧凑名单（不含 `instructions`/`history`）；传成员唯一名或 ID 返回完整 spec（不含 `history`/`compact`） |
 | `spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, stepBack?` | 单人建队；能力必须由操作方以 `delegable: true` 持有；默认连向 `manager`（缺省操作方）及 `waitFor`；`start:"standby"` 0-Token 待命；`stepBack:true` 建后即休眠 |
 | `spawn_team` | `brief?, sharedCapabilities?, seedFiles?, members[], linkPeers?, stepBack?` | 原子批量建队；`brief` 注入全员静态系统提示词首部；`sharedCapabilities` 授予共用不可转授工具（成员可省略 `capabilities`）；`linkPeers` 默认 `true`；成员可前向互指；仅 `stepBack` 不自动分享 `"user"` 联系权（须在 `contacts` 显式写 `"user"`） |
 | `configure` | `targetId, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（不可与对应全量非空字段混传）；`contacts` 保留直属上下级与活跃等待边；支持独立切换 `waitMode` |
 | `retire` | `targetId, recursive?` | 仅限自己或后代；默认裁撤本人，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
 | `connect` | `leftId, rightId` | 须管理至少一端（连 `"user"` 须自身已连通 `"user"`）；建立双向信箱连接 |
-| `send` | `to, content, attachments?, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`；若成员正在等待自己的队友，默认自动 `yield` 休眠，等待者会在发送者真正结束当前 wake 后结算（可传 `yield:false` 关闭） |
+| `send` | `to, content, attachments?, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`；若任一收件人正在等待发送者，发送者默认自动 `yield` 休眠，等待者会在发送者真正结束当前 wake 后结算（可传 `yield:false` 关闭） |
 | `wait` | `minionIds?, mode?` | 缺省等待未落定或有未读回复的直接子成员；`mode:"all"`（默认）或 `"any"`；自动透传末轮回复与 `touchedFiles`，按调用者去重 |
 | `activate_tools` | `bundle?, names?` | 激活已持有的 `deferred: true` 能力，使其从下一步进入模型 Schema |
 | `snapshot` / `diff` | `label?` / `snapshotId` | 仅挂载快照适配器时可用；`diff` 为 `readOnly`，返回路径级 `A/M/D` 摘要 |

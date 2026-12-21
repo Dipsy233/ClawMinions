@@ -516,6 +516,9 @@ export class WorkspaceAttachmentStore implements AttachmentResolver {
     let dataUrl = this.cacheGet(cacheKey);
     if (!dataUrl) {
       const loaded = await this.loadRefBytes(ref, options.signal);
+      if (loaded.sha256 !== ref.sha256) {
+        throw new Error(`Attachment changed since it was read: ${ref.uri}. Read it again to refresh the reference.`);
+      }
       dataUrl = `data:${loaded.mime};base64,${Buffer.from(loaded.bytes).toString('base64')}`;
       this.cacheSet(cacheKey, dataUrl);
     }

@@ -34,7 +34,7 @@
 | [`src/tui/`](../src/tui/index.ts)（29 文件） | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（`core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`），共 **256** 项测试：覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `tests/`：按 `src/` 分层组织（含 `core/`、`capabilities/`、`runtime/`、`frontend/`、`cli/`、`config/`），覆盖清单见 [TESTING.md](reference/TESTING.md)。
 - `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
@@ -57,4 +57,4 @@
 - **无内置浏览器 Web 控制面**：仅提供终端 TUI、独立 Tauri 桌面端与 `trace --html` 离线报告；不做远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
 - **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
-- **验证分级**：仓内 256 项单元测试（及 47 项桌面桥接、28 项移动端、27 项桌面 E2E）与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。
+- **验证分级**：仓内 [自动化测试](reference/TESTING.md)与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

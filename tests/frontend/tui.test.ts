@@ -25,6 +25,7 @@ import {
   renderInlineItem,
   type AvatarProvider,
 } from '../../src/tui/index.js';
+import { KeyParser, type KeyEvent } from '../../src/tui/term/keys.js';
 import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
 import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
 import { MockSource } from '../../src/tui/source/mock-source.js';
@@ -38,6 +39,55 @@ import { renderStatsPanel } from '../../src/tui/ui/stats-panel.js';
 import { renderExitReceipt } from '../../src/tui/ui/receipt.js';
 
 const execFileAsync = promisify(execFile);
+
+test('KeyParser keeps split CSI and bracketed paste sequences lossless across chunks', () => {
+  const keys = new KeyParser();
+  assert.deepEqual(keys.feed('\x1b'), []);
+  assert.deepEqual(keys.feed('[1'), []);
+  assert.deepEqual(keys.feed('~abc'), [{ kind: 'home' }, { kind: 'text', text: 'abc' }]);
+
+  const splitPaste = new KeyParser();
+  assert.deepEqual(splitPaste.feed('\x1b[2'), []);
+  assert.deepEqual(splitPaste.feed('00~line 1\r\nline 2\x1b[20'), []);
+  assert.deepEqual(splitPaste.feed('1~\rnext'), [{ kind: 'text', text: 'line 1\nline 2', pasted: true }, { kind: 'enter' }, { kind: 'text', text: 'next' }]);
+
+  const mixed = new KeyParser();
+  assert.deepEqual(mixed.feed('before\x1b[200~'), [{ kind: 'text', text: 'before' }]);
+  assert.deepEqual(mixed.feed('pasted\x1b[201~after'), [
+    { kind: 'text', text: 'pasted', pasted: true },
+    { kind: 'text', text: 'after' },
+  ]);
+});
+
+test('KeyParser dispatch delays trailing ESC but never fires during a paste or after exit', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const keys = new KeyParser();
+  const events: KeyEvent[] = [];
+  const input = (chunk: string) => keys.dispatch(chunk, batch => events.push(...batch));
+
+  input('abc\x1b');
+  assert.deepEqual(events.splice(0), [{ kind: 'text', text: 'abc' }]);
+  t.mock.timers.tick(30);
+  assert.deepEqual(events.splice(0), [{ kind: 'escape' }]);
+
+  input('\x1b');
+  input('O');
+  input('A');
+  t.mock.timers.tick(30);
+  assert.deepEqual(events.splice(0), [{ kind: 'up' }]);
+
+  input('\x1b[200~a\x1b');
+  t.mock.timers.tick(100);
+  input('[Ab\x1b');
+  t.mock.timers.tick(100);
+  input('[201~');
+  assert.deepEqual(events.splice(0), [{ kind: 'text', text: 'a\x1b[Ab', pasted: true }]);
+
+  input('\x1b');
+  keys.dispose();
+  t.mock.timers.tick(100);
+  assert.deepEqual(events, []);
+});
 
 test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kaomoji, and opens full user customization', async t => {
   assert.deepEqual(Object.keys(BUILTIN_THEMES), ['reef', 'pink', 'yellow', 'green']);
@@ -356,6 +406,7 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   };
 
   await until(() => store.getSnapshot().view.status === 'completed');
+  await type('discard this draft\x1b'); // trailing ESC must clear the inline editor
   await type('/he');
   assert.match(stripAnsi(stdout.data), /\/help/, 'typing "/" shows command suggestions');
   await type('\t\r');

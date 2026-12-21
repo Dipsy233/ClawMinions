@@ -309,8 +309,9 @@ export interface SpawnTeamOptions extends SpawnOptions {
 /** Capability plugins depend on this port, never the concrete runtime. */
 export interface RuntimePort {
   readonly rootId: string;
-  list(): Minion[];
-  get(id: string): Minion;
+  /** Metadata-only reads skip cloning history and compaction state; history is returned empty. */
+  list(options?: { includeHistory?: boolean }): Minion[];
+  get(id: string, options?: { includeHistory?: boolean }): Minion;
   spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion>;
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;

@@ -38,7 +38,6 @@ export class LanConnection {
   private controller: AbortController | null = null;
   private retry: ReturnType<typeof setTimeout> | null = null;
   private flushScheduler = new StreamFlushScheduler(40);
-  private resyncing = false;
   private client: LanTransport | null = null;
   private generation = 0;
   private attempt = 0;
@@ -109,20 +108,22 @@ export class LanConnection {
     }, delayMs);
   }
 
-  private handleFailure(generation: number, signal: AbortSignal, error: unknown, extra: Partial<ConnectionState> = {}) {
+  private handleFailure(generation: number, signal: AbortSignal, error: unknown) {
     if (generation !== this.generation || signal.aborted) return;
     const unauthorized = error instanceof LanError && error.code === 'UNAUTHORIZED';
+    // Retire this generation before listeners or buffered SSE callbacks can act on it.
+    this.cancel();
+    if (!unauthorized) {
+      this.retry = setTimeout(() => { void this.connect(); }, Math.min(1000 * 2 ** this.attempt++, 15000));
+    }
     this.publish({
       status: unauthorized ? 'unauthorized' : 'reconnecting',
       canControl: false,
       canSend: false,
       switchingSession: false,
-      ...extra,
+      loadingRuns: false,
       error: error instanceof Error ? error.message : String(error),
     });
-    if (!unauthorized) {
-      this.retry = setTimeout(() => { void this.connect(); }, Math.min(1000 * 2 ** this.attempt++, 15000));
-    }
   }
 
   pair = async (address: string, code: string, clientName?: string) => {
@@ -180,31 +181,18 @@ export class LanConnection {
         const ready = this.computeCanControl('connected');
         this.publish({ status: 'connected', canControl: ready, canSend: ready, switchingSession: false });
       },
-      onResyncRequired: ({ sequence, runId: resyncRunId, sessionKey: resyncSessionKey }) => {
+      onResyncRequired: ({ sequence, runId: requestedRun, sessionKey: requestedSession }) => {
         if (generation !== this.generation) return;
-        if (typeof sequence === 'number' && sequence > this.projection.sequence) this.projection.sequence = sequence;
-        const currentTarget = this.activeSessionTarget();
-        const incomingSessionKey = resyncSessionKey?.trim() || '';
-        const incomingRunId = resyncRunId?.trim() || '';
-        const target = incomingSessionKey || (this.state.activeSessionKey ? '' : incomingRunId) || currentTarget;
-        if (!target || this.resyncing) return;
-        const matchesCurrent = this.state.activeSessionKey
-          ? (incomingSessionKey ? incomingSessionKey === this.state.activeSessionKey : !incomingRunId || incomingRunId === this.state.activeRunId)
-          : target === this.state.activeRunId;
-        if (!matchesCurrent) return;
-        const snapshotId = this.state.activeSessionKey || target;
-        this.resyncing = true;
-        void client.runSnapshot(snapshotId, controller.signal)
-          .then((snap) => {
-            if (generation !== this.generation || this.activeSessionTarget() !== snapshotId) return;
-            applyRunSnapshotToState(this.projection, snap);
-            const ready = this.computeCanControl();
-            this.publish({ canControl: ready, canSend: ready });
-          })
-          .catch(() => { /* fallback: reconnect cycle will recover if needed */ })
-          .finally(() => {
-            this.resyncing = false;
-          });
+        if (requestedSession ? requestedSession !== sessionKey : requestedRun && requestedRun !== this.state.activeRunId) return;
+        // A gap replaces `synced`, even in standby. Rebuild the subscription from fresh
+        // metadata and snapshot rather than applying live frames over a pending snapshot.
+        this.projection.sequence = sequence;
+        if (this.attempt > 0) {
+          this.handleFailure(generation, controller.signal, new LanError('会话同步进度已过期，正在重试'));
+          return;
+        }
+        this.attempt++;
+        void this.connect();
       },
     }).catch(error => this.handleFailure(generation, controller.signal, error));
   }
@@ -257,13 +245,12 @@ export class LanConnection {
       this.publish({ loadingRuns: false, runsError: null });
       this.openStreamForCurrentRun(generation, client, controller, this.projection.sequence);
     } catch (error) {
-      this.handleFailure(generation, controller.signal, error, { loadingRuns: false });
+      this.handleFailure(generation, controller.signal, error);
     }
   };
 
   private cancel() {
     this.selecting = false;
-    this.resyncing = false;
     this.generation++;
     this.controller?.abort();
     this.controller = null;
@@ -372,15 +359,9 @@ export class LanConnection {
       this.publish({ switchingSession: false, canControl: true, canSend: true });
       this.openStreamForCurrentRun(generation, client, controller, this.projection.sequence);
     } catch (error) {
-      if (generation === this.generation) {
-        this.selecting = false;
-        this.publish({
-          switchingSession: false,
-          canControl: this.computeCanControl(),
-          canSend: this.computeCanControl(),
-          error: error instanceof Error ? error.message : String(error),
-        });
-      }
+      // The old SSE stream was closed before requesting the new snapshot. Recover
+      // the previous session through connect() instead of exposing a stale live view.
+      this.handleFailure(generation, controller.signal, error);
       throw error;
     }
   };

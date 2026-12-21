@@ -214,7 +214,8 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         }
         void refreshWorkspaceGroups(nextKnown);
       } catch (err) {
-        if (switchSeq !== workspaceSwitchSeqRef.current) return;
+        // Exit rejects pending RPCs too; never overwrite the disconnect banner with 'ready'.
+        if (switchSeq !== workspaceSwitchSeqRef.current || !bridgeSession.current.ready) return;
         const msg = err instanceof Error ? err.message : String(err);
         setBridgePhase({ kind: 'ready' });
         showToast(msg, true);
@@ -266,6 +267,8 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       bridgeSession.current.assertReady();
       // Stateless switch to empty draft canvas: never emit session_reset or disturb other running sessions.
       snapshotLoadSeqRef.current++;
+      // A superseded history load no longer owns the busy flag in its finally block.
+      setSwitchingSession(false);
       resetLiveView();
       syncRunSubscription(null, undefined, {
         sessionKey: null,
@@ -275,7 +278,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
     }
-  }, [activeWorkspaceKeyRef, bridgeSession, resetLiveView, showToast, snapshotLoadSeqRef, syncRunSubscription, tauriAvailable]);
+  }, [activeWorkspaceKeyRef, bridgeSession, resetLiveView, setSwitchingSession, showToast, snapshotLoadSeqRef, syncRunSubscription, tauriAvailable]);
 
   const handleResumeRun = useCallback(
     async (runIdOrDir: string, sessionKey?: string) => {

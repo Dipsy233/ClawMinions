@@ -20,10 +20,12 @@ export async function mockBridge(page: Page) {
       async invoke(cmd: string, args: any = {}) {
         if (cmd === 'plugin:event|listen') { const ids = listeners.get(args.event) ?? []; ids.push(args.handler); listeners.set(args.event, ids); return args.handler; }
         if (cmd === 'get_default_workspace') return 'C:/qa-workspace';
+        if (cmd === 'plugin:dialog|open') return w.__qa.pickedFolder ?? null;
         if (cmd === 'bridge_start') { setTimeout(ready, 5); return; }
         if (cmd !== 'bridge_send') return false;
         const { id, method, params } = args.message;
         w.__qa.calls.push({ method, params });
+        if (w.__qa.exitOnMethod === method) return emit('claw://exit', { closed: true });
         const respond = (result: unknown = { ok: true }) => frame({ type: 'response', id, ok: true, result });
         if (Object.prototype.hasOwnProperty.call(w.__qa.rpcResults, method)) {
           respond(w.__qa.rpcResults[method]);

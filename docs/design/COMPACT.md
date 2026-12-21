@@ -19,5 +19,5 @@
 ## 本地验证
 
 ```powershell
-npx tsx --test tests/runtime/compact.test.ts   # 10 项测试（含 256K 合成回放与四协议摘要限额）
+npx tsx --test tests/runtime/compact.test.ts   # 测试（含 256K 合成回放与四协议摘要限额）
 ```

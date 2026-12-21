@@ -6,8 +6,11 @@ export function useLanConnection() {
   const state = useSyncExternalStore(connection.subscribe, connection.getSnapshot, connection.getSnapshot);
   useEffect(() => {
     void connection.connect();
-    const resume = () => { if (document.visibilityState === 'visible' && connection.getSnapshot().status !== 'disconnected') void connection.connect(); };
-    const online = () => { if (connection.getSnapshot().status !== 'disconnected') void connection.connect(); };
+    const online = () => {
+      const { status } = connection.getSnapshot();
+      if (status === 'connected' || status === 'reconnecting') void connection.connect();
+    };
+    const resume = () => { if (document.visibilityState === 'visible') online(); };
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', online);
     return () => {

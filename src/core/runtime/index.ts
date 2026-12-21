@@ -158,8 +158,12 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     if (modelsChanged) this.changed();
   }
 
-  list(): Minion[] { return [...this.actors.values()].map(actor => this.view(actor)); }
-  get(id: string): Minion { return this.view(this.actor(id)); }
+  list(options?: { includeHistory?: boolean }): Minion[] {
+    return [...this.actors.values()].map(actor => this.view(actor, options?.includeHistory));
+  }
+  get(id: string, options?: { includeHistory?: boolean }): Minion {
+    return this.view(this.actor(id), options?.includeHistory);
+  }
 
   async start(spec: MinionSpec, options?: RuntimeStartOptions): Promise<Minion> {
     if (this.root) throw new Error('Runtime has already started');
@@ -220,31 +224,22 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.sendMany(fromId, [toId], content, metadata, options);
   }
 
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
-    const sender = this.authorize(fromId, 'send');
+  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
+    const sender = this.authorize(fromRef, 'send');
+    const fromId = sender.minion.id;
     if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
 
     // Resolve and validate every recipient before delivering any message. This keeps a
     // multi-recipient send from partially succeeding when a later target is invalid.
-    const resolvedTargets: string[] = [];
-    const seen = new Set<string>();
+    const resolvedTargets = new Set<string>();
     for (const toId of toIds) {
       if (typeof toId !== 'string' || !toId.trim()) throw new Error('Recipient must be a nonempty string');
-      if (toId === USER_CONTACT_ID) {
-        if (!this.mail.connected(fromId, USER_CONTACT_ID)) {
-          throw new Error(`Minion ${fromId} is not connected to "user".${this.formatContacts(fromId)}`);
-        }
-      } else {
-        const recipient = this.liveActor(toId);
-        if (!this.mail.connected(fromId, recipient.minion.id)) {
-          throw new Error(`Minions ${fromId} and ${recipient.minion.id} are not connected.${this.formatContacts(fromId)}`);
-        }
-      }
       const resolved = toId === USER_CONTACT_ID ? USER_CONTACT_ID : this.liveActor(toId).minion.id;
-      if (!seen.has(resolved)) {
-        seen.add(resolved);
-        resolvedTargets.push(resolved);
+      if (!this.mail.connected(fromId, resolved)) {
+        if (resolved === USER_CONTACT_ID) throw new Error(`Minion ${fromId} is not connected to "user".${this.formatContacts(fromId)}`);
+        throw new Error(`Minions ${fromId} and ${resolved} are not connected.${this.formatContacts(fromId)}`);
       }
+      resolvedTargets.add(resolved);
     }
 
     for (const resolvedTo of resolvedTargets) {
@@ -333,14 +328,15 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
 
   setGate(actorId: string, gate: AcceptanceGate | null): void {
     const actor = this.authorize(actorId, 'spawn');
-    this.assertCanOwnGate(actorId, actor);
-    this.applyGate(actorId, gate);
+    this.assertCanOwnGate(actor.minion.id, actor);
+    this.applyGate(actor.minion.id, gate);
     this.changed();
   }
 
-  askUser(actorId: string, question: string): void {
+  askUser(actorRef: string, question: string): void {
     if (this.phase !== 'running' && this.phase !== 'waiting') throw new Error(`Runtime is ${this.phase}`);
-    const asker = this.liveActor(actorId);
+    const asker = this.liveActor(actorRef);
+    const actorId = asker.minion.id;
     asker.controller?.signal.throwIfAborted();
     this.registry.require(asker.minion.capabilities, 'org.ask_user');
     if (this.phase === 'waiting' && this.askingActors.length > 0) {
@@ -388,8 +384,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.changed();
   }
 
-  complete(actorId: string, output: string): void {
-    this.authorize(actorId, 'org.complete');
+  complete(actorRef: string, output: string): void {
+    const actorId = this.authorize(actorRef, 'org.complete').minion.id;
     this.phase = 'completed';
     this.output = output;
     this.emit({ type: 'runtime.complete', minionId: actorId, data: { output } });
@@ -840,8 +836,13 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     if (actor.minion.status === 'retired') throw new Error(`Minion is retired: ${actor.minion.id}`);
     return actor;
   }
-  view(actor: Actor): Minion {
-    return structuredClone({ ...actor.minion, contacts: this.mail.contacts(actor.minion.id) });
+  view(actor: Actor, includeHistory = true): Minion {
+    const member = { ...actor.minion, contacts: this.mail.contacts(actor.minion.id) };
+    if (!includeHistory) {
+      member.history = [];
+      delete member.compact;
+    }
+    return structuredClone(member);
   }
   authorize(id: string, capability: string): Actor {
     this.assertRunning();

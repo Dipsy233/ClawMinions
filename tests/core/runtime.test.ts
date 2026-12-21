@@ -40,6 +40,35 @@ test('spawn/configure reject unheld and nondelegable capability amplification', 
   await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'send', delegable: true }] }));
 });
 
+test('wait normalizes caller names and commits reply receipts only after cycle validation', async () => {
+  const replies: Array<string | undefined> = [];
+  const runtime = new Runtime({ ...opts({ run: async ctx => {
+    if (ctx.minion.name === 'child') return { text: 'done' };
+    if (ctx.minion.name === 'reviewer') {
+      assert.throws(() => runtime.wait('reviewer', ['child', 'root']), /Cyclic waitFor/);
+      replies.push(runtime.wait('reviewer', ['child']).settled?.[0]?.reply);
+      replies.push(runtime.wait(ctx.minion.id, ['child']).settled?.[0]?.reply);
+      return { text: 'verified' };
+    }
+    if (!replies.length) {
+      replies.push(runtime.wait('root', ['child']).settled?.[0]?.reply);
+      runtime.send('root', 'reviewer', 'review');
+      runtime.wait('root', ['reviewer']);
+    } else runtime.send('root', 'user', 'verified');
+    return {};
+  } }), limits: { maxTurns: 6 } });
+  const root = await runtime.start(spec());
+  const child = await runtime.spawn('root', spec('child'));
+  const [reviewer] = await runtime.spawnTeam('root', [spec('reviewer', { start: 'standby', initialMessage: undefined })]);
+  assert.equal(child.parentId, root.id);
+  assert.equal(reviewer?.parentId, root.id);
+  runtime.connect('root', 'reviewer', 'child');
+  assert.throws(() => runtime.wait('root', [root.id]), /cannot wait on itself/);
+  assert.deepEqual(runtime.wait('root'), { waiting: true, pending: [child.id] });
+  assert.equal((await runtime.run()).output, 'verified');
+  assert.deepEqual(replies, [undefined, 'done', undefined]);
+});
+
 test('unconnected peers cannot send; unrelated peers cannot reconfigure', async () => {
   const runtime = new Runtime(opts({ run: async () => ({}) }));
   const root = await runtime.start(spec());
@@ -126,7 +155,7 @@ test('cyclic waitFor configuration emits a wait_cycle diagnostic before rejectin
   const root = await runtime.start(spec());
   const a = await runtime.spawn(root.id, spec('a', { start: 'standby', initialMessage: undefined }));
   const b = await runtime.spawn(root.id, spec('b', { start: 'standby', initialMessage: undefined }));
-  await runtime.configure(root.id, a.id, { waitFor: [b.id] });
+  await runtime.configure('root', a.id, { waitFor: [b.id] });
   await assert.rejects(runtime.configure(root.id, b.id, { waitFor: [a.id] }), /Cyclic waitFor relationship/);
   const cycle = events.find(event => event.type === 'runtime.deadlock' && event.data?.reason === 'wait_cycle');
   assert.ok(cycle);

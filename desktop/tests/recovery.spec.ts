@@ -59,3 +59,40 @@ test('returning from demo restores workspace connection and draft', async ({ pag
   await expect(page.locator('#reply').getByRole('button', { name: '发送', exact: true })).toBeEnabled();
   expect((await calls(page)).some(c=>c.method === 'startGoal')).toBe(false);
 });
+
+test('new session cancels an outstanding history load without locking the composer', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await page.evaluate(() => (window as any).__qa.holdRestore = true);
+  await page.locator('.nav-dock').getByRole('button', { name: '历史会话与工作区' }).click();
+  await page.locator('.ws-run').filter({ hasText: '离线验收任务' }).click();
+  await expect.poll(() => page.evaluate(() => !!(window as any).__qa.release)).toBe(true);
+  await page.keyboard.press('Control+n');
+  await expect(page.getByText('已开启干净的新会话')).toBeVisible();
+  const input = page.getByRole('textbox', { name: '输入消息', exact: true });
+  await input.fill('全新的任务');
+  await expect(page.locator('#reply .send-pill')).toBeEnabled();
+  await page.evaluate(() => (window as any).__qa.release());
+  await expect(input).toHaveValue('全新的任务');
+  await input.press('Enter');
+  await expect.poll(async () => (await calls(page)).filter(c => c.method === 'startGoal').length).toBe(1);
+});
+
+test('bridge exit during workspace selection keeps the reconnect action available', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await activateMockRun(page);
+  await page.evaluate(() => {
+    const qa = (window as any).__qa;
+    qa.pickedFolder = 'C:/qa-other';
+    qa.exitOnMethod = 'selectWorkspace';
+  });
+  await page.locator('.proj-btn').click();
+  const input = page.getByRole('textbox', { name: '输入消息', exact: true });
+  await input.fill('恢复后发送');
+  await expect(page.locator('#reply .send-pill')).toBeDisabled();
+  await page.getByRole('button', { name: '重新连接' }).click();
+  await expect(page.locator('#reply .send-pill')).toBeEnabled();
+  await expect(input).toHaveValue('恢复后发送');
+  await expect(page.getByRole('banner')).toContainText('离线验收任务');
+});

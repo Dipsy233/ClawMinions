@@ -425,6 +425,7 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     finish = () => {
       if (done) return;
       done = true;
+      keys.dispose();
       clearInterval(spinTimer);
       clearTimeout(toastTimer);
       clearTimeout(ctrlCTimer);
@@ -435,12 +436,15 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
       screen.stop();
       resolveExit();
     };
-    screen.start(chunk => {
-      if (overlay) return;
-      for (const ev of keys.feed(chunk)) {
-        if (handleKey(ev)) { finish(); return; }
+    const onKeys = (events: KeyEvent[]) => {
+      for (const ev of events) {
+        if (overlay || done) return;
+        if (handleKey(ev)) return finish();
       }
       paint();
+    };
+    screen.start(chunk => {
+      if (!overlay) keys.dispatch(chunk, onKeys);
     }, () => paint());
     const unsub = store.subscribe(() => paint());
     paint();

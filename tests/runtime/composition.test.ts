@@ -80,6 +80,15 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["members"/);
   const detail = await call('members', { id: spawned.id }) as any;
   assert.equal(detail.instructions, 'LONG CHILD INSTRUCTIONS'); assert.equal(detail.history, undefined);
+
+  await runtime.run();
+  const metadata = runtime.get('w', { includeHistory: false });
+  assert.deepEqual(metadata.history, []);
+  assert.ok(runtime.list({ includeHistory: false }).every(m => m.history.length === 0));
+  metadata.capabilities.length = 0;
+  const full = runtime.get('w');
+  assert.ok(full.history.length > 0);
+  assert.equal(full.capabilities.length, 1);
 });
 
 test('ledger stamps runId and counts requests, retries, wire bytes and skipped tools', async t => {

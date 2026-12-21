@@ -60,11 +60,13 @@ export function armActorWaitFor(
 }
 export function waitForPeers(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   minionIds?: string[],
   mode: WaitMode = 'all',
 ): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
-  const actor = rt.authorize(actorId, 'wait');
+  const actor = rt.authorize(actorRef, 'wait');
+  // Relationships and reply receipts use stable IDs even when called by name.
+  const actorId = actor.minion.id;
   const resolvedIds = minionIds
     ? [...new Set(minionIds.map(id => rt.actor(id).minion.id))]
     : [...rt.actors.values()]
@@ -77,14 +79,11 @@ export function waitForPeers(
       throw new Error(`Minion ${actorId} cannot wait on unrelated member ${target.minion.id}; connect to it or wait on a managed member`);
     }
   }
-  const active = targets.filter(target => target.minion.status === 'running' || target.minion.status === 'queued' || target.minion.status === 'waiting');
-  const activeIds = active.map(target => target.minion.id);
+  const { pendingWait: activeIds, earlySettled } = planWaitTargets(targets, mode, false);
   const settled: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> = [];
-  for (const target of targets) {
-    if (target.minion.status === 'running' || target.minion.status === 'queued' || target.minion.status === 'waiting') continue;
+  for (const target of earlySettled) {
     const reply = target.lastReply ?? target.minion.note;
-    if (reply && !target.replyRecipients?.has(actorId)) {
-      target.replyRecipients?.add(actorId);
+    if (reply && target.replyRecipients && !target.replyRecipients.has(actorId)) {
       const touched = rt.filesOf(target.minion.id);
       settled.push({
         id: target.minion.id,
@@ -95,12 +94,16 @@ export function waitForPeers(
       });
     }
   }
-  const hasExplicitAlreadySettled = minionIds !== undefined && targets.length > active.length;
-  if (mode === 'any' && (settled.length > 0 || hasExplicitAlreadySettled)) {
-    return { waiting: false, pending: activeIds, ...(settled.length ? { settled } : {}) };
+  const hasExplicitAlreadySettled = minionIds !== undefined && earlySettled.length > 0;
+  const satisfied = mode === 'any' && (settled.length > 0 || hasExplicitAlreadySettled);
+  const waiting = activeIds.length > 0 && !satisfied;
+  // A rejected cyclic wait must not consume any already available replies.
+  if (waiting) rt.checkWaitEdges(actor, activeIds, mode);
+  for (const { id } of settled) rt.actors.get(id)!.replyRecipients!.add(actorId);
+  if (!waiting) {
+    if (settled.length) rt.changed();
+    return { waiting, pending: activeIds, ...(settled.length ? { settled } : {}) };
   }
-  if (!active.length) return { waiting: false, pending: [], ...(settled.length ? { settled } : {}) };
-  rt.checkWaitEdges(actor, activeIds, mode);
   actor.waitingFor = new Set(activeIds);
   actor.waitTargets = targets.map(target => target.minion.id);
   actor.waitMode = mode === 'any' ? 'any' : undefined;

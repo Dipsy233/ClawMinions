@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { LanConnection } from './connection';
+import { LanTransport, type OpenRunStreamOptions } from './transport';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
@@ -362,7 +364,7 @@ test('connection auto-resyncs snapshot on resync_required and throttles model.de
       });
     }
     if (url.includes('/v1/stream?runId=run-a')) {
-      const stream = sse([
+      const stream = sse(snapshotCalls >= 2 ? ['event: synced\ndata: {"sequence":1200}\n\n'] : [
         'event: synced\ndata: {"sequence":1}\n\n',
         `event: frame\ndata: ${JSON.stringify({ sequence: 1, frame: { type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { minionId: 'root', text: 'tok1' } } } })}\n\n`,
         `event: frame\ndata: ${JSON.stringify({ sequence: 1, frame: { type: 'event', runId: 'run-a', event: { type: 'model.delta', runId: 'run-a', ephemeral: true, data: { minionId: 'root', text: 'tok2' } } } })}\n\n`,
@@ -396,6 +398,7 @@ test('connection auto-resyncs snapshot on resync_required and throttles model.de
       connection.getSnapshot().view.items.some(item => item.text?.includes('recovered-after-gap')),
       'resynced snapshot items should populate view',
     );
+    assert.equal(connection.getSnapshot().status, 'connected');
     assert.ok(notifyCount < 8, `expected throttled notifications, got ${notifyCount}`);
   } finally {
     unsub();
@@ -700,4 +703,95 @@ test('multi-workspace sessionKey isolates same runId frames, routes RPCs with se
     for (const s of streams) s.close();
     globalThis.fetch = original;
   }
+});
+
+function captureStreams(t: TestContext) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const streams: OpenRunStreamOptions[] = [];
+  t.mock.method(LanTransport.prototype, 'openStream', async (options: OpenRunStreamOptions) => {
+    streams.push(options);
+  });
+  return streams;
+}
+
+for (const status of [401, 503]) {
+  test(`resync HTTP ${status}: retire old callbacks and retry only transient failures`, async t => {
+    const streams = captureStreams(t);
+    let snapshotCalls = 0;
+    t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith('/v1/runs')) return json({ sequence: 1, recentRuns: [], runningRunIds: [] });
+      assert.ok(url.endsWith('/v1/runs/run-a/snapshot'));
+      if (++snapshotCalls === 2) return json({ error: 'snapshot unavailable' }, status);
+      return json({ sequence: snapshotCalls, runId: 'run-a', running: true, events: [] });
+    });
+    const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+    t.after(connection.disconnect);
+    await connection.connect();
+    streams[0]!.onSynced!({ sequence: 1 });
+    await connection.selectSession('run-a');
+    const stale = streams[1]!;
+    stale.onResyncRequired!({ sequence: 2, runId: 'run-a' });
+    await setImmediate();
+    assert.equal(stale.signal.aborted, true);
+    stale.onSynced!({ sequence: 2 });
+    stale.onResyncRequired!({ sequence: 3, runId: 'run-a' });
+    assert.equal(connection.getSnapshot().status, status === 401 ? 'unauthorized' : 'reconnecting');
+    assert.equal(connection.getSnapshot().canSend, false);
+    assert.equal(connection.getSnapshot().error, 'snapshot unavailable');
+    t.mock.timers.tick(15000);
+    await setImmediate();
+    assert.equal(snapshotCalls, status === 401 ? 2 : 3);
+    if (status === 503) {
+      assert.equal(streams.length, 3);
+      streams[2]!.onSynced!({ sequence: 3 });
+      assert.equal(connection.getSnapshot().canSend, true);
+    }
+  });
+}
+
+test('standby resync accepts a restarted server cursor and backs off repeated gaps until synced', async t => {
+  const streams = captureStreams(t);
+  t.mock.method(globalThis, 'fetch', async () => json({ sequence: streams.length ? 0 : 99, recentRuns: [] }));
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  assert.equal(streams[0]!.since, 99);
+  streams[0]!.onResyncRequired!({ sequence: 0 });
+  await setImmediate();
+  assert.equal(streams[1]!.since, 0);
+  streams[1]!.onResyncRequired!({ sequence: 0 });
+  await setImmediate();
+  assert.equal(streams.length, 2);
+  assert.equal(streams[1]!.signal.aborted, true);
+  t.mock.timers.tick(15000);
+  await setImmediate();
+  assert.equal(streams.length, 3);
+  streams[2]!.onSynced!({ sequence: 0 });
+  assert.equal(connection.getSnapshot().status, 'connected');
+});
+
+test('failed session switch restores the previous subscription before re-enabling control', async t => {
+  const streams = captureStreams(t);
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) return json({ sequence: 1, recentRuns: [] });
+    if (url.endsWith('/run-b/snapshot')) return json({ error: 'run deleted' }, 404);
+    return json({ sequence: 1, runId: 'run-a', running: true, events: [] });
+  });
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  streams[0]!.onSynced!({ sequence: 1 });
+  await connection.selectSession('run-a');
+  streams[1]!.onSynced!({ sequence: 1 });
+  await assert.rejects(connection.selectSession('run-b'), /run deleted/);
+  assert.equal(connection.getSnapshot().status, 'reconnecting');
+  assert.equal(connection.getSnapshot().canControl, false);
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(streams[2]!.runId, 'run-a');
+  assert.equal(connection.getSnapshot().canControl, false);
+  streams[2]!.onSynced!({ sequence: 1 });
+  assert.equal(connection.getSnapshot().canControl, true);
 });

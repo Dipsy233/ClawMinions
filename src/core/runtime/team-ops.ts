@@ -13,11 +13,12 @@ import type {
 
 export async function spawnMember(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   spec: MinionSpec,
   options?: SpawnOptions,
 ): Promise<Minion> {
-  const parent = rt.authorize(actorId, 'spawn');
+  const parent = rt.authorize(actorRef, 'spawn');
+  const actorId = parent.minion.id;
   if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, parent);
   const expanded = { ...spec, name: spec.name.trim(), capabilities: rt.registry.expandGrants(spec.capabilities) };
@@ -80,11 +81,12 @@ export async function spawnMember(
 
 export async function spawnMemberTeam(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   specs: MinionSpec[],
   options?: SpawnTeamOptions,
 ): Promise<Minion[]> {
-  const caller = rt.authorize(actorId, 'spawn_team');
+  const caller = rt.authorize(actorRef, 'spawn_team');
+  const actorId = caller.minion.id;
   if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, caller);
   if (!Array.isArray(specs) || !specs.length) throw new Error('members must be a nonempty array');
@@ -242,12 +244,13 @@ export async function spawnMemberTeam(
 
 export async function configureMember(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   targetId: string,
   patch: Partial<MinionSpec>,
   options?: { gate?: AcceptanceGate | null },
 ): Promise<Minion> {
-  const actor = rt.authorize(actorId, 'configure');
+  const actor = rt.authorize(actorRef, 'configure');
+  const actorId = actor.minion.id;
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, actor);
   const target = rt.managed(actorId, targetId);
   const resolvedId = target.minion.id;
@@ -377,11 +380,11 @@ export async function configureMember(
 
 export async function retireMember(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   targetId: string,
   options?: { recursive?: boolean },
 ): Promise<RetireResult> {
-  rt.authorize(actorId, 'retire');
+  const actorId = rt.authorize(actorRef, 'retire').minion.id;
   const target = rt.managed(actorId, targetId);
   const targets: Actor[] = [target];
   if (options?.recursive === true) {
@@ -438,8 +441,8 @@ export async function retireMember(
   return { undelivered, inProgress, retiredIds };
 }
 
-export function connectMembers(rt: RuntimeContext, actorId: string, leftId: string, rightId: string): void {
-  rt.authorize(actorId, 'connect');
+export function connectMembers(rt: RuntimeContext, actorRef: string, leftId: string, rightId: string): void {
+  const actorId = rt.authorize(actorRef, 'connect').minion.id;
   if (leftId === USER_CONTACT_ID || rightId === USER_CONTACT_ID) {
     if (leftId === rightId) throw new Error('Cannot connect "user" to itself');
     const otherRef = leftId === USER_CONTACT_ID ? rightId : leftId;
@@ -462,10 +465,11 @@ export function connectMembers(rt: RuntimeContext, actorId: string, leftId: stri
 
 export function activateMemberCapabilities(
   rt: RuntimeContext,
-  actorId: string,
+  actorRef: string,
   selector: { bundle?: string; names?: string[] },
 ): { activated: Array<{ name: string; description: string }> } {
-  const actor = rt.authorize(actorId, 'activate_tools');
+  const actor = rt.authorize(actorRef, 'activate_tools');
+  const actorId = actor.minion.id;
   const nameSet = selector.names ? new Set(selector.names.map(n => rt.registry.resolveName(n))) : undefined;
   const activated: Array<{ name: string; description: string }> = [];
   for (const grant of actor.minion.capabilities) {

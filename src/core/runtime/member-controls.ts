@@ -170,8 +170,8 @@ export async function compactSingleMinion(
 }
 
 /** Reset a managed minion's history and discard its pending mail after a snapshot restore. */
-export function resetMemberHistory(rt: RuntimeContext, actorId: string, targetId: string, lesson: string): void {
-  rt.authorize(actorId, 'restore');
+export function resetMemberHistory(rt: RuntimeContext, actorRef: string, targetId: string, lesson: string): void {
+  const actorId = rt.authorize(actorRef, 'restore').minion.id;
   const target = rt.managed(actorId, targetId);
   const resolvedId = target.minion.id;
   target.revision++;

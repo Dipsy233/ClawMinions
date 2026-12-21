@@ -11,7 +11,8 @@ test('FileTelemetry writes compact state.json, atomic meta.json, and flushes buf
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   const telemetry = new FileTelemetry(dir, {}, undefined, { runId: 'run-meta-1' });
-  telemetry.emit({ type: 'runtime.start', minionId: 'minion-0', data: { goal: 'Ship feature X' } });
+  const start = { type: 'runtime.start', runId: 'spoofed-run', minionId: 'minion-0', data: { goal: 'Ship feature X' } };
+  telemetry.emit(start);
   telemetry.emit({ type: 'minion.wake', minionId: 'minion-0' });
   telemetry.emit({
     type: 'model.complete',
@@ -23,6 +24,7 @@ test('FileTelemetry writes compact state.json, atomic meta.json, and flushes buf
   telemetry.emit({ type: 'minion.sleep', minionId: 'minion-0' });
 
   await telemetry.persistStateAsync({
+    runId: 'spoofed-run',
     status: 'completed',
     goal: 'Ship   feature\nX',
     minions: [{ id: 'minion-0' }, { id: 'minion-1' }],
@@ -57,14 +59,18 @@ test('FileTelemetry writes compact state.json, atomic meta.json, and flushes buf
     ['runtime.start', 'minion.wake', 'model.complete', 'minion.sleep'],
   );
 
+  assert.ok(eventLines.every(event => event.runId === 'run-meta-1'));
+
   // Sync persistState also updates meta.json and keeps state.json compact
   telemetry.persistState({
+    runId: 'spoofed-run',
     status: 'stopped',
     goal: 'Stopped goal',
     minions: [{ id: 'minion-0' }],
     usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100 },
   });
   const updatedMeta = JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8')) as RunMetaFile;
+  assert.equal(updatedMeta.runId, 'run-meta-1');
   assert.equal(updatedMeta.status, 'stopped');
   assert.equal(updatedMeta.minionCount, 1);
   assert.equal(updatedMeta.lastPreview, undefined);

@@ -326,7 +326,7 @@ export class FileTelemetry implements Telemetry {
     appendFileSync(join(this.directory, 'events.jsonl'), chunk, 'utf8');
   }
   emit(event: RuntimeEvent): void {
-    const entry = { ...(this.runId ? { runId: this.runId } : {}), ...event, timestamp: event.timestamp ?? new Date().toISOString() };
+    const entry = { ...event, ...(this.runId ? { runId: this.runId } : {}), timestamp: event.timestamp ?? new Date().toISOString() };
     this.trackInflight(event);
     if (event.ephemeral === true) {
       this.observer?.(entry);
@@ -409,7 +409,7 @@ export class FileTelemetry implements Telemetry {
     this.observer?.(entry);
   }
   persistState(state: JsonObject): void {
-    const stamped = this.runId ? { runId: this.runId, ...state } : state;
+    const stamped = this.runId ? { ...state, runId: this.runId } : state;
     const stateBody = `${JSON.stringify(stamped)}\n`;
     const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.ledger.usage.totalTokens);
     const metaBody = `${JSON.stringify(meta)}\n`;
@@ -419,7 +419,7 @@ export class FileTelemetry implements Telemetry {
   }
   /** Non-blocking async atomic state + meta.json flush used by Runtime/CLI so large histories never stall the event loop. */
   persistStateAsync(state: JsonObject): Promise<void> {
-    const stamped = this.runId ? { runId: this.runId, ...state } : state;
+    const stamped = this.runId ? { ...state, runId: this.runId } : state;
     this.onPersistState?.(stamped);
     const stateTarget = join(this.directory, 'state.json');
     const metaTarget = join(this.directory, 'meta.json');

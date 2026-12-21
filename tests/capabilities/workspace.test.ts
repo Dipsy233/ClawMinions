@@ -597,6 +597,13 @@ test('attachment store parses image dimensions, stages attachments safely, dedup
   const webpRef = await store.inspect('hero.webp');
   assert.deepEqual({ w: webpRef?.width, h: webpRef?.height }, { w: 128, h: 96 });
 
+  // A file replaced between inspection and hydration must not poison the old cache key.
+  assert.ok(gifRef);
+  await writeFile(join(dir, 'icon.gif'), pngIhdr);
+  await assert.rejects(() => store.toDataUrl(gifRef), /Attachment changed/);
+  await writeFile(join(dir, 'icon.gif'), gif);
+  assert.equal(await store.toDataUrl(gifRef), 'data:image/gif;base64,' + gif.toString('base64'));
+
   // Staged attachment scoped read via attachment://<sha256>.png
   const staged = await store.stageBytes(pngIhdr, { name: 'clipboard.png', caption: 'UI bug' });
   assert.equal(staged.kind, 'staged');

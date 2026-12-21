@@ -298,16 +298,14 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
   };
 
   await new Promise<void>(resolveExit => {
+    const onKeys = (events: KeyEvent[]) => {
+      for (const ev of events) {
+        if (handleKey(ev)) return resolveExit();
+      }
+      paint();
+    };
     const cleanupScreen = screen.enter(
-      chunk => {
-        for (const ev of keyParser.feed(chunk)) {
-          if (handleKey(ev)) {
-            resolveExit();
-            return;
-          }
-        }
-        paint();
-      },
+      chunk => keyParser.dispatch(chunk, onKeys),
       () => paint(),
       { keepInput: embedded },
     );
@@ -321,6 +319,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     let exited = false;
     function finishExit(): true {
       exited = true;
+      keyParser.dispose();
       clearTimeout(ctrlCTimer);
       clearTimeout(toastTimer);
       clearInterval(spinTimer);
