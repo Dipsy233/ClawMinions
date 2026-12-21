@@ -49,8 +49,8 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/shared/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
 | `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
-| `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx` | Desktop/Mobile 共用的安全 GFM、图标和头像组件 |
-| `web/lib/chatModel.ts`、`format.ts`、`avatars.ts` | 房间/消息投影、文案派生与头像偏好 |
+| `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx`、`Mentions.tsx` | Desktop/Mobile 共用的安全 GFM、图标、头像与身份胶囊（迷你头像 + 成员色姓名，`@提及` 经 `IdentityScope` 渲染） |
+| `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目）、文案派生、头像偏好与成员身份/`@` 别名分词 |
 | `web/lib/modelDraft.ts`、`mobileModelDraft.ts` | 模型配置文档与移动端编辑草稿的纯转换 |
 | `web/components/DeliveryEvidence.tsx`、`ErrorBoundary.tsx` | 共用交付证据卡和渲染错误边界 |
 | `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |

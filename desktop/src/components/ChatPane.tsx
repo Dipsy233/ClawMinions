@@ -316,7 +316,9 @@ function ChatRoom(
   const firstActive = mode === 'live' ? liveFeedEntries.findIndex(entry => entry.kind === 'item' && entry.item.status === 'running') : -1;
   const frozenEnd = firstActive < 0 ? liveFeedEntries.length : firstActive;
   const frozenLast = frozenEnd > 0 ? liveFeedEntries[frozenEnd - 1] : undefined;
-  const frozenStamp = frozenLast?.kind === 'item' ? frozenLast.item : frozenLast?.key;
+  const frozenStamp = frozenLast?.kind === 'item'
+    ? `${frozenLast.item.seq}:${frozenLast.mergedTo?.join(',') ?? ''}`
+    : frozenLast?.key;
   const decoration = JSON.stringify([expandedTraces, getActiveWordConfig(), allMentionOptions.map(member => [member.id, member.label, member.canDirectReply]), pairFilter, searchQuery, typeFilter, unreadBaseline]);
   const frozenRevision = useMemo(() => ({}), [frozenEnd, frozenStamp, decoration]);
   if (mode === 'live' && historyRender) {

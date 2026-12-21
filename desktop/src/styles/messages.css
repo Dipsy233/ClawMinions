@@ -51,7 +51,7 @@
   margin: 4px auto;
   padding: 3px 12px;
   max-width: 90%;
-  border-radius: 999px;
+  border-radius: 8px;
   background: color-mix(in srgb, var(--elev) 72%, transparent);
   border: 1px solid var(--line);
   color: var(--mute);

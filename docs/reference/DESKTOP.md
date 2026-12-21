@@ -38,7 +38,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx) | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输与媒体 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts)、[`lib/imageResize.ts`](../../desktop/src/lib/imageResize.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC（退出/IPC 失败立即拒绝待处理请求），以及基于原生 `createImageBitmap` + `<canvas>` 的超大图暂存前自动缩放压缩（保留 ≤8 MiB 动图 GIF） |
-| 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、消息合并），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
+| 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、连续同内容多收件人群发合并与 `mergedTo` 收件人列表），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
 | 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
 | 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-tui/i18n/words`） |
 | 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
@@ -48,7 +48,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | 分组 | 组件 |
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
-| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
+| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`，收件人/`@提及`/引用作者用圆角矩形迷你头像 + 成员色身份胶囊，群发合并后并排展示全部收件人；输入区 `@` 定向选择、发给行与引用条同样使用身份胶囊）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
 | 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`ExtensionsModal` + `extensions/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`BrandLogo`、`Icons`、`MarkdownText` |

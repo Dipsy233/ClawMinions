@@ -1,6 +1,7 @@
 import React from 'react';
 import { Avatar } from '../Avatar';
 import { ChatBubble } from '../ChatBubble';
+import { makeIdentity } from '../../lib/mentions';
 import { CollapsibleTrace } from '../CollapsibleTrace';
 import { AnswerComposer } from '../ChatComposer';
 import {
@@ -73,6 +74,7 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
   const needle = searchQuery.trim().toLowerCase();
 
   const demoRoomForMemberIdx = (idx: number) => (idx === 0 ? 'root' : String(idx));
+  const demoIdentities = DEMO_CREW.map((m) => makeIdentity(String(m.id), m.name, m.color, { face: m.face, cls: m.cls }));
 
   const demoMemberObj =
     safeDemoRoom === 'root'
@@ -107,13 +109,16 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
           role="user"
           senderName="你"
           senderColor="var(--y)"
-          recipientName={rcpt?.name}
-          recipientColor={rcpt?.color}
-          onClickRecipient={
-            rcpt && rcptRoom && opts.clickable && rcptRoom !== safeDemoRoom
+          recipients={rcpt ? [{
+            id: String(rcpt.id),
+            name: rcpt.name,
+            color: rcpt.color,
+            identity: makeIdentity(String(rcpt.id), rcpt.name, rcpt.color, rcpt),
+            onClick: rcptRoom && opts.clickable && rcptRoom !== safeDemoRoom
               ? () => onSelectRoom(rcptRoom)
-              : undefined
-          }
+              : undefined,
+          }] : undefined}
+          mentions={demoIdentities}
           time={time}
           text={rawText}
           animatePop={opts.animatePop}
@@ -136,16 +141,21 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
         senderColor={m.color}
         avatarFace={m.face}
         avatarCls={m.cls}
-        recipientName={recipientName}
-        recipientColor={recipientColor}
+        recipients={recipientName ? [{
+          id: opts.toUser ? 'user' : rcpt ? String(rcpt.id) : undefined,
+          name: recipientName,
+          color: recipientColor,
+          identity: opts.toUser
+            ? demoIdentities.find((identity) => identity.isUser) ?? makeIdentity('user', recipientName, recipientColor)
+            : rcpt ? makeIdentity(String(rcpt.id), rcpt.name, rcpt.color, rcpt) : undefined,
+          onClick: opts.clickable && rcptTargetRoom && rcptTargetRoom !== safeDemoRoom
+            ? () => onSelectRoom(rcptTargetRoom)
+            : undefined,
+        }] : undefined}
+        mentions={demoIdentities}
         onClickSender={
           opts.clickable && senderTargetRoom !== safeDemoRoom
             ? () => onSelectRoom(senderTargetRoom)
-            : undefined
-        }
-        onClickRecipient={
-          opts.clickable && rcptTargetRoom && rcptTargetRoom !== safeDemoRoom
-            ? () => onSelectRoom(rcptTargetRoom)
             : undefined
         }
         onMentionSender={

@@ -1,6 +1,8 @@
 import React, { memo, useMemo } from 'react';
+import type { MemberIdentity } from '../lib/mentions';
 import { CodeBlock } from './CodeBlock';
 import { MarkdownImage } from './ImagePreview';
+import { IdentityScope, MentionText } from './Mentions';
 
 /**
  * Validate hyperlink URLs: only allow safe `http:`, `https:`, and `mailto:` protocols.
@@ -28,7 +30,7 @@ export function renderInline(text: string, depth = 0): React.ReactNode[] {
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > last) {
-      nodes.push(text.slice(last, match.index));
+      nodes.push(<MentionText key={k++} text={text.slice(last, match.index)} />);
     }
     const token = match[0];
 
@@ -82,7 +84,7 @@ export function renderInline(text: string, depth = 0): React.ReactNode[] {
   }
 
   if (last < text.length) {
-    nodes.push(text.slice(last));
+    nodes.push(<MentionText key={k++} text={text.slice(last)} />);
   }
   return nodes;
 }
@@ -502,12 +504,18 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, streaming }: { text: s
 export const MarkdownText = memo(function MarkdownText({
   text,
   streaming = false,
+  mentions,
 }: {
   text: string;
   streaming?: boolean;
+  /** Member identity directory used to render `@mention` tokens as avatar chips. */
+  mentions?: MemberIdentity[];
 }) {
   const blocks = useMemo(() => splitMarkdownBlocks(text), [text]);
-  return <div className="md">{blocks.map((block, index) =>
-    <MarkdownBlock key={index} text={block} streaming={streaming && index === blocks.length - 1} />,
-  )}</div>;
+  const body = (
+    <div className="md">{blocks.map((block, index) =>
+      <MarkdownBlock key={index} text={block} streaming={streaming && index === blocks.length - 1} />,
+    )}</div>
+  );
+  return mentions?.length ? <IdentityScope identities={mentions}>{body}</IdentityScope> : body;
 });

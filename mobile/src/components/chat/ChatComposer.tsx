@@ -1,9 +1,16 @@
-import { useRef, type RefObject } from 'react';
+import { useRef, type CSSProperties, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
 import type { ReplyQuoteRef } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@claw-web/lib/format';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
+import {
+  findIdentityById,
+  findIdentityByName,
+  getViewIdentities,
+} from '@claw-web/lib/mentions';
+import { IdentityTag } from '@claw-web/components/Mentions';
 import type { MobileDraftAttachment } from '../../types/lan';
+import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import type { ChatRoomId } from '../MemberListScreen';
 
@@ -79,6 +86,15 @@ export function ChatComposer({
   onSubmit,
 }: ChatComposerProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const identities = getViewIdentities(view);
+  const defaultIdentity = findIdentityById(identities, defaultDmTargetId)
+    ?? findIdentityById(identities, rootMemberId)
+    ?? identities.find(identity => identity.isRoot)
+    ?? identities[0];
+  const replyIdentity = replyQuote
+    ? (findIdentityById(identities, replyQuote.senderId)
+      ?? findIdentityByName(identities, replyQuote.senderName))
+    : undefined;
 
   return (
     <>
@@ -138,9 +154,13 @@ export function ChatComposer({
           <div className="mobile-reply-preview" role="status" aria-label="引用回复预览">
             <Icon name="reply" className="ico-xs reply-preview-ico" />
             <div className="mobile-reply-preview-body">
-              <strong style={replyQuote.senderColor ? { color: replyQuote.senderColor } : undefined}>
-                引用 @{replyQuote.senderName}
-              </strong>
+              {replyIdentity ? (
+                <IdentityTag identity={replyIdentity} showAt className="mobile-reply-quote-chip" />
+              ) : (
+                <strong style={replyQuote.senderColor ? { color: replyQuote.senderColor } : undefined}>
+                  引用 @{replyQuote.senderName}
+                </strong>
+              )}
               <span>{replyQuote.excerpt || '[图片]'}</span>
             </div>
             {onClearReplyQuote && (
@@ -161,20 +181,37 @@ export function ChatComposer({
             <button
               type="button"
               className={`mobile-mention-chip ${!directedTarget || directedTarget === defaultDmTargetId ? 'is-on' : ''}`}
+              style={{ '--id-color': defaultIdentity?.color ?? 'var(--accent)' } as CSSProperties}
               onClick={() => onChangeDirectedTarget('')}
             >
-              @{defaultDmTargetLabel} (默认)
+              {defaultIdentity && (
+                <Avatar
+                  kind={defaultIdentity.isUser ? 'you' : 'member'}
+                  face={defaultIdentity.isUser ? undefined : defaultIdentity.face}
+                  cls={defaultIdentity.isUser ? 'ayou' : defaultIdentity.cls}
+                  size="xs"
+                />
+              )}
+              <span className="mobile-mention-chip-label">@{defaultIdentity?.label ?? defaultDmTargetLabel}</span>
+              <span className="mobile-mention-chip-suffix">默认</span>
             </button>
-            {allMembers.filter(m => m.id !== defaultDmTargetId).map(m => (
-              <button
-                key={m.id}
-                type="button"
-                className={`mobile-mention-chip ${directedTarget === m.id ? 'is-on' : ''}`}
-                onClick={() => onChangeDirectedTarget(directedTarget === m.id ? '' : m.id)}
-              >
-                @{m.name}
-              </button>
-            ))}
+            {allMembers.filter(m => m.id !== defaultDmTargetId).map(m => {
+              const identity = findIdentityById(identities, m.id) ?? identities.find(i => i.id === m.id);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`mobile-mention-chip ${directedTarget === m.id ? 'is-on' : ''}`}
+                  style={{ '--id-color': identity?.color ?? 'var(--mute)' } as CSSProperties}
+                  onClick={() => onChangeDirectedTarget(directedTarget === m.id ? '' : m.id)}
+                >
+                  {identity && (
+                    <Avatar kind="member" face={identity.face} cls={identity.cls} size="xs" />
+                  )}
+                  <span className="mobile-mention-chip-label">@{identity?.label ?? m.name}</span>
+                </button>
+              );
+            })}
           </div>
         )}
 

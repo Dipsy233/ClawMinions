@@ -1426,7 +1426,7 @@ svg {
   align-self: center;
   max-width: 90%;
   padding: 3px 12px;
-  border-radius: 999px;
+  border-radius: 8px;
   background: rgba(33, 33, 38, 0.78);
   border: 1px solid var(--line);
   color: var(--mute);
@@ -1503,6 +1503,61 @@ svg {
   color: var(--mute);
   font-weight: 550;
 }
+
+/* Identity chips: mini avatar + member-colored name (recipients, @mentions, quotes, traces). */
+.av.xs { --avatar-size: 18px; border-radius: 4px; }
+.av.xs .av-kaomoji { font-size: 7px; letter-spacing: -0.04em; }
+.av.xs .av-icon { width: 62%; height: 62%; }
+
+.id-chip {
+  --id-color: var(--mute);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 1px 7px 1px 2px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--id-color) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--id-color) 32%, transparent);
+  color: var(--id-color);
+  font-weight: 600;
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+.id-chip > .av { border-radius: 4px; }
+.id-chip .id-chip-label { overflow: hidden; text-overflow: ellipsis; }
+button.id-chip { cursor: pointer; }
+button.id-chip:active { background: color-mix(in srgb, var(--id-color) 26%, transparent); }
+
+.msg-name-chip { padding: 0 6px; font-size: 12px; }
+.msg-to { flex-wrap: wrap; row-gap: 4px; min-width: 0; max-width: 100%; }
+.msg-to.is-multi { align-items: flex-start; }
+.msg-recipients { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.msg-to-chip { padding: 0 7px 0 2px; }
+.msg-to-chip .av.xs { --avatar-size: 16px; }
+
+.md .mention-chip { margin: 0 1px; padding: 0 6px 0 2px; font-size: 0.94em; line-height: 1.4; vertical-align: -0.12em; }
+.md .mention-chip .av.xs { --avatar-size: 16px; }
+
+.mobile-msg-quote-card .mobile-msg-quote-chip { align-self: flex-start; padding: 0 6px 0 1px; font-size: 11px; color: var(--id-color); }
+.mobile-msg-quote-card .mobile-msg-quote-chip .av.xs { --avatar-size: 16px; }
+.mobile-msg-quote-card .id-chip .id-chip-label { color: inherit; white-space: nowrap; }
+
+.msg-row.is-user .md .mention-chip,
+.msg-row.is-user .mobile-msg-quote-card .mobile-msg-quote-chip {
+  background: color-mix(in srgb, var(--accent-ink) 14%, transparent);
+  border-color: color-mix(in srgb, var(--accent-ink) 30%, transparent);
+  color: var(--accent-ink);
+}
+
+.trace-actor-chip { flex: none; padding: 0 6px 0 2px; font-size: 11.5px; }
+.trace-actor-chip .av.xs { --avatar-size: 16px; }
+
+.sys-pill-row .sys-pill-invitee { display: inline-flex; align-items: center; }
+.sys-pill-row .sys-pill-chip { font-size: 11px; padding: 0 6px 0 2px; vertical-align: -0.16em; }
+.sys-pill-row .sys-pill-chip .av.xs { --avatar-size: 15px; }
 
 .msg-badge {
   padding: 0 5px;
@@ -1805,20 +1860,44 @@ svg {
   display: none;
 }
 .mobile-mention-chip {
+  --id-color: var(--mute);
   flex: none;
-  padding: 4px 10px;
-  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px 3px;
+  border-radius: 5px;
   font-size: 12px;
   font-weight: 600;
+  line-height: 1.45;
+  color: var(--id-color);
+  background: color-mix(in srgb, var(--id-color) 12%, var(--elev));
+  border: 1px solid color-mix(in srgb, var(--id-color) 30%, transparent);
+}
+.mobile-mention-chip .av.xs { --avatar-size: 18px; border-radius: 4px; }
+.mobile-mention-chip-label { white-space: nowrap; }
+.mobile-mention-chip-suffix {
+  padding-left: 5px;
+  margin-left: 1px;
+  border-left: 1px solid color-mix(in srgb, currentColor 32%, transparent);
+  font-size: 10.5px;
+  font-weight: 500;
   color: var(--mute);
-  background: var(--elev);
-  border: 1px solid var(--line2);
 }
 .mobile-mention-chip.is-on {
-  color: var(--accent);
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  color: var(--id-color);
+  background: color-mix(in srgb, var(--id-color) 24%, var(--elev));
+  border-color: var(--id-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--id-color) 20%, transparent);
 }
+.mobile-reply-preview-body .mobile-reply-quote-chip {
+  align-self: flex-start;
+  padding: 0 6px 0 2px;
+  font-size: 11.5px;
+  color: var(--id-color);
+}
+.mobile-reply-preview-body .mobile-reply-quote-chip .av.xs { --avatar-size: 16px; }
+.mobile-reply-preview-body .mobile-reply-quote-chip .id-chip-label { color: inherit; }
 .im-composer-box.is-directed {
   border-color: var(--accent-line);
 }

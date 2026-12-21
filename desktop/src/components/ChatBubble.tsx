@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { sameAttachments, type AttachmentView } from '@claw-view';
+import type { MemberIdentity } from '../lib/mentions';
 import { parseLeadingReplyQuote } from '../lib/chatModel';
 import type { SessionRoutingOptions } from '../lib/transport';
 import { DesktopAttachmentCards } from './AttachmentCards';
@@ -7,6 +8,8 @@ import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { useEntryExpansion } from './chat/FeedEntry';
 import { MarkdownText } from './MarkdownText';
+import { IdentityTag } from './Mentions';
+import { findIdentityById, findIdentityByName, makeIdentity } from '../lib/mentions';
 
 export type BubbleGroupPos = 'single' | 'first' | 'middle' | 'last';
 
@@ -14,6 +17,14 @@ export interface RoleMicroBadge {
   label: string;
   tone: 'leader' | 'direct' | 'internal';
   title?: string;
+}
+
+export interface BubbleRecipient {
+  id?: string;
+  name: string;
+  color?: string;
+  identity?: MemberIdentity;
+  onClick?: () => void;
 }
 
 export interface ChatBubbleProps {
@@ -24,9 +35,10 @@ export interface ChatBubbleProps {
   avatarFace?: string;
   avatarCls?: string;
   avatarDim?: boolean;
-  /** Optional recipient display info (rendered with its own member color) */
-  recipientName?: string;
-  recipientColor?: string;
+  /** Recipients rendered as avatar + colored identity chips after the route arrow (multiple for group sends) */
+  recipients?: BubbleRecipient[];
+  /** Identity directory used to resolve `@mention` tokens, recipients and quote authors */
+  mentions?: MemberIdentity[];
   time: string;
   /** Visual variant for special agent bubbles */
   variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer';
@@ -56,8 +68,6 @@ export interface ChatBubbleProps {
   pairSpotlightActive?: boolean;
   /** Click avatar or sender name to jump to sender's DM */
   onClickSender?: () => void;
-  /** Click recipient name to jump to recipient's DM */
-  onClickRecipient?: () => void;
   /** Click `→` route capsule in team chat to toggle pair spotlight filter */
   onTogglePairFilter?: () => void;
   /** Quick @mention sender in group chat composer */
@@ -142,8 +152,8 @@ const ChatBubbleImpl = function ChatBubble({
   avatarFace,
   avatarCls,
   avatarDim = false,
-  recipientName,
-  recipientColor,
+  recipients,
+  mentions,
   time,
   variant = 'default',
   badge,
@@ -160,7 +170,6 @@ const ChatBubbleImpl = function ChatBubble({
   streamingDraft = false,
   pairSpotlightActive = false,
   onClickSender,
-  onClickRecipient,
   onTogglePairFilter,
   onMentionSender,
   onQuoteReply,
@@ -204,6 +213,22 @@ const ChatBubbleImpl = function ChatBubble({
     if (target.closest('button, a, input, textarea')) return;
     if (isClamped || !target.closest('pre, code')) setExpanded(isClamped);
   };
+
+  const recipientList = recipients ?? [];
+  const singleRecipient = recipientList.length === 1 ? recipientList[0] : undefined;
+  const quoteIdentity = quote ? findIdentityByName(mentions, quote.senderName) : undefined;
+  const quoteAuthor = quote ? (
+    quoteIdentity ? (
+      <IdentityTag
+        identity={quoteIdentity}
+        showAt
+        className="reply-quote-chip"
+        title={`@${quote.senderName}`}
+      />
+    ) : (
+      <span className="reply-quote-author">@{quote.senderName}</span>
+    )
+  ) : null;
 
   const avatar = isUser
     ? <Avatar kind="you" />
@@ -251,15 +276,15 @@ const ChatBubbleImpl = function ChatBubble({
                 {roleBadge.label}
               </span>
             )}
-            {recipientName && (
-              <span className={`chat-msg-to ${pairSpotlightActive ? 'is-spotlight' : ''}`}>
-                {onTogglePairFilter ? (
+            {recipientList.length > 0 && (
+              <span className={`chat-msg-to ${pairSpotlightActive ? 'is-spotlight' : ''} ${recipientList.length > 1 ? 'is-multi' : ''}`}>
+                {onTogglePairFilter && singleRecipient ? (
                   <button
                     type="button"
                     className={`chat-msg-route-btn ${pairSpotlightActive ? 'on' : ''}`}
                     onClick={onTogglePairFilter}
-                    title={pairSpotlightActive ? `取消聚焦 ${senderName} ↔ ${recipientName}` : `聚光灯：只看 ${senderName} ↔ ${recipientName} 往来对话`}
-                    aria-label={pairSpotlightActive ? `取消聚焦 ${senderName} 与 ${recipientName} 对话` : `聚焦 ${senderName} 与 ${recipientName} 对话`}
+                    title={pairSpotlightActive ? `取消聚焦 ${senderName} ↔ ${singleRecipient.name}` : `聚光灯：只看 ${senderName} ↔ ${singleRecipient.name} 往来对话`}
+                    aria-label={pairSpotlightActive ? `取消聚焦 ${senderName} 与 ${singleRecipient.name} 对话` : `聚焦 ${senderName} 与 ${singleRecipient.name} 对话`}
                     aria-pressed={pairSpotlightActive}
                   >
                     <span className="chat-msg-arrow">→</span>
@@ -267,11 +292,23 @@ const ChatBubbleImpl = function ChatBubble({
                 ) : (
                   <span className="chat-msg-arrow">→</span>
                 )}
-                <ActorName
-                  name={recipientName}
-                  color={recipientColor}
-                  onClick={onClickRecipient ?? onTogglePairFilter}
-                />
+                <span className="chat-msg-recipients">
+                  {recipientList.map((recipient, index) => {
+                    const identity = recipient.identity
+                      ?? findIdentityById(mentions, recipient.id)
+                      ?? findIdentityByName(mentions, recipient.name)
+                      ?? makeIdentity(recipient.id ?? recipient.name, recipient.name, recipient.color);
+                    return (
+                      <IdentityTag
+                        key={recipient.id ?? `${recipient.name}_${index}`}
+                        identity={identity}
+                        className="chat-msg-recipient"
+                        onClick={recipient.onClick}
+                        title={recipient.onClick ? `进入 ${recipient.name} 私聊` : undefined}
+                      />
+                    );
+                  })}
+                </span>
               </span>
             )}
             {badge && <span className="chat-msg-badge">{badge}</span>}
@@ -303,17 +340,17 @@ const ChatBubbleImpl = function ChatBubble({
                     title={`点击回跳到 @${quote.senderName} 的原消息`}
                     aria-label={`跳转到 @${quote.senderName} 的被引用消息`}
                   >
-                    <span className="reply-quote-author">@{quote.senderName}</span>
+                    {quoteAuthor}
                     <span className="reply-quote-text">{quote.excerpt}</span>
                   </button>
                 ) : (
                   <div className="chat-reply-quote">
-                    <span className="reply-quote-author">@{quote.senderName}</span>
+                    {quoteAuthor}
                     <span className="reply-quote-text">{quote.excerpt}</span>
                   </div>
                 )
               )}
-              {children ?? (bodyText ? <MarkdownText text={bodyText} streaming={streamingDraft} /> : null)}
+              {children ?? (bodyText ? <MarkdownText text={bodyText} streaming={streamingDraft} mentions={mentions} /> : null)}
               {streamingDraft && <span className="trace-cursor" aria-hidden="true" />}
               {attachments && attachments.length > 0 && (
                 <DesktopAttachmentCards attachments={attachments} routing={attachmentRouting} />
@@ -389,6 +426,23 @@ const ChatBubbleImpl = function ChatBubble({
   );
 };
 
+function sameRecipientList(prev: BubbleRecipient[] | undefined, next: BubbleRecipient[] | undefined): boolean {
+  if (prev === next) return true;
+  if (!prev || !next || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i++) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a.id !== b.id ||
+      a.name !== b.name ||
+      a.color !== b.color ||
+      a.identity !== b.identity ||
+      Boolean(a.onClick) !== Boolean(b.onClick)
+    ) return false;
+  }
+  return true;
+}
+
 export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.role === next.role &&
   prev.senderName === next.senderName &&
@@ -396,8 +450,8 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.avatarFace === next.avatarFace &&
   prev.avatarCls === next.avatarCls &&
   prev.avatarDim === next.avatarDim &&
-  prev.recipientName === next.recipientName &&
-  prev.recipientColor === next.recipientColor &&
+  sameRecipientList(prev.recipients, next.recipients) &&
+  prev.mentions === next.mentions &&
   prev.time === next.time &&
   prev.variant === next.variant &&
   prev.badge === next.badge &&
@@ -415,7 +469,6 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.children === next.children &&
   prev.evidence === next.evidence &&
   Boolean(prev.onClickSender) === Boolean(next.onClickSender) &&
-  Boolean(prev.onClickRecipient) === Boolean(next.onClickRecipient) &&
   Boolean(prev.onTogglePairFilter) === Boolean(next.onTogglePairFilter) &&
   Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&
   Boolean(prev.onQuoteReply) === Boolean(next.onQuoteReply) &&

@@ -1,8 +1,16 @@
 import { DeliveryEvidence } from '@claw-web/components/DeliveryEvidence';
+import { IdentityTag, MentionText } from '@claw-web/components/Mentions';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { type AttachmentView, type ConvItem, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@claw-web/lib/avatars';
+import {
+  findIdentityById,
+  findIdentityByName,
+  getViewIdentities,
+  makeIdentity,
+  type MemberIdentity,
+} from '@claw-web/lib/mentions';
 import {
   collectDeliveryChecks,
   getCachedTestCommand,
@@ -193,13 +201,14 @@ function MobileDeliveryEvidence({
   return <DeliveryEvidence files={senderFiles} checks={checkTraces} onOpenFile={file => onOpenArtifact?.(file)} variant="mobile" />;
 }
 
-function TraceRow({ view, item }: { view: RunView; item: ConvItem }) {
+function TraceRow({ view, item, identities }: { view: RunView; item: ConvItem; identities: MemberIdentity[] }) {
   const [open, setOpen] = useState(false);
   const content = item.phrase ? renderPhrase(view, item.phrase) : item.text;
   const status = item.status ?? 'done';
   const label = item.kind === 'think' ? '思考' : item.toolName || '工具';
   const preview = (item.toolTarget || content).replace(/\s+/g, ' ').trim();
-
+  const actorIdentity = findIdentityById(identities, item.from)
+    ?? makeIdentity(item.from ?? '', actorLabel(view, item.from));
   return (
     <div className={`trace-item is-${status} ${open ? 'is-open' : ''}`}>
       <button type="button" className="trace-trigger" onClick={() => setOpen(v => !v)} aria-expanded={open}>
@@ -208,7 +217,7 @@ function TraceRow({ view, item }: { view: RunView; item: ConvItem }) {
         ) : (
           <Icon name={item.kind === 'think' ? 'sparkles' : 'terminal'} className="ico-xs" />
         )}
-        <span className="trace-actor">{actorLabel(view, item.from)}</span>
+        <IdentityTag identity={actorIdentity} className="trace-actor-chip" />
         <span className="trace-kind">{label}</span>
         {preview && <span className="trace-preview">{preview}</span>}
         <Icon name={open ? 'down' : 'right'} className="ico-xs trace-chev" />
@@ -228,6 +237,8 @@ function MessageItem({
   view,
   item,
   grouped,
+  mergedTo,
+  identities,
   fetchAttachmentBlob,
   onPreviewGallery,
   onClickMember,
@@ -238,6 +249,9 @@ function MessageItem({
   view: RunView;
   item: ConvItem;
   grouped: boolean;
+  /** Ordered recipient IDs when consecutive group-sent items were merged into one bubble. */
+  mergedTo?: string[];
+  identities: MemberIdentity[];
   fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
   onPreviewGallery: (items: LightboxGalleryItem[], startIndex: number) => void;
   onClickMember: (room: ChatRoomId) => void;
@@ -255,8 +269,17 @@ function MessageItem({
   const isLong = bodyText.length > 600 || bodyText.split('\n').length > 14;
   const senderMember = item.from ? view.members[item.from] : undefined;
   const senderVisual = !isUser ? resolveMemberVisual(view, senderMember, item.from === rId) : null;
+  const senderIdentity = !isUser
+    ? (findIdentityById(identities, item.from)
+      ?? makeIdentity(item.from ?? '', actorLabel(view, item.from), senderVisual?.color, senderVisual ?? undefined))
+    : undefined;
   const senderRoom = !isUser ? (memberToRoomId(item.from, rId) as ChatRoomId | undefined) : undefined;
-  const recipientRoom = item.to && item.to !== 'user' ? (memberToRoomId(item.to, rId) as ChatRoomId | undefined) : undefined;
+  const recipientIds = mergedTo?.length
+    ? mergedTo
+    : item.to && item.to !== 'user' ? [item.to] : [];
+  const quoteIdentity = parsedQuote.quote
+    ? findIdentityByName(identities, parsedQuote.quote.senderName)
+    : undefined;
   const badge = BADGE_LABEL[item.kind];
 
   if (item.kind === 'sys') {
@@ -326,21 +349,34 @@ function MessageItem({
       <div className="msg-col">
         {!grouped && (
           <div className="msg-meta">
-            {!isUser && (
-              <span className="msg-name" style={{ color: senderVisual?.color }}>
-                {actorLabel(view, item.from)}
-              </span>
+            {!isUser && senderIdentity && (
+              <IdentityTag
+                identity={senderIdentity}
+                showAvatar={false}
+                className="msg-name-chip"
+                onClick={senderRoom ? () => onClickMember(senderRoom) : undefined}
+                title={senderRoom ? `进入 ${senderIdentity.label} 聊天` : undefined}
+              />
             )}
-            {item.to && item.to !== 'user' && (
-              <span className="msg-to">
+            {recipientIds.length > 0 && (
+              <span className={`msg-to ${recipientIds.length > 1 ? 'is-multi' : ''}`}>
                 <span className="msg-arrow">→</span>
-                {recipientRoom ? (
-                  <button type="button" className="msg-to-btn" onClick={() => onClickMember(recipientRoom)}>
-                    {actorLabel(view, item.to)}
-                  </button>
-                ) : (
-                  <span>{actorLabel(view, item.to)}</span>
-                )}
+                <span className="msg-recipients">
+                  {recipientIds.map((toId) => {
+                    const identity = findIdentityById(identities, toId)
+                      ?? makeIdentity(toId, actorLabel(view, toId));
+                    const room = memberToRoomId(toId, rId) as ChatRoomId | undefined;
+                    return (
+                      <IdentityTag
+                        key={toId}
+                        identity={identity}
+                        className="msg-to-chip"
+                        onClick={room ? () => onClickMember(room) : undefined}
+                        title={room ? `进入 ${identity.label} 聊天` : undefined}
+                      />
+                    );
+                  })}
+                </span>
               </span>
             )}
             {badge && <span className={`msg-badge kind-${item.kind}`}>{badge}</span>}
@@ -360,12 +396,20 @@ function MessageItem({
               }}
               disabled={parsedQuote.quote.seq === undefined || !onJumpToQuoteSeq}
             >
-              <strong>@{parsedQuote.quote.senderName}</strong>
+              {quoteIdentity ? (
+                <IdentityTag identity={quoteIdentity} showAt className="mobile-msg-quote-chip" />
+              ) : (
+                <strong>@{parsedQuote.quote.senderName}</strong>
+              )}
               <span>{parsedQuote.quote.excerpt}</span>
             </button>
           )}
           <div className="msg-bubble-content">
-            {bodyText ? (isUser ? <div className="msg-plain">{bodyText}</div> : <MarkdownText text={bodyText} />) : null}
+            {bodyText ? (
+              isUser
+                ? <div className="msg-plain"><MentionText text={bodyText} identities={identities} /></div>
+                : <MarkdownText text={bodyText} mentions={identities} />
+            ) : null}
             {item.attachments && item.attachments.length > 0 && (
               <MobileAttachmentCards
                 attachments={item.attachments}
@@ -483,10 +527,12 @@ export function ChatFeed({
 
   const visible = entries.slice(-limit);
   const renderedRows: ReactNode[] = [];
+  const identities = getViewIdentities(view);
   const isCompletedTrace = (entry: FeedEntry | undefined) =>
     entry?.kind === 'item' && (entry.item.kind === 'act' || entry.item.kind === 'think') && entry.item.status === 'done';
 
   let prevMsg: ConvItem | null = null;
+  let prevToKey = '';
   for (let i = 0; i < visible.length; i++) {
     const entry = visible[i]!;
     if (!query.trim() && isCompletedTrace(entry)) {
@@ -511,7 +557,7 @@ export function ChatFeed({
             </button>
             {isOpen && (
               <div className="trace-group-body">
-                {batch.map(it => <TraceRow key={it.seq} view={view} item={it} />)}
+                {batch.map(it => <TraceRow key={it.seq} view={view} item={it} identities={identities} />)}
               </div>
             )}
           </div>,
@@ -525,26 +571,39 @@ export function ChatFeed({
     if (entry.kind === 'team_join') {
       renderedRows.push(
         <div key={entry.key} className="sys-pill-row">
-          {entry.memberIds.map(id => actorLabel(view, id)).join('、')} 加入团队
+          {entry.memberIds.map((id, idx) => {
+            const identity = findIdentityById(identities, id) ?? makeIdentity(id, actorLabel(view, id));
+            return (
+              <span key={id} className="sys-pill-invitee">
+                {idx > 0 && '、'}
+                <IdentityTag identity={identity} className="sys-pill-chip" />
+              </span>
+            );
+          })} 加入团队
         </div>,
       );
       prevMsg = null;
+      prevToKey = '';
       continue;
     }
 
     const item = entry.item;
     if (item.kind === 'act' || item.kind === 'think') {
-      renderedRows.push(<TraceRow key={item.seq} view={view} item={item} />);
+      renderedRows.push(<TraceRow key={item.seq} view={view} item={item} identities={identities} />);
       prevMsg = null;
+      prevToKey = '';
       continue;
     }
 
+    const mergedTo = entry.mergedTo;
+    const toKey = mergedTo?.length ? mergedTo.join('\u0000') : (item.to ?? '');
     const grouped = Boolean(
       prevMsg
       && item.kind !== 'sys'
       && prevMsg.kind === item.kind
       && prevMsg.from === item.from
       && prevMsg.to === item.to
+      && prevToKey === toKey
       && item.at - prevMsg.at < 120_000,
     );
     renderedRows.push(
@@ -553,6 +612,8 @@ export function ChatFeed({
         view={view}
         item={item}
         grouped={grouped}
+        mergedTo={mergedTo}
+        identities={identities}
         fetchAttachmentBlob={fetchAttachmentBlob}
         onPreviewGallery={(items, startIndex) => setLightbox({ items, index: startIndex, zoom: 1 })}
         onClickMember={onSwitchRoom}
@@ -562,6 +623,7 @@ export function ChatFeed({
       />,
     );
     prevMsg = item.kind === 'sys' ? null : item;
+    prevToKey = item.kind === 'sys' ? '' : toKey;
   }
 
   const currentLb = lightbox ? lightbox.items[lightbox.index] : undefined;

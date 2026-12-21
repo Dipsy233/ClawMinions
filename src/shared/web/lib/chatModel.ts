@@ -2,7 +2,18 @@ import { type ConvItem, type RunView, rootId } from '@claw-view';
 import { actorLabel, getActiveWordConfig, renderPhrase } from './format';
 
 export type FeedEntry =
-  | { kind: 'item'; item: ConvItem }
+  | {
+      kind: 'item';
+      item: ConvItem;
+      /**
+       * Present when consecutive same-content messages to different recipients were merged into
+       * one group-send entry (e.g. one user message sent to several members, or a member's
+       * multi-recipient `send`). Lists every recipient ID in delivery order.
+       */
+      mergedTo?: string[];
+      /** Every item sequence folded into this entry; the representative is `item`. */
+      mergedSeqs?: number[];
+    }
   | {
       kind: 'team_join';
       key: string;
@@ -531,6 +542,31 @@ function itemMatchesPairFilter(item: ConvItem, pair: [string, string]): boolean 
   return (from === a && to === b) || (from === b && to === a);
 }
 
+/** Adjacent same-content broadcasts are merged only when emitted as one batch. */
+const BROADCAST_MERGE_WINDOW_MS = 5000;
+
+/**
+ * Recipient ID for a message kind that can be broadcast to multiple members, else null.
+ * Multi-recipient sends emit one `mailbox.send` item per recipient back-to-back.
+ */
+export function broadcastRecipientId(item: ConvItem): string | null {
+  if (item.kind !== 'user' && item.kind !== 'msg') return null;
+  const to = item.to;
+  if (!to || to === 'user' || to === 'system') return null;
+  if (item.kind === 'user') return item.from === 'user' || !item.from ? to : null;
+  return item.from && item.from !== 'user' && item.from !== 'system' ? to : null;
+}
+
+function attachmentSignature(item: ConvItem): string {
+  return item.attachments?.map((a) => `${a.id}|${a.uri}|${a.bytes}`).join(',') ?? '';
+}
+
+function broadcastFingerprint(item: ConvItem): string | null {
+  if (!broadcastRecipientId(item)) return null;
+  const body = item.phrase ? JSON.stringify(item.phrase) : item.text;
+  return `${item.kind}\u0000${item.from ?? ''}\u0000${body}\u0000${attachmentSignature(item)}`;
+}
+
 export function buildRoomFeed(
   view: RunView,
   room: string,
@@ -566,6 +602,13 @@ export function buildRoomFeed(
   }
 
   const entries: FeedEntry[] = [];
+  let openBroadcast: {
+    entry: Extract<FeedEntry, { kind: 'item' }>;
+    signature: string;
+    lastAt: number;
+    toIds: string[];
+    seqs: number[];
+  } | null = null;
   for (const item of filtered) {
     if (item.kind === 'sys' && item.phrase?.k === 'evt.join' && item.subjectId) {
       const prev = entries[entries.length - 1];
@@ -589,9 +632,32 @@ export function buildRoomFeed(
         byId: item.from,
         memberIds: [item.subjectId],
       });
+      openBroadcast = null;
       continue;
     }
-    entries.push({ kind: 'item', item });
+    const toId = broadcastRecipientId(item);
+    const signature = broadcastFingerprint(item);
+    if (
+      openBroadcast &&
+      signature &&
+      toId &&
+      openBroadcast.signature === signature &&
+      !openBroadcast.toIds.includes(toId) &&
+      item.seq > openBroadcast.entry.item.seq &&
+      Math.abs(item.at - openBroadcast.lastAt) <= BROADCAST_MERGE_WINDOW_MS
+    ) {
+      openBroadcast.toIds.push(toId);
+      openBroadcast.seqs.push(item.seq);
+      openBroadcast.lastAt = Math.max(openBroadcast.lastAt, item.at);
+      openBroadcast.entry.mergedTo = openBroadcast.toIds;
+      openBroadcast.entry.mergedSeqs = openBroadcast.seqs;
+      continue;
+    }
+    const entry: Extract<FeedEntry, { kind: 'item' }> = { kind: 'item', item };
+    entries.push(entry);
+    openBroadcast = signature && toId
+      ? { entry, signature, lastAt: item.at, toIds: [toId], seqs: [item.seq] }
+      : null;
   }
 
   if (!needle) {

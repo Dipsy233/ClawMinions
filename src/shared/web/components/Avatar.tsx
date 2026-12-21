@@ -7,7 +7,7 @@ export interface AvatarProps {
   kind?: 'dm' | 'group' | 'ledger' | 'you' | 'err' | 'member';
   face?: string;
   cls?: string;
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   sm?: boolean;
   dim?: boolean;
   status?: MemberStatus;
@@ -33,7 +33,7 @@ export function Avatar({
   tone,
   pulse = false,
 }: AvatarProps) {
-  const sizeCls = sm || size === 'sm' ? 'sm' : size === 'lg' ? 'lg' : '';
+  const sizeCls = size === 'xs' ? 'xs' : sm || size === 'sm' ? 'sm' : size === 'lg' ? 'lg' : '';
 
   const core =
     kind === 'err' ? (

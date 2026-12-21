@@ -5,6 +5,8 @@ import { ChatBubble, type RoleMicroBadge } from '../ChatBubble';
 import { CollapsibleTrace, extractFirstLine, extractLatestLine } from '../CollapsibleTrace';
 import { Icon } from '../Icons';
 import { resolveMemberVisual } from '../../lib/avatars';
+import { findIdentityById, getViewIdentities, makeIdentity, type MemberIdentity } from '../../lib/mentions';
+import { IdentityTag } from '../Mentions';
 import {
   collectDeliveryChecks,
   getAskerMemberRoomId,
@@ -128,6 +130,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     drafts, liveFeedEntries, activeRoom, activeMember, baseline, unreadBaseline = -1, composerRef,
   } = input;
   const rId = rootId(view);
+  const identities = getViewIdentities(view);
 
   const rootMember = rId ? view.members[rId] : undefined;
   const rootVis = resolveMemberVisual(view, rootMember, true);
@@ -143,20 +146,38 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     return id && view.members[id] ? rid : undefined;
   };
 
-  const resolveRecipient = (toId: string | undefined): { id?: string; name?: string; color?: string; roomId?: string } => {
+  const resolveRecipient = (
+    toId: string | undefined,
+  ): { id?: string; name?: string; color?: string; identity?: MemberIdentity; roomId?: string } => {
     if (!toId) return {};
     if (toId === 'user' || toId === 'you') {
-      return { id: 'user', name: uiTerm('you'), color: 'var(--y)' };
+      const identity = identities[0]!;
+      return { id: 'user', name: identity.label, color: identity.color, identity };
     }
+    const directoryIdentity = findIdentityById(identities, toId);
     const targetMember = view.members[toId];
     const vis = resolveMemberVisual(view, targetMember, toId === rId);
+    const identity = directoryIdentity
+      ?? makeIdentity(toId, actorLabel(view, toId), vis.color, vis);
     return {
       id: toId,
-      name: actorLabel(view, toId),
-      color: vis.color,
+      name: identity.label,
+      color: identity.color,
+      identity,
       roomId: memberRoomOf(toId),
     };
   };
+
+  /** Map resolved recipients to clickable identity chips for the bubble meta row. */
+  const recipientChips = (
+    list: Array<ReturnType<typeof resolveRecipient>>,
+  ) => list.map((r) => ({
+    id: r.id,
+    name: r.name ?? '?',
+    color: r.color,
+    identity: r.identity,
+    onClick: r.roomId && r.roomId !== safeLiveRoom ? () => onSelectRoom(r.roomId!) : undefined,
+  }));
 
   // Precompute static unread divider index (only when room had prior messages and incoming unread items exist)
   const unreadAnchorIdx = (() => {
@@ -273,15 +294,21 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     if (entry.kind === 'team_join') {
       const time = clock.format(entry.at);
       const inviter = actorLabel(view, entry.byId ?? rId);
-      const names = entry.memberIds.map((id) => actorLabel(view, id)).join('、');
-      const label =
-        safeLiveRoom === 'team'
-          ? `${inviter} 邀请 ${names} 加入群聊 · ${time}`
-          : `${inviter} 组建了团队：${names} · ${time}`;
+      const inviteeNodes = entry.memberIds.map((id, i) => {
+        const identity = findIdentityById(identities, id) ?? makeIdentity(id, actorLabel(view, id));
+        return (
+          <React.Fragment key={id}>
+            {i > 0 && '、'}
+            <IdentityTag identity={identity} className="sys-pill-chip" />
+          </React.Fragment>
+        );
+      });
       return (
         <div className="sys-pill-row" key={entry.key}>
           <span>
-            {label}
+            {safeLiveRoom === 'team'
+              ? <>{inviter} 邀请 {inviteeNodes} 加入群聊 · {time}</>
+              : <>{inviter} 组建了团队：{inviteeNodes} · {time}</>}
             {safeLiveRoom === 'dm' && (
               <button
                 type="button"
@@ -304,11 +331,16 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const shouldPop = item.seq > baseline;
 
     if (item.kind === 'user') {
-      const showUserRcpt = (safeLiveRoom === 'dm' || safeLiveRoom === 'team') && Boolean(item.to || rId);
-      const rcpt = showUserRcpt ? resolveRecipient(item.to ?? rId) : {};
+      const recipientIds = entry.mergedTo?.length
+        ? entry.mergedTo
+        : (item.to ?? rId) ? [item.to ?? rId!] : [];
+      const showUserRcpt = (safeLiveRoom === 'dm' || safeLiveRoom === 'team') && recipientIds.length > 0;
+      const rcptList = showUserRcpt ? recipientIds.map((id) => resolveRecipient(id)) : [];
+      const rcpt = rcptList[0] ?? {};
       const pairActive = Boolean(
         group &&
         pairFilter &&
+        rcptList.length === 1 &&
         rcpt.id &&
         ((pairFilter[0] === 'user' && pairFilter[1] === rcpt.id) || (pairFilter[0] === rcpt.id && pairFilter[1] === 'user')),
       );
@@ -326,17 +358,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           role="user"
           senderName={uiTerm('you')}
           senderColor="var(--y)"
-          recipientName={rcpt.name}
-          recipientColor={rcpt.color}
+          recipients={recipientChips(rcptList)}
+          mentions={identities}
           pairSpotlightActive={pairActive}
           onTogglePairFilter={
-            group && onTogglePairFilter && rcpt.id
+            group && onTogglePairFilter && rcptList.length === 1 && rcpt.id
               ? () => onTogglePairFilter('user', rcpt.id!)
-              : undefined
-          }
-          onClickRecipient={
-            rcpt.roomId && rcpt.roomId !== safeLiveRoom
-              ? () => onSelectRoom(rcpt.roomId!)
               : undefined
           }
           onQuoteReply={
@@ -381,16 +408,20 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       isMemberRoom && currentMemberObj && isPeerMessageInMemberRoom(item, currentMemberObj.id),
     );
 
-    let rcpt: { id?: string; name?: string; color?: string; roomId?: string } = {};
-    if (safeLiveRoom === 'team') {
+    let recipientIds: string[] = [];
+    if (entry.mergedTo?.length) {
+      recipientIds = entry.mergedTo;
+    } else if (safeLiveRoom === 'team') {
       if (item.to) {
-        rcpt = resolveRecipient(item.to);
+        recipientIds = [item.to];
       } else if (item.kind === 'ask' || item.kind === 'deliver' || item.kind === 'notify') {
-        rcpt = { id: 'user', name: uiTerm('you'), color: 'var(--y)' };
+        recipientIds = ['user'];
       }
     } else if (isPeerInMemberRoom && item.to) {
-      rcpt = resolveRecipient(item.to);
+      recipientIds = [item.to];
     }
+    const rcptList = recipientIds.map((id) => resolveRecipient(id));
+    const rcpt = rcptList[0] ?? {};
 
     const variant: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' =
       item.kind === 'ask'
@@ -429,7 +460,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const roleBadge = showRoleMicroBadge ? resolveMemberRoleBadge(sender, isSenderRoot) : undefined;
 
     const canClickSender = Boolean(!isErr && senderRoom && senderRoom !== safeLiveRoom);
-    const canClickRcpt = Boolean(rcpt.roomId && rcpt.roomId !== safeLiveRoom);
     const canMention = Boolean(
       !isErr &&
       (safeLiveRoom === 'dm' || safeLiveRoom === 'team') &&
@@ -458,6 +488,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       group &&
       pairFilter &&
       fromId &&
+      rcptList.length === 1 &&
       rcpt.id &&
       ((pairFilter[0] === fromId && pairFilter[1] === rcpt.id) || (pairFilter[0] === rcpt.id && pairFilter[1] === fromId)),
     );
@@ -471,17 +502,16 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         avatarFace={vis.face}
         avatarCls={vis.cls}
         avatarDim={vis.dimmed}
-        recipientName={rcpt.name}
-        recipientColor={rcpt.color}
+        recipients={recipientChips(rcptList)}
+        mentions={identities}
         roleBadge={roleBadge}
         pairSpotlightActive={pairActive}
         onTogglePairFilter={
-          group && onTogglePairFilter && fromId && rcpt.id
+          group && onTogglePairFilter && fromId && rcptList.length === 1 && rcpt.id
             ? () => onTogglePairFilter(fromId, rcpt.id!)
             : undefined
         }
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
-        onClickRecipient={canClickRcpt ? () => onSelectRoom(rcpt.roomId!) : undefined}
         onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
         onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef) : undefined}
         onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
@@ -661,6 +691,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           senderColor={visual.color}
           avatarFace={visual.face}
           avatarCls={visual.cls}
+          mentions={identities}
           time={clock.format(member.lastAt || Date.now())}
           badge="输出中"
           roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, isRootMember) : undefined}

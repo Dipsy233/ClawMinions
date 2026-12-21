@@ -14,6 +14,8 @@ import type { AttachmentRef, StagedDraftAttachment } from '../types/bridge';
 import { rememberDesktopAttachmentPreview } from './AttachmentCards';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
+import { IdentityTag } from './Mentions';
+import type { MemberIdentity } from '../lib/mentions';
 
 export interface Recipient extends MentionCandidate {
   face: string;
@@ -24,6 +26,19 @@ export interface Recipient extends MentionCandidate {
   isLeader?: boolean;
   roleBadgeLabel?: string;
   modelName?: string;
+}
+
+/** Identity capsule data for the composer's @ picker, 发给 row and reply bar. */
+function recipientIdentity(recipient: Recipient): MemberIdentity {
+  return {
+    id: recipient.id,
+    label: recipient.label,
+    aliases: recipient.aliases,
+    face: recipient.face,
+    cls: recipient.cls,
+    color: recipient.color,
+    ...(recipient.isLeader ? { isRoot: true } : {}),
+  };
 }
 
 export interface Draft {
@@ -220,6 +235,9 @@ export function ChatComposer({
   const multi = targets.length > 1;
   const missingTarget = Boolean(recipients && selectedRecipients.includes(undefined));
   const targetNames = selectedRecipients.map((m, i) => m?.label ?? `${targets[i]}（已离开）`).join('、');
+  const replyIdentityRecipient = replyTo
+    ? recipients?.find((m) => m.id === replyTo.senderId || m.label === replyTo.senderName)
+    : undefined;
   const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
   const [cursorIdx, setCursorIdx] = useState<number>(() => text.length);
   const [highlight, setHighlight] = useState(0);
@@ -665,7 +683,13 @@ export function ChatComposer({
                 >
                   <span className="recipient-check" aria-hidden="true">{targets.includes(m.id) && <Icon name="check" className="ico-xs" />}</span>
                   <Avatar face={m.face} cls={m.cls} sm />
-                  <span className="mention-label" style={{ color: m.color }}>@{m.label}</span>
+                  <IdentityTag
+                    identity={recipientIdentity(m)}
+                    showAt
+                    showAvatar={false}
+                    className="mention-pick-chip"
+                    title={`@${m.label}`}
+                  />
                   {badgeLabel && (
                     <span className={`chat-role-badge is-${badgeTone}`}>{badgeLabel}</span>
                   )}
@@ -708,9 +732,18 @@ export function ChatComposer({
           style={replyTo.senderColor ? ({ '--reply-bar-color': replyTo.senderColor, borderLeftColor: replyTo.senderColor } as React.CSSProperties) : undefined}
         >
           <div className="reply-bar-main">
-            <span className="reply-bar-author" style={replyTo.senderColor ? { color: replyTo.senderColor } : undefined}>
-              回复 @{replyTo.senderName}
-            </span>
+            {replyIdentityRecipient ? (
+              <IdentityTag
+                identity={recipientIdentity(replyIdentityRecipient)}
+                showAt
+                className="reply-bar-chip"
+                title={`回复 @${replyTo.senderName}`}
+              />
+            ) : (
+              <span className="reply-bar-author" style={replyTo.senderColor ? { color: replyTo.senderColor } : undefined}>
+                回复 @{replyTo.senderName}
+              </span>
+            )}
             <span className="reply-bar-text">{replyTo.excerpt || '[图片]'}</span>
           </div>
           <button
@@ -734,7 +767,21 @@ export function ChatComposer({
             {targetWarning ? (
               <span className="recipient-warning">{targetWarning}</span>
             ) : (
-              <span style={{ color: multi ? undefined : recipient?.color }}>{targetNames}</span>
+              <span className="composer-recipient-chips">
+                {targets.map((id, index) => {
+                  const member = selectedRecipients[index];
+                  return member ? (
+                    <IdentityTag
+                      key={id}
+                      identity={recipientIdentity(member)}
+                      className="composer-recipient-chip"
+                      title={`@${member.label}`}
+                    />
+                  ) : (
+                    <span key={id} className="composer-recipient-missing">{id}（已离开）</span>
+                  );
+                })}
+              </span>
             )}
             <Icon name="down" className="ico-xs" />
           </button>

@@ -165,13 +165,18 @@ export function extractEditedFilePath(item: ConvItem): string | undefined {
 
 export const TURN_GAP_MS = 15 * 60 * 1000;
 
-export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: ConvItem): boolean {
-  if (!prev || prev.kind !== 'item') return false;
+function entryRecipientKey(entry: Extract<FeedEntry, { kind: 'item' }>): string {
+  return entry.mergedTo?.length ? entry.mergedTo.join('\u0000') : (entry.item.to ?? '');
+}
+
+export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: FeedEntry | undefined): boolean {
+  if (!prev || !curr || prev.kind !== 'item' || curr.kind !== 'item') return false;
   const p = prev.item;
-  if (p.kind !== curr.kind) return false;
-  if (curr.kind !== 'msg' && curr.kind !== 'user' && curr.kind !== 'notify') return false;
-  if (p.from !== curr.from || p.to !== curr.to) return false;
-  return Math.abs(curr.at - p.at) <= 120_000;
+  const c = curr.item;
+  if (p.kind !== c.kind) return false;
+  if (c.kind !== 'msg' && c.kind !== 'user' && c.kind !== 'notify') return false;
+  if (p.from !== c.from || entryRecipientKey(prev) !== entryRecipientKey(curr)) return false;
+  return Math.abs(c.at - p.at) <= 120_000;
 }
 
 export function computeLiveBubbleGroupPos(
@@ -181,15 +186,13 @@ export function computeLiveBubbleGroupPos(
 ): { grouped: boolean; groupPos: BubbleGroupPos } {
   const entry = entries[idx];
   if (!entry || entry.kind !== 'item') return { grouped: false, groupPos: 'single' };
-  const curr = entry.item;
   const prev = idx > 0 ? entries[idx - 1] : undefined;
   const next = idx + 1 < entries.length ? entries[idx + 1] : undefined;
   // Break consecutive grouping across an unread divider
-  const groupedPrev = idx !== unreadAnchorIdx && canGroupLiveBubbles(prev, curr);
+  const groupedPrev = idx !== unreadAnchorIdx && canGroupLiveBubbles(prev, entry);
   const groupedNext =
     idx + 1 !== unreadAnchorIdx &&
-    next?.kind === 'item' &&
-    canGroupLiveBubbles(entry, next.item);
+    canGroupLiveBubbles(entry, next);
 
   if (!groupedPrev && !groupedNext) return { grouped: false, groupPos: 'single' };
   if (!groupedPrev && groupedNext) return { grouped: false, groupPos: 'first' };
