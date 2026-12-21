@@ -76,14 +76,14 @@ export function ConnectionScreen({
               更换电脑 / 重新输入配对码
             </button>
             <button type="button" className="btn-danger-ghost" disabled={busy} onClick={onForget}>
-              解除配对并清除本地授权
+              清除本机配对记录
             </button>
           </div>
         </div>
 
         <p className="connect-foot">
           <Icon name="shield" className="ico-xs" />
-          <span>重新启动电脑端服务后，原有授权会自动失效，需要重新输入新的 4 位配对码。</span>
+          <span>电脑重启或刷新配对码后仍可直接连接。清除本机记录后需重新配对；要撤销授权，请在电脑端「手机连接」中移除设备。</span>
         </p>
       </div>
     </div>

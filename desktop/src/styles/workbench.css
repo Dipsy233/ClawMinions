@@ -70,19 +70,6 @@ kbd { font: 10px var(--mono); color: var(--dim); }
 .feed-entry[aria-current="true"] { outline: 1px solid var(--accent-line); outline-offset: 7px; border-radius: var(--radius-sm); }
 ::highlight(message-search) { background: #f0c85b60; color: inherit; }
 .load-history { align-self: center; font-size: 12px; color: var(--accent); padding: 7px 14px; border: 1px solid var(--line); border-radius: var(--radius-lg); }
-.team-overview { padding: 10px var(--gutter); background: var(--bar); border-bottom: 1px solid var(--line); max-height: 220px; overflow: auto; flex-shrink: 0; }
-.overview-summary { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; margin-bottom: 8px; }
-.overview-summary > span { color: var(--dim); }
-.overview-members { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.overview-members > button { display: flex; flex-direction: column; gap: 3px; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); min-width: 0; text-align: left; position: relative; }
-.overview-members > button:hover { background: var(--accent-soft); }
-.overview-members strong { display: flex; align-items: center; gap: 7px; font-size: 12px; }
-.overview-members strong small { color: var(--dim); margin-left: auto; }
-.overview-members button > span:not(.overview-avatar):not(.team-chip-dot):not(.overview-tree-branch) { font-size: 12px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100%; }
-.overview-members time { font: 10px var(--mono); color: var(--dim); }
-.overview-members .overview-tree-branch { width: 12px; flex: none; color: var(--dim); }
-.overview-members .overview-avatar { width: 20px; height: 20px; flex: none; display: inline-grid; place-items: center; border-radius: 50%; color: var(--accent); background: var(--accent-soft); border: 1px solid var(--accent-line); font-size: 10px; font-weight: 700; }
-.overview-members > button[aria-level="2"], .overview-members > button[aria-level="3"], .overview-members > button[aria-level="4"] { border-left-color: var(--accent-line); }
 .gone { opacity: .55; }
 .onboarding { display: flex; flex-direction: column; padding: 14px; gap: 8px; border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius-md); font-size: 12px; }
 .onboarding button { color: var(--accent); }
@@ -125,9 +112,7 @@ kbd { font: 10px var(--mono); color: var(--dim); }
   .pane-shade { display: block; position: absolute; inset: 0; z-index: 10; background: #0006; }
   #divider, #rail-divider { display: none !important; }
   .command-trigger kbd { display: none; }
-  .overview-members { grid-template-columns: minmax(0, 1fr); }
 }
-@media (max-height: 660px) { .team-overview { max-height: 150px; } }
 @media (prefers-reduced-motion: reduce) { .avatar-active .ava { animation: none; } }
 
 /* Semantic surfaces are shared by all accent palettes. */
@@ -252,6 +237,11 @@ aside.session-rail { max-width: calc(100% - 24px); }
 }
 
 .diff-viewer .diff-viewer-pre {
+  /* Share the longest line's width so row backgrounds scroll with the code. */
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  white-space: pre;
+  overflow-wrap: normal;
   font: var(--code-font-size)/1.68 var(--mono);
   background: var(--paper);
   border: 1px solid var(--line);
@@ -316,12 +306,6 @@ aside.session-rail { max-width: calc(100% - 24px); }
 .diff-sign {
   text-align: center;
   opacity: 0.78;
-}
-
-.diff-code {
-  min-width: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
 }
 
 .diff-word-add,

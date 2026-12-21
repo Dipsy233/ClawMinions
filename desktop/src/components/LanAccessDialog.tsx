@@ -27,15 +27,15 @@ function draftsFromStatus(status: LanStatus | null): EndpointDraft[] {
   if (endpoints.length) {
     return endpoints.map((endpoint) => ({
       id: endpoint.id,
-      host: endpoint.host || status?.interfaces?.[0]?.address || '0.0.0.0',
-      port: endpoint.port ? String(endpoint.port) : '',
-      pairingCode: endpoint.pairing?.code ?? endpoint.configuredPairingCode ?? '',
+      host: endpoint.host,
+      port: String(endpoint.preferredPort ?? endpoint.port),
+      pairingCode: '',
     }));
   }
   return [
     {
       id: newDraftId(),
-      host: status?.interfaces?.[0]?.address || '0.0.0.0',
+      host: status?.interfaces?.[0]?.address || '',
       port: '',
       pairingCode: '',
     },
@@ -46,7 +46,7 @@ function endpointStatusFallback(status: LanStatus): LanEndpointStatus[] {
   return [
     {
       id: 'default',
-      host: status.host || '0.0.0.0',
+      host: status.host || '',
       port: status.port ?? 0,
       addresses: status.addresses,
       pairing: status.pairing,
@@ -92,19 +92,7 @@ export function LanAccessDialog({
       return;
     }
     if (status && (previousEnabled.current === undefined || (previousEnabled.current && !status.enabled))) {
-      const nextDrafts = draftsFromStatus(status);
-      if (previousEnabled.current && !status.enabled) {
-        setDrafts((current) =>
-          nextDrafts.map((next) => {
-            const previous = current.find((item) => item.id === next.id);
-            return previous
-              ? { ...next, port: next.port || previous.port, pairingCode: next.pairingCode || previous.pairingCode }
-              : next;
-          }),
-        );
-      } else {
-        setDrafts(nextDrafts);
-      }
+      setDrafts(draftsFromStatus(status));
     }
     if (status) previousEnabled.current = status.enabled;
     setNow(Date.now());
@@ -172,14 +160,14 @@ export function LanAccessDialog({
   };
 
   const addDraft = () => {
-    const firstHost = status?.interfaces?.[0]?.address || '0.0.0.0';
+    const firstHost = status?.interfaces?.[0]?.address || '';
     setDrafts((current) => [...current, { id: newDraftId(), host: firstHost, port: '', pairingCode: '' }]);
   };
 
   const enabled = Boolean(status?.enabled);
   const endpoints = status?.endpoints?.length ? status.endpoints : status ? endpointStatusFallback(status) : [];
   const interfaces = status?.interfaces ?? [];
-  const interfaceOptions = interfaces.length ? interfaces : [{ name: '自动', address: '0.0.0.0' }];
+  const canListen = drafts.every(draft => interfaces.some(item => item.address === draft.host));
 
   return (
     <Dialog title="手机连接" className="lan-access-dialog" onClose={onClose}>
@@ -196,7 +184,7 @@ export function LanAccessDialog({
           <button
             className="play-btn"
             type="button"
-            disabled={working || !status}
+            disabled={working}
             onClick={() => void run(onRefresh)}
           >
             刷新状态
@@ -204,7 +192,7 @@ export function LanAccessDialog({
           <button
             className={`play-btn lan-power-btn ${enabled ? 'off' : ''}`}
             type="button"
-            disabled={working || !status}
+            disabled={working || !status || (!enabled && !canListen)}
             onClick={() => void (enabled ? run(onStop) : startWithDrafts())}
           >
             {enabled ? '关闭局域网访问' : '开启局域网访问'}
@@ -226,7 +214,13 @@ export function LanAccessDialog({
             {notice}
           </p>
         )}
-        {!status && <p role="status">正在读取连接状态…</p>}
+        {!status && !error && <p role="status">正在读取连接状态…</p>}
+        {status?.restoreError && <p className="form-err" role="alert">{status.restoreError}</p>}
+        {status?.autoStart && !enabled && (
+          <button type="button" className="play-btn" disabled={working} onClick={() => void run(onStop)}>
+            取消下次自动开启
+          </button>
+        )}
 
         {!enabled && status && (
           <>
@@ -235,7 +229,8 @@ export function LanAccessDialog({
                 <span className="lan-status-dot off" />
                 局域网访问未开启
               </div>
-              <p>为每张网卡添加一个连接入口。端口和配对码留空时会自动生成。</p>
+              <p>仅在可信网络开启。电脑会记住开关、IP 和端口，关闭访问不会撤销已配对设备。</p>
+              {!interfaces.length && <p>未检测到可用 IPv4 地址，请连接局域网后刷新状态。</p>}
             </section>
             <div className="lan-config-list">
               {drafts.map((draft, index) => (
@@ -260,7 +255,10 @@ export function LanAccessDialog({
                         value={draft.host}
                         onChange={(event) => updateDraft(draft.id, { host: event.target.value })}
                       >
-                        {interfaceOptions.map((item) => (
+                        {!interfaces.some(item => item.address === draft.host) && (
+                          <option disabled value={draft.host}>{draft.host ? `${draft.host} · 不可用` : '请选择 IP 地址'}</option>
+                        )}
+                        {interfaces.map((item) => (
                           <option value={item.address} key={`${item.name}-${item.address}`}>
                             {item.name} · {item.address}
                           </option>
@@ -274,7 +272,7 @@ export function LanAccessDialog({
                         inputMode="numeric"
                         type="text"
                         maxLength={5}
-                        placeholder="留空自动生成"
+                        placeholder="默认 43125"
                         value={draft.port}
                         onChange={(event) =>
                           updateDraft(draft.id, { port: event.target.value.replace(/\D/g, '') })
@@ -313,7 +311,7 @@ export function LanAccessDialog({
                 <span className="lan-status-dot" />
                 局域网访问已开启
               </div>
-              <p>手机和电脑连接同一局域网后，直接扫码配对，或输入下方任意一组地址和配对码连接。</p>
+              <p>重启后自动开启。已配对手机可直接连接，刷新配对码不影响授权。新设备请扫码或输入地址和配对码。</p>
             </section>
             <div className="lan-live-list">
               {endpoints.map((endpoint) => {
@@ -339,9 +337,14 @@ export function LanAccessDialog({
                 return (
                   <section className="lan-live-card" key={endpoint.id}>
                     <div className="lan-live-head">
-                      <strong>{endpoint.host === '0.0.0.0' ? '所有局域网网卡' : endpoint.host}</strong>
+                      <strong>{endpoint.host}</strong>
                       <span>端口 {endpoint.port}</span>
                     </div>
+                    {endpoint.preferredPort && (
+                      <p className="compact-note" role="status">
+                        端口 {endpoint.preferredPort} 被占用，临时使用 {endpoint.port}。网页端换端口需重新配对；释放原端口后重新开启即可沿用原授权。
+                      </p>
+                    )}
 
                     <div
                       className="lan-qr-row"
@@ -537,61 +540,62 @@ export function LanAccessDialog({
                 );
               })}
             </div>
-
-            <section className="lan-devices-section">
-              <div className="lan-section-title">
-                <strong>已配对设备</strong>
-                <span>{status.clients.length}</span>
-              </div>
-              {!status.clients.length && <p className="compact-note">暂无已配对设备。</p>}
-              {status.clients.map((client) => (
-                <div className="modal-row lan-device-row" key={client.id}>
-                  <div className="grow">
-                    <strong>{client.name || '手机设备'}</strong>
-                    <div className="sub">
-                      {client.expiresAt <= now
-                        ? '授权已过期'
-                        : `授权有效至 ${new Date(client.expiresAt).toLocaleString()}`}
-                    </div>
+          </>
+        )}
+        {status && (enabled || status.clients.length > 0) && (
+          <section className="lan-devices-section">
+            <div className="lan-section-title">
+              <strong>已配对设备</strong>
+              <span>{status.clients.length}</span>
+            </div>
+            {!status.clients.length && <p className="compact-note">暂无已配对设备。</p>}
+            {status.clients.map((client) => (
+              <div className="modal-row lan-device-row" key={client.id}>
+                <div className="grow">
+                  <strong>{client.name || '手机设备'}</strong>
+                  <div className="sub">
+                    {client.expiresAt == null
+                      ? `长期授权${client.pairedAt ? ` · ${new Date(client.pairedAt).toLocaleString()} 配对` : ''}`
+                      : client.expiresAt <= now ? '授权已过期' : `授权有效至 ${new Date(client.expiresAt).toLocaleString()}`}
                   </div>
-                  {revokeId === client.id ? (
-                    <div className="discard-actions">
-                      <button
-                        type="button"
-                        className="play-btn"
-                        disabled={working}
-                        onClick={() => setRevokeId(null)}
-                      >
-                        取消
-                      </button>
-                      <button
-                        type="button"
-                        className="play-btn"
-                        disabled={working}
-                        onClick={() =>
-                          void run(async () => {
-                            await onRevokeClient(client.id);
-                            setRevokeId(null);
-                          })
-                        }
-                      >
-                        确认撤销
-                      </button>
-                    </div>
-                  ) : (
+                </div>
+                {revokeId === client.id ? (
+                  <div className="discard-actions">
                     <button
                       type="button"
                       className="play-btn"
                       disabled={working}
-                      onClick={() => setRevokeId(client.id)}
+                      onClick={() => setRevokeId(null)}
                     >
-                      撤销配对
+                      取消
                     </button>
-                  )}
-                </div>
-              ))}
-            </section>
-          </>
+                    <button
+                      type="button"
+                      className="play-btn"
+                      disabled={working}
+                      onClick={() =>
+                        void run(async () => {
+                          await onRevokeClient(client.id);
+                          setRevokeId(null);
+                        })
+                      }
+                    >
+                      确认撤销
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="play-btn"
+                    disabled={working}
+                    onClick={() => setRevokeId(client.id)}
+                  >
+                    撤销配对
+                  </button>
+                )}
+              </div>
+            ))}
+          </section>
         )}
         <p className="compact-note lan-footnote">
           手机可查看当前会话、发送消息并访问工作区产物；模型和密钥仍在电脑上管理。

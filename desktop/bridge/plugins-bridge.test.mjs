@@ -15,7 +15,10 @@ const require = createRequire(import.meta.url);
 
 async function compileTsModule(entryPoint) {
   const compiled = await build({
-    entryPoints: [entryPoint],
+    stdin: {
+      resolveDir: process.cwd(),
+      contents: `export * from './${entryPoint}'; export {WorkspaceSessionContext} from './desktop/src/hooks/WorkspaceSessionContext';`,
+    },
     bundle: true,
     write: false,
     format: 'cjs',
@@ -181,6 +184,7 @@ test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagn
   };
 
   const html = renderToStaticMarkup(
+    React.createElement(extensionsModalMod.WorkspaceSessionContext.Provider, { value: { activeWorkspaceKey: 'fixture' } },
     React.createElement(extensionsModalMod.ExtensionsModal, {
       open: true,
       initialTab: 'plugins',
@@ -192,7 +196,7 @@ test('ExtensionsModal SSR renders plugin metadata, capabilities, commands, diagn
       onReloadResources: async () => {},
       onRunPluginCommand: async () => {},
       onNotify: () => {},
-    }),
+    })),
   );
 
   assert.match(html, /Ship Workflow/);
@@ -300,6 +304,7 @@ test('LAN projector preserves runtime lifecycle fields consumed by the shared vi
     initialMessage: '开始处理',
     briefPreview: '处理源码',
     instructionsPreview: '完成后汇报',
+    initialInstructions: '完成后汇报，完整初始指令不应被投影到 LAN',
   }, 'worker');
   assert.deepEqual(spawned.data, {
     name: 'worker',
@@ -449,7 +454,7 @@ test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginS
   const child = spawn(
     process.execPath,
     [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk],
-    { stdio: ['pipe', 'pipe', 'pipe'] },
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } },
   );
   t.after(() => child.kill());
 
@@ -512,7 +517,7 @@ test('Desktop bridge routes getPluginConfig / updatePluginConfig / createPluginS
   assert.equal(scaffold.resources.plugins.length, 2);
 
   // 6. Verify LAN rejects sensitive plugin RPCs with 403
-  const lan = await rpc('startLan');
+  const lan = await rpc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   const base = `http://127.0.0.1:${lan.port}`;
   const pairRes = await fetch(`${base}/v1/pair`, {
     method: 'POST',
@@ -559,7 +564,7 @@ test('Real dist SDK end-to-end plugin scaffold, config update, command execution
     [resolve('desktop/bridge/server.mjs'), '--workspace', projectWs, '--cli-entry', realCliEntry],
     {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
+      env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome, CLAWMINIONS_DIR: join(fakeHome, '.clawminions') },
     },
   );
   t.after(() => child.kill());

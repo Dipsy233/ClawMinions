@@ -69,6 +69,8 @@ export interface Member {
   pendingMail: number;
   waitState?: WaitStateView;
   brief?: string;
+  /** Full assignment recorded at spawn. Never derived from a preview or a later configuration. */
+  initialInstructions?: string;
   instructions?: string;
   note?: string;
   usage: TokenUsage;

@@ -95,6 +95,8 @@ class WorkspaceWorker {
     this.frameListeners = new Set();
     this.exitPromise = null;
     this.startPromise = null;
+    this.settingsStale = false;
+    this.settingsRefresh = null;
   }
 
   get alive() {
@@ -463,8 +465,16 @@ export function createWorkspaceHost({
       worker.onFrame((frame) => forwardFrame(entry, worker, frame));
     }
     const started = await entry.worker.start();
+    const worker = entry.worker;
+    if (worker.settingsStale && !worker.settingsRefresh) {
+      worker.settingsStale = false;
+      worker.settingsRefresh = worker.request('reloadResources', { fromSettings: true })
+        .catch(error => { worker.settingsStale = true; throw error; })
+        .finally(() => { worker.settingsRefresh = null; });
+    }
+    if (worker.settingsRefresh) await worker.settingsRefresh;
     if (select) activeKey = entry.workspaceKey;
-    return { entry, worker: entry.worker, created, started: started.started, payload: started.payload };
+    return { entry, worker, created, started: started.started, payload: worker.ready ?? started.payload };
   };
 
   const ensureWorker = async (target, select = false) => {
@@ -724,6 +734,25 @@ export function createWorkspaceHost({
     return { result, resolved, entry: resolved.entry, worker };
   };
 
+  // Serialize writes from all windows/workers: settings.json is shared and uses read-modify-write.
+  let settingsWrites = Promise.resolve();
+  const callSettings = async (target, method, params, write) => {
+    const { workspaceKey } = resolveEntry(target);
+    const run = async () => {
+      const { result } = await callTarget({ workspaceKey }, method, params);
+      if (write && params.scope !== 'project' && params.scope !== 'inherit') {
+        // Refresh on next use, without restarting background plugins during a running task.
+        for (const other of registry.values()) {
+          if (other.workspaceKey !== workspaceKey && other.worker?.alive) other.worker.settingsStale = true;
+        }
+      }
+      return result;
+    };
+    const pending = settingsWrites.then(run);
+    if (write) settingsWrites = pending.catch(() => {});
+    return pending;
+  };
+
   const decorateReadyPayload = (entry, rawPayload) => {
     const recentRuns = Array.isArray(rawPayload?.recentRuns)
       ? rawPayload.recentRuns.map((r) => tagRunSummary(entry, r))
@@ -907,6 +936,7 @@ export function createWorkspaceHost({
     },
 
     callForTarget: callTarget,
+    callSettings,
 
     getRunSnapshot: (runId) => loadRunSnapshotForEntry(activeEntry(), runId),
     getSnapshotPayload: async (targetWorkspaceKey) => {
@@ -997,13 +1027,13 @@ export function createWorkspaceHost({
       ),
     continueRun: (followUp, overrides = {}, targetSpec = {}) =>
       callTarget({ ...targetSpec, runId: overrides.runId }, 'continueRun', { followUp, ...overrides }),
-    sendFromUser: (content, targetId, runId, targetSpec = {}, attachments) =>
+    sendFromUser: (content, target, runId, targetSpec = {}, attachments) =>
       callTarget(
         { ...targetSpec, runId },
         'sendFromUser',
         {
           content,
-          ...(targetId ? { targetId } : {}),
+          ...(Array.isArray(target) ? { targetIds: target } : target ? { targetId: target } : {}),
           ...(runId ? { runId } : {}),
           ...(Array.isArray(attachments) && attachments.length ? { attachments } : {}),
         },
@@ -1025,21 +1055,9 @@ export function createWorkspaceHost({
     getResourceStatus: () => activeEntry().worker?.ready?.resources || null,
     listPluginCommands: () => activeEntry().worker?.ready?.pluginCommands || [],
     getCompactConfig: () => callActive('getCompactConfig'),
-    updateCompactConfig: (scope, value) => callActive('updateCompactConfig', { scope, value }),
-    updateLimitsConfig: (patch, persist) => callActive('updateLimitsConfig', { patch, persist: Boolean(persist) }),
-    toggleResource: (kind, id, enabled) => callActive('toggleResource', { kind, id, ...(typeof enabled === 'boolean' ? { enabled } : {}) }),
-    reloadResources: () => callActive('reloadResources'),
-    switchModelProfile: (profileId, options) => callActive('switchModelProfile', { profileId, ...(options || {}) }),
+
     runPluginCommand: (name, args) => callActive('runPluginCommand', { name, args }),
-    getPluginConfig: (pluginId) => callActive('getPluginConfig', { pluginId }),
-    updatePluginConfig: (pluginId, scope, values, options = {}) =>
-      callActive('updatePluginConfig', {
-        pluginId,
-        scope,
-        values,
-        ...(options?.reset ? { reset: true } : {}),
-      }),
-    createPluginScaffold: (options) => callActive('createPluginScaffold', options ?? {}),
+
     expandSkillCommand: (skillName, taskText) => callActive('expandSkillCommand', { skillName, taskText }),
     expandSkill: (skillName, taskText) => callActive('expandSkill', { skillName, taskText }),
     exportTraceReport: (outputPath, targetRunId, targetSpec = {}) =>

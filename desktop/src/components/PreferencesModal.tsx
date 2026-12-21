@@ -1,4 +1,7 @@
-import type { CSSProperties } from 'react';
+import { useState, type CSSProperties } from 'react';
+import { SettingsScope } from './SettingsScope';
+import type { SettingsScopeId } from '../types/bridge';
+import { useUserPreferences } from '../lib/preferences';
 import { Dialog } from './Dialog';
 import { Icon } from './Icons';
 import { playDmChime } from '../lib/sound';
@@ -13,9 +16,7 @@ import type {
 } from '../lib/preferences';
 
 export interface PreferencesModalProps {
-  preferences: UserPreferences;
-  onUpdate: (patch: Partial<UserPreferences>) => void;
-  onReset: () => void;
+  workspace: string;
   onClose: () => void;
 }
 
@@ -48,13 +49,19 @@ const CODE_FONT_SCALES: ReadonlyArray<{ id: CodeFontScale; label: string }> = [
 ];
 
 export function PreferencesModal({
-  preferences,
-  onUpdate,
-  onReset,
-  onClose,
+  workspace, onClose,
 }: PreferencesModalProps) {
+  const { preferences: effective, globalPreferences, projectPreferences, updatePreferences, resetPreferences } = useUserPreferences();
+  const [scope, setScope] = useState<SettingsScopeId>(workspace ? 'project' : 'global');
+  const [confirm, setConfirm] = useState(false);
+  const preferences = scope === 'project' ? effective : globalPreferences;
+  const onUpdate = (patch: Partial<UserPreferences>) => updatePreferences(patch, scope);
+  const action = scope === 'project' ? '全部继承全局' : '恢复默认偏好';
+  const source = (key: keyof UserPreferences) => workspace && (
+    <small className="scope-field">{key in projectPreferences ? '项目覆盖' : '继承全局'}</small>
+  );
   return (
-    <Dialog title="偏好设置" className="compact-settings preferences-modal" onClose={onClose}>
+    <><Dialog title="偏好设置" className="compact-settings preferences-modal" onClose={onClose}>
       <div className="modal-head">
         <strong>偏好设置</strong>
         <code className="d">/prefs</code>
@@ -65,11 +72,15 @@ export function PreferencesModal({
       </div>
 
       <div className="modal-body">
+        <SettingsScope scope={scope} onChange={setScope} globalFile="本机偏好 · 所有项目"
+          projectFile={workspace ? `本机偏好 · ${workspace}` : undefined} overridden={Object.keys(projectPreferences).length > 0}>
+          <span>修改即保存</span>
+        </SettingsScope>
         <div className="pref-section-label">界面语言与航海皮肤</div>
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            界面风格
+            界面风格{source('wordStyle')}
             <div className="sub">
               切换简洁术语或航海称谓（船长 / 大副 / 虾兵蟹将）；仅改变前端界面展示，绝不影响模型提示词或运行账本。
             </div>
@@ -93,7 +104,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            界面语言
+            界面语言{source('language')}
             <div className="sub">切换成员角色、系统里程碑与状态短语的展示语言。</div>
           </div>
           <div className="pref-seg" role="radiogroup" aria-label="界面语言">
@@ -114,7 +125,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            头像风格
+            头像风格{source('avatarPreset')}
             <div className="sub">自定义成员徽章图形，支持生动颜文字、虾钳符号或极简几何。</div>
           </div>
           <div className="pref-seg" role="radiogroup" aria-label="头像风格">
@@ -138,7 +149,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            界面字号
+            界面字号{source('uiFontScale')}
             <div className="sub">独立调节对话气泡、列表与工作台界面字号，保持布局比例稳定。</div>
           </div>
           <div className="pref-seg" role="radiogroup" aria-label="界面字号">
@@ -159,7 +170,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            代码字号
+            代码字号{source('codeFontScale')}
             <div className="sub">独立调节代码块、Diff 变更对比、终端命令与等宽指标字号。</div>
           </div>
           <div className="pref-seg" role="radiogroup" aria-label="代码字号">
@@ -182,7 +193,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            深浅色外观
+            深浅色外观{source('appearance')}
             <div className="sub">控制工作台亮暗配色，可选择跟随操作系统自动切换。</div>
           </div>
           <div className="pref-seg" role="radiogroup" aria-label="深浅色外观">
@@ -203,7 +214,7 @@ export function PreferencesModal({
 
         <div className="modal-row pref-stack-row">
           <div className="grow">
-            强调色主题
+            强调色主题{source('theme')}
             <div className="sub">切换高亮强调色，与终端及移动端保持统一视觉词汇。</div>
           </div>
           <div className="pref-swatches" role="radiogroup" aria-label="强调色主题">
@@ -228,7 +239,7 @@ export function PreferencesModal({
 
         <label className="modal-row">
           <div className="grow">
-            「我的消息」默认 @ 跟随最近发言成员
+            「我的消息」默认 @ 跟随最近发言成员{source('autoFollowDmTarget')}
             <div className="sub">
               开启后，在「我的消息」输入框回复时默认 @ 最近一位向你发消息的存活成员；若无或已离开则回退到领队。
             </div>
@@ -244,7 +255,7 @@ export function PreferencesModal({
 
         <label className="modal-row">
           <div className="grow">
-            手动定向 @ 发送后自动归位默认对象
+            手动定向 @ 发送后自动归位默认对象{source('resetDirectedTargetAfterSend')}
             <div className="sub">
               开启后，手动选择其他成员发送单条消息后自动恢复默认对象，防止后续追问误唤醒其他成员；关闭则持续保持上次手动选择。
             </div>
@@ -262,7 +273,7 @@ export function PreferencesModal({
 
         <label className="modal-row">
           <div className="grow">
-            私聊与请示提示音
+            私聊与请示提示音{source('dmSoundEnabled')}
             <div className="sub">收到成员发给你的私聊、请示或交付消息时播放轻柔双音提示。</div>
           </div>
           <input
@@ -279,8 +290,8 @@ export function PreferencesModal({
         </label>
 
         <div className="compact-actions" style={{ marginTop: 4 }}>
-          <button type="button" className="play-btn" onClick={onReset}>
-            恢复默认偏好
+          <button type="button" className="play-btn" disabled={scope === 'project' && !Object.keys(projectPreferences).length} onClick={() => setConfirm(true)}>
+            {action}
           </button>
           <span style={{ flex: 1 }} />
           <button type="button" className="send-pill" onClick={onClose}>
@@ -289,5 +300,15 @@ export function PreferencesModal({
         </div>
       </div>
     </Dialog>
+    {confirm && <Dialog nested title={action} onClose={() => setConfirm(false)}>
+      <div className="modal-head"><strong>{action}？</strong></div>
+      <div className="modal-body">
+        <p>{scope === 'project' ? '仅移除本项目的偏好覆盖，之后将跟随全局修改。' : '将恢复本机全局默认值，不影响项目单独设置的选项。'}</p>
+        <div className="discard-actions">
+          <button className="play-btn" data-initial-focus onClick={() => setConfirm(false)}>取消</button>
+          <button className="send-pill" onClick={() => { resetPreferences(scope); setConfirm(false); }}>确认{action}</button>
+        </div>
+      </div>
+    </Dialog>}</>
   );
 }

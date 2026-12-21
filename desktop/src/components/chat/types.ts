@@ -1,5 +1,6 @@
 import type React from 'react';
-import type { ConvItem, RunView } from '@claw-view';
+import type { ConvItem, Member, RunView } from '@claw-view';
+import type { SessionRoutingOptions } from '../../lib/transport';
 import type { FeedEntry } from '../../lib/chatModel';
 import type { BubbleGroupPos } from '../ChatBubble';
 import type { Draft } from '../ChatComposer';
@@ -64,7 +65,7 @@ export interface ChatPaneProps {
   onSubmitDemoAnswer: () => void;
   onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
   // Live handlers
-  onSubmitLiveInput: (text: string, targetId?: string, attachments?: AttachmentRef[]) => Promise<boolean>;
+  onSubmitLiveInput: (text: string, targetIds?: string[], attachments?: AttachmentRef[]) => Promise<boolean>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
   onReplyLiveQuestion: (answer: string, attachments?: AttachmentRef[]) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
@@ -87,11 +88,17 @@ export interface RoomMember {
   state: string;
   lastAt?: number;
   parentId?: string | null;
-  parentName?: string;
-  depth?: number;
-  waitProgress?: string;
+  avatar: () => { face: string; cls: string };
+  profile: () => RoomMemberProfile;
   zeroTokSleeping?: boolean;
   roleBadge?: string;
+}
+
+export interface RoomMemberProfile extends Pick<Member, 'name' | 'model' | 'brief' | 'instructions' | 'initialInstructions' | 'capabilities' | 'writablePaths' | 'contacts'> {
+  waitingFor?: string[];
+  touchedFiles?: string[];
+  onOpenFile?: (path: string) => void;
+  lookup?: SessionRoutingOptions & { runId: string };
 }
 
 /** Milestone tick rendered in the minimalist right-edge `.turn-navigator`. */
@@ -121,7 +128,6 @@ export interface Conversation {
   members: RoomMember[];
   milestones?: TurnMilestone[];
   avatar: React.ReactNode;
-  profile?: React.ReactNode;
   pending?: string;
   answering: boolean;
   count: number;

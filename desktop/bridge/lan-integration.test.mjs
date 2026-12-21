@@ -34,7 +34,7 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
       startNewSession:async()=>{bridge.runDir=argv[1]+'/run-new';}};
     await options.tui(bridge);
   }`);
-  const child=spawn(process.execPath,[resolve('desktop/bridge/server.mjs'),'--workspace',scratch,'--cli-entry',sdk],{stdio:['pipe','pipe','pipe']});
+  const child=spawn(process.execPath,[resolve('desktop/bridge/server.mjs'),'--workspace',scratch,'--cli-entry',sdk],{ stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(()=>child.kill());
   let stderr='';child.stderr.on('data',data=>stderr+=data);
   const lines=createInterface({input:child.stdout});t.after(()=>lines.close());
@@ -43,9 +43,9 @@ test('real desktop NDJSON bridge shares LAN events, protects artifacts and rejec
   await waitFor(f=>f.type==='ready');
   let id=0;
   async function pc(method,params={}){const key=String(++id);child.stdin.write(JSON.stringify({id:key,method,params})+'\n');const frame=await waitFor(f=>f.id===key);assert.equal(frame.ok,true,JSON.stringify(frame));return frame.result;}
-  assert.equal((await pc('getLanStatus')).enabled,true);
+  assert.equal((await pc('getLanStatus')).enabled,false);
   await pc('startGoal',{goal:'test'});
-  const status=await pc('startLan');
+  const status=await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   assert.match(status.pairing.code,/^\d{4}$/);
   const address='http://127.0.0.1:'+status.port;
   const pair=await fetch(address+'/v1/pair',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code:status.pairing.code})});
@@ -124,7 +124,7 @@ test('standby PC without an active run emits empty runId and accepts session sel
     };
     await options.tui(bridge);
   }`);
-  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
   const lines = createInterface({ input: child.stdout });
   t.after(() => lines.close());
@@ -146,7 +146,7 @@ test('standby PC without an active run emits empty runId and accepts session sel
     assert.equal(frame.ok, true, JSON.stringify(frame));
     return frame.result;
   }
-  const status = await pc('getLanStatus');
+  const status = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   assert.equal(status.enabled, true);
   const address = 'http://127.0.0.1:' + status.port;
   const { token } = await (await fetch(address + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.pairing.code }) })).json();
@@ -238,7 +238,7 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
     };
     await options.tui(bridge);
   }`);
-  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
   const lines = createInterface({ input: child.stdout });
   t.after(() => lines.close());
@@ -260,7 +260,7 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
     assert.equal(frame.ok, true, JSON.stringify(frame));
     return frame.result;
   }
-  const status = await pc('startLan');
+  const status = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   const address = 'http://127.0.0.1:' + status.port;
   const { token } = await (await fetch(address + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.pairing.code }) })).json();
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
@@ -401,7 +401,7 @@ test('LAN stateless per-run endpoints isolate PC focus and mobile session stream
     };
     await options.tui(bridge);
   }`);
-  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
   const lines = createInterface({ input: child.stdout });
   t.after(() => lines.close());
@@ -425,7 +425,7 @@ test('LAN stateless per-run endpoints isolate PC focus and mobile session stream
     assert.equal(frame.ok, true, JSON.stringify(frame));
     return frame.result;
   }
-  const status = await pc('startLan');
+  const status = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   const address = 'http://127.0.0.1:' + status.port;
   const { token } = await (await fetch(address + '/v1/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: status.pairing.code }) })).json();
   const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
@@ -562,7 +562,7 @@ test('desktop subscribeRun filters background stdout frames, replays sinceSeq ga
     await options.tui(bridge);
   }`);
 
-  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
   const lines = createInterface({ input: child.stdout });
   t.after(() => lines.close());
@@ -609,7 +609,7 @@ test('desktop subscribeRun filters background stdout frames, replays sinceSeq ga
   assert.equal(captured.some(f => f.type === 'event' && f.runId === 'run-a' && f.event?.data?.content === 'fg-only-a'), true);
 
   // 4. LAN artifact isolation: run-a can read a-file.txt, CANNOT read b-file.txt when scoped to run-a
-  const lanStatus = await pc('startLan');
+  const lanStatus = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   const address = 'http://127.0.0.1:' + lanStatus.port;
   const { token } = await (await fetch(address + '/v1/pair', {
     method: 'POST',
@@ -687,7 +687,7 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
     }
   `);
 
-  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', ws, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [resolve('desktop/bridge/server.mjs'), '--workspace', ws, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, '.clawminions') } });
   t.after(() => child.kill());
   const rl = createInterface({ input: child.stdout });
   const it = rl[Symbol.asyncIterator]();
@@ -750,7 +750,7 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
   assert.equal(impMem.run.runId, 'run-x-copy');
 
   // 3. LAN boundaries: stopMinion/retryMinion/compactMinion allowed; export/import forbidden
-  const status = await pc('startLan');
+  const status = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   const address = 'http://127.0.0.1:' + status.port;
   const { token } = await (await fetch(address + '/v1/pair', {
     method: 'POST',

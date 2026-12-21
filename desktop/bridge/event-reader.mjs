@@ -15,7 +15,7 @@ export const DEFAULT_MAX_RUN_EVENTS = 25_000;
  * Stream-parse `<runDir>/events.jsonl` line-by-line.
  *
  * @param {string} runDir
- * @param {{ fallbackRunId?: string; maxEvents?: number }} [options]
+ * @param {{ fallbackRunId?: string; maxEvents?: number; findFirst?: (event: Record<string, unknown>) => boolean }} [options]
  * @returns {Promise<Array<Record<string, unknown>>>}
  */
 export async function readEventsFromDisk(runDir, options = {}) {
@@ -44,6 +44,10 @@ export async function readEventsFromDisk(runDir, options = {}) {
       }
       if (!item || typeof item !== 'object' || typeof item.type !== 'string') continue;
       const normalized = fallbackRunId && !item.runId ? { ...item, runId: fallbackRunId } : item;
+      if (options.findFirst) {
+        if (options.findFirst(normalized)) return [normalized];
+        continue;
+      }
       if (cap > 0) {
         if (events.length < cap) {
           events.push(normalized);

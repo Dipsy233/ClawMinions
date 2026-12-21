@@ -1,359 +1,149 @@
-import React, { useEffect, useState } from 'react';
-import { Icon } from '../Icons';
-import { playDmChime } from '../../lib/sound';
-import type { LimitsConfig } from '../../types/bridge';
+import { useEffect, useState } from 'react';
+import { Dialog } from '../Dialog';
+import { SettingsScope } from '../SettingsScope';
+import { useWorkspaceSession } from '../../hooks/WorkspaceSessionContext';
+import { transport, isTauriRuntime } from '../../lib/transport';
+import type { LimitsConfig, LimitsSettings, SettingsScopeId } from '../../types/bridge';
 
-const RETRY_DEFAULTS = {
-  maxRetries: 2,
-  requestTimeoutSec: 300,
-  streamIdleTimeoutSec: 90,
-  retryBaseDelayMs: 1000,
-  maxRetryDelaySec: 30,
-  maxSteps: 0,
-  maxTurns: 0,
-} as const;
+const fields = [
+  { key: 'maxRetries', id: 'max-retries', label: '最大重试次数', min: 0, fallback: 2, unit: '次' },
+  { key: 'requestTimeoutMs', id: 'req-timeout', label: '单次请求超时', min: 5, fallback: 300, unit: '秒' },
+  { key: 'streamIdleTimeoutMs', id: 'idle-timeout', label: '流式空闲超时', min: 5, fallback: 90, unit: '秒' },
+  { key: 'retryBaseDelayMs', id: 'retry-base', label: '首次重试退避', min: 100, fallback: 1000, unit: 'ms' },
+  { key: 'maxRetryDelayMs', id: 'retry-max', label: '最大退避等待', min: 1, fallback: 30, unit: '秒' },
+  { key: 'maxTokens', id: 'max-tokens', label: 'Token 上限（0=不限）', min: 0, fallback: 0, unit: '' },
+  { key: 'maxConcurrent', id: 'max-conc', label: '最大并发请求', min: 1, fallback: 5, unit: '' },
+  { key: 'maxMinions', id: 'max-minions', label: '成员上限（0=不限）', min: 0, fallback: 0, unit: '' },
+  { key: 'maxSteps', id: 'max-steps', label: '单次唤醒最大步数（maxSteps）', min: 0, fallback: 0, unit: '' },
+  { key: 'maxTurns', id: 'max-turns', label: '全局最大唤醒轮次（maxTurns）', min: 0, fallback: 0, unit: '' },
+] as const;
 
-const msToSec = (ms: number | undefined, fallbackSec: number): number =>
-  ms && Number.isFinite(ms) && ms > 0 ? Math.max(1, Math.round(ms / 1000)) : fallbackSec;
+type Field = typeof fields[number];
+const flatten = (layer: LimitsConfig) => ({ ...layer, ...layer.limits });
 
 export interface BudgetModalBodyProps {
   limits: LimitsConfig;
-  soundEnabled: boolean;
   busy: boolean;
   setBusy: (v: boolean) => void;
   setError: (v: string) => void;
   onDirtyChange: (dirty: boolean) => void;
-  onToggleSound: () => void;
-  onUpdateLimits: (patch: LimitsConfig, persist: boolean) => Promise<void>;
+  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean) => Promise<void>;
   onSaved: () => void;
 }
 
-export function BudgetModalBody({
-  limits,
-  soundEnabled,
-  busy,
-  setBusy,
-  setError,
-  onDirtyChange,
-  onToggleSound,
-  onUpdateLimits,
-  onSaved,
-}: BudgetModalBodyProps) {
-  const [maxTokensStr, setMaxTokensStr] = useState(String(limits.limits?.maxTokens ?? 0));
-  const [maxConcurrentStr, setMaxConcurrentStr] = useState(String(limits.limits?.maxConcurrent ?? 5));
-  const [maxMinionsStr, setMaxMinionsStr] = useState(String(limits.limits?.maxMinions ?? 0));
-  const [maxStepsStr, setMaxStepsStr] = useState(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
-  const [maxTurnsStr, setMaxTurnsStr] = useState(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
-  const [maxRetriesStr, setMaxRetriesStr] = useState(String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries));
-  const [reqTimeoutSecStr, setReqTimeoutSecStr] = useState(
-    String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)),
-  );
-  const [idleTimeoutSecStr, setIdleTimeoutSecStr] = useState(
-    String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)),
-  );
-  const [retryBaseDelayStr, setRetryBaseDelayStr] = useState(
-    String(limits.retryBaseDelayMs ?? RETRY_DEFAULTS.retryBaseDelayMs),
-  );
-  const [maxRetryDelaySecStr, setMaxRetryDelaySecStr] = useState(
-    String(msToSec(limits.maxRetryDelayMs, RETRY_DEFAULTS.maxRetryDelaySec)),
-  );
-
+export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange, onUpdateLimits, onSaved }: BudgetModalBodyProps) {
+  const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
+  const [settings, setSettings] = useState<LimitsSettings>();
+  const [scope, setScope] = useState<SettingsScopeId>('project');
+  const [draft, setDraft] = useState<Partial<Record<Field['key'], string>>>({});
+  const [pending, setPending] = useState<SettingsScopeId | 'inherit'>();
+  const [ready, setReady] = useState(!isTauriRuntime());
   useEffect(() => {
-    setMaxTokensStr(String(limits.limits?.maxTokens ?? 0));
-    setMaxConcurrentStr(String(limits.limits?.maxConcurrent ?? 5));
-    setMaxMinionsStr(String(limits.limits?.maxMinions ?? 0));
-    setMaxStepsStr(String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps));
-    setMaxTurnsStr(String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns));
-    setMaxRetriesStr(String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries));
-    setReqTimeoutSecStr(String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)));
-    setIdleTimeoutSecStr(String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)));
-    setRetryBaseDelayStr(String(limits.retryBaseDelayMs ?? RETRY_DEFAULTS.retryBaseDelayMs));
-    setMaxRetryDelaySecStr(String(msToSec(limits.maxRetryDelayMs, RETRY_DEFAULTS.maxRetryDelaySec)));
-  }, [limits]);
+    if (!isTauriRuntime()) return;
+    let active = true;
+    transport.getLimitsSettings(activeWorkspaceKey).then(data => {
+      if (!active) return;
+      setSettings(data);
+      if (!data.projectFile || data.globalFile === data.projectFile) setScope('global');
+      setReady(true);
+    }).catch(err => { if (active) setError(String(err)); });
+    return () => { active = false; };
+  }, [activeWorkspaceKey, setError]);
 
-  const budgetDirty =
-    maxTokensStr !== String(limits.limits?.maxTokens ?? 0) ||
-    maxConcurrentStr !== String(limits.limits?.maxConcurrent ?? 5) ||
-    maxMinionsStr !== String(limits.limits?.maxMinions ?? 0) ||
-    maxStepsStr !== String(limits.maxSteps ?? RETRY_DEFAULTS.maxSteps) ||
-    maxTurnsStr !== String(limits.limits?.maxTurns ?? RETRY_DEFAULTS.maxTurns) ||
-    maxRetriesStr !== String(limits.maxRetries ?? RETRY_DEFAULTS.maxRetries) ||
-    reqTimeoutSecStr !== String(msToSec(limits.requestTimeoutMs, RETRY_DEFAULTS.requestTimeoutSec)) ||
-    idleTimeoutSecStr !== String(msToSec(limits.streamIdleTimeoutMs, RETRY_DEFAULTS.streamIdleTimeoutSec)) ||
-    retryBaseDelayStr !== String(limits.retryBaseDelayMs ?? RETRY_DEFAULTS.retryBaseDelayMs) ||
-    maxRetryDelaySecStr !== String(msToSec(limits.maxRetryDelayMs, RETRY_DEFAULTS.maxRetryDelaySec));
+  const project = flatten(settings?.project ?? {});
+  const baseline = settings
+    ? { ...flatten(settings.global), ...(scope === 'project' ? project : {}) }
+    : flatten(limits);
+  const initial = ({ key, fallback, unit }: Field) => String((baseline[key] ?? fallback * (unit === '秒' ? 1000 : 1)) / (unit === '秒' ? 1000 : 1));
+  const changed = fields.filter(f => draft[f.key] !== undefined && draft[f.key] !== initial(f));
+  const dirty = changed.length > 0;
+  useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
 
-  useEffect(() => {
-    onDirtyChange(budgetDirty);
-    return () => onDirtyChange(false);
-  }, [budgetDirty, onDirtyChange]);
-
-  const resetRetryDefaults = () => {
-    setMaxRetriesStr(String(RETRY_DEFAULTS.maxRetries));
-    setReqTimeoutSecStr(String(RETRY_DEFAULTS.requestTimeoutSec));
-    setIdleTimeoutSecStr(String(RETRY_DEFAULTS.streamIdleTimeoutSec));
-    setRetryBaseDelayStr(String(RETRY_DEFAULTS.retryBaseDelayMs));
-    setMaxRetryDelaySecStr(String(RETRY_DEFAULTS.maxRetryDelaySec));
-    setMaxStepsStr(String(RETRY_DEFAULTS.maxSteps));
-    setMaxTurnsStr(String(RETRY_DEFAULTS.maxTurns));
-  };
-
-  const handleSaveLimits = async (persist: boolean) => {
-    setBusy(true);
+  const save = async (persist: boolean, reset = false) => {
+    if (busy || !ready || (persist && !settings)) return;
     setError('');
+    const patch: LimitsConfig = {};
+    // Never materialize inherited or untouched options (including custom warning limits).
+    for (const { key, label, min, unit } of reset ? [] : changed) {
+      const raw = draft[key]!;
+      const value = Number(raw);
+      const scaled = value * (unit === '秒' ? 1000 : 1);
+      if (!raw.trim() || !Number.isSafeInteger(scaled) || value < min || (key === 'maxRetries' && value > 20)) {
+        setError(`请检查「${label}」，最小值为 ${min}${key === 'maxRetries' ? '，最大值为 20' : ''}。`);
+        return;
+      }
+      if (key === 'maxTokens' || key === 'maxConcurrent' || key === 'maxMinions' || key === 'maxTurns') {
+        patch.limits ??= {};
+        patch.limits[key] = scaled;
+      } else patch[key] = scaled;
+    }
+    setBusy(true);
     try {
-      const maxTokens = Math.max(0, Math.floor(Number(maxTokensStr) || 0));
-      const maxConcurrent = Math.max(1, Math.floor(Number(maxConcurrentStr) || 5));
-      const maxMinions = Math.max(0, Math.floor(Number(maxMinionsStr) || 0));
-      const maxSteps = Math.max(0, Math.floor(Number(maxStepsStr) || 0));
-      const maxTurns = Math.max(0, Math.floor(Number(maxTurnsStr) || 0));
-      const maxRetries = Math.min(20, Math.max(0, Math.floor(Number(maxRetriesStr) || 0)));
-      const reqTimeoutSec = Math.max(5, Math.floor(Number(reqTimeoutSecStr) || RETRY_DEFAULTS.requestTimeoutSec));
-      const idleTimeoutSec = Math.max(5, Math.floor(Number(idleTimeoutSecStr) || RETRY_DEFAULTS.streamIdleTimeoutSec));
-      const retryBaseDelayMs = Math.max(100, Math.floor(Number(retryBaseDelayStr) || RETRY_DEFAULTS.retryBaseDelayMs));
-      const maxRetryDelaySec = Math.max(1, Math.floor(Number(maxRetryDelaySecStr) || RETRY_DEFAULTS.maxRetryDelaySec));
-      await onUpdateLimits(
-        {
-          limits: {
-            maxTokens,
-            warnTokens: maxTokens > 0 ? Math.floor(maxTokens * 0.8) : 0,
-            maxConcurrent,
-            maxMinions,
-            maxTurns,
-          },
-          maxSteps,
-          maxRetries,
-          requestTimeoutMs: reqTimeoutSec * 1000,
-          streamIdleTimeoutMs: idleTimeoutSec * 1000,
-          retryBaseDelayMs,
-          maxRetryDelayMs: Math.max(retryBaseDelayMs, maxRetryDelaySec * 1000),
-        },
-        persist,
-      );
-      onSaved();
+      await onUpdateLimits(patch, persist, scope, reset);
+      if (activeWorkspaceKeyRef.current === activeWorkspaceKey) onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    } finally { setBusy(false); }
   };
 
-  return (
-    <>
-      <div className="fsec">
-        <div className="fsec-head">
-          <strong>请求超时与自动重试</strong>
-          <span style={{ flex: 1 }} />
-          <button type="button" className="play-btn" disabled={busy} onClick={resetRetryDefaults}>
-            恢复默认
-          </button>
-        </div>
-        <div className="fgrid-3">
-          <div className="ffield">
-            <label htmlFor="set-max-retries">最大重试次数</label>
-            <div className="finput-suffix">
-              <input
-                id="set-max-retries"
-                type="number"
-                min={0}
-                max={20}
-                step={1}
-                className="finput mono"
-                value={maxRetriesStr}
-                onChange={(e) => setMaxRetriesStr(e.target.value)}
-              />
-              <span className="d">次</span>
-            </div>
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-req-timeout">单次请求超时</label>
-            <div className="finput-suffix">
-              <input
-                id="set-req-timeout"
-                type="number"
-                min={5}
-                step={5}
-                className="finput mono"
-                value={reqTimeoutSecStr}
-                onChange={(e) => setReqTimeoutSecStr(e.target.value)}
-              />
-              <span className="d">秒</span>
-            </div>
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-idle-timeout">流式空闲超时</label>
-            <div className="finput-suffix">
-              <input
-                id="set-idle-timeout"
-                type="number"
-                min={5}
-                step={5}
-                className="finput mono"
-                value={idleTimeoutSecStr}
-                onChange={(e) => setIdleTimeoutSecStr(e.target.value)}
-              />
-              <span className="d">秒</span>
-            </div>
-          </div>
-        </div>
-        <div className="fgrid-2">
-          <div className="ffield">
-            <label htmlFor="set-retry-base">首次重试退避（毫秒）</label>
-            <div className="finput-suffix">
-              <input
-                id="set-retry-base"
-                type="number"
-                min={100}
-                step={100}
-                className="finput mono"
-                value={retryBaseDelayStr}
-                onChange={(e) => setRetryBaseDelayStr(e.target.value)}
-              />
-              <span className="d">ms</span>
-            </div>
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-retry-max">最大退避等待（秒）</label>
-            <div className="finput-suffix">
-              <input
-                id="set-retry-max"
-                type="number"
-                min={1}
-                step={1}
-                className="finput mono"
-                value={maxRetryDelaySecStr}
-                onChange={(e) => setMaxRetryDelaySecStr(e.target.value)}
-              />
-              <span className="d">秒</span>
-            </div>
-          </div>
-        </div>
-        <div className="compact-note">
-          默认：超时 300 秒 / 流式空闲 90 秒 / 重试 2 次（1000ms 起指数退避，上限 30 秒）；填 0 关闭自动重试。
+  const renderField = (field: Field) => {
+    const { id, key, label, min, unit } = field;
+    return <div key={id} className="ffield">
+      <label htmlFor={`set-${id}`}>{label}</label>
+      <div className="finput-suffix">
+        <input id={`set-${id}`} className="finput mono" type="number" min={min} max={key === 'maxRetries' ? 20 : undefined}
+          step={unit === '秒' ? 0.001 : 1} disabled={busy} value={draft[key] ?? initial(field)}
+          onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
+        {unit && <span className="d">{unit}</span>}
+      </div>
+      {settings && <span className="compact-note">{project[key] !== undefined ? '项目覆盖' : '继承全局'}</span>}
+    </div>;
+  };
+  const changeScope = (next: SettingsScopeId) => { setScope(next); setDraft({}); setError(''); };
+  if (!ready) return null;
+  return <>
+    {settings && <SettingsScope scope={scope} globalFile={settings.globalFile} projectFile={settings.projectFile}
+      busy={busy} overridden={Object.keys(settings.project).length > 0} onChange={next => dirty ? setPending(next) : changeScope(next)}>
+      {scope === 'project' && <button className="play-btn" disabled={busy || !Object.keys(settings.project).length} onClick={() => setPending('inherit')}>全部继承全局</button>}
+    </SettingsScope>}
+    <div className="fsec">
+      <div className="fsec-head"><strong>请求超时与自动重试</strong><span style={{ flex: 1 }} />
+        <button className="play-btn" disabled={busy} onClick={() => setDraft({ ...draft, ...Object.fromEntries(fields.slice(0, 5).map(f => [f.key, String(f.fallback)])) })}>恢复默认</button>
+      </div>
+      <div className="fgrid-3">{fields.slice(0, 3).map(renderField)}</div>
+      <div className="fgrid-2">{fields.slice(3, 5).map(renderField)}</div>
+      <div className="compact-note">重试次数填 0 关闭自动重试。</div>
+    </div>
+    <div className="fsec">
+      <div className="fsec-head"><strong>预算与并发上限</strong></div>
+      <div className="fgrid-3">{fields.slice(5, 8).map(renderField)}</div>
+      <div className="compact-note">所有成员共享并发上限，超出时自动排队等待模型请求槽位。</div>
+    </div>
+    <div className="fsec">
+      <div className="fsec-head"><strong>高级运行限制（0 = 不限）</strong><span style={{ flex: 1 }} />
+        <button className="play-btn" disabled={busy} onClick={() => setDraft({ ...draft, maxSteps: '0', maxTurns: '0' })}>恢复不限</button>
+      </div>
+      <div className="fgrid-2">{fields.slice(8).map(renderField)}</div>
+    </div>
+    <div className="compact-actions">
+      <span className="compact-note" style={{ flex: 1 }}>仅更新已修改的选项</span>
+      <button className="play-btn" disabled={busy || !dirty} onClick={() => void save(false)}>仅本次生效</button>
+      {settings && <button className="send-pill" disabled={busy || !dirty} onClick={() => void save(true)}>
+        {scope === 'project' ? '保存项目设置' : '保存全局设置'}
+      </button>}
+    </div>
+    {pending && <Dialog nested title="确认修改运行设置" onClose={() => setPending(undefined)}>
+      <div className="modal-body">
+        <p>{pending === 'inherit' ? '移除本项目 limits.json 中的全部运行设置（包括未在此处展示的选项）并放弃草稿？其他项目与全局设置不变。' : '切换保存位置会放弃当前修改。'}</p>
+        <div className="discard-actions">
+          <button className="play-btn" data-initial-focus onClick={() => setPending(undefined)}>继续编辑</button>
+          <button className="play-btn" onClick={() => {
+            setPending(undefined);
+            if (pending === 'inherit') void save(true, true);
+            else changeScope(pending);
+          }}>{pending === 'inherit' ? '确认继承全局' : '放弃并切换'}</button>
         </div>
       </div>
-
-      <div className="fsec">
-        <div className="fsec-head">
-          <strong>预算与并发上限</strong>
-        </div>
-        <div className="fgrid-3">
-          <div className="ffield">
-            <label htmlFor="set-max-tokens">Token 上限（0=不限）</label>
-            <input
-              id="set-max-tokens"
-              type="number"
-              min={0}
-              className="finput mono"
-              value={maxTokensStr}
-              onChange={(e) => setMaxTokensStr(e.target.value)}
-            />
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-max-conc">最大并发请求</label>
-            <input
-              id="set-max-conc"
-              type="number"
-              min={1}
-              className="finput mono"
-              title="所有成员请求统一入队按序并发"
-              value={maxConcurrentStr}
-              onChange={(e) => setMaxConcurrentStr(e.target.value)}
-            />
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-max-minions">成员上限（0=不限）</label>
-            <input
-              id="set-max-minions"
-              type="number"
-              min={0}
-              className="finput mono"
-              value={maxMinionsStr}
-              onChange={(e) => setMaxMinionsStr(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="compact-note">
-          最大并发请求：所有成员请求统一入队按序并发，超出上限时自动排队等待模型请求槽位。
-        </div>
-      </div>
-
-      <div className="fsec">
-        <div className="fsec-head">
-          <strong>高级运行限制（0 = 不限）</strong>
-          <span style={{ flex: 1 }} />
-          <button type="button" className="play-btn" onClick={() => { setMaxStepsStr('0'); setMaxTurnsStr('0'); }}>
-            恢复不限
-          </button>
-        </div>
-        <div className="fgrid-2">
-          <div className="ffield">
-            <label htmlFor="set-max-steps">单次唤醒最大步数（maxSteps）</label>
-            <input
-              id="set-max-steps"
-              type="number"
-              min={0}
-              className="finput mono"
-              value={maxStepsStr}
-              onChange={(e) => setMaxStepsStr(e.target.value)}
-            />
-            <div className="compact-note" style={{ marginTop: 4 }}>
-              默认 0 不限制；推荐日常留 0，仅在黑盒测试或防长链路时特调（若本机旧配置为 20 可直接改为 0）。
-            </div>
-          </div>
-          <div className="ffield">
-            <label htmlFor="set-max-turns">全局最大唤醒轮次（maxTurns）</label>
-            <input
-              id="set-max-turns"
-              type="number"
-              min={0}
-              className="finput mono"
-              value={maxTurnsStr}
-              onChange={(e) => setMaxTurnsStr(e.target.value)}
-            />
-            <div className="compact-note" style={{ marginTop: 4 }}>
-              默认 0 不限制；控制整次任务累计唤醒上限，与上下文压缩的“单成员请求次数”区分。
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="fsec compact-settings">
-        <div className="fsec-head">
-          <strong>消息提醒</strong>
-        </div>
-        <div className="modal-row" style={{ cursor: 'default' }}>
-          <div className="grow">
-            <div>私聊声音提示</div>
-            <div className="sub">成员向你私聊、请示或交付结果时播放提示音</div>
-          </div>
-          <button
-            type="button"
-            className="play-btn"
-            onClick={() => playDmChime(true)}
-            title="试听提示音"
-          >
-            <Icon name="volume" className="ico-xs" />
-            <span>试听</span>
-          </button>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label="私聊声音提示"
-            checked={soundEnabled}
-            onChange={onToggleSound}
-          />
-        </div>
-      </div>
-
-      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 2 }}>
-        <button className="play-btn" disabled={busy} onClick={() => void handleSaveLimits(false)}>
-          仅本次生效
-        </button>
-        <button className="send-pill" disabled={busy} onClick={() => void handleSaveLimits(true)}>
-          保存至 limits.json
-        </button>
-      </div>
-    </>
-  );
+    </Dialog>}
+  </>;
 }

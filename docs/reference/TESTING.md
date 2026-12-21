@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **260 项**（36 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **56 项**桌面桥接与组件独立回归（12 个测试文件）+ **33 项**移动端单测（8 个测试文件）+ **29 项**Playwright E2E 回归（10 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **262 项**（37 个测试文件，按 `src/` 分层组织在 `tests/<layer>/`）+ **61 项**桌面桥接与组件独立回归（14 个测试文件）+ **34 项**移动端单测（8 个测试文件）+ **44 项**Playwright E2E 回归（15 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/frontend/`、`tests/cli/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -42,12 +42,20 @@
 | [`tests/runtime/member-controls.test.ts`](../../tests/runtime/member-controls.test.ts) | 4 | `stopMinion` 单成员中止、`retryMinion` 零污染原地重试、`continueRun({ onlyTarget })` 与 `compactMinion` 手动压缩/续跑 |
 | [`tests/capabilities/edit-and-shell-attribution.test.ts`](../../tests/capabilities/edit-and-shell-attribution.test.ts) | 5 | `findClosestLines` 多特征锚点与忽略短标点行、`edit` 失败 ±4 行上下文与唯一缩进回退、`read` 反转区间自动交换、`shell` `!prev` 归因修复 |
 | [`tests/cli/run-locator.test.ts`](../../tests/cli/run-locator.test.ts) | 1 | `run-locator` 运行目录定位与解析 |
-| [`tests/cli/member-controls-bridge.test.ts`](../../tests/cli/member-controls-bridge.test.ts) | 4 | `CliRuntimeBridge` 单成员停止/重试/手动压缩与 `onlyTarget` 定向续跑 |
+| [`tests/cli/member-controls-bridge.test.ts`](../../tests/cli/member-controls-bridge.test.ts) | 5 | `CliRuntimeBridge` 单成员停止/重试/手动压缩与 `onlyTarget` 定向续跑、批量目标去重与拒绝无效目标 |
+| [`tests/frontend/member-profile.test.ts`](../../tests/frontend/member-profile.test.ts) | 1 | 原始指令在配置变更与状态水合后保真 |
 | [`tests/cli/profile-sync-limits-and-archive.test.ts`](../../tests/cli/profile-sync-limits-and-archive.test.ts) | 3 | `updateConfig` 模型广播与 `syncAllModels`、`hydrate` 失效别名迁移、`.clawrun.json` 归档导出/安全导入 |
 | [`tests/cli/productization.test.ts`](../../tests/cli/productization.test.ts) | 7 | 双层 `~/.clawminions` + `.clawminions` 配置发现与迁移、零参待命 TUI（`/model`、`/skill:<name>`、`/trace`）、单文件 bundle 独立运行、顶层配置继承、旧 `.claw` 迁移与多层 `AGENTS.md` 合并 |
+| [`desktop/bridge/member-profile.test.mjs`](../../desktop/bridge/member-profile.test.mjs) | 2 | 历史原文、预览与当前提示词回退；限制 LAN 可见字段 |
+| [`desktop/bridge/settings-scope.test.mjs`](../../desktop/bridge/settings-scope.test.mjs) | 1 | 多工作区真实 SDK：预算、压缩、模型、资源分层写入与继承 |
+| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 4 | 单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
+| [`desktop/tests/team-sidebar.spec.ts`](../../desktop/tests/team-sidebar.spec.ts) | 3 | 团队树布局、资料切换、授权与最初指令、窄屏和异常层级 |
+| [`desktop/tests/diff-layout.spec.ts`](../../desktop/tests/diff-layout.spec.ts) | 2 | 深浅主题下消息内和抽屉内 Diff 行高、高亮及长行横滚 |
+| [`desktop/tests/settings-scope.spec.ts`](../../desktop/tests/settings-scope.spec.ts) | 5 | 偏好重载、预算与压缩继承、模型同名覆盖、插件密钥与资源开关分层 |
+| [`desktop/tests/lan-access.spec.ts`](../../desktop/tests/lan-access.spec.ts) | 1 | 临时端口提示、停用后保留入口、离线撤销 |
 | [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
 | [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 7 | 恢复会话、重连与新建会话的发送状态 |
-| [`mobile/src/lib/connection.test.ts`](../../mobile/src/lib/connection.test.ts) | 11 | SSE 断档重同步、过期回调隔离、授权失败、切换失败与恢复订阅 |
+| [`mobile/src/lib/connection.test.ts`](../../mobile/src/lib/connection.test.ts) | 12 | 重开复用已保存授权与撤销后停止重试、SSE 断档重同步、过期回调隔离、授权失败、切换失败与恢复订阅 |
 | [`mobile/src/lib/finalization.test.ts`](../../mobile/src/lib/finalization.test.ts) | 3 | 真实 LAN 配置投影→表单→保存合并的高级参数保真；共享/TUI 等待链 DAG 与真环；跨电脑/工作区的完整草稿隔离与 Blob URL 释放 |
 | [`desktop/tests/finalization.spec.ts`](../../desktop/tests/finalization.spec.ts) | 3 | Chromium 桌面 GFM/引用/图片预览；大横图/竖图在聊天容器带 transform/contain 时仍覆盖窗口，调整窗口后等比完整显示、缩放复位；真实 LAN 网页配对、移动房间草稿保持、图片上传/内容引用发送/鉴权拉取；切房前后和发送后均断言图片解码成功，发送后草稿 Blob URL 释放；移动横竖屏及四边安全区下的多图预览适配。生成截图交由人工视觉确认，不以 DOM 通过替代观感验收 |
 | [`desktop/bridge/web-finalization.test.mjs`](../../desktop/bridge/web-finalization.test.mjs) | 8 | 增量投影和快照缓存失效、桌面/移动共用安全 GFM、完整流式草稿、桌面二进制媒体通道、完整 Diff 分页、多端问题回答 claim 并发门禁及模型配置合并 |
@@ -55,10 +63,10 @@
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 1 | 交付证据卡只引用真实 test 命令退出码并保留失败输出 |
 | [`desktop/bridge/model-profile-add.test.mjs`](../../desktop/bridge/model-profile-add.test.mjs) | 3 | 已保存配置列表添加按钮位置、空列表入口与 DESKTOP 文档一致性 |
 | [`desktop/bridge/reconnect.test.mjs`](../../desktop/bridge/reconnect.test.mjs) | 6 | 重连恢复门禁、严格 `runId` 隔离防空画布强切、`autoFollowDmTarget`、桌面偏好持久化与 `ScrollFollowState` 流式不劫持上滚脱离 |
-| [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`maxTokens` 透传 |
-| [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 9 | LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
+| [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`targetIds`/`maxTokens` 透传与批量投递校验 |
+| [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 10 | 持久化偏好、异常地址与端口冲突、LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
-| [`desktop/bridge/multi-workspace-host.test.mjs`](../../desktop/bridge/multi-workspace-host.test.mjs) | 5 | 长期 Host + 多工作区端到端验收：待机登记历史工作区、PC 切工作区保活 Host/LAN/SSE、PC 与手机跨工作区并行操作、跨工作区同名 `runId` 全链路隔离与 LAN 安全边界拦截 |
+| [`desktop/bridge/multi-workspace-host.test.mjs`](../../desktop/bridge/multi-workspace-host.test.mjs) | 6 | 长期 Host + 多工作区端到端验收：Host 重启恢复网卡、端口与已授权设备，待机登记历史工作区、PC 切工作区保活 Host/LAN/SSE、PC 与手机跨工作区并行操作、跨工作区同名 `runId` 全链路隔离与 LAN 安全边界拦截 |
 | [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs) | 7 | 插件 `configDraft` 7 字段校验往返与 JSON 格式化、`ExtensionsModal` SSR（含 `modelFetch` 钩子）、`extensions.css` 级联顺序防回归、LAN 投影脱敏（含代理凭据 URL）与敏感 RPC 403 拦截、桌面桥接路由及真实 `dist/` SDK 脚手架/配置/命令/开关端到端 |
 | [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 3 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截 |
 

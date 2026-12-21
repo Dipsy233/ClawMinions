@@ -473,15 +473,18 @@ export class RuntimeBridgeController {
         this.syncBridgeModels(this.resources.modelConfigs);
         return next;
       },
+      getModelSettings: () => this.resources.getModelSettings(),
+      getResourceSettings: () => this.resources.getResourceSettings(),
+      getLimitsSettings: () => this.resources.getLimitsSettings(),
       getCompactConfig: () => this.resources.getCompactConfig(),
       updateCompactConfig: (scope, value) => this.resources.updateCompactConfig(scope, value),
       getLimitsConfig: () => structuredClone(this.resources.activeLimitsConfig),
       updateLimitsConfig: (patch, opts) => this.resources.updateLimitsConfig(patch, opts),
       getResourceStatus: () => this.resources.buildResourceStatus(),
       onResourcesChange: listener => this.resources.onResourcesChange(listener),
-      toggleResource: (kind, id, explicitEnabled) => this.resources.toggleResource(kind, id, explicitEnabled),
-      reloadResources: async () => {
-        const next = await this.resources.reloadResources();
+      toggleResource: (kind, id, explicitEnabled, scope) => this.resources.toggleResource(kind, id, explicitEnabled, scope),
+      reloadResources: async options => {
+        const next = await this.resources.reloadResources(options);
         this.syncBridgeModels(this.resources.modelConfigs);
         return next;
       },
@@ -568,40 +571,44 @@ export class RuntimeBridgeController {
         await this.trackTurn(session, session.runtime.resume(effectiveAnswer, attachments));
       },
       continueRun: async (followUp, overrides) => {
+        const { runId, completion } = await this.bridge.submitContinuation!(followUp, overrides);
+        await completion;
+        return runId;
+      },
+      submitContinuation: async (followUp, overrides) => {
+        const targeted = overrides?.targetId !== undefined || overrides?.targetIds !== undefined;
         const explicitRunId = overrides?.runId?.trim();
         const detached = overrides?.detached ?? Boolean(explicitRunId);
         const session = explicitRunId
           ? await this.ensureHydratedSessionByRunId(explicitRunId, detached)
           : await this.ensureHydratedActiveSession();
         if (!session) {
-          if (overrides?.targetId !== undefined) throw new Error('Cannot target a minion before a run has started');
-          return this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments });
+          if (targeted) throw new Error('Cannot target a minion before a run has started');
+          return { runId: await this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments }) };
         }
-        if (!this.preflightModelCheck(detached)) return session.runId;
+        if (session.running && overrides?.targetIds !== undefined) {
+          throw new Error('Run is already active; send a live note instead of continuing it');
+        }
+        if (!this.preflightModelCheck(detached || targeted)) return { runId: session.runId };
         const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
         if (this.resources.activeLimitsConfig.limits) {
           session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
         }
-        const effectiveOnlyTarget = runtimeOverrides.onlyTarget !== undefined
-          ? runtimeOverrides.onlyTarget
-          : (runtimeOverrides.targetId !== undefined ? true : undefined);
-        await this.trackTurn(session, session.runtime.continueRun(followUp, {
+        const { completion } = await session.runtime.beginContinuation(followUp, {
           ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
           ...runtimeOverrides,
-          ...(runtimeOverrides.maxTokens !== undefined ? { maxTokens: runtimeOverrides.maxTokens } : {}),
-          ...(runtimeOverrides.maxTurns !== undefined ? { maxTurns: runtimeOverrides.maxTurns } : {}),
-          ...(effectiveOnlyTarget === undefined ? {} : { onlyTarget: effectiveOnlyTarget }),
-        }));
-        return session.runId;
+          onlyTarget: runtimeOverrides.onlyTarget ?? targeted,
+        });
+        return { runId: session.runId, completion: this.trackTurn(session, completion) };
       },
-      sendFromUser: (content, targetId, targetRunId, attachments) => {
+      sendFromUser: (content, recipients, targetRunId, attachments) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;
         if (!target) {
           throw new Error(targetRunId
             ? `Run "${targetRunId}" is not currently live; continue it instead of sending a live note.`
             : 'No active session; start or resume a session before sending a message.');
         }
-        target.runtime.sendFromUser(content, targetId, attachments);
+        target.runtime.sendFromUser(content, recipients, attachments);
       },
       stop: (reason, targetRunId) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;

@@ -23,7 +23,7 @@ export function LiveAnswer({ name, choices, initial, routing, workspacePath, onE
     save(next);
     setDraft(next);
   }
-  const choice = choices.find((c) => c.key === draft.targetId);
+  const choice = choices.find((c) => c.key === draft.choiceKey);
   return (
     <AnswerComposer
       name={name} choices={choices} selected={choice?.key ?? ''} note={draft.text}
@@ -31,7 +31,7 @@ export function LiveAnswer({ name, choices, initial, routing, workspacePath, onE
       routing={routing}
       workspacePath={workspacePath}
       onError={onError}
-      onSelect={(key) => update({ ...draft, targetId: choice?.key === key ? undefined : key })}
+      onSelect={(key) => update({ ...draft, choiceKey: choice?.key === key ? undefined : key })}
       onNote={(text) => update({ ...draft, text })}
       onAttachments={(attachments) => update({ ...draft, attachments: attachments.length ? attachments : undefined })}
       onSend={async () => {

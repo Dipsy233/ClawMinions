@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { Capability, CompactConfig, ModelAdapter, ModelConfig } from '../core/types/index.js';
 import { createAttachmentStore, type WorkspaceAttachmentStore } from '../adapters/attachments/index.js';
@@ -17,7 +17,16 @@ import {
   mergeLimitsConfigs,
   parseCompactConfig,
   readCompactFile,
-  readJsonOptional,
+  discoverModelProfiles,
+  loadLimitsSettings,
+  loadMergedLimits,
+  loadMergedSettings,
+  readSettingsLayers,
+  resourceFlags,
+  selectModelProfile,
+  setResourceFlag,
+  settingsTargetDir,
+  writeFileAtomic,
   saveLimitsPatch,
   saveSettingsPatch,
   type ClawConfig,
@@ -174,7 +183,13 @@ export class ResourceCoordinator {
 
   /** Single source of truth for syncing limits across config, adapter queue, and all live sessions. */
   applyLimitsPatch = (patch: ClawLimitsConfig): void => {
-    this.activeLimitsConfig = mergeLimitsConfigs([this.activeLimitsConfig, patch]);
+    this.replaceLimits(mergeLimitsConfigs([this.activeLimitsConfig, patch]));
+  };
+
+  private replaceLimits(limits: ClawLimitsConfig): void {
+    this.activeLimitsConfig = limits;
+    delete this.config.snapshotExclude;
+    delete this.config.snapshotMaxCount;
     Object.assign(this.config, this.activeLimitsConfig);
     this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
@@ -183,7 +198,7 @@ export class ResourceCoordinator {
       s.runner.setMaxSteps(nextMaxSteps);
       s.runtime.updateConfig({ limits: this.activeLimitsConfig.limits });
     }
-  };
+  }
 
   private getPluginConfigDirs(): { globalDir?: string; projectDir?: string } {
     if (this.discoveredEnv) {
@@ -538,15 +553,39 @@ export class ResourceCoordinator {
       currentSkills: this.currentSkills,
     });
   }
-  async switchModelProfile(profileId: string, options?: { syncAllModels?: boolean }): Promise<ModelProfileInfo> {
-    if (!this.discoveredEnv) throw new Error('Cannot switch model profiles when running with explicit --config');
-    const target = this.discoveredEnv.profiles.find(
-      p => p.id === profileId || p.id.toLowerCase() === profileId.toLowerCase(),
-    );
-    if (!target) {
-      throw new Error(`Unknown model profile "${profileId}". Available: ${this.discoveredEnv.profiles.map(p => p.id).join(', ')}`);
+
+  async getModelSettings() {
+    if (!this.discoveredEnv) throw new Error('Model settings require directory configuration mode');
+    const { globalDir } = this.discoveredEnv;
+    const { global, project, ...files } = await readSettingsLayers(this.discoveredEnv);
+    const { profiles } = await discoverModelProfiles({ globalDir });
+    return { ...files, global: global.activeModelProfile, project: project.activeModelProfile, globalIds: profiles.map(p => p.id) };
+  }
+
+  async switchModelProfile(profileId: string, options?: { syncAllModels?: boolean; scope?: PluginScope | 'inherit' }): Promise<ModelProfileInfo> {
+    const env = this.discoveredEnv;
+    if (!env) throw new Error('Cannot switch model profiles when running with explicit --config');
+    const requested = env.profiles.find(p => p.id.toLowerCase() === profileId.toLowerCase());
+    const scope = options?.scope;
+    const inherit = scope === 'inherit';
+    if (!inherit && !requested) {
+      throw new Error(`Unknown model profile "${profileId}". Available: ${env.profiles.map(p => p.id).join(', ')}`);
     }
-    this.discoveredEnv.activeProfile = target;
+    const dir = scope ? settingsTargetDir(env, inherit ? 'project' : scope)
+      : requested?.source === 'project' ? env.projectDir : env.activeProfileTargetDir;
+    if (dir === env.globalDir && requested?.source === 'project' && !(await this.getModelSettings()).globalIds.includes(requested.id)) {
+      throw new Error('Cannot select a project-only model profile globally');
+    }
+    await saveSettingsPatch(dir, { activeModelProfile: inherit ? undefined : requested?.id });
+    const { settings, activeProfileTargetDir } = await loadMergedSettings(env);
+    env.settings = settings;
+    env.activeProfileTargetDir = activeProfileTargetDir;
+    const target = selectModelProfile(env.profiles, settings.activeModelProfile);
+    if (!target) throw new Error('No model profiles available');
+    if (scope === 'global' && activeProfileTargetDir === env.projectDir && env.activeProfile === target) {
+      return this.buildProfileList().find(p => p.active)!;
+    }
+    env.activeProfile = target;
     this.config.defaultModel = target.defaultModel;
     this.modelConfigs = structuredClone(target.models);
     this.config.models = this.modelConfigs;
@@ -565,7 +604,6 @@ export class ResourceCoordinator {
       });
     }
     this.notifyModelsChange();
-    await saveSettingsPatch(this.discoveredEnv.activeProfileTargetDir, { activeModelProfile: target.id });
     return this.buildProfileList().find(p => p.id === target.id)!;
   }
 
@@ -586,53 +624,50 @@ export class ResourceCoordinator {
       throw new Error('Invalid compact configuration scope');
     }
     const { globalDir, projectDir } = this.discoveredEnv;
-    const dir = scope === 'global' ? globalDir : projectDir;
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, 'compact.json'), `${JSON.stringify(parseCompactConfig(value), null, 2)}\n`, 'utf8');
+    const file = join(settingsTargetDir(this.discoveredEnv, scope), 'compact.json');
+    const layer = parseCompactConfig(value);
+    if (scope === 'project' && !Object.keys(layer).length) await rm(file, { force: true });
+    else await writeFileAtomic(file, `${JSON.stringify(layer, null, 2)}\n`);
     this.config.compact = this.discoveredEnv.compact = await loadCompact(globalDir, projectDir);
     for (const s of this.sessionManager.values()) s.runner.setCompactConfig(this.config.compact);
     return structuredClone(this.discoveredEnv.compact);
   }
 
-  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean }): Promise<ClawLimitsConfig> {
-    this.applyLimitsPatch(patch);
-    if (opts?.persist && this.discoveredEnv) {
-      await saveLimitsPatch(this.discoveredEnv.limitsTargetFile, this.activeLimitsConfig);
+  async getLimitsSettings() {
+    if (!this.discoveredEnv) throw new Error('Limits settings require directory configuration mode');
+    return loadLimitsSettings(this.discoveredEnv);
+  }
+
+  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean; scope?: PluginScope; reset?: boolean }): Promise<ClawLimitsConfig> {
+    if (opts?.persist && opts.scope) {
+      const env = this.discoveredEnv;
+      if (!env) throw new Error('Limits settings require directory configuration mode');
+      const file = join(settingsTargetDir(env, opts.scope), 'limits.json');
+      await saveLimitsPatch(file, patch, opts.reset);
+      const { limitsConfig, targetFile } = await loadMergedLimits(env);
+      env.limitsConfig = limitsConfig;
+      env.limitsTargetFile = targetFile;
+      this.replaceLimits(limitsConfig);
+    } else {
+      // /budget save persists the in-memory session, unlike a scoped layer patch.
+      this.applyLimitsPatch(patch);
+      if (opts?.persist && this.discoveredEnv) {
+        await saveLimitsPatch(this.discoveredEnv.limitsTargetFile, this.activeLimitsConfig);
+      }
     }
     return structuredClone(this.activeLimitsConfig);
   }
 
-  async toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, explicitEnabled?: boolean): Promise<boolean> {
-    if (!this.discoveredEnv) throw new Error('Resource toggles require directory configuration mode');
-    const listKey = kind === 'plugin' ? 'disabledPlugins' : kind === 'mcp' ? 'disabledMcp' : 'disabledSkills';
-    const currentDisabled = new Set(this.discoveredEnv.settings[listKey] ?? []);
-    const nextEnabled = explicitEnabled ?? currentDisabled.has(id);
-    if (nextEnabled) currentDisabled.delete(id);
-    else currentDisabled.add(id);
-    const arr = [...currentDisabled];
-    this.discoveredEnv.settings[listKey] = arr;
+  async getResourceSettings() {
+    if (!this.discoveredEnv) throw new Error('Resource settings require directory configuration mode');
+    const { global, project, ...files } = await readSettingsLayers(this.discoveredEnv);
+    return { ...files, global: resourceFlags(global), project: resourceFlags(project) };
+  }
 
-    const { globalDir, projectDir } = this.discoveredEnv;
-    const hasDistinctProject = Boolean(projectDir && resolve(projectDir) !== resolve(globalDir));
-    if (nextEnabled && hasDistinctProject) {
-      // Remove from project settings.json as well if it was disabled there (since merged disabled lists are unioned).
-      const projectRaw = await readJsonOptional(join(projectDir, 'settings.json'));
-      const projList = Array.isArray(projectRaw?.[listKey])
-        ? (projectRaw![listKey] as unknown[]).filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim())
-        : [];
-      if (projList.includes(id)) {
-        await saveSettingsPatch(projectDir, { [listKey]: projList.filter(x => x !== id) });
-      }
-      const globalRaw = await readJsonOptional(join(globalDir, 'settings.json'));
-      const globList = Array.isArray(globalRaw?.[listKey])
-        ? (globalRaw![listKey] as unknown[]).filter((x): x is string => typeof x === 'string' && Boolean(x.trim())).map(x => x.trim())
-        : [];
-      if (globList.includes(id)) {
-        await saveSettingsPatch(globalDir, { [listKey]: globList.filter(x => x !== id) });
-      }
-    } else {
-      await saveSettingsPatch(globalDir, { [listKey]: arr });
-    }
+  async toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, explicitEnabled?: boolean, scope?: PluginScope | 'inherit'): Promise<boolean> {
+    if (!this.discoveredEnv) throw new Error('Resource toggles require directory configuration mode');
+    const { settings, enabled: nextEnabled } = await setResourceFlag(this.discoveredEnv, kind, id, explicitEnabled, scope);
+    this.discoveredEnv.settings = settings;
 
     if (kind === 'skill') {
       for (const s of this.currentSkills) {
@@ -729,13 +764,13 @@ export class ResourceCoordinator {
     const resources = await this.reloadResources();
     return { created, resources };
   }
-  async reloadResources(): Promise<ResourceStatusSummary> {
+  async reloadResources(options?: { fromSettings?: boolean }): Promise<ResourceStatusSummary> {
     await loadDotEnvFile(resolve(this.workspace, '.env'));
     if (!this.explicitConfigPath) {
       await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
       this.discoveredEnv = await loadClawEnvironment({
         workspace: this.workspace,
-        requestedProfileId: this.discoveredEnv?.activeProfile?.id,
+        requestedProfileId: options?.fromSettings ? undefined : this.discoveredEnv?.activeProfile?.id,
         scaffold: false,
       });
       this.currentSkills = this.discoveredEnv.skills;

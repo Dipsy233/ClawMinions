@@ -46,9 +46,9 @@
 
 1. **默认双层目录模式（未传 `--config`）**：自动加载 `<workspace>/.env`、cwd `.env` 与 `~/.clawminions/.env`（不覆盖已有环境变量），扫描 `~/.clawminions/`（`CLAWMINIONS_DIR` 可覆盖）与 `<workspace>/.clawminions/`（项目级覆盖全局）：
    - `models/*.json(c)`：模型组配置，支持顶层全局字段（`model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions`/单价）被 `models.<alias>` 继承；仅一个别名时可省 `defaultModel`。首次启动若 `models/` 为空且存在 `claw.config.local.json`，自动迁移至 `models/default.json` 与 `limits.json`。
-   - `limits.json`：共享预算与运行参数（与下表一致）。
+   - `limits.json`：共享预算与运行参数（与下表一致）。`updateLimitsConfig(patch, {persist:true, scope})` 仅合并到目标层（含 `limits` 子字段），不固化其他层或会话临时值；`scope:'project', reset:true` 删除项目文件并立即重算生效配置。
    - `compact.json`：自动压缩配置（见 [COMPACT.md](../design/COMPACT.md)）。
-   - `settings.json`：记录 `activeModelProfile`、`disabledPlugins`/`disabledMcp`/`disabledSkills`、`promptFile`。
+   - `settings.json`：记录 `activeModelProfile`、`promptFile` 与资源开关。项目 `enabledPlugins`/`enabledMcp`/`enabledSkills` 可逐项覆盖全局禁用，同层 `disabledPlugins`/`disabledMcp`/`disabledSkills` 优先。`switchModelProfile`、`toggleResource` 显式选择 `global` 或 `project` 只写对应层；`inherit` 仅删除项目选择或该资源的项目记录。修改全局选择不覆盖项目选择。模型文件同 ID 时项目优先；跨层保存保留源文件，删除项目文件恢复同 ID 全局文件。重命名或删除时，仅同步同层指向该文件的选择。
    - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。
    - `AGENTS.md`：可选全局与项目指令（依次读取 `~/.clawminions/AGENTS.md`、`<workspace>/.clawminions/AGENTS.md` 与 `<workspace>/AGENTS.md`，默认留空；非空时注入所有成员共享的系统提示词前缀）。
    - **统一项目目录 `<workspace>/.clawminions/`**：配置项位于根目录，运行时产物位于同目录的 `runs/<runId>/`、`snapshots/`、`attachments/<sha2>/`、`latest.json`、`ui.json` 与 `.style-tip`；旧版 `.claw/` 在 `run`/`resume` 启动时自动无损迁移（冲突备份到 `.clawminions/.legacy/`），只读命令与桌面端对未迁移目录保留读取回退。
@@ -56,7 +56,7 @@
 
 | 配置项 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `limits.*` | `maxConcurrent: 4`，其余 `0`（不限） | `maxMinions`/`maxTurns`/`maxTokens`/`warnTokens`/`maxDeadlockWakeups` |
+| `limits.*` | `maxConcurrent: 5`，`maxDeadlockWakeups: 1`，其余 `0`（不限） | `maxMinions`/`maxTurns`/`maxTokens`/`warnTokens`/`maxDeadlockWakeups` |
 | `maxSteps` | `0`（不限制） | 单次 wake 最大模型请求数 |
 | `maxStalledSteps` | `3`（`0` 关闭） | 连续无进展重复调用上限（注：`LlmRunner` 的 `maxConsecutiveErrorSteps` 独立默认 `max(maxStalledSteps + 1, 4)`，无法通过设 `0` 关闭） |
 | `maxOutputChars` / `commandTimeoutMs` | `16000` / `120000` | 工作区输出截断基数与 shell 默认超时（ms） |

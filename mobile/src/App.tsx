@@ -73,9 +73,12 @@ export default function App() {
 
   // After pairing succeeds, enter session history automatically.
   useEffect(() => {
-    if (conn.status === 'connected' && screen === 'connect') {
-      navigate('history', 'forward');
+    if (conn.status !== 'connected') return;
+    // A previously paired browser skips ConnectScreen. Remove the unused QR code here too.
+    if (new URLSearchParams(window.location.search).has('pair')) {
+      window.history.replaceState(null, '', window.location.pathname + window.location.hash);
     }
+    if (screen === 'connect') navigate('history', 'forward');
   }, [conn.status, screen, navigate]);
 
   // If saved credentials expire/revoke while sitting on history/members, bring user cleanly back to re-pair.

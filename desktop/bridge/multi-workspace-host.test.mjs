@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 
 const WORKSPACE_KEY_RE = /^ws_[0-9a-f]{16}$/;
@@ -233,7 +234,7 @@ async function startHost(t, initialWorkspace, sdkPath) {
   const child = spawn(
     process.execPath,
     [resolve('desktop/bridge/server.mjs'), '--workspace', initialWorkspace, '--cli-entry', sdkPath],
-    { stdio: ['pipe', 'pipe', 'pipe'] },
+    { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: initialWorkspace, USERPROFILE: initialWorkspace, CLAWMINIONS_DIR: join(initialWorkspace, '.clawminions') } },
   );
   let stderr = '';
   child.stderr.on('data', (chunk) => {
@@ -333,7 +334,7 @@ async function startHost(t, initialWorkspace, sdkPath) {
 }
 
 async function pairMobile(pc) {
-  const status = await pc('startLan');
+  const status = await pc('startLan', { endpoints: [{ host: '127.0.0.1', port: 0 }] });
   assert.equal(status.enabled, true);
   assert.ok(status.port > 0);
   const address = `http://127.0.0.1:${status.port}`;
@@ -370,6 +371,57 @@ async function pairMobile(pc) {
   }
   return { status, address, token: creds.token, clientId: creds.clientId, headers, rpc, getJson };
 }
+
+test('Host shutdown preserves LAN address and grants, desktop stop persists off, and offline revocation survives restart', { timeout: 25000 }, async t => {
+  const scratch = await mkdtemp(join(tmpdir(), 'claw-lan-host-'));
+  t.after(() => rm(scratch, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }));
+  const ws = join(scratch, 'project');
+  await seedWorkspace(ws, { label: 'empty', runs: [] });
+  const sdk = await createMockSdk(scratch);
+  const exit = async host => {
+    const exited = once(host.child, 'exit');
+    await host.pc('shutdown');
+    await exited;
+  };
+  const first = await startHost(t, ws, sdk);
+  assert.equal((await first.pc('getLanStatus')).enabled, false);
+  const phone = await pairMobile(first.pc);
+  const status = await first.pc('rotateLanPairing');
+  assert.equal(status.clients[0].expiresAt, null);
+  assert.equal((await phone.getJson('/v1/runs')).status, 200);
+  await exit(first);
+  const raw = await readFile(join(ws, '.clawminions', 'desktop-lan.json'), 'utf8');
+  assert.equal(raw.includes(phone.token), false);
+  assert.doesNotMatch(raw, /pairing|token|requests/i);
+  assert.match(JSON.parse(raw).clients[0].digest, /^[a-f0-9]{64}$/);
+
+  const second = await startHost(t, ws, sdk);
+  const restored = await second.pc('getLanStatus');
+  assert.equal(restored.enabled, true);
+  assert.deepEqual(restored.addresses, [phone.address]);
+  assert.deepEqual(restored.clients, status.clients);
+  assert.equal((await phone.getJson('/v1/runs')).status, 200);
+  const stopped = await second.pc('stopLan');
+  assert.equal(stopped.enabled, false);
+  assert.equal(stopped.endpoints[0].pairing, undefined);
+  assert.deepEqual(stopped.clients, status.clients);
+  await exit(second);
+
+  const third = await startHost(t, ws, sdk);
+  const offline = await third.pc('getLanStatus');
+  assert.equal(offline.enabled, false);
+  assert.deepEqual(offline.endpoints, stopped.endpoints);
+  assert.deepEqual(offline.clients, stopped.clients);
+  assert.deepEqual((await third.pc('startLan')).addresses, [phone.address]);
+  assert.equal((await phone.getJson('/v1/runs')).status, 200);
+  await third.pc('stopLan');
+  assert.deepEqual((await third.pc('revokeLanClient', { clientId: phone.clientId })).clients, []);
+  await exit(third);
+  const last = await startHost(t, ws, sdk);
+  assert.deepEqual((await last.pc('startLan')).clients, []);
+  assert.equal((await phone.getJson('/v1/runs')).status, 401);
+  await exit(last);
+});
 
 async function openSseStream(t, address, token, query) {
   const ac = new AbortController();

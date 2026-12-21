@@ -414,18 +414,38 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     return runtime;
   }
 
+  /** Resolve the whole list before mutating contacts, mailboxes or continuation state. */
+  private userRecipients(targetIds: string[]): string[] {
+    if (!Array.isArray(targetIds) || !targetIds.length) throw new Error('targetIds must be a non-empty array');
+    const ids = new Set<string>();
+    for (const ref of targetIds) {
+      if (typeof ref !== 'string' || !ref.trim()) throw new Error('Recipient must be a nonempty string');
+      ids.add(this.liveActor(ref.trim()).minion.id);
+    }
+    return [...ids];
+  }
+
   /**
    * Continue a hydrated (or completed/stopped/waiting) runtime:
    * - waiting: answers askingActor and wakes interrupted peers (requires input);
-   * - completed: starts a follow-up on targetId, the last responder, or root (requires input);
-   * - stopped: lifts budgets if overrides raise them, optionally delivers input to targetId (or last responder / root),
+   * - completed: starts a follow-up on the targets, the last responder, or root (requires input);
+   * - stopped: lifts budgets if overrides raise them, optionally delivers input to the targets (or last responder / root),
    *   and resumes pending work.
    */
   async continueRun(input?: string, overrides: RuntimeContinueOverrides = {}): Promise<RuntimeResult> {
+    const { completion } = await this.beginContinuation(input, overrides);
+    return completion;
+  }
+
+  /** Acknowledge validated, enqueued input without waiting for the ensuing model turns. */
+  async beginContinuation(input?: string, overrides: RuntimeContinueOverrides = {}): Promise<{ completion: Promise<RuntimeResult> }> {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.driving) await this.driving;
-    const explicitTarget = overrides.targetId !== undefined ? this.liveActor(overrides.targetId).minion.id : undefined;
-    if (this.phase === 'waiting' && explicitTarget !== undefined) {
+    const { targetId, targetIds } = overrides;
+    if (targetId !== undefined && targetIds !== undefined) throw new Error('targetId and targetIds are mutually exclusive');
+    const explicit = targetId !== undefined ? [targetId] : targetIds;
+    const recipients = explicit === undefined ? undefined : this.userRecipients(explicit);
+    if (this.phase === 'waiting' && recipients) {
       throw new Error('Cannot target a minion while runtime is waiting for user input; use resume to answer the pending question');
     }
     if (overrides.maxTokens !== undefined) {
@@ -481,7 +501,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     if (previousPhase === 'waiting') {
       if (!input?.trim() && !continueAttachments?.length) throw new Error('Resuming a waiting run requires a user answer');
       this.emit({ type: 'runtime.resume', minionId: this.askingActor ?? this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
-      return this.resume(input?.trim() || '[Attached image]', continueAttachments);
+      return { completion: this.resume(input?.trim() || '[Attached image]', continueAttachments) };
     }
     this.phase = 'running';
     this.output = undefined;
@@ -491,7 +511,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.notifiedFailureKeys.clear();
     const trimmedInput = input?.trim() || (continueAttachments?.length ? '[Attached image]' : undefined);
     if (trimmedInput) this.goal = trimmedInput;
-    const replyTarget = explicitTarget ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
+    const replyTarget = recipients?.[0] ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
       ? this.lastUserResponder
       : this.root);
     this.emit({
@@ -506,21 +526,26 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       },
     });
     const hasPending = [...this.actors.values()].some(actor => actor.minion.status !== 'retired' && !actor.suspended && this.mail.pending(actor.minion.id) > 0);
-    if (trimmedInput) {
-      this.enqueue('user', replyTarget, trimmedInput, undefined, continueAttachments);
-    } else if (explicitTarget !== undefined || !hasPending) {
-      this.enqueue('system', replyTarget, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
+    for (const id of recipients ?? [replyTarget]) {
+      if (trimmedInput) {
+        this.enqueue('user', id, trimmedInput, undefined, continueAttachments);
+      } else if (recipients || !hasPending) {
+        this.enqueue('system', id, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
+      }
     }
-    if (overrides.onlyTarget === true && explicitTarget !== undefined) {
-      suspendOtherQueuedActors(this.ctx(), explicitTarget);
+    if (overrides.onlyTarget === true && recipients) {
+      suspendOtherQueuedActors(this.ctx(), new Set(recipients));
     }
     this.emit({ type: 'runtime.resume', minionId: replyTarget, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
     this.changed();
-    return this.run();
+    return { completion: this.run() };
   }
 
-  /** Queue a non-preemptive user note to a live minion (defaults to rootId) without aborting in-flight turns. */
-  sendFromUser(content: string, targetId = this.root, attachments?: AttachmentRef[]): Message {
+  /** Queue a non-preemptive note for each selected minion (default: root). */
+  sendFromUser(content: string, targetId?: string, attachments?: AttachmentRef[]): Message;
+  sendFromUser(content: string, targetIds: string[], attachments?: AttachmentRef[]): Message[];
+  sendFromUser(content: string, target?: string | string[], attachments?: AttachmentRef[]): Message | Message[];
+  sendFromUser(content: string, target: string | string[] = this.root, attachments?: AttachmentRef[]): Message | Message[] {
     if (!this.root) throw new Error('Runtime has not started');
     if (this.phase !== 'running') throw new Error(`Cannot send live user note while runtime is ${this.phase}; use resume or continueRun`);
     const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
@@ -528,10 +553,10 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       ? content
       : (clonedAttachments?.length ? '[Attached image]' : '');
     if (!textContent) throw new Error('Message content must not be empty');
-    const resolvedTarget = this.liveActor(targetId).minion.id;
-    const msg = this.enqueue('user', resolvedTarget, textContent, undefined, clonedAttachments);
+    const recipients = this.userRecipients(Array.isArray(target) ? target : [target]);
+    const messages = recipients.map(id => this.enqueue('user', id, textContent, undefined, clonedAttachments));
     this.changed();
-    return msg;
+    return Array.isArray(target) ? messages : messages[0]!;
   }
   run(): Promise<RuntimeResult> {
     if (!this.root) return Promise.reject(new Error('Call start before run'));
@@ -763,6 +788,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       ...(waitForIds.length ? { waitFor: waitForIds, ...(spec.waitMode === 'any' ? { waitMode: 'any' } : {}) } : {}),
       ...(parentId === null && spec.initialMessage !== undefined ? { initialMessage: spec.initialMessage } : {}),
       ...(actor.minion.brief ? { briefPreview: actor.minion.brief.slice(0, 300) } : {}),
+      // Preserve the assignment once, independent of later configure calls and history compaction.
+      initialInstructions: actor.minion.instructions,
       instructionsPreview: actor.minion.instructions.slice(0, 500),
     };
   }

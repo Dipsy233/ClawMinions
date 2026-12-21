@@ -7,6 +7,7 @@
  * `workspaceKey` without disturbing the active PC workspace.
  */
 import { createQuestionClaims } from './question-claims.mjs';
+import { readMemberProfile } from './member-profile.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -29,6 +30,26 @@ import {
   stageWorkspaceAttachmentBytes,
   stageWorkspaceAttachmentPath,
 } from './attachments.mjs';
+
+const settingsReads = new Set([
+  'getModelSettings', 'listModelProfiles', 'getModelProfileRaw', 'getLimitsConfig', 'getLimitsSettings',
+  'getCompactConfig', 'getResourceSettings', 'getResourceStatus', 'getPluginConfig', 'reloadResources',
+]);
+const settingsWrites = new Set([
+  'switchModelProfile', 'saveModelProfile', 'deleteModelProfile', 'updateLimitsConfig',
+  'updateCompactConfig', 'toggleResource', 'updatePluginConfig', 'createPluginScaffold',
+]);
+
+function messageRecipients({ targetId, targetIds }) {
+  const recipient = ref => {
+    if (typeof ref !== 'string' || !ref.trim()) throw new Error('Recipient must be a nonempty string');
+    return ref.trim();
+  };
+  if (targetIds === undefined) return targetId === undefined ? {} : { targetId: recipient(targetId) };
+  if (targetId !== undefined) throw new Error('targetId and targetIds are mutually exclusive');
+  if (!Array.isArray(targetIds) || !targetIds.length) throw new Error('targetIds must be a non-empty array');
+  return { targetIds: [...new Set(targetIds.map(recipient))] };
+}
 
 export function createBridgeRpcHandler({
   bridge,
@@ -67,6 +88,19 @@ export function createBridgeRpcHandler({
     allowUnregisteredPath: !remote,
   });
 
+  const findProfile = async (id, scope) => {
+    const profiles = bridge.listModelProfiles?.() ?? [];
+    const effective = profiles.find(p => p.id === id);
+    if (effective && (!scope || scope === effective.source)) return effective;
+    if (scope === 'global' && claw.discoverModelProfiles) {
+      const { globalDir } = getProfileDirs();
+      const { profiles: global } = await claw.discoverModelProfiles({ globalDir });
+      const hidden = global.find(p => p.id === id);
+      if (hidden) return { ...hidden, active: false };
+    }
+    throw new Error(`未找到配置 "${id}"`);
+  };
+
   const emitScopedError = (resolved, err) => {
     emitFrame({
       type: 'bridge_error',
@@ -82,6 +116,22 @@ export function createBridgeRpcHandler({
     const lan = getLan();
     try {
       let result;
+      const write = settingsWrites.has(method);
+      if (write || settingsReads.has(method)) {
+        if (remote && ['getPluginConfig', 'updatePluginConfig', 'createPluginScaffold'].includes(method)) {
+          throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+        }
+        if (params.scope !== undefined && params.scope !== 'global' && params.scope !== 'project'
+          && !(params.scope === 'inherit' && (method === 'toggleResource' || method === 'switchModelProfile'))) {
+          throw new Error('Invalid settings scope');
+        }
+        if (isHostMode) {
+          result = await bridge.callSettings(extractTargetSpec(params, remote), method, params, write && (method !== 'updateLimitsConfig' || params.persist === true));
+          if (remote) return result;
+          emitFrame({ type: 'response', id, ok: true, result });
+          return;
+        }
+      }
       switch (method) {
         case 'getLanStatus':
           result = lanStatus();
@@ -94,7 +144,7 @@ export function createBridgeRpcHandler({
           result = lanStatus();
           break;
         case 'stopLan':
-          await lan.stop();
+          await lan.stop({ revokeClients: false });
           result = lanStatus();
           break;
         case 'rotateLanPairing':
@@ -164,6 +214,13 @@ export function createBridgeRpcHandler({
         case 'getSnapshot':
           result = await buildSnapshot();
           break;
+        case 'getMemberProfile': {
+          if (remote) throw Object.assign(new Error('Method not allowed over LAN'), { status: 403 });
+          const { runId, sessionKey, workspaceKey } = extractTargetSpec(params, remote);
+          const target = isHostMode ? bridge.resolveEntry({ runId, sessionKey, workspaceKey }) : undefined;
+          result = await readMemberProfile(target?.entry.workspace ?? bridge.workspace, target?.runId ?? runId, params.minionId);
+          break;
+        }
         case 'getRunSnapshot': {
           const targetId = params.sessionKey ?? params.runId ?? params.runIdOrDir;
           const raw = await loadRawRunSnapshot(targetId, {
@@ -365,85 +422,51 @@ export function createBridgeRpcHandler({
           }
           break;
         }
-        case 'continueRun': {
-          const target = extractTargetSpec(params, remote);
-          const attachments = sanitizeAttachmentRefs(params.attachments);
-          if (isHostMode) {
-            const resolved = bridge.resolveEntry(target);
-            const targetRunId = resolved.runId;
-            const detached = remote || params.detached === true || Boolean(targetRunId);
-            await bridge.continueRun(
-              String(params.followUp ?? ''),
-              {
-                ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
-                ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
-                ...(params.targetId ? { targetId: String(params.targetId) } : {}),
-                ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
-                ...(targetRunId ? { runId: targetRunId } : {}),
-                ...(detached ? { detached: true } : {}),
-                ...(attachments ? { attachments } : {}),
-              },
-              target,
-            ).catch((err) => emitScopedError(resolved, err));
-            result = {
-              ok: true,
-              ...(targetRunId ? { runId: targetRunId } : {}),
-              workspaceKey: resolved.workspaceKey,
-              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
-            };
-          } else {
-            const targetRunId = target.runId;
-            const detached = remote || params.detached === true || Boolean(targetRunId);
-            void bridge.continueRun(
-              String(params.followUp ?? ''),
-              {
-                ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
-                ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
-                ...(params.targetId ? { targetId: String(params.targetId) } : {}),
-                ...(params.onlyTarget === true ? { onlyTarget: true } : {}),
-                ...(targetRunId ? { runId: targetRunId } : {}),
-                ...(detached ? { detached: true } : {}),
-                ...(attachments ? { attachments } : {}),
-              },
-            ).catch((err) => {
-              emitFrame({
-                type: 'bridge_error',
-                ...(targetRunId ? { runId: targetRunId } : {}),
-                error: err instanceof Error ? err.message : String(err),
-              });
-            });
-            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
-          }
-          break;
-        }
+        case 'continueRun':
         case 'sendFromUser': {
+          const recipients = messageRecipients(params);
           const target = extractTargetSpec(params, remote);
-          const attachments = sanitizeAttachmentRefs(params.attachments);
-          if (isHostMode) {
-            const resolved = bridge.resolveEntry(target);
-            await bridge.sendFromUser(
-              String(params.content ?? ''),
-              params.targetId ? String(params.targetId) : undefined,
-              resolved.runId,
-              target,
-              attachments,
-            );
-            result = {
-              ok: true,
-              ...(resolved.runId ? { runId: resolved.runId } : {}),
-              workspaceKey: resolved.workspaceKey,
-              ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
-            };
-          } else {
-            const targetRunId = target.runId;
-            bridge.sendFromUser(
-              String(params.content ?? ''),
-              params.targetId ? String(params.targetId) : undefined,
-              targetRunId,
-              attachments,
-            );
-            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+          for (const key of ['sessionKey', 'workspaceKey', 'runId']) {
+            if (params[key] !== undefined && !target[key]) throw new Error(`Invalid ${key}`);
           }
+          const resolved = isHostMode ? bridge.resolveEntry(target) : target;
+          const { runId } = resolved;
+          if (runId === 'latest' || (isHostMode && runId && !resolved.sessionKey)) throw new Error('Invalid runId');
+          const attachments = sanitizeAttachmentRefs(params.attachments);
+          if (method === 'sendFromUser') {
+            const content = String(params.content ?? '');
+            const to = recipients.targetIds ?? recipients.targetId;
+            if (isHostMode) await bridge.sendFromUser(content, to, runId, target, attachments);
+            else await bridge.sendFromUser(content, to, runId, attachments);
+          } else {
+            const followUp = String(params.followUp ?? '');
+            const overrides = {
+              ...recipients,
+              ...(typeof params.maxTokens === 'number' ? { maxTokens: params.maxTokens } : {}),
+              ...(typeof params.maxTurns === 'number' ? { maxTurns: params.maxTurns } : {}),
+              ...(typeof params.onlyTarget === 'boolean' ? { onlyTarget: params.onlyTarget } : {}),
+              ...(runId ? { runId } : {}),
+              ...(remote || params.detached === true || runId ? { detached: true } : {}),
+              ...(attachments ? { attachments } : {}),
+            };
+            if (isHostMode) {
+              await bridge.continueRun(followUp, overrides, target);
+            } else if (typeof bridge.submitContinuation === 'function') {
+              // Reject invalid submissions via RPC; only failures after acceptance are events.
+              const { completion } = await bridge.submitContinuation(followUp, overrides);
+              void completion?.catch(err => emitScopedError(resolved, err));
+            } else {
+              // Legacy SDKs ignore targetIds, which would send to the default recipient.
+              if (recipients.targetIds) throw new Error('Multi-recipient follow-ups require an updated SDK');
+              void bridge.continueRun(followUp, overrides).catch(err => emitScopedError(resolved, err));
+            }
+          }
+          result = {
+            ok: true,
+            ...(runId ? { runId } : {}),
+            ...(isHostMode ? { workspaceKey: resolved.workspaceKey } : {}),
+            ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
+          };
           break;
         }
         case 'attachment.stagePath':
@@ -815,14 +838,18 @@ export function createBridgeRpcHandler({
           result = { ok: true, wasActive };
           break;
         }
+        case 'getModelSettings':
+        case 'getResourceSettings':
+        case 'getLimitsSettings':
+          if (!bridge[method]) throw new Error(`${method} unavailable`);
+          result = await bridge[method]();
+          break;
         case 'listModelProfiles':
           result = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           break;
         case 'getModelProfileRaw': {
           const id = String(params.id ?? '').trim();
-          const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-          const found = profiles.find((p) => p.id === id);
-          if (!found) throw new Error(`未找到配置 "${id}"`);
+          const found = await findProfile(id, params.scope);
           result = {
             id: found.id,
             source: found.source,
@@ -839,6 +866,12 @@ export function createBridgeRpcHandler({
             throw new Error('模型配置内容无效');
           }
           const { globalDir, projectDir } = getProfileDirs();
+          const previousId = typeof params.previousId === 'string' ? params.previousId.trim() : '';
+          const previousScope = params.previousScope ?? scope;
+          if (previousScope !== 'global' && previousScope !== 'project') throw new Error('Invalid previous scope');
+          const overwrite = params.overwrite === true || (scope === previousScope && (
+            previousId ? previousId === params.id : params.keepExistingApiKey === true
+          ));
           let savedId;
           let savedFilePath;
           if (typeof claw.saveModelProfileFile === 'function') {
@@ -849,9 +882,9 @@ export function createBridgeRpcHandler({
               id: String(params.id ?? ''),
               raw: payload,
               keepExistingApiKey: params.keepExistingApiKey === true,
-              overwrite: true,
-              ...(typeof params.previousId === 'string' && params.previousId.trim() ? { previousId: params.previousId.trim() } : {}),
-              ...(params.previousScope === 'project' || params.previousScope === 'global' ? { previousScope: params.previousScope } : {}),
+              overwrite,
+              previousId,
+              previousScope,
             });
             savedId = saved.id;
             savedFilePath = saved.filePath;
@@ -859,12 +892,14 @@ export function createBridgeRpcHandler({
             savedId = sanitizeProfileId(params.id);
             const modelsDir = join(scope === 'project' ? projectDir : globalDir, 'models');
             savedFilePath = join(modelsDir, `${savedId}.json`);
-            let finalPayload = structuredClone(payload);
+            const oldJsonc = join(modelsDir, `${savedId}.jsonc`);
+            if (!overwrite && (existsSync(savedFilePath) || existsSync(oldJsonc))) throw new Error(`Model profile "${savedId}" already exists`);
+            const finalPayload = structuredClone(payload);
             if (params.keepExistingApiKey === true) {
               const candidates = [];
-              if (typeof params.previousId === 'string' && params.previousId.trim()) {
-                const prevBase = params.previousScope === 'project' ? projectDir : globalDir;
-                const prevId = sanitizeProfileId(params.previousId);
+              if (previousId) {
+                const prevBase = previousScope === 'project' ? projectDir : globalDir;
+                const prevId = sanitizeProfileId(previousId);
                 candidates.push(join(prevBase, 'models', `${prevId}.json`), join(prevBase, 'models', `${prevId}.jsonc`));
               }
               candidates.push(savedFilePath, join(modelsDir, `${savedId}.jsonc`));
@@ -893,19 +928,17 @@ export function createBridgeRpcHandler({
               claw.parseModelProfileObject(savedId, finalPayload, savedFilePath, scope);
             }
             await mkdir(modelsDir, { recursive: true });
-            const oldJsonc = join(modelsDir, `${savedId}.jsonc`);
+            await writeFile(savedFilePath, `${JSON.stringify(finalPayload, null, 2)}\n`, 'utf8');
             if (existsSync(oldJsonc) && savedFilePath !== oldJsonc) await unlink(oldJsonc).catch(() => {});
-            if (typeof params.previousId === 'string' && params.previousId.trim() && (params.previousId.trim() !== savedId || (params.previousScope && params.previousScope !== scope))) {
-              const prevBase = params.previousScope === 'project' ? projectDir : globalDir;
+            if (previousId && previousScope === scope && previousId !== savedId) {
               for (const ext of ['.json', '.jsonc']) {
-                const prevPath = join(prevBase, 'models', `${params.previousId.trim()}${ext}`);
-                if (prevPath !== savedFilePath && existsSync(prevPath)) await unlink(prevPath).catch(() => {});
+                const prevPath = join(modelsDir, `${sanitizeProfileId(previousId)}${ext}`);
+                if (!sameWorkspace(prevPath, savedFilePath) && existsSync(prevPath)) await unlink(prevPath);
               }
             }
-            await writeFile(savedFilePath, `${JSON.stringify(finalPayload, null, 2)}\n`, 'utf8');
           }
-          if (bridge.reloadResources) await bridge.reloadResources();
-          if (params.activate && bridge.switchModelProfile) await bridge.switchModelProfile(savedId);
+          if (bridge.reloadResources) await bridge.reloadResources({ fromSettings: true });
+          if (params.activate && bridge.switchModelProfile) await bridge.switchModelProfile(savedId, { scope });
           const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           emitFrame({
             type: 'models_updated',
@@ -920,9 +953,7 @@ export function createBridgeRpcHandler({
         }
         case 'deleteModelProfile': {
           const id = String(params.id ?? '').trim();
-          const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-          const found = profiles.find((p) => p.id === id);
-          if (!found) throw new Error(`未找到配置 "${id}"`);
+          const found = await findProfile(id, params.scope);
           if (found.source === 'config') throw new Error('无法删除通过 --config 指定的单文件配置');
           if (typeof claw.deleteModelProfileFile === 'function' && (found.source === 'global' || found.source === 'project')) {
             const { globalDir, projectDir } = getProfileDirs();
@@ -930,7 +961,7 @@ export function createBridgeRpcHandler({
           } else {
             await unlink(found.filePath);
           }
-          if (bridge.reloadResources) await bridge.reloadResources();
+          if (bridge.reloadResources) await bridge.reloadResources({ fromSettings: true });
           const nextProfiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
           emitFrame({
             type: 'models_updated',
@@ -948,9 +979,10 @@ export function createBridgeRpcHandler({
           break;
         case 'switchModelProfile': {
           if (!bridge.switchModelProfile) throw new Error('switchModelProfile unavailable');
-          const switchOptions = typeof params.syncAllModels === 'boolean'
-            ? { syncAllModels: params.syncAllModels }
-            : undefined;
+          const switchOptions = {
+            scope: params.scope,
+            ...(typeof params.syncAllModels === 'boolean' ? { syncAllModels: params.syncAllModels } : {}),
+          };
           const profile = await bridge.switchModelProfile(String(params.profileId ?? ''), switchOptions);
           emitFrame({
             type: 'models_updated',
@@ -968,7 +1000,9 @@ export function createBridgeRpcHandler({
           break;
         case 'updateLimitsConfig': {
           if (!bridge.updateLimitsConfig) throw new Error('updateLimitsConfig unavailable');
-          const updated = await bridge.updateLimitsConfig(params.patch ?? {}, Boolean(params.persist));
+          const updated = await bridge.updateLimitsConfig(params.patch ?? {}, {
+            persist: params.persist === true, scope: params.scope, reset: params.reset === true,
+          });
           emitFrame({
             type: 'models_updated',
             ...(isHostMode ? { workspaceKey: bridge.workspaceKey } : {}),
@@ -986,7 +1020,8 @@ export function createBridgeRpcHandler({
         case 'updateCompactConfig': {
           if (!bridge.updateCompactConfig) throw new Error('updateCompactConfig unavailable');
           const scope = params.scope === 'project' ? 'project' : 'global';
-          const value = params.value && typeof params.value === 'object' && !Array.isArray(params.value) ? params.value : {};
+          const value = params.value;
+          if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid compact configuration');
           result = await bridge.updateCompactConfig(scope, value);
           break;
         }
@@ -999,6 +1034,7 @@ export function createBridgeRpcHandler({
             params.kind,
             String(params.id ?? ''),
             typeof params.enabled === 'boolean' ? params.enabled : undefined,
+            params.scope,
           );
           const nextEnabled = typeof rawToggle === 'boolean' ? rawToggle : Boolean(rawToggle?.enabled);
           const nextResources =
@@ -1016,7 +1052,7 @@ export function createBridgeRpcHandler({
         }
         case 'reloadResources': {
           if (!bridge.reloadResources) throw new Error('reloadResources unavailable');
-          const resources = await bridge.reloadResources();
+          const resources = await bridge.reloadResources({ fromSettings: params.fromSettings === true });
           broadcastModelsUpdated(resources);
           result = resources;
           break;

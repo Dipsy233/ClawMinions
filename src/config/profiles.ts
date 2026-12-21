@@ -3,8 +3,9 @@ import { readdir, readFile, unlink } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { JsonObject, ModelConfig } from '../core/types/index.js';
 import { parseJsonc } from '../shared/jsonc.js';
-import { isJsonConfigFile, isRecord, stripJsonConfigExt, writeFileAtomic } from './paths.js';
+import { isJsonConfigFile, isRecord, stripJsonConfigExt, writeFileAtomic, settingsTargetDir } from './paths.js';
 import { applyModelDefaults, MODEL_DEFAULT_KEYS, validateModelsMap } from './schema.js';
+import { readSettingsLayers, saveSettingsPatch } from './settings.js';
 
 export interface ModelProfile {
   id: string;
@@ -239,7 +240,7 @@ export function sanitizeModelProfileId(rawId: string): string {
 }
 
 function resolveModelsDir(options: { globalDir: string; projectDir: string; scope: 'global' | 'project' }): string {
-  const baseDir = options.scope === 'project' ? resolve(options.projectDir) : resolve(options.globalDir);
+  const baseDir = resolve(settingsTargetDir(options, options.scope));
   return join(baseDir, 'models');
 }
 
@@ -285,6 +286,12 @@ function mergePreservedApiKeys(
   return merged;
 }
 
+/** A rename/deletion follows only the selection stored beside the affected file. */
+async function updateSelection(dir: string, previousId: string, nextId?: string): Promise<void> {
+  const { global: layer } = await readSettingsLayers({ globalDir: dir });
+  if (layer.activeModelProfile === previousId) await saveSettingsPatch(dir, { activeModelProfile: nextId });
+}
+
 export interface SaveModelProfileOptions {
   globalDir: string;
   projectDir: string;
@@ -304,12 +311,13 @@ export async function saveModelProfileFile(
   if (!isRecord(options.raw)) {
     throw new Error('Model profile content must be a JSON object');
   }
-  const scope: 'global' | 'project' = options.scope === 'project' ? 'project' : 'global';
+  const scope = options.scope;
   const id = sanitizeModelProfileId(options.id);
   const modelsDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope });
   const targetFile = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.json`));
   const oldJsonc = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.jsonc`));
 
+  const previousId = options.previousId?.trim() ? sanitizeModelProfileId(options.previousId) : undefined;
   if (options.overwrite === false && (existsSync(targetFile) || existsSync(oldJsonc))) {
     throw new Error(`Model profile "${id}" already exists`);
   }
@@ -318,13 +326,12 @@ export async function saveModelProfileFile(
 
   if (options.keepExistingApiKey) {
     const existingCandidates: string[] = [];
-    if (options.previousId && options.previousId.trim()) {
-      const prevId = sanitizeModelProfileId(options.previousId);
-      const prevScope: 'global' | 'project' = options.previousScope === 'project' ? 'project' : scope;
+    if (previousId) {
+      const prevScope = options.previousScope ?? scope;
       const prevDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope: prevScope });
       existingCandidates.push(
-        assertInsideModelsDir(prevDir, join(prevDir, `${prevId}.json`)),
-        assertInsideModelsDir(prevDir, join(prevDir, `${prevId}.jsonc`)),
+        assertInsideModelsDir(prevDir, join(prevDir, `${previousId}.json`)),
+        assertInsideModelsDir(prevDir, join(prevDir, `${previousId}.jsonc`)),
       );
     }
     existingCandidates.push(targetFile, oldJsonc);
@@ -344,21 +351,16 @@ export async function saveModelProfileFile(
   await writeFileAtomic(targetFile, `${JSON.stringify(payload, null, 2)}\n`);
 
   if (existsSync(oldJsonc) && targetFile !== oldJsonc) {
-    await unlink(oldJsonc).catch(() => {});
+    await unlink(oldJsonc);
   }
 
-  if (typeof options.previousId === 'string' && options.previousId.trim()) {
-    const prevId = sanitizeModelProfileId(options.previousId);
-    const prevScope: 'global' | 'project' = options.previousScope === 'project' ? 'project' : 'global';
-    if (prevId !== id || prevScope !== scope) {
-      const prevDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope: prevScope });
-      for (const ext of ['.json', '.jsonc']) {
-        const prevPath = assertInsideModelsDir(prevDir, join(prevDir, `${prevId}${ext}`));
-        if (prevPath !== targetFile && existsSync(prevPath)) {
-          await unlink(prevPath).catch(() => {});
-        }
-      }
+  // A cross-layer save creates a copy. Only a same-layer rename retires its source.
+  if (previousId && previousId !== id && (options.previousScope ?? scope) === scope) {
+    for (const ext of ['.json', '.jsonc']) {
+      const prevPath = assertInsideModelsDir(modelsDir, join(modelsDir, `${previousId}${ext}`));
+      if (relative(prevPath, targetFile) && existsSync(prevPath)) await unlink(prevPath);
     }
+    await updateSelection(settingsTargetDir(options, scope), previousId, id);
   }
 
   return { filePath: targetFile, id };
@@ -375,7 +377,7 @@ export interface DeleteModelProfileOptions {
 export async function deleteModelProfileFile(
   options: DeleteModelProfileOptions,
 ): Promise<{ deleted: boolean; filePath: string }> {
-  const scope: 'global' | 'project' = options.scope === 'project' ? 'project' : 'global';
+  const scope = options.scope;
   const id = sanitizeModelProfileId(options.id);
   const modelsDir = resolveModelsDir({ globalDir: options.globalDir, projectDir: options.projectDir, scope });
   const jsonFile = assertInsideModelsDir(modelsDir, join(modelsDir, `${id}.json`));
@@ -388,6 +390,7 @@ export async function deleteModelProfileFile(
     if (!deleted) primaryPath = candidate;
     deleted = true;
   }
+  if (deleted) await updateSelection(settingsTargetDir(options, scope), id);
   return { deleted, filePath: primaryPath };
 }
 

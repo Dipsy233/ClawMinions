@@ -181,7 +181,8 @@ test('continueRun targets only the selected warm member, including root, in comp
         capabilities: caps.map(c => ({ name: c.name, delegable: true })),
       });
       assert.equal((await runtime.run()).status, phase);
-      if (hydrate) runtime = Runtime.hydrate(savedState, options);
+      const initialCheckpoint = savedState;
+      if (hydrate) runtime = Runtime.hydrate(initialCheckpoint, options);
       const rootId = runtime.rootId;
       const recipientId = runtime.list().find(m => m.name === 'recipient')!.id;
       assert.ok(!runtime.list().find(m => m.id === recipientId)!.contacts?.includes(USER_CONTACT_ID));
@@ -197,6 +198,19 @@ test('continueRun targets only the selected warm member, including root, in comp
       assert.equal((await runtime.continueRun('default reply')).output, 'recipient: default reply', 'omitting target preserves the last-responder default');
       assert.equal((await runtime.continueRun('root message', { targetId: rootId })).output, 'orchestrator: root message', 'explicit root must override the last responder');
       assert.deepEqual(deliveries.map(d => d.id), [recipientId, recipientId, rootId]);
+      if (hydrate) runtime = Runtime.hydrate(initialCheckpoint, options);
+      events.length = 0;
+      const image = { id: 'pic', kind: 'workspace' as const, uri: 'pic.png', mime: 'image/png', bytes: 42, sha256: 'a'.repeat(64) };
+      await runtime.continueRun('', { targetIds: ['recipient', recipientId, rootId], onlyTarget: true, attachments: [image] });
+      assert.deepEqual(events.filter(e => e.type === 'runtime.start' || e.type === 'runtime.resume').map(e => e.minionId), [recipientId, recipientId]);
+      assert.equal(events.find(e => e.type === 'runtime.resume')?.data?.fromStatus, hydrate ? phase : 'completed');
+      const mail = events.filter(e => e.type === 'mailbox.send' && e.minionId === USER_CONTACT_ID);
+      assert.deepEqual(mail.map(e => e.data?.to), [recipientId, rootId]);
+      for (const e of mail) {
+        assert.equal(e.data?.content, '[Attached image]');
+        assert.deepEqual(e.data?.attachments, [image]);
+      }
+      assert.ok(!runtime.get('bystander').contacts?.includes(USER_CONTACT_ID));
     }
   }
 });
@@ -226,9 +240,12 @@ test('continueRun rejects unknown/retired targets before changing the run', asyn
   const limits = runtime.getLimits();
   await assert.rejects(runtime.continueRun('lost?', { targetId: 'missing', maxTokens: 200 }), /Unknown minion/);
   await assert.rejects(runtime.continueRun('lost?', { targetId: 'minion-1', maxTokens: 200 }), /Minion is retired/);
+  await assert.rejects(runtime.continueRun('lost?', { targetIds: ['orchestrator', 'missing'], maxTokens: 200 }), /Unknown minion/);
+  await assert.rejects(runtime.continueRun('lost?', { targetIds: ['orchestrator', 'minion-1'], maxTokens: 200 }), /Minion is retired/);
+  await assert.rejects(runtime.continueRun('lost?', { targetIds: [] }), /non-empty array/);
+  await assert.rejects(runtime.continueRun('lost?', { targetId: 'orchestrator', targetIds: ['orchestrator'] }), /mutually exclusive/);
   assert.deepEqual(runtime.getLimits(), limits);
   assert.deepEqual(savedState, checkpoint);
-
 });
 
 test('running user messages establish a persistent return contact only for recipients without granting tools', async () => {
@@ -252,12 +269,21 @@ test('running user messages establish a persistent return contact only for recip
         const recipient = runtime.list().find(m => m.name === 'recipient')!;
         const noTools = runtime.list().find(m => m.name === 'no-tools')!;
         assert.ok(!recipient.contacts?.includes(USER_CONTACT_ID));
-        runtime.sendFromUser('first', recipient.id);
-        runtime.sendFromUser('second', recipient.id);
-        runtime.sendFromUser('no grant', noTools.id);
+        assert.throws(() => runtime.sendFromUser('invalid', [recipient.id, 'missing']), /Unknown minion/);
+        assert.throws(() => runtime.sendFromUser('invalid', []), /non-empty array/);
+        assert.ok(!runtime.get(recipient.id).contacts?.includes(USER_CONTACT_ID));
+        assert.equal(runtime.sendFromUser('first', recipient.id).to, recipient.id);
+        const image = { id: 'pic', kind: 'workspace' as const, uri: 'pic.png', mime: 'image/png', bytes: 42, sha256: 'a'.repeat(64) };
+        const messages = runtime.sendFromUser('second', [noTools.id, recipient.id, 'recipient', noTools.id], [image]);
+        assert.deepEqual(messages.map(m => m.to), [noTools.id, recipient.id]);
+        assert.notEqual(messages[0]!.id, messages[1]!.id);
+        assert.notEqual(messages[0]!.attachments![0], messages[1]!.attachments![0]);
+        image.uri = 'changed.png';
         return {};
       }
       assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'runner sees contact before processing the message');
+      const second = ctx.messages.find(m => m.content === 'second');
+      if (second) assert.equal(second.attachments?.[0]?.uri, 'pic.png');
       if (ctx.minion.name === 'no-tools') {
         await assert.rejects(ctx.invoke('org.send', { to: 'user', content: 'forbidden' }), /Capability not held/);
         return {};

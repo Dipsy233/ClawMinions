@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, mkdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLanServer, validateArtifactPath } from './lan/index.mjs';
@@ -55,6 +55,51 @@ test('occupied configured LAN port falls back to an ephemeral port', async t => 
   assert.equal(status.enabled, true);
   assert.ok(status.port > 0);
   assert.notEqual(status.port, occupiedPort);
+  assert.equal(status.endpoints[0].preferredPort, occupiedPort);
+  assert.equal(status.host, '127.0.0.1');
+  await lan.shutdown();
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'lan.json'), 'utf8')).endpoints, [{ host: '127.0.0.1', port: occupiedPort }]);
+});
+
+test('LAN restores only explicit IPv4 listeners and does not widen a failed multi-bind', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-lan-restore-'));
+  const configPath = join(dir, 'lan.json');
+  const create = () => createLanServer({ getSnapshot: () => [], getSessionId: () => '', dispatch: async () => ({}), configPath });
+  const cleanup = [];
+  t.after(async () => {
+    await Promise.all(cleanup.map(server => server.shutdown()));
+    await rm(dir, { recursive: true, force: true });
+  });
+  for (const data of ['{', JSON.stringify({ enabled: true, endpoints: [{ host: '0.0.0.0', port: 43125 }] })]) {
+    await writeFile(configPath, data);
+    const lan = create();
+    cleanup.push(lan);
+    const status = await lan.restore();
+    assert.equal(status.enabled, false);
+    assert.ok(status.restoreError);
+    await assert.rejects(lan.start({ host: '0.0.0.0' }), { code: 'INVALID_HOST' });
+  }
+  const lan = create();
+  cleanup.push(lan);
+  const { endpoints } = await lan.start({ endpoints: [{ host: '127.0.0.1', port: 0 }, { host: '127.0.0.1', port: 0 }] });
+  await lan.shutdown();
+  const next = create();
+  cleanup.push(next);
+  const restored = await next.restore();
+  assert.deepEqual(restored.addresses, endpoints.flatMap(endpoint => endpoint.addresses));
+  await next.shutdown();
+  const config = JSON.parse(await readFile(configPath, 'utf8'));
+  config.endpoints[1].host = '192.0.2.1'; // TEST-NET-1, not a local interface
+  await writeFile(configPath, JSON.stringify(config));
+  const failed = create();
+  cleanup.push(failed);
+  await assert.rejects(failed.restore());
+  assert.equal(failed.status().enabled, false);
+  assert.equal(failed.status().autoStart, true);
+  assert.ok(failed.status().restoreError);
+  await assert.rejects(fetch(restored.addresses[0] + '/v1/snapshot'));
+  await failed.stop({ revokeClients: false });
+  assert.equal(create().status().autoStart, false);
 });
 
 test('real HTTP authentication, CORS, pair limits, redaction and narrow RPC', async t => {

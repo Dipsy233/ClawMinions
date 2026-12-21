@@ -43,7 +43,6 @@
 .delivery-chip,
 .delivery-files button,
 .process-summary,
-.overview-members > button,
 .command-trigger,
 .standby-tile,
 .stat-pill,
@@ -326,8 +325,6 @@ body.resizing * {
 
 .dd-menu,
 .trace-body,
-.profile-detail,
-.team-overview,
 .chat-search-bar {
   animation: popDown 150ms var(--ease-out);
 }

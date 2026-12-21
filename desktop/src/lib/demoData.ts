@@ -14,13 +14,14 @@ export interface DemoMember {
   model: string;
   paths: string;
   role: string;
+  tools: string[];
 }
 
 export const DEMO_CREW: DemoMember[] = [
-  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', role: '分解目标、组队协调并向你交付' },
-  { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
-  { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', role: '修复窄屏导航溢出并接入主题开关' },
-  { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
+  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', tools: ['read', 'spawn_team', 'send', 'ask_user', 'complete'], role: '分解目标、组队协调并向你交付' },
+  { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', tools: ['read', 'write', 'edit', 'send'], role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
+  { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', tools: ['read', 'edit', 'send'], role: '修复窄屏导航溢出并接入主题开关' },
+  { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', tools: ['read', 'shell', 'wait', 'send'], role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
 ];
 
 export const DEMO_PHASES = ['① 需求', '② 组队', '③ 首版', '④ 问你', '⑤ 验证', '⑥ 交付'] as const;

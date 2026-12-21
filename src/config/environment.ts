@@ -31,6 +31,13 @@ export interface DiscoveredEnvironment {
   warnings: string[];
 }
 
+export function selectModelProfile(profiles: ModelProfile[], id?: string): ModelProfile | undefined {
+  return (id ? profiles.find(p => p.id.toLowerCase() === id.toLowerCase()) : undefined)
+    ?? profiles.find(p => p.ready && p.id !== 'example')
+    ?? profiles.find(p => p.ready)
+    ?? profiles[0];
+}
+
 /** Discover the full dual-layer (`~/.clawminions` + `<workspace>/.clawminions`) environment. */
 export async function loadClawEnvironment(options: {
   workspace: string;
@@ -63,14 +70,7 @@ export async function loadClawEnvironment(options: {
   ]);
 
   const wantedId = options.requestedProfileId?.trim() || settings.activeModelProfile;
-  let activeProfile = wantedId
-    ? modelsRes.profiles.find(p => p.id === wantedId || p.id.toLowerCase() === wantedId.toLowerCase())
-    : undefined;
-  if (!activeProfile) {
-    activeProfile = modelsRes.profiles.find(p => p.ready && p.id !== 'example')
-      ?? modelsRes.profiles.find(p => p.ready)
-      ?? modelsRes.profiles[0];
-  }
+  const activeProfile = selectModelProfile(modelsRes.profiles, wantedId);
 
   return {
     globalDir,

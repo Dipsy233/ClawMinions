@@ -36,7 +36,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`fs-safe.ts`](../../src/shared/fs-safe.ts) | 工作区相对安全路径校验（`localPath`、保留目录判断）与取消/文件缺失基础辅助（供 `capabilities/workspace` 与 `adapters/attachments` 共用） |
 | [`image-ext.ts`](../../src/shared/image-ext.ts) | 支持的图片扩展名与 MIME 映射及纯校验函数 `hasSupportedImageExtension`（供 `adapters/attachments` 与 `tui` 共用，切断前端对适配器层的依赖） |
 | [`view/index.ts`](../../src/shared/view/index.ts) | 视图层公开 barrel，前端唯一导入点 |
-| [`view/view-model.ts`](../../src/shared/view/view-model.ts) | `RunView`/`Member`/`ConvItem`/`Phrase` 等纯数据结构与派生判定（费用是否已知、缓存是否命中） |
+| [`view/view-model.ts`](../../src/shared/view/view-model.ts) | `RunView`/`Member`/`ConvItem`/`Phrase` 等纯数据结构与派生判定。`Member.initialInstructions?` 仅存创建时的完整指令；后续配置、状态水合及旧版预览不覆盖它 |
 | [`view/raw-event.ts`](../../src/shared/view/raw-event.ts) | `RawEvent`/`RawUsage`/`Prices`：运行时事件与计价的输入形态 |
 | [`view/reduce.ts`](../../src/shared/view/reduce.ts) | 事件归约入口，按域分派到 `reduce-lifecycle`/`-model`/`-tools`/`-org` |
 | [`view/reduce-context.ts`](../../src/shared/view/reduce-context.ts) | 归约上下文（工具调用索引、去重与节流状态） |

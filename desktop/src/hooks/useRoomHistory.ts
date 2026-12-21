@@ -15,8 +15,6 @@ export interface RoomHistory {
   expanded?: Record<string, boolean>;
   filter?: string;
   typeFilter?: MessageFilter;
-  profile?: boolean;
-  overview?: boolean;
   query?: string;
   searching?: boolean;
   match?: number;

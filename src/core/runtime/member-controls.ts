@@ -4,10 +4,10 @@ import { clearFailureAlertsForModel, sanitizeHistoryForRetry } from './failure-r
 import type { Minion, RuntimeResult, Usage } from '../types/index.js';
 
 /** Freeze all other live actors with queued mail or forceWake so a targeted wake does not wake the whole team. */
-export function suspendOtherQueuedActors(rt: RuntimeContext, targetId: string): void {
+export function suspendOtherQueuedActors(rt: RuntimeContext, targetIds: ReadonlySet<string>): void {
   for (const other of rt.actors.values()) {
     const otherId = other.minion.id;
-    if (otherId === targetId || other.minion.status === 'retired' || other.suspended) continue;
+    if (targetIds.has(otherId) || other.minion.status === 'retired' || other.suspended) continue;
     if (rt.mail.pending(otherId) > 0 || other.forceWake) {
       other.suspended = true;
       other.pausedByUser = true;
@@ -87,7 +87,7 @@ export async function retrySingleMinion(rt: RuntimeContext, targetRef: string): 
   if (rt.phase === 'stopped' || rt.phase === 'completed') {
     if (rt.driving) await rt.driving;
     const previousPhase = rt.phase;
-    suspendOtherQueuedActors(rt, id);
+    suspendOtherQueuedActors(rt, new Set([id]));
     rt.phase = 'running';
     rt.output = undefined;
     rt.reason = undefined;

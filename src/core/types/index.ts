@@ -241,7 +241,9 @@ export interface RuntimeContinueOverrides {
   maxTurns?: number;
   resumedFrom?: string;
   targetId?: string;
-  /** When true (and targetId is set), pause other live minions with leftover queued mail so only targetId wakes. */
+  /** Non-empty recipient list, mutually exclusive with targetId. */
+  targetIds?: string[];
+  /** When targeted, pause other live minions with leftover queued mail. */
   onlyTarget?: boolean;
   attachments?: AttachmentRef[];
 }
@@ -328,6 +330,7 @@ export interface RuntimePort {
   activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }): { activated: Array<{ name: string; description: string }> };
   /** Queue a non-preemptive user message to a live minion (defaults to rootId) without aborting in-flight steps. */
   sendFromUser?(content: string, targetId?: string, attachments?: AttachmentRef[]): Message;
+  sendFromUser?(content: string, targetIds: string[], attachments?: AttachmentRef[]): Message[];
 }
 export interface CapabilityContext {
   minionId: string;

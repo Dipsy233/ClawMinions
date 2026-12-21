@@ -1,8 +1,8 @@
 import type { Page } from '@playwright/test';
 
 /** Mock only the native IPC boundary: production transport, reducers and UI still run. */
-export async function mockBridge(page: Page) {
-  await page.addInitScript(() => {
+export async function mockBridge(page: Page, initial: { readyOverrides?: Record<string, unknown>; rpcResults?: Record<string, unknown> } = {}) {
+  await page.addInitScript((initial) => {
     const w = window as any;
     const callbacks = new Map<number, Function>();
     const listeners = new Map<string, number[]>();
@@ -10,8 +10,8 @@ export async function mockBridge(page: Page) {
     const state = { runId: 'qa-original-run', rootId: 'root', goal: '离线验收任务', status: 'stopped', minions: [{ id: 'root', name: '验收领队', status: 'idle', parentId: null, model: 'qa' }] };
     const emit = (event: string, payload: unknown) => (listeners.get(event) ?? []).forEach(id => callbacks.get(id)?.({ event, id, payload }));
     const frame = (payload: unknown) => emit('claw://message', payload);
-    const ready = () => frame({ type: 'ready', payload: { workspace: 'C:/qa-workspace', projectName: 'qa-workspace', runDir: '', models: {}, profiles: [], limits: {}, resources: null, recentRuns: [{ runId: 'qa-original-run', directory: 'qa-original-run', status: 'stopped', goal: '离线验收任务', updatedAt: new Date().toISOString() }], gitFiles: [] } });
-    w.__qa = { rpcResults: {} as Record<string, unknown>, calls: [] as any[], frame, emit, failRestore: false, omitSnapshot: false, holdRestore: false, release: null as Function | null };
+    const ready = () => frame({ type: 'ready', payload: { workspace: 'C:/qa-workspace', projectName: 'qa-workspace', runDir: '', models: {}, globalModelsDir: 'C:/global/models', projectModelsDir: 'C:/qa-workspace/.clawminions/models', profiles: [], limits: {}, resources: null, ...w.__qa.readyOverrides, recentRuns: [{ runId: 'qa-original-run', directory: 'qa-original-run', status: 'stopped', goal: '离线验收任务', updatedAt: new Date().toISOString() }], gitFiles: [] } });
+    w.__qa = { readyOverrides: initial.readyOverrides, rpcResults: initial.rpcResults ?? {}, calls: [] as any[], frame, emit, failRestore: false, omitSnapshot: false, holdRestore: false, release: null as Function | null };
     w.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
     w.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -26,9 +26,16 @@ export async function mockBridge(page: Page) {
         const { id, method, params } = args.message;
         w.__qa.calls.push({ method, params });
         if (w.__qa.exitOnMethod === method) return emit('claw://exit', { closed: true });
+        if (w.__qa.rejectMethod === method) return frame({ type: 'response', id, ok: false, error: 'QA请求被拒绝' });
         const respond = (result: unknown = { ok: true }) => frame({ type: 'response', id, ok: true, result });
         if (Object.prototype.hasOwnProperty.call(w.__qa.rpcResults, method)) {
           respond(w.__qa.rpcResults[method]);
+          return;
+        }
+        if (method === 'getMemberProfile') {
+          respond(params.minionId === 'root'
+            ? { minionId: 'root', source: 'original', initialInstructions: '为离线验收任务制定执行计划。' }
+            : { minionId: params.minionId, source: 'unavailable' });
           return;
         }
         if (method === 'switchSessionToRun' || method === 'getRunSnapshot') {
@@ -47,6 +54,9 @@ export async function mockBridge(page: Page) {
         } else if (method === 'listRecentRuns') respond([{ runId: 'qa-original-run', directory: 'qa-original-run', status: 'stopped', goal: '离线验收任务', updatedAt: new Date().toISOString() }]);
         else if (method === 'listWorkspacesRuns') respond([{ workspace: 'C:/qa-workspace', name: 'qa-workspace', runs: [{ runId: 'qa-original-run', directory: 'qa-original-run', status: 'stopped', goal: '离线验收任务', updatedAt: new Date().toISOString() }] }]);
         else if (method === 'listGitChangedFiles') respond([]);
+        else if (method === 'getModelSettings') respond({ globalIds: [], globalFile: 'global-model.json', projectFile: 'project-model.json' });
+        else if (method === 'getLimitsSettings') respond({ global: {}, project: {}, globalFile: 'global-limits.json', projectFile: 'project-limits.json' });
+        else if (method === 'getResourceSettings') respond({ global: {}, project: {}, globalFile: 'global-resources.json', projectFile: 'project-resources.json' });
         else if (method === 'getCompactConfig') respond({ global: { enabled: true, thresholdPercent: 80, maxRequests: 20 }, project: {}, globalFile: 'global.json', projectFile: 'project.json' });
         else if (method === 'getResourceStatus') respond(null);
         else if (method === 'fetchRemoteModels') respond({ models: [], endpointUsed: 'https://qa.invalid/models' });
@@ -54,7 +64,7 @@ export async function mockBridge(page: Page) {
         else respond();
       },
     };
-  });
+  }, initial);
 }
 export async function activateMockRun(page: Page) {
   await page.locator('.nav-dock').getByRole('button', { name: '历史会话与工作区', exact: true }).click();

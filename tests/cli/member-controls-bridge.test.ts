@@ -48,6 +48,66 @@ async function createTempEnv(t: test.TestContext): Promise<{ root: string; works
   return { root, workspace, globalDir };
 }
 
+test('one user batch stays inside its run for live notes and follow-ups, with submission errors surfaced before acknowledgement', { timeout: 10000 }, async t => {
+  const { workspace } = await createTempEnv(t);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let teamReady!: () => void;
+  const ready = new Promise<void>(resolve => { teamReady = resolve; });
+  const plugin: ClawPlugin = api => api.setRunner(() => ({
+    async run(ctx) {
+      const content = ctx.messages.at(-1)?.content;
+      if (content === 'boot') {
+        await ctx.invoke('org.spawn_team', {
+          members: ['alpha', 'beta'].map(name => ({ name, model: 'worker', instructions: name, start: 'standby' })),
+          sharedCapabilities: ['org.send'],
+        });
+        teamReady();
+        await gate;
+      }
+      await ctx.invoke('org.send', { to: 'user', content: `${ctx.minion.name}: ${content}` });
+      return {};
+    },
+  }));
+  const code = await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      const targetIds = ['minion-2', 'minion-1', 'alpha'];
+      await assert.rejects(bridge.continueRun('no session', { targetIds }), /before a run has started/);
+      const id = await bridge.startGoal!('boot', { detached: true });
+      assert.ok(id);
+      await ready;
+      const other = await bridge.startGoal!('focused');
+      assert.ok(other && other !== id);
+      const idle = new Promise<void>(resolve => {
+        const off = bridge.onActiveRunsChange!(ids => {
+          if (!ids.includes(id)) { off(); resolve(); }
+        });
+      });
+      try {
+        await assert.rejects(bridge.submitContinuation!('bad', { runId: id, targetIds }), /already active/);
+        assert.throws(() => bridge.sendFromUser('bad', targetIds, 'unknown-run'), /not currently live/);
+        assert.throws(() => bridge.sendFromUser('bad', ['alpha', 'missing'], id), /Unknown minion/);
+        bridge.sendFromUser('live', targetIds, id);
+      } finally { release(); }
+      await idle;
+      await assert.rejects(bridge.submitContinuation!('bad', { runId: id, targetIds: ['alpha', 'missing'] }), /Unknown minion/);
+      const accepted = await bridge.submitContinuation!('follow', { runId: id, targetIds });
+      assert.equal(accepted.runId, id);
+      await accepted.completion;
+      const { events } = await bridge.getRunSnapshot!(id);
+      assert.equal(events.filter(e => e.type === 'runtime.start').length, 2);
+      assert.equal(events.filter(e => e.type === 'runtime.resume').length, 1);
+      const deliveries = events.filter(e => e.type === 'mailbox.send' && e.minionId === 'user' && e.data?.content !== 'boot');
+      assert.deepEqual(deliveries.map(e => [e.data?.content, e.data?.to]), [
+        ['live', 'minion-2'], ['live', 'minion-1'], ['follow', 'minion-2'], ['follow', 'minion-1'],
+      ]);
+      assert.equal((await bridge.getRunSnapshot!(other)).events.some(e => e.data?.content === 'live' || e.data?.content === 'follow'), false);
+    },
+  });
+  assert.equal(code, 0);
+});
+
 test('bridge.stopMinion stops only the target minion while teammates finish normally', async t => {
   const { workspace } = await createTempEnv(t);
   let releaseWorkerB!: () => void;

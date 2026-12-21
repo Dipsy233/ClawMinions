@@ -82,6 +82,17 @@ export interface ShellCommandResult {
   truncated: boolean;
 }
 
+interface FollowUpOptions {
+  maxTokens?: number;
+  maxTurns?: number;
+  targetId?: string;
+  targetIds?: string[];
+  onlyTarget?: boolean;
+  runId?: string;
+  detached?: boolean;
+  attachments?: AttachmentRef[];
+}
+
 /** Interactive handle exposed by the CLI/Host to in-process TUI or Web/IPC presentation plugins. */
 export interface CliRuntimeBridge {
   /** Model alias metadata for per-tier descriptions and cost estimation. */
@@ -121,10 +132,12 @@ export interface CliRuntimeBridge {
   getRunEventsSince?(runIdOrDir: string, sinceSeq: number): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
   /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
   replyQuestion(answer: string, runId?: string, attachments?: AttachmentRef[]): Promise<void>;
-  /** Start a follow-up on a warm organization; targetId overrides the last responder / root default. */
-  continueRun(followUp: string, overrides?: { maxTokens?: number; maxTurns?: number; targetId?: string; onlyTarget?: boolean; runId?: string; detached?: boolean; attachments?: AttachmentRef[] }): Promise<string | void>;
-  /** Queue a non-preemptive user note to a live minion (defaults to rootId) while running. */
-  sendFromUser(content: string, targetId?: string, runId?: string, attachments?: AttachmentRef[]): void;
+  /** Start a follow-up; targetId or targetIds overrides the last responder / root default. */
+  continueRun(followUp: string, overrides?: FollowUpOptions): Promise<string | void>;
+  /** IPC can acknowledge submission separately from the asynchronous turn result. */
+  submitContinuation?(followUp: string, overrides?: FollowUpOptions): Promise<{ runId?: string; completion?: Promise<unknown> }>;
+  /** Queue a non-preemptive user note to the selected live minions (default: root) while running. */
+  sendFromUser(content: string, target?: string | string[], runId?: string, attachments?: AttachmentRef[]): void;
   /** Stage an external image file or raw image bytes (or reference a workspace image zero-copy) into an AttachmentRef. */
   stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;
   /** Read raw image bytes + mime for a staged attachment id/URI or relative workspace image path. */
@@ -171,21 +184,24 @@ export interface CliRuntimeBridge {
   /** Inspect discovered model profiles for `/model`. */
   listModelProfiles?(): ModelProfileInfo[];
   /** Switch active model profile (`/model <id>`), firing `onModelSwitch` plugin hooks and persisting preference. */
-  switchModelProfile?(profileId: string, options?: { syncAllModels?: boolean }): Promise<ModelProfileInfo>;
+  switchModelProfile?(profileId: string, options?: { syncAllModels?: boolean; scope?: PluginScope | 'inherit' }): Promise<ModelProfileInfo>;
+  getModelSettings?(): Promise<{ global?: string; project?: string; globalIds: string[]; globalFile: string; projectFile: string }>;
   getCompactConfig?(): Promise<{ global: Required<CompactConfig>; project: CompactConfig; globalFile: string; projectFile: string }>;
   updateCompactConfig?(scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>>;
   /** Read current budget & runtime execution limits (`/budget`). */
   getLimitsConfig?(): ClawLimitsConfig;
   /** Update session budget/limits (and optionally save to `limits.json`). */
-  updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean }): Promise<ClawLimitsConfig>;
+  updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean; scope?: PluginScope; reset?: boolean }): Promise<ClawLimitsConfig>;
+  getLimitsSettings?(): Promise<{ global: ClawLimitsConfig; project: ClawLimitsConfig; globalFile: string; projectFile: string }>;
   /** Inspect discovered plugins, MCP servers, skills, and warnings (`/plugins`, `/mcp`, `/skills`). */
   getResourceStatus?(): ResourceStatusSummary;
   /** Subscribe to background resource status updates (e.g. deferred MCP server initialization). */
   onResourcesChange?(listener: (resources: ResourceStatusSummary) => void): () => void;
   /** Enable or disable a discovered plugin, MCP server, or skill and persist to `settings.json`. */
-  toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean): Promise<boolean>;
+  toggleResource?(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean, scope?: PluginScope | 'inherit'): Promise<boolean>;
+  getResourceSettings?(): Promise<{ global: Record<string, boolean>; project: Record<string, boolean>; globalFile: string; projectFile: string }>;
   /** Re-scan `~/.clawminions` and `<workspace>/.clawminions` (`/reload`). */
-  reloadResources?(): Promise<ResourceStatusSummary>;
+  reloadResources?(options?: { fromSettings?: boolean }): Promise<ResourceStatusSummary>;
   /** Read a plugin's configuration schema and layered values (`defaults` / `global` / `project` / `effective`). */
   getPluginConfig?(pluginId: string): Promise<PluginConfigPayload>;
   /** Validate and persist a plugin's configuration layer (`global` or `project`), triggering live reload or `onConfigChange`. */

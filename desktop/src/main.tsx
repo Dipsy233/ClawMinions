@@ -2,10 +2,12 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import '@claw-web/tokens.css';
 import './styles/app.css';
+import './styles/recipients.css';
 import './styles/dock.css';
 import './styles/motion.css';
 import './styles/workbench.css';
 import './styles/extensions.css';
+import './styles/settings-scope.css';
 import '@claw-web/finishing.css';
 import { App } from './App';
 import { AppErrorBoundary } from './components/ErrorBoundary';
@@ -16,7 +18,7 @@ import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme,
 applyTheme(readStoredTheme());
 applyCustomAccent(readStoredCustomAccent());
 applyTypographyPreferences(getUserPreferences());
-watchDisplayPreferences();
+watchDisplayPreferences(() => getUserPreferences().appearance);
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

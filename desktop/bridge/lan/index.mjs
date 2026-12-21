@@ -1,10 +1,10 @@
 import { createServer } from 'node:http';
 import { serveMobileWeb } from './mobile-web.mjs';
-import { networkInterfaces, homedir } from 'node:os';
-import { randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
-import { readFileSync, mkdir, writeFile } from 'node:fs';
+import { networkInterfaces } from 'node:os';
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { isLanHost, readLanPreferences, writeLanPreferences } from './preferences.mjs';
 import { realpath, stat } from 'node:fs/promises';
-import { resolve, relative, isAbsolute, join } from 'node:path';
+import { resolve, relative, isAbsolute } from 'node:path';
 import {
   MAX_ATTACHMENT_IMAGE_BYTES,
   readWorkspaceAttachmentBytes,
@@ -44,22 +44,7 @@ const listLanInterfaces = () => Object.entries(networkInterfaces()).flatMap(([na
   .filter(entry => entry && entry.family === 'IPv4' && !entry.internal && !entry.address.startsWith('169.254.'))
   .map(entry => ({ name, address: entry.address })));
 const DEFAULT_LAN_PORT = 43125;
-// Bind one stable listener; 0.0.0.0 keeps mobile reachability without creating one server per NIC.
-const defaultLanHost = () => '0.0.0.0';
-const defaultLanConfigPath = () => join(homedir(), '.clawminions', 'desktop-lan.json');
-const readLanConfig = (path) => {
-  try {
-    const value = JSON.parse(readFileSync(path, 'utf8'));
-    if (!value || typeof value !== 'object' || !Array.isArray(value.endpoints)) return { enabled: false, endpoints: [], configured: true };
-    return { enabled: value.enabled === true, endpoints: value.endpoints, configured: true };
-  } catch { return { enabled: false, endpoints: [], configured: false }; }
-};
-const writeLanConfig = async (path, value) => {
-  try {
-    await mkdir(resolve(path, '..'), { recursive: true });
-    await writeFile(path, JSON.stringify(value) + '\n', 'utf8');
-  } catch { /* a missing preference must not break LAN access */ }
-};
+const tokenDigest = token => createHash('sha256').update(token).digest('hex');
 
 // Credentials and raw secrets are never part of the mobile protocol.
 // Profile/model/resource metadata structures are allowed after server-side redaction/projection.
@@ -223,79 +208,64 @@ const shouldDeliverToStream = (sub, entry) => {
   return false;
 };
 /** Independent transport. All runtime access is injected by the existing desktop bridge. */
-export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs = 8 * 60 * 60 * 1000, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8, configPath = defaultLanConfigPath() } = {}) {
+export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMeta, getRunSnapshot, workspace, resolveWorkspace, mobileWebRoot, allowedOrigins = ORIGINS, tokenTtlMs, pairingTtlMs = 5 * 60 * 1000, replayLimit = 1000, maxClients = 8, configPath } = {}) {
   if (![getSnapshot, getSessionId, dispatch].every(fn => typeof fn === 'function')) throw new TypeError('getSnapshot, getSessionId and dispatch are required');
-  let servers = [], address, pairing, endpoints = [], configurations = [], sequence = 0, queue = Promise.resolve();
-  let persisted = readLanConfig(configPath);
-  configurations = persisted.endpoints.map((endpoint, index) => ({
-    id: `endpoint-${index + 1}`,
-    host: typeof endpoint?.host === 'string' && endpoint.host.trim() ? endpoint.host.trim() : defaultLanHost(),
-    requestedPort: Number.isInteger(endpoint?.port) && endpoint.port > 0 ? endpoint.port : DEFAULT_LAN_PORT,
-    port: Number.isInteger(endpoint?.port) && endpoint.port > 0 ? endpoint.port : DEFAULT_LAN_PORT,
-    ...(typeof endpoint?.pairingCode === 'string' ? { configuredPairingCode: endpoint.pairingCode } : {}),
-  }));
-  const clients = new Map(), streams = new Map(), ring = [], rates = new Map();
-  const persist = (enabled) => writeLanConfig(configPath, {
-    enabled,
-    endpoints: (endpoints.length ? endpoints : configurations).map(endpoint => ({
-      host: endpoint.host,
-      port: endpoint.requestedPort || endpoint.port || DEFAULT_LAN_PORT,
-    })),
-  });
+  let servers = [], endpoints = [], sequence = 0, queue = Promise.resolve();
+  const preferences = readLanPreferences(configPath, maxClients);
+  const { clients } = preferences;
+  const streams = new Map(), ring = [], rates = new Map();
   const snapshot = () => ({ sequence, frames: getSnapshot().map(sanitizeFrame).filter(Boolean) });
   const writeEvent = (res, event, data, id) => {
     if (res.destroyed) return;
     if (res.writableLength > 2 * 1024 * 1024) return res.destroy();
     res.write(`${id === undefined ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
+  const disconnect = (digest, client) => {
+    clients.delete(digest);
+    for (const [res, sub] of streams) if (sub.clientId === client.id) { res.end(); streams.delete(res); }
+  };
+  const expired = client => client.expiresAt !== null && client.expiresAt <= Date.now();
+  const pruneExpired = () => {
+    for (const [digest, client] of clients) if (expired(client)) disconnect(digest, client);
+  };
   const revoke = clientId => {
-    for (const [token, client] of clients) if (!clientId || client.id === clientId) {
-      clients.delete(token);
-      for (const [res, sub] of streams) if (sub.clientId === client.id) { res.end(); streams.delete(res); }
+    for (const [digest, client] of clients) if (client.id === clientId) {
+      const retained = new Map(clients);
+      retained.delete(digest);
+      writeLanPreferences(configPath, preferences.enabled, preferences.endpoints, retained);
+      disconnect(digest, client);
     }
   };
-  const createPairing = (code) => ({ code: /^\d{4}$/.test(String(code ?? '')) ? String(code) : String(randomInt(0, 10000)).padStart(4, '0'), expiresAt: Date.now() + pairingTtlMs });
-  const endpointAddresses = endpoint => {
-    const hosts = endpoint.host === '0.0.0.0' || endpoint.host === '::'
-      ? listLanInterfaces().map(item => item.address)
-      : [endpoint.host];
-    return [...new Set(hosts)].map(host => `http://${host}:${endpoint.port}`);
-  };
-  const rotatePairing = (endpointId) => {
+  const createPairing = code => ({ code: code || String(randomInt(0, 10000)).padStart(4, '0'), expiresAt: Date.now() + pairingTtlMs });
+  const endpointAddresses = endpoint => [`http://${endpoint.host}:${endpoint.port}`];
+  const rotatePairing = endpointId => {
     const targets = endpointId ? endpoints.filter(endpoint => endpoint.id === endpointId) : endpoints;
-    if (targets.length) {
-      for (const endpoint of targets) {
-        endpoint.pairing = createPairing();
-        endpoint.configuredPairingCode = undefined;
-      }
-      pairing = endpoints[0]?.pairing;
-      return { ...targets[0].pairing };
-    }
-    pairing = createPairing();
-    return { ...pairing };
+    if (!targets.length) throw fail('INVALID_ENDPOINT', '连接入口未开启。');
+    for (const endpoint of targets) endpoint.pairing = createPairing();
+    return { ...targets[0].pairing };
   };
   const status = () => {
+    pruneExpired();
     const active = servers.some(item => item.listening);
-    const endpointStatus = (endpoints.length ? endpoints : configurations).map(endpoint => ({
-      id: endpoint.id,
+    const endpointStatus = (active ? endpoints : preferences.endpoints).map((endpoint, index) => ({
+      id: `endpoint-${index + 1}`,
       host: endpoint.host,
-      port: endpoint.port || endpoint.requestedPort || 0,
-      addresses: active && endpoint.port ? endpointAddresses(endpoint) : [],
-      ...(endpoint.configuredPairingCode ? { configuredPairingCode: endpoint.configuredPairingCode } : {}),
+      port: endpoint.port,
+      addresses: active ? endpointAddresses(endpoint) : [],
+      ...(endpoint.requestedPort && endpoint.requestedPort !== endpoint.port ? { preferredPort: endpoint.requestedPort } : {}),
       ...(endpoint.pairing ? { pairing: { ...endpoint.pairing } } : {}),
     }));
-    const addresses = [...new Set(endpointStatus.flatMap(endpoint => endpoint.addresses))];
     return {
-      // `enabled` reports the live listener. Startup restores the persisted
-      // preference before the bridge advertises ready, so this is race-free.
       enabled: active,
-      host: address?.address,
-      port: address?.port,
-      addresses,
+      autoStart: preferences.enabled,
+      restoreError: preferences.error,
+      host: endpoints[0]?.host,
+      port: endpoints[0]?.port,
+      addresses: endpointStatus.flatMap(endpoint => endpoint.addresses),
       interfaces: listLanInterfaces(),
       endpoints: endpointStatus,
-      pairing: endpoints[0]?.pairing ? { ...endpoints[0].pairing } : (pairing && active ? { ...pairing } : undefined),
-      clients: [...clients.values()].map(({ id, name, expiresAt }) => ({ id, name, expiresAt })),
+      pairing: endpointStatus[0]?.pairing,
+      clients: [...clients.values()].map(({ id, name, pairedAt, expiresAt }) => ({ id, name, pairedAt, expiresAt })),
     };
   };
   const isEphemeralFrame = frame => (
@@ -306,7 +276,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     const safe = sanitizeFrame(frame);
     if (!safe || !servers.some(item => item.listening)) return;
     const identity = extractFrameIdentity(safe, targetRef);
-    for (const client of clients.values()) if (client.expiresAt <= Date.now()) revoke(client.id);
+    pruneExpired();
     if (isEphemeralFrame(safe)) {
       const entry = {
         sequence,
@@ -370,9 +340,10 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
     if (!item || now - item.since > 60000) return rates.set(key, { since: now, count: 1 });
     if (++item.count > limit) throw fail('RATE_LIMIT', 'Too many requests; try again in a minute', 429);
   };
-  const handler = async (req, res, endpoint = endpoints[0]) => {
+  const handler = async (req, res, endpoint) => {
     let id;
     try {
+      if (!endpoints.includes(endpoint)) throw fail('LAN_INACTIVE', 'LAN listener is not ready', 503);
       res.setHeader('X-Content-Type-Options', 'nosniff');
       const origin = req.headers.origin;
       const sameEndpointOrigin = origin && endpoint && endpointAddresses(endpoint).includes(origin);
@@ -388,18 +359,23 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         consume('pair:global', 30);
         consume(`pair:${req.socket.remoteAddress}`, 10);
         const data = await body(req);
-        const activePairing = endpoint?.pairing ?? pairing;
-        if (!activePairing || activePairing.expiresAt <= Date.now() || !equal(data.code, activePairing.code)) throw fail('PAIRING_DENIED', 'Invalid or expired pairing code', 401);
+        const activePairing = endpoint.pairing;
+        if (!endpoints.includes(endpoint) || activePairing.expiresAt <= Date.now() || !equal(data.code, activePairing.code)) throw fail('PAIRING_DENIED', 'Invalid or expired pairing code', 401);
+        pruneExpired();
         if (clients.size >= maxClients) throw fail('CLIENT_LIMIT', 'Revoke a device before pairing another', 409);
         const token = randomBytes(32).toString('base64url');
-        const client = { id: randomBytes(12).toString('hex'), name: String(data.clientName || 'Android').slice(0, 80), expiresAt: Date.now() + tokenTtlMs, requests: new Map() };
-        clients.set(token, client);
+        const pairedAt = Date.now();
+        const client = { id: randomBytes(12).toString('hex'), name: String(data.clientName || 'Android').slice(0, 80), pairedAt,
+          expiresAt: tokenTtlMs == null ? null : pairedAt + tokenTtlMs, requests: new Map() };
+        const digest = tokenDigest(token);
+        writeLanPreferences(configPath, true, preferences.endpoints, new Map(clients).set(digest, client));
+        clients.set(digest, client);
         return json(res, 200, { token, clientId: client.id, expiresAt: client.expiresAt });
       }
       const auth = req.headers.authorization || '';
-      const token = auth.startsWith('Bearer ') ? auth.slice(7) : '';
-      const client = clients.get(token);
-      if (!client || client.expiresAt <= Date.now()) { if (client) revoke(client.id); throw fail('UNAUTHORIZED', 'Pair this device again', 401); }
+      const digest = auth.startsWith('Bearer ') ? tokenDigest(auth.slice(7)) : '';
+      const client = clients.get(digest);
+      if (!client || expired(client)) throw fail('UNAUTHORIZED', 'Pair this device again', 401);
       consume(`client:${client.id}`, 180);
       if (req.method === 'POST' && url.pathname === '/v1/attachments') {
         consume(`upload:${client.id}`, 60);
@@ -539,7 +515,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
           writeEvent(res, 'synced', syncPayload);
         }
         res.write(': connected\n\n');
-        const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
+        const heartbeat = setInterval(() => { if (expired(client)) disconnect(digest, client); else res.write(': heartbeat\n\n'); }, 15000);
         heartbeat.unref(); res.on('close', () => { clearInterval(heartbeat); streams.delete(res); }); return;
       }
       if (req.method === 'GET' && url.pathname === '/v1/events') {
@@ -557,7 +533,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         }
         writeEvent(res, 'synced', { sequence });
         res.write(': connected\n\n');
-        const heartbeat = setInterval(() => { if (client.expiresAt <= Date.now()) revoke(client.id); else res.write(': heartbeat\n\n'); }, 15000);
+        const heartbeat = setInterval(() => { if (expired(client)) disconnect(digest, client); else res.write(': heartbeat\n\n'); }, 15000);
         heartbeat.unref(); res.on('close', () => { clearInterval(heartbeat); streams.delete(res); }); return;
       }
       if (req.method === 'POST' && url.pathname === '/v1/rpc') {
@@ -571,7 +547,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         if (cached) { if (cached.fingerprint !== fingerprint) throw fail('ID_CONFLICT', 'Request id was already used', 409); const reply = await cached.promise; return json(res, reply.status, reply.body); }
         const execute = async () => {
           try {
-            if (!clients.has(token) || client.expiresAt <= Date.now()) throw fail('UNAUTHORIZED', 'Pair this device again', 401);
+            if (!endpoints.includes(endpoint) || !clients.has(digest) || expired(client)) throw fail('UNAUTHORIZED', 'Pair this device again', 401);
             if (Object.keys(params).some((key) => FORBIDDEN_WORKSPACE_KEYS.has(key))) {
               throw fail('FORBIDDEN_PARAM', 'Workspace overrides are forbidden', 400);
             }
@@ -616,94 +592,110 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
             return { status: 200, body: { id, result } };
           } catch (error) { return { status: error.status || 400, body: { id, error: { code: error.code || 'RPC_ERROR', message: error.code ? error.message : 'PC could not complete this request' } } }; }
         };
-        if (client.requests.size >= 2048) throw fail('REQUEST_LIMIT', 'Pair this device again to continue', 429);
+        // A long-lived device needs a bounded deduplication window, not a lifetime request quota.
+        if (client.requests.size >= 2048) {
+          const oldest = client.requests.keys().next().value;
+          if (!client.requests.get(oldest).done) throw fail('REQUEST_LIMIT', 'Too many pending requests', 429);
+          client.requests.delete(oldest);
+        }
         const promise = queue.then(execute); queue = promise.then(() => {}, () => {});
-        client.requests.set(id, { fingerprint, promise });
-        const reply = await promise; return json(res, reply.status, reply.body);
+        const record = { fingerprint, promise, done: false };
+        client.requests.set(id, record);
+        const reply = await promise;
+        record.done = true;
+        return json(res, reply.status, reply.body);
       }
       throw fail('NOT_FOUND', 'Unknown endpoint', 404);
     } catch (error) { if (!res.headersSent) json(res, error.status || 400, { ...(id ? { id } : {}), error: { code: error.code || 'BAD_REQUEST', message: error.code ? error.message : 'Invalid request' } }); else res.end(); }
   };
+  const closeServers = items => Promise.all(items.map(item => new Promise(resolveStop => {
+    item.close(resolveStop);
+    item.closeAllConnections();
+  })));
   const start = async ({ host, port, pairingCode, endpoints: requestedEndpoints } = {}) => {
-    if (servers.some(item => item.listening)) return status();
-    const rawEndpoints = Array.isArray(requestedEndpoints) && requestedEndpoints.length
-      ? requestedEndpoints
-      : (host !== undefined || port !== undefined || pairingCode !== undefined
-        ? [{ host: host || defaultLanHost(), port: port === undefined ? (host !== undefined ? 0 : DEFAULT_LAN_PORT) : port, pairingCode }]
-        : (configurations.length ? configurations : [{ host: defaultLanHost(), port: DEFAULT_LAN_PORT, pairingCode }]));
-    const normalized = rawEndpoints.map((input, index) => {
-      const selectedHost = typeof input?.host === 'string' && input.host.trim() ? input.host.trim() : defaultLanHost();
-      const selectedPort = input?.port === undefined || input?.port === '' ? DEFAULT_LAN_PORT : Number(input.port);
-      if (!Number.isInteger(selectedPort) || selectedPort < 0 || selectedPort > 65535) throw fail('INVALID_PORT', 'Port must be between 0 and 65535');
-      const selectedCode = input?.pairingCode === undefined || input?.pairingCode === '' ? undefined : String(input.pairingCode).trim();
-      if (selectedCode !== undefined && !/^\d{4}$/.test(selectedCode)) throw fail('INVALID_PAIRING_CODE', 'Pairing code must be four digits');
-      return { id: `endpoint-${index + 1}`, host: selectedHost, requestedPort: selectedPort, port: selectedPort, configuredPairingCode: selectedCode, pairing: createPairing(selectedCode) };
+    if (servers.length) return status();
+    const inputs = requestedEndpoints ?? (host !== undefined || port !== undefined || pairingCode !== undefined
+      ? [{ host, port: port ?? 0, pairingCode }]
+      : preferences.endpoints);
+    if (!Array.isArray(inputs) || !inputs.length) throw fail('INVALID_ENDPOINT', '请先选择局域网 IP 地址。');
+    const normalized = inputs.map((input, index) => {
+      const host = input?.host;
+      if (!isLanHost(host)) throw fail('INVALID_HOST', '请选择具体的 IPv4 地址。');
+      const requestedPort = input.port === undefined || input.port === '' ? DEFAULT_LAN_PORT : Number(input.port);
+      if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) throw fail('INVALID_PORT', 'Port must be between 0 and 65535');
+      const code = String(input.pairingCode ?? '').trim();
+      if (code && !/^\d{4}$/.test(code)) throw fail('INVALID_PAIRING_CODE', 'Pairing code must be four digits');
+      return { id: `endpoint-${index + 1}`, host, requestedPort, pairing: createPairing(code) };
     });
-    sequence = 0; ring.length = 0; rates.clear();
     const opened = [];
     try {
       for (const endpoint of normalized) {
         const current = createServer((req, res) => handler(req, res, endpoint));
         current.requestTimeout = 15000;
         current.headersTimeout = 10000;
-        let serverForEndpoint = current;
-        await new Promise((resolveStart, reject) => {
-          current.once('error', (error) => {
-            // Preserve the configured port as the preference; only an occupied,
-            // explicitly configured port gets an ephemeral fallback.
-            if (error?.code !== 'EADDRINUSE' || endpoint.requestedPort === 0) return reject(error);
-            current.close(() => {
-              const fallback = createServer((req, res) => handler(req, res, endpoint));
-              fallback.requestTimeout = 15000;
-              fallback.headersTimeout = 10000;
-              fallback.once('error', reject);
-              fallback.listen(0, endpoint.host, () => {
-                serverForEndpoint = fallback;
-                endpoint.port = fallback.address().port;
-                resolveStart();
-              });
-            });
-          });
-          current.listen(endpoint.requestedPort, endpoint.host, () => {
-            endpoint.port = current.address().port;
+        const listen = port => new Promise((resolveStart, reject) => {
+          current.once('error', reject);
+          current.listen(port, endpoint.host, () => {
+            current.off('error', reject);
             resolveStart();
           });
         });
-        opened.push(serverForEndpoint);
+        try {
+          await listen(endpoint.requestedPort);
+        } catch (error) {
+          // Only the port may fall back. Never broaden a missing interface to a wildcard.
+          if (error.code !== 'EADDRINUSE' || !endpoint.requestedPort) throw error;
+          await listen(0);
+        }
+        endpoint.port = current.address().port;
+        opened.push(current);
       }
-      configurations = normalized.map(endpoint => ({ id: endpoint.id, host: endpoint.host, requestedPort: endpoint.requestedPort, port: endpoint.requestedPort, configuredPairingCode: endpoint.configuredPairingCode }));
+      const saved = normalized.map(({ host, requestedPort, port }) => ({ host, port: requestedPort || port }));
+      writeLanPreferences(configPath, true, saved, clients);
+      preferences.endpoints = saved;
+      preferences.enabled = true;
+      preferences.error = undefined;
       endpoints = normalized;
       servers = opened;
-      address = servers[0]?.address();
-      pairing = endpoints[0]?.pairing;
-      persisted = { enabled: true, endpoints: configurations };
-      void persist(true);
       return status();
     } catch (error) {
-      await Promise.all(opened.map(current => new Promise(resolveStop => current.close(resolveStop))));
+      await closeServers(opened);
       throw error;
     }
   };
-  const stop = async () => {
-    pairing = undefined;
-    revoke();
-    ring.length = 0;
-    rates.clear();
-    persisted = { ...persisted, enabled: false };
-    void persist(false);
+  const shutdown = async () => {
     const current = servers;
     servers = [];
     endpoints = [];
-    address = undefined;
-    await Promise.all(current.map(item => new Promise(resolveStop => { item.close(resolveStop); item.closeAllConnections(); })));
+    for (const client of clients.values()) client.requests.clear();
+    for (const res of streams.keys()) res.end();
+    streams.clear();
+    ring.length = 0;
+    sequence = 0;
+    rates.clear();
+    await closeServers(current);
+  };
+  const stop = async ({ revokeClients = true } = {}) => {
+    writeLanPreferences(configPath, false, preferences.endpoints, revokeClients ? new Map() : clients);
+    preferences.enabled = false;
+    preferences.error = undefined;
+    if (revokeClients) clients.clear();
+    await shutdown();
   };
   const restore = async () => {
-    persisted = readLanConfig(configPath);
-    if (servers.some(item => item.listening)) return status();
-    // Preserve the historical first-run behavior, while an explicit stop remains
-    // disabled on subsequent launches through the persisted preference.
-    if (!persisted.enabled && persisted.configured) return status();
-    return start({ endpoints: persisted.endpoints.length ? persisted.endpoints : [{ host: defaultLanHost(), port: DEFAULT_LAN_PORT }] });
+    if (!preferences.enabled) return status();
+    try { return await start(); }
+    catch (error) {
+      preferences.error = `上次的连接入口未能启动：${error.message}`;
+      throw error;
+    }
   };
-  return { start, stop, status, publish, rotatePairing, revoke, restore };
+  // RPCs and host exit can overlap while listeners are opening or closing.
+  let lifecycle = Promise.resolve();
+  const serialize = action => options => {
+    const result = lifecycle.then(() => action(options));
+    lifecycle = result.catch(() => {});
+    return result;
+  };
+  return { start: serialize(start), stop: serialize(stop), shutdown: serialize(shutdown), restore: serialize(restore), status, publish, rotatePairing, revoke };
 }

@@ -1,4 +1,6 @@
 import { Dialog } from './Dialog';
+import { SettingsScope } from './SettingsScope';
+import { useWorkspaceSession } from '../hooks/WorkspaceSessionContext';
 import { useEffect, useState } from 'react';
 import { transport, isTauriRuntime } from '../lib/transport';
 import type { CompactConfig, CompactSettings } from '../types/bridge';
@@ -20,6 +22,7 @@ export function CompactModal({
   defaultTargetId?: string;
   onCompactNow?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
 }) {
+  const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
   const [settings, setSettings] = useState<CompactSettings>();
   const [scope, setScope] = useState<'global' | 'project'>('project');
   const [draft, setDraft] = useState<Partial<CompactConfig>>({});
@@ -55,22 +58,23 @@ export function CompactModal({
       setError('请在桌面应用中打开工作区后配置上下文压缩。');
       return;
     }
-    transport.getCompactConfig().then(data => {
+    transport.getCompactConfig(activeWorkspaceKey).then(data => {
       if (!active) return;
-      const initial = data.projectFile === data.globalFile ? 'global' : 'project';
+      const initial = !data.projectFile || data.projectFile === data.globalFile ? 'global' : 'project';
       setSettings(data);
       setScope(initial);
       setDraft(data[initial]);
     }).catch(err => { if (active) setError(message(err)); });
     return () => { active = false; };
-  }, []);
+  }, [activeWorkspaceKey]);
 
   const save = async () => {
     if (!valid || busy) return;
     setBusy(true);
     setError('');
     try {
-      await transport.updateCompactConfig(scope, draft);
+      await transport.updateCompactConfig(scope, draft, activeWorkspaceKey);
+      if (activeWorkspaceKeyRef.current !== activeWorkspaceKey) return;
       onSaved(`${project ? '项目' : '全局'}压缩设置已保存，将在成员下次唤醒时生效`);
       onClose();
     } catch (err) {
@@ -133,20 +137,12 @@ export function CompactModal({
           )}
           {!settings && !error && <span role="status">正在读取压缩设置…</span>}
           {settings && <>
-            <div className="compact-actions">
-              {(['project', 'global'] as const).map(key => (
-                <button key={key} className={`play-btn ${scope === key ? 'active' : ''}`} aria-pressed={scope === key}
-                  disabled={busy || (key === 'project' && settings.projectFile === settings.globalFile)}
-                  onClick={() => { if (key !== scope) requestLeave(key); }}>
-                  {key === 'project' ? '当前项目' : '全局默认'}
-                </button>
-              ))}
-              <span style={{ flex: 1 }} />
-              <button className="play-btn" disabled={busy} onClick={() => setDraft(project ? {} : defaults)}>
+            <SettingsScope scope={scope} onChange={requestLeave} globalFile={settings.globalFile} projectFile={settings.projectFile}
+              busy={busy} overridden={Object.keys(settings.project).length > 0}>
+              <button className="play-btn" disabled={busy || (project && !Object.keys(draft).length)} onClick={() => setDraft(project ? {} : defaults)}>
                 {project ? '全部继承全局' : '恢复默认值'}
               </button>
-            </div>
-            <div className="compact-note">{project ? '仅修改当前项目。未单独设置的选项会跟随全局设置。' : '所有项目共享。项目单独设置的选项优先生效。'}</div>
+            </SettingsScope>
             <label className="modal-row">
               <div className="grow">自动压缩{project && draft.enabled === undefined && <small>继承</small>}
                 <div className="sub">达到任一条件时，成员会尝试用一次模型请求总结早期历史。</div>
@@ -168,11 +164,10 @@ export function CompactModal({
               </label>;
             })}
             {!valid && <div role="alert" className="r">窗口阈值须为 1 到 100 的整数，请求次数须为非负整数。</div>}
-            <div className="compact-note mono">{project ? settings.projectFile : settings.globalFile}</div>
             <div className="compact-actions">
               <span className="compact-note" style={{ flex: 1 }}>成员下次唤醒时生效</span>
               <button className="play-btn" disabled={busy} onClick={() => requestLeave('close')}>取消</button>
-              <button className="send-pill" disabled={!valid || busy} onClick={() => void save()}>{busy ? '保存中…' : project ? '保存项目设置' : '保存全局设置'}</button>
+              <button className="send-pill" disabled={!dirty || !valid || busy} onClick={() => void save()}>{busy ? '保存中…' : project ? '保存项目设置' : '保存全局设置'}</button>
             </div>
           </>}
           {error && <div className="r" role="alert">{error}</div>}

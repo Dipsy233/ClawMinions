@@ -57,8 +57,11 @@ if (!m) return;
   else if (!parentId && !m.contacts.includes('user')) m.contacts = ['user'];
   if (typeof d.brief === 'string' && d.brief.trim()) m.brief = d.brief.trim();
   else if (typeof d.briefPreview === 'string' && d.briefPreview.trim() && !m.brief) m.brief = d.briefPreview.trim();
-  if (typeof d.instructions === 'string') m.instructions = d.instructions;
-  else if (typeof d.instructionsPreview === 'string' && !m.instructions) m.instructions = d.instructionsPreview;
+  const original = d.initialInstructions ?? d.instructions;
+  if (typeof original === 'string') {
+    m.initialInstructions ??= original;
+    m.instructions = original;
+  } else if (typeof d.instructionsPreview === 'string' && !m.instructions) m.instructions = d.instructionsPreview;
 
   const waitFor = strList(d.waitFor);
   if (waitFor.length) {

@@ -104,21 +104,6 @@ function summarizeForQuote(rawText: string, hasAttachments: boolean): string {
   return hasAttachments ? '[图片]' : '';
 }
 
-function computeMemberDepth(view: RunViewInput, member: Member, rId: string | undefined): number {
-  if (member.id === rId || !member.parentId) return 0;
-  let depth = 0;
-  let cur: string | null | undefined = member.parentId;
-  const visited = new Set<string>([member.id]);
-  while (cur && !visited.has(cur) && depth < 5) {
-    visited.add(cur);
-    depth++;
-    cur = view.members[cur]?.parentId;
-  }
-  return depth;
-}
-
-type RunViewInput = ChatPaneProps['view'];
-
 export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const {
     props, safeLiveRoom, inbox, group, searchQuery, teamMemberFilter,
@@ -527,7 +512,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
   const members: RoomMember[] = allMembers.map((m) => {
     const isRoot = m.id === rId;
-    const depth = computeMemberDepth(view, m, rId);
     const waitProgress = formatWaitProgress(view, m);
     const zeroTokSleeping = m.status === 'idle' && (m.stepBack || m.standby || m.requests >= 0);
     const rb = resolveMemberRoleBadge(m, isRoot);
@@ -540,10 +524,22 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       state: m.status,
       lastAt: m.lastAt,
       retired: m.status === 'retired',
-      parentId: m.parentId,
-      parentName: m.parentId ? actorLabel(view, m.parentId) : undefined,
-      depth,
-      waitProgress,
+      parentId: isRoot ? null : m.parentId,
+      avatar: () => resolveMemberVisual(view, m, isRoot),
+      profile: () => ({
+        name: m.name,
+        model: m.model,
+        brief: m.brief,
+        instructions: m.instructions,
+        initialInstructions: m.initialInstructions,
+        capabilities: m.capabilities,
+        writablePaths: m.writablePaths,
+        contacts: m.contacts.map((id) => actorLabel(view, id)),
+        waitingFor: m.waitState?.waitingFor.map((id) => actorLabel(view, id)),
+        touchedFiles: m.touchedFiles,
+        onOpenFile: onOpenLiveFile,
+        lookup: view.runId && tauriAvailable && !disconnected ? { ...attachmentRouting, runId: view.runId } : undefined,
+      }),
       zeroTokSleeping,
       roleBadge: rb?.label,
     };
@@ -555,28 +551,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const answering = !!pending && (inbox || group || safeLiveRoom === getAskerMemberRoomId(view));
   const member = currentMemberObj;
   const visual = member ? resolveMemberVisual(view, member, member.id === rId) : rootVis;
-  const profile = member && (
-    <>
-      {member.brief && <div className="profile-brief">职责契约：{member.brief}</div>}
-      {member.instructions && <div>{member.instructions}</div>}
-      <div className="kv">
-        可写范围：{member.writablePaths.join(' · ') || '整个工作区'}
-        {member.contacts?.length ? ` · 直连：${member.contacts.map((c) => actorLabel(view, c)).join('、')}` : ''}
-        {member.waitState?.waitingFor.length
-          ? ` · 等待：${member.waitState.waitingFor.map((w) => actorLabel(view, w)).join('、')}`
-          : ''}
-      </div>
-      {member.touchedFiles.length > 0 && (
-        <div className="profile-files">
-          {member.touchedFiles.map((file) => (
-            <button key={file} onClick={() => onOpenLiveFile(file)} title={`查看 ${file} 差异`}>
-              <Icon name="file" /> {file}
-            </button>
-          ))}
-        </div>
-      )}
-    </>
-  );
 
   // Milestones for right-edge minimalist `.turn-navigator`
   const milestones: TurnMilestone[] = [];
@@ -978,7 +952,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,
     milestones,
-    profile,
     pending: asker,
     answering,
     count: liveFeedEntries.length,

@@ -251,6 +251,7 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
               <>
                 <div className="trace-inline-diff">
                   <DiffViewer
+                    path={resolvedDiffPath}
                     lines={inlineDiffLines}
                     maxLines={MAX_INLINE_DIFF_LINES}
                     compact

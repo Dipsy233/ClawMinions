@@ -22,9 +22,11 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 - **长期 Host 与工作区运行时解耦**：Rust 宿主（`desktop/src-tauri/src/lib.rs`）启动一次 `desktop/bridge/server.mjs` 并长期保活；普通切换工作区通过 Host RPC `selectWorkspace` 完成，**绝不重启 Node Host**，因此 LAN 网关（端口、配对码、已配对 Token、移动端 SSE 流）和其它工作区后台运行的会话均保持存活。仅在首次启动、进程异常退出重连（`forceRestart: true`）或关闭应用时启停 Host。
 - **Opaque `workspaceKey` / `sessionKey` 与服务端注册表**：[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 维护服务端 `WorkspaceRegistry`，为每个已登记工作区生成确定性不透明 `workspaceKey`（`ws_<sha256[:16]>`）及完整会话身份 `sessionKey`（`${workspaceKey}__${runId}`）。桌面前端启动后通过 `registerWorkspaces` / `listWorkspacesRuns` 同步已知工作区，使待机态手机即可查询全部历史；空闲工作区只读列表/快照/删除优先直读磁盘，仅在需要运行态交互时按需拉起 [`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs)，且绝不抢占 PC 当前聚焦工作区。
+- `sendFromUser`（运行中）与 `continueRun`（续跑）均支持单选 `targetId` 或多选 `targetIds: string[]`，二者互斥。多选用一次 RPC 提交非空列表，保序去重并整体校验，任一目标无效则全部不投递；不在前端循环调用续跑。附件与会话路由沿用单选契约，回答待答问题仍经 `replyQuestion`。
 - `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
 - **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责长期 Host 入口、stdio 帧投影、订阅过滤与持久 LAN 网关；[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 负责 `WorkspaceRegistry` 与懒加载 `WorkspaceWorker` 子进程池；[`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs) 是纯单工作区 `CliTuiHost` Worker；图片魔数/尺寸解析与内容寻址暂存收口在 [`attachments.mjs`](../../desktop/bridge/attachments.mjs)；桌面全量 RPC 路由在 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 以及仅限本地桌面的 `attachment.stagePath`/`attachment.stageBytes`/`attachment.resolvePath`/`attachment.read`，`startGoal`/`startNewSession`/`continueRun`/`replyQuestion`/`sendFromUser` 均支持转发校验后的惰性 `AttachmentRef[]` 与显式 `sessionKey`/`workspaceKey` 路由）；LAN 受限 RPC 网关在 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务：保持 `POST /v1/rpc` 64 KiB 上限，禁止 `attachment.*` 本地路径 RPC 及 `getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand` 等敏感插件 RPC 并返回 403；另提供 Bearer 鉴权的二进制图片上传 `POST /v1/attachments`［≤ 8 MiB］与不可变缓存预览 `GET /v1/attachments/:id`［`ETag`/`304`］，确保 LAN SSE/RPC 零多兆 base64 传输，移动端通过 `Authorization` 头拉取 `Blob` 生成本地预览 URL 不在 `<img src>` 泄露 Token）；工作区文件与 Git 操作在 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)；LAN 脱敏投影与按 `sessionKey` 隔离的 `ArtifactRegistry` 在 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)（保留净化的 `AttachmentRef[]` 元数据并剥离任何 `data:` URI，插件状态投影严格剥离 `entryPath`、`configSchema`、`uiContributions`、`diagnostics` 与任何 secret）；远端模型拉取在 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
+- **LAN 恢复**：只有长期 Host 向 [`lan/preferences.mjs`](../../desktop/bridge/lan/preferences.mjs) 注入 `~/.clawminions/desktop-lan.json`。保存开关、选定的 IPv4 地址和端口、授权设备元数据及令牌摘要，不保存明文令牌或配对码。首次默认关闭；重启按原地址恢复，不回退到全网卡。退出应用保留开关；桌面停用服务不撤销授权，撤销设备是独立操作。独立创建的网关默认无磁盘状态。详见 [LAN 参考](../../desktop/bridge/lan/README.md)。
 - **扫码网页入口**：[`lan/mobile-web.mjs`](../../desktop/bridge/lan/mobile-web.mjs) 在鉴权前仅提供 `/`、`/index.html`、品牌图与白名单 `assets/` 编译资源，不开放工作区文件。二维码 `http://<LAN 地址>:<端口>/?pair=<配对码>` 可直接进入移动网页；仅放行已配置来源及该 endpoint 的实际 Origin，配对后 API 仍要求 Bearer Token。开发态需先构建 `mobile/dist`，`prepare-resources.mjs` 会构建并将其放入发行资源 `bridge/lan/mobile/`；缺少网页入口时返回 503。模型配置投影保留顶层及别名的 `maxTokens`、思考与流式选项，LAN 保存合并保留未暴露的高级字段。
 - **两阶段 Fast Ready 与按需流订阅**：工作区 Worker 以 `deferMcp: true` 启动并异步拉取 `git status`，首帧 `ready` 不被外部 MCP/Git 阻塞，就绪后分别经 `models_updated` / `git_updated`（携带 `workspaceKey`）增量推送。前端通过 `subscribeRun({ runId, sessionKey, workspaceKey, sinceSeq })` 声明当前聚焦会话（空画布传 `null`），Host 仅转发匹配 `sessionKey`/`runId` 的 `event`/`state`/`bridge_error`（跨工作区同名 `runId` 严格隔离），并基于 `sinceSeq` 补发采样间隙增量事件。LAN `/v1/stream` 支持 `?sessionKey=`（兼容 `?runId=`），跳过 `ephemeral`/`model.delta` 写入回放 `ring`，游标溢出时显式下发 `event: resync_required`。
 ---
@@ -33,7 +35,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 | 层 | 文件 | 职责 |
 | :--- | :--- | :--- |
-| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx)（~1092 行） | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
+| 入口 | [`main.tsx`](../../desktop/src/main.tsx)、[`App.tsx`](../../desktop/src/App.tsx) | React 挂载点与应用装配；桥接帧投影、会话切换、消息动作与演示播放拆入 `hooks/`（`useBridgeFrames`/`useSessionManager`/`useChatActions`/`useDemoPlayback` 等） |
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输与媒体 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts)、[`lib/imageResize.ts`](../../desktop/src/lib/imageResize.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC（退出/IPC 失败立即拒绝待处理请求），以及基于原生 `createImageBitmap` + `<canvas>` 的超大图暂存前自动缩放压缩（保留 ≤8 MiB 动图 GIF） |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、消息合并），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
@@ -55,19 +57,23 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 `ChatPane.tsx` 按职责拆为薄编排壳与内聚子模块：
 
-| 文件 | 行数 | 职责 |
-| :--- | ---: | :--- |
-| [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | 150 | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
-| [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | 158 | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
-| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 248 | 房间骨架：头部、成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
-| [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 776 | 离线演示数据 → `Conversation` 的纯投影 |
-| [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 701 | 实时 `RunView` → `Conversation` 的纯投影 |
-| [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 221 | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
-| [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 35 | 待答问题的输入框（仅持有本地草稿） |
-| [`chat/DeliveryEvidence.tsx`](../../desktop/src/components/chat/DeliveryEvidence.tsx) | 61 | 交付证据卡（触及文件与真实 shell 测试命令退出码） |
-| [`chat/FeedEntry.tsx`](../../desktop/src/components/chat/FeedEntry.tsx) / [`chat/ProcessGroup.tsx`](../../desktop/src/components/chat/ProcessGroup.tsx) | 15 / 15 | 气泡项与连续过程聚合组渲染原子 |
+| 文件 | 职责 |
+| :--- | :--- |
+| [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
+| [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
+| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 房间骨架：头部、团队和资料入口、成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
+| [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 离线演示数据 → `Conversation` 的纯投影 |
+| [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 实时 `RunView` → `Conversation` 的纯投影 |
+| [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
+| [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 待答问题的输入框（仅持有本地草稿） |
+| [`chat/DeliveryEvidence.tsx`](../../desktop/src/components/chat/DeliveryEvidence.tsx) | 交付证据卡（触及文件与真实 shell 测试命令退出码） |
+| [`chat/FeedEntry.tsx`](../../desktop/src/components/chat/FeedEntry.tsx) / [`chat/ProcessGroup.tsx`](../../desktop/src/components/chat/ProcessGroup.tsx) | 气泡项与连续过程聚合组渲染原子 |
 
 **数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
+
+**收件人**：`ChatComposer` 左键或 Enter 单选收起，右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
+
+**团队与资料**：[`TeamSidebar`](../../desktop/src/components/chat/TeamSidebar.tsx) 从 `parentId` 构建自上而下的组织树。团队和成员资料共用右侧滑出面板，不改变消息流高度；点击卡片看头像、名称、最初提示词、工具授权与写入边界，再切到成员聊天。`MemberPrompt` 优先读取 `Member.initialInstructions`，缺失时才经本机 `getMemberProfile` 按工作区、会话和成员查找首条 `minion.spawn`。[`member-profile.mjs`](../../desktop/bridge/member-profile.mjs) 区分原文、旧版预览、仅存当前值和未记录；LAN 不开放该 RPC，也不投影新增的完整初始指令。
 
 **上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
@@ -87,11 +93,16 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 ### 产物与真实证据
 
-文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
+文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。`DiffViewer` 保留每行缩进及 Prism 内联标记，超长行在差异容器内横滚。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
 
 ### 媒体传输与问题回答并发门禁
 
 Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON 只传暂存 ID 与惰性 `AttachmentRef` 元数据，短期来源绑定 Bearer ticket 用后即清；图片字节不会进入 stdout 帧或 `RunView`。移动端继续使用 LAN 鉴权上传与 Blob 预览。多端回答同一问题时，Host 以问题 ID 原子 claim，只有一个请求获准，过期问题返回冲突。
+
+### 设置作用域
+
+- [`SettingsScope`](../../desktop/src/components/SettingsScope.tsx) 统一「当前项目 / 全局默认」和生效来源。项目仅存显式覆盖，继承全局即清除相应覆盖，不把当前全局值复制成项目配置。偏好设置即时保存于本机 `localStorage`，按工作区路径隔离；没有工作区时只修改全局。
+- 模型、预算、压缩、插件配置和资源开关通过 `workspaceKey` 路由。Host 串行化设置写入，全局修改后其他已启动工作区在下次使用时刷新。`getModelSettings`、`getLimitsSettings`、`getResourceSettings` 分别读取选择项、预算和资源两层设置；`switchModelProfile` 与 `toggleResource` 支持 `scope: 'inherit'` 删除项目选择。模型配置文件的保存位置与默认激活选择分开：跨层另存保留源文件，项目同名文件优先。文件规则见 [CLI 配置](CLI_CONFIG.md)。
 
 ### 模型配置模块（`components/model-form/`）
 
@@ -157,7 +168,7 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 资源准备脚本 [`desktop/scripts/build/prepare-resources.mjs`](../../desktop/scripts/build/prepare-resources.mjs) 做三件事：
 
 1. 用 esbuild 把 `src/index.ts` 打成零依赖 `clawminions-sdk.mjs`；
-2. 复制 `desktop/bridge/` 下所有非测试 `.mjs`（`server.mjs`、`workspace-host.mjs`、`workspace-worker.mjs`、`rpc-handlers.mjs`、`attachments.mjs`、`lan-rpc.mjs`、`lan-projector.mjs`、`workspace-files.mjs`、`remote-models.mjs`）及 `bridge/lan/`；
+2. 复制 `desktop/bridge/` 下所有非测试 `.mjs`（`server.mjs`、`workspace-host.mjs`、`workspace-worker.mjs`、`rpc-handlers.mjs`、`member-profile.mjs`、`attachments.mjs`、`lan-rpc.mjs`、`lan-projector.mjs`、`workspace-files.mjs`、`remote-models.mjs`）及 `bridge/lan/`；
 3. 可选内嵌 `node.exe`（`--no-embed-node` 关闭）。
 产物统一落在仓库根 `release/`，与 CLI 发行包同级。
 

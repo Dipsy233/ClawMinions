@@ -10,6 +10,11 @@ import type {
   FileDiffPayload,
   GitChangedFile,
   LimitsConfig,
+  LimitsSettings,
+  ModelSettings,
+  ResourceSettings,
+  SettingsScopeId,
+  MemberProfilePayload,
   ModelProfileInfo,
   PluginConfigPayload,
   RawModelProfileDocument,
@@ -279,6 +284,10 @@ class DesktopTransport {
     return promise;
   }
 
+  getMemberProfile(runId: string, minionId: string, options?: SessionRoutingOptions) {
+    return this.rpc<MemberProfilePayload>('getMemberProfile', { runId, minionId, ...routingParams(options) });
+  }
+
   getRunSnapshot(runId: string, options?: SessionRoutingOptions) {
     return this.rpc<RunSnapshotPayload>('getRunSnapshot', {
       ...(runId ? { runId } : {}),
@@ -340,14 +349,13 @@ class DesktopTransport {
     options: {
       maxTokens?: number;
       maxTurns?: number;
-      targetId?: string;
       onlyTarget?: boolean;
       runId?: string;
       detached?: boolean;
       attachments?: AttachmentRef[];
       sessionKey?: string | null;
       workspaceKey?: string | null;
-    } = {},
+    } & ({ targetId?: string; targetIds?: never } | { targetIds: string[]; targetId?: never }) = {},
   ) {
     const { sessionKey, workspaceKey, attachments, ...rest } = options;
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('continueRun', {
@@ -358,10 +366,10 @@ class DesktopTransport {
     });
   }
 
-  sendFromUser(content: string, targetId?: string, runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[] }) {
+  sendFromUser(content: string, target?: string | string[], runId?: string, options?: SessionRoutingOptions & { attachments?: AttachmentRef[] }) {
     return this.rpc<{ ok: boolean; runId?: string; sessionKey?: string }>('sendFromUser', {
       content,
-      ...(targetId ? { targetId } : {}),
+      ...(Array.isArray(target) ? { targetIds: target } : target ? { targetId: target } : {}),
       ...(runId ? { runId } : {}),
       ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...routingParams(options),
@@ -497,30 +505,38 @@ class DesktopTransport {
     });
   }
 
-  switchModelProfile(profileId: string, options?: { syncAllModels?: boolean }) {
+  getModelSettings(workspaceKey: string) {
+    return this.rpc<ModelSettings>('getModelSettings', routingParams({ workspaceKey }));
+  }
+
+  switchModelProfile(profileId: string, options?: SessionRoutingOptions & { syncAllModels?: boolean; scope?: SettingsScopeId | 'inherit' }) {
     return this.rpc<ModelProfileInfo>('switchModelProfile', {
-      profileId,
+      ...(options?.scope === 'inherit' ? {} : { profileId }),
+      scope: options?.scope,
+      ...routingParams(options),
       ...(typeof options?.syncAllModels === 'boolean' ? { syncAllModels: options.syncAllModels } : {}),
     });
   }
 
-  getModelProfileRaw(id: string) {
-    return this.rpc<RawModelProfilePayload>('getModelProfileRaw', { id });
+  getModelProfileRaw(id: string, scope: SettingsScopeId, workspaceKey: string) {
+    return this.rpc<RawModelProfilePayload>('getModelProfileRaw', { id, scope, ...routingParams({ workspaceKey }) });
   }
 
   saveModelProfile(params: {
+    workspaceKey?: string;
     id: string;
     scope: 'global' | 'project';
     profile: RawModelProfileDocument;
     activate?: boolean;
+    overwrite?: boolean;
     previousId?: string;
     previousScope?: 'global' | 'project';
   }) {
     return this.rpc<{ id: string; filePath: string; profiles: ModelProfileInfo[] }>('saveModelProfile', params);
   }
 
-  deleteModelProfile(id: string) {
-    return this.rpc<{ ok: boolean; profiles: ModelProfileInfo[] }>('deleteModelProfile', { id });
+  deleteModelProfile(id: string, scope: SettingsScopeId, workspaceKey: string) {
+    return this.rpc<{ ok: boolean; profiles: ModelProfileInfo[] }>('deleteModelProfile', { id, scope, ...routingParams({ workspaceKey }) });
   }
 
   fetchRemoteModels(params: {
@@ -533,24 +549,34 @@ class DesktopTransport {
     return this.rpc<FetchRemoteModelsResult>('fetchRemoteModels', params);
   }
 
-  getCompactConfig() {
-    return this.rpc<CompactSettings>('getCompactConfig');
+  getCompactConfig(workspaceKey: string) {
+    return this.rpc<CompactSettings>('getCompactConfig', routingParams({ workspaceKey }));
   }
 
-  updateCompactConfig(scope: 'global' | 'project', value: Partial<CompactConfig>) {
-    return this.rpc<CompactConfig>('updateCompactConfig', { scope, value });
+  updateCompactConfig(scope: SettingsScopeId, value: Partial<CompactConfig>, workspaceKey: string) {
+    return this.rpc<CompactConfig>('updateCompactConfig', { scope, value, ...routingParams({ workspaceKey }) });
   }
 
-  updateLimitsConfig(patch: LimitsConfig, persist = false) {
-    return this.rpc<LimitsConfig>('updateLimitsConfig', { patch, persist });
+  getLimitsSettings(workspaceKey: string) {
+    return this.rpc<LimitsSettings>('getLimitsSettings', routingParams({ workspaceKey }));
+  }
+
+  updateLimitsConfig(patch: LimitsConfig, persist = false, options?: SessionRoutingOptions & { scope?: SettingsScopeId; reset?: boolean }) {
+    return this.rpc<LimitsConfig>('updateLimitsConfig', { patch, persist, scope: options?.scope, reset: options?.reset, ...routingParams(options) });
   }
 
   getResourceStatus() {
     return this.rpc<ResourceStatusSummary | null>('getResourceStatus');
   }
 
-  toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean) {
+  getResourceSettings(workspaceKey: string) {
+    return this.rpc<ResourceSettings>('getResourceSettings', routingParams({ workspaceKey }));
+  }
+
+  toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean, options?: SessionRoutingOptions & { scope?: SettingsScopeId | 'inherit' }) {
     return this.rpc<{ enabled: boolean; resources: ResourceStatusSummary | null }>('toggleResource', {
+      ...routingParams(options),
+      scope: options?.scope,
       kind,
       id,
       ...(enabled !== undefined ? { enabled } : {}),
@@ -572,17 +598,18 @@ class DesktopTransport {
     });
   }
 
-  getPluginConfig(pluginId: string) {
-    return this.rpc<PluginConfigPayload>('getPluginConfig', { pluginId });
+  getPluginConfig(pluginId: string, workspaceKey: string) {
+    return this.rpc<PluginConfigPayload>('getPluginConfig', { pluginId, ...routingParams({ workspaceKey }) });
   }
 
   updatePluginConfig(
     pluginId: string,
     scope: 'global' | 'project',
     values: Record<string, unknown>,
-    options?: { reset?: boolean },
+    options?: SessionRoutingOptions & { reset?: boolean },
   ) {
     return this.rpc<{ config: PluginConfigPayload; resources: ResourceStatusSummary | null }>('updatePluginConfig', {
+      ...routingParams(options),
       pluginId,
       scope,
       values,
@@ -590,10 +617,10 @@ class DesktopTransport {
     });
   }
 
-  createPluginScaffold(options: CreatePluginScaffoldOptions) {
+  createPluginScaffold(options: CreatePluginScaffoldOptions, workspaceKey: string) {
     return this.rpc<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary | null }>(
       'createPluginScaffold',
-      options as unknown as Record<string, unknown>,
+      { ...options, ...routingParams({ workspaceKey }) },
     );
   }
   exportTraceReport(outputPath?: string, runId?: string, options?: SessionRoutingOptions) {

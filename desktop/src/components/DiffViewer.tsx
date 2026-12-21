@@ -481,9 +481,7 @@ export function DiffViewer({ lines, path, maxLines, compact = false, onExpandAll
           <span className="diff-sign" style={SIGN_STYLE}>
             {sign}
           </span>
-          <span className="diff-code" style={{ minWidth: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
-            {codeNode}
-          </span>
+          <span className="diff-code">{codeNode}</span>
         </div>,
       );
     }

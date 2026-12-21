@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from 'react';
-import { isDmSoundEnabled, setDmSoundEnabled } from './sound';
+import { applyProjectSound, isDmSoundEnabled, setDmSoundEnabled } from './sound';
 import {
+  applyTheme,
+  applyCustomAccent,
+  readStoredCustomAccent,
+  applyAppearance,
   readStoredAppearance,
   readStoredTheme,
   saveAppearance,
@@ -164,7 +168,10 @@ export function saveUserPreferences(prefs: UserPreferences, storage?: StorageWri
   }
 }
 
-let currentPreferences: UserPreferences = loadUserPreferences();
+let globalPreferences = loadUserPreferences();
+let projectPreferences: Partial<UserPreferences> = {};
+let projectKey = '';
+let currentPreferences = globalPreferences;
 applyTypographyPreferences(currentPreferences);
 const listeners = new Set<() => void>();
 
@@ -183,33 +190,63 @@ export function subscribeUserPreferences(listener: () => void): () => void {
   };
 }
 
-export function updateUserPreferences(patch: Partial<UserPreferences>): UserPreferences {
-  const next = normalizeUserPreferences({ ...currentPreferences, ...patch }, currentPreferences);
-  const soundChanged = next.dmSoundEnabled !== currentPreferences.dmSoundEnabled;
-  const themeChanged = next.theme !== currentPreferences.theme;
-  const appearanceChanged = next.appearance !== currentPreferences.appearance;
-  const typoChanged =
-    next.uiFontScale !== currentPreferences.uiFontScale ||
-    next.codeFontScale !== currentPreferences.codeFontScale ||
-    next.wordStyle !== currentPreferences.wordStyle;
-  currentPreferences = next;
-  saveUserPreferences(next);
-  if (soundChanged) setDmSoundEnabled(next.dmSoundEnabled);
-  if (themeChanged) saveTheme(next.theme);
-  if (appearanceChanged) saveAppearance(next.appearance);
-  if (typoChanged) applyTypographyPreferences(next);
+function applyLayers(): UserPreferences {
+  currentPreferences = { ...globalPreferences, ...projectPreferences };
+  applyProjectSound(projectPreferences.dmSoundEnabled);
+  applyTypographyPreferences(currentPreferences);
+  if (typeof document !== 'undefined') {
+    applyTheme(currentPreferences.theme);
+    applyCustomAccent(projectPreferences.theme ? null : readStoredCustomAccent());
+    applyAppearance(currentPreferences.appearance);
+  }
   notify();
-  return next;
+  return currentPreferences;
 }
 
-export function resetUserPreferences(): UserPreferences {
-  return updateUserPreferences(DEFAULT_USER_PREFERENCES);
+/** Keep the existing global key intact. A project stores only explicitly changed fields. */
+export function selectPreferenceProject(workspace: string): void {
+  const key = workspace ? `${STORAGE_KEY}.project:${workspace}` : '';
+  if (key === projectKey) return;
+  projectKey = key;
+  projectPreferences = {};
+  if (key) {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(key) ?? '{}');
+      const valid = normalizeUserPreferences(raw);
+      projectPreferences = Object.fromEntries(Object.entries(valid).filter(([k, v]) => raw?.[k] === v));
+    } catch { /* No readable overrides. */ }
+  }
+  applyLayers();
+}
+
+export function updateUserPreferences(patch: Partial<UserPreferences>, scope: 'global' | 'project' = projectKey ? 'project' : 'global'): UserPreferences {
+  if (scope === 'project') {
+    if (!projectKey) return currentPreferences;
+    projectPreferences = { ...projectPreferences, ...patch };
+    try { window.localStorage.setItem(projectKey, JSON.stringify(projectPreferences)); }
+    catch { /* Session only. */ }
+  } else {
+    globalPreferences = normalizeUserPreferences(patch, globalPreferences);
+    saveUserPreferences(globalPreferences);
+    if (patch.dmSoundEnabled !== undefined) setDmSoundEnabled(globalPreferences.dmSoundEnabled);
+    if (patch.theme) saveTheme(globalPreferences.theme);
+    if (patch.appearance) saveAppearance(globalPreferences.appearance);
+  }
+  return applyLayers();
+}
+
+export function resetUserPreferences(scope: 'global' | 'project' = 'global'): UserPreferences {
+  if (scope === 'global') return updateUserPreferences(DEFAULT_USER_PREFERENCES, 'global');
+  projectPreferences = {};
+  try { if (projectKey) window.localStorage.removeItem(projectKey); }
+  catch { /* Session only. */ }
+  return applyLayers();
 }
 
 export function useUserPreferences() {
   const preferences = useSyncExternalStore(subscribeUserPreferences, getUserPreferences, getUserPreferences);
   return {
-    preferences,
+    preferences, globalPreferences, projectPreferences,
     updatePreferences: updateUserPreferences,
     resetPreferences: resetUserPreferences,
   };

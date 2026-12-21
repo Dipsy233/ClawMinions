@@ -666,6 +666,7 @@ test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token
   });
   const waitingLimits = hydratedWait.getLimits();
   await assert.rejects(hydratedWait.continueRun('Chinese', { targetId: 'minion-1', maxTokens: 200 }), /waiting for user input; use resume/);
+  await assert.rejects(hydratedWait.continueRun('Chinese', { targetIds: ['minion-1', hydratedWait.rootId] }), /waiting for user input; use resume/);
   assert.deepEqual(hydratedWait.getLimits(), waitingLimits, 'targeted messages must not alter a pending question pause');
   const waitDone = await hydratedWait.continueRun('Chinese');
   assert.equal(waitDone.status, 'completed');
@@ -1338,7 +1339,7 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
           if (r.list().length > 1) return {};
           await r.spawnTeam(ctx.minion.id, [
             spec('liaison', { capabilities: only('org.ask_user'), initialMessage: 'clarify scope' }),
-            spec('worker-a', { capabilities: [], writablePaths: ['src/a'], contacts: ['worker-b'], initialMessage: 'race a' }),
+            spec('worker-a', { instructions: 'a'.repeat(500) + '\n结尾', capabilities: [], writablePaths: ['src/a'], contacts: ['worker-b'], initialMessage: 'race a' }),
             spec('worker-b', { capabilities: [], writablePaths: ['src/b'], initialMessage: 'race b' }),
             spec('integrator', {
               capabilities: only('org.send'),
@@ -1413,6 +1414,8 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
 
   const workerASpawn = events.find(e => e.type === 'minion.spawn' && e.data?.name === 'worker-a');
   assert.deepEqual(workerASpawn?.data?.writablePaths, ['src/a']);
+  assert.equal(workerASpawn?.data?.initialInstructions, 'a'.repeat(500) + '\n结尾');
+  assert.equal(workerASpawn?.data?.instructionsPreview, 'a'.repeat(500));
   assert.ok(Array.isArray(workerASpawn?.data?.contacts));
 
   const qEv = events.find(e => e.type === 'user.question');

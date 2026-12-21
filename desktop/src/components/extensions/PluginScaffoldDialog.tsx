@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Dialog } from '../Dialog';
 import { Icon } from '../Icons';
+import { SettingsScope } from '../SettingsScope';
 import { validatePluginScaffoldId } from './configDraft';
 import type { CreatePluginScaffoldOptions, PluginScaffoldTemplate } from '../../types/bridge';
 
@@ -128,31 +129,9 @@ export function PluginScaffoldDialog({
             />
           </div>
 
-          <div className="ffield">
-            <label>创建位置</label>
-            <div className="ext-scope-switch" role="radiogroup" aria-label="插件创建位置">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scope === 'project'}
-                className={`scope-btn ${scope === 'project' ? 'on' : ''}`}
-                disabled={busy}
-                onClick={() => setScope('project')}
-              >
-                当前项目 (.clawminions/plugins/)
-              </button>
-              <button
-                type="button"
-                role="radio"
-                aria-checked={scope === 'global'}
-                className={`scope-btn ${scope === 'global' ? 'on' : ''}`}
-                disabled={busy}
-                onClick={() => setScope('global')}
-              >
-                全局用户目录 (~/.clawminions/plugins/)
-              </button>
-            </div>
-          </div>
+          <SettingsScope scope={scope} onChange={setScope} busy={busy} overridden={false}
+            projectFile=".clawminions/plugins/" globalFile="~/.clawminions/plugins/"
+            detail={scope === 'project' ? '仅在当前项目中加载' : '创建全局插件，供所有项目加载'} />
         </div>
 
         <div className="fsec">

@@ -6,6 +6,7 @@ import { AnswerComposer } from '../ChatComposer';
 import {
   DEMO_CHOICES,
   DEMO_CREW,
+  DEMO_FILES,
   DEMO_GOAL,
   DEMO_LONG_DELIVERY,
   DEMO_MAIN_TRACES,
@@ -717,8 +718,21 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
     name: m.name,
     room: demoRoomForMemberIdx(m.id),
     working: isDemoWorking(demoStep, m.id),
-    depth: m.id === 0 ? 0 : 1,
-    parentName: m.id === 0 ? undefined : DEMO_CREW[0]!.name,
+    parentId: m.root ? null : '0',
+    avatar: () => m,
+    profile: () => ({
+      name: m.name,
+      model: m.model,
+      initialInstructions: m.role,
+      writablePaths: [m.paths],
+      contacts: [
+        ...(m.root || m.id === 2 ? ['你'] : []),
+        ...DEMO_CREW.filter((peer) => peer !== m && (demoStep >= 1 || peer.root)).map((peer) => peer.name),
+      ],
+      capabilities: m.tools.map((name) => ({ name, delegable: m.root, deferred: false })),
+      touchedFiles: demoStep >= 2 ? DEMO_FILES.filter((file) => file.owner === m.id).map((file) => file.dir + file.name) : [],
+      onOpenFile: (path: string) => onOpenDemoFile(DEMO_FILES.findIndex((file) => file.dir + file.name === path)),
+    }),
     zeroTokSleeping: !isDemoWorking(demoStep, m.id) && demoStep < 5,
     roleBadge: m.id === 0 ? '领队' : m.id === 2 ? '直连' : '内部邮箱',
   }));
@@ -738,12 +752,6 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
       ? <Avatar face={demoMemberObj.face} cls={demoMemberObj.cls} />
       : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,
-    profile: demoMemberObj && (
-      <>
-        <div>{demoMemberObj.role}</div>
-        <div className="kv">可写范围：{demoMemberObj.paths}</div>
-      </>
-    ),
     pending,
     answering,
     count: demoNodes.length,

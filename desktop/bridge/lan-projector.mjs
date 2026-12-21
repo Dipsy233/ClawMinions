@@ -125,7 +125,7 @@ export function slimStateForUi(state) {
   if (Array.isArray(copy.minions)) {
     copy.minions = copy.minions.map((m) => {
       if (!m || typeof m !== 'object') return m;
-      const { systemPrompt: _sys, ...rest } = m;
+      const { systemPrompt: _sys, history: _history, ...rest } = m;
       return rest;
     });
   }

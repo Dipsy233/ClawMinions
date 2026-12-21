@@ -142,7 +142,11 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await expect(page.locator('.qr-prefill-strip')).toBeVisible();
     await page.screenshot({ path: info.outputPath('mobile-qr-pairing.png') });
     await page.locator('button[type="submit"]').click();
+    await expect(page.locator('.session-card-main').filter({ hasText: 'Mobile integration' }).first()).toBeVisible();
+    lan.rotatePairing();
+    await page.reload();
     await page.locator('.session-card-main').filter({ hasText: 'Mobile integration' }).first().click();
+    expect(lan.status().clients).toHaveLength(1);
     await page.locator('.im-row').filter({ hasText: '我的消息' }).first().click();
     await page.getByRole('textbox', { name: '输入消息' }).fill('Retained room draft');
     const images = await page.evaluate(() => [[320, 180], [180, 1600]].map(([width, height]) => {

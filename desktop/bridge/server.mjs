@@ -15,6 +15,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createDesktopMediaServer } from './desktop-media.mjs';
+import { homedir } from 'node:os';
 import { createLanServer } from './lan/index.mjs';
 import {
   safeResolveRunDir,
@@ -688,9 +689,8 @@ async function boot() {
         unsubResources();
         unsubHostFrame();
         captureLanFrame = () => {};
-        void lan?.stop();
         desktopMedia.close();
-        resolveHost();
+        void lan.shutdown().then(resolveHost);
       };
       rl.on('close', finish);
 
@@ -735,6 +735,7 @@ async function boot() {
       });
 
       lan = createLanServer({
+        configPath: join(process.env.CLAWMINIONS_DIR?.trim() || join(homedir(), '.clawminions'), 'desktop-lan.json'),
         workspace: () => bridge.workspace,
         resolveWorkspace: (params = {}) => {
           const target = bridge.resolveEntry({

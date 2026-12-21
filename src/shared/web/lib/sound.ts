@@ -6,6 +6,11 @@ const MIN_INTERVAL_MS = 450;
 let sharedCtx: AudioContext | null = null;
 let lastPlayedAt = 0;
 
+let projectSound: boolean | undefined;
+export function applyProjectSound(enabled?: boolean): void {
+  projectSound = enabled;
+}
+
 export function isDmSoundEnabled(): boolean {
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -38,7 +43,7 @@ function getAudioContext(): AudioContext | null {
  * Pass `force = true` for explicit preview buttons even when muted.
  */
 export function playDmChime(force = false): void {
-  if (!force && !isDmSoundEnabled()) return;
+  if (!force && !(projectSound ?? isDmSoundEnabled())) return;
   const nowMs = Date.now();
   if (!force && nowMs - lastPlayedAt < MIN_INTERVAL_MS) return;
 

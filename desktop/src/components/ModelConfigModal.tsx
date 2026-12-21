@@ -3,6 +3,8 @@ import React, { useEffect, useState } from 'react';
 import { Icon } from './Icons';
 import { FetchedModelPickerDialog } from './FetchedModelPickerDialog';
 import { transport } from '../lib/transport';
+import { useWorkspaceSession } from '../hooks/WorkspaceSessionContext';
+import type { ModelSettings, SettingsScopeId } from '../types/bridge';
 import type { FetchedRemoteModel, ModelProfileInfo, ModelProtocol, RawModelProfileDocument } from '../types/bridge';
 import {
   defaultBaseUrl,
@@ -35,7 +37,7 @@ export interface ModelConfigModalProps {
   syncAllModels?: boolean;
   onToggleSyncAllModels?: (next: boolean) => void;
   onClose: () => void;
-  onSwitchProfile: (id: string) => Promise<void>;
+  onSwitchProfile: (id: string, scope: SettingsScopeId | 'inherit') => Promise<void>;
   onReloadResources: () => Promise<void>;
   onNotify: (msg: string, err?: boolean) => void;
 }
@@ -54,9 +56,25 @@ export function ModelConfigModal({
   onReloadResources,
   onNotify,
 }: ModelConfigModalProps) {
+  const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
+  const [settings, setSettings] = useState<ModelSettings>();
+  const [revision, setRevision] = useState(0);
+  const [scope, setScope] = useState<SettingsScopeId>(projectModelsDir && projectModelsDir !== globalModelsDir ? 'project' : 'global');
+  useEffect(() => {
+    if (!tauriAvailable || loadingProfiles) return;
+    let active = true;
+    transport.getModelSettings(activeWorkspaceKey).then(next => {
+      if (!active) return;
+      setSettings(next);
+      if (!next.projectFile || next.projectFile === next.globalFile) setScope('global');
+    }).catch(err => { if (active) onNotify(String(err), true); });
+    return () => { active = false; };
+  }, [activeWorkspaceKey, tauriAvailable, loadingProfiles, revision, onNotify]);
   const [subView, setSubView] = useState<'list' | 'form'>('list');
   const [draft, setDraft] = useState<ProfileFormDraft>(() => makeBlankForm());
   const [baseline, setBaseline] = useState('');
+  const [sourceScope, setSourceScope] = useState<SettingsScopeId>();
+  const [confirmSave, setConfirmSave] = useState<{ activate: boolean; overwrite: boolean; id: string }>();
   const [discard, setDiscard] = useState<'close' | 'back' | null>(null);
   const dirty = subView === 'form' && JSON.stringify(draft) !== baseline;
   const requestLeave = (action: 'close' | 'back') => {
@@ -98,7 +116,8 @@ export function ModelConfigModal({
   if (!open) return null;
 
   const openCreateForm = () => {
-    const blank = makeBlankForm();
+    const blank = { ...makeBlankForm(), scope };
+    setSourceScope(undefined);
     setDraft(blank);
     setBaseline(JSON.stringify(blank));
     setFetchedModels([]);
@@ -118,9 +137,11 @@ export function ModelConfigModal({
     setBusy(true);
     setFormError('');
     try {
-      const res = await transport.getModelProfileRaw(profile.id);
+      if (profile.source === 'config') return;
+      const res = await transport.getModelProfileRaw(profile.id, profile.source, activeWorkspaceKey);
       const scope = res.source === 'project' ? 'project' : 'global';
       const next = rawToFormDraft(res.id, scope, res.raw, asCopy);
+      setSourceScope(scope);
       setDraft(next);
       setBaseline(JSON.stringify(next));
       setFetchedModels([]);
@@ -224,7 +245,7 @@ export function ModelConfigModal({
     });
   };
 
-  const handleSaveForm = async (activate: boolean) => {
+  const handleSaveForm = async (activate: boolean, confirmed = false) => {
     if (busy || fetchingModels) return;
     if (!tauriAvailable) {
       onNotify('保存本机配置文件需要在 Tauri 桌面环境中运行', true);
@@ -239,17 +260,35 @@ export function ModelConfigModal({
       return;
     }
 
+    const exists = draft.scope === 'global'
+      ? settings?.globalIds.includes(built.id)
+      : profiles.some(p => p.source === 'project' && p.id === built.id);
+    const overwrite = Boolean(exists && (draft.previousId !== built.id || draft.previousScope !== draft.scope));
+    if (confirmed && (built.id !== confirmSave?.id || (overwrite && !confirmSave.overwrite))) {
+      setFormError('目标配置发生变化，请重新确认保存。');
+      return;
+    }
+    const crossLayer = sourceScope && sourceScope !== draft.scope;
+    if (!confirmed && (overwrite || crossLayer || (draft.previousId && draft.previousId !== built.id))) {
+      setConfirmSave({ activate, overwrite, id: built.id });
+      return;
+    }
     setBusy(true);
     try {
       await transport.saveModelProfile({
+        overwrite: confirmed && confirmSave?.overwrite,
         id: built.id,
+        workspaceKey: activeWorkspaceKey || undefined,
         scope: draft.scope,
         profile: built.payload,
         activate,
         previousId: draft.previousId,
         previousScope: draft.previousScope,
       });
-      onNotify(activate ? `已保存并启用「${built.payload.name}」` : `已保存配置「${built.payload.name}」`);
+      if (activeWorkspaceKeyRef.current !== activeWorkspaceKey) return;
+      setRevision(n => n + 1);
+      setScope(draft.scope);
+      onNotify(`已保存${draft.scope === 'project' ? '项目' : '全局'}配置「${built.payload.name}」${activate ? '并更新模型选择' : ''}`);
       setSubView('list');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -258,10 +297,13 @@ export function ModelConfigModal({
     }
   };
 
-  const handleDeleteProfile = async (id: string) => {
+  const handleDeleteProfile = async ({ id, source }: ModelProfileInfo) => {
+    if (source === 'config') return;
     setBusy(true);
     try {
-      await transport.deleteModelProfile(id);
+      await transport.deleteModelProfile(id, source, activeWorkspaceKey);
+      if (activeWorkspaceKeyRef.current !== activeWorkspaceKey) return;
+      setRevision(n => n + 1);
       setConfirmDeleteId(null);
       onNotify(`已删除配置 ${id}`);
     } catch (err) {
@@ -343,6 +385,9 @@ export function ModelConfigModal({
         {subView === 'list' ? (
           <ProfileListView
             profiles={profiles}
+            settings={settings}
+            scope={scope}
+            onChangeScope={next => { setScope(next); setConfirmDeleteId(null); }}
             loading={loadingProfiles}
             globalModelsDir={globalModelsDir}
             projectModelsDir={projectModelsDir}
@@ -351,10 +396,11 @@ export function ModelConfigModal({
             onToggleSyncAllModels={onToggleSyncAllModels}
             busy={busy}
             confirmDeleteId={confirmDeleteId}
-            onSwitchProfile={async (id) => {
+            onSwitchProfile={async (id, targetScope) => {
               setBusy(true);
               try {
-                await onSwitchProfile(id);
+                await onSwitchProfile(id, targetScope);
+                setRevision(n => n + 1);
               } finally {
                 setBusy(false);
               }
@@ -366,6 +412,9 @@ export function ModelConfigModal({
           />
         ) : (
           <ProfileFormView
+            globalModelsDir={globalModelsDir}
+            projectModelsDir={projectModelsDir}
+            projectOverride={profiles.some(p => p.source === 'project' && p.id === draft.id.trim())}
             draft={draft}
             setDraft={setDraft}
             formError={formError}
@@ -387,6 +436,20 @@ export function ModelConfigModal({
           />
         )}
       </Dialog>
+      {confirmSave && <Dialog nested title="确认保存模型文件" onClose={() => setConfirmSave(undefined)}>
+        <div className="modal-body">
+          <p>将{confirmSave.overwrite ? '覆盖已有' : '写入'}{draft.scope === 'project' ? '项目' : '全局'}文件 {confirmSave.id}.json。</p>
+          {sourceScope && (sourceScope !== draft.scope
+            ? <p>跨作用域另存保留原文件，但填写的密钥、自定义请求头也会复制到目标文件。请确认此位置可信。</p>
+            : draft.previousId && draft.previousId !== confirmSave.id && <p>重命名后将移除原文件 {draft.previousId}。</p>)}
+          <div className="discard-actions">
+            <button className="play-btn" data-initial-focus onClick={() => setConfirmSave(undefined)}>继续编辑</button>
+            <button className="play-btn" onClick={() => { setConfirmSave(undefined); void handleSaveForm(confirmSave.activate, true); }}>
+              {confirmSave.overwrite ? '确认覆盖' : '确认保存'}
+            </button>
+          </div>
+        </div>
+      </Dialog>}
       {discard && <Dialog nested title="保留未保存修改" onClose={() => setDiscard(null)}>
         <div className="modal-head"><strong>有未保存的模型配置</strong></div>
         <div className="modal-body"><p>继续编辑可以保留这些修改。放弃后将恢复已保存的配置。</p>

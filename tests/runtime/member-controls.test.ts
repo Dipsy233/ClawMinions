@@ -318,6 +318,7 @@ test('continueRun with onlyTarget:true freezes other actors with leftover queued
           await runtime.spawnTeam(ctx.minion.id, [
             { name: 'alpha', model: 'm', instructions: 'a', capabilities: allGrants, initialMessage: 'leftover a' },
             { name: 'beta', model: 'm', instructions: 'b', capabilities: allGrants, initialMessage: 'leftover b' },
+            { name: 'gamma', model: 'm', instructions: 'g', capabilities: allGrants, initialMessage: 'leftover g' },
           ]);
           runtime.stop('paused before workers');
           return {};
@@ -337,4 +338,10 @@ test('continueRun with onlyTarget:true freezes other actors with leftover queued
   assert.equal(r2.status, 'completed');
   assert.deepEqual(woken, ['alpha'], 'beta must remain paused and not wake when onlyTarget is true');
   assert.equal(runtime.get('beta').status, 'idle');
+
+  woken.length = 0;
+  const r3 = await runtime.continueRun('alpha and beta', { targetIds: ['alpha', 'beta', 'alpha'], onlyTarget: true });
+  assert.equal(r3.status, 'completed');
+  assert.deepEqual(woken.sort(), ['alpha', 'beta']);
+  assert.equal(runtime.get('gamma').status, 'idle');
 });

@@ -40,11 +40,16 @@ test('desktop transport retains typed mentions and explicit IDs for live notes a
     await transport.continueRun('follow-up', { targetId: 'minion-1', maxTokens: 1234 });
     await transport.continueRun('root follow-up', { targetId: 'minion-0' });
     await transport.continueRun('default follow-up');
+    const targetIds = ['minion-1', 'minion-2'];
+    await transport.sendFromUser('live', targetIds, 'run-a');
+    await transport.continueRun('continue', { targetIds, runId: 'run-a', onlyTarget: true });
     assert.deepEqual(calls, [
       { method: 'sendFromUser', params: { content: 'live note', targetId: 'minion-1' } },
       { method: 'continueRun', params: { followUp: 'follow-up', targetId: 'minion-1', maxTokens: 1234 } },
       { method: 'continueRun', params: { followUp: 'root follow-up', targetId: 'minion-0' } },
       { method: 'continueRun', params: { followUp: 'default follow-up' } },
+      { method: 'sendFromUser', params: { content: 'live', targetIds, runId: 'run-a' } },
+      { method: 'continueRun', params: { followUp: 'continue', targetIds, runId: 'run-a', onlyTarget: true } },
     ]);
   } finally { transport.rpc = originalRpc; }
 });
@@ -81,32 +86,38 @@ test('NDJSON bridge acknowledges follow-ups before completion, forwards targets,
     await options.tui({
       workspace: argv[1], models: [],
       onEvent: () => () => {}, onState: () => () => {},
-      continueRun: async (content, options) => {
+      submitContinuation: async (content, options) => {
+        if (options.targetIds?.includes('missing')) throw new Error('Unknown member');
         emit({type:'captured',method:'continueRun',content,options});
-        await new Promise((resolve, reject) => { rejectTurn = reject; });
+        return { completion: new Promise((resolve, reject) => { rejectTurn = reject; }) };
       },
-      sendFromUser: (content, targetId) => {
-        emit({type:'captured',method:'sendFromUser',content,targetId});
+      sendFromUser: (content, targetId, runId, attachments) => {
+        emit({type:'captured',method:'sendFromUser',content,targetId,runId,attachments});
         rejectTurn(new Error('Turn failed after submission'));
       },
     });
   }`);
-  const child = spawn(process.execPath, [join(desktopDir, 'bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [join(desktopDir, 'bridge/server.mjs'), '--workspace', scratch, '--cli-entry', sdk], { stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, HOME: scratch, USERPROFILE: scratch, CLAWMINIONS_DIR: join(scratch, 'global') } });
   const lines = createInterface({ input: child.stdout });
   t.after(() => { lines.close(); child.kill(); });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   const iterator = lines[Symbol.asyncIterator]();
+  const pending = [];
   async function waitFor(predicate) {
+    const index = pending.findIndex(predicate);
+    if (index >= 0) return pending.splice(index, 1)[0];
     for (;;) {
       const { value, done } = await iterator.next();
       assert.equal(done, false, `Bridge closed unexpectedly: ${stderr}`);
       const frame = JSON.parse(value);
       assert.ok(!frame.fatal, frame.error);
       if (predicate(frame)) return frame;
+      pending.push(frame);
     }
   }
-  await waitFor(frame => frame.type === 'ready');
+  const ready = await waitFor(frame => frame.type === 'ready');
+  const sessionKey = `${ready.payload.workspaceKey}__run-a`;
   child.stdin.write(JSON.stringify({ id: 'follow', method: 'continueRun', params: { followUp: 'hello', targetId: 'minion-1', maxTokens: 456 } }) + '\n');
   assert.deepEqual(await waitFor(frame => frame.type === 'captured'), {
     type: 'captured', method: 'continueRun', content: 'hello', options: { targetId: 'minion-1', maxTokens: 456 },
@@ -120,6 +131,35 @@ test('NDJSON bridge acknowledges follow-ups before completion, forwards targets,
   assert.deepEqual(await waitFor(frame => frame.type === 'bridge_error'), {
     type: 'bridge_error', error: 'Turn failed after submission',
   });
+  for (const [i, invalid] of [
+    { targetIds: [] }, { targetIds: 'alpha' }, { targetIds: ['alpha', ' '] }, { targetIds: ['alpha', 3] },
+    { targetIds: ['alpha'], targetId: 'alpha' }, { targetIds: ['alpha'], sessionKey, runId: 'run-b' },
+    { targetIds: ['alpha'], sessionKey: 3 }, { targetIds: ['alpha'], runId: 'latest' },
+  ].entries()) {
+    for (const method of ['continueRun', 'sendFromUser']) {
+      const id = `bad-${method}-${i}`;
+      child.stdin.write(JSON.stringify({ id, method, params: invalid }) + '\n');
+      const frame = await waitFor(f => f.id === id || f.type === 'captured');
+      assert.equal(frame.ok, false, JSON.stringify(frame));
+    }
+  }
+  child.stdin.write(JSON.stringify({ id: 'missing', method: 'continueRun', params: { sessionKey, targetIds: ['alpha', 'missing'] } }) + '\n');
+  const rejected = await waitFor(f => f.id === 'missing');
+  assert.equal(rejected.ok, false);
+  assert.match(rejected.error, /Unknown member/);
+  const batch = { sessionKey, targetIds: ['alpha', ' beta ', 'alpha'], attachments: [{ uri: 'pic.png' }] };
+  child.stdin.write(JSON.stringify({ id: 'resume', method: 'continueRun', params: { ...batch, followUp: 'again', onlyTarget: true } }) + '\n');
+  const followUp = await waitFor(frame => frame.type === 'captured');
+  const { attachments, ...options } = followUp.options;
+  assert.equal(attachments[0].uri, 'pic.png');
+  assert.deepEqual(options, { targetIds: ['alpha', 'beta'], onlyTarget: true, runId: 'run-a', detached: true });
+  assert.equal((await waitFor(frame => frame.id === 'resume')).result.sessionKey, sessionKey);
+  child.stdin.write(JSON.stringify({ id: 'inject', method: 'sendFromUser', params: { ...batch, content: 'note' } }) + '\n');
+  assert.deepEqual(await waitFor(frame => frame.type === 'captured'), {
+    type: 'captured', method: 'sendFromUser', content: 'note', targetId: ['alpha', 'beta'], runId: 'run-a', attachments,
+  });
+  assert.equal((await waitFor(frame => frame.id === 'inject')).result.sessionKey, sessionKey);
+  assert.equal((await waitFor(frame => frame.type === 'bridge_error')).sessionKey, sessionKey);
   child.stdin.write(JSON.stringify({ id: 'ping', method: 'ping' }) + '\n');
   assert.equal((await waitFor(frame => frame.id === 'ping')).ok, true);
 });

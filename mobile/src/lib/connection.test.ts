@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { LanConnection } from './connection';
+import { createStoredConnection, LanConnection } from './connection';
 import { LanTransport, type OpenRunStreamOptions } from './transport';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -713,6 +713,50 @@ function captureStreams(t: TestContext) {
   });
   return streams;
 }
+
+test('reopening reuses the saved device without the pairing code, and revocation stops retries', async t => {
+  const storage = new Map<string, string>();
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+    removeItem: (key: string) => storage.delete(key),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const streams = captureStreams(t);
+  let pairs = 0, requests = 0, revoked = false;
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/v1/pair')) {
+      pairs++;
+      return json({ clientId: 'phone', token: 'persisted', expiresAt: null });
+    }
+    requests++;
+    assert.equal(String(input), 'http://127.0.0.1:43125/v1/runs');
+    assert.equal(new Headers(init?.headers).get('Authorization'), 'Bearer persisted');
+    return revoked ? json({ error: 'revoked' }, 401) : json({ sequence: 0, recentRuns: [] });
+  });
+  const initial = createStoredConnection();
+  await initial.pair('127.0.0.1:43125', '1234');
+  initial.disconnect();
+  assert.doesNotMatch([...storage.values()].join(''), /1234/);
+  const reopened = createStoredConnection();
+  t.after(reopened.disconnect);
+  await reopened.connect();
+  streams.at(-1)!.onSynced!({ sequence: 0 });
+  assert.equal(reopened.getSnapshot().status, 'connected');
+  assert.equal(reopened.getSnapshot().credentials?.clientId, 'phone');
+  revoked = true;
+  await reopened.connect();
+  assert.equal(reopened.getSnapshot().status, 'unauthorized');
+  t.mock.timers.tick(15000);
+  assert.equal(requests, 3);
+  assert.equal(pairs, 1);
+  reopened.forget();
+  assert.equal(createStoredConnection().getSnapshot().credentials, null);
+});
 
 for (const status of [401, 503]) {
   test(`resync HTTP ${status}: retire old callbacks and retry only transient failures`, async t => {

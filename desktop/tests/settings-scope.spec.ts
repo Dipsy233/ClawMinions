@@ -1,0 +1,103 @@
+import { expect, test, type Page } from '@playwright/test';
+import { calls, mockBridge } from './mockBridge';
+
+const workspaceKey = 'scope-fixture';
+const files = { globalFile: 'C:/global/settings.json', projectFile: 'C:/qa-workspace/.clawminions/settings.json' };
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+async function open(page: Page, title: string) {
+  await page.locator('.nav-dock').getByRole('button', { name: title, exact: true }).click();
+  await expect(button(page, '当前项目')).toHaveAttribute('aria-pressed', 'true');
+}
+const params = async (page: Page, method: string) => (await calls(page)).filter(call => call.method === method).at(-1)?.params;
+
+test('project preferences stay sparse across reload and resetting follows subsequent global edits', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await open(page, '偏好与提示音');
+  const font = page.getByRole('radiogroup', { name: '代码字号' });
+  await font.getByText('舒适 14px').click();
+  const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1.project:C:/qa-workspace') ?? 'null'));
+  expect(await stored()).toEqual({ codeFontScale: 'comfortable' });
+  await page.reload();
+  await open(page, '偏好与提示音');
+  await expect(font.getByText('舒适 14px')).toHaveAttribute('aria-checked', 'true');
+  await button(page, '全部继承全局').click();
+  await button(page, '确认全部继承全局').click();
+  expect(await stored()).toBeNull();
+  await button(page, '全局默认').click();
+  await font.getByText('紧凑 12px').click();
+  await button(page, '当前项目').click();
+  await expect(font.getByText('紧凑 12px')).toHaveAttribute('aria-checked', 'true');
+});
+
+test('limits edit only the chosen layer and confirm destructive project reset', async ({ page }) => {
+  await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
+    getLimitsSettings: { ...files, global: { maxRetries: 3 }, project: { maxRetries: 1 } },
+  } });
+  await page.goto('/');
+  await open(page, '运行与重试设置');
+  const retries = page.getByLabel('最大重试次数');
+  await expect(retries).toHaveValue('1');
+  await button(page, '全局默认').click();
+  await expect(retries).toHaveValue('3');
+  await retries.fill('4');
+  await button(page, '保存全局设置').click();
+  await expect.poll(() => params(page, 'updateLimitsConfig')).toMatchObject({ workspaceKey, scope: 'global', patch: { maxRetries: 4 }, persist: true });
+  expect((await params(page, 'updateLimitsConfig')).patch).toEqual({ maxRetries: 4 });
+  await open(page, '运行与重试设置');
+  await button(page, '全部继承全局').click();
+  expect((await params(page, 'updateLimitsConfig')).scope).toBe('global');
+  await button(page, '确认继承全局').click();
+  await expect.poll(() => params(page, 'updateLimitsConfig')).toMatchObject({ workspaceKey, scope: 'project', persist: true, reset: true });
+});
+
+test('compact inherit saves an empty project override, not a copy of global defaults', async ({ page }) => {
+  await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
+    getCompactConfig: { ...files, global: { enabled: true, thresholdPercent: 70 }, project: { thresholdPercent: 85 } },
+  } });
+  await page.goto('/');
+  await open(page, '上下文压缩');
+  const threshold = page.getByLabel('窗口占用阈值');
+  await expect(threshold).toHaveValue('85');
+  await button(page, '全部继承全局').click();
+  await expect(threshold).toHaveValue('70');
+  await button(page, '保存项目设置').click();
+  await expect.poll(() => params(page, 'updateCompactConfig')).toEqual({ workspaceKey, scope: 'project', value: {} });
+});
+
+test('model selection inheritance is independent of deleting the same-name project file', async ({ page }) => {
+  const profile = { id: 'qa', name: 'QA', source: 'project', ready: true, filePath: 'project/qa.json', aliases: ['qa'], defaultModel: 'qa', active: true };
+  await mockBridge(page, { readyOverrides: { workspaceKey, profiles: [profile] }, rpcResults: {
+    getModelSettings: { ...files, global: 'other', project: 'qa', globalIds: ['qa', 'other'] },
+  } });
+  await page.goto('/');
+  await open(page, '模型配置');
+  await button(page, '继承全局选择').click();
+  await expect.poll(() => params(page, 'switchModelProfile')).toMatchObject({ workspaceKey, scope: 'inherit' });
+  expect(await params(page, 'switchModelProfile')).not.toHaveProperty('profileId');
+  await button(page, '移除项目覆盖').click();
+  expect(await params(page, 'deleteModelProfile')).toBeUndefined();
+  await button(page, '确认删除项目文件').click();
+  await expect.poll(() => params(page, 'deleteModelProfile')).toMatchObject({ workspaceKey, scope: 'project', id: 'qa' });
+});
+
+test('plugin project edits omit inherited secrets; resource enablement has its own scope', async ({ page }) => {
+  const schema = { fields: [{ key: 'name', label: '名称', type: 'string' }, { key: 'token', label: '凭证', type: 'string', secret: true }] };
+  const plugin = { id: 'fixture', name: 'QA', source: 'global', enabled: true, hasConfigSchema: true, configSchema: schema };
+  const resources = { plugins: [plugin], skills: [], mcp: [], warnings: [] };
+  const config = { ...files, pluginId: plugin.id, schema, global: { token: 'global-only' }, project: {}, defaults: {} };
+  await mockBridge(page, { readyOverrides: { workspaceKey, resources }, rpcResults: {
+    getPluginConfig: config, updatePluginConfig: { config: { ...config, project: { name: 'test' } }, resources },
+    getResourceSettings: { ...files, global: {}, project: { 'plugin:fixture': true } },
+  } });
+  await page.goto('/');
+  await open(page, '插件 / MCP / 技能');
+  await page.locator('#plugin-cfg-fixture-name').fill('test');
+  await button(page, '保存到项目').click();
+  await expect.poll(() => params(page, 'updatePluginConfig')).toMatchObject({ workspaceKey, scope: 'project' });
+  expect((await params(page, 'updatePluginConfig')).values).toEqual({ name: 'test' });
+  await page.getByRole('switch', { name: '禁用插件 QA' }).first().click();
+  const dialog = page.getByRole('dialog', { name: '扩展启停设置' });
+  await dialog.getByRole('button', { name: '继承全局' }).click();
+  await expect.poll(() => params(page, 'toggleResource')).toMatchObject({ workspaceKey, scope: 'inherit', kind: 'plugin', id: 'fixture' });
+});

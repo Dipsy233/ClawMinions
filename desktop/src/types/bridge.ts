@@ -84,18 +84,20 @@ export interface LanEndpointStatus {
   port: number;
   addresses: string[];
   pairing?: { code: string; expiresAt: number };
-  configuredPairingCode?: string;
+  preferredPort?: number;
 }
 
 export interface LanStatus {
   enabled: boolean;
+  autoStart?: boolean;
+  restoreError?: string;
   host?: string;
   port?: number;
   addresses: string[];
   interfaces?: LanInterfaceInfo[];
   endpoints?: LanEndpointStatus[];
   pairing?: { code: string; expiresAt: number };
-  clients: Array<{ id: string; name: string; expiresAt: number }>;
+  clients: Array<{ id: string; name: string; pairedAt?: number; expiresAt: number | null }>;
 }
 
 export interface RecentRunSummary {
@@ -304,6 +306,27 @@ export interface ResourceStatusSummary {
   warnings: string[];
 }
 
+export type SettingsScopeId = 'project' | 'global';
+export interface LimitsSettings {
+  globalFile: string;
+  projectFile: string;
+  global: LimitsConfig;
+  project: LimitsConfig;
+}
+export interface ResourceSettings {
+  globalFile: string;
+  projectFile: string;
+  global: Record<string, boolean>;
+  project: Record<string, boolean>;
+}
+export interface ModelSettings {
+  globalIds: string[];
+  globalFile: string;
+  projectFile: string;
+  global?: string;
+  project?: string;
+}
+
 export interface LimitsConfig {
   limits?: {
     maxMinions?: number;
@@ -391,6 +414,13 @@ export interface BridgeReadyPayload {
   runningRunIds?: string[];
   runningSessionKeys?: string[];
   gitFiles: GitChangedFile[];
+}
+
+export interface MemberProfilePayload {
+  minionId: string;
+  /** When source is 'current', only the last recorded instructions could be recovered. */
+  initialInstructions?: string;
+  source: 'original' | 'preview' | 'current' | 'unavailable';
 }
 
 export interface RunSnapshotPayload {

@@ -97,8 +97,6 @@ function ChatRoom(
   const searchOpenRef = useRef(searchOpen);
   searchOpenRef.current = searchOpen;
 
-  const [profileExpanded, setProfileExpanded] = useState(saved.profile ?? false);
-  const [overviewExpanded, setOverviewExpanded] = useState(saved.overview ?? false);
   const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>(saved.expanded ?? {});
   const [baseline] = useState(() => view.items.at(-1)?.seq ?? -1);
 
@@ -239,7 +237,7 @@ function ChatRoom(
         onDraft={(draft) => {
           const hasAny =
             Boolean(draft.text) ||
-            Boolean(draft.targetId) ||
+            Boolean(draft.targetIds) ||
             Boolean(draft.replyTo) ||
             Boolean(draft.attachments && draft.attachments.length > 0);
           if (!hasAny) drafts.delete(draftKey);
@@ -270,17 +268,14 @@ function ChatRoom(
         resetDirectedTargetAfterSend={resetDirectedTargetAfterSend}
         commandsOnly={mode === 'live' && !tauriAvailable}
         onCommand={onRunSlashCommand}
-        onSend={async (text, target, attachments) => {
+        onSend={async (text, targets, attachments) => {
           scrollToBottom();
           if (mode === 'demo') {
-            onSubmitDemoFollowUp(
-              text || (attachments?.length ? `[已附加 ${attachments.length} 张图片]` : ''),
-              activeRoom,
-              Number(target),
-            );
+            const message = text || (attachments?.length ? `[已附加 ${attachments.length} 张图片]` : '');
+            for (const id of targets) onSubmitDemoFollowUp(message, activeRoom, Number(id));
             return true;
           }
-          return onSubmitLiveInput(text, target === '__root__' ? undefined : target, attachments);
+          return onSubmitLiveInput(text, targets[0] === '__root__' ? undefined : targets, attachments);
         }}
         onStop={mode === 'live' && view.status === 'running' && !disconnected ? onStopLiveRun : undefined}
       />
@@ -394,12 +389,10 @@ function ChatRoom(
       expanded: expandedTraces,
       filter: teamMemberFilter,
       typeFilter,
-      profile: profileExpanded,
-      overview: overviewExpanded,
       query: searchQuery,
       searching: searchOpen,
     });
-  }, [saved, tracesEnabled, expandedTraces, teamMemberFilter, profileExpanded, overviewExpanded, searchQuery, searchOpen, typeFilter]);
+  }, [saved, tracesEnabled, expandedTraces, teamMemberFilter, searchQuery, searchOpen, typeFilter]);
 
   const workers = conversation.members.filter((m) => m.working);
   const hasActivity = !disconnected && inbox && workers.length > 0 && !conversation.pending;
@@ -431,10 +424,7 @@ function ChatRoom(
       onToggleTraces={() => setTracesEnabled((v) => !v)}
       systemEnabled={systemEnabled}
       onToggleSystem={() => setSystemEnabled((v) => !v)}
-      profileExpanded={profileExpanded}
-      onToggleProfile={() => setProfileExpanded((v) => !v)}
-      overviewExpanded={overviewExpanded}
-      onToggleOverview={() => setOverviewExpanded((v) => !v)}
+      activeRoom={activeRoom}
       disconnected={disconnected}
       typeFilter={typeFilter}
       onTypeFilter={(value) => { history.beforeSearch(); setTypeFilter(value); }}

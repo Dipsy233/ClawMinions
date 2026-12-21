@@ -1,15 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import { Dialog } from '../Dialog';
+import { SettingsScope } from '../SettingsScope';
 import {
   buildScopeDraft,
   formatJsonDraftValue,
   groupSchemaFields,
-  isScopeFieldOverridden,
   validateAndSerializeDraft,
   type PluginConfigScope,
 } from './configDraft';
 import type { PluginConfigField, PluginConfigPayload } from '../../types/bridge';
+
+// Persist a sparse layer, never the displayed fallback values (which may include global secrets).
+function layerDraft(config: PluginConfigPayload, scope: PluginConfigScope) {
+  const values = buildScopeDraft(config, scope);
+  return Object.fromEntries(Object.entries(values).filter(([key]) => Object.hasOwn(config[scope], key)));
+}
 
 export interface PluginConfigFormProps {
   pluginId: string;
@@ -51,20 +57,17 @@ export function PluginConfigForm({
   const [confirmReset, setConfirmReset] = useState(false);
   const lastPluginIdRef = useRef<string | null>(null);
 
-  const sameConfigFile = Boolean(config?.globalFile && config?.projectFile && config.globalFile === config.projectFile);
+  const sameConfigFile = !config?.projectFile || config.globalFile === config.projectFile;
+  const inherited = useMemo(() => config ? buildScopeDraft({ ...config, [scope]: {} }, scope) : {}, [config, scope]);
 
   useEffect(() => {
-    if (!config) return;
+    if (!config || config.pluginId !== pluginId) return;
     const isNewPlugin = lastPluginIdRef.current !== pluginId;
     lastPluginIdRef.current = pluginId;
     const nextScope: PluginConfigScope = sameConfigFile
       ? 'global'
-      : isNewPlugin
-        ? Object.keys(config.project ?? {}).length > 0
-          ? 'project'
-          : 'global'
-        : scope;
-    const nextDraft = buildScopeDraft(config, nextScope);
+      : isNewPlugin ? 'project' : scope;
+    const nextDraft = layerDraft(config, nextScope);
     setScope(nextScope);
     setDraft(nextDraft);
     setBaseline(JSON.stringify(nextDraft));
@@ -84,12 +87,13 @@ export function PluginConfigForm({
 
   const applyScopeSwitch = (nextScope: PluginConfigScope) => {
     if (!config) return;
-    const nextDraft = buildScopeDraft(config, nextScope);
+    const nextDraft = layerDraft(config, nextScope);
     setScope(nextScope);
     setDraft(nextDraft);
     setBaseline(JSON.stringify(nextDraft));
     setFieldErrors({});
     setSubmitError('');
+    setRevealedSecrets({});
     setPendingScope(null);
   };
 
@@ -112,7 +116,10 @@ export function PluginConfigForm({
 
   const handleSave = async () => {
     if (!config || busy) return;
-    const validated = validateAndSerializeDraft(config.schema, draft);
+    const schema = config.schema;
+    const validated = validateAndSerializeDraft(schema && {
+      ...schema, fields: schema.fields.filter(field => Object.hasOwn(draft, field.key)),
+    }, draft);
     if (!validated.ok) {
       const nextErrs: Record<string, string> = {};
       for (const e of validated.errors) nextErrs[e.key] = e.message;
@@ -141,7 +148,7 @@ export function PluginConfigForm({
   };
 
   const renderFieldInput = (field: PluginConfigField) => {
-    const val = draft[field.key];
+    const val = Object.hasOwn(draft, field.key) ? draft[field.key] : inherited[field.key];
     const inputId = `plugin-cfg-${pluginId}-${field.key}`;
 
     switch (field.type) {
@@ -337,7 +344,7 @@ export function PluginConfigForm({
     }
   };
 
-  if (loading && !config) {
+  if (loading || (config && config.pluginId !== pluginId)) {
     return <div className="ext-empty-hint">正在载入插件配置…</div>;
   }
 
@@ -360,43 +367,13 @@ export function PluginConfigForm({
 
   return (
     <div className="ext-config-form">
-      <div className="ext-config-toolbar">
-        <div className="ext-scope-switch" role="tablist" aria-label="配置作用域">
-          {!sameConfigFile && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'project'}
-              className={`scope-btn ${scope === 'project' ? 'on' : ''}`}
-              disabled={busy}
-              onClick={() => requestScopeSwitch('project')}
-            >
-              当前项目
-              {Object.keys(config.project ?? {}).length > 0 && <span className="ext-dot" />}
-            </button>
-          )}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={scope === 'global'}
-            className={`scope-btn ${scope === 'global' ? 'on' : ''}`}
-            disabled={busy}
-            onClick={() => requestScopeSwitch('global')}
-          >
-            全局默认
-            {Object.keys(config.global ?? {}).length > 0 && <span className="ext-dot" />}
-          </button>
-        </div>
+      <SettingsScope scope={scope} globalFile={config.globalFile} projectFile={config.projectFile}
+        onChange={requestScopeSwitch} busy={busy} overridden={!sameConfigFile && Object.keys(config.project).length > 0}>
         {dirty && <span className="ext-dirty-pill">有未保存修改</span>}
-      </div>
+      </SettingsScope>
 
       {config.schema.description && (
         <p className="ext-section-desc">{config.schema.description}</p>
-      )}
-      {activeFile && (
-        <div className="ext-file-hint mono" title={activeFile}>
-          落盘路径：{activeFile}
-        </div>
       )}
 
       {groups.map((grp) => (
@@ -408,7 +385,7 @@ export function PluginConfigForm({
           <div className="ext-fields-grid">
             {grp.fields.map((field) => {
               const errMsg = fieldErrors[field.key];
-              const overridden = isScopeFieldOverridden(config, scope, field.key);
+              const overridden = Object.hasOwn(draft, field.key);
               const isFullWidth =
                 field.type === 'json' ||
                 field.type === 'string[]' ||
@@ -423,9 +400,18 @@ export function PluginConfigForm({
                       {field.required && <span className="ext-req">*</span>}
                       {field.secret && <span className="tagv" style={{ marginLeft: 6 }}>secret</span>}
                     </label>
-                    <span className={`ext-field-meta mono ${overridden ? 'is-set' : ''}`}>
-                      {overridden ? (scope === 'project' ? '项目覆盖' : '已配置') : '默认'}
-                    </span>
+                    {scope === 'project' && overridden ? (
+                      <button type="button" className="scope-field" disabled={busy}
+                        onClick={() => {
+                          const next = { ...draft };
+                          delete next[field.key];
+                          setDraft(next);
+                          setFieldErrors({});
+                          setSubmitError('');
+                        }}>改为继承全局</button>
+                    ) : <span className="ext-field-meta mono">
+                      {scope === 'project' ? '继承全局' : Object.hasOwn(config.project, field.key) ? '项目覆盖' : overridden ? '已配置' : '默认'}
+                    </span>}
                   </div>
                   {renderFieldInput(field)}
                   {field.description && <div className="ext-field-desc">{field.description}</div>}
@@ -443,7 +429,7 @@ export function PluginConfigForm({
         <button
           type="button"
           className="send-pill"
-          disabled={busy || !dirty}
+          disabled={busy || !dirty || !activeFile}
           onClick={() => void handleSave()}
         >
           <Icon name="check" className="ico-xs" />
@@ -461,10 +447,10 @@ export function PluginConfigForm({
         <button
           type="button"
           className="play-btn ext-danger-btn"
-          disabled={busy}
+          disabled={busy || !activeFile || !Object.keys(config[scope]).length}
           onClick={() => setConfirmReset(true)}
         >
-          恢复默认
+          {scope === 'project' ? '全部继承全局' : '恢复默认'}
         </button>
       </div>
 
@@ -497,7 +483,7 @@ export function PluginConfigForm({
                 取消
               </button>
               <button type="button" className="play-btn ext-danger-btn" onClick={() => void handleResetScope()}>
-                确认恢复默认
+                {scope === 'project' ? '确认继承全局' : '确认恢复默认'}
               </button>
             </div>
           </div>

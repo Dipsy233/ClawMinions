@@ -686,7 +686,7 @@ aside.session-rail {
   margin: 12px 0 16px;
 }
 
-.sheet pre span {
+.sheet pre > span {
   display: block;
   padding: 0 12px;
 }

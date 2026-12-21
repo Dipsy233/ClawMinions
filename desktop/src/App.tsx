@@ -36,7 +36,7 @@ import { useRunView } from './hooks/useRunView';
 import { useToast } from './hooks/useToast';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { playDmChime } from './lib/sound';
-import { useUserPreferences } from './lib/preferences';
+import { selectPreferenceProject, useUserPreferences } from './lib/preferences';
 import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
 import { actorLabel, collectTouchedFiles, memberStatusText, uiTerm } from './lib/format';
 import { DEMO_CREW } from './lib/demoData';
@@ -112,7 +112,7 @@ export function App() {
   const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
   const [seenDemoStepByRoom, setSeenDemoStepByRoom] = useState<Record<string, number>>({ dm: 3 });
 
-  const { preferences, updatePreferences, resetPreferences } = useUserPreferences();
+  const { preferences, updatePreferences } = useUserPreferences();
   const [bridgePhase, setBridgePhase] = useState<BridgePhase>(() =>
     tauriAvailable ? { kind: 'booting', stage: 'ipc' } : { kind: 'ready' },
   );
@@ -132,6 +132,8 @@ export function App() {
   const [lanError, setLanError] = useState('');
   const startupUpdateCheckedRef = useRef(false);
   const [workspacePath, setWorkspacePath] = useState('');
+  const settingsKey = `${activeWorkspaceKey}:${workspacePath}`;
+  React.useLayoutEffect(() => selectPreferenceProject(workspacePath), [workspacePath]);
   const [projectName, setProjectName] = useState('');
   const [globalModelsDir, setGlobalModelsDir] = useState('');
   const [projectModelsDir, setProjectModelsDir] = useState('');
@@ -330,6 +332,19 @@ export function App() {
     catch (err) { const message = err instanceof Error ? err.message : String(err); setLanError(message); throw err; }
     finally { setLanBusy(false); }
   }, [tauriAvailable]);
+
+  // Pairing originates on the phone. Keep the device list current while the dialog is visible,
+  // without interrupting desktop actions or applying an older snapshot over their result.
+  useEffect(() => {
+    if (!lanDialogOpen || !lanStatus?.enabled || lanBusy) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void transport.rpc<LanStatus>('getLanStatus', {}).then(status => {
+        if (!cancelled) setLanStatus(status);
+      }).catch(() => { /* Keep the last snapshot; manual refresh reports bridge errors. */ });
+    }, 3500);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [lanDialogOpen, lanStatus, lanBusy]);
 
   const refreshGitFiles = useCallback(async () => {
     if (!tauriAvailable) return;
@@ -779,7 +794,7 @@ export function App() {
         onCommands={() => setPalette('commands')}
         onPickWorkspace={() => void handlePickWorkspace()}
         onNewSession={() => void handleNewSession()}
-        onOpenLan={() => { setLanDialogOpen(true); void runLanRpc('getLanStatus').catch(() => {}); }}
+        onOpenLan={() => { setLanStatus(null); setLanDialogOpen(true); void runLanRpc('getLanStatus').catch(() => {}); }}
         onJumpToAsker={() => {
           setSessionsOpen(false);
           setRoom('dm');
@@ -1022,6 +1037,7 @@ export function App() {
         onRevokeClient={async clientId => { await runLanRpc('revokeLanClient', { clientId }); }} />
 
       {modal === 'models' && <Suspense fallback={<div className="toast" role="status">正在打开模型配置…</div>}><ModelConfigModal
+        key={settingsKey}
         open={modal === 'models'}
         profiles={profiles}
         loadingProfiles={tauriAvailable && !bridgeConnected && !bridgeError}
@@ -1037,6 +1053,7 @@ export function App() {
       /></Suspense>}
 
       {modal === 'resources' && <Suspense fallback={<div className="toast" role="status">正在打开扩展中心…</div>}><ExtensionsModal
+        key={settingsKey}
         open={modal === 'resources'}
         initialTab={extensionsTab}
         resources={resources}
@@ -1051,7 +1068,7 @@ export function App() {
 
       {modal === 'compact' && (
         <CompactModal
-          key={workspacePath}
+          key={settingsKey}
           onClose={() => setModal(null)}
           onSaved={showToast}
           members={view.order
@@ -1064,12 +1081,8 @@ export function App() {
       )}
       {modal === 'preferences' && (
         <PreferencesModal
-          preferences={preferences}
-          onUpdate={updatePreferences}
-          onReset={() => {
-            resetPreferences();
-            showToast('已恢复默认偏好设置');
-          }}
+          key={settingsKey}
+          workspace={workspacePath}
           onClose={() => setModal(null)}
         />
       )}
@@ -1089,12 +1102,11 @@ export function App() {
         />
       )}
       <Modals
+        key={`modals:${settingsKey}`}
         open={modal === 'compact' || modal === 'about' || modal === 'preferences' || modal === 'resources' ? null : modal}
         recentRuns={recentRuns}
         limits={limits}
         pluginCommands={pluginCommands}
-        soundEnabled={preferences.dmSoundEnabled}
-        onToggleSound={handleToggleSound}
         onClose={() => setModal(null)}
         onResumeRun={handleResumeRun}
         onDeleteRun={(runId, dir, sessionKey) => handleDeleteSession(workspacePath, runId, dir, sessionKey)}

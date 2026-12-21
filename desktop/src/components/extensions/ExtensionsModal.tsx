@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Dialog } from '../Dialog';
 import { Icon } from '../Icons';
 import { transport } from '../../lib/transport';
+import { useWorkspaceSession } from '../../hooks/WorkspaceSessionContext';
+import { ResourceScopeDialog, type ResourceTarget, type ToggleResource } from './ResourceScopeDialog';
 import { PluginListPane, type PluginSourceFilter, type PluginStatusFilter } from './PluginListPane';
 import { PluginDetailPane } from './PluginDetailPane';
 import { PluginScaffoldDialog } from './PluginScaffoldDialog';
@@ -24,7 +26,7 @@ export interface ExtensionsModalProps {
   tauriAvailable: boolean;
   onClose: () => void;
   onResourcesChange: (next: ResourceStatusSummary | null) => void;
-  onToggleResource: (kind: 'plugin' | 'mcp' | 'skill', id: string) => Promise<void>;
+  onToggleResource: ToggleResource;
   onReloadResources: () => Promise<void>;
   onRunPluginCommand: (name: string, args?: string) => Promise<{ output: string; notifications: string[] } | void>;
   onNotify: (msg: string, err?: boolean) => void;
@@ -46,6 +48,8 @@ export function ExtensionsModal({
   onRunPluginCommand,
   onNotify,
 }: ExtensionsModalProps) {
+  const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
+  const [toggleTarget, setToggleTarget] = useState<ResourceTarget>();
   const [tab, setTab] = useState<ExtensionsTab>(initialTab);
   const [selectedPluginId, setSelectedPluginId] = useState<string | null>(() => resources?.plugins?.[0]?.id ?? null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
@@ -102,7 +106,7 @@ export function ExtensionsModal({
       setConfigLoading(true);
       setConfigError('');
       try {
-        const res = await transport.getPluginConfig(pluginId);
+        const res = await transport.getPluginConfig(pluginId, activeWorkspaceKey);
         setConfigPayload(res);
       } catch (err) {
         setConfigPayload(null);
@@ -111,7 +115,7 @@ export function ExtensionsModal({
         setConfigLoading(false);
       }
     },
-    [tauriAvailable],
+    [tauriAvailable, activeWorkspaceKey],
   );
 
   useEffect(() => {
@@ -141,7 +145,7 @@ export function ExtensionsModal({
       return;
     }
     void transport
-      .getPluginConfig(selectedPlugin.id)
+      .getPluginConfig(selectedPlugin.id, activeWorkspaceKey)
       .then((res) => {
         if (active) setConfigPayload(res);
       })
@@ -157,7 +161,7 @@ export function ExtensionsModal({
     return () => {
       active = false;
     };
-  }, [open, tab, selectedPlugin?.id, selectedPlugin?.hasConfigSchema, tauriAvailable]);
+  }, [open, tab, selectedPlugin?.id, selectedPlugin?.hasConfigSchema, tauriAvailable, activeWorkspaceKey]);
 
   const headerContributions = useMemo(
     () => collectSlotContributions(resources, 'extensions-header'),
@@ -195,12 +199,8 @@ export function ExtensionsModal({
   };
 
   const handleToggle = async (kind: 'plugin' | 'mcp' | 'skill', id: string) => {
-    setBusy(true);
-    try {
-      await onToggleResource(kind, id);
-    } finally {
-      setBusy(false);
-    }
+    if (configDirty) return onNotify('请先保存或撤销插件配置修改', true);
+    setToggleTarget({ kind, id });
   };
 
   const handleReload = async () => {
@@ -227,7 +227,8 @@ export function ExtensionsModal({
     }
     setBusy(true);
     try {
-      const res = await transport.updatePluginConfig(pluginId, scope, values, options);
+      const res = await transport.updatePluginConfig(pluginId, scope, values, { ...options, workspaceKey: activeWorkspaceKey });
+      if (activeWorkspaceKeyRef.current !== activeWorkspaceKey) return;
       if (res.config) setConfigPayload(res.config);
       if (res.resources) onResourcesChange(res.resources);
       setConfigDirty(false);
@@ -248,7 +249,8 @@ export function ExtensionsModal({
     }
     setBusy(true);
     try {
-      const res = await transport.createPluginScaffold(options);
+      const res = await transport.createPluginScaffold(options, activeWorkspaceKey);
+      if (activeWorkspaceKeyRef.current !== activeWorkspaceKey) return;
       if (res.resources) onResourcesChange(res.resources);
       setScaffoldOpen(false);
       setTab('plugins');
@@ -309,7 +311,7 @@ export function ExtensionsModal({
               type="button"
               className="play-btn"
               disabled={busy}
-              onClick={() => setScaffoldOpen(true)}
+              onClick={() => configDirty ? onNotify('请先保存或撤销插件配置修改', true) : setScaffoldOpen(true)}
             >
               <Icon name="plus" className="ico-xs" />
               <span>新建插件</span>
@@ -318,7 +320,7 @@ export function ExtensionsModal({
           <button
             type="button"
             className="icon-btn"
-            disabled={busy}
+            disabled={busy || configDirty}
             onClick={() => void handleReload()}
           >
             <Icon name="refresh" />
@@ -410,6 +412,7 @@ export function ExtensionsModal({
         </div>
       </Dialog>
 
+      {toggleTarget && <ResourceScopeDialog target={toggleTarget} onClose={() => setToggleTarget(undefined)} onToggle={onToggleResource} />}
       {scaffoldOpen && (
         <PluginScaffoldDialog
           busy={busy}

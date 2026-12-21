@@ -1,0 +1,36 @@
+/* The whole composer, including the answer card, already has a :focus-within ring. */
+.inbar textarea:focus-visible { outline: none; }
+
+.composer-recipient-row > span { white-space: nowrap; }
+.composer-recipient-row .composer-recipient { min-width: 0; max-width: 65%; }
+.composer-recipient-row .composer-target-lock { overflow: hidden; text-overflow: ellipsis; }
+.composer-recipient .recipient-count {
+  flex: none;
+  padding-inline: 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+}
+.composer-recipient .recipient-warning { color: var(--o); }
+.recipient-check {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  border: 1px solid var(--dim);
+  border-radius: 5px;
+}
+.mention-item[aria-selected="true"] .recipient-check {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.mention-item .mention-label, .mention-item .cmd-desc {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.recipient-help { color: var(--mute); }
+.recipient-help strong { color: var(--accent); margin-right: 10px; }

@@ -73,8 +73,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     if (typeof item.lastError === 'string') m.lastError = item.lastError;
     if (typeof item.standby === 'boolean') m.standby = item.standby;
 
-    const caps = parseCapabilityGrants(item.capabilities);
-    if (caps.length) m.capabilities = caps;
+    if (Array.isArray(item.capabilities)) m.capabilities = parseCapabilityGrants(item.capabilities);
     if (item.writablePaths !== undefined) m.writablePaths = strList(item.writablePaths);
     if (item.contacts !== undefined) m.contacts = strList(item.contacts);
 

@@ -6,6 +6,7 @@ import { RunsModalBody } from './modals/RunsModalBody';
 import { HelpModalBody } from './modals/HelpModalBody';
 import type {
   LimitsConfig,
+  SettingsScopeId,
   ModalKind,
   PluginCommandInfo,
   RecentRunSummary,
@@ -20,12 +21,10 @@ export interface ModalsProps {
   recentRuns: RecentRunSummary[];
   limits: LimitsConfig;
   pluginCommands: PluginCommandInfo[];
-  soundEnabled: boolean;
-  onToggleSound: () => void;
   onClose: () => void;
   onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   onDeleteRun?: (runId: string, directory?: string, sessionKey?: string) => Promise<void>;
-  onUpdateLimits: (patch: LimitsConfig, persist: boolean) => Promise<void>;
+  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean) => Promise<void>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
 }
 
@@ -34,8 +33,6 @@ export function Modals({
   recentRuns,
   limits,
   pluginCommands,
-  soundEnabled,
-  onToggleSound,
   onClose,
   onResumeRun,
   onDeleteRun,
@@ -95,12 +92,10 @@ export function Modals({
           {open === 'budget' && (
             <BudgetModalBody
               limits={limits}
-              soundEnabled={soundEnabled}
               busy={busy}
               setBusy={setBusy}
               setError={setError}
               onDirtyChange={setBudgetDirty}
-              onToggleSound={onToggleSound}
               onUpdateLimits={onUpdateLimits}
               onSaved={onClose}
             />

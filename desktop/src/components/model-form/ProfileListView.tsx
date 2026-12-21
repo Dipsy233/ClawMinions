@@ -2,7 +2,8 @@ import React from 'react';
 import { Icon } from '../Icons';
 import { transport } from '../../lib/transport';
 import { protocolBadgeLabel } from './draft';
-import type { ModelProfileInfo } from '../../types/bridge';
+import { SettingsScope } from '../SettingsScope';
+import type { ModelProfileInfo, ModelSettings, SettingsScopeId } from '../../types/bridge';
 
 export function hasSavedProfiles(profiles: ModelProfileInfo[]): boolean {
   return profiles.length > 0;
@@ -17,6 +18,9 @@ export function hasSavedProfiles(profiles: ModelProfileInfo[]): boolean {
  */
 export interface ProfileListViewProps {
   profiles: ModelProfileInfo[];
+  settings?: ModelSettings;
+  scope: SettingsScopeId;
+  onChangeScope: (next: SettingsScopeId) => void;
   loading?: boolean;
   globalModelsDir: string;
   projectModelsDir: string;
@@ -25,21 +29,27 @@ export interface ProfileListViewProps {
   onToggleSyncAllModels?: (next: boolean) => void;
   busy: boolean;
   confirmDeleteId: string | null;
-  onSwitchProfile: (id: string) => Promise<void>;
+  onSwitchProfile: (id: string, scope: SettingsScopeId | 'inherit') => Promise<void>;
   onEditProfile: (profile: ModelProfileInfo, asCopy?: boolean) => void;
-  onDeleteProfile: (id: string) => Promise<void>;
+  onDeleteProfile: (profile: ModelProfileInfo) => Promise<void>;
   onConfirmDelete: (id: string | null) => void;
   onCreate: () => void;
 }
 
 export function ProfileListView({
-  profiles, loading = false, globalModelsDir, projectModelsDir, tauriAvailable,
+  profiles, settings, scope, onChangeScope, loading = false, globalModelsDir, projectModelsDir, tauriAvailable,
   syncAllModels = true, onToggleSyncAllModels,
   busy, confirmDeleteId, onSwitchProfile, onEditProfile, onDeleteProfile,
   onConfirmDelete, onCreate,
 }: ProfileListViewProps) {
   return (
       <div className="modal-body model-mgr-body">
+        {settings && <SettingsScope scope={scope} globalFile={settings.globalFile} projectFile={settings.projectFile}
+          busy={busy} onChange={onChangeScope} overridden={Boolean(settings.project)}
+          detail={`模型选择 · ${settings.project ? `当前项目 ${settings.project}` : '继承全局'}（全局 ${settings.global || '默认'}）。同名文件优先加载项目版。`}>
+          {scope === 'project' && <button className="play-btn" disabled={busy || !settings.project}
+            onClick={() => void onSwitchProfile('', 'inherit')}>继承全局选择</button>}
+        </SettingsScope>}
         <div className="dir-banner">
           <div className="dir-banner-head">
             <div className="dir-item">
@@ -112,7 +122,10 @@ export function ProfileListView({
                   return firstCfg.baseUrl;
                 }
               })();
-              const isDeleting = confirmDeleteId === p.id;
+              const isDeleting = confirmDeleteId === `${p.source}:${p.id}`;
+              const shadowsGlobal = p.source === 'project' && settings?.globalIds.includes(p.id);
+              const projectOnly = p.source === 'project' && !shadowsGlobal;
+              const selected = settings?.[scope] === p.id;
 
               return (
                 <div key={`${p.source}-${p.id}`} className={`pcard ${p.active ? 'active' : ''}`}>
@@ -160,20 +173,24 @@ export function ProfileListView({
                     })}
                   </div>
 
+                  {isDeleting && <div className="compact-note" role="alert">
+                    将删除 {p.filePath}。{shadowsGlobal ? '之后将使用同名全局文件。' : '此操作无法撤销。'}
+                    <button className="play-btn" disabled={busy} onClick={() => onConfirmDelete(null)}>取消</button>
+                  </div>}
                   <div className="pcard-actions">
-                    {!p.active ? (
+                    {!selected ? (
                       <button
                         type="button"
                         className="send-pill"
                         style={{ padding: '4px 11px', fontSize: 12 }}
-                        disabled={busy}
-                        onClick={() => void onSwitchProfile(p.id)}
+                        disabled={busy || !settings || (scope === 'global' && projectOnly)}
+                        onClick={() => void onSwitchProfile(p.id, scope)}
                       >
-                        启用此配置
+                        {scope === 'project' ? '项目启用' : projectOnly ? '仅项目可用' : '全局启用'}
                       </button>
                     ) : (
                       <span className="y mono" style={{ fontSize: 11.5 }}>
-                        当前会话生效中
+                        {scope === 'project' ? '项目已选' : '全局已选'}
                       </span>
                     )}
 
@@ -205,19 +222,19 @@ export function ProfileListView({
                             type="button"
                             className="stop-pill"
                             disabled={busy}
-                            onClick={() => void onDeleteProfile(p.id)}
+                            onClick={() => void onDeleteProfile(p)}
                           >
-                            确认删除
+                            确认删除{p.source === 'project' ? '项目' : '全局'}文件
                           </button>
                         ) : (
                           <button
                             type="button"
                             className="icon-btn"
                             disabled={busy}
-                            onClick={() => onConfirmDelete(p.id)}
+                            onClick={() => onConfirmDelete(`${p.source}:${p.id}`)}
                             title="删除配置文件"
                           >
-                            <Icon name="trash" />
+                            <Icon name="trash" />{shadowsGlobal && '移除项目覆盖'}
                           </button>
                         )}
                       </>

@@ -1,0 +1,20 @@
+.settings-scope {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: var(--accent-soft);
+  font-size: 12px;
+}
+.scope-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.scope-controls > strong { margin-right: 4px; }
+.scope-controls > .grow { flex: 1; }
+.scope-controls .play-btn[aria-pressed=true] { border-color: var(--accent); color: var(--accent); }
+.scope-target, .scope-source { overflow-wrap: anywhere; line-height: 1.4; }
+.scope-target { opacity: .8; font-size: 11px; user-select: text; }
+.scope-field { font-size: 11px; margin-inline-start: 6px; color: var(--accent); font-weight: normal; }
+button.scope-field { padding: 2px 4px; text-decoration: underline; text-underline-offset: 3px; }
+.model-form-body .settings-scope { margin-bottom: 12px; }

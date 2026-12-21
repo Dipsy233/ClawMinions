@@ -614,7 +614,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
               <span>定位关联消息</span>
             </button>
           </div>
-          <DiffViewer key={`${demoPath}-${demoStep}-${demoOpted}`} lines={lines} />
+          <DiffViewer key={`${demoPath}-${demoStep}-${demoOpted}`} path={demoPath} lines={lines} />
         </div>
       );
     }

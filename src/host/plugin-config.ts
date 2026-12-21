@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { isRecord, readJsonOptional, writeFileAtomic } from '../config/index.js';
+import { isRecord, readJsonOptional, settingsTargetDir, writeFileAtomic } from '../config/index.js';
 import type {
   PluginConfigField,
   PluginConfigPayload,
@@ -295,18 +295,19 @@ export async function savePluginConfigLayer(options: {
   if (scope !== 'global' && scope !== 'project') {
     throw new Error(`Invalid plugin config scope "${String(scope)}". Expected "global" or "project".`);
   }
-  const targetDir = scope === 'global' ? globalDir : projectDir;
+  const targetDir = globalDir && projectDir ? settingsTargetDir({ globalDir, projectDir }, scope)
+    : scope === 'global' ? globalDir : projectDir;
   if (!targetDir) {
     throw new Error(`Plugin configuration requires directory mode (${scope} directory unavailable)`);
   }
   const filePath = getPluginConfigFilePath(targetDir, pluginId);
 
   if (reset) {
-    await rm(filePath, { force: true }).catch(() => {});
+    await rm(filePath, { force: true });
   } else {
     const validated = validatePluginConfigValues(schema, values, { partial: true });
     if (Object.keys(validated).length === 0) {
-      await rm(filePath, { force: true }).catch(() => {});
+      await rm(filePath, { force: true });
     } else {
       await writeFileAtomic(filePath, `${JSON.stringify(validated, null, 2)}\n`);
     }

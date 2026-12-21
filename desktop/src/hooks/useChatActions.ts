@@ -10,6 +10,7 @@ import type {
   AttachmentRef,
   DrawerTab,
   LimitsConfig,
+  SettingsScopeId,
   ModalKind,
   PluginCommandInfo,
   RecentRunSummary,
@@ -159,7 +160,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleSubmitLiveInput = useCallback(
-    async (text: string, targetId?: string, attachments?: AttachmentRef[]) => {
+    async (text: string, targetIds?: string[], attachments?: AttachmentRef[]) => {
       try {
         bridgeSession.current.assertReady();
         setTaskError('');
@@ -169,6 +170,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
         const targetWorkspaceKey = activeWorkspaceKeyRef.current || undefined;
         const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
         const effectiveText = text.trim() || (cleanAttachments ? '请查看附件图片。' : '');
+        const target = targetIds && targetIds.length > 1 ? targetIds : targetIds?.[0];
         if (currentView.status === 'idle' || !targetRunId) {
           const loadSeq = ++snapshotLoadSeqRef.current;
           const res = await transport.startGoal(effectiveText, {
@@ -181,18 +183,18 @@ export function useChatActions(opts: UseChatActionsOptions) {
             await hydrateFreshRun(createdId, loadSeq, res?.sessionKey, res?.workspaceKey);
           }
         } else if (currentView.status === 'running') {
-          await transport.sendFromUser(effectiveText, targetId, targetRunId, {
+          await transport.sendFromUser(effectiveText, target, targetRunId, {
             sessionKey: targetSessionKey,
             workspaceKey: targetWorkspaceKey,
             ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
           });
         } else {
           await transport.continueRun(effectiveText, {
-            targetId,
+            ...(Array.isArray(target) ? { targetIds: target } : { targetId: target }),
             runId: targetRunId,
             sessionKey: targetSessionKey,
             workspaceKey: targetWorkspaceKey,
-            ...(targetId ? { onlyTarget: true } : {}),
+            ...(target ? { onlyTarget: true } : {}),
             ...(cleanAttachments ? { attachments: cleanAttachments } : {}),
           });
         }
@@ -341,21 +343,24 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleSwitchProfile = useCallback(
-    async (id: string) => {
+    async (id: string, scope?: SettingsScopeId | 'inherit') => {
+      const workspaceKey = activeWorkspaceKeyRef.current;
       try {
         const updated = await transport.switchModelProfile(id, {
+          workspaceKey, scope,
           syncAllModels: syncAllModelsOnProfileSwitch,
         });
-        showToast(`已切换模型方案：${updated.name}`);
+        if (workspaceKey !== activeWorkspaceKeyRef.current) return;
+        showToast(`已更新模型选择，当前生效：${updated?.name ?? '默认'}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [showToast, syncAllModelsOnProfileSwitch],
+    [activeWorkspaceKeyRef, showToast, syncAllModelsOnProfileSwitch],
   );
 
   const handleUpdateLimits = useCallback(
-    async (patch: LimitsConfig, persist: boolean) => {
+    async (patch: LimitsConfig, persist: boolean, scope?: SettingsScopeId, reset?: boolean) => {
       if (!tauriAvailable) {
         setLimits((prev) => ({
           ...prev,
@@ -365,27 +370,33 @@ export function useChatActions(opts: UseChatActionsOptions) {
         return;
       }
       try {
-        const next = await transport.updateLimitsConfig(patch, persist);
+        const workspaceKey = activeWorkspaceKeyRef.current;
+        const next = await transport.updateLimitsConfig(patch, persist, { workspaceKey, scope, reset });
+        if (workspaceKey !== activeWorkspaceKeyRef.current) return;
         setLimits(next);
         showToast(persist ? '运行与请求重试设置已保存至 limits.json' : '运行与请求重试设置已在当前会话生效');
       } catch (err) {
+        if (scope) throw err;
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [setLimits, showToast, tauriAvailable],
+    [activeWorkspaceKeyRef, setLimits, showToast, tauriAvailable],
   );
 
   const handleToggleResource = useCallback(
-    async (kind: 'plugin' | 'mcp' | 'skill', id: string) => {
+    async (kind: 'plugin' | 'mcp' | 'skill', id: string, enabled?: boolean, scope?: SettingsScopeId | 'inherit') => {
       try {
-        const res = await transport.toggleResource(kind, id);
+        const workspaceKey = activeWorkspaceKeyRef.current;
+        const res = await transport.toggleResource(kind, id, enabled, { workspaceKey, scope });
+        if (workspaceKey !== activeWorkspaceKeyRef.current) return;
         if (res.resources) setResources(res.resources);
-        showToast(`${id} 已${res.enabled ? '启用' : '禁用'}`);
+        showToast(`${id} 当前${res.enabled ? '启用' : '禁用'}`);
       } catch (err) {
+        if (scope) throw err;
         showToast(err instanceof Error ? err.message : String(err), true);
       }
     },
-    [setResources, showToast],
+    [activeWorkspaceKeyRef, setResources, showToast],
   );
 
   const handleReloadResources = useCallback(async () => {

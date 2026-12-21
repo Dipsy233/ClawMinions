@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
+import { writeFileAtomic } from './paths.js';
 import { join, resolve } from 'node:path';
 import { parseJsonc } from '../shared/jsonc.js';
 import { parseLimitsConfig, RUNTIME_EXEC_KEYS } from './schema.js';
@@ -61,7 +62,11 @@ export async function loadLimitsFile(filePath: string): Promise<ClawLimitsConfig
 }
 
 export function mergeLimitsConfigs(layers: ReadonlyArray<ClawLimitsConfig | undefined>): ClawLimitsConfig {
-  const merged: ClawLimitsConfig = { ...DEFAULT_LIMITS_TEMPLATE, limits: { ...DEFAULT_LIMITS_TEMPLATE.limits } };
+  return mergeLayers([DEFAULT_LIMITS_TEMPLATE, ...layers]);
+}
+
+function mergeLayers(layers: ReadonlyArray<ClawLimitsConfig | undefined>): ClawLimitsConfig {
+  const merged: ClawLimitsConfig = {};
   for (const layer of layers) {
     if (!layer) continue;
     if (layer.limits) {
@@ -78,6 +83,14 @@ export function mergeLimitsConfigs(layers: ReadonlyArray<ClawLimitsConfig | unde
     if (layer.snapshotExclude !== undefined) merged.snapshotExclude = [...layer.snapshotExclude];
   }
   return merged;
+}
+
+export async function loadLimitsSettings({ globalDir, projectDir }: { globalDir: string; projectDir: string }) {
+  const globalFile = join(globalDir, 'limits.json');
+  const projectFile = join(projectDir, 'limits.json');
+  const global = mergeLimitsConfigs([existsSync(globalFile) ? await loadLimitsFile(globalFile) : undefined]);
+  const project = projectFile !== globalFile && existsSync(projectFile) ? await loadLimitsFile(projectFile) : {};
+  return { globalFile, projectFile, global, project };
 }
 
 export async function loadMergedLimits(options: {
@@ -108,14 +121,15 @@ export async function loadMergedLimits(options: {
   };
 }
 
-export async function saveLimitsPatch(filePath: string, patch: ClawLimitsConfig): Promise<ClawLimitsConfig> {
-  let existing: ClawLimitsConfig | undefined;
-  if (existsSync(filePath)) {
-    existing = await loadLimitsFile(filePath).catch(() => undefined);
+/** Merge only the target layer. Persisting defaults here would pin unrelated project settings. */
+export async function saveLimitsPatch(filePath: string, patch: ClawLimitsConfig, reset = false): Promise<ClawLimitsConfig> {
+  if (reset) {
+    await rm(filePath, { force: true });
+    return {};
   }
-  const updated = mergeLimitsConfigs([existing, patch]);
-  await mkdir(resolve(filePath, '..'), { recursive: true });
-  await writeFile(filePath, `${JSON.stringify(updated, null, 2)}\n`, 'utf8');
+  const existing = existsSync(filePath) ? await loadLimitsFile(filePath) : undefined;
+  const updated = mergeLayers([existing, parseLimitsConfig(patch)]);
+  await writeFileAtomic(filePath, `${JSON.stringify(updated, null, 2)}\n`);
   return updated;
 }
 

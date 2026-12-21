@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { settingsTargetDir } from '../config/index.js';
 import { assertSafePluginId } from './plugin-config.js';
 import type {
   CreatePluginScaffoldOptions,
@@ -301,7 +302,9 @@ export async function createPluginScaffold(
   if (!VALID_TEMPLATES.has(template)) {
     throw new Error(`Invalid plugin template "${String(template)}". Expected minimal, tool-command, personalize, or model-hook.`);
   }
-  const baseDir = scope === 'global' ? dirs.globalDir : dirs.projectDir;
+  const { globalDir, projectDir } = dirs;
+  const baseDir = globalDir && projectDir ? settingsTargetDir({ globalDir, projectDir }, scope)
+    : scope === 'global' ? globalDir : projectDir;
   if (!baseDir) {
     throw new Error(`Cannot create ${scope} plugin: target directory unavailable`);
   }

@@ -1,0 +1,144 @@
+import { test, expect, type Page } from '@playwright/test';
+import { mockBridge, activateMockRun, emitFrame, calls } from './mockBridge';
+
+const runId = 'qa-original-run';
+const state = {
+  runId, rootId: 'root', goal: '离线验收任务', status: 'stopped', minions: [
+    { id: 'root', name: '领队甲', status: 'idle', parentId: null },
+    { id: 'alice', name: '成员甲', status: 'idle', parentId: 'root' },
+    { id: 'bob', name: '成员乙', status: 'idle', parentId: 'root' },
+  ],
+};
+
+async function openRoom(page: Page) {
+  await mockBridge(page);
+  await page.goto('/');
+  await activateMockRun(page);
+  await emitFrame(page, { type: 'state', state });
+  await expect(page.getByTitle('团队群聊', { exact: true })).toBeVisible();
+  const menu = page.getByRole('listbox', { name: '选择发送对象' });
+  const member = (label: string) => menu.getByRole('option').filter({ hasText: label });
+  return {
+    menu, member, input: page.getByRole('textbox', { name: '输入消息', exact: true }),
+    picker: page.locator('.composer-recipient'), send: page.locator('#reply .send-pill'),
+  };
+}
+
+const sends = async (page: Page) => (await calls(page)).filter(c => ['continueRun', 'sendFromUser'].includes(c.method));
+
+test('right clicks toggle in place; one resume routes the restored draft to exactly the selected members', async ({ page }) => {
+  const { menu, member, input, picker, send } = await openRoom(page);
+  await input.focus();
+  await expect(input).toHaveCSS('outline-style', 'none');
+  await expect(page.locator('.inbar:focus-within')).toBeVisible();
+  await input.fill('检查草稿');
+  await picker.click();
+  await expect(menu).toHaveAttribute('aria-multiselectable', 'true');
+  await expect(page.getByText('左键单选 · 右键多选')).toBeVisible();
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(1);
+  for (const label of ['成员甲', '成员乙']) {
+    await member(label).click({ button: 'right' });
+    await expect(member(label)).toHaveAttribute('aria-selected', 'true');
+  }
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(3);
+  await menu.getByRole('option').first().click({ button: 'right' });
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await page.getByTitle('团队群聊', { exact: true }).click();
+  await expect(input).toHaveValue('');
+  await page.getByTitle('我的消息', { exact: true }).click();
+  await expect(input).toHaveValue('检查草稿');
+  await expect(picker).toContainText('成员甲、成员乙');
+  await send.click();
+  await expect(input).toHaveValue('');
+  await expect(picker).not.toContainText('成员甲');
+  const sent = await sends(page);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ method: 'continueRun', params: { runId, onlyTarget: true, targetIds: ['alice', 'bob'], followUp: '检查草稿' } });
+  expect(sent[0].params).not.toHaveProperty('targetId');
+});
+
+test('live batch send retains recipients, attachments and text after RPC rejection', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({ resetDirectedTargetAfterSend: false })));
+  const { member, input, picker, send } = await openRoom(page);
+  await emitFrame(page, { type: 'event', event: { type: 'runtime.start', runId, minionId: 'root', data: {} } });
+  const id = `${'a'.repeat(64)}.png`;
+  const image = { kind: 'staged', id, uri: `attachment://${id}`, name: 'test.png', mime: 'image/png', bytes: 42 };
+  await page.evaluate(image => {
+    const qa = (window as any).__qa;
+    qa.rpcResults['attachment.stagePath'] = image;
+    qa.pickedFolder = 'C:/qa-workspace/test.png';
+    qa.rejectMethod = 'sendFromUser';
+  }, image);
+  await page.getByRole('button', { name: '添加图片附件' }).click();
+  await expect(page.locator('.composer-att-chip')).toBeVisible();
+  await picker.click();
+  await member('成员乙').click({ button: 'right' });
+  await input.fill('@alice 这段文字不应覆盖手选收件人');
+  await send.click();
+  await expect(page.getByText('QA请求被拒绝')).toBeVisible();
+  await expect(input).toHaveValue('@alice 这段文字不应覆盖手选收件人');
+  await expect(picker).toContainText('2 人');
+  await expect(page.locator('.composer-att-chip')).toBeVisible();
+  await page.evaluate(() => { delete (window as any).__qa.rejectMethod; });
+  await send.click();
+  await expect(input).toHaveValue('');
+  await expect(page.locator('.composer-att-chip')).toHaveCount(0);
+  await expect(picker).toContainText('2 人');
+  await page.getByRole('button', { name: '恢复默认发送对象' }).click();
+  await expect(picker).not.toContainText('成员乙');
+  const sent = await sends(page);
+  expect(sent).toHaveLength(2);
+  expect(sent[0]).toEqual(sent[1]);
+  expect(sent[1]).toMatchObject({ method: 'sendFromUser', params: { runId, targetIds: ['root', 'bob'], content: '@alice 这段文字不应覆盖手选收件人', attachments: [image] } });
+  expect(sent[1].params).not.toHaveProperty('targetId');
+});
+
+test('keyboard multi-select, empty list, retired member and left-click replacement', async ({ page }) => {
+  const { menu, member, input, picker, send } = await openRoom(page);
+  await input.fill('不可静默改投');
+  await picker.focus();
+  await picker.press('Enter');
+  await expect(input).toBeFocused();
+  await input.press('Space');
+  await expect(send).toBeDisabled();
+  await expect(picker).toContainText('请选择收件人');
+  for (const label of ['成员甲', '成员乙']) {
+    await input.press('ArrowDown');
+    await input.press('Space');
+    await expect(member(label)).toHaveAttribute('aria-selected', 'true');
+  }
+  await input.press('Escape');
+  await expect(send).toBeEnabled();
+  await emitFrame(page, { type: 'state', state: { ...state, minions: state.minions.map(m => m.id === 'alice' ? { ...m, status: 'retired' } : m) } });
+  await expect(picker).toContainText('成员已离开，请重选');
+  await expect(send).toBeDisabled();
+  await input.press('Enter');
+  expect(await sends(page)).toHaveLength(0);
+  await picker.click();
+  await member('成员乙').click();
+  await expect(menu).toBeHidden();
+  await send.click();
+  await expect(input).toHaveValue('');
+  const sent = await sends(page);
+  expect(sent).toHaveLength(1);
+  expect(sent[0].params).toMatchObject({ targetId: 'bob', followUp: '不可静默改投' });
+  expect(sent[0].params).not.toHaveProperty('targetIds');
+});
+
+test('@ completion can add a recipient and quoting a sender switches back to single selection', async ({ page }) => {
+  const { menu, member, input, picker } = await openRoom(page);
+  await input.fill('检查 @bo');
+  await member('成员乙').click({ button: 'right' });
+  await expect(input).toHaveValue('检查 ');
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
+  await input.press('Escape');
+  await emitFrame(page, { type: 'event', event: { type: 'user.notify', runId, minionId: 'alice', data: { message: '来自甲的消息' } } });
+  await expect(picker).toContainText('2 人');
+  await page.locator('.chat-bubble').filter({ hasText: '来自甲的消息' }).hover();
+  await page.getByRole('button', { name: '引用回复 @成员甲' }).click();
+  await expect(picker).toContainText('成员甲');
+  await expect(picker).not.toContainText('成员乙');
+  await expect(input).toHaveValue('检查 ');
+});

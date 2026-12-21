@@ -2,6 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import type { MessageFilter } from '../../lib/chatModel';
 import type { Conversation } from './types';
+import { TeamSidebar } from './TeamSidebar';
 
 export interface RoomShellProps {
   data: Conversation;
@@ -20,10 +21,7 @@ export interface RoomShellProps {
   onToggleTraces: () => void;
   systemEnabled: boolean;
   onToggleSystem: () => void;
-  profileExpanded: boolean;
-  onToggleProfile: () => void;
-  overviewExpanded: boolean;
-  onToggleOverview: () => void;
+  activeRoom: string;
   typeFilter: MessageFilter;
   onTypeFilter: (value: MessageFilter) => void;
   teamMemberFilter: string;
@@ -48,28 +46,17 @@ export interface RoomShellProps {
   canReturnFromJump: boolean;
 }
 
-const labels: Record<string, string> = {
-  running: '执行',
-  retry: '重试',
-  waiting: '等待',
-  queued: '排队',
-  idle: '休眠',
-  done: '完成',
-  failed: '失败',
-  retired: '已离开',
-};
-
 export function RoomShell(props: RoomShellProps) {
   const {
     data, inbox, group, status, hasActivity, disconnected,
     searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
-    tracesEnabled, onToggleTraces, systemEnabled, onToggleSystem, profileExpanded, onToggleProfile, overviewExpanded, onToggleOverview,
+    tracesEnabled, onToggleTraces, systemEnabled, onToggleSystem, activeRoom,
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter,
     pairFilter, pairFilterLabel, onClearPairFilter,
     onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
     start, end, onLoadOlder, onLoadNewer, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
   } = props;
-  const { members, milestones, name, profile, pending, answering } = data;
+  const { members, milestones, name, pending, answering } = data;
   const filtered = members.find((m) => m.id === teamMemberFilter);
   const content = useRef<HTMLDivElement>(null);
   const searching = Boolean(searchQuery.trim());
@@ -113,12 +100,6 @@ export function RoomShell(props: RoomShellProps) {
 
   const [dismissedAttentionKeys, setDismissedAttentionKeys] = useState<Set<string>>(() => new Set());
   const [attentionInView, setAttentionInView] = useState(false);
-  const active = members.filter((m) => !m.retired);
-  const counts = active.reduce<Record<string, number>>((sum, m) => {
-    const label = labels[m.state] ?? m.state;
-    sum[label] = (sum[label] ?? 0) + 1;
-    return sum;
-  }, {});
   const attentionKey = data.attentionEntryKey;
   const attentionDismissible = data.attentionDismissible ?? !pending;
   const isAttentionDismissed = Boolean(attentionKey && attentionDismissible && dismissedAttentionKeys.has(attentionKey));
@@ -195,8 +176,9 @@ export function RoomShell(props: RoomShellProps) {
         </div>
         <div className="pane-head-actions">
           {data.headerActions}
-          {members.length > 1 && <button className={`pane-tool-btn ${overviewExpanded ? 'on' : ''}`} aria-expanded={overviewExpanded} title="团队概览" onClick={onToggleOverview}><Icon name="group" /><span>团队</span></button>}
-          {profile && <button type="button" className={`pane-tool-btn ${profileExpanded ? 'on' : ''}`} title="成员资料" aria-expanded={profileExpanded} onClick={onToggleProfile}><Icon name="user" /><span>资料</span></button>}
+          {members.length > 0 && (
+            <TeamSidebar members={members} activeRoom={activeRoom} disconnected={disconnected} onSelectRoom={onSelectRoom} />
+          )}
           {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
           <button type="button" className={`pane-tool-btn ${!systemEnabled ? 'on' : ''}`} title={systemEnabled ? '屏蔽错误与警告' : '显示错误与警告'} aria-pressed={!systemEnabled} onClick={onToggleSystem}><Icon name={systemEnabled ? 'volume' : 'volumeOff'} /><span>{systemEnabled ? '警告' : '已屏蔽'}</span></button>
           <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => (searchOpen ? onCloseSearch() : onOpenSearch())}><Icon name="search" /></button>
@@ -220,63 +202,6 @@ export function RoomShell(props: RoomShellProps) {
           {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看交付</button>}
         </div>
       )}
-
-      {overviewExpanded && members.length > 1 && (
-        <div className="team-overview" aria-label="团队运行概览">
-          <div className="overview-summary">
-            <strong>{active.length} 位成员</strong>
-            <span>
-              {disconnected
-                ? '连接已断开，以下是最后收到的状态'
-                : Object.entries(counts).map(([label, count]) => `${count} ${label}`).join(' · ')}
-            </span>
-          </div>
-          <div className="overview-members" role="tree" aria-label="团队成员树">
-            {members.map((m) => {
-              const depth = m.depth ?? 0;
-              const sleepTag = m.zeroTokSleeping ? '0 tok 休眠' : (labels[m.state] ?? m.state);
-              const activityLine = m.waitProgress
-                ? m.waitProgress
-                : m.zeroTokSleeping
-                  ? '0 tok 休眠 · 收到新消息自动唤醒'
-                  : m.state === 'idle'
-                    ? '已休眠 · 收到新消息后自动唤醒'
-                    : m.activity;
-              return (
-                <button
-                  key={m.id}
-                  className={m.retired ? 'gone' : ''}
-                  style={depth > 0 ? { paddingLeft: `${12 + Math.min(depth, 3) * 14}px` } : undefined}
-                  onClick={() => onSelectRoom(m.room)}
-                  role="treeitem"
-                  aria-level={depth + 1}
-                  aria-label={`${m.name} · ${sleepTag}`}
-                >
-                  <strong>
-                    {depth > 0 && <span className="overview-tree-branch" aria-hidden="true">└</span>}
-                    <span className="overview-avatar" aria-hidden="true">{m.name.trim().slice(0, 1) || '?'}</span>
-                    <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />
-                    {m.name}
-                    {m.roleBadge && <span className="chat-role-badge">{m.roleBadge}</span>}
-                    <small>{sleepTag}</small>
-                  </strong>
-                  <span title={activityLine}>
-                    {m.parentName && depth > 0 ? `上级 ${m.parentName} · ` : ''}
-                    {activityLine}
-                  </span>
-                  {m.lastAt && (
-                    <time title={new Date(m.lastAt).toLocaleString()}>
-                      最近活动 {new Date(m.lastAt).toLocaleTimeString('zh-CN', { hour12: false })}
-                    </time>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {profileExpanded && <div className="profile-detail">{profile}</div>}
 
       {group && members.length > 0 && (
         <div className="team-members-strip" aria-label="按成员筛选消息">

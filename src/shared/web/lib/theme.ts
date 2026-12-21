@@ -106,9 +106,9 @@ export function saveAppearance(appearance: Appearance): void {
 }
 
 /** Install once at the composition root; hidden windows spend no work on decorative motion. */
-export function watchDisplayPreferences(): () => void {
+export function watchDisplayPreferences(getAppearance = readStoredAppearance): () => void {
   const scheme = matchMedia('(prefers-color-scheme: light)');
-  const updateScheme = () => applyAppearance(readStoredAppearance());
+  const updateScheme = () => applyAppearance(getAppearance());
   const updateVisibility = () => { document.documentElement.dataset.background = String(document.hidden); };
   scheme.addEventListener('change', updateScheme);
   document.addEventListener('visibilitychange', updateVisibility);

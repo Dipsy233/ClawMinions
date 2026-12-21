@@ -1,5 +1,6 @@
 import React from 'react';
 import { Icon } from '../Icons';
+import { SettingsScope } from '../SettingsScope';
 import { ComboboxInput, DropdownSelect } from '../FormSelects';
 import {
   ALIAS_SUGGESTIONS,
@@ -27,6 +28,9 @@ import type { FetchedRemoteModel } from '../../types/bridge';
  */
 export interface ProfileFormViewProps {
   draft: ProfileFormDraft;
+  globalModelsDir: string;
+  projectModelsDir: string;
+  projectOverride: boolean;
   setDraft: React.Dispatch<React.SetStateAction<ProfileFormDraft>>;
   formError: string;
   busy: boolean;
@@ -80,6 +84,11 @@ export function ProfileFormView(props: ProfileFormViewProps) {
         {fetchError && <div className="form-err" role="alert">{fetchError}</div>}
         {connectionResult && <div className="compact-note" role="status">{connectionResult}</div>}
 
+        <SettingsScope scope={draft.scope} globalFile={props.globalModelsDir} projectFile={props.projectModelsDir}
+          busy={busy} onChange={scope => setDraft(prev => ({ ...prev, scope }))} overridden={props.projectOverride}
+          detail={`${props.projectOverride ? '当前项目文件优先' : '未发现同名项目文件'}。保存并启用时，模型选择也写入此作用域。`} />
+        {draft.previousScope && draft.previousScope !== draft.scope && <div className="compact-note">跨作用域将另存新文件，保留原文件及其凭证。</div>}
+        {draft.scope === 'project' && <div className="compact-note">项目文件可能随仓库共享，请优先使用环境变量，避免提交密钥。</div>}
         {/* Section 1: Basic Connection */}
         <div className="fsec">
           <div className="fsec-head">
@@ -668,7 +677,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
       <div className="model-form-foot">
         <span className="d mono" style={{ fontSize: 11.5 }}>
-          将写入 {draft.scope === 'global' ? '~/.clawminions/models/' : '.clawminions/models/'}
+          将写入{draft.scope === 'global' ? '全局' : '项目'}模型目录 /
           {draft.id.trim() || slugifyId(draft.name) || '<id>'}.json
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
