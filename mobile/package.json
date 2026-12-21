@@ -1,5 +1,5 @@
 {
-  "name": "clawminions-mobile", "version": "0.1.0", "private": true, "type": "module",
+  "name": "clawminions-mobile", "version": "0.4.0", "private": true, "type": "module",
   "scripts": {
     "dev": "vite", "typecheck": "tsc --noEmit", "build": "tsc --noEmit && vite build", "preview": "vite preview --port 5174",
     "android:sync": "npm run build && cap sync android", "android:debug": "node scripts/build-android.mjs",

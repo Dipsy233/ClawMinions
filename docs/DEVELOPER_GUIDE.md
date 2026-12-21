@@ -1,6 +1,6 @@
 # ClawMinions 开发指南
 
-当前版本 `v0.3.0`（Node.js >= 22，TypeScript ESM / NodeNext，零第三方运行时依赖）。**源码与测试是唯一事实来源**；各模块细节拆分在 `docs/reference/`，开发时按需直达对应文档即可。
+当前版本 `v0.4.0`（Node.js >= 22，TypeScript ESM / NodeNext，零第三方运行时依赖）。**源码与测试是唯一事实来源**；各模块细节拆分在 `docs/reference/`，开发时按需直达对应文档即可。
 
 ---
 

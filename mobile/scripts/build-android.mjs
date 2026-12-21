@@ -41,6 +41,8 @@ const feHash = computeInputsHash(repoRoot, [
   'mobile/package.json',
   'mobile/vite.config.ts',
   'mobile/tsconfig.json',
+  'mobile/package-lock.json',
+  'src/shared/web',
   'src/shared/view',
   'src/tui',
   'desktop/src/lib',
@@ -84,7 +86,7 @@ const androidHash = computeInputsHash(
   { ignoreDirs: ['build', '.gradle'] },
 );
 
-if (!forceBuild && isCacheHit(androidStamp, androidHash, [apk, `${apk}.sha256`, releaseApk, `${releaseApk}.sha256`])) {
+if (!isRelease && !forceBuild && isCacheHit(androidStamp, androidHash, [apk, `${apk}.sha256`, releaseApk, `${releaseApk}.sha256`])) {
   process.stdout.write(`  [cache hit] Android ${variant} APK unchanged, skipped.\n`);
   console.log(`APK: ${apk}\nRelease: ${releaseApk}`);
   process.exit(0);
@@ -104,7 +106,21 @@ const actualGradleApk = existsSync(gradleOutApk)
   : join(root, 'android', 'app', 'build', 'outputs', 'apk', variant, `app-${variant}.apk`);
 
 mkdirSync(output, { recursive: true });
-copyFileSync(actualGradleApk, apk);
+if (isRelease) {
+  const signingDir = process.env.ANDROID_SIGNING_DIR || join(homedir(), '.android', 'clawminions');
+  const signer = join(sdk, 'build-tools', '35.0.0', 'lib', 'apksigner.jar');
+  const password = `file:${join(signingDir, 'password.txt')}`;
+  function sign(...params) {
+    const result = spawnSync('java', ['-jar', signer, ...params], { stdio: 'inherit' });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error('Android release signing or verification failed');
+  }
+  sign('sign', '--ks', join(signingDir, 'release.jks'), '--ks-key-alias', 'clawminions',
+    '--ks-pass', password, '--v4-signing-enabled', 'false', '--out', apk, gradleOutApk);
+  sign('verify', '--print-certs', apk);
+} else {
+  copyFileSync(actualGradleApk, apk);
+}
 const hash = createHash('sha256').update(readFileSync(apk)).digest('hex');
 writeFileSync(`${apk}.sha256`, `${hash}  ${apkFileName}\n`);
 

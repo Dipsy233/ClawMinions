@@ -41,10 +41,11 @@ jobs:
       - name: Resolve release version from tag
         id: meta
         shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag }}
         run: |
-          RAW_TAG="${{ inputs.tag }}"
-          if [ -z "$RAW_TAG" ] && [ "${{ github.ref_type }}" = "tag" ]; then
-            RAW_TAG="${{ github.ref_name }}"
+          if [ -z "$RAW_TAG" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            RAW_TAG="$GITHUB_REF_NAME"
           fi
           if [ -z "$RAW_TAG" ]; then
             RAW_TAG="v$(node -p "require('./package.json').version")"
@@ -92,6 +93,7 @@ jobs:
 
       - run: npm ci
       - run: npm --prefix desktop ci
+      - run: npm --prefix mobile ci
       - run: node scripts/package/set-version.mjs "${{ needs.verify.outputs.version }}"
       - run: npm run dist -- --skip-check
       - run: npm run pack -- --target=desktop --installer
@@ -105,8 +107,53 @@ jobs:
             release/*.exe
           if-no-files-found: error
 
+  build-android:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            mobile/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - run: npm ci
+      - run: npm --prefix mobile ci
+      - run: node scripts/package/set-version.mjs "${{ needs.verify.outputs.version }}"
+      - run: npm --prefix mobile test
+      - run: chmod +x mobile/android/gradlew
+      - name: Build and verify signed Android release
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Missing Android keystore}" "${KEYSTORE_PASSWORD:?Missing Android password}"
+          umask 077
+          ANDROID_SIGNING_DIR=$(mktemp -d)
+          export ANDROID_SIGNING_DIR
+          trap 'rm -rf "$ANDROID_SIGNING_DIR"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$ANDROID_SIGNING_DIR/release.jks"
+          printf '%s' "$KEYSTORE_PASSWORD" > "$ANDROID_SIGNING_DIR/password.txt"
+          unset KEYSTORE_BASE64 KEYSTORE_PASSWORD
+          npm run pack -- --target=android --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-release
+          path: release/clawminions-v*-android-release.apk
+          if-no-files-found: error
+
   release:
-    needs: [verify, build-windows]
+    needs: [verify, build-windows, build-android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -114,7 +161,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: windows-release
+          pattern: '*-release'
+          merge-multiple: true
           path: release-artifacts
 
       - name: Generate combined SHA256SUMS.txt

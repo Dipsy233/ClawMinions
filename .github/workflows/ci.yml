@@ -23,9 +23,13 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             desktop/package-lock.json
+            mobile/package-lock.json
       - run: npm ci
       - run: npm --prefix desktop ci
+      - run: npm --prefix mobile ci
       - run: npm run version:check
+      - run: npm --prefix mobile test
+      - run: npm --prefix mobile run build
       - run: npm run check
       - run: npm run build
       - run: npm --prefix desktop run build

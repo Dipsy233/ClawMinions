@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Synchronize or verify the ClawMinions release version across CLI, Desktop, and Tauri manifests.
+ * Synchronize or verify the ClawMinions release version across CLI, Desktop, Tauri, and Mobile manifests.
  *
  * Usage:
  *   node scripts/package/set-version.mjs <version>     # e.g. 0.2.0 or v0.2.0
@@ -93,6 +93,16 @@ updateJsonVersion('package.json', 'top');
 updateJsonVersion('package-lock.json', 'lock');
 updateJsonVersion('desktop/package.json', 'top');
 updateJsonVersion('desktop/package-lock.json', 'lock');
+updateJsonVersion('mobile/package.json');
+updateJsonVersion('mobile/package-lock.json', 'lock');
+updateTextFile('mobile/android/app/build.gradle', raw => {
+  // Reserve three digits each for minor and patch. Prereleases share the base code.
+  const [major, minor, patch] = targetVersion.split('-')[0].split('.').map(Number);
+  const code = major * 1_000_000 + minor * 1_000 + patch + 1;
+  if (minor >= 1000 || patch >= 1000 || code > 2_100_000_000) throw new Error('Version exceeds Android versionCode range');
+  return raw.replace(/versionCode \d+/, `versionCode ${code}`)
+    .replace(/versionName "[^"]+"/, `versionName "${targetVersion}"`);
+});
 
 // 2. TypeScript source constants
 updateTextFile('src/shared/update.ts', raw =>

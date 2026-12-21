@@ -3,6 +3,9 @@ node_modules/
 dist/
 release/
 mobile/artifacts/
+*.jks
+*.keystore
+**/clawminions/password.txt
 *.tgz
 coverage/
 test-results/

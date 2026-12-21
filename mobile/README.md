@@ -32,6 +32,10 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 
 ## 3. 开发、测试与打包命令
 
+推送版本标签（如 `v0.4.0`）后，GitHub Release 使用 JDK 21 和 Android SDK 35 构建 `clawminions-v<版本>-android-release.apk`，签名验证通过后将校验值写入 `SHA256SUMS.txt`。版本脚本同步 `versionName` 和 `versionCode`（主版本 × 1000000 + 次版本 × 1000 + 修订号 + 1，同版本预发布共用编号）。
+
+本地正式包：`npm run pack -- --target=android --release`。签名目录默认为 `~/.android/clawminions`，含 `release.jks` 和 `password.txt`，请加密离线备份，勿提交。首次初始化脚本 `pwsh -File mobile/scripts/setup-signing.ps1` 仅供原仓库维护者使用，需要 JDK 和已登录的 GitHub CLI，会设置 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`。已有签名时不要重新生成；换机请恢复备份。
+
 在仓库根目录或 `mobile/` 目录运行：
 
 ```powershell

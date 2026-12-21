@@ -30,8 +30,8 @@ npm run package:installer  # 生成 NSIS 安装程序 + 绿色便携版
 
 打包完成后产物位于仓库 `release/` 目录：
 - **可直接双击运行目录**：`release/clawminions-desktop-windows-x64/ClawMinions.exe`
-- **压缩发行包**：`release/clawminions-desktop-v0.3.0-windows-x64.zip`（轻量模式 `-Slim` / `package:slim` 为 `clawminions-desktop-v0.3.0-windows-x64-slim.zip`，macOS/Linux 为 `.tar.gz`；传 `-NoArchive` 可跳过打包）
-- **系统安装包**（传 `-Installer` 时）：`release/ClawMinions_0.3.0_x64-setup.exe`
+- **压缩发行包**：`release/clawminions-desktop-v0.4.0-windows-x64.zip`（轻量模式 `-Slim` / `package:slim` 为 `clawminions-desktop-v0.4.0-windows-x64-slim.zip`，macOS/Linux 为 `.tar.gz`；传 `-NoArchive` 可跳过打包）
+- **系统安装包**（传 `-Installer` 时）：`release/ClawMinions_0.4.0_x64-setup.exe`
 
 ---
 
