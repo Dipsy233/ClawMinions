@@ -1001,7 +1001,7 @@ export function createBridgeRpcHandler({
         case 'updateLimitsConfig': {
           if (!bridge.updateLimitsConfig) throw new Error('updateLimitsConfig unavailable');
           const updated = await bridge.updateLimitsConfig(params.patch ?? {}, {
-            persist: params.persist === true, scope: params.scope, reset: params.reset === true,
+            persist: params.persist === true, scope: params.scope, reset: params.reset === true, unset: params.unset,
           });
           emitFrame({
             type: 'models_updated',

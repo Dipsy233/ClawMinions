@@ -65,7 +65,7 @@ export function buildSystemPrompt(
   }
 
   if (hasUserContact && hasSend) {
-    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user (plain text replies never reach the user).');
+    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user (plain text replies are visible in the transcript but do not count as explicit delivery).');
   }
   if (hasSend) {
     protocol.push('Messaging: Coordinate with connected peers via send. When awaited (waitFor / wait), reply concisely without tool calls so your summary and touchedFiles settle waiters automatically.');
@@ -119,6 +119,9 @@ export function buildSystemPrompt(
       : 'call skill(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
+
+  const gate = formatAcceptanceGate(context.acceptanceGate);
+  if (gate) sections.push(gate);
 
   if (context.agentsInstructions?.trim()) {
     sections.push(`Instructions (AGENTS.md):\n${context.agentsInstructions.trim()}`);

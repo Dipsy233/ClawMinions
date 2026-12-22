@@ -196,7 +196,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
         return;
       }
       try {
-        if (arg === 'host.save') {
+        if (arg === 'save') {
           const saved = await host.source.updateLimitsConfig({}, { persist: true });
           host.note('what.budget', `saved (${fmtCap(saved.limits?.maxTokens)} tok)`);
           host.paint();

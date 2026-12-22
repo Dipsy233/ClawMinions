@@ -250,7 +250,15 @@ const info = phrase('evt.retry', {
   say('warn', info, { from: id, detail: str(d.error) });
 }
 
+/** Visible transcript, not an explicit user delivery or a task-completion claim. */
+export function handleModelMessage({ d, id, push }: ReduceContext): void {
+  if (typeof d.content === 'string' && d.content.trim()) {
+    push('msg', d.content, { from: id, to: 'user' });
+  }
+}
+
 export const modelHandlers: Record<string, (ctx: ReduceContext) => void> = {
+  'model.message': handleModelMessage,
   'model.queued': handleModelQueued,
   'model.acquired': handleModelAcquired,
   'model.start': handleModelStart,

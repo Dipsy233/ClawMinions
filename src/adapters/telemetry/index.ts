@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { appendFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
 
 /** Lightweight per-run metadata persisted alongside compact state.json for fast run-list indexing. */
@@ -151,7 +152,7 @@ function buildRunMeta(state: JsonObject, fallbackRunId: string, createdAt: strin
 }
 
 function atomicWriteSync(target: string, body: string): void {
-  const tmp = `${target}.tmp`;
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   writeFileSync(tmp, body, 'utf8');
   try {
     renameSync(tmp, target);
@@ -168,7 +169,7 @@ function atomicWriteSync(target: string, body: string): void {
 }
 
 async function atomicWriteAsync(target: string, body: string): Promise<void> {
-  const tmp = `${target}.tmp`;
+  const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, body, 'utf8');
   try {
     await rename(tmp, target);
@@ -318,7 +319,7 @@ export class FileTelemetry implements Telemetry {
     await this.drainEventsAsync();
     await this.asyncPersistChain;
   }
-  /** Synchronously flush any buffered JSONL events to disk (used by finish() and abrupt-exit paths). */
+  /** Synchronously flush only lines not yet queued for asynchronous append. Prefer flush() at lifecycle boundaries. */
   flushSync(): void {
     if (!this.pendingEventLines.length) return;
     const chunk = this.pendingEventLines.join('');
@@ -460,10 +461,11 @@ export class FileTelemetry implements Telemetry {
       savedCacheCost: cachePricingConfigured ? this.savedCacheAcc : null,
     });
   }
-  finish(): LedgerSummary {
-    this.flushSync();
+  async finish(): Promise<LedgerSummary> {
+    // Await every event batch already captured by the async writer before publishing summary.json.
+    await this.flush();
     const summary = this.summary();
-    writeFileSync(join(this.directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`, 'utf8');
+    await atomicWriteAsync(join(this.directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
     return summary;
   }
 }

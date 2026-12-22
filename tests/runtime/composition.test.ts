@@ -29,7 +29,7 @@ test('transparent telemetry counts model usage once, tracks concurrency, timings
   telemetry.emit({ type: 'tool.complete', minionId: 'a', durationMs: 7 });
   telemetry.emit({ type: 'minion.sleep', minionId: 'a' }); telemetry.emit({ type: 'minion.sleep', minionId: 'b' });
   telemetry.emit({ type: 'runtime.complete' }); telemetry.persistState({ minions: [{ id: 'a' }] });
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   assert.equal(summary.usage.totalTokens, 15); assert.equal(summary.byMinion.a?.totalTokens, 15); assert.equal(summary.byModel.custom?.totalTokens, 15);
   assert.equal(summary.maxConcurrent, 2); assert.equal(summary.turns, 2); assert.equal(summary.modelMs, 20); assert.equal(summary.toolMs, 7);
   assert.equal(summary.promptCharacters, 100); assert.equal(summary.toolDescriptionCharacters, 50); assert.equal(summary.completed, true);
@@ -101,7 +101,7 @@ test('ledger stamps runId and counts requests, retries, wire bytes and skipped t
   telemetry.emit({ type: 'model.error', minionId: 'b', model: 'm', data: { error: 'HTTP 524' } });
   telemetry.emit({ type: 'tool.skipped', minionId: 'b', data: { name: 'org.send' } });
   telemetry.persistState({ status: 'stopped' });
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   assert.equal(summary.runId, 'run-fixture');
   assert.equal(summary.pricingConfigured, false);
   assert.equal(summary.estimatedCost, null, 'unpriced models report null estimatedCost instead of 0');
@@ -270,7 +270,7 @@ test('telemetry aggregates cachedInputTokens and reasoningTokens across summary,
   const telemetry = new FileTelemetry(dir, { m: { inputCostPerMillion: 1, outputCostPerMillion: 2 } });
   telemetry.emit({ type: 'model.complete', minionId: 'a', model: 'm', usage: { inputTokens: 100, outputTokens: 30, totalTokens: 130, cachedInputTokens: 60, reasoningTokens: 15 } });
   telemetry.emit({ type: 'model.complete', minionId: 'a', model: 'm', usage: { inputTokens: 120, outputTokens: 20, totalTokens: 140, cachedInputTokens: 90, reasoningTokens: 5 } });
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   assert.equal(summary.usage.cachedInputTokens, 150);
   assert.equal(summary.usage.reasoningTokens, 20);
   assert.equal(summary.byMinion.a?.cachedInputTokens, 150);
@@ -1073,7 +1073,7 @@ test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsyn
     model: 'm',
     usage: { inputTokens: 300, outputTokens: 50, totalTokens: 350, cachedInputTokens: 200 },
   });
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   assert.equal(summary.usage.totalTokens, 350);
   assert.equal(summary.priorUsage?.totalTokens, 1200);
   assert.equal(summary.cumulativeUsage?.totalTokens, 1550);

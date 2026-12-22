@@ -12,7 +12,9 @@ export function useClock(active: boolean) {
       window.clearInterval(timer);
       if (!document.hidden) {
         tick();
-        if (!reducedMotion.matches) timer = window.setInterval(tick, 1000);
+        // This clock drives elapsed-time and throughput labels, not animation; keep it
+        // live for reduced-motion users as well.
+        timer = window.setInterval(tick, 1000);
       }
     }
     sync();

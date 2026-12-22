@@ -364,6 +364,21 @@ export function handleRuntimeComplete(ctx: ReduceContext): void {
   }
 }
 
+export function handleRuntimeResume(ctx: ReduceContext): void {
+  const { v, d, id } = ctx;
+  v.status = 'running';
+  v.stopReason = undefined;
+  const targetId = typeof d.retryTarget === 'string' ? d.retryTarget : id;
+  const target = targetId ? v.members[targetId] : undefined;
+  if (target && target.status !== 'retired') {
+    target.status = 'queued';
+    target.queuePosition = undefined;
+    target.activity = undefined;
+    target.waitState = undefined;
+    target.stepBack = false;
+  }
+}
+
 export function handleRuntimeStop(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
   v.status = 'stopped';
@@ -431,8 +446,10 @@ say('warn', phrase('evt.restore', { id: str(d.snapshotId) }), { from: id });
 
 export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'runtime.start': handleRuntimeStart,
+  'runtime.resume': handleRuntimeResume,
   'minion.spawn': handleMinionSpawn,
   'minion.configure': handleMinionConfigure,
+  'minion.configured': handleMinionConfigure,
   'minion.wait': handleMinionWait,
   'wait.settled': handleWaitSettled,
   'minion.retire': handleMinionRetire,

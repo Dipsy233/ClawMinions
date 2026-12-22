@@ -290,6 +290,9 @@ test('LAN projector preserves runtime lifecycle fields consumed by the shared vi
   const project = (type, data, minionId = 'root') => projector.safeEvent({ type, runId: 'run-1', minionId, data }, 'run-1');
 
   assert.equal(project('runtime.complete', { output: '交付内容', reason: 'done' }).data.output, '交付内容');
+  const prose = '普通回复'.repeat(1500);
+  assert.deepEqual(project('model.message', { requestId: 'r1', content: prose, reasoning: 'hidden' }).data,
+    { requestId: 'r1', content: prose });
 
   const spawned = project('minion.spawn', {
     name: 'worker',

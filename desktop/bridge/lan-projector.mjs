@@ -246,6 +246,16 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
     if (event.timestamp) out.timestamp = event.timestamp;
     if (event.minionId) out.minionId = event.minionId;
     if (event.ephemeral === true) out.ephemeral = true;
+    if (typeof event.model === 'string') out.model = redact(event.model).slice(0, 160);
+    if (typeof event.durationMs === 'number' && Number.isFinite(event.durationMs)) out.durationMs = event.durationMs;
+    if (event.usage && typeof event.usage === 'object') {
+      const usage = {};
+      for (const key of ['inputTokens', 'outputTokens', 'totalTokens', 'cachedInputTokens', 'cacheWriteInputTokens', 'reasoningTokens']) {
+        const value = event.usage[key];
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) usage[key] = value;
+      }
+      out.usage = usage;
+    }
     const d = event.data && typeof event.data === 'object' ? event.data : null;
     if (!d) return out;
     const data = {};
@@ -295,6 +305,9 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         copy('goal', 'rootId', 'limits');
         copyAttachments();
         break;
+      case 'runtime.resume':
+        copy('fromStatus', 'resumedFrom', 'retryTarget');
+        break;
       case 'runtime.complete':
         copy('output', 'reason', 'stats');
         break;
@@ -340,22 +353,28 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         );
         break;
       case 'minion.retired':
+      case 'minion.retire':
         copy('reason');
         break;
+      case 'minion.wake':
       case 'minion.wake.start':
         copy('wake', 'messageCount');
         break;
       case 'minion.wake.end':
         copy('wake', 'status', 'responsePreview');
         break;
+      case 'minion.sleep':
       case 'minion.wait.start':
-        copy('waitingFor', 'waitTargets', 'mode', 'reason');
+      case 'minion.wait':
+        copy('pending', 'targets', 'reported', 'mode', 'waitingFor', 'waitTargets', 'reason');
         break;
       case 'minion.wait.end':
+      case 'wait.settled':
         copy('reason');
         break;
       case 'minion.error':
-        data.error = '成员执行出错，请在电脑端查看详情';
+        copy('error', 'reason');
+        if (typeof data.error === 'string') data.error = data.error.slice(0, 500);
         break;
       case 'minion.retry':
         copy('attempt', 'maxAttempts', 'delayMs', 'reason');
@@ -364,7 +383,18 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         copy('trigger', 'beforeTokens', 'afterTokens', 'removedMessages', 'summary');
         break;
       case 'model.delta':
-        copy('delta', 'kind', 'channel');
+        copy('requestId', 'delta', 'kind', 'channel');
+        break;
+      case 'model.queued':
+      case 'model.acquired':
+      case 'model.start':
+      case 'model.retry':
+      case 'model.complete':
+      case 'model.error':
+        copy('requestId', 'position', 'active', 'limit', 'attempt', 'maxRetries', 'delayMs', 'error', 'status', 'kind', 'reasoning', 'contextTokens', 'contextWindowTokens', 'requestBytes', 'ttftMs', 'attempts');
+        break;
+      case 'model.message':
+        copy('requestId', 'content');
         break;
       case 'model.usage':
         copy('usage', 'contextTokens', 'contextWindowTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'totalTokens', 'model');
@@ -373,7 +403,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'tool.call':
       case 'tool.error':
       case 'tool.complete': {
-        copy('toolCallId', 'name', 'ok');
+        copy('toolCallId', 'name', 'ok', 'exitCode', 'recipients', 'queued');
         const toolName = String(d.name ?? d.tool ?? '');
         let args = d.args && typeof d.args === 'object' ? d.args : null;
         if (!args && d.arguments !== undefined) {
@@ -385,7 +415,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         let argsPreview;
         let artifactPath;
         if (event.type === 'tool.complete' && d.ok === false) {
-          data.error = '工具执行失败，请在电脑端查看详情';
+          data.error = typeof d.error === 'string' ? redact(d.error).slice(0, 500) : '工具执行失败';
         } else if (event.type === 'tool.error' && typeof d.error === 'string') {
           data.error = redact(d.error).slice(0, 220);
         }
@@ -450,9 +480,10 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
           if (summaryBits.length) argsPreview = redact(summaryBits.join(' '));
         }
         if (argsPreview) data.argsPreview = argsPreview;
+        if (artifactPath) data.artifactPath = artifactPath;
         if (event.type === 'tool.complete') {
           if (d.ok === false) {
-            data.resultSummary = '失败（请在电脑端查看详情）';
+            data.resultSummary = typeof d.resultSummary === 'string' ? redact(d.resultSummary).slice(0, 500) : data.error;
           } else if (artifactPath) {
             data.resultSummary = `wrote ${artifactPath}`;
           } else if (typeof d.resultSummary === 'string') {
@@ -485,9 +516,14 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'budget.exhausted':
         copy('used', 'max', 'percent', 'reason');
         break;
+      case 'gate.updated':
+        copy('requiredFiles', 'forbiddenPatterns', 'protectedPaths', 'command', 'status', 'summary', 'failures', 'reworkCount');
+        break;
+      case 'gate.passed':
+      case 'gate.rejected':
       case 'gate.pass':
       case 'gate.reject':
-        copy('status', 'summary', 'failures', 'command');
+        copy('status', 'summary', 'failures', 'command', 'count');
         break;
       default:
         copy('status', 'reason', 'name', 'from', 'to', 'content');

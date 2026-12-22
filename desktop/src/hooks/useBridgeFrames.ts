@@ -164,7 +164,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         // Fast synchronous transition to ready when no session restore is pending (zero second-pass flicker).
         bridgeSession.current.markReadyImmediate();
         setBridgePhase({ kind: 'ready' });
-        setRoom('dm');
+        // Keep the user's selected room across bridge reconnects; peer messages live outside DM.
         syncRunSubscription(activeRunIdRef.current || null, undefined, {
           sessionKey: activeSessionKeyRef.current || null,
           workspaceKey: p.workspaceKey || activeWorkspaceKeyRef.current || undefined,
@@ -197,7 +197,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         .then((restored) => {
           if (!isCurrent() || !restored) return;
           setBridgePhase({ kind: 'ready' });
-          setRoom('dm');
+          // Keep the user's selected room so restored peer-message history remains visible.
           void refreshGitFiles();
           void refreshWorkspaceGroups(nextKnown);
         })

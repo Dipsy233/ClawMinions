@@ -91,6 +91,8 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
   let ctrlCTimer: NodeJS.Timeout | undefined;
   let exitTimer: NodeJS.Timeout | undefined;
   let recentRuns: RecentRunSummary[] = [];
+  let recentRunsFetched = false;
+  let recentRunsPending = false;
   let workspaceFiles: string[] = [];
   let filesScannedAt = 0;
   let pendingAttachments: AttachmentRef[] = [];
@@ -100,9 +102,15 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     pending.push(st.dim(t(skin, 'inl.tip', { style: t(skin, skin.words.style === 'ship' ? 'style.ship' : 'style.plain') })), '');
   }
 
-  const refreshRecentRuns = () => {
-    if (!source.listRecentRuns) return;
-    void source.listRecentRuns().then(r => { recentRuns = r; paint(); }).catch(() => {});
+  const refreshRecentRuns = (force = false) => {
+    if (!source.listRecentRuns || recentRunsPending || (recentRunsFetched && !force)) return;
+    recentRunsPending = true;
+    void source.listRecentRuns().then(r => {
+      recentRuns = r;
+      recentRunsFetched = true;
+      recentRunsPending = false;
+      paint();
+    }).catch(() => { recentRunsPending = false; });
   };
   const refreshWorkspaceFiles = () => {
     const now = Date.now();
@@ -176,8 +184,8 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     if (value.includes('@') || value.startsWith('/attach') || value.startsWith('/img') || value.startsWith('/image')) {
       refreshWorkspaceFiles();
     }
-    if (value.startsWith('/resume')) refreshRecentRuns();
     if (value !== selectedFor) {
+      if (value.startsWith('/resume')) refreshRecentRuns(true);
       selectedFor = value;
       selected = defaultSelection(buildSuggestions(value, skin, suggestContext()));
     }

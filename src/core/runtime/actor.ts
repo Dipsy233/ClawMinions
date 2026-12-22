@@ -16,6 +16,8 @@ export type Actor = {
   minion: Minion;
   revision: number;
   controller?: AbortController;
+  compactController?: AbortController;
+  compactDone?: Promise<void>;
   suspended?: boolean;
   /** True when suspended due to an explicit user stop/isolation rather than a runner error. */
   pausedByUser?: boolean;

@@ -227,12 +227,13 @@ test('compactMinion compacts idle minion immediately (with optional resumeAfter)
 
   const compactRes = await runtime.compactMinion('root', { resumeAfter: true });
   assert.equal(compactRes.applied, true);
-  assert.equal(compactRes.resumed, true);
+  // A user-paused member must not be resumed implicitly by compaction.
+  assert.equal(compactRes.resumed, false);
   assert.equal(summaryCalls, 1);
   assert.ok(events.some(e => e.type === 'context.compact' && e.data?.reason === 'manual' && e.data?.applied === true));
   assert.ok(runtime.get('root').compact?.summary.includes('Compact summary #1'));
 
-  const doneRes = await runtime.run();
+  const doneRes = await runtime.retryMinion('root');
   assert.equal(doneRes.status, 'completed');
   assert.equal(doneRes.output, 'resumed ok');
 

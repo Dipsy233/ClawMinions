@@ -1,5 +1,5 @@
-import { useState, type CSSProperties } from 'react';
-import { SettingsScope } from './SettingsScope';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from './SettingsScope';
 import type { SettingsScopeId } from '../types/bridge';
 import { useUserPreferences } from '../lib/preferences';
 import { Dialog } from './Dialog';
@@ -52,7 +52,19 @@ export function PreferencesModal({
   workspace, onClose,
 }: PreferencesModalProps) {
   const { preferences: effective, globalPreferences, projectPreferences, updatePreferences, resetPreferences } = useUserPreferences();
-  const [scope, setScope] = useState<SettingsScopeId>(workspace ? 'project' : 'global');
+  const [scope, setScope] = useState<SettingsScopeId>(DEFAULT_SETTINGS_SCOPE);
+  const initializedWorkspace = useRef<string | null>(null);
+  const scopeTouched = useRef(false);
+  useEffect(() => {
+    if (initializedWorkspace.current !== workspace) {
+      initializedWorkspace.current = workspace;
+      scopeTouched.current = false;
+      setScope(Object.keys(projectPreferences).length ? 'project' : DEFAULT_SETTINGS_SCOPE);
+    } else if (!scopeTouched.current && Object.keys(projectPreferences).length > 0) {
+      setScope('project');
+    }
+  }, [workspace, projectPreferences]);
+  const changeScope = (next: SettingsScopeId) => { scopeTouched.current = true; setScope(next); };
   const [confirm, setConfirm] = useState(false);
   const preferences = scope === 'project' ? effective : globalPreferences;
   const onUpdate = (patch: Partial<UserPreferences>) => updatePreferences(patch, scope);
@@ -72,7 +84,7 @@ export function PreferencesModal({
       </div>
 
       <div className="modal-body">
-        <SettingsScope scope={scope} onChange={setScope} globalFile="本机偏好 · 所有项目"
+        <SettingsScope scope={scope} onChange={changeScope} globalFile="本机偏好 · 所有项目"
           projectFile={workspace ? `本机偏好 · ${workspace}` : undefined} overridden={Object.keys(projectPreferences).length > 0}>
           <span>修改即保存</span>
         </SettingsScope>

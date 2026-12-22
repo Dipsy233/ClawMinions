@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { appendFile, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { promisify } from 'node:util';
 import { PassThrough, Writable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
@@ -37,8 +37,53 @@ import { renderTreePanel } from '../../src/tui/ui/tree-panel.js';
 import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
 import { renderStatsPanel } from '../../src/tui/ui/stats-panel.js';
 import { renderExitReceipt } from '../../src/tui/ui/receipt.js';
+import { runSlashCommand } from '../../src/tui/ui/inline-commands.js';
 
 const execFileAsync = promisify(execFile);
+
+test('/budget save persists the current limits through the public command syntax', async () => {
+  const calls: unknown[][] = [];
+  const notes: string[] = [];
+  const skin = resolveSkin({});
+  const host = {
+    source: {
+      getLimitsConfig: () => ({ limits: {} }),
+      updateLimitsConfig: async (...args: unknown[]) => {
+        calls.push(args);
+        return { limits: { maxTokens: 12_000 } };
+      },
+    },
+    store: {}, skin, st: createStyler(skin), recentRuns: [], pendingAttachments: [],
+    addPendingAttachment() {}, clearPendingAttachments() {}, setSkin() {},
+    note(_what: string, value: string) { notes.push(value); }, save() {}, pushInfoLines() {}, showToast() {},
+    paint() {}, dispatchUserPrompt() {}, async openOverlay() {}, resetTranscript() {},
+    invalidateWorkspaceFiles() {}, refreshWorkspaceFiles() {}, refreshRecentRuns() {}, requestExit() {}, finish() {},
+  };
+  await runSlashCommand('/budget save', host as never);
+  assert.deepEqual(calls, [[{}, { persist: true }]]);
+  assert.deepEqual(notes, ['saved (12,000 tok)']);
+});
+
+test('recent-run refresh deduplicates pending requests and resume input explicitly refreshes cached history', async () => {
+  const source = await readFile('src/tui/ui/inline.ts', 'utf8');
+  assert.match(source, /if \(!source\.listRecentRuns \|\| recentRunsPending \|\| \(recentRunsFetched && !force\)\) return/);
+  assert.match(source, /if \(value\.startsWith\('\/resume'\)\) refreshRecentRuns\(true\)/);
+  assert.match(source, /if \(v\.status === 'completed' \|\| v\.status === 'stopped'\) refreshRecentRuns\(\)/);
+});
+
+test('WorkDrawer invalidates mutable-view projections on each event revision', async () => {
+  const app = await readFile('desktop/src/App.tsx', 'utf8');
+  const drawer = await readFile('desktop/src/components/WorkDrawer.tsx', 'utf8');
+  assert.match(app, /view=\{view\}\s+revision=\{viewTick\}/);
+  assert.match(drawer, /\}, \[view, revision\]\)/);
+  assert.match(drawer, /\}, \[view, revision, collapsedNodes\]\)/);
+});
+
+test('elapsed-time clock ticks while visible independent of reduced-motion preference', async () => {
+  const clock = await readFile('desktop/src/hooks/useClock.ts', 'utf8');
+  assert.match(clock, /if \(!document\.hidden\)\s*\{[\s\S]*?timer = window\.setInterval\(tick, 1000\)/);
+  assert.doesNotMatch(clock, /if \(!reducedMotion\.matches\)/);
+});
 
 test('KeyParser keeps split CSI and bracketed paste sequences lossless across chunks', () => {
   const keys = new KeyParser();

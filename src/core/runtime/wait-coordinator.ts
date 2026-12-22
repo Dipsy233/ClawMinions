@@ -146,8 +146,10 @@ export function notifyPeerWaiters(rt: RuntimeContext, targetId: string, state: '
           minionId: waiter.minion.id,
           data: { settledBy: [targetId], mode: failedMode },
         });
-        waiter.minion.status = rt.mail.pending(waiter.minion.id) ? 'queued' : 'idle';
-        if (rt.mail.pending(waiter.minion.id)) rt.wakeup?.();
+        // Preserve any unrelated mail, but always append the failure reason so the manager can act.
+        rt.enqueue('system', waiter.minion.id, `Waited member ${target?.minion.name ?? targetId} failed. Review its status and decide whether to retry, reconfigure, or retire it.`);
+        waiter.minion.status = 'queued';
+        rt.wakeup?.();
       }
       continue;
     }

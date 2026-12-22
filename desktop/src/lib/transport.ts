@@ -561,8 +561,8 @@ class DesktopTransport {
     return this.rpc<LimitsSettings>('getLimitsSettings', routingParams({ workspaceKey }));
   }
 
-  updateLimitsConfig(patch: LimitsConfig, persist = false, options?: SessionRoutingOptions & { scope?: SettingsScopeId; reset?: boolean }) {
-    return this.rpc<LimitsConfig>('updateLimitsConfig', { patch, persist, scope: options?.scope, reset: options?.reset, ...routingParams(options) });
+  updateLimitsConfig(patch: LimitsConfig, persist = false, options?: SessionRoutingOptions & { scope?: SettingsScopeId; reset?: boolean; unset?: string[] }) {
+    return this.rpc<LimitsConfig>('updateLimitsConfig', { patch, persist, scope: options?.scope, reset: options?.reset, unset: options?.unset, ...routingParams(options) });
   }
 
   getResourceStatus() {

@@ -122,14 +122,41 @@ export async function loadMergedLimits(options: {
 }
 
 /** Merge only the target layer. Persisting defaults here would pin unrelated project settings. */
-export async function saveLimitsPatch(filePath: string, patch: ClawLimitsConfig, reset = false): Promise<ClawLimitsConfig> {
+const LIMIT_UNSET_KEYS = ['maxMinions', 'maxConcurrent', 'maxTurns', 'maxTokens', 'maxDeadlockWakeups', 'warnTokens'] as const;
+export const LIMITS_UNSET_PATHS = new Set([
+  ...RUNTIME_EXEC_KEYS,
+  'snapshot', 'snapshotExclude',
+  ...LIMIT_UNSET_KEYS.map(key => `limits.${key}`),
+]);
+
+export async function saveLimitsPatch(
+  filePath: string,
+  patch: ClawLimitsConfig,
+  reset = false,
+  unset: readonly string[] = [],
+): Promise<ClawLimitsConfig> {
   if (reset) {
     await rm(filePath, { force: true });
     return {};
   }
+  if (unset.length) {
+    for (const path of unset) {
+      if (!LIMITS_UNSET_PATHS.has(path)) throw new Error(`Unknown limits unset path: ${path}`);
+    }
+  }
   const existing = existsSync(filePath) ? await loadLimitsFile(filePath) : undefined;
   const updated = mergeLayers([existing, parseLimitsConfig(patch)]);
-  await writeFileAtomic(filePath, `${JSON.stringify(updated, null, 2)}\n`);
+  for (const path of unset) {
+    if (path.startsWith('limits.')) {
+      const key = path.slice('limits.'.length) as (typeof LIMIT_UNSET_KEYS)[number];
+      if (updated.limits) delete updated.limits[key];
+    } else if (path === 'snapshot') delete updated.snapshot;
+    else if (path === 'snapshotExclude') delete updated.snapshotExclude;
+    else delete updated[path as keyof ClawLimitsConfig];
+  }
+  if (updated.limits && !Object.keys(updated.limits).length) delete updated.limits;
+  if (!Object.keys(updated).length) await rm(filePath, { force: true });
+  else await writeFileAtomic(filePath, `${JSON.stringify(updated, null, 2)}\n`);
   return updated;
 }
 

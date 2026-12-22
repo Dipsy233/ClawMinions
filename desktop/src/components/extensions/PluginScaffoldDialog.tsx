@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Dialog } from '../Dialog';
 import { Icon } from '../Icons';
-import { SettingsScope } from '../SettingsScope';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from '../SettingsScope';
 import { validatePluginScaffoldId } from './configDraft';
 import type { CreatePluginScaffoldOptions, PluginScaffoldTemplate } from '../../types/bridge';
 
@@ -46,7 +46,7 @@ export function PluginScaffoldDialog({
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
-  const [scope, setScope] = useState<'project' | 'global'>('project');
+  const [scope, setScope] = useState<'project' | 'global'>(DEFAULT_SETTINGS_SCOPE);
   const [template, setTemplate] = useState<PluginScaffoldTemplate>('personalize');
   const [error, setError] = useState('');
 

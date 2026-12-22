@@ -104,7 +104,7 @@ test('FileTelemetry tracks peakActiveMinions independently from peakInflightRequ
   telemetry.emit({ type: 'minion.sleep', minionId: 'm2' });
   telemetry.emit({ type: 'minion.sleep', minionId: 'm3' });
 
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   assert.equal(summary.peakActiveMinions, 4);
   assert.equal(summary.maxConcurrent, 4, 'maxConcurrent stays aligned with peakActiveMinions for backwards compatibility');
   assert.equal(summary.peakInflightRequests, 2, 'peakInflightRequests must reflect true in-flight model request concurrency');
