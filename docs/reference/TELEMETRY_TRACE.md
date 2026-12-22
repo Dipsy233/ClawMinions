@@ -36,6 +36,8 @@
 | 模型与工具 | `model.start` / `model.delta`（均 `ephemeral: true`，含 `step`/`requestId`/`kind: text|thinking|tool`/`delta`，Compact 请求另含 `purpose:"compact"`）、`model.complete`（`durationMs`/`usage`/`model`，含 `step`/`requestId`/`toolCount`/`promptCharacters`/`toolDescriptionCharacters`/`ttftMs?`/`reasoning?`/`contentPreview?`/`requestBytes`/`attempts`/`purpose?`）、`model.retry`（`attempt`/`maxRetries`/`delayMs`/`error`/`status?`/`kind?`/`purpose?`）、`model.error`（`durationMs`/`usage?`/`requestId`/`error`/`aborted`/`status?`/`kind?`/`requestBytes?`/`attempts?`/`purpose?`）、`tool.start`（`name`/`toolCallId`/`arguments`/`target?`）、`tool.complete`/`tool.error`（`durationMs`/`name`/`toolCallId`/`arguments`/`resultPreview?`/`exitCode?`/`target?`/`jsonRepaired?`/`error`/`aborted`）、`tool.skipped`（`name`/`toolCallId`/`arguments`）、`runner.yield`（`reason`/`steps`） |
 | 工作区/门禁/快照 | `workspace.denied`（`path`/`writablePaths?`/`protectedPaths?`）、`workspace.conflict`（`path`/`lastWriter`/`expectedVersion`/`actualVersion`）、`gate.set`、`snapshot.restored`（`snapshotId`/`targetId`） |
 
+`model.message`（`requestId`/`content`）持久记录每次已接受模型响应的完整正文（包括伴随工具调用的正文，不包括思考或 Compact 摘要）。共享视图将其作为可见消息展示，不等同于 `user.message`，不修改邮箱、等待结算或完成状态；LAN 投影保留正文并沿用脱敏规则。旧运行没有此事件，不能恢复当时未记录的完整正文。
+
 *(注：`gate.passed`、`gate.rejected`、`snapshot.created` 仅用于 `MockSource` 演示与 TUI reducer，生产路径不发出。)*
 
 ---

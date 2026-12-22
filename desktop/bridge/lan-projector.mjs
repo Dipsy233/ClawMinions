@@ -393,6 +393,9 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'model.error':
         copy('requestId', 'position', 'active', 'limit', 'attempt', 'maxRetries', 'delayMs', 'error', 'status', 'kind', 'reasoning', 'contextTokens', 'contextWindowTokens', 'requestBytes', 'ttftMs', 'attempts');
         break;
+      case 'model.message':
+        copy('requestId', 'content');
+        break;
       case 'model.usage':
         copy('usage', 'contextTokens', 'contextWindowTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'totalTokens', 'model');
         break;

@@ -39,6 +39,21 @@ test('peer mailbox history remains visible in selected team/member rooms after s
   if (recipientFeed[0]?.kind === 'item') assert.equal(recipientFeed[0].item.to, 'worker-b');
 });
 
+test('ordinary model prose is visible in DM, team and sender rooms after replay without traces', () => {
+  const text = '普通回复'.repeat(1500);
+  const view = restoredView([{
+    ...peerMessage, type: 'model.message',
+    data: { requestId: 'worker-a:1', content: text },
+  }]);
+  for (const room of ['dm', 'team', 'member:worker-a']) {
+    const feed = buildRoomFeed(view, room, { showTraces: false });
+    assert.equal(feed.length, 1);
+    if (feed[0]?.kind === 'item') assert.equal(feed[0].item.text, text);
+  }
+  assert.equal(view.deliveryOutput, undefined);
+  assert.notEqual(view.status, 'completed');
+});
+
 test('peer mailbox history is intentionally excluded from DM but DM deliveries remain visible there', () => {
   const view = restoredView([
     peerMessage,

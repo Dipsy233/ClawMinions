@@ -482,6 +482,10 @@ export class LlmRunner implements Runner {
       history.push(assistant);
       if (assistant.content !== null) text = assistant.content;
       const calls = assistant.toolCalls ?? [];
+      // Observation only: expose prose from every accepted response, without sending mail or completing the run.
+      if (assistant.content?.trim()) {
+        emit({ type: 'model.message', data: { requestId, content: assistant.content } });
+      }
       if (!calls.length) {
         emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step } });
         return result();

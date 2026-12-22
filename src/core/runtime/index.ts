@@ -696,7 +696,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       this.emitStall('no_delivery', { wakeup: this.deadlockWakeups });
       const recoveryMessage = unresolved
         ? `Some minions remain unresolved while no wake is schedulable.${this.roster()}\nCoordinate/reconfigure, retry, or retire blocked members. Reply to "user" only after the remaining work is settled.`
-        : `All minions are idle and no message was sent to "user" (plain assistant text is never shown to the user).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`;
+        : `All minions are idle and no message was sent to "user" (plain assistant text is visible in the transcript but does not count as explicit delivery).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`;
       this.enqueue('system', this.root, recoveryMessage);
       this.changed();
     }
