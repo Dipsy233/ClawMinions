@@ -23,9 +23,11 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
     const toolName = write ? 'write' : 'send';
     const tool = request.tools.find((candidate: any) => candidate.function.name === toolName);
     if (!tool) { res.statusCode = 400; res.end(JSON.stringify({ error: `Fixture could not identify tool ${toolName}` })); return; }
-    const args = write ? { path: 'delivery.txt', content: 'offline HTTP artifact' } : { to: 'user', content: 'Offline CLI delivered.', yield: true };
+    const args = write ? { path: 'delivery.txt', content: 'offline HTTP artifact' } : { to: 'user', content: 'Offline CLI delivered.' };
+    const toolCalls = [{ id: `e2e-${requests.length}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(args) } }];
+    if (!write) toolCalls.push({ id: `sleep-${requests.length}`, type: 'function', function: { name: 'sleep', arguments: '{}' } });
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: `e2e-${requests.length}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(args) } }] } }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }));
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: toolCalls } }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -61,11 +63,11 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   const state = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
   const summary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
   assert.equal(state.status, 'completed'); assert.equal(state.minions.length, 1); assert.equal(state.runId, latest.runId);
-  assert.equal(summary.completed, true); assert.equal(summary.usage.totalTokens, 26); assert.equal(summary.toolCalls, 2);
+  assert.equal(summary.completed, true); assert.equal(summary.usage.totalTokens, 26); assert.equal(summary.toolCalls, 3);
   assert.equal(summary.byModel['arbitrary-alias'].totalTokens, 26);
   assert.equal(summary.modelRequests, 2); assert.equal(summary.requestsByMinion['minion-0'], 2); assert.ok(summary.requestBytes > 0);
-  // noop snapshot mode offers no snapshot tools: 6 workspace + 8 org capabilities per request.
-  assert.equal(requests[0].tools.length, 14);
+  // noop snapshot mode offers no snapshot tools: 6 workspace + 9 org capabilities per request.
+  assert.equal(requests[0].tools.length, 15);
   const events = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
   assert.ok(events.some((event: any) => event.type === 'runtime.complete'));
   assert.ok(events.every((event: any) => event.runId === latest.runId));
@@ -137,7 +139,7 @@ test('CLI supports --opt=value, "--" end-of-options for goals containing flags, 
     const sendTool = body.tools.find((c: any) => c.function.name === 'send');
     res.setHeader('content-type', 'application/json');
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Flag goal delivered.', yield: true }) } }] } }],
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Flag goal delivered.' }) } }, { id: 'sleep-1', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
       usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
     }));
   });
@@ -187,10 +189,10 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
     callCount++;
     res.setHeader('content-type', 'application/json');
     const findTool = (substr: string) => body.tools.find((c: any) => c.function.description.includes(substr))?.function.name;
-    // Call 1: ask user a question via send({ to: 'user', yield: true })
+    // Call 1: ask user a question, then explicitly sleep the wake
     if (callCount === 1) {
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'ask-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Which colour theme?', yield: true }) } }] } }],
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'ask-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Which colour theme?' }) } }, { id: 'sleep-1', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
         usage: { prompt_tokens: 10, completion_tokens: 4, total_tokens: 14 },
       }));
       return;
@@ -199,7 +201,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
     if (callCount === 2) {
       const sawAnswer = body.messages.some((m: any) => typeof m.content === 'string' && m.content.includes('Ocean Blue'));
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: sawAnswer ? 'Delivered Ocean Blue' : 'Missing answer', yield: true }) } }] } }],
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: sawAnswer ? 'Delivered Ocean Blue' : 'Missing answer' }) } }, { id: 'sleep-2', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
         usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
       }));
       return;
@@ -214,7 +216,7 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
       return;
     }
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-2', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered Round 2 v2', yield: true }) } }] } }],
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-2', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered Round 2 v2' }) } }, { id: 'sleep-4', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
       usage: { prompt_tokens: 15, completion_tokens: 4, total_tokens: 19 },
     }));
   });
@@ -324,13 +326,13 @@ test('multi-session switching keeps background sessions running and hydrates his
       slowStarted();
       await slowGate;
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'a-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Slow Job A', yield: true }) } }] } }],
+        choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'a-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Slow Job A' }) } }, { id: 'sleep-a', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
       }));
       return;
     }
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'b-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Quick Job B', yield: true }) } }] } }],
+      choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'b-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Finished Quick Job B' }) } }, { id: 'sleep-b', type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     }));
   });

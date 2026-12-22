@@ -36,6 +36,9 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
   actor.claimed = messages;
   actor.uncheckpointed = messages;
   actor.wakeYield = undefined;
+  actor.wakeSequence = (actor.wakeSequence ?? 0) + 1;
+  actor.wakeId = actor.wakeSequence;
+  actor.sleepRequested = false;
   actor.sentInWake = new Set();
   if (actor.systemGate === undefined && actor.minion.history.length === 0) {
     actor.systemGate = rt.getGate() ?? null;
@@ -89,6 +92,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         actor.compactRequested = false;
         return true;
       },
+      sleepRequested: (): boolean => actor.sleepRequested === true,
       drainMessages: (): Message[] => {
         if (!current() || !rt.mail.pending(id)) return [];
         const incoming = rt.mail.drain(id);
@@ -272,12 +276,20 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
             ? 'waiting'
             : (rt.mail.pending(id) || actor.forceWake) ? 'queued' : 'idle';
         if (actor.minion.status === 'failed') rt.notifyWaiters(id, 'failed');
-        else if (actor.minion.status === 'idle' && !actor.pausedByUser && !(rt.isWaiting() && rt.interrupted.has(id))) {
+        else if (actor.sleepRequested && !actor.pausedByUser) {
+          actor.lastSleepWakeId = actor.wakeId;
           rt.notifyWaiters(id, 'idle');
         }
       }
     }
-    rt.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started });
+    if (actor.sleepRequested && !stoppedByUser && !failure) {
+      rt.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started,
+        data: { wakeId: actor.wakeId, normal: true } });
+    } else {
+      rt.emit({ type: 'minion.wake.end', minionId: id, durationMs: Date.now() - started,
+        data: { wakeId: actor.wakeId, normal: false, reason: failure ? 'failed' : stoppedByUser ? 'stopped' : actor.wakeYield ?? 'returned' } });
+    }
+    actor.sleepRequested = false;
     rt.changed();
   }
 }

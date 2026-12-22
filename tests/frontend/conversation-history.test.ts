@@ -20,6 +20,24 @@ test('peer mailbox messages are present in history and visible in team/member ro
   // Keep asserting the stable addressing data here: the projection's filtering contract is in chatModel.ts.
 });
 
+test('assistant text stays private while explicit sleep and abnormal wake end project separately', () => {
+  const view = initialView();
+  const base = '2026-01-01T00:00:00.000Z';
+  reduce(view, { type: 'runtime.start', minionId: 'root', timestamp: base, data: {} });
+  reduce(view, { type: 'minion.spawn', minionId: 'worker-a', timestamp: base, data: { parentId: 'root', name: 'Worker' } });
+  reduce(view, { type: 'model.message', minionId: 'worker-a', timestamp: base, data: { content: 'I think it is finished.' } });
+  assert.equal(view.items.at(-1)?.kind, 'private');
+  assert.equal(view.items.at(-1)?.to, undefined, 'assistant prose has no recipient or delivery implication');
+
+  reduce(view, { type: 'minion.sleep', minionId: 'worker-a', timestamp: base, durationMs: 10, data: { wakeId: 1, normal: true } });
+  assert.equal(view.members['worker-a']?.status, 'idle');
+  assert.equal(view.members['worker-a']?.spans.at(-1)?.label, 'wake 1 sleep');
+
+  reduce(view, { type: 'minion.wake.end', minionId: 'worker-a', timestamp: base, durationMs: 5, data: { wakeId: 2, normal: false, reason: 'failed' } });
+  assert.equal(view.members['worker-a']?.status, 'failed');
+  assert.equal(view.members['worker-a']?.spans.at(-1)?.failed, true);
+});
+
 test('conversation history trimming amortizes array shifts and preserves the newest bounded items', () => {
   const view = initialView();
   const count = 20_000;

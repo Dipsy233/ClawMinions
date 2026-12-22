@@ -137,6 +137,15 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         if (runtime.mail.pending(id) && actor.minion.status === 'idle' && !actor.pausedByUser) actor.minion.status = 'queued';
       }
     }
+    if (snapshot.wakeState && typeof snapshot.wakeState === 'object' && !Array.isArray(snapshot.wakeState)) {
+      for (const [id, rawWake] of Object.entries(snapshot.wakeState as Record<string, unknown>)) {
+        const actor = runtime.actors.get(id);
+        if (!actor || !rawWake || typeof rawWake !== 'object' || Array.isArray(rawWake)) continue;
+        const state = rawWake as Record<string, unknown>;
+        if (typeof state.sequence === 'number') actor.wakeSequence = state.sequence;
+        if (typeof state.lastSleepWakeId === 'number') actor.lastSleepWakeId = state.lastSleepWakeId;
+      }
+    }
     // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
     if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
       for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
@@ -150,6 +159,10 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         actor.waitTargets = Array.isArray(rawWait.waitTargets)
           ? rawWait.waitTargets.filter((x): x is string => typeof x === 'string')
           : [...wf];
+        if (rawWait.waitWakeIds && typeof rawWait.waitWakeIds === 'object' && !Array.isArray(rawWait.waitWakeIds)) {
+          actor.waitWakeIds = Object.fromEntries(Object.entries(rawWait.waitWakeIds as Record<string, unknown>)
+            .filter((entry): entry is [string, number] => typeof entry[1] === 'number'));
+        }
         actor.waitMode = rawWait.waitMode === 'any' ? 'any' : undefined;
         actor.minion.status = 'waiting';
       }

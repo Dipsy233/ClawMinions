@@ -25,7 +25,7 @@ export type FeedEntry =
 
 export type MessageFilter = '' | 'message' | 'deliver' | 'trace' | 'system';
 export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, ''> {
-  if (kind === 'think' || kind === 'act') return 'trace';
+  if (kind === 'think' || kind === 'act' || kind === 'private') return 'trace';
   if (kind === 'deliver') return 'deliver';
   if (kind === 'sys' || kind === 'warn' || kind === 'err') return 'system';
   return 'message';
@@ -357,6 +357,7 @@ export function itemBelongsToRoom(
   room: string,
   rId: string | undefined,
 ): boolean {
+  if (item.kind === 'private') return resolveRoomMemberId(room, rId) === item.from;
   if (room === 'team') return true;
 
   if (room === 'dm') {
@@ -594,7 +595,7 @@ export function buildRoomFeed(
     if (!itemBelongsToRoom(item, room, rId)) continue;
     if (typeFilter && messageCategory(item.kind) !== typeFilter) continue;
     if (!showSystem && (item.kind === 'sys' || item.kind === 'warn' || item.kind === 'err')) continue;
-    if (!showTraces && (item.kind === 'think' || item.kind === 'act')) continue;
+    if (!showTraces && (item.kind === 'think' || item.kind === 'act' || item.kind === 'private')) continue;
     if (memberFilter && !itemMatchesMemberFilter(item, memberFilter)) continue;
     if (pairFilter && !itemMatchesPairFilter(item, pairFilter)) continue;
     if (needle && !itemMatchesSearch(view, item, needle)) continue;

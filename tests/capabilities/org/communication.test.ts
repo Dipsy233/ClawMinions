@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createOrgCapabilities } from '../../../src/capabilities/org/index.js';
+import type { CapabilityContext, RuntimePort } from '../../../src/core/types/index.js';
+
+test('send only queues a message; sleep is an explicit wake-ending capability', async () => {
+  const calls: unknown[][] = [];
+  const runtime = {
+    list: () => [],
+    get: (id: string) => ({ id, name: id, status: 'idle' }),
+    sendMany: (...args: unknown[]) => { calls.push(args); },
+    sleep: (actorId: string) => { calls.push(['sleep', actorId]); return { sleeping: true as const, wakeId: 7 }; },
+  } as unknown as RuntimePort;
+  const context: CapabilityContext = {
+    minionId: 'sender', workspace: '.', signal: new AbortController().signal, emit: () => {}, runtime,
+  };
+  const caps = createOrgCapabilities();
+  const send = caps.find(cap => cap.name === 'send')!;
+  const sleep = caps.find(cap => cap.name === 'sleep')!;
+
+  assert.equal(send.parameters.properties && (send.parameters.properties as Record<string, unknown>).yield, undefined);
+  const result = await send.execute({ to: 'peer', content: 'hello', yield: true }, context) as Record<string, unknown>;
+  assert.equal(result.queued, true);
+  assert.equal(result.yielding, undefined);
+  assert.deepEqual(calls[0], ['sender', ['peer'], 'hello', undefined, undefined]);
+
+  assert.deepEqual(await sleep.execute({}, context), { sleeping: true, wakeId: 7 });
+  assert.deepEqual(calls[1], ['sleep', 'sender']);
+  assert.equal(sleep.parameters.type, 'object');
+  assert.deepEqual(sleep.parameters.required, []);
+});
+
+test('wait describes normal wake completion, not assistant reply collection', () => {
+  const wait = createOrgCapabilities().find(cap => cap.name === 'wait')!;
+  assert.match(wait.description, /normally finish a wake/);
+  assert.doesNotMatch(wait.description, /reply/i);
+});

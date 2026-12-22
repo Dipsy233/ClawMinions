@@ -82,17 +82,7 @@ export function handleMailboxSend(ctx: ReduceContext): void {
     }
     return;
   }
-  if (sender && sender !== 'system' && to && to !== 'user' && to !== 'system') {
-    const recipient = v.members[to];
-    const ws = recipient?.waitState;
-    if (ws && ws.waitingFor.includes(sender)) {
-      ws.waitingFor = ws.waitingFor.filter(x => x !== sender);
-      if (!ws.waitReported.includes(sender)) ws.waitReported = [...ws.waitReported, sender];
-      if (ws.waitingFor.length > 0 && ws.mode !== 'any') {
-        recipient.activity = phrase(recipient.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: ws.waitingFor.length });
-      }
-    }
-  }
+  // Ordinary messages only affect mailbox counts; wait completion is a separate lifecycle event.
   if (sender === 'system') return;
   push('msg', str(d.content), {
     from: id,

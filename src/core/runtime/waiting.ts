@@ -48,10 +48,18 @@ export function computeSettlement(waiter: Actor, actors: Map<string, Actor>): Wa
   const resolvedPeers = targets
     .map(id => actors.get(id))
     .filter((peer): peer is Actor => Boolean(peer));
-  const settledPeers = resolvedPeers.filter(peer => !ACTIVE_WAIT_STATUSES.has(peer.minion.status));
+  const settledPeers = resolvedPeers.filter(peer => {
+    const expectedWake = waiter.waitWakeIds?.[peer.minion.id];
+    return expectedWake === undefined
+      ? !ACTIVE_WAIT_STATUSES.has(peer.minion.status)
+      : (peer.lastSleepWakeId ?? 0) >= expectedWake;
+  });
   const stillActiveIds = targets.filter(id => {
     const peer = actors.get(id);
-    return Boolean(peer && ACTIVE_WAIT_STATUSES.has(peer.minion.status));
+    const expectedWake = waiter.waitWakeIds?.[id];
+    return Boolean(peer && (expectedWake === undefined
+      ? ACTIVE_WAIT_STATUSES.has(peer.minion.status)
+      : (peer.lastSleepWakeId ?? 0) < expectedWake));
   });
   const settledBy = [...new Set(settledPeers.map(peer => peer.minion.id))];
   return { mode, settledPeers, stillActiveIds, settledBy };

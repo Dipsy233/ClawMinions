@@ -21,14 +21,18 @@ test('every accepted response exposes full prose, including tool commentary, wit
   }) }, { compact: { enabled: false } });
   await runner.run(context);
   const messages = events.filter(e => e.type === 'model.message');
-  assert.deepEqual(messages.map(e => e.data?.content), ['先检查一下', longReply]);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[0]?.data?.content, '先检查一下');
+  assert.ok(messages[1]?.data?.content === longReply, 'long response must remain byte-identical');
   assert.ok(messages.every(e => !e.ephemeral && e.data?.requestId && e.minionId === 'worker'));
   assert.ok(!events.some(e => e.type === 'user.message' || e.type === 'runtime.complete'));
   const view = initialView();
   for (const e of messages) reduce(view, e);
-  assert.deepEqual(view.items.map(it => [it.kind, it.from, it.to, it.text]), [
-    ['msg', 'worker', 'user', '先检查一下'], ['msg', 'worker', 'user', longReply],
+  assert.deepEqual(view.items.map(it => [it.kind, it.from, it.to]), [
+    ['private', 'worker', undefined], ['private', 'worker', undefined],
   ]);
+  assert.equal(view.items[0]?.text, '先检查一下');
+  assert.ok(view.items[1]?.text === longReply, 'private projection must preserve the full long response');
   assert.equal(view.deliveryOutput, undefined);
   assert.notEqual(view.status, 'completed');
 });

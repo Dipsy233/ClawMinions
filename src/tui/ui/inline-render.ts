@@ -15,7 +15,7 @@ import { SLASH_COMMANDS, buildSuggestions, defaultSelection, type SuggestionCont
 import { formatAttachmentChipsLine, type AttachmentLike } from './attachments.js';
 
 /** Acts are noisy in a scrollback; the live status line & squad strip show what everyone is doing instead. */
-export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think';
+export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think' && it.kind !== 'private';
 
 export const isBlock = (kind: ConvItem['kind']) => kind === 'user' || kind === 'ask' || kind === 'deliver' || kind === 'notify';
 
@@ -72,6 +72,7 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       return wrapAnsi(`✗ ${who !== '?' ? who + ': ' : ''}${text}`, w - 2, '  ').map(l => `  ${st.fg('error', l)}`);
     case 'act':
     case 'think':
+    case 'private':
       return [];
   }
 }

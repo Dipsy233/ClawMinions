@@ -116,7 +116,7 @@ test('retryMinion resumes in place without injecting user messages and strips [R
         message: {
           role: 'assistant',
           content: null,
-          toolCalls: [{ id: 'tc-2', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'retried cleanly', yield: true }) }],
+          toolCalls: [{ id: 'tc-2', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'retried cleanly' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
         },
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       };
@@ -188,7 +188,7 @@ test('compactMinion compacts idle minion immediately (with optional resumeAfter)
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'tc-run', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'resumed ok', yield: true }) }],
+            toolCalls: [{ id: 'tc-run', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'resumed ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -266,7 +266,7 @@ test('compactMinion compacts idle minion immediately (with optional resumeAfter)
         message: {
           role: 'assistant',
           content: null,
-          toolCalls: [{ id: 'tc-done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'mid-run ok', yield: true }) }],
+          toolCalls: [{ id: 'tc-done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'mid-run ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
         },
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       };

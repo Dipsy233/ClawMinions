@@ -22,6 +22,7 @@
 | [`tests/capabilities/workspace.test.ts`](../../tests/capabilities/workspace.test.ts) | 14 | 原子写、行号/模糊编辑、`Delta Read`、CRLF 归一、`search` 并发与忽略目录、`shell` ANSI 清洗与 Git 快速追踪、`git-shadow` 零拷贝快照/GC、CAS 冲突检测、PNG/JPEG/GIF/WebP 尺寸解析与内容寻址暂存及 `attachment://` 受控去重读取 |
 | [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 21 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活、`writablePaths` 拦截、`seedFiles`、`trace`、`WorkspaceTracker.recordDelete` 与 `scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
 | [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 11 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、自动压缩不吞噬业务 `maxSteps` 配额、增量摘要、跨进程校验与四协议限额 |
+| [`tests/frontend/conversation-history.test.ts`](../../tests/frontend/conversation-history.test.ts) | 3 | mailbox send 与会话历史投影、assistant prose 私有化、正常 sleep / abnormal wake end 状态投影、历史有界裁剪 |
 | [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 9 | 跨块按键、粘贴与 ESC 派发、4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
 | [`tests/frontend/stall-reasons.test.ts`](../../tests/frontend/stall-reasons.test.ts) | 3 | 中断/卡死原因诊断映射与 i18n 文案输出 |
 | [`tests/frontend/throughput.test.ts`](../../tests/frontend/throughput.test.ts) | 5 | 团队错峰并发同窗、启动时长与衰减、长请求无完成尖峰、等待/停止/续跑计时、最终失败用量与回放去重、分片无关估算 |
@@ -77,7 +78,7 @@
 ## 2. 本地验证命令
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 测试
+npm run check                                           # tsc 类型检查（src/）+ 单测（含 core wait/wake、runner sleep 与 frontend event projection）
 npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait）

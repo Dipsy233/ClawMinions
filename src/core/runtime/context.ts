@@ -103,6 +103,7 @@ export interface RuntimeContext {
   settleWaiter(waiter: Actor, fallbackDetail?: string): void;
   emitWait(actor: Actor, pending: string[]): void;
   notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void;
+  sleep(actorId: string): { sleeping: true; wakeId: number };
   enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message;
   deadLetter(message: Message, reason: string): void;
   addUsage(id: string, usage: Usage): void;

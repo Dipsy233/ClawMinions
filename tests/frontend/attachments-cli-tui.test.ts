@@ -79,7 +79,14 @@ test('parseCliArgs supports repeatable --attach and CLI --attach stages metadata
             type: 'function',
             function: {
               name: 'send',
-              arguments: JSON.stringify({ to: 'user', content: `Ack round ${wireMessages.length}`, yield: true }),
+              arguments: JSON.stringify({ to: 'user', content: `Ack round ${wireMessages.length}` }),
+            },
+          }, {
+            id: `sleep-${wireMessages.length}`,
+            type: 'function',
+            function: {
+              name: 'sleep',
+              arguments: '{}',
             },
           }],
         },

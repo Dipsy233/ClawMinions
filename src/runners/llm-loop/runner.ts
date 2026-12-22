@@ -195,7 +195,7 @@ export class LlmRunner implements Runner {
       minionId: context.minion.id, model: context.minion.model, ...event,
     });
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
-    const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind): RunnerResult => {
+    const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind, sleepRequested = false): RunnerResult => {
       if (context.signal.aborted) stripDanglingToolCalls(history);
       return {
         history,
@@ -205,6 +205,7 @@ export class LlmRunner implements Runner {
         ...(error === undefined ? {} : { error }),
         ...(error !== undefined && errorKind !== undefined ? { errorKind } : {}),
         ...(yieldReason === undefined ? {} : { yieldReason }),
+        ...(sleepRequested ? { sleepRequested: true } : {}),
       };
     };
     if (context.signal.aborted) return result();
@@ -250,7 +251,6 @@ export class LlmRunner implements Runner {
     };
     const toolErrorStreak = new Map<string, number>();
     let lastTeamKey = '';
-    let lastWaitersKey = '';
     let lastCapacity: string | undefined;
     let stalled = 0;
     let consecutiveErrorSteps = 0;
@@ -261,24 +261,22 @@ export class LlmRunner implements Runner {
     const MAX_AUTO_COMPACTIONS = 3;
     let overflowError: string | undefined;
     let refreshStatus = false;
-    let shouldDrainIncoming = false;
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; ) {
       if (context.signal.aborted) return result();
+      if (context.sleepRequested?.()) return result(undefined, undefined, undefined, true);
       const yieldReason = context.yieldRequested?.();
       if (yieldReason) {
         emit({ type: 'runner.yield', data: { reason: yieldReason, steps: step } });
         return result(undefined, yieldReason);
       }
-      if (shouldDrainIncoming) {
-        shouldDrainIncoming = false;
-        const incoming = context.drainMessages?.() ?? [];
-        if (incoming.length) {
-          appendMessages(incoming);
-          stalled = 0;
-          consecutiveErrorSteps = 0;
-          consecutiveTruncations = 0;
-          toolErrorStreak.clear();
-        }
+      // Never interrupt an in-flight request or tool batch. Claim mail only before the next request.
+      const incoming = context.drainMessages?.() ?? [];
+      if (incoming.length) {
+        appendMessages(incoming);
+        stalled = 0;
+        consecutiveErrorSteps = 0;
+        consecutiveTruncations = 0;
+        toolErrorStreak.clear();
       }
       const model = context.minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
@@ -320,13 +318,6 @@ export class LlmRunner implements Runner {
             lastTeamKey = key;
             return raw;
           },
-          awaitedBy: () => {
-            const waiters = context.awaitedBy?.();
-            const key = waiters?.join(',') ?? '';
-            if (!waiters?.length || key === lastWaitersKey) return undefined;
-            lastWaitersKey = key;
-            return waiters;
-          },
           capacityStatus: () => {
             const current = context.capacityStatus?.();
             if (current === lastCapacity) return undefined;
@@ -335,7 +326,6 @@ export class LlmRunner implements Runner {
           },
           budgetStatus: context.budgetStatus,
         },
-        { step, maxSteps: this.maxSteps },
       );
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
@@ -377,7 +367,7 @@ export class LlmRunner implements Runner {
               forceAggressiveFold = false;
               refreshStatus = true;
               overflowError = undefined;
-              lastTeamKey = lastWaitersKey = '';
+              lastTeamKey = '';
               lastCapacity = undefined;
               context.checkpoint?.(history, text, compact);
             }
@@ -386,7 +376,6 @@ export class LlmRunner implements Runner {
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
             data: { before, after, end: plan.end, applied, reason: compactReason } });
           // Compaction does not consume the member's business maxSteps quota; recheck cancellation, budget, mail and live configuration.
-          shouldDrainIncoming = true;
           continue;
         }
       }
@@ -394,7 +383,6 @@ export class LlmRunner implements Runner {
       if (overflowError) return result(overflowError, undefined, 'task_blocked');
       const currentStep = step;
       step++;
-      shouldDrainIncoming = true;
       const modelStarted = performance.now();
       const requestId = `${context.minion.id}:s${currentStep + 1}:${Math.round(modelStarted)}`;
       const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: currentStep + 1, requestId });
@@ -486,15 +474,13 @@ export class LlmRunner implements Runner {
       if (assistant.content?.trim()) {
         emit({ type: 'model.message', data: { requestId, content: assistant.content } });
       }
-      if (!calls.length) {
-        emit({ type: 'runner.yield', data: { reason: context.signal.aborted ? 'aborted' : 'model_done', steps: step } });
-        return result();
-      }
+      if (!calls.length) return result();
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
         calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency,
       );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());
+      if (context.sleepRequested?.()) return result(undefined, undefined, undefined, true);
       stalled = stepExecuted > 0 && !progressed ? stalled + 1 : 0;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step } });

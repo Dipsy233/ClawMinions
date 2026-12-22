@@ -332,7 +332,7 @@ export async function configureMember(
   if (waitActors) {
     if (waitActors.length) {
       const prompt = expandedPatch.initialMessage ?? (rt.mail.pending(resolvedId) === 0 ? 'Continue with your updated instructions.' : undefined);
-      rt.armWaitFor(target, waitActors, expandedPatch.waitMode, prompt, actorId, true);
+      rt.armWaitFor(target, waitActors, expandedPatch.waitMode, prompt, actorId);
     } else {
       clearWait(target);
       if (target.minion.status === 'waiting') {
@@ -344,8 +344,9 @@ export async function configureMember(
     target.waitMode = expandedPatch.waitMode === 'any' ? 'any' : undefined;
     // Preserve queued reports and the original cohort, including already settled peers.
     const pending = target.waitingFor!;
-    if (target.waitMode === 'any' && target.waitTargets?.some(id => !pending.has(id))) rt.settleWaiter(target);
-    else rt.emitWait(target, [...pending]);
+    // Changing waitMode never turns an already queued peer message or a prior
+    // idle snapshot into a completion receipt; only a new normal sleep settles it.
+    rt.emitWait(target, [...pending]);
   }
   const configureContacts = rt.mail.contacts(resolvedId);
   rt.emit({

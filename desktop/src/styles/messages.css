@@ -190,6 +190,7 @@ button.chat-msg-name:hover { text-decoration: underline; }
 .chat-msg.deliver { --message-tone: var(--g); }
 .chat-msg.notify { --message-tone: var(--c); }
 .chat-msg.peer { --message-tone: var(--p); }
+.chat-msg.private { --message-tone: var(--dim); }
 .chat-msg.warn { --message-tone: var(--o); }
 .chat-msg.err { --message-tone: var(--r); }
 

@@ -170,6 +170,8 @@ export interface RunnerContext {
   yieldRequested?(): string | undefined;
   /** Drain messages that arrived after this wake started (e.g. budget warnings or teammate replies). */
   drainMessages?(): Message[];
+  /** True after this wake explicitly invoked the sleep capability. */
+  sleepRequested?(): boolean;
   /** Persist completed step history mid-wake so state.json stays observable if interrupted. */
   checkpoint?(history: ChatMessage[], text?: string, compact?: CompactState | null): void;
   /** Compact one-line summary of live teammates when >1 minion exists, avoiding redundant org.list calls. */
@@ -215,6 +217,8 @@ export interface RunnerResult {
   errorKind?: RunnerErrorKind;
   /** Non-normal wake pause reason (e.g. 'stalled', 'error_loop', 'max_steps') so waiters/managers distinguish incomplete wakes. */
   yieldReason?: string;
+  /** True only when the member explicitly invoked sleep during this wake. */
+  sleepRequested?: boolean;
 }
 export interface CompactRunContext {
   minion: Readonly<Minion>;
@@ -319,9 +323,11 @@ export interface RuntimePort {
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void;
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void;
-  wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> };
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
+  wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string }> };
+  /** Mark the caller's current wake as a normal completion. */
+  sleep(actorId: string): { sleeping: true; wakeId: number };
   getGate(): AcceptanceGate | undefined;
   setGate(actorId: string, gate: AcceptanceGate | null): void;
   askUser(actorId: string, question: string): void;

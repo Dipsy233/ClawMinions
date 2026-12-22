@@ -28,8 +28,12 @@ function startMockLlmServer() {
             type: 'function',
             function: {
               name: 'send',
-              arguments: JSON.stringify({ to: 'user', content: `Reply ${idx}`, yield: true }),
+              arguments: JSON.stringify({ to: 'user', content: `Reply ${idx}` }),
             },
+          }, {
+            id: `sleep-${idx}`,
+            type: 'function',
+            function: { name: 'sleep', arguments: '{}' },
           }],
         },
       }],

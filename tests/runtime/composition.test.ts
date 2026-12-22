@@ -56,8 +56,8 @@ test('org restore validates management before touching workspace', async () => {
 });
 
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
-  assert.equal(createOrgCapabilities().length, 8);
-  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 11);
+  assert.equal(createOrgCapabilities().length, 9);
+  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 12);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
@@ -124,7 +124,7 @@ test('actual LLM loop clarification abort preserves valid tool protocol for user
       assert.ok(request.messages.some(m => m.role === 'tool' && m.toolCallId === 'ask'));
       assert.ok(request.messages.some(m => /markdown/.test(m.content ?? '')));
     }
-    return { message: { role: 'assistant', content: null, toolCalls: [{ id: calls === 1 ? 'ask' : 'finish', name: 'send', arguments: calls === 1 ? '{"to":"user","content":"Which format?","yield":true}' : '{"to":"user","content":"delivered","yield":true}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
+    return { message: { role: 'assistant', content: null, toolCalls: [{ id: calls === 1 ? 'ask' : 'finish', name: 'send', arguments: calls === 1 ? '{"to":"user","content":"Which format?"}' : '{"to":"user","content":"delivered"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
   } };
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
   await runtime.start({ name: 'custom', model: 'local', instructions: 'Do task', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
@@ -248,8 +248,9 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     const i = tails.length;
     const [name, args] = i === 1 ? ['members', {}] : i === 2
       ? ['spawn', { name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }]
-      : ['send', { to: 'user', content: 'done', yield: true }];
-    return { message: { role: 'assistant', content: null, toolCalls: [{ id: `c${i}`, name, arguments: JSON.stringify(args) }] },
+      : ['send', { to: 'user', content: 'done' }];
+    const toolCalls = [{ id: `c${i}`, name, arguments: JSON.stringify(args) }, ...(name === 'send' ? [{ id: `sleep${i}`, name: 'sleep', arguments: '{}' }] : [])];
+    return { message: { role: 'assistant', content: null, toolCalls },
       usage: { inputTokens: 70, cachedInputTokens: 70, outputTokens: 1, totalTokens: 71 } };
   } };
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter),
@@ -277,7 +278,7 @@ test('telemetry aggregates cachedInputTokens and reasoningTokens across summary,
   assert.equal(summary.byModel.m?.reasoningTokens, 20);
 });
 
-test('objective touchedFiles auto-attach on org.wait settlement and org.send, and seedFiles primes CAS read state', async t => {
+test('explicit reports and team status expose touchedFiles, and seedFiles primes CAS read state', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-touched-')); t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, 'a.txt'), 'a0\n', 'utf8');
   await writeFile(join(dir, 'c.txt'), 'c0\n', 'utf8');
@@ -302,9 +303,9 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
               toolCalls: [
                 // Root modifies c.txt, then spawns child-c seeded with c.txt (must NOT false-conflict!).
                 { id: 'rw-c', name: 'write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
-                { id: 'sp-a', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit'], initialMessage: 'fix a' }) },
-                { id: 'sp-b', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send'], initialMessage: 'make b' }) },
-                { id: 'sp-c', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
+                { id: 'sp-a', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit', 'send', 'sleep'], initialMessage: 'fix a' }) },
+                { id: 'sp-b', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send', 'sleep'], initialMessage: 'make b' }) },
+                { id: 'sp-c', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit', 'send', 'sleep'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
                 { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
@@ -313,7 +314,7 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
         }
         rootSecondMessages = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '');
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified', yield: true }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
@@ -321,7 +322,7 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
         if (!req.messages.some(m => m.role === 'tool')) {
           return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ea', name: 'edit', arguments: JSON.stringify({ path: 'a.txt', oldText: 'a0', newText: 'a1' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
         }
-        return { message: { role: 'assistant', content: 'leaf-a updated a.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+        return { message: { role: 'assistant', content: 'private leaf-a note', toolCalls: [{ id: 'report-a', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'leaf-a updated a.txt' }) }, { id: 'sleep-a', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
       }
       if (sys.includes('Current actor: leaf-b')) {
         if (!req.messages.some(m => m.role === 'tool')) {
@@ -331,7 +332,8 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
               content: null,
               toolCalls: [
                 { id: 'wb', name: 'write', arguments: JSON.stringify({ path: 'b.txt', content: 'b1\n' }) },
-                { id: 'sb', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'leaf-b created b', yield: true }) },
+                { id: 'sb', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'leaf-b created b' }) },
+                { id: 'sleep-b', name: 'sleep', arguments: '{}' },
               ],
             },
             usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
@@ -343,7 +345,7 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
         if (!req.messages.some(m => m.role === 'tool')) {
           return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'ec', name: 'edit', arguments: JSON.stringify({ path: 'c.txt', oldText: 'c1', newText: 'c2' }) }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
         }
-        return { message: { role: 'assistant', content: 'leaf-c updated seeded c.txt' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+        return { message: { role: 'assistant', content: 'private leaf-c note', toolCalls: [{ id: 'report-c', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'leaf-c updated seeded c.txt' }) }, { id: 'sleep-c', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
       }
       throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
     },
@@ -359,8 +361,10 @@ test('objective touchedFiles auto-attach on org.wait settlement and org.send, an
   assert.equal(result.status, 'completed');
   assert.equal(await readFile(join(dir, 'c.txt'), 'utf8'), 'c2\n', 'seedFiles must prime CAS so child can edit parent-written file on step 1');
   const joined = rootSecondMessages.join('\n');
-  assert.match(joined, /leaf-a.*\[files touched: a\.txt\]/);
-  assert.match(joined, /leaf-c.*\[files touched: c\.txt\]/);
+  assert.match(joined, /leaf-a updated a\.txt/);
+  assert.match(joined, /leaf-a \(idle, contact, files: a\.txt\)/);
+  assert.match(joined, /leaf-c updated seeded c\.txt/);
+  assert.match(joined, /leaf-c \(idle, contact, files: c\.txt\)/);
   assert.match(joined, /leaf-b created b\n\[Files touched by leaf-b: b\.txt\]/);
 });
 
@@ -413,7 +417,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'bundles ok', yield: true }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'bundles ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
@@ -559,7 +563,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
                     name: 'math-worker',
                     model: 'm',
                     writablePaths: ['pkg/**', '!**/*.test.mjs'],
-                    capabilities: ['write', 'shell'],
+                    capabilities: ['write', 'shell', 'sleep'],
                     instructions: 'implement pkg/math.mjs',
                   },
                   {
@@ -568,7 +572,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
                     writablePaths: ['!**/*.test.mjs'],
                     waitFor: ['math-worker'],
                     contacts: ['user'],
-                    capabilities: ['read', 'write', 'edit', 'send'],
+                    capabilities: ['read', 'write', 'edit', 'send', 'sleep'],
                     instructions: 'verify and reply to user',
                   },
                 ],
@@ -598,7 +602,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
         }
         workerScopeError = toolResults[0]!;
         workerProtectedError = toolResults[1]!;
-        return { message: { role: 'assistant', content: 'math-worker finished' }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
+        return { message: { role: 'assistant', content: 'math-worker finished', toolCalls: [{ id: 'sleep-math', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
       }
       if (sys.includes('Current actor: integrator')) {
         return {
@@ -607,7 +611,8 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
             content: null,
             toolCalls: [
               { id: 'write-notes', name: 'write', arguments: JSON.stringify({ path: 'NOTES.md', content: 'Clean release notes ($29).\n' }) },
-              { id: 'final-done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified and delivered', yield: true }) },
+              { id: 'final-done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'verified and delivered' }) },
+              { id: 'sleep-integrator', name: 'sleep', arguments: '{}' },
             ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -750,7 +755,7 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
       }
       const mcpOut = req.messages.find(m => m.role === 'tool' && m.toolCallId === 'call-mcp')?.content ?? '';
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: mcpOut, yield: true }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: mcpOut }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 },
       };
     },
@@ -826,7 +831,7 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   assert.equal(inMemoryStates[0]?.runId, 'run-live-1');
   assert.equal(inMemoryStates[0]?.status, 'running');
 
-  assert.equal(createOrgCapabilities().length, 8, 'default org tool count must stay 8');
+  assert.equal(createOrgCapabilities().length, 9, 'default org tool count must stay 9');
   const notifyCap = rootBarrel.createNotifyUserCapability();
   assert.equal(notifyCap.readOnly, true);
   let notifiedMsg = '';
@@ -929,7 +934,7 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
                 model: 'worker',
                 instructions: 'Write plan.md and reply to user.',
                 contacts: ['user'],
-                capabilities: ['write', 'send'],
+                capabilities: ['write', 'send', 'sleep'],
                 stepBack: true,
               }),
             }],
@@ -943,7 +948,8 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
           content: null,
           toolCalls: [
             { id: 'w-1', name: 'write', arguments: JSON.stringify({ path: 'plan.md', content: '# Ready\n' }) },
-            { id: 'c-1', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered by single worker', yield: true }) },
+            { id: 'c-1', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered by single worker' }) },
+            { id: 'sleep-worker', name: 'sleep', arguments: '{}' },
           ],
         },
         usage: { inputTokens: 10, outputTokens: 8, totalTokens: 18 },
@@ -1224,7 +1230,7 @@ test('WorkspaceTracker.recordDelete tracks unread shell-deleted files and scoped
   assert.equal(await readFile(join(dir, 'peer-kept.txt'), 'utf8'), 'peer-v1\n', 'teammate file must remain untouched');
 });
 
-test('org.send to a peer awaiting the sender auto-yields without a redundant goodbye model step, while wait settles after the wake ends', async () => {
+test('send plus explicit sleep settles waiters, while send alone allows another model step', async () => {
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   let worker1Calls = 0;
@@ -1243,9 +1249,9 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
-                  { name: 'w1', model: 'm', instructions: 'send to verifier', capabilities: ['send'] },
-                  { name: 'w2', model: 'm', instructions: 'send with yield:false then finish', capabilities: ['send'] },
-                  { name: 'verifier', model: 'm', instructions: 'deliver', waitFor: ['w1', 'w2'], contacts: ['user'], capabilities: ['send'] },
+                  { name: 'w1', model: 'm', instructions: 'send to verifier', capabilities: ['send', 'sleep'] },
+                  { name: 'w2', model: 'm', instructions: 'send then continue before sleeping', capabilities: ['send', 'sleep'] },
+                  { name: 'verifier', model: 'm', instructions: 'deliver', waitFor: ['w1', 'w2'], contacts: ['user'], capabilities: ['send', 'sleep'] },
                 ],
               }),
             }],
@@ -1260,7 +1266,7 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w1 done' }) }],
+            toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w1 done' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -1272,20 +1278,20 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
             message: {
               role: 'assistant',
               content: null,
-              toolCalls: [{ id: 's2', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w2 done', yield: false }) }],
+              toolCalls: [{ id: 's2', name: 'send', arguments: JSON.stringify({ to: 'verifier', content: 'w2 done' }) }],
             },
             usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
           };
         }
-        return { message: { role: 'assistant', content: 'w2 extra step ok' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+        return { message: { role: 'assistant', content: 'w2 extra step ok', toolCalls: [{ id: 'sleep-w2', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
       }
       if (sys.includes('Current actor: verifier')) {
-        assert.equal(worker2Calls, 2, 'verifier must wait for the yield:false sender to finish its extra step');
+        assert.equal(worker2Calls, 2, 'verifier must wait for explicit sleep after the extra step');
         return {
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all settled', yield: true }) }],
+            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all settled' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -1297,6 +1303,6 @@ test('org.send to a peer awaiting the sender auto-yields without a redundant goo
   await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
-  assert.equal(worker1Calls, 1, 'w1 must auto-yield immediately after settling awaiting verifier (no redundant goodbye step)');
-  assert.equal(worker2Calls, 2, 'w2 with explicit yield:false must be allowed to continue');
+  assert.equal(worker1Calls, 1, 'send plus sleep ends w1 in one request');
+  assert.equal(worker2Calls, 2, 'send alone must allow w2 to continue');
 });

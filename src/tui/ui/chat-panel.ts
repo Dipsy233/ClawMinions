@@ -149,6 +149,10 @@ function renderEntryLines(
       const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
       return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
+    case 'private': {
+      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.original')}`)}`;
+      return [hdr, ...wrapAnsi(entry.text, Math.max(10, width - 3)).map(line => `  ${st.dim(line)}`), ''];
+    }
     case 'msg': {
       const target = actorName(v, entry.to, skin);
       const hdr = `${av}${st.bold(who)} ${st.dim(`${g.arrowRight} ${target} · ${time} · ${verbatim}`)}`;

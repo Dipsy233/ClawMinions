@@ -62,11 +62,14 @@ test('plugin custom ModelAdapter is wrapped by ConcurrencyModelAdapter and hot-u
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{
-              id: `call-${idx}`,
-              name: 'send',
-              arguments: JSON.stringify({ to: 'user', content: `Custom reply ${idx}`, yield: true }),
-            }],
+            toolCalls: [
+              {
+                id: `call-${idx}`,
+                name: 'send',
+                arguments: JSON.stringify({ to: 'user', content: `Custom reply ${idx}` }),
+              },
+              { id: `sleep-${idx}`, name: 'sleep', arguments: '{}' },
+            ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -155,11 +158,14 @@ test('getRunSnapshot returns monotonic lastSeq and getRunEventsSince streams zer
         message: {
           role: 'assistant',
           content: null,
-          toolCalls: [{
-            id: `call-${turn}`,
-            name: 'send',
-            arguments: JSON.stringify({ to: 'user', content: `Answer ${turn}`, yield: true }),
-          }],
+          toolCalls: [
+            {
+              id: `call-${turn}`,
+              name: 'send',
+              arguments: JSON.stringify({ to: 'user', content: `Answer ${turn}` }),
+            },
+            { id: `sleep-${turn}`, name: 'sleep', arguments: '{}' },
+          ],
         },
         usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
       };

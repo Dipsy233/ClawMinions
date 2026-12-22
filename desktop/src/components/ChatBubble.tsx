@@ -41,7 +41,7 @@ export interface ChatBubbleProps {
   mentions?: MemberIdentity[];
   time: string;
   /** Visual variant for special agent bubbles */
-  variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer';
+  variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' | 'private';
   badge?: string;
   /** Optional autonomy role micro-badge (Leader / Direct / Internal mailbox) */
   roleBadge?: RoleMicroBadge;

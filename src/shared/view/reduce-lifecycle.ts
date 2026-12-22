@@ -217,6 +217,8 @@ if (m && d.reason === 'stepped_back') {
 
 export function handleMinionSleep(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  // Only the sleep event closes a wake; abnormal endings use minion.wake.end. Accept legacy sleep records without metadata.
+  if (d.normal === false || (d.wakeId !== undefined && (typeof d.wakeId !== 'number' || !Number.isInteger(d.wakeId)))) return;
   if (m) {
     const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - (e.durationMs ?? 0));
     delete v.activeWakes[m.id];
@@ -224,7 +226,7 @@ export function handleMinionSleep(ctx: ReduceContext): void {
     m.liveThink = undefined;
     m.liveText = undefined;
     m.liveTool = undefined;
-    m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: 'wake' });
+    m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: d.wakeId === undefined ? 'wake' : `wake ${d.wakeId} sleep` });
     if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
       m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
       m.activity = m.stepBack ? phrase('act.helmIdle') : undefined;
@@ -273,6 +275,27 @@ export function handleMinionStopped(ctx: ReduceContext): void {
     subjectId: id,
     ...(reason ? { detail: reason } : {}),
   });
+}
+
+export function handleMinionWakeEnd(ctx: ReduceContext): void {
+  const { v, e, d, m, relEnd } = ctx;
+  if (!m || d.normal !== false || typeof d.wakeId !== 'number' || !Number.isInteger(d.wakeId)) return;
+  const durationMs = typeof e.durationMs === 'number' ? Math.max(0, e.durationMs) : 0;
+  const reason = typeof d.reason === 'string' ? d.reason : 'ended';
+  const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - durationMs);
+  delete v.activeWakes[m.id];
+  m.queuePosition = undefined;
+  m.liveThink = undefined;
+  m.liveText = undefined;
+  m.liveTool = undefined;
+  m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: `wake ${d.wakeId} ${reason}`, failed: true });
+  if (reason === 'failed') {
+    m.status = 'failed';
+    m.activity = phrase('act.failed');
+  } else if (m.status === 'running') {
+    m.status = 'idle';
+    m.activity = undefined;
+  }
 }
 
 export function handleMinionError(ctx: ReduceContext): void {
@@ -458,6 +481,7 @@ export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'minion.sleep': handleMinionSleep,
   'minion.stopped': handleMinionStopped,
   'minion.error': handleMinionError,
+  'minion.wake.end': handleMinionWakeEnd,
   'user.question': handleUserQuestion,
   'user.resume': handleUserResume,
   'user.message': handleUserMessage,

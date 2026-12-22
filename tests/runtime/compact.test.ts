@@ -256,11 +256,11 @@ test('runtime persists compact state across hydrate and clears it with history r
   let snapshot: JsonObject = {};
   const capabilities = [...createOrgCapabilities(), { name: 'restore', aliases: ['org.restore'], description: '', parameters: {}, execute: async () => ({}) }];
   const runner = new LlmRunner({ contextWindowTokens: () => 32000, complete: async req => req.summaryTokens ? reply('saved summary') : {
-    message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?","yield":true}' }] }, usage,
+    message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage,
   } });
   const runtime = new Runtime({ workspace: '.', capabilities, persistState: state => { snapshot = state; },
     runner: { run: ctx => runner.run({ ...ctx, history: history() }) } });
-  await runtime.start({ name: 'one', instructions: 'work', model: 'm', capabilities: ['send', 'restore', 'members'].map(name => ({ name, delegable: true })) });
+  await runtime.start({ name: 'one', instructions: 'work', model: 'm', capabilities: ['send', 'sleep', 'restore', 'members'].map(name => ({ name, delegable: true })) });
   assert.equal((await runtime.run()).status, 'completed');
   let checked = false;
   const resumed = Runtime.hydrate(JSON.parse(JSON.stringify(snapshot)), { workspace: '.', capabilities, runner: { async run(ctx) {
@@ -274,7 +274,8 @@ test('runtime persists compact state across hydrate and clears it with history r
     }
     assert.equal(ctx.minion.compact, undefined);
     assert.equal(ctx.history.length, 0);
-    await ctx.invoke('send', { to: 'user', content: 'done', yield: true });
+    await ctx.invoke('send', { to: 'user', content: 'done' });
+    await ctx.invoke('sleep', {});
     return {};
   } } });
   assert.equal((await resumed.continueRun('yes')).status, 'completed');

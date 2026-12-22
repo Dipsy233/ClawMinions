@@ -230,7 +230,11 @@ test('bridge.retryMinion resumes a stopped minion in-place after cold hydration 
           toolCalls: [{
             id: 'tc-deliver',
             name: 'send',
-            arguments: JSON.stringify({ to: ['user'], content: 'Recovered cleanly on retry.', yield: true }),
+            arguments: JSON.stringify({ to: ['user'], content: 'Recovered cleanly on retry.' }),
+          }, {
+            id: 'tc-sleep',
+            name: 'sleep',
+            arguments: '{}',
           }],
         },
         usage: { inputTokens: 10, outputTokens: 6, totalTokens: 16 },

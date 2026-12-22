@@ -76,15 +76,17 @@ test('waiters settle only after the sender finishes its wake', async () => {
           return {};
         }
         if (ctx.minion.name === 'worker') {
-          runtime.send(ctx.minion.id, 'verifier', 'progress report', undefined, { yield: false });
+          runtime.send(ctx.minion.id, 'verifier', 'progress report');
           signalWorkerSent();
           await workerGate;
+          runtime.sleep(ctx.minion.id);
           return { text: 'worker final result' };
         }
         if (ctx.minion.name === 'verifier') {
           verifierWokeAfterWorker = true;
-          assert.ok(ctx.messages.some(message => /worker final result|Waited peers settled/.test(message.content)));
-          runtime.send(ctx.minion.id, 'user', 'verified', undefined, { yield: true });
+          assert.ok(ctx.messages.some(message => /Wait completed/.test(message.content) || /progress report/.test(message.content)));
+          runtime.send(ctx.minion.id, 'user', 'verified');
+          runtime.sleep(ctx.minion.id);
           return {};
         }
         return {};

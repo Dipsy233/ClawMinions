@@ -423,11 +423,13 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const rcptList = recipientIds.map((id) => resolveRecipient(id));
     const rcpt = rcptList[0] ?? {};
 
-    const variant: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' =
-      item.kind === 'ask'
-        ? view.status === 'waiting' && (!view.question?.actorId || view.question.actorId === fromId)
-          ? 'ask'
-          : 'default'
+    const variant: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' | 'private' =
+      item.kind === 'private'
+        ? 'private'
+        : item.kind === 'ask'
+          ? view.status === 'waiting' && (!view.question?.actorId || view.question.actorId === fromId)
+            ? 'ask'
+            : 'default'
         : item.kind === 'deliver'
           ? 'deliver'
           : item.kind === 'notify'
@@ -442,12 +444,14 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
     const isErr = item.kind === 'err';
     const badge =
-      item.kind === 'ask'
-        ? uiTerm('ask')
+      item.kind === 'private'
+        ? '模型草稿'
+        : item.kind === 'ask'
+          ? uiTerm('ask')
         : item.kind === 'deliver'
           ? uiTerm('deliver')
           : item.kind === 'notify'
-            ? '进展'
+              ? '进展'
             : isErr
               ? (fromId ? actorLabel(view, fromId) : undefined)
               : item.kind === 'warn'

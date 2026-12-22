@@ -44,7 +44,7 @@ test('failed waited peer failure reason is queued even with unrelated pending ma
 
   const messages = runtime.mail.drain(root.minion.id).map(message => message.content);
   assert.ok(messages.some(message => message.includes('unrelated pending note')));
-  assert.ok(messages.some(message => message.includes('Waited member child failed')));
+  assert.ok(messages.some(message => message.includes('waited member child failed')));
 });
 
 test('resumeAfter does not restart a member paused while its compact is in flight', async () => {

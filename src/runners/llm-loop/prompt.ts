@@ -36,23 +36,26 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Replying without tool calls ends this wake and sleeps at 0 tokens until a message wakes you—never poll. Batch independent tool calls in one reply.',
+    'Runtime: Use explicit send, wait, and sleep actions for communication and wake control. Ordinary assistant text neither sends a message nor completes a wake. Batch independent tool calls; never poll.',
   ];
 
   if (canDelegate) {
     const mechanisms: string[] = [];
     if (has('spawn_team')) {
-      mechanisms.push('spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant send. waitFor collects final replies at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
+      mechanisms.push('spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant send. waitFor waits for normal sleep completion events at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
     }
     if (has('spawn')) mechanisms.push('spawn creates one member.');
     if (has('configure')) mechanisms.push('configure adjusts existing members.');
     if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
     const userShareHint = hasUserContact ? ' Share "user" via contacts: ["user"] or connect so a member can message the user directly.' : '';
-    const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true sleeps after launch.' : '';
+    const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${userShareHint}${stepBackHint}`);
   }
   if (has('wait')) {
-    protocol.push('Use wait (all/any) for dependencies. It also returns unread final replies from idle members.');
+    protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
+  }
+  if (has('sleep')) {
+    protocol.push('Use sleep to end the current wake normally when finished or waiting for future work. Ordinary assistant text is private to your history: it sends no team message and does not signal completion.');
   }
 
   if (hasWorkspace) {
@@ -65,12 +68,12 @@ export function buildSystemPrompt(
   }
 
   if (hasUserContact && hasSend) {
-    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user (plain text replies are visible in the transcript but do not count as explicit delivery).');
+    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user. Sending does not end your wake.');
   }
   if (hasSend) {
-    protocol.push('Messaging: Coordinate with connected peers via send. When awaited (waitFor / wait), reply concisely without tool calls so your summary and touchedFiles settle waiters automatically.');
+    protocol.push('Messaging: Coordinate with connected peers via send. Sending a message does not end your wake; use sleep to signal normal completion when appropriate.');
   } else {
-    protocol.push('Completion: When your assignment is finished, reply concisely without tool calls so your summary flows downstream.');
+    protocol.push('Ordinary assistant text remains private to your history; it is not sent to peers and is not a completion signal.');
   }
 
   if (has('snapshot')) {
@@ -139,33 +142,18 @@ export function buildSystemPrompt(
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
   context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
-  options: { step: number; maxSteps: number },
+  _options?: { step: number; maxSteps: number },
 ): string | undefined {
-  const capNames = new Set(context.capabilities.map(c => c.name));
-  const hasSend = capNames.has('send') || capNames.has('org.send');
   const dynamic: string[] = [];
   if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
   if (context.gateUpdate) dynamic.push(context.gateUpdate);
   const team = context.teamSummary?.();
   if (team) dynamic.push(`Live teammates: ${team}`);
-  const waiters = context.awaitedBy?.();
-  if (waiters?.length) {
-    dynamic.push(`Awaited by: ${waiters.join(', ')} (reply without tool calls when done—your summary and touchedFiles settle their wait automatically; do not call send just to report completion).`);
-  }
   const capacity = context.capacityStatus?.();
   if (capacity) dynamic.push(capacity);
   const budget = context.budgetStatus?.();
   if (budget) dynamic.push(budget);
-  if (options.maxSteps > 1 && options.step === options.maxSteps - 1) {
-    dynamic.push(
-      `Final step (${options.step + 1}/${options.maxSteps}) of this wake (step limit reached—summarize immediately): ${hasSend ? 'reply via send(yield:true) or without tool calls' : 'summarize and reply without tool calls to finish cleanly'}.`,
-    );
-  } else if (options.maxSteps > 2 && options.step === options.maxSteps - 2) {
-    dynamic.push(
-      `Step limit low (${options.step + 1}/${options.maxSteps}, 2 steps remaining in this wake): wrap up and summarize now${hasSend ? ' (send your reply via send(yield:true) or reply without tool calls)' : ' (reply concisely without tool calls)'}.`,
-    );
-  }
-  return dynamic.length ? dynamic.join('\n') : undefined;
+  return dynamic.length ? dynamic.join('\\n') : undefined;
 }
 
 /** Attach ephemeral step status to the tail message on the wire so all preceding messages keep an identical KV prefix. */

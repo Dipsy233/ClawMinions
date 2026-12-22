@@ -197,7 +197,11 @@ test('zero-arg interactive standby TUI: /model switches profile + triggers plugi
           tool_calls: [{
             id: `done-${seenModels.length}`,
             type: 'function',
-            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: `## Result\n\nHandled by **${body.model}**`, yield: true }) },
+            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: `## Result\n\nHandled by **${body.model}**` }) },
+          }, {
+            id: `sleep-${seenModels.length}`,
+            type: 'function',
+            function: { name: 'sleep', arguments: '{}' },
           }],
         },
       }],
@@ -347,7 +351,6 @@ test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via 
   const workspace = join(root, 'work');
   await mkdir(join(globalDir, 'models'), { recursive: true });
   await mkdir(workspace, { recursive: true });
-
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -362,7 +365,11 @@ test('bundled single-file CLI (dist/bundle/clawminions.mjs) runs standalone via 
           tool_calls: [{
             id: 'b-1',
             type: 'function',
-            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Standalone bundle delivered!', yield: true }) },
+            function: { name: sendTool.function.name, arguments: JSON.stringify({ to: 'user', content: 'Standalone bundle delivered!' }) },
+          }, {
+            id: 'b-sleep',
+            type: 'function',
+            function: { name: 'sleep', arguments: '{}' },
           }],
         },
       }],

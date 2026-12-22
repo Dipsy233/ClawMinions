@@ -6,7 +6,7 @@
 
 ## 1. 能力装配
 
-- [`createOrgCapabilities(snapshot?, options?)`](../../src/capabilities/org/index.ts)：默认注册 **8 个**无点号短名能力（`members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`wait`）；传入 `SnapshotAdapter` 时追加 `snapshot`、`diff`、`restore` 共 **11 个**（CLI 在 `noop` 模式下不传，节省 Schema Token）。通过 `Capability.aliases` 向下兼容 `org.*` / `org__*` 旧名。
+- [`createOrgCapabilities(snapshot?, options?)`](../../src/capabilities/org/index.ts)：默认注册 **9 个**无点号短名能力（`members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`sleep`、`wait`）；传入 `SnapshotAdapter` 时追加 `snapshot`、`diff`、`restore` 共 **12 个**（CLI 在 `noop` 模式下不传，节省 Schema Token）。通过 `Capability.aliases` 向下兼容 `org.*` / `org__*` 旧名。
 - [`createDiscoveryCapability()`](../../src/capabilities/org/index.ts)：`activate_tools`（兼容 `cap.activate`），存在 `bundle` 能力包时注册，用于激活 `deferred: true` 工具。
 - [`createNotifyUserCapability()`](../../src/capabilities/org/index.ts)：`notify_user`（兼容 `org.notify_user`），可选非阻塞通知，发出 `user.notify`。
 - 默认**不注册**旧式 `org.ask_user` / `org.complete` 工具；与用户沟通统一通过 `"user"` 联系端点 + `send` 完成。
@@ -23,8 +23,9 @@
 | `configure` | `targetId, patch` | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（不可与对应全量非空字段混传）；`contacts` 保留直属上下级与活跃等待边；支持独立切换 `waitMode` |
 | `retire` | `targetId, recursive?` | 仅限自己或后代；默认裁撤本人，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
 | `connect` | `leftId, rightId` | 须管理至少一端（连 `"user"` 须自身已连通 `"user"`）；建立双向信箱连接 |
-| `send` | `to, content, attachments?, yield?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`；若任一收件人正在等待发送者，发送者默认自动 `yield` 休眠，等待者会在发送者真正结束当前 wake 后结算（可传 `yield:false` 关闭） |
-| `wait` | `minionIds?, mode?` | 缺省等待未落定或有未读回复的直接子成员；`mode:"all"`（默认）或 `"any"`；自动透传末轮回复与 `touchedFiles`，按调用者去重 |
+| `send` | `to, content, attachments?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`。发送只入箱，不代表成员 wake 已结束，也不结算 wait。 |
+| `sleep` | — | 正常结束调用者当前 wake；不结束整个团队运行，后续 mailbox 消息可再次唤醒成员。失败、停止等异常 wake 结束不视为正常完成。 |
+| `wait` | `minionIds?, mode?` | 缺省等待未落定或有未读消息的直接子成员；`mode:"all"`（默认）或 `"any"`；等待按成员正常 wake 完成结算，而非按普通文本或 mailbox send。 |
 | `activate_tools` | `bundle?, names?` | 激活已持有的 `deferred: true` 能力，使其从下一步进入模型 Schema |
 | `snapshot` / `diff` | `label?` / `snapshotId` | 仅挂载快照适配器时可用；`diff` 为 `readOnly`，返回路径级 `A/M/D` 摘要 |
 | `restore` | `snapshotId, lesson, targetId?, scope?, paths?` | 先校验管理权与恢复工作区，再重置目标历史/邮箱并投递 `lesson`；并行团队建议传 `scope:"target"` 或显式 `paths`，避免覆盖队友产物 |

@@ -41,8 +41,8 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`view/reduce.ts`](../../src/shared/view/reduce.ts) | 事件归约入口，按域分派到 `reduce-lifecycle`/`-model`/`-tools`/`-org` |
 | [`view/reduce-context.ts`](../../src/shared/view/reduce-context.ts) | 归约上下文（工具调用索引、去重与节流状态） |
 | [`view/reduce-utils.ts`](../../src/shared/view/reduce-utils.ts) | 成员创建、授权解析、工具参数摘要、错误分类等共享归约工具 |
-| [`view/reduce-lifecycle.ts`](../../src/shared/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约 |
-| [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步 |
+| [`view/reduce-lifecycle.ts`](../../src/shared/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约；显式 `minion.sleep` 仅表现为正常 wake 结束，`minion.wake.end` 保留非正常结束原因，不据普通 assistant 文本推断成员完成 |
+| [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步；assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
 | [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新 |
 | [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 组织拓扑、等待链与用户联系事件归约 |
 | [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 区分 DFS 当前路径和已完成节点，汇聚 DAG 不算环，TUI 仅重导出共享实现 |

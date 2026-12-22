@@ -16,7 +16,7 @@ test('replacement CLI restores a historical running run as stopped and resumes t
     for await (const chunk of req) raw += chunk;
     requests.push(JSON.parse(raw));
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-' + requests.length, type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered', yield: true }) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'done-' + requests.length, type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Delivered' }) } }, { id: 'sleep-' + requests.length, type: 'function', function: { name: 'sleep', arguments: '{}' } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

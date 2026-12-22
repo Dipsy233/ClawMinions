@@ -16,7 +16,7 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
         assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'root starts connected to "user"');
         await ctx.invoke('org.spawn_team', {
           stepBack: true,
-          sharedCapabilities: ['org.send'],
+          sharedCapabilities: ['org.send', 'sleep'],
           members: [
             { name: 'worker-a', model: 'm', instructions: 'do work' },
             { name: 'liaison', model: 'm', instructions: 'reply to user', contacts: ['user'], waitFor: ['worker-a'] },
@@ -26,6 +26,7 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
       }
       if (ctx.minion.name === 'worker-a') {
         workerFinished = true;
+        await ctx.invoke('sleep', {});
         return { text: 'work done' };
       }
       if (ctx.minion.name === 'liaison') {
@@ -33,9 +34,11 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
         if (lastMsg.from === 'user') {
           responderGotFollowUp = true;
           await ctx.invoke('org.send', { toId: 'user', content: `Follow-up received: ${lastMsg.content}` });
+          await ctx.invoke('sleep', {});
           return { text: 'followed up' };
         }
         await ctx.invoke('org.send', { toId: 'user', content: 'Initial delivery from liaison' });
+        await ctx.invoke('sleep', {});
         return { text: 'delivered' };
       }
       return { text: 'ok' };
@@ -102,6 +105,7 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
             capabilities: [
               { name: 'org.send', delegable: true },
               { name: 'org.spawn', delegable: true },
+              { name: 'sleep', delegable: false },
             ],
             stepBack: false,
           });
@@ -109,6 +113,7 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
           return { text: 'waiting' };
         }
         await ctx.invoke('org.send', { toId: 'user', content: 'guard verified' });
+        await ctx.invoke('sleep', {});
         return { text: 'done' };
       }
       if (ctx.minion.name === 'isolated') {
@@ -122,6 +127,7 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
         } catch {
           deniedShare = true;
         }
+        await ctx.invoke('sleep', {});
         return { text: 'checked' };
       }
       return {};

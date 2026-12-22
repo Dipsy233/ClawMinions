@@ -199,7 +199,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
                     name: 'worker',
                     model: 'm',
                     instructions: 'inspect forwarded images',
-                    capabilities: ['read', 'send'],
+                    capabilities: ['read', 'send', 'sleep'],
                     start: 'standby',
                   }),
                 },
@@ -231,7 +231,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Verified!', yield: true }) }],
+            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Verified!' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
         };
       }
@@ -251,7 +251,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
       }
       if (list.length === 2) {
         // Delete diagram.png after cache eviction (or test fresh runner store) -> verify wire has hydrated both right now
-        return { message: { role: 'assistant', content: 'Inspected both images.' } };
+        return { message: { role: 'assistant', content: 'Inspected both images.', toolCalls: [{ id: 'sleep-worker', name: 'sleep', arguments: '{}' }] } };
       }
       return { message: { role: 'assistant', content: 'done' } };
     },

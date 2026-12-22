@@ -2,7 +2,7 @@ import { assertResolvable, type WaitGraph } from './wait-graph.js';
 import { clearWait, clip, errorText, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
 import {
-  computeSettlement, findIdleWaitTargets, formatSettledReplies, formatStillActive, isWaitingOnPeers, planWaitTargets,
+  computeSettlement, findIdleWaitTargets, formatStillActive, isWaitingOnPeers, planWaitTargets,
 } from './waiting.js';
 import type { WaitMode } from '../types/index.js';
 
@@ -42,6 +42,12 @@ export function armActorWaitFor(
   if (pendingWait.length && !(waitMode === 'any' && earlySettled.length > 0)) {
     actor.waitingFor = new Set(pendingWait);
     actor.waitTargets = [...earlySettled.map(t => t.minion.id), ...pendingWait];
+    actor.waitWakeIds = Object.fromEntries(pendingWait.map(id => {
+      const target = rt.actors.get(id)!;
+      return [id, target.minion.status === 'running' && target.wakeId
+        ? target.wakeId
+        : (target.wakeSequence ?? 0) + 1];
+    }));
     actor.waitMode = waitMode === 'any' ? 'any' : undefined;
     actor.minion.status = 'waiting';
     rt.emitWait(actor, pendingWait);
@@ -50,12 +56,10 @@ export function armActorWaitFor(
   if (actor.minion.status === 'waiting') {
     actor.minion.status = rt.mail.pending(actor.minion.id) > 0 ? 'queued' : 'idle';
   }
-  const summaries = formatSettledReplies(earlySettled, actor.minion.id, id => rt.formatTouched(id));
-  const activeTag = formatStillActive(pendingWait, rt.actors);
-  if (summaries.length) {
-    rt.enqueue('system', actor.minion.id, `Waited minions settled (final replies):\n${summaries.join('\n')}${activeTag}`);
-  } else if (activeTag) {
-    rt.enqueue('system', actor.minion.id, activeTag.trimStart());
+  if (earlySettled.length) {
+    rt.enqueue('system', actor.minion.id, 'Wait already satisfied by members that were idle when the wait was configured.', {
+      waitCompletion: true, settledBy: earlySettled.map(peer => peer.minion.id), mode: waitMode === 'any' ? 'any' : 'all',
+    });
   }
 }
 export function waitForPeers(
@@ -63,7 +67,7 @@ export function waitForPeers(
   actorRef: string,
   minionIds?: string[],
   mode: WaitMode = 'all',
-): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> } {
+): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string }> } {
   const actor = rt.authorize(actorRef, 'wait');
   // Relationships and reply receipts use stable IDs even when called by name.
   const actorId = actor.minion.id;
@@ -80,32 +84,26 @@ export function waitForPeers(
     }
   }
   const { pendingWait: activeIds, earlySettled } = planWaitTargets(targets, mode, false);
-  const settled: Array<{ id: string; name: string; status: string; reply: string; touchedFiles?: string[] }> = [];
-  for (const target of earlySettled) {
-    const reply = target.lastReply ?? target.minion.note;
-    if (reply && target.replyRecipients && !target.replyRecipients.has(actorId)) {
-      const touched = rt.filesOf(target.minion.id);
-      settled.push({
-        id: target.minion.id,
-        name: target.minion.name,
-        status: target.minion.status,
-        reply: clip(reply, 2000),
-        ...(touched.length ? { touchedFiles: touched } : {}),
-      });
-    }
-  }
+  const settled = earlySettled.map(target => ({
+    id: target.minion.id, name: target.minion.name, status: target.minion.status,
+  }));
   const hasExplicitAlreadySettled = minionIds !== undefined && earlySettled.length > 0;
   const satisfied = mode === 'any' && (settled.length > 0 || hasExplicitAlreadySettled);
   const waiting = activeIds.length > 0 && !satisfied;
   // A rejected cyclic wait must not consume any already available replies.
   if (waiting) rt.checkWaitEdges(actor, activeIds, mode);
-  for (const { id } of settled) rt.actors.get(id)!.replyRecipients!.add(actorId);
   if (!waiting) {
     if (settled.length) rt.changed();
     return { waiting, pending: activeIds, ...(settled.length ? { settled } : {}) };
   }
   actor.waitingFor = new Set(activeIds);
   actor.waitTargets = targets.map(target => target.minion.id);
+  actor.waitWakeIds = Object.fromEntries(activeIds.map(id => {
+    const target = rt.actors.get(id)!;
+    return [id, target.minion.status === 'running' && target.wakeId
+      ? target.wakeId
+      : (target.wakeSequence ?? 0) + 1];
+  }));
   actor.waitMode = mode === 'any' ? 'any' : undefined;
   if (actor.minion.status !== 'running') actor.minion.status = 'waiting';
   actor.wakeYield = 'waiting_on_peers';
@@ -134,20 +132,25 @@ export function notifyPeerWaiters(rt: RuntimeContext, targetId: string, state: '
   const targetManagerId = target ? rt.manager(target) : undefined;
   for (const waiter of rt.actors.values()) {
     if (!waiter.waitingFor?.has(targetId)) continue;
-    if (state === 'failed') {
+    const expectedWake = waiter.waitWakeIds?.[targetId];
+    if (state === 'idle' && (expectedWake === undefined || (target?.lastSleepWakeId ?? 0) < expectedWake)) continue;
+    if (state === 'failed' || state === 'retired') {
       // Only wake the failed member's manager immediately; downstream waitFor peers stay asleep
       // while the manager retries, reconfigures, or retires the failed member.
       if (targetManagerId && waiter.minion.id !== targetManagerId) continue;
       const failedMode = waiter.waitMode ?? 'all';
-      clearWait(waiter);
+      // Keep all wait edges intact: manager gets a control wake to handle the failure,
+      // while unrelated (and failed-target) dependencies remain armed for later resolution.
       if (waiter.minion.status !== 'retired' && !waiter.suspended) {
         rt.emit({
-          type: 'wait.settled',
+          type: 'wait.failed',
           minionId: waiter.minion.id,
-          data: { settledBy: [targetId], mode: failedMode },
+          data: { failedBy: [targetId], mode: failedMode, retired: state === 'retired' },
         });
         // Preserve any unrelated mail, but always append the failure reason so the manager can act.
-        rt.enqueue('system', waiter.minion.id, `Waited member ${target?.minion.name ?? targetId} failed. Review its status and decide whether to retry, reconfigure, or retire it.`);
+        rt.enqueue('system', waiter.minion.id, `Control notice: waited member ${target?.minion.name ?? targetId} failed. Review its status and decide whether to retry, reconfigure, or retire it.`, {
+          waitFailure: true, failedMemberId: targetId,
+        });
         waiter.minion.status = 'queued';
         rt.wakeup?.();
       }
@@ -155,7 +158,7 @@ export function notifyPeerWaiters(rt: RuntimeContext, targetId: string, state: '
     }
     waiter.waitingFor.delete(targetId);
     if (waiter.waitMode === 'any' || waiter.waitingFor.size === 0) {
-      rt.settleWaiter(waiter, state === 'retired' ? `Peer ${target?.minion.name ?? targetId} retired.` : undefined);
+      rt.settleWaiter(waiter);
     }
   }
 }
@@ -174,20 +177,11 @@ export function settlePeerWaiter(rt: RuntimeContext, waiter: Actor, fallbackDeta
       ...(stillActiveIds.length ? { stillActive: stillActiveIds } : {}),
     },
   });
-  const summaries = formatSettledReplies(settledPeers, waiter.minion.id, id => rt.formatTouched(id));
   const activeNote = mode === 'any' ? formatStillActive(stillActiveIds, rt.actors) : '';
-  if (summaries.length) {
-    rt.enqueue('system', waiter.minion.id, `Waited peers settled:\n${summaries.join('\n')}${activeNote}`);
-    return;
-  }
-  if (!rt.mail.pending(waiter.minion.id)) {
-    const header = fallbackDetail ? `${fallbackDetail}${activeNote}` : `Waited peers are now idle.${activeNote}`;
-    rt.enqueue('system', waiter.minion.id, header);
-  } else {
-    if (activeNote) rt.enqueue('system', waiter.minion.id, activeNote.trimStart());
-    waiter.minion.status = 'queued';
-    rt.wakeup?.();
-  }
+  const status = fallbackDetail ?? `Wait completed (${settledBy.length} member wake(s) completed).${activeNote}`;
+  rt.enqueue('system', waiter.minion.id, status, { waitCompletion: true, settledBy, mode });
+  waiter.minion.status = 'queued';
+  rt.wakeup?.();
 }
 
 export function emitActorWait(rt: RuntimeContext, actor: Actor, pending: string[]): void {

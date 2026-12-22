@@ -1,7 +1,7 @@
 import type { AcceptanceGate, Message, Minion, RuntimeLimits, Usage, WaitMode } from '../types/index.js';
 
 export const ORG_CAP_NAMES = new Set([
-  'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait',
+  'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait', 'sleep',
   'snapshot', 'diff', 'restore', 'notify_user',
 ]);
 export const isOrgCap = (name: string): boolean => ORG_CAP_NAMES.has(name) || name.startsWith('org.');
@@ -34,8 +34,13 @@ export type Actor = {
   /** Claimed messages not yet represented by a persisted history checkpoint. */
   uncheckpointed?: Message[];
   wakeYield?: string;
+  wakeId?: number;
+  wakeSequence?: number;
+  sleepRequested?: boolean;
+  lastSleepWakeId?: number;
   waitingFor?: Set<string>;
   waitTargets?: string[];
+  waitWakeIds?: Record<string, number>;
   waitMode?: WaitMode;
   lastReply?: string;
   lastSentSummary?: string;
@@ -64,5 +69,6 @@ export const clip = (text: string, size: number): string => text.length > size ?
 export function clearWait(actor: Actor): void {
   actor.waitingFor = undefined;
   actor.waitTargets = undefined;
+  actor.waitWakeIds = undefined;
   actor.waitMode = undefined;
 }

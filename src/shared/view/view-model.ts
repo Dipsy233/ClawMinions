@@ -106,7 +106,7 @@ export interface Member {
   spans: SpanView[];
 }
 
-export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'sys' | 'act' | 'think' | 'warn' | 'err';
+export type ItemKind = 'user' | 'notify' | 'ask' | 'deliver' | 'msg' | 'private' | 'sys' | 'act' | 'think' | 'warn' | 'err';
 
 export interface AttachmentView {
   id: string;

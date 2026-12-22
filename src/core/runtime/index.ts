@@ -220,11 +220,11 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     connectMembers(this.ctx(), actorId, leftId, rightId);
   }
 
-  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
+  send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
     this.sendMany(fromId, [toId], content, metadata, options);
   }
 
-  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
+  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
     const sender = this.authorize(fromRef, 'send');
     const fromId = sender.minion.id;
     if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
@@ -248,7 +248,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.changed();
   }
 
-  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { yield?: boolean; attachments?: AttachmentRef[] }): void {
+  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
     const attachments = options?.attachments?.length ? structuredClone(options.attachments) : undefined;
     if (toId === USER_CONTACT_ID) {
       const messageId = `message-${this.nextMessage++}`;
@@ -286,10 +286,6 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
           ...(attachments ? { attachments } : {}),
         },
       });
-      if (options?.yield === true) {
-        sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
-        sender.wakeYield = 'sent_and_yielded';
-      }
       return;
     }
 
@@ -302,20 +298,20 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       const needsNote = !content.includes(touched.split(', ')[0]!);
       if (needsNote) delivered = `${content}\n[Files touched by ${fromHandle}: ${touched}]`;
     }
-    const awaitingSender = Boolean(recipient.waitingFor?.has(sender.minion.id));
-    if (awaitingSender) sender.sentInWake?.add(resolvedTo);
     this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, attachments);
-    // Direct sends from an already idle member represent a completed report. Running
-    // members settle waiters later from executeActorWake after their wake ends.
-    if (awaitingSender && sender.minion.status === 'idle' && !sender.suspended) {
-      this.notifyWaiters(sender.minion.id, 'idle');
+  }
+
+  sleep(actorRef: string): { sleeping: true; wakeId: number } {
+    const actor = this.liveActor(actorRef);
+    actor.controller?.signal.throwIfAborted();
+    this.registry.require(actor.minion.capabilities, 'sleep');
+    if (actor.minion.status !== 'running' || actor.controller === undefined) {
+      throw new Error('sleep can only end the caller\'s running wake');
     }
-    // A message is a report, not proof that a running sender has finished. The waiter is
-    // settled later by notifyWaiters() when that sender actually becomes idle/failed.
-    if (options?.yield === true || (awaitingSender && options?.yield !== false)) {
-      sender.lastSentSummary = clipWithNotice(content, MAX_REPLY_CHARS);
-      sender.wakeYield = 'sent_and_yielded';
-    }
+    actor.sleepRequested = true;
+    const wakeId = actor.wakeId ?? 0;
+    this.changed();
+    return { sleeping: true, wakeId };
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all') {
@@ -928,12 +924,6 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     // A new message is the explicit signal that ends a failure/user-pause suspension.
     actor.suspended = false;
     actor.pausedByUser = false;
-    if (actor.waitingFor && (from === 'user' || (from === 'system' && metadata?.keepWait !== true))) {
-      // User input and non-deferred system instructions intentionally replace an active wait.
-      // Peer messages stay queued while the wait remains active; the sender's later idle/failed
-      // transition is the authoritative settlement signal.
-      clearWait(actor);
-    }
     if (actor.minion.status !== 'running') {
       actor.minion.status = (actor.waitingFor && actor.waitingFor.size > 0) ? 'waiting' : 'queued';
     }

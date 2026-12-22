@@ -2,7 +2,7 @@ import type {
   ChatMessage, CapabilityContentResult, JsonObject, ModelErrorKind, RunnerContext, RunnerErrorKind, RuntimeEvent, ToolCall, Usage,
 } from '../../core/types/index.js';
 import {
-  REPEAT_NOTE, WIRE_FOLD_MIN_TOOL_CHARS, argumentsObject, callKey, errorText, formatToolResultPreview,
+  WIRE_FOLD_MIN_TOOL_CHARS, argumentsObject, callKey, errorText, formatToolResultPreview,
   shellPreview, toolText,
 } from './wire.js';
 
@@ -259,7 +259,7 @@ export async function executeToolBatch(
       state.previews.set(state.history.length, { length: outcome.content.length, text: outcome.preview });
     }
     if (!repeated) progressed = true;
-    let note = repeated ? REPEAT_NOTE : '';
+    let note = '';
     if (outcome.failed) {
       const streak = (state.toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
       state.toolErrorStreak.set(outcome.call.name, streak);
@@ -279,6 +279,18 @@ export async function executeToolBatch(
   const isReadOnly = (name: string): boolean => context.capabilities.find(capability => capability.name === name)?.readOnly
     ?? READ_ONLY_CAPS.has(name);
   for (let i = 0; i < calls.length; ) {
+    if (context.sleepRequested?.()) {
+      for (; i < calls.length; i++) {
+        const call = calls[i]!;
+        emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000), reason: 'wake sleeping' } });
+        state.history.push({
+          role: 'tool',
+          content: toolText({ error: 'Tool skipped: this wake ended with sleep before the call could execute.', tool: call.name }),
+          toolCallId: call.id,
+        });
+      }
+      break;
+    }
     if (!context.signal.aborted && isReadOnly(calls[i]!.name)) {
       let j = i + 1;
       while (j < calls.length && isReadOnly(calls[j]!.name)) j++;

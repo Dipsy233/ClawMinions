@@ -17,6 +17,7 @@ export function waitStatesSnapshot(actors: Map<string, Actor>): Record<string, J
       .map(([id, a]) => [id, {
         waitingFor: [...a.waitingFor!],
         ...(a.waitTargets ? { waitTargets: [...a.waitTargets] } : {}),
+        ...(a.waitWakeIds ? { waitWakeIds: { ...a.waitWakeIds } } : {}),
         ...(a.waitMode === 'any' ? { waitMode: 'any' } : {}),
       }]),
   );
@@ -100,6 +101,10 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
     ...(Object.keys(claimedMessages).length ? { claimedMessages } : {}),
     ...(Object.keys(mailboxes).length ? { mailboxes } : {}),
     ...(Object.keys(waitStates).length ? { waitStates } : {}),
+    wakeState: Object.fromEntries([...actors].map(([id, actor]) => [id, {
+      sequence: actor.wakeSequence ?? 0,
+      ...(actor.lastSleepWakeId !== undefined ? { lastSleepWakeId: actor.lastSleepWakeId } : {}),
+    }])),
     ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
     ...(Object.keys(lastReplies).length ? { lastReplies } : {}),
     pausedMinions: [...actors.values()].filter(a => a.pausedByUser).map(a => a.minion.id),

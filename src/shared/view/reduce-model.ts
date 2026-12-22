@@ -250,10 +250,10 @@ const info = phrase('evt.retry', {
   say('warn', info, { from: id, detail: str(d.error) });
 }
 
-/** Visible transcript, not an explicit user delivery or a task-completion claim. */
+/** Member-private model transcript, never mailbox communication or completion evidence. */
 export function handleModelMessage({ d, id, push }: ReduceContext): void {
   if (typeof d.content === 'string' && d.content.trim()) {
-    push('msg', d.content, { from: id, to: 'user' });
+    push('private', d.content, { from: id });
   }
 }
 

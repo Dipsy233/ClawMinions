@@ -171,7 +171,11 @@ test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --
                 toolCalls: [{
                   id: 'c3',
                   name: 'send',
-                  arguments: JSON.stringify({ to: 'user', content: 'Delivered via ' + toolMsgs.map(m => m.content).join(' | '), yield: true }),
+                  arguments: JSON.stringify({ to: 'user', content: 'Delivered via ' + toolMsgs.map(m => m.content).join(' | ') }),
+                }, {
+                  id: 's3',
+                  name: 'sleep',
+                  arguments: '{}',
                 }],
               },
               usage: { inputTokens: 140, outputTokens: 20, totalTokens: 160, cachedInputTokens: 100 },
@@ -302,7 +306,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
         message: {
           role: 'assistant',
           content: null,
-          toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'hybrid team complete', yield: true }) }],
+          toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'hybrid team complete' }) }, { id: 'sleep-done', name: 'sleep', arguments: '{}' }],
         },
         usage: { inputTokens: 12, outputTokens: 4, totalTokens: 16 },
       };
@@ -372,7 +376,7 @@ test('createTuiPlugin and custom setTuiHost drive CliRuntimeBridge slash command
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'from-custom-tui-host', yield: true }) }],
+            toolCalls: [{ id: 'fin', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'from-custom-tui-host' }) }, { id: 'sleep-fin', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
         };
@@ -837,6 +841,10 @@ test('bridge plugin lifecycle: onState wiring, config update + live hook, scaffo
             id: 'call_done_1',
             type: 'function',
             function: { name: 'send', arguments: JSON.stringify({ to: ['user'], content: 'done' }) },
+          }, {
+            id: 'call_sleep_1',
+            type: 'function',
+            function: { name: 'sleep', arguments: '{}' },
           }],
         },
       }],

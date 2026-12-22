@@ -294,7 +294,6 @@ export function createOrgCapabilities(
         items: text,
         description: 'Optional relative workspace image paths or attachment://<sha256>.<ext> URIs to attach by reference.',
       },
-      yield: { type: 'boolean', description: 'Sleep after sending. Defaults to true if a recipient is waiting for you; set false to continue.' },
     }, ['to', 'content']), async (args, ctx) => {
       const content = string(args, 'content');
       const targets: string[] = [];
@@ -340,8 +339,6 @@ export function createOrgCapabilities(
           resolvedAttachments = refs;
         }
       }
-      const explicitYield = typeof args.yield === 'boolean' ? args.yield : undefined;
-      const shouldYield = explicitYield === true;
       const statuses: Record<string, string> = {};
       for (const toId of targets) {
         let before: string | undefined;
@@ -352,29 +349,23 @@ export function createOrgCapabilities(
           ? 'user'
           : (before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued'));
       }
-      const sendOptions = (explicitYield !== undefined || resolvedAttachments?.length)
-        ? {
-          ...(explicitYield !== undefined ? { yield: explicitYield } : {}),
-          ...(resolvedAttachments?.length ? { attachments: resolvedAttachments } : {}),
-        }
-        : undefined;
+      const sendOptions = resolvedAttachments?.length ? { attachments: resolvedAttachments } : undefined;
       ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
       if (targets.length === 1) {
         return {
           queued: true,
           recipientStatus: statuses[targets[0]!],
           ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
-          ...(shouldYield ? { yielding: true } : {}),
         };
       }
       return {
         queued: true,
         recipients: statuses,
         ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
-        ...(shouldYield ? { yielding: true } : {}),
       };
     }),
-    tool('wait', 'wait', 'Collect unread final replies and sleep until members (default: direct children) settle ("all" or "any").', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
+    tool('sleep', 'sleep', 'Normally finish your current wake. This does not end the team run; you can be woken again by a later message.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
+    tool('wait', 'wait', 'Wait for members (default: direct children) to normally finish a wake ("all" or "any"). Ordinary messages do not complete a wait.', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       const rawTargets = args.members !== undefined && args.members !== null ? args.members : args.minionIds;
       const targetLabel = args.members !== undefined && args.members !== null ? 'members' : 'minionIds';

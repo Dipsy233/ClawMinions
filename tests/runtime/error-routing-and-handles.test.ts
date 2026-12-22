@@ -92,7 +92,7 @@ test('L2 global_config (auth/quota) circuit-breaks when no alternative alias exi
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'handled', yield: true }) }],
+            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'handled' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -215,7 +215,7 @@ test('Handle-First Agent Facade enforces live name uniqueness, strips minion-N/m
                 name: 'spawn_team',
                 arguments: JSON.stringify({
                   members: [
-                    { name: 'alice', model: 'm', instructions: 'read & write', capabilities: ['read', 'write', 'send'] },
+                    { name: 'alice', model: 'm', instructions: 'read & write', capabilities: ['read', 'write', 'send', 'sleep'] },
                     { name: 'bob', model: 'm', instructions: 'read & collide', capabilities: ['read', 'write', 'send'], start: 'standby' },
                   ],
                 }),
@@ -243,7 +243,7 @@ test('Handle-First Agent Facade enforces live name uniqueness, strips minion-N/m
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'facade-ok', yield: true }) }],
+            toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'facade-ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -264,7 +264,7 @@ test('Handle-First Agent Facade enforces live name uniqueness, strips minion-N/m
           };
         }
         return {
-          message: { role: 'assistant', content: 'alice updated shared.txt' },
+          message: { role: 'assistant', content: 'alice updated shared.txt', toolCalls: [{ id: 'sleep-alice', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }

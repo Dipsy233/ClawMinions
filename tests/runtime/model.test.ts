@@ -196,7 +196,7 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
   const result = await new LlmRunner(adapter, { maxStalledSteps: 2 }).run(ctx);
   assert.equal(calls, 3, 'first call is new; two unchanged repeats pause the wake');
   assert.deepEqual(events, ['stalled']);
-  assert.match(result.history?.filter(m => m.role === 'tool')[1]?.content ?? '', /same call and same result/);
+  assert.doesNotMatch(result.history?.filter(m => m.role === 'tool')[1]?.content ?? '', /same call and same result/, 'repeat calls are executed without an injected natural-language nudge');
   assert.match(result.history?.at(-1)?.content ?? '', /paused/);
 
   // A wire-only reference must not suppress execution or lose the last visible copy after folding.
@@ -514,7 +514,8 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
     workspace: '/repo', capabilities: [cap('send')],
   });
   assert.match(deliverer, /User contact:.*send\(\{ to: "user", content \}\)/);
-  assert.match(deliverer, /settle waiters automatically/);
+  assert.match(deliverer, /Sending a message does not end your wake/);
+  assert.match(deliverer, /Ordinary assistant text neither sends a message nor completes a wake/);
   assert.match(lead, /Delegation:.*spawn.*wait/s);
   assert.match(lead, /Snapshots:/);
   assert.doesNotMatch(lead, /spawn_team|restore/);
@@ -526,13 +527,13 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.doesNotMatch(limitedPrompt('configure'), /\bspawn\b|stepBack/);
   assert.match(limitedPrompt('spawn_team'), /sharedCapabilities.*links alone do not grant send/);
   assert.doesNotMatch(limitedPrompt('spawn_team'), /\bspawn creates one/);
-  assert.match(limitedPrompt('wait'), /unread final replies/);
+  assert.match(limitedPrompt('wait'), /explicit normal sleep completion events/);
   assert.match(lead, /Delegable capabilities: spawn/);
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|User contact:|Live teammates:|Final step/);
 
   assert.equal(buildStepContext({ capabilities: [cap('send')] }, { step: 17, maxSteps: 20 }), undefined, 'steps 1..18 must not nag or bias model judgment');
-  assert.match(buildStepContext({ capabilities: [cap('send')] }, { step: 18, maxSteps: 20 }) ?? '', /Step limit low \(19\/20, 2 steps remaining.*summarize now/);
+  assert.equal(buildStepContext({ capabilities: [cap('send')] }, { step: 18, maxSteps: 20 }), undefined, 'step limits must not inject wrap-up instructions');
   const stepCtx = buildStepContext(
     {
       capabilities: [cap('spawn'), cap('send')],
@@ -542,8 +543,7 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
     { step: 19, maxSteps: 20 },
   );
   assert.match(stepCtx ?? '', /Live teammates:.*leaf/);
-  assert.match(stepCtx ?? '', /Awaited by: minion-4 "verifier"/);
-  assert.match(stepCtx ?? '', /Final step \(20\/20\)/);
+  assert.doesNotMatch(stepCtx ?? '', /Awaited by:|Final step|send\(yield:true\)/);
   const base = [{ role: 'system' as const, content: lead }, { role: 'user' as const, content: 'go' }];
   const wired = attachStepContext(base, stepCtx);
   assert.equal(wired[0]!.content, lead, 'system message must remain untouched for KV prefix caching');
@@ -781,7 +781,8 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
     workspace: '/ws',
     capabilities: [{ name: 'write', description: 'w', parameters: {} }],
   });
-  assert.match(noShellPrompt, /reply concisely without tool calls so your summary flows downstream/);
+  assert.match(noShellPrompt, /Ordinary assistant text remains private to your history/);
+  assert.doesNotMatch(noShellPrompt, /reply concisely without tool calls so your summary flows downstream/);
   assert.doesNotMatch(noShellPrompt, /assigned file changes/);
   assert.doesNotMatch(noShellPrompt, /Use shell for execution/);
 });
@@ -1406,7 +1407,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
                 name: 'builder',
                 model: 'worker-chat',
                 instructions: 'Implement module',
-                capabilities: [],
+                capabilities: ['sleep'],
               },
               {
                 name: 'verifier',
@@ -1414,7 +1415,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
                 instructions: 'Deliver final output',
                 waitFor: ['builder'],
                 contacts: ['user'],
-                capabilities: [{ name: 'send', delegable: false }],
+                capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }],
               },
             ],
           },
@@ -1427,7 +1428,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
     // 2. OpenAI Chat worker -> replies with completed summary
     if (req.url === '/v1/chat/completions') {
       res.end(JSON.stringify({
-        choices: [{ message: { role: 'assistant', content: 'Module built cleanly.' }, finish_reason: 'stop' }],
+        choices: [{ message: { role: 'assistant', content: 'Module built cleanly.', tool_calls: [{ id: 'sleep-builder', type: 'function', function: { name: 'sleep', arguments: '{}' } }] }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 200, completion_tokens: 30, total_tokens: 230, prompt_tokens_details: { cached_tokens: 150 } },
       }));
       return;
@@ -1445,8 +1446,8 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
             type: 'function_call',
             call_id: 'call_complete_1',
             name: sendWire,
-            arguments: JSON.stringify({ to: 'user', content: 'Mixed-protocol team delivered!', yield: true }),
-          }],
+            arguments: JSON.stringify({ to: 'user', content: 'Mixed-protocol team delivered!' }),
+          }, { type: 'function_call', call_id: 'sleep_coord', name: 'sleep', arguments: '{}' }],
           usage: { input_tokens: 300, input_tokens_details: { cached_tokens: 200 }, output_tokens: 25, total_tokens: 325 },
         }));
       } else {
@@ -1853,7 +1854,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
                   name: 'child',
                   model: 'm',
                   instructions: 'ping root',
-                  capabilities: ['send'],
+                  capabilities: ['send', 'sleep'],
                   stepBack: true,
                 }),
               }],
@@ -1862,12 +1863,18 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'ok', yield: true }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [
+            { id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'ok' }) },
+            { id: 'sleep', name: 'sleep', arguments: '{}' },
+          ] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'finished', yield: true }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [
+            { id: 's1', name: 'send', arguments: JSON.stringify({ to: 'root', content: 'finished' }) },
+            { id: 'sleep', name: 'sleep', arguments: '{}' },
+          ] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
       };
     },
@@ -1913,7 +1920,7 @@ test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix w
               toolCalls: [{
                 id: 'sp1',
                 name: 'spawn',
-                arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'Work', capabilities: [], initialMessage: 'go' }),
+                arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'Work', capabilities: ['sleep'], initialMessage: 'go' }),
               }],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -1923,16 +1930,15 @@ test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix w
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{
-              id: 'u1',
-              name: 'send',
-              arguments: JSON.stringify({ to: 'user', content: 'done', yield: true }),
-            }],
+            toolCalls: [
+              { id: 'u1', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'done' }) },
+              { id: 'sleep-root', name: 'sleep', arguments: '{}' },
+            ],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
-      return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+      return { message: { role: 'assistant', content: null, toolCalls: [{ id: 'sleep-worker', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
     },
   };
   const caps = createOrgCapabilities();
@@ -2083,16 +2089,16 @@ test('Runtime concurrencyScope="request" wakes multiple minions concurrently for
                   arguments: JSON.stringify({
                     stepBack: true,
                     members: [
-                      { name: 'w1', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
-                      { name: 'w2', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
-                      { name: 'w3', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool'] },
+                      { name: 'w1', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool', 'sleep'] },
+                      { name: 'w2', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool', 'sleep'] },
+                      { name: 'w3', model: 'm', instructions: 'Run slow_tool', capabilities: ['slow_tool', 'sleep'] },
                       {
                         name: 'finisher',
                         model: 'm',
                         instructions: 'Deliver final',
                         waitFor: ['w1', 'w2', 'w3'],
                         contacts: ['user'],
-                        capabilities: ['send'],
+                        capabilities: ['send', 'sleep'],
                       },
                     ],
                   }),
@@ -2114,7 +2120,7 @@ test('Runtime concurrencyScope="request" wakes multiple minions concurrently for
           message: {
             role: 'assistant',
             content: null,
-            tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all done', yield: true }) } }],
+            tool_calls: [{ id: 'done-1', type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: 'user', content: 'all done' }) } }, { id: 'sleep-finisher', type: 'function', function: { name: 'sleep', arguments: '{}' } }],
           },
           finish_reason: 'tool_calls',
         }],
@@ -2141,7 +2147,7 @@ test('Runtime concurrencyScope="request" wakes multiple minions concurrently for
       return;
     }
     res.end(JSON.stringify({
-      choices: [{ message: { role: 'assistant', content: `${workerName} finished` }, finish_reason: 'stop' }],
+      choices: [{ message: { role: 'assistant', content: `${workerName} finished`, tool_calls: [{ id: `sleep-${workerName}`, type: 'function', function: { name: 'sleep', arguments: '{}' } }] }, finish_reason: 'tool_calls' }],
       usage: { prompt_tokens: 8, completion_tokens: 4, total_tokens: 12 },
     }));
   });
