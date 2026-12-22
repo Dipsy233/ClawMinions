@@ -32,7 +32,7 @@ export interface InlineCommandHost {
   pushInfoLines(lines: string[]): void;
   showToast(msg: string): void;
   paint(): void;
-  dispatchUserPrompt(text: string): void;
+  dispatchUserPrompt(text: string, options?: { draft: string; newSession?: boolean }): Promise<void>;
   openOverlay(panel: PanelId, conv?: string): Promise<void>;
   resetTranscript(): void;
   invalidateWorkspaceFiles(): void;
@@ -56,7 +56,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
     }
     try {
       const expanded = await host.source.expandSkillCommand(skillName, taskPart);
-      host.dispatchUserPrompt(expanded);
+      await host.dispatchUserPrompt(expanded, { draft: raw });
     } catch (err) {
       host.pushInfoLines([`  ${host.st.fg('error', `✗ ${err instanceof Error ? err.message : String(err)}`)}`]);
     }
@@ -265,12 +265,8 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
     }
     case 'new': {
       if (!host.source.startNewSession) { host.showToast(t(host.skin, 'inl.cannotSend')); return; }
-      const pending = host.pendingAttachments.length ? [...host.pendingAttachments] : undefined;
-      host.clearPendingAttachments();
       host.resetTranscript();
-      host.pushInfoLines([`  ${host.st.dim('· ' + t(host.skin, 'inl.newDone'))}`, '']);
-      await host.source.startNewSession(arg || undefined, pending);
-      host.paint();
+      await host.dispatchUserPrompt(arg, { draft: raw, newSession: true });
       return;
     }
     case 'resume': {

@@ -25,13 +25,63 @@ for (const failure of ['failRestore', 'omitSnapshot']) {
 
 test('paused inbox exposes the reason and in-place retry beside the composer', async ({ page }) => {
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
-  await emitFrame(page, {type:'state',state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',stopReason:'QA重试原因',minions:[{id:'root',name:'验收领队',status:'idle',parentId:null}]}});
+  await emitFrame(page, {type:'state',state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',stopReason:'QA重试原因',minions:[{id:'root',name:'验收领队',status:'idle',retryable:true,parentId:null}]}});
   await emitFrame(page, {type:'event',event:{type:'runtime.stop',runId:'qa-original-run',minionId:'root',data:{reason:'QA重试原因'}}});
   const notice=page.locator('.composer-pause-notice');
   await expect(notice).toContainText('领队 已暂停');
   await expect(notice).toContainText('QA重试原因');
+  await page.evaluate(() => (window as any).__qa.rejectMethod = 'retryMinion');
   await notice.getByRole('button',{name:/重试/}).click();
+  await expect(page.getByText('QA请求被拒绝')).toBeVisible();
+  await expect(page.getByText(/已受理.*原地重试/)).toHaveCount(0);
   await expect.poll(async()=>(await calls(page)).some(call=>call.method==='retryMinion'&&call.params.targetId==='root')).toBe(true);
+  await page.evaluate(() => (window as any).__qa.rejectMethod = null);
+  await notice.getByRole('button',{name:/重试/}).click();
+  await expect(page.getByText(/已受理.*原地重试/)).toBeVisible();
+});
+
+test('normal sleep with previous activity is not a retryable interruption', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const runId = 'qa-original-run';
+  await emitFrame(page, { type: 'event', event: {
+    type: 'mailbox.send', runId, minionId: 'root', data: { messageId: 'msg-1', to: 'user', content: 'QA正常消息' },
+  } });
+  await emitFrame(page, { type: 'state', state: {
+    runId, status: 'stopped', rootId: 'root', minions: [{ id: 'root', name: '验收领队', status: 'idle', parentId: null, retryable: false }],
+  } });
+  await expect(page.locator('.chat-bubble').filter({ hasText: 'QA正常消息' })).toBeVisible();
+  await expect(page.locator('.composer-pause-notice button')).toHaveCount(0);
+  const leader = page.locator('[data-room="root"]');
+  await leader.click();
+  await expect(leader).toHaveAttribute('aria-current', 'page');
+  await expect(page.getByRole('button', { name: /原地重试/ })).toHaveCount(0);
+});
+
+test('a restored joint question can be answered from the second asker’s room', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await emitFrame(page, { type: 'state', state: {
+    runId: 'qa-original-run', status: 'waiting', rootId: 'root',
+    askingActor: 'root', askingActors: ['root', 'b'], question: 'QA共同确认',
+    minions: [
+      { id: 'root', name: '验收领队', status: 'waiting', parentId: null },
+      { id: 'b', name: '成员乙', status: 'waiting', parentId: 'root' },
+    ],
+  } });
+  const second = page.locator('[data-room="member:b"]');
+  await second.click();
+  await expect(second).toHaveAttribute('aria-current', 'page');
+  const input = page.getByRole('textbox', { name: '回复 领队、成员乙' });
+  await input.fill('统一回复');
+  await page.evaluate(() => (window as any).__qa.rejectMethod = 'replyQuestion');
+  await input.press('Enter');
+  await expect(page.getByText('QA请求被拒绝')).toBeVisible();
+  await expect(input).toHaveValue('统一回复');
+  await page.evaluate(() => (window as any).__qa.rejectMethod = null);
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  const attempts = (await calls(page)).filter(call => call.method === 'replyQuestion');
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]!.params.expectedQuestion.text).toBe('QA共同确认');
 });
 
 test('recovery pending disables send and IME Enter does not submit', async ({ page }) => {

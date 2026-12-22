@@ -533,7 +533,7 @@ async function boot() {
         }
       }
       lan?.publish(safe, { runId: evRunId || undefined, workspaceKey: wsKey, sessionKey: sk });
-      if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
+      if (['runtime.start', 'runtime.complete', 'runtime.stop', 'runtime.persistence_error'].includes(event?.type)) {
         void broadcastRunsUpdated().catch(() => {});
       }
     });
@@ -716,6 +716,7 @@ async function boot() {
         buildSnapshot,
         desktopMedia,
         loadRawRunSnapshot,
+        redactLanText: projector.redact,
         getProfileDirs,
         readProfileDoc,
         isWorker: false,

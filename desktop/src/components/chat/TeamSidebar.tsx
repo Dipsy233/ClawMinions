@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { buildForest, type TreeNode } from '@claw-view';
 import { usePresence } from '../../hooks/usePresence';
 import { Avatar } from '../Avatar';
 import { Dialog } from '../Dialog';
@@ -27,38 +28,6 @@ function MemberStatus({ member }: { member: RoomMember }) {
   </span>;
 }
 
-interface Branch { member: RoomMember; children: Branch[] }
-
-/** Resolve parents independently of arrival order. Keep orphans and break one edge of each cycle. */
-function buildForest(members: RoomMember[]) {
-  const nodes = new Map<string, Branch>();
-  for (const member of members) nodes.set(member.id, { member, children: [] });
-  const roots: Branch[] = [];
-  const visited = new Set<Branch>();
-  const parentOf = (node: Branch) => node.member.parentId ? nodes.get(node.member.parentId) : undefined;
-  for (const node of nodes.values()) {
-    const parent = parentOf(node);
-    if (parent) parent.children.push(node);
-    else roots.push(node);
-  }
-  for (const start of nodes.values()) {
-    if (visited.has(start)) continue;
-    const path = new Set<Branch>();
-    let node: Branch | undefined = start;
-    while (node && !visited.has(node)) {
-      path.add(node);
-      visited.add(node);
-      node = parentOf(node);
-    }
-    if (node && path.has(node)) {
-      const parent = parentOf(node)!;
-      parent.children.splice(parent.children.indexOf(node), 1);
-      roots.push(node);
-    }
-  }
-  return roots;
-}
-
 function TeamTree({ members, selected, onProfile }: {
   members: RoomMember[];
   selected: RoomMember;
@@ -69,7 +38,7 @@ function TeamTree({ members, selected, onProfile }: {
     cursor.current?.scrollIntoView({ block: 'center', inline: 'center' });
   }, [selected.id, members.length]);
 
-  function renderBranch({ member, children }: Branch): React.ReactNode {
+  function renderBranch({ m: member, children }: TreeNode<RoomMember>): React.ReactNode {
     return (
       <li key={member.id}>
         <button

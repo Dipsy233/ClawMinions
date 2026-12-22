@@ -6,6 +6,7 @@ import { formatEventLine } from './event-log.js';
 export interface ObservableSession {
   runId?: string;
   running: boolean;
+  settling?: boolean;
   nextEventSeq: number;
   eventBuffer: Array<RuntimeEvent & { runId?: string; seq?: number }>;
 }
@@ -56,18 +57,16 @@ export function createSessionObserver<T extends ObservableSession>(
           session.eventBuffer.splice(0, session.eventBuffer.length - 4000);
         }
       }
-      let runningChanged = false;
-      if ((stampedEvent.type === 'runtime.start' || stampedEvent.type === 'user.resume') && !session.running) {
-        session.running = true;
-        runningChanged = true;
-      } else if (
-        (stampedEvent.type === 'user.question' || stampedEvent.type === 'runtime.complete' || stampedEvent.type === 'runtime.stop')
-        && session.running
-      ) {
-        session.running = false;
-        runningChanged = true;
+      // Terminal events precede final state persistence. Only trackTurn can publish an idle session.
+      if (stampedEvent.type === 'runtime.start' || stampedEvent.type === 'runtime.resume' || stampedEvent.type === 'user.resume') {
+        session.settling = false;
+        if (!session.running) {
+          session.running = true;
+          notifyActiveRuns();
+        }
+      } else if (stampedEvent.type === 'runtime.complete' || stampedEvent.type === 'runtime.stop' || stampedEvent.type === 'user.question') {
+        session.settling = true;
       }
-      if (runningChanged) notifyActiveRuns();
     }
     emitAnyRunEvent?.(stampedEvent);
     if (!session || isActiveSession(session)) {

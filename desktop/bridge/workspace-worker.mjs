@@ -202,14 +202,14 @@ async function boot() {
       ? bridge.onRunEvent((event) => {
           const evRunId = (typeof event?.runId === 'string' && event.runId.trim()) ? event.runId.trim() : sessionId();
           emitFrame({ type: 'event', ...(evRunId ? { runId: evRunId } : {}), event });
-          if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
+          if (['runtime.start', 'runtime.complete', 'runtime.stop', 'runtime.persistence_error'].includes(event?.type)) {
             void broadcastRunsUpdated().catch(() => {});
           }
         })
       : bridge.onEvent((event) => {
           const evRunId = (typeof event?.runId === 'string' && event.runId.trim()) ? event.runId.trim() : sessionId();
           emitFrame({ type: 'event', ...(evRunId ? { runId: evRunId } : {}), event });
-          if (event?.type === 'runtime.start' || event?.type === 'runtime.complete' || event?.type === 'runtime.stop') {
+          if (['runtime.start', 'runtime.complete', 'runtime.stop', 'runtime.persistence_error'].includes(event?.type)) {
             void broadcastRunsUpdated().catch(() => {});
           }
         });

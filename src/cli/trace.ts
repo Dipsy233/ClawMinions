@@ -2,7 +2,7 @@ import { createReadStream } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
-import type { LedgerSummary } from '../adapters/telemetry/index.js';
+import { runPhaseForEvent, type LedgerSummary } from '../adapters/telemetry/index.js';
 import type { JsonObject, Minion, RuntimeEvent } from '../core/types/index.js';
 
 import type { BottleneckStep, CacheDrop, MinionTrace, TraceReport, TraceSpan } from './trace-types.js';
@@ -70,7 +70,6 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
 
   let status = state?.status ?? 'unknown';
   let rootId = state?.rootId;
-  let deliveredBy: string | undefined;
   let rootReads = 0;
   let rootWorkspaceCalls = 0;
   let readsBeforeFirstSpawn: number | null = null;
@@ -129,10 +128,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     }
     const id = event.minionId;
     const type = event.type;
-    if (type === 'runtime.complete') { status = 'completed'; deliveredBy = id; }
-    else if (type === 'runtime.stop') status = 'stopped';
-    else if (type === 'user.question') status = 'waiting';
-    else if (type === 'runtime.start' || type === 'runtime.resume') status = 'running';
+    status = runPhaseForEvent(type) ?? status;
     if (type.includes('error') || type.includes('failed')) errors++;
     if (type === 'model.retry') retries++;
 
@@ -162,11 +158,13 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
       maxConcurrent = Math.max(maxConcurrent, active.size);
       wakeStarts.set(id, endMs);
     }
-    if (type === 'minion.sleep') {
+    if (type === 'minion.sleep' || type === 'minion.wake.end') {
       active.delete(id);
       const startMs = wakeStarts.get(id) ?? Math.max(0, endMs - (event.durationMs ?? 0));
       wakeStarts.delete(id);
-      m.spans.push({ kind: 'wake', startMs, endMs, label: 'wake', detail: '' });
+      const reason = type === 'minion.wake.end' && typeof event.data?.reason === 'string' ? event.data.reason : undefined;
+      const label = type === 'minion.sleep' ? 'wake (sleep)' : reason ? `wake (${reason})` : 'wake (ended)';
+      m.spans.push({ kind: 'wake', startMs, endMs, label, detail: reason ? `ended: ${reason}` : 'sleep', ...(reason === 'failed' ? { failed: true } : {}) });
     }
     if (type === 'model.complete' || type === 'model.error') {
       const dur = event.durationMs ?? 0;
@@ -319,7 +317,7 @@ export async function analyzeRun(runDir: string): Promise<TraceReport> {
     maxConcurrent: Math.max(1, maxConcurrent),
     ...(minions.length > 1 ? { team: {
       rootTokenSharePct, readsBeforeFirstSpawn, workspaceCallsBeforeFirstSpawn, sharedReadTargets: sharedReadTargets.size,
-      peerMessages, waitsSettled, deliveredBy,
+      peerMessages, waitsSettled,
     } } : {}),
     totals: {
       ...(matches && typeof ledger.estimatedCost === 'number' && Number.isFinite(ledger.estimatedCost) ? { estimatedCost: ledger.estimatedCost } : {}),

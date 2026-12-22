@@ -203,26 +203,20 @@ test('CLI plugin setModelFetch intercepts URLs selectively and restores default 
   await mkdir(ws, { recursive: true });
 
   const seenViaPlugin: Array<string | null> = [];
-  let reqIdx = 0;
   const server = createServer((req, res) => {
     seenViaPlugin.push((req.headers['x-fetch-plugin'] as string) ?? null);
-    reqIdx += 1;
+    const reqIdx = seenViaPlugin.length;
+    assert.ok(reqIdx <= 2, 'each session must stop after one send + sleep response');
     res.writeHead(200, { 'content-type': 'application/json' });
-    // Odd requests call send(to:['user'], yield:true); even requests (if any) reply plain text to sleep.
-    const callSend = reqIdx % 2 === 1;
     res.end(JSON.stringify({
       choices: [{
-        message: callSend
-          ? {
-              role: 'assistant',
-              content: '',
-              tool_calls: [{
-                id: `call_send_${reqIdx}`,
-                type: 'function',
-                function: { name: 'send', arguments: JSON.stringify({ to: ['user'], content: 'ok', yield: true }) },
-              }],
-            }
-          : { role: 'assistant', content: 'done' },
+        message: {
+          role: 'assistant', content: '',
+          tool_calls: [
+            { id: `send_${reqIdx}`, type: 'function', function: { name: 'send', arguments: JSON.stringify({ to: ['user'], content: 'ok' }) } },
+            { id: `sleep_${reqIdx}`, type: 'function', function: { name: 'sleep', arguments: '{}' } },
+          ],
+        },
       }],
       usage: { prompt_tokens: 4, completion_tokens: 2, total_tokens: 6 },
     }));
@@ -293,7 +287,5 @@ test('CLI plugin setModelFetch intercepts URLs selectively and restores default 
   });
 
   assert.equal(exitCode, 0);
-  assert.ok(seenViaPlugin.length >= 2);
-  assert.equal(seenViaPlugin[0], 'active-v1');
-  assert.equal(seenViaPlugin[seenViaPlugin.length - 1], null);
+  assert.deepEqual(seenViaPlugin, ['active-v1', null]);
 });

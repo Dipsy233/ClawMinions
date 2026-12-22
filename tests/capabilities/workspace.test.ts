@@ -100,7 +100,7 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   await assert.rejects(call('write', { path: '.claw/tmp.py', content: 'x' }), /\.git\/\.claw/);
   await assert.rejects(call('write', { path: '/outside.txt', content: 'x' }), /relative path/i);
   await assert.rejects(call('read', { path: '.claw/events.jsonl' }), /\.git\/\.claw/);
-  await assert.rejects(call('read', { path: 'later.md' }), /Not found: later\.md\..*reply without tool calls/);
+  await assert.rejects(call('read', { path: 'later.md' }), /Not found: later\.md\..*wait.*sleep.*instead of polling/);
   await assert.rejects(call('edit', { path: 'later.md', oldText: 'a', newText: 'b' }), /Not found: later\.md/);
   await assert.rejects(call('ls', { path: 'missing-dir' }), /Not found: missing-dir/);
   // workspace.search: literal, caseSensitive, regex, ignores .claw and binary files
@@ -150,6 +150,28 @@ test('shell truncates stdout/stderr, enforces timeout and accepts abort', async 
   catch (error) { assert.match(String(error), /abort|signal|kill/i); }
 });
 
+test('shell timeout and in-flight abort reap the command and its worker before returning', async t => {
+  const dir = await fixture(t);
+  const shell = createWorkspaceCapabilities().find(c => c.name === 'shell')!;
+  // Even if cleanup regresses, the fixture processes have finite lifetimes.
+  await writeFile(join(dir, 'parent.cjs'), `
+    const worker = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(()=>{}, 8000)']);
+    console.log(process.pid, worker.pid);
+  `);
+  for (const abort of [false, true]) {
+    const controller = new AbortController();
+    const timer = abort ? setTimeout(() => controller.abort(), 1200) : undefined;
+    const result = await shell.execute({ command: 'node parent.cjs', timeoutMs: abort ? 6000 : 1200 }, ctx(dir, controller.signal)) as { timedOut: boolean; aborted: boolean; stdout: string };
+    clearTimeout(timer);
+    assert.equal(result.aborted, abort);
+    assert.equal(result.timedOut, !abort);
+    assert.match(result.stdout.trim(), /^\d+ \d+$/);
+    for (const pid of result.stdout.trim().split(' ').map(Number)) {
+      assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, `PID ${pid} survived cancellation`);
+    }
+  }
+});
+
 test('git-shadow captures/restores tracked, dirty and untracked files without branch/index changes', async t => {
   const dir = await fixture(t); git(dir, 'init', '-b', 'fixture-main');
   await writeFile(join(dir, 'tracked.txt'), 'base'); git(dir, 'add', 'tracked.txt');
@@ -187,6 +209,49 @@ test('snapshots support unborn Git, non-Git fallback and explicit noop', async t
   assert.equal(await readFile(join(plain, 'plain.txt'), 'utf8'), 'kept'); assert.equal(typeof await noop.diff(nid), 'string');
 });
 
+test('scoped restore uses the same keys for lookup and validation and preserves unrelated files', async t => {
+  for (const useGit of [false, true]) {
+    const dir = await fixture(t);
+    if (useGit) git(dir, 'init', '-q');
+    await mkdir(join(dir, 'Src'));
+    const file = join(dir, 'Src', 'A.txt');
+    await writeFile(file, 'before');
+    const adapter = createSnapshotAdapter(dir, 'git-shadow');
+    const id = await adapter.capture();
+    await writeFile(file, 'after');
+    await writeFile(join(dir, 'new.txt'), 'delete');
+    await writeFile(join(dir, 'peer.txt'), 'keep');
+    await writeFile(join(dir, ' peer.txt'), 'delete');
+    await adapter.restore(id, undefined, []);
+    assert.equal(await readFile(file, 'utf8'), 'after');
+    if (process.platform === 'win32') {
+      await assert.rejects(adapter.restore(id, undefined, ['Src/A.txt.']), /Unsafe snapshot path/);
+    }
+    const alias = process.platform === 'win32' ? 'src/a.txt' : 'Src/A.txt';
+    await adapter.restore(id, undefined, [`./${alias}`, alias, 'new.txt', ' peer.txt']);
+    assert.equal(await readFile(file, 'utf8'), 'before');
+    assert.equal(await readFile(join(dir, 'peer.txt'), 'utf8'), 'keep');
+    await assert.rejects(access(join(dir, 'new.txt')), { code: 'ENOENT' });
+    await assert.rejects(access(join(dir, ' peer.txt')), { code: 'ENOENT' });
+  }
+});
+
+test('scoped restore validates all parent directories before changing files', async t => {
+  const dir = await fixture(t);
+  const other = await fixture(t);
+  await mkdir(join(dir, 'src'));
+  await writeFile(join(dir, 'src', 'file.txt'), 'base');
+  const adapter = createSnapshotAdapter(dir, 'git-shadow');
+  const id = await adapter.capture();
+  await rm(join(dir, 'src'), { recursive: true });
+  await symlink(other, join(dir, 'src'), process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(join(dir, 'new.txt'), 'local');
+  await writeFile(join(other, 'file.txt'), 'other');
+  await assert.rejects(adapter.restore(id, undefined, ['new.txt', 'src/file.txt']), /parent/i);
+  assert.equal(await readFile(join(other, 'file.txt'), 'utf8'), 'other');
+  assert.equal(await readFile(join(dir, 'new.txt'), 'utf8'), 'local');
+});
+
 test('WorkspaceTracker enforces optimistic conflict detection (CAS) across minions and tracks touched files', async t => {
   const dir = await fixture(t);
   await writeFile(join(dir, 'shared.txt'), 'v0\n', 'utf8');
@@ -215,6 +280,12 @@ test('WorkspaceTracker enforces optimistic conflict detection (CAS) across minio
   tracker.resetConflicts();
   await as('minion-c')('write', { path: 'shared.txt', content: 'fresh\n' });
   assert.equal(await readFile(join(dir, 'shared.txt'), 'utf8'), 'fresh\n');
+
+  // Above the byte-hashing threshold the next CAS uses a stat fingerprint, not SHA-256.
+  await as('minion-c')('write', { path: 'large.txt', content: 'é'.repeat(8 * 1024 * 1024 + 1) });
+  await assert.rejects(as('minion-c')('edit', { path: 'large.txt', oldText: 'x', newText: 'y' }), /16 MiB limit/);
+  await as('minion-c')('write', { path: 'large.txt', content: 'small' });
+  assert.equal(await readFile(join(dir, 'large.txt'), 'utf8'), 'small');
 });
 
 test('atomic workspace writes clean up temp files and zero-copy git-shadow preserves CRLF, honours exclude/maxSnapshots GC, and respects AbortSignal', async t => {

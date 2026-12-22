@@ -11,6 +11,7 @@ import {
   workspaceRunsDir,
   writeFileAtomic,
 } from './paths.js';
+import { normalizeGoal, normalizeIso, normalizePreview, runTotalTokens, statePreview } from './run-metadata.js';
 import { buildRunSummaryFromState, upsertRunIndexEntry } from './runs-index.js';
 import type { RecentRunSummary } from './types.js';
 
@@ -63,35 +64,6 @@ function assertInsideDirectory(parentDir: string, childPath: string): string {
   return absChild;
 }
 
-function normalizeIso(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string' || !raw.trim()) return fallback;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : fallback;
-}
-
-function normalizeGoal(raw: unknown): string {
-  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-}
-
-function normalizePreview(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 160);
-  return cleaned || undefined;
-}
-
-function extractLastPreview(state: JsonObject): string | undefined {
-  if (typeof state.output === 'string' && state.output.trim()) {
-    return normalizePreview(state.output);
-  }
-  if (Array.isArray(state.userMessages) && state.userMessages.length > 0) {
-    const last = state.userMessages[state.userMessages.length - 1];
-    if (isRecord(last) && typeof last.content === 'string') {
-      return normalizePreview(last.content);
-    }
-  }
-  return undefined;
-}
-
 function normalizeMeta(
   rawMeta: unknown,
   state: JsonObject,
@@ -100,17 +72,7 @@ function normalizeMeta(
   summary?: LedgerSummary,
 ): RunMetaFile {
   const metaObj = isRecord(rawMeta) ? rawMeta : undefined;
-  const stateUsage = isRecord(state.usage) ? state.usage : undefined;
-  const stateTokens = typeof stateUsage?.totalTokens === 'number' && Number.isFinite(stateUsage.totalTokens)
-    ? stateUsage.totalTokens
-    : 0;
-  const summaryTokens = typeof summary?.usage?.totalTokens === 'number' && Number.isFinite(summary.usage.totalTokens)
-    ? summary.usage.totalTokens
-    : 0;
-  const metaTokens = typeof metaObj?.totalTokens === 'number' && Number.isFinite(metaObj.totalTokens) && metaObj.totalTokens >= 0
-    ? metaObj.totalTokens
-    : undefined;
-  const totalTokens = Math.max(metaTokens ?? 0, summaryTokens, stateTokens);
+  const totalTokens = runTotalTokens(state.usage, summary, metaObj?.totalTokens);
 
   const minionsArr = Array.isArray(state.minions) ? state.minions : [];
   const metaMinions = typeof metaObj?.minionCount === 'number' && Number.isSafeInteger(metaObj.minionCount) && metaObj.minionCount >= 0
@@ -123,7 +85,7 @@ function normalizeMeta(
     ? metaObj.status.trim()
     : (typeof state.status === 'string' && state.status.trim() ? state.status.trim() : 'stopped');
   const goal = normalizeGoal(metaObj?.goal ?? state.goal);
-  const lastPreview = normalizePreview(metaObj?.lastPreview) ?? extractLastPreview(state);
+  const lastPreview = normalizePreview(metaObj?.lastPreview) ?? statePreview(state);
 
   return {
     runId,

@@ -8,7 +8,7 @@ English | [简体中文](README.zh-CN.md)
 
 **ClawMinions** is a lightweight, dynamically delegated multi-agent orchestration runtime, interactive CLI/TUI, **Tauri v2 Desktop App**, and **LAN Mobile Companion** built with **TypeScript / Node.js 22+** (`v0.4.0`, **zero third-party runtime dependencies** in the core runtime).
 
-Give a goal to the initial entry node (`orchestrator` / Root Minion), and it decides at runtime whether to handle the task directly or assemble an autonomous crew—assigning model aliases, `writablePaths` write boundaries, and objective `AcceptanceGate` checks while executing concurrently via an event-driven mailbox.
+Give a goal to the initial entry node (`orchestrator` / Root Minion), and it decides at runtime whether to handle the task directly or assemble an autonomous crew—assigning model aliases, capabilities, and `writablePaths` file boundaries while executing concurrently via an event-driven mailbox.
 
 ---
 
@@ -19,8 +19,8 @@ Give a goal to the initial entry node (`orchestrator` / Root Minion), and it dec
 
 ![ClawMinions Desktop Demo - Crew Triage & Clarification](docs/show1.png)
 
-### Delivery Summary & Live Artifacts Preview Drawer
-> Side-by-side delivery report, touched file changes, and responsive viewport preview (`320px` mobile / desktop) directly inside the Desktop Workbench.
+### Team Messages & Live Artifacts Preview Drawer
+> View team messages, file changes, and responsive previews (`320px` mobile / desktop) side by side in the Desktop Workbench.
 
 ![ClawMinions Desktop - Delivery & Live Artifacts Preview](docs/show2.png)
 
@@ -33,9 +33,10 @@ Give a goal to the initial entry node (`orchestrator` / Root Minion), and it dec
 
 ## Core Features
 
-- **Dynamic Crew Orchestration & Delegation**: No hardcoded role pipelines or single-agent pass-through wrappers. Supports atomic crew creation via `spawn_team` (shared `brief`, team or individual `seedFiles`, `sharedCapabilities` plus per-member grants, peer links, and `waitFor` dependencies), recursive `delegable` capabilities, `standby` sleep, dependency aggregation (`waitFor` / `waitMode: "all" | "any"`), peer rework loops (`send` + `wait`), `stepBack` to sleep at the helm, and per-member controls (`stop` / in-place `retry` / manual `compact`). Members granted `"user"` contact can reply directly via `send({ to: "user", content })`, and the run converges naturally once all members settle `idle`.
-- **Event-Driven Scheduling & KV Prefix Caching**: Minions wake only on mailbox messages and consume zero tokens while idle. Preserves static `messages[0]` system prefixes and fixed-stride wire folding for cloud KV prefix caching, plus automatic (90% window threshold) and manual member-level context compaction (`compact.json`). **Cache hit rates and cost estimates strictly reflect cloud API usage metrics**, with optional cache-weighted token budgets (`cachedInputTokens × 0.2`).
-- **Workspace Isolation, Recovery & Multimodal Images**: Per-minion `writablePaths` boundaries and optimistic concurrency conflict detection (`WorkspaceTracker` CAS), atomic temp-file writes with fuzzy edit fallback, optional `git-shadow` zero-duplicate-copy snapshots, programmatic `AcceptanceGate` checks, and a lazy content-addressed `image_ref` multimodal pipeline across CLI (`--attach`), TUI (`/attach`, `/paste`, drag-and-drop), Desktop, and Mobile (zero base64 stored in `events.jsonl` or `state.json`).
+- **Dynamic Crew Orchestration & Delegation**: No hardcoded role pipelines or single-agent pass-through wrappers. Supports atomic crew creation via `spawn_team` (shared `brief`, team or individual `seedFiles`, `sharedCapabilities` plus per-member grants, peer links, and `waitFor` dependencies), recursive `delegable` capabilities, `standby` sleep, dependency aggregation (`waitFor` / `waitMode: "all" | "any"`), peer rework loops (`send` + `wait`), `stepBack` to yield after spawning, and per-member controls (`stop` / in-place `retry` / manual `compact`). Members with `send` and `"user"` contact can reply directly via `send({ to: "user", content })`.
+- **Explicit mailbox protocol**: `send` delivers a message without ending the sender's wake. `wait` and `waitFor` track the target's normal `sleep()` event, not assistant text or incoming mail. Messages queue while waiting; busy members read new mail between tool batches and the next model request. Assistant text can appear in a member’s history and audit logs but is not sent to peers or users. `sleep()` ends one wake, not the whole run.
+- **Event-Driven Scheduling & KV Prefix Caching**: Idle and waiting minions consume zero tokens. Preserves static `messages[0]` system prefixes and fixed-stride wire folding for cloud KV prefix caching, plus automatic (90% window threshold) and manual member-level context compaction (`compact.json`). **Cache hit rates and cost estimates strictly reflect cloud API usage metrics**, with optional cache-weighted token budgets (`cachedInputTokens × 0.2`).
+- **Workspace Isolation, Recovery & Multimodal Images**: Per-minion `writablePaths` boundaries and optimistic concurrency conflict detection (`WorkspaceTracker` CAS), atomic temp-file writes with fuzzy edit fallback, optional `git-shadow` zero-duplicate-copy snapshots, `AcceptanceGate.protectedPaths` checks for `write` and `edit`, and a lazy content-addressed `image_ref` multimodal pipeline across CLI (`--attach`), TUI (`/attach`, `/paste`, drag-and-drop), Desktop, and Mobile (zero base64 stored in `events.jsonl` or `state.json`).
 - **Multi-Protocol Models, Plugins, MCP & Skills**: Zero-dependency streaming SSE adapter natively supporting `openai-chat`, `openai-responses`, `anthropic-messages`, and `google-gemini` (mixable per alias inside a single `models` profile, with live thinking/text deltas, SSE idle-timeout recovery, custom `headers`, opt-in pricing, and secret redaction), lazy `stdio` / Streamable HTTP MCP bridge, on-demand `SKILL.md` skills, layered `AGENTS.md` instructions, and `ClawPlugin` hot-reloading (`/reload`, `setModelFetch` request hooks, and scoped plugin configs).
 - **Multi-Surface Experience (TUI · Desktop · LAN Mobile)**:
   - **Interactive TUI**: Zero-dependency terminal UI (`inline` conversation stream + `--dashboard` 4-panel view, 23 `/` commands, `@file` completion, `!cmd` shell shortcuts, `/attach` & clipboard `/paste`, `en`/`zh` × `ship`/`plain` packs, and themes), plus `watch` and offline concurrency Gantt reports via `trace --html`.
@@ -48,13 +49,14 @@ flowchart TB
     Root["🧠 Initial Coordinator (orchestrator)\nTriage · Solo or Crew · Dynamic Delegation · Fallback Supervision"]
 
     subgraph Org["Dynamic Multi-Agent Runtime (Concurrent · Sleep-by-Default · Mailbox-Driven)"]
-        Lead["Sub-Lead / Manager\n(Optional delegation & delivery authority)"]
-        Workers["Frontline Workers\n(Parallel execution scoped by writablePaths & AcceptanceGate)"]
+        Lead["Sub-Lead / Manager\n(Optional delegation & user contact)"]
+        Workers["Frontline Workers\n(Parallel execution with scoped file writes)"]
     end
 
     User <-->|"Goal · Attachments · Clarifications"| Root
     Root -->|"Spawn · Delegate · Hand Off"| Org
-    Lead <-->|"Mailbox / waitFor Aggregation"| Workers
+    Lead <-->|"Mailbox / waitFor dependencies"| Workers
+    User <-->|"Direct messages with connected members"| Org
 ```
 
 ---

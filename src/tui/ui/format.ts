@@ -1,4 +1,4 @@
-import { displayName, rootId, type ConvItem, type Member, type MemberStatus, type Phrase, type RunView } from '../../shared/view/index.js';
+import { displayName, getAskerIds, rootId, type ConvItem, type Member, type MemberStatus, type Phrase, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi } from '../term/width.js';
@@ -49,6 +49,10 @@ export function actorName(v: RunView, id: string | undefined, skin: UiSkin): str
   return displayName(v, id, { root: t(skin, 'role.root'), you: t(skin, 'role.you'), system: t(skin, 'role.system') });
 }
 
+export function askerNames(v: RunView, skin: UiSkin): string {
+  return getAskerIds(v).map(id => actorName(v, id, skin)).join(', ') || actorName(v, undefined, skin);
+}
+
 /** Render a reducer `Phrase`, resolving `@actor` args to display names. */
 export function renderPhrase(v: RunView, skin: UiSkin, p: Phrase | undefined): string {
   if (!p) return '';
@@ -85,11 +89,6 @@ export function renderAvatar(m: Member | undefined, v: RunView, skin: UiSkin, st
   return st.avatar(badge, isRoot) + ' ';
 }
 
-/** Only facts from events, never guesses from granted capabilities: ⚑ marks whoever actually called `org.complete`. */
-export function renderFactMarks(m: Member, v: RunView, skin: UiSkin, st: Styler): string {
-  return v.deliveryActorId === m.id ? ' ' + st.fg('done', skin.glyphs.seals.deliver) : '';
-}
-
 export function allTouchedFiles(v: RunView): Array<{ path: string; owners: string[] }> {
   const map = new Map<string, string[]>();
   for (const id of v.order) {
@@ -110,15 +109,14 @@ export function rootStateText(v: RunView, skin: UiSkin, st: Styler, frame: numbe
   const label = t(skin, 'role.root');
   const root = rId ? v.members[rId] : undefined;
   if (!root) return st.dim(t(skin, 'strip.preparing', { root: label }));
-  const hasCrew = v.order.length > 1;
   if (root.status === 'running') {
     const act = renderPhrase(v, skin, root.activity);
     return st.fg('working', `${statusMark(root, skin, frame)} ${label}${act ? ' ' + act : ''}`);
   }
-  if (root.stepBack || (hasCrew && (root.status === 'idle' || root.status === 'waiting'))) {
+  if (root.stepBack && root.status === 'idle') {
     return st.muted(`${skin.glyphs.status.idle} ${label} ${t(skin, 'act.helm')}`);
   }
-  return st.status(root.status, `${statusMark(root, skin, frame)} ${label}`);
+  return st.status(root.status, `${statusMark(root, skin, frame)} ${label} ${statusText(skin, root.status)}`);
 }
 
 /** One-line crew overview: root state → member chips. */
@@ -134,7 +132,7 @@ export function renderSquadStrip(v: RunView, skin: UiSkin, st: Styler, frame: nu
   const active = children.filter(m => m.status !== 'retired');
   const retiredCount = children.length - active.length;
 
-  const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}${renderFactMarks(m, v, skin, st)}`);
+  const chips = active.slice(0, 7).map(m => `${st.status(m.status, statusMark(m, skin, frame))} ${m.name}`);
   if (active.length > 7) chips.push(st.dim(`+${active.length - 7}`));
   if (retiredCount > 0) chips.push(st.dim(t(skin, 'strip.retired', { n: retiredCount })));
 

@@ -3,7 +3,7 @@ import type { WaitMode } from '../types/index.js';
 export type WaitGraph = Map<string, { deps: string[]; mode?: WaitMode }>;
 
 /** Propagate reachable exits once per edge. An any-wait needs one exit; all needs every exit. */
-export function assertResolvable(waits: WaitGraph): void {
+export function blockedWaiters(waits: WaitGraph): Set<string> {
   const dependents = new Map<string, string[]>();
   const remaining = new Map<string, number>();
   const ready: string[] = [];
@@ -32,5 +32,10 @@ export function assertResolvable(waits: WaitGraph): void {
       }
     }
   }
-  if (remaining.size) throw new Error(`Cyclic waitFor relationship involving "${remaining.keys().next().value}"`);
+  return new Set(remaining.keys());
+}
+
+export function assertResolvable(waits: WaitGraph): void {
+  const blocked = blockedWaiters(waits);
+  if (blocked.size) throw new Error(`Cyclic waitFor relationship involving "${blocked.keys().next().value}"`);
 }

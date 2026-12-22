@@ -32,6 +32,7 @@ export interface CapabilityGrantView {
 export interface WaitStateView {
   waitingFor: string[];
   waitTargets: string[];
+  /** Targets settled by normal sleep, not a set of message senders. */
   waitReported: string[];
   mode: 'all' | 'any';
 }
@@ -44,7 +45,7 @@ export interface SpanView {
   failed?: boolean;
 }
 
-/** Language-neutral display text; rendered with the active wording pack (`src/tui/i18n`). Args named `@x` hold actor ids. */
+/** Language-neutral display text; rendered with the active wording pack (`src/shared/ui-copy`). Args named `@x` hold actor ids. */
 export interface Phrase {
   k: string;
   a?: Record<string, string | number | Phrase>;
@@ -67,6 +68,8 @@ export interface Member {
   contacts: string[];
   touchedFiles: string[];
   pendingMail: number;
+  /** Runtime eligibility; unknown in older streams. */
+  retryable?: boolean;
   waitState?: WaitStateView;
   brief?: string;
   /** Full assignment recorded at spawn. Never derived from a preview or a later configuration. */
@@ -125,6 +128,8 @@ export interface ConvItem {
   seq: number;
   at: number;
   kind: ItemKind;
+  /** Stable mailbox identity across event mirrors and state snapshots. */
+  messageId?: string;
   /** Raw text (model/user content, error message); empty when `phrase` carries the display text. */
   text: string;
   phrase?: Phrase;
@@ -151,7 +156,10 @@ export interface ConvItem {
 }
 
 export interface ActiveQuestion {
+  /** Primary asker for legacy/single-target navigation. */
   actorId?: string;
+  /** All current answer recipients, in question order. */
+  actorIds?: string[];
   text: string;
   at: number;
   interrupted: string[];
@@ -192,6 +200,13 @@ export interface RuntimeLimitsView {
 }
 
 export type RunStatus = 'idle' | 'running' | 'waiting' | 'completed' | 'stopped';
+
+/** Ordered recipients of a pending answer; old snapshots only exposed the first asker. */
+export function getAskerIds(view: RunView): string[] {
+  const question = view.question;
+  if (question?.actorIds?.length) return [...question.actorIds];
+  return question?.actorId ? [question.actorId] : [];
+}
 
 export interface RunView {
   runId?: string;
@@ -241,7 +256,7 @@ export interface RunView {
   toolMs: number;
   /** Backwards-compatible peak concurrency metric (tracks `peakInflightRequests`, falling back to `peakActiveMinions` when no request events occurred). */
   peakConcurrent: number;
-  /** Peak number of concurrently awake/executing minions (`minion.wake`..`minion.sleep`). */
+  /** Peak number of concurrently awake/executing minions (`minion.wake` until `minion.sleep` or `minion.wake.end`). */
   peakActiveMinions: number;
   /** Peak number of concurrently in-flight LLM API requests (`model.start`..`model.complete`/`model.error`). */
   peakInflightRequests: number;
@@ -252,8 +267,6 @@ export interface RunView {
   cacheDrops: CacheDropView[];
   snapshots: string[];
   deadlockWakeups: number;
-  deliveryActorId?: string;
-  deliveryOutput?: string;
   stopReason?: string;
 }
 

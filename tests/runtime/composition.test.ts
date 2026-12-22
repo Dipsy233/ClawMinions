@@ -16,7 +16,8 @@ import { loadConfig } from '../../src/config/schema.js';
 import { buildModelHints, DEFAULT_PRIME_PROMPT } from '../../src/cli/index.js';
 import { analyzeRun, renderTraceHtml, renderTraceText } from '../../src/cli/trace.js';
 import { Runtime } from '../../src/core/runtime/index.js';
-import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { fixtureRunner } from './fixture-runner.js';
+import { LlmRunner as ProductionRunner } from '../../src/runners/llm-loop/index.js';
 import type { CapabilityContext, ModelAdapter } from '../../src/core/types/index.js';
 
 test('transparent telemetry counts model usage once, tracks concurrency, timings and prompt tax', async t => {
@@ -60,18 +61,22 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 12);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
-  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { async run(ctx) {
+    if (ctx.minion.name === 'r') await ctx.invoke('send', { to: 'user', content: 'ok' });
+    await ctx.invoke('sleep', {});
+    return { sleepRequested: true };
+  } } });
   const root = await runtime.start({ name: 'r', model: 'm', instructions: 'LONG ROOT INSTRUCTIONS', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
   const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
-  const spawned = await call('spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }] }) as any;
+  const spawned = await call('spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }, 'sleep'] }) as any;
   assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'manager', 'model', 'name', 'status']);
   assert.equal(spawned.manager, 'r');
   assert.deepEqual(spawned.contacts, ['r']);
-  assert.deepEqual(spawned.capabilities, ['send']);
+  assert.deepEqual(spawned.capabilities, ['send', 'sleep']);
   // Shorthand grants (omitted delegable or bare string) default delegable to false, and send reports recipientStatus.
-  const spawnedShort = await call('spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members'] }) as any;
-  assert.deepEqual(spawnedShort.capabilities, ['send', 'members']);
+  const spawnedShort = await call('spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members', 'sleep'] }) as any;
+  assert.deepEqual(spawnedShort.capabilities, ['send', 'members', 'sleep']);
   assert.equal(spawnedShort.delegable, undefined);
   const sent = await call('send', { to: spawned.id, content: 'ping' }) as any;
   assert.equal(sent.queued, true);
@@ -81,14 +86,14 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   const detail = await call('members', { id: spawned.id }) as any;
   assert.equal(detail.instructions, 'LONG CHILD INSTRUCTIONS'); assert.equal(detail.history, undefined);
 
-  await runtime.run();
+  assert.equal((await runtime.run()).status, 'completed');
   const metadata = runtime.get('w', { includeHistory: false });
   assert.deepEqual(metadata.history, []);
   assert.ok(runtime.list({ includeHistory: false }).every(m => m.history.length === 0));
   metadata.capabilities.length = 0;
   const full = runtime.get('w');
   assert.ok(full.history.length > 0);
-  assert.equal(full.capabilities.length, 1);
+  assert.deepEqual(full.capabilities.map(c => c.name), ['send', 'sleep']);
 });
 
 test('ledger stamps runId and counts requests, retries, wire bytes and skipped tools', async t => {
@@ -113,7 +118,7 @@ test('ledger stamps runId and counts requests, retries, wire bytes and skipped t
   assert.ok(events.every(event => event.runId === 'run-fixture'));
 });
 
-test('actual LLM loop clarification abort preserves valid tool protocol for user continuation', async () => {
+test('LLM loop preserves send and sleep tool results across user continuation', async () => {
   const capabilities = createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' });
   let calls = 0;
   const adapter: ModelAdapter = { complete: async request => {
@@ -122,11 +127,12 @@ test('actual LLM loop clarification abort preserves valid tool protocol for user
       const assistant = request.messages.find(m => m.toolCalls?.some(c => c.id === 'ask'));
       assert.ok(assistant);
       assert.ok(request.messages.some(m => m.role === 'tool' && m.toolCallId === 'ask'));
+      assert.ok(request.messages.some(m => m.role === 'tool' && m.toolCallId === 'sleep'));
       assert.ok(request.messages.some(m => /markdown/.test(m.content ?? '')));
     }
     return { message: { role: 'assistant', content: null, toolCalls: [{ id: calls === 1 ? 'ask' : 'finish', name: 'send', arguments: calls === 1 ? '{"to":"user","content":"Which format?"}' : '{"to":"user","content":"delivered"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 4, outputTokens: 2, totalTokens: 6 } };
   } };
-  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: fixtureRunner(adapter) });
   await runtime.start({ name: 'custom', model: 'local', instructions: 'Do task', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
   const first = await runtime.run(); assert.equal(first.status, 'completed'); assert.equal(first.output, 'Which format?'); assert.equal(first.usage.totalTokens, 6);
   const last = await runtime.continueRun('markdown'); assert.equal(last.status, 'completed'); assert.equal(last.output, 'delivered'); assert.equal(last.usage.totalTokens, 6); assert.equal(calls, 2);
@@ -145,9 +151,10 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
       run: async ctx => {
         if (ctx.minion.name === 'seeded') {
           received.push(...ctx.messages.map(m => m.content));
-          runtime.send(runtime.rootId, 'user', 'ok');
+          await ctx.invoke('send', { to: 'user', content: 'ok' });
         }
-        return {};
+        await ctx.invoke('sleep', {});
+        return { sleepRequested: true };
       },
     },
   });
@@ -158,7 +165,8 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     name: 'seeded',
     model: 'm',
     instructions: 'work',
-    capabilities: [],
+    capabilities: ['send', 'sleep'],
+    contacts: ['user'],
     initialMessage: 'Inspect seeded lines.',
     seedFiles: [{ path: 'notes.txt', startLine: 2, endLine: 3 }],
   }, ctx);
@@ -173,7 +181,7 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     /already in use by a live member/,
   );
   await runtime.retire(root.id, dupFirst.id);
-  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: [] }, ctx);
+  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: ['sleep'] }, ctx);
   assert.equal(runtime.get('dup').instructions, 'b');
 
   const result = await runtime.run();
@@ -253,7 +261,7 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     return { message: { role: 'assistant', content: null, toolCalls },
       usage: { inputTokens: 70, cachedInputTokens: 70, outputTokens: 1, totalTokens: 71 } };
   } };
-  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter),
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: fixtureRunner(adapter),
     limits: { maxConcurrent: 2, maxTurns: 3, maxMinions: 2, maxTokens: 100 } });
   await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
   assert.equal((await runtime.run()).status, 'completed');
@@ -339,7 +347,7 @@ test('explicit reports and team status expose touchedFiles, and seedFiles primes
             usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
           };
         }
-        return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+        throw new Error('Unexpected model request after leaf-b slept');
       }
       if (sys.includes('Current actor: leaf-c')) {
         if (!req.messages.some(m => m.role === 'tool')) {
@@ -353,7 +361,7 @@ test('explicit reports and team status expose touchedFiles, and seedFiles primes
   const runtime = new Runtime({
     workspace: dir,
     capabilities,
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     touchedFiles: id => tracker.touchedFiles(id),
   });
   await runtime.start({ name: 'root', model: 'm', instructions: 'coordinate', capabilities: grants });
@@ -397,7 +405,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
             message: {
               role: 'assistant', content: null,
               toolCalls: [
-                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github'], initialMessage: 'list issues' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github', 'sleep'], initialMessage: 'list issues' }) },
                 { id: 'act', name: 'activate_tools', arguments: JSON.stringify({ bundle: 'github' }) },
               ],
             },
@@ -429,10 +437,10 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
-      return { message: { role: 'assistant', content: 'listed #1' }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
+      return { message: { role: 'assistant', content: 'listed #1', toolCalls: [{ id: 'sleep-gh', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } };
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: fixtureRunner(adapter) });
   await runtime.start({
     name: 'root', model: 'm', instructions: 'coordinate',
     capabilities: capabilities.map(c => ({ name: c.name, delegable: true, ...(c.bundle ? { deferred: true } : {}) })),
@@ -442,7 +450,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
   assert.equal(rootSawCatalog, true, 'root must see deferred bundle catalog');
   assert.equal(rootToolSnapshots[0]!.includes('github.list_issues'), false, 'deferred tools must not be sent on step 1');
   assert.equal(rootToolSnapshots[1]!.includes('github.create_pr'), true, 'activated tools must appear on step 2');
-  assert.deepEqual(childToolNames.sort(), ['github.create_pr', 'github.list_issues'], 'bundle:github delegation must activate tools for child');
+  assert.deepEqual(childToolNames.sort(), ['github.create_pr', 'github.list_issues', 'sleep'], 'bundle:github delegation must activate tools for child');
   assert.deepEqual(ghCalls.sort(), ['list', 'pr']);
 });
 
@@ -498,9 +506,9 @@ test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache 
   await writeFile(join(dir, 'events.jsonl'), teamEvents.map(e => JSON.stringify({ timestamp: iso(0), ...e })).join('\n'));
   const collaborative = await analyzeRun(dir);
   assert.deepEqual(collaborative.team, { rootTokenSharePct: 50, readsBeforeFirstSpawn: 3, workspaceCallsBeforeFirstSpawn: 4, sharedReadTargets: 1,
-    peerMessages: 1, waitsSettled: 1, deliveredBy: 'two' });
+    peerMessages: 1, waitsSettled: 1 });
   assert.match(renderTraceText(collaborative), /readsBeforeSpawn=3/);
-  assert.match(renderTraceHtml(collaborative), /peerMessages=1.*delivery=two/);
+  assert.match(renderTraceHtml(collaborative), /peerMessages=1.*waitsSettled=1/);
 
   // Provider without cloud cache telemetry reports "-" instead of 0% / steady
   const dirNoCache = await mkdtemp(join(tmpdir(), 'claw-trace-nocache-'));
@@ -622,7 +630,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
     },
   };
 
-  const runtime = new Runtime({ workspace: dir, capabilities, runner: new LlmRunner(adapter), touchedFiles: id => tracker.touchedFiles(id) });
+  const runtime = new Runtime({ workspace: dir, capabilities, runner: fixtureRunner(adapter), touchedFiles: id => tracker.touchedFiles(id) });
   await runtime.start({ name: 'initial', model: 'm', instructions: 'coordinate', capabilities: grants });
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
@@ -647,7 +655,7 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
 
   // 1. Root barrel SDK check
   assert.equal(rootBarrel.Runtime, Runtime);
-  assert.equal(rootBarrel.LlmRunner, LlmRunner);
+  assert.equal(rootBarrel.LlmRunner, ProductionRunner);
   assert.equal(rootBarrel.connectMcpCapabilities, connectMcpCapabilities);
 
   // 2. Discounted cachedInputCostPerMillion & cacheWriteCostPerMillion in FileTelemetry
@@ -760,7 +768,7 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
       };
     },
   };
-  const runtime = new Runtime({ workspace: dir, capabilities: allCaps, runner: new LlmRunner(adapter) });
+  const runtime = new Runtime({ workspace: dir, capabilities: allCaps, runner: fixtureRunner(adapter) });
   await runtime.start({
     name: 'initial', model: 'm', instructions: 'use mcp',
     capabilities: allCaps.map(c => ({ name: c.name, delegable: true, ...(c.bundle ? { deferred: true } : {}) })),
@@ -959,7 +967,7 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
   const runtime = new Runtime({
     workspace: dir,
     capabilities,
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     validModels: ['planner', 'worker'],
     telemetry: {
       emit: ev => {
@@ -1299,7 +1307,7 @@ test('send plus explicit sleep settles waiters, while send alone allows another 
       throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: new LlmRunner(adapter) });
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: fixtureRunner(adapter) });
   await runtime.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: grants });
   const result = await runtime.run();
   assert.equal(result.status, 'completed');

@@ -40,8 +40,6 @@
 .focus-action,
 .focus-file-chip,
 .mention-reset-btn,
-.delivery-chip,
-.delivery-files button,
 .process-summary,
 .command-trigger,
 .standby-tile,
@@ -93,7 +91,6 @@
   .focus-action,
   .focus-file-chip,
   .mention-reset-btn,
-  .delivery-chip,
   .command-trigger,
   .fetch-btn,
   .chat-bubble-act

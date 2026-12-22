@@ -35,6 +35,7 @@ import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } fro
 import { runCliUpdate } from './update.js';
 
 export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, type MainOptions } from './prompt.js';
+export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory };
 
 const CLI_VERSION = APP_VERSION;
 
@@ -249,9 +250,9 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       hydrateFrom?: JsonObject,
       resumedFrom?: string,
       resumeTargetInfo?: { directory: string; runId: string },
-      options?: { detached?: boolean },
     ): Promise<LiveSession> => {
       const res = resources!;
+      const extensions = res.acquireExtensions();
       return createRunSession({
         clawDirectory,
         workspace,
@@ -259,14 +260,14 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         activeLimitsConfig: res.activeLimitsConfig,
         modelConfigs: res.modelConfigs,
         liveAdapter: res.liveAdapter,
-        pluginRegistry: res.pluginRegistry,
+        pluginRegistry: extensions.pluginRegistry,
         attachments: res.attachmentStore,
         ...(resumedFrom ? { resumedFromRunId: resumedFrom } : {}),
         ...(res.discoveredEnv?.agentsInstructions ? { agentsInstructions: res.discoveredEnv.agentsInstructions } : {}),
         ...(res.activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: res.activeLimitsConfig.runsMaxCount } : {}),
         getProtectedRunDirectories: () => sessionManager.getProtectedRunDirectories(bridgeController?.activeSession?.runId),
         createWorkspaceTracker: targetRunId => sessionManager.createTrackerForRun(targetRunId),
-        buildCapabilitiesList: tracker => res.buildCapabilitiesList(tracker),
+        buildTools: extensions.buildTools,
         getPromptSkillCatalog: () => res.getPromptSkillCatalog(),
         createObserver: (sessionRef, logPath, observerRunId) => createSessionObserver({
           sessionRef,
@@ -284,14 +285,11 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
           res.pluginRegistry.emitState(state as JsonObject);
           bridgeController?.handlePersistState(sessionRef, state);
         },
-        onSessionCreated: session => {
-          if (bridgeController) {
-            bridgeController.handleSessionCreated(session, options?.detached === true);
-          } else {
-            sessionManager.register(session);
-          }
-        },
-      }, hydrateFrom, resumedFrom, resumeTargetInfo);
+        releaseExtensions: extensions.release,
+      }, hydrateFrom, resumedFrom, resumeTargetInfo).catch(error => {
+        extensions.release();
+        throw error;
+      });
     };
 
     if (useTui) {
@@ -299,8 +297,6 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         workspace,
         clawDirectory,
         useTui,
-        maxTokensOverride,
-        cliSkinOverrides,
         resources,
         sessionManager,
         initialState: hydratedState,
@@ -311,7 +307,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
         const resumePointer = hydratedState && resumedDirectory && resumedFromRunId
           ? { directory: resumedDirectory, runId: resumedFromRunId }
           : undefined;
-        await initRunSession(hydratedState, resumedFromRunId, resumePointer);
+        bridgeController.handleSessionCreated(await initRunSession(hydratedState, resumedFromRunId, resumePointer), false);
       }
 
       const bridge = bridgeController.bridge;
@@ -319,36 +315,40 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       const tuiPromise = activeTuiHost(bridge);
       const initial = bridgeController.activeSession;
       if (!isStandbyEntry && initial) {
-        if (hydratedState) {
-          const needsUserTextFirst = !goal && initialAttachments.length === 0
-            && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
-          if (!needsUserTextFirst) {
-            void bridgeController.trackTurn(initial, initial.runtime.continueRun(goal || undefined, {
-              ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
-              ...(resources.activeLimitsConfig.limits?.maxTurns !== undefined
-                ? { maxTurns: resources.activeLimitsConfig.limits.maxTurns }
-                : {}),
-              resumedFrom: resumedFromRunId,
-              ...(initialAttachments.length ? { attachments: initialAttachments } : {}),
-            })).catch(() => {});
+        const { activeLimitsConfig, config } = resources;
+        const controller = bridgeController;
+        await sessionManager.withReservation(initial, async () => {
+          if (hydratedState) {
+            const needsUserTextFirst = !goal && initialAttachments.length === 0
+              && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
+            if (!needsUserTextFirst) {
+              const { completion } = await initial.runtime.beginContinuation(goal || undefined, {
+                ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
+                ...(activeLimitsConfig.limits?.maxTurns !== undefined
+                  ? { maxTurns: activeLimitsConfig.limits.maxTurns }
+                  : {}),
+                resumedFrom: resumedFromRunId,
+                ...(initialAttachments.length ? { attachments: initialAttachments } : {}),
+              });
+              void controller.trackTurn(initial, completion).catch(() => {});
+            }
+          } else {
+            const instructions = await loadPrimeInstructions(config.promptFile);
+            const { initialGrants } = initial;
+            await initial.runtime.start({
+              name: 'orchestrator',
+              instructions,
+              model: config.defaultModel,
+              capabilities: initialGrants,
+              initialMessage: goal || (initialAttachments.length ? '[Attached image]' : ''),
+            }, initialAttachments.length ? { attachments: initialAttachments } : undefined);
+            void controller.trackTurn(initial, initial.runtime.run()).catch(() => {});
           }
-        } else {
-          const instructions = await loadPrimeInstructions(resources.config.promptFile);
-          const initialGrants = resources.buildInitialGrants(initial.capabilities);
-          await initial.runtime.start({
-            name: 'orchestrator',
-            instructions,
-            model: resources.config.defaultModel,
-            capabilities: initialGrants,
-            initialMessage: goal || (initialAttachments.length ? '[Attached image]' : ''),
-          }, initialAttachments.length ? { attachments: initialAttachments } : undefined);
-          void bridgeController.trackTurn(initial, initial.runtime.run()).catch(() => {});
-        }
+        });
       }
 
       await tuiPromise;
       await sessionManager.stopAll('Interrupted by user');
-      await flushRunsIndex(workspace).catch(() => {});
       const focused = bridgeController.activeSession;
       const finalStatus = focused?.finalStatus ?? bridgeController.finalStatus;
       return finalStatus === 'completed' ? 0 : finalStatus === 'waiting' ? 2 : 1;
@@ -365,11 +365,18 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       isInteractive,
       verbose,
       resources,
-      initRunSession,
+      initRunSession: async (state, from, target) => {
+        const session = await initRunSession(state, from, target);
+        sessionManager.register(session);
+        return session;
+      },
     });
-    await flushRunsIndex(workspace).catch(() => {});
     return exitCode;
   } finally {
+    if (sessionManager.size && [...sessionManager.values()].some(s => s.activeTurn)) {
+      await sessionManager.stopAll('CLI shutdown');
+    }
+    await flushRunsIndex(workspace).catch(() => {});
     await resources?.shutdown();
   }
 }

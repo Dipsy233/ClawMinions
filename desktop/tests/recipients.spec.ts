@@ -49,7 +49,7 @@ test('right clicks toggle in place; one resume routes the restored draft to exac
   await expect(input).toHaveValue('');
   await page.getByTitle('我的消息', { exact: true }).click();
   await expect(input).toHaveValue('检查草稿');
-  await expect(picker).toContainText('成员甲、成员乙');
+  await expect(picker).toContainText(/2 人.*成员甲.*成员乙/);
   await send.click();
   await expect(input).toHaveValue('');
   await expect(picker).not.toContainText('成员甲');

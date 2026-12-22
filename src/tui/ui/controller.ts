@@ -1,5 +1,5 @@
-import type { AttachmentRef } from '../../core/types/index.js';
-import { rootId, type RunView, type Store } from '../../shared/view/index.js';
+import { PromptDraft } from './prompt-draft.js';
+import { getAskerIds, rootId, type RunView, type Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
@@ -7,11 +7,11 @@ import {
   listThemeNames, lookupTheme, NONE_AVATAR_PROVIDER,
 } from '../skin/presets.js';
 import { createStyler, type Styler } from '../term/ansi.js';
-import { KeyParser, LineEditor, type KeyEvent } from '../term/keys.js';
+import { KeyParser, type KeyEvent } from '../term/keys.js';
 import { DifferentialScreen } from '../term/screen.js';
 import { truncateAnsi } from '../term/width.js';
 import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
-import { actorName, renderSquadStrip, t } from './format.js';
+import { actorName, askerNames, renderSquadStrip, t } from './format.js';
 import { PANELS, renderTopBar, type PanelId } from './top-bar.js';
 import { buildConvListIds, renderChatPanel, SIDEBAR_MIN_WIDTH, type MemberSortMode } from './chat-panel.js';
 import { renderTreePanel } from './tree-panel.js';
@@ -75,7 +75,8 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
 
   const screen = new DifferentialScreen(options.io?.stdout, options.io?.stdin);
   const keyParser = new KeyParser();
-  const editor = new LineEditor();
+  const draft = new PromptDraft();
+  const { editor } = draft;
   const diffCache = new DiffCache();
 
   let panel: PanelId = options.initialPanel ?? 'chat';
@@ -102,13 +103,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
   let prevStatus = store.getSnapshot().view.status;
   let toast = '';
   let toastTimer: NodeJS.Timeout | undefined;
-  let pendingAttachments: AttachmentRef[] = [];
-
-  const addPendingAttachment = (att: AttachmentRef) => {
-    if (!pendingAttachments.some(existing => existing.id === att.id && existing.uri === att.uri)) {
-      pendingAttachments = [...pendingAttachments, att];
-    }
-  };
+  const addPendingAttachment = draft.add;
 
   const pasteClipboardIntoDraft = async () => {
     if (!source.stageAttachment) {
@@ -122,7 +117,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
         return;
       }
       addPendingAttachment(staged);
-      const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+      const chip = formatAttachmentChip(staged, draft.attachments.length - 1);
       showToast(t(skin, 'inl.attached', { chip }));
       paint();
     } catch (err) {
@@ -198,7 +193,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
     const showSquad = skin.behavior.showSquadStrip && rows >= 18 && !sidebarOnScreen;
     const showHints = rows >= 16;
     const headerRows = 1 + (showSquad ? 1 : 0) + 1;
-    const hasPendingAtt = pendingAttachments.length > 0;
+    const hasPendingAtt = draft.attachments.length > 0;
     const footerRows = 2 + (hasPendingAtt ? 1 : 0) + (showHints ? 1 : 0);
     const bodyH = Math.max(4, rows - headerRows - footerRows);
 
@@ -213,7 +208,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       if (chatScroll > res.maxScroll) chatScroll = res.maxScroll;
       outLines.push(...res.lines);
     } else if (panel === 'tree') {
-      const treeRows = flattenForest(buildForest(v), collapsed, skin.glyphs, treeFilter, v.question?.actorId);
+      const treeRows = flattenForest(buildForest(v), collapsed, skin.glyphs, treeFilter, getAskerIds(v));
       if (treeSel >= treeRows.length) treeSel = Math.max(0, treeRows.length - 1);
       outLines.push(...renderTreePanel(v, treeRows, treeSel, collapsed, subtreeMode, treeFilter, skin, styler, frame, cols, bodyH));
     } else if (panel === 'stats') {
@@ -228,14 +223,14 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
 
     outLines.push(styler.fg('border', '─'.repeat(cols)));
     if (hasPendingAtt) {
-      const chipsText = formatAttachmentChipsLine(pendingAttachments);
+      const chipsText = formatAttachmentChipsLine(draft.attachments);
       outLines.push(truncateAnsi(` ${styler.fg('brand', chipsText)} ${styler.dim('(/attach clear)')}`, cols));
     }
     const liveNoteTarget = noteRecipientId();
     const cursor = (c: string) => styler.inverse(c);
     let inputLine: string;
     if (canAnswerQuestion()) {
-      const who = actorName(v, v.question?.actorId, skin);
+      const who = truncateAnsi(askerNames(v, skin), Math.floor(cols / 3));
       inputLine = `${styler.bold(` ${t(skin, 'in.reply', { who })} ${skin.glyphs.prompt} `, 'waiting')}${editor.renderWithCursor(cursor)}`;
     } else if (v.status === 'waiting' && !source.reply) {
       inputLine = styler.fg('waiting', ` ${t(skin, 'in.readonlyWait', { dir: source.runDir ?? 'latest', ph: t(skin, 'rc.answerPh') })}`);
@@ -337,7 +332,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       const followUpReady = canSendFollowUp();
       const noteTarget = noteRecipientId();
       const canCompose = initialReady || followUpReady || Boolean(noteTarget);
-      const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty || pendingAttachments.length > 0));
+      const typingActive = answering || (canCompose && (composerFocused || !editor.isEmpty || draft.attachments.length > 0));
 
       const tryHandleAttachmentCommand = (rawText: string): boolean => {
         const trimmed = rawText.trim();
@@ -355,18 +350,18 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
             return true;
           }
           if (!arg) {
-            showToast(pendingAttachments.length ? formatAttachmentChipsLine(pendingAttachments) : t(skin, 'inl.attachEmpty'));
+            showToast(draft.attachments.length ? formatAttachmentChipsLine(draft.attachments) : t(skin, 'inl.attachEmpty'));
             return true;
           }
           if (arg.toLowerCase() === 'clear') {
-            pendingAttachments = [];
+            draft.attachments = [];
             showToast(t(skin, 'inl.attachCleared'));
             return true;
           }
           const cleanPath = normalizeDroppedImagePath(arg);
           void source.stageAttachment({ path: cleanPath }).then(staged => {
             addPendingAttachment(staged);
-            const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+            const chip = formatAttachmentChip(staged, draft.attachments.length - 1);
             showToast(t(skin, 'inl.attached', { chip }));
             paint();
           }).catch(err => {
@@ -391,7 +386,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
           composerFocused = true;
           void source.stageAttachment({ path: dropped }).then(staged => {
             addPendingAttachment(staged);
-            const chip = formatAttachmentChip(staged, pendingAttachments.length - 1);
+            const chip = formatAttachmentChip(staged, draft.attachments.length - 1);
             showToast(t(skin, 'inl.attached', { chip }));
             paint();
           }).catch(err => {
@@ -419,68 +414,41 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
         return false;
       }
 
-      if (answering) {
-        if (ev.kind === 'escape' && embedded && editor.isEmpty && pendingAttachments.length === 0) return finishExit();
-        if (ev.kind === 'enter') {
-          const text = editor.submitValue().trim();
-          if (text && tryHandleAttachmentCommand(text)) {
-            editor.recordHistory(text);
-            editor.clear();
-            return false;
-          }
-          if (text || pendingAttachments.length > 0) {
-            if (text) editor.recordHistory(text);
-            editor.clear();
-            const attachments = pendingAttachments.length ? [...pendingAttachments] : undefined;
-            pendingAttachments = [];
-            void source.reply?.(text || '[Attached image]', attachments);
-          }
-          return false;
-        }
-        if (ev.kind === 'pageUp') { chatScroll = Math.min(lastMaxChatScroll, chatScroll + 8); return false; }
-        if (ev.kind === 'pageDown') { chatScroll = Math.max(0, chatScroll - 8); return false; }
-        editor.handle(ev);
-        return false;
-      }
-
       if (typingActive) {
         if (ev.kind === 'escape') {
-          editor.clear();
-          composerFocused = false;
+          if (answering && embedded && editor.isEmpty && !draft.attachments.length) return finishExit();
+          if (!answering) {
+            editor.clear();
+            composerFocused = false;
+          }
           return false;
         }
         if (ev.kind === 'enter') {
-          const content = editor.submitValue().trim();
-          if (content && tryHandleAttachmentCommand(content)) {
-            editor.recordHistory(content);
-            editor.clear();
-            return false;
-          }
-          if (content || pendingAttachments.length > 0) {
-            if (content) editor.recordHistory(content);
-            editor.clear();
-            composerFocused = false;
-            chatScroll = 0;
-            const attachments = pendingAttachments.length ? [...pendingAttachments] : undefined;
-            const effectiveText = content || '[Attached image]';
-            if (initialReady) {
-              pendingAttachments = [];
-              void source.startGoal?.(effectiveText, attachments);
-            } else if (followUpReady) {
-              pendingAttachments = [];
-              void source.followUp?.(effectiveText, attachments);
-            } else if (noteTarget) {
-              try {
-                source.sendNote?.(effectiveText, noteTarget === rootId(v) ? undefined : noteTarget, attachments);
-                pendingAttachments = [];
-                showToast(t(skin, 'toast.noted', { who: actorName(v, noteTarget, skin) }));
-              } catch (err) {
-                showToast(t(skin, 'toast.noteFail', { e: err instanceof Error ? err.message : String(err) }));
-              }
+          const text = editor.submitValue().trim();
+          if (!text && !draft.attachments.length) return false;
+          editor.recordHistory(text);
+          editor.clear();
+          if (text && tryHandleAttachmentCommand(text)) return false;
+          composerFocused = false;
+          chatScroll = 0;
+          const content = text || '[Attached image]';
+          void draft.submit(text, attachments => {
+            if (answering) return source.reply!(content, attachments);
+            if (initialReady) return source.startGoal!(content, attachments);
+            if (followUpReady) return source.followUp!(content, attachments);
+            if (noteTarget) {
+              source.sendNote!(content, noteTarget === rootId(v) ? undefined : noteTarget, attachments);
+              showToast(t(skin, 'toast.noted', { who: actorName(v, noteTarget, skin) }));
             }
-          }
+          }, e => {
+            if (exited) return;
+            showToast(t(skin, 'toast.noteFail', { e }));
+            paint();
+          });
           return false;
         }
+        if (answering && ev.kind === 'pageUp') { chatScroll = Math.min(lastMaxChatScroll, chatScroll + 8); return false; }
+        if (answering && ev.kind === 'pageDown') { chatScroll = Math.max(0, chatScroll - 8); return false; }
         editor.handle(ev);
         return false;
       }
@@ -537,7 +505,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
         else if (ev.kind === 'pageDown') chatScroll = Math.max(0, chatScroll - 10);
         else if (ev.kind === 'escape') { conv = 'root'; chatScroll = 0; }
       } else if (panel === 'tree') {
-        const treeRows = flattenForest(buildForest(v), collapsed, skin.glyphs, treeFilter, v.question?.actorId);
+        const treeRows = flattenForest(buildForest(v), collapsed, skin.glyphs, treeFilter, getAskerIds(v));
         const curRow = treeRows[Math.min(treeSel, Math.max(0, treeRows.length - 1))];
         if (ev.kind === 'up') treeSel = Math.max(0, treeSel - 1);
         else if (ev.kind === 'down') treeSel = Math.min(Math.max(0, treeRows.length - 1), treeSel + 1);

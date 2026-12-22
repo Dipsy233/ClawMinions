@@ -55,13 +55,40 @@ export function safeRelative(name: string, isExcluded: (seg: string) => boolean)
     !name
     || name.includes('\\')
     || /[\r\n\0]/.test(name)
-    || (process.platform === 'win32' && /[:]/.test(name))
+    || (process.platform === 'win32' && (name.includes(':') || parts.some(part => /[. ]$/.test(part))))
     || path.posix.isAbsolute(name)
     || parts.some(part => !part || part === '..' || part === '.' || isExcluded(part))
   ) {
     throw new Error(`Unsafe snapshot path: ${name}`);
   }
   return name;
+}
+
+/** Inspect only requested paths. As with walk(), never descend through a link or junction. */
+export async function inspectScope(root: string, paths: Iterable<string>, signal?: AbortSignal): Promise<Pick<Entry, 'path' | 'kind'>[]> {
+  const current: Pick<Entry, 'path' | 'kind'>[] = [];
+  const directories = new Set<string>();
+  for (const rel of paths) {
+    signal?.throwIfAborted();
+    const target = path.join(root, rel);
+    let full = root;
+    for (const part of rel.split('/')) {
+      full = path.join(full, part);
+      if (full !== target && directories.has(full)) continue;
+      const info = await lstat(full).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (!info) break;
+      if (full === target) {
+        current.push({ path: rel, kind: info.isSymbolicLink() ? 'symlink' : info.isDirectory() ? 'directory' : 'file' });
+      } else {
+        if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`Unsafe snapshot parent: ${rel}`);
+        directories.add(full);
+      }
+    }
+  }
+  return current;
 }
 
 export async function hashFile(file: string, signal?: AbortSignal): Promise<string> {

@@ -8,7 +8,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
   if (gate.protectedPaths?.length) parts.push(`protectedPaths=[${gate.protectedPaths.join(', ')}]`);
   if (gate.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${gate.forbiddenPatterns.join(', ')}]`);
   if (gate.command) parts.push(`command="${gate.command}"`);
-  return parts.length ? `Acceptance gate (run and verify before final delivery): ${parts.join('; ')}.` : undefined;
+  return parts.length ? `Acceptance gate (run and verify before finishing): ${parts.join('; ')}.` : undefined;
 }
 
 /**
@@ -22,6 +22,8 @@ export function buildSystemPrompt(
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('spawn') || has('spawn_team') || has('configure');
+  const grants = new Set(context.minion.capabilities.filter(g => g.delegable).map(g => g.name));
+  const canGrant = (name: string) => canDelegate && grants.has(name);
   const hasSend = has('send');
   const hasUserContact = Boolean(context.minion.contacts?.includes('user'));
   const hasWorkspace = has('read') || has('write') || has('edit') || has('ls') || has('search') || has('shell')
@@ -36,7 +38,7 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Use explicit send, wait, and sleep actions for communication and wake control. Ordinary assistant text neither sends a message nor completes a wake. Batch independent tool calls; never poll.',
+    'Runtime: Ordinary assistant text is private to your history: it neither sends a message nor completes a wake. Batch independent tool calls; never poll.',
   ];
 
   if (canDelegate) {
@@ -47,15 +49,18 @@ export function buildSystemPrompt(
     if (has('spawn')) mechanisms.push('spawn creates one member.');
     if (has('configure')) mechanisms.push('configure adjusts existing members.');
     if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    const userShareHint = hasUserContact ? ' Share "user" via contacts: ["user"] or connect so a member can message the user directly.' : '';
+    if (canGrant('sleep')) mechanisms.push('Grant sleep explicitly so members can end their wakes normally.');
+    const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
+    const userShareHint = hasUserContact && canGrant('send') && shareVia.length
+      ? ` Share "user" via ${shareVia.join(' or ')}, with send for direct messaging.` : '';
     const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
-    protocol.push(`Delegation: ${mechanisms.join(' ')} Grant only needed tools; delegable:true allows onward grants.${userShareHint}${stepBackHint}`);
+    protocol.push(`Delegation: ${mechanisms.join(' ')} Only grants you hold with delegable:true can be passed on.${userShareHint}${stepBackHint}`);
   }
   if (has('wait')) {
     protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
   }
   if (has('sleep')) {
-    protocol.push('Use sleep to end the current wake normally when finished or waiting for future work. Ordinary assistant text is private to your history: it sends no team message and does not signal completion.');
+    protocol.push('Use sleep to end the current wake normally when finished or waiting for future work.');
   }
 
   if (hasWorkspace) {
@@ -71,9 +76,7 @@ export function buildSystemPrompt(
     protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user. Sending does not end your wake.');
   }
   if (hasSend) {
-    protocol.push('Messaging: Coordinate with connected peers via send. Sending a message does not end your wake; use sleep to signal normal completion when appropriate.');
-  } else {
-    protocol.push('Ordinary assistant text remains private to your history; it is not sent to peers and is not a completion signal.');
+    protocol.push('Messaging: Coordinate with connected peers via send. Sending a message does not end your wake.');
   }
 
   if (has('snapshot')) {
@@ -109,16 +112,18 @@ export function buildSystemPrompt(
 
   if (context.deferredBundles?.length) {
     const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
-    const action = has('activate_tools')
-      ? canDelegate ? 'delegate "bundle:<name>" to members who need them (or with deferred:true + activate_tools), or call activate_tools for yourself' : 'call activate_tools to load when needed'
-      : 'delegate with "bundle:<name>"';
-    sections.push(`Deferred capability bundles (${action}): ${list}`);
+    const actions: string[] = [];
+    if (has('activate_tools')) actions.push('call activate_tools to load when needed');
+    if (context.deferredBundles.some(b => b.tools.every(canGrant))) {
+      actions.push('delegate "bundle:<name>" only if all tools in the bundle are delegable');
+    }
+    sections.push(`Deferred capability bundles${actions.length ? ` (${actions.join('; ')})` : ''}: ${list}`);
   }
 
   if (context.availableSkills?.length && has('skill')) {
     const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
-    const action = canDelegate
-      ? 'call skill(name) to read full instructions, or delegate skill to specialists'
+    const action = canGrant('skill')
+      ? 'call skill(name) to read full instructions, or delegate skill to members'
       : 'call skill(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
@@ -141,8 +146,7 @@ export function buildSystemPrompt(
 
 /** Build ephemeral per-step status lines attached only at the wire tail (never mutating system or persisted history). */
 export function buildStepContext(
-  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'awaitedBy' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
-  _options?: { step: number; maxSteps: number },
+  context: Pick<RunnerContext, 'capabilities' | 'teamSummary' | 'capacityStatus' | 'budgetStatus' | 'workspaceOverview'> & { gateUpdate?: string },
 ): string | undefined {
   const dynamic: string[] = [];
   if (context.workspaceOverview?.trim()) dynamic.push(context.workspaceOverview.trim());
@@ -153,11 +157,15 @@ export function buildStepContext(
   if (capacity) dynamic.push(capacity);
   const budget = context.budgetStatus?.();
   if (budget) dynamic.push(budget);
-  return dynamic.length ? dynamic.join('\\n') : undefined;
+  return dynamic.length ? dynamic.join('\n') : undefined;
 }
 
 /** Attach ephemeral step status to the tail message on the wire so all preceding messages keep an identical KV prefix. */
 export function attachStepContext(messages: ChatMessage[], stepContext?: string): ChatMessage[] {
+  // An assistant tail would be interpreted as prefill by some providers. Keep this boundary wire-only.
+  if (messages.at(-1)?.role === 'assistant') {
+    return [...messages, { role: 'user', content: `[Runtime status]\n${stepContext ?? 'Current wake is still active.'}` }];
+  }
   if (!stepContext || messages.length === 0) return messages;
   const last = messages[messages.length - 1]!;
   if (last.role !== 'user' && last.role !== 'tool') return messages;

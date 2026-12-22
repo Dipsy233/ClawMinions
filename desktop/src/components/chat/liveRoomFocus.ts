@@ -1,14 +1,13 @@
 import type { Member, RunView } from '@claw-view';
 import type { FeedEntry } from '../../lib/chatModel';
-import { actorLabel, memberStatusText, renderPhrase } from '../../lib/format';
+import { actorLabel, formatWaitProgress, memberStatusText, renderPhrase } from '../../lib/format';
 import type { RoomMember } from './types';
 
 export interface LiveRoomFocus {
   tone: 'working' | 'waiting' | 'peer-wait' | 'done' | 'stopped' | 'idle';
   badge: string;
   detail: string;
-  failedMemberId?: string;
-  /** Target member eligible for in-place retry (failed member or leader when paused/stopped). */
+  /** Only present when the runtime marks the member retryable. */
   retryMemberId?: string;
 }
 
@@ -24,57 +23,54 @@ export function computeLiveRoomFocusAndAttention(params: {
   members: RoomMember[];
   workers: RoomMember[];
   member: Member | undefined;
-  rId: string | undefined;
   pending: RunView['question'] | undefined;
   asker: string | undefined;
   liveFeedEntries: FeedEntry[];
 }): { focus?: LiveRoomFocus; attention?: LiveRoomAttention } {
-  const { view, allMembers, members, workers, member, rId, pending, asker, liveFeedEntries } = params;
+  const { view, allMembers, members, workers, member, pending, asker, liveFeedEntries } = params;
 
-  const deliveryText = (
-    view.deliveryOutput ||
-    [...view.items].reverse().find((item) => item.kind === 'deliver' && item.text.trim())?.text ||
-    ''
-  )
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .find(Boolean)
-    ?.slice(0, 140);
   const stallItem = view.stopReason?.startsWith('stalled')
     ? [...view.items].reverse().find((item) => item.phrase?.k === 'evt.stalled')
     : undefined;
   const stallDetail = stallItem?.phrase ? renderPhrase(view, stallItem.phrase) : undefined;
   const touchedCount = new Set(allMembers.flatMap((m) => m.touchedFiles)).size;
   const queuedCount = allMembers.filter((m) => m.status === 'queued').length;
-  const failedMember = allMembers.find((m) => m.status === 'failed');
+  const failedMember = allMembers.find((m) => m.status === 'failed' && m.retryable)
+    ?? allMembers.find((m) => m.status === 'failed');
   const peerWait = members.find((m) => view.members[m.id]?.waitState?.waitingFor.length);
   const peerWaitMember = peerWait ? view.members[peerWait.id] : undefined;
-  const peerWaitTargets = peerWaitMember?.waitState?.waitingFor.map((id) => actorLabel(view, id)).join('、');
-  const peerWaitTotal = peerWaitMember?.waitState
-    ? Math.max(
-        peerWaitMember.waitState.waitTargets.length,
-        peerWaitMember.waitState.waitingFor.length + peerWaitMember.waitState.waitReported.length,
-      )
-    : 0;
-  const peerWaitDone = peerWaitMember?.waitState
-    ? Math.max(peerWaitMember.waitState.waitReported.length, peerWaitTotal - peerWaitMember.waitState.waitingFor.length)
-    : 0;
-
-  const latestToUser = [...view.items]
-    .reverse()
-    .find((it) => it.kind === 'deliver' || (it.kind === 'msg' && it.to === 'user'));
-  const latestUserSeq = [...view.items].reverse().find((it) => it.kind === 'user')?.seq ?? -1;
-  const softQuestion =
-    !pending &&
-    (view.status === 'completed' || view.status === 'idle') &&
-    Boolean(latestToUser && latestToUser.seq > latestUserSeq && /[?？]\s*$/.test(latestToUser.text.trim()));
-
+  const waitProgress = peerWaitMember && formatWaitProgress(view, peerWaitMember);
   const focus: LiveRoomFocus | undefined = (() => {
     if (pending) {
       return {
         tone: 'waiting',
         badge: '需你决策',
         detail: `${asker} 请求你的确认：${pending.text.split(/\r?\n/)[0]?.slice(0, 72) ?? ''}`,
+      };
+    }
+    if (view.status === 'completed') {
+      return {
+        tone: 'done',
+        badge: '已结束',
+        detail: `本轮运行已结束${touchedCount > 0 ? ` · 变更 ${touchedCount} 个文件` : ''}`,
+      };
+    }
+    // Failure leaves downstream waits intact. Do not hide recovery behind the wait banner.
+    if (failedMember && (view.status === 'stopped' || !workers.length)) {
+      return {
+        tone: 'stopped',
+        badge: '成员异常',
+        detail: `${actorLabel(view, failedMember.id)} ${memberStatusText(view, failedMember)}`,
+        retryMemberId: failedMember.retryable ? failedMember.id : undefined,
+      };
+    }
+    if (view.status === 'stopped') {
+      const retryTarget = member?.retryable ? member : allMembers.find((m) => m.retryable);
+      return {
+        tone: 'stopped',
+        badge: '已暂停',
+        detail: stallDetail || view.stopReason || '运行已停止',
+        retryMemberId: retryTarget?.id,
       };
     }
     if (workers.length) {
@@ -87,10 +83,7 @@ export function computeLiveRoomFocusAndAttention(params: {
         .join(' · ');
       const extras: string[] = [];
       if (workers.length > 2) extras.push(`共 ${workers.length} 人执行中`);
-      if (peerWait) {
-        const ratio = peerWaitTotal > 1 ? ` ${peerWaitDone}/${peerWaitTotal}` : '';
-        extras.push(`${peerWait.name} 等待汇合${ratio}`);
-      }
+      if (peerWait && waitProgress) extras.push(`${peerWait.name} ${waitProgress}`);
       if (queuedCount > 0) extras.push(`${queuedCount} 人排队等槽位`);
       if (failedMember) extras.push(`⚠ ${actorLabel(view, failedMember.id)} 执行异常`);
       return {
@@ -99,13 +92,11 @@ export function computeLiveRoomFocusAndAttention(params: {
         detail: [activity, ...extras].join(' · '),
       };
     }
-    if (peerWait && peerWaitTargets) {
-      const modeLabel = peerWaitMember?.waitState?.mode === 'all' ? '全部反馈' : '任一反馈';
-      const ratio = peerWaitTotal > 1 ? `（已完成 ${peerWaitDone}/${peerWaitTotal}）` : '';
+    if (peerWait && waitProgress) {
       return {
         tone: 'peer-wait',
         badge: '协同等待',
-        detail: `${peerWait.name} 正在等待 ${peerWaitTargets} 的${modeLabel}${ratio}`,
+        detail: `${peerWait.name} ${waitProgress} · 本轮正常结束后继续`,
       };
     }
     if (queuedCount > 0) {
@@ -113,39 +104,6 @@ export function computeLiveRoomFocusAndAttention(params: {
         tone: 'peer-wait',
         badge: '排队调度',
         detail: `${queuedCount} 位成员正在排队等待模型请求槽位${view.limits?.maxConcurrent ? `（请求并发上限 ${view.limits.maxConcurrent}）` : ''}`,
-      };
-    }
-    if (failedMember && view.status !== 'completed') {
-      return {
-        tone: 'stopped',
-        badge: '成员异常',
-        detail: `${actorLabel(view, failedMember.id)} ${memberStatusText(view, failedMember)}`,
-        failedMemberId: failedMember.id,
-        retryMemberId: failedMember.id,
-      };
-    }
-    if (softQuestion) {
-      return {
-        tone: 'waiting',
-        badge: '待你确认',
-        detail: `${actorLabel(view, latestToUser?.from ?? rId)} 已提交阶段结论并等待你的下一步指示`,
-      };
-    }
-    if (view.status === 'completed') {
-      return {
-        tone: 'done',
-        badge: '已交付',
-        detail: `${deliveryText || '交付已生成'}${touchedCount > 0 ? ` · 变更 ${touchedCount} 个文件` : ''}`,
-      };
-    }
-    if (view.status === 'stopped') {
-      const reason = stallDetail || view.stopReason || '运行已停止';
-      const retryTarget = failedMember?.id ?? member?.id ?? rId;
-      return {
-        tone: 'stopped',
-        badge: '已暂停',
-        detail: `${reason} · 可原地重试或发消息继续`,
-        ...(retryTarget ? { retryMemberId: retryTarget } : {}),
       };
     }
     if (member && view.status !== 'idle') {
@@ -199,17 +157,6 @@ export function computeLiveRoomFocusAndAttention(params: {
         if (!hasLaterRecovery && (view.status === 'stopped' || isTailEvent)) {
           return { key: `it_${errItem.seq}`, label: '定位异常消息', dismissible: true };
         }
-      }
-    }
-
-    if (softQuestion && latestToUser) {
-      const softEntry = [...liveFeedEntries].reverse().find((e) => e.kind === 'item' && e.item.seq === latestToUser.seq);
-      if (softEntry) {
-        return {
-          key: `it_${latestToUser.seq}`,
-          label: '定位待确认结论',
-          dismissible: true,
-        };
       }
     }
 

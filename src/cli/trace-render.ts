@@ -21,7 +21,7 @@ const usd = (amount?: number): string => amount === undefined ? '-' : `$${amount
 
 function teamLine(t: NonNullable<TraceReport['team']>): string {
   const share = t.rootTokenSharePct === null ? '-' : `${t.rootTokenSharePct}%`;
-  return `Team : rootTokens=${share} | workspaceCallsBeforeSpawn=${t.workspaceCallsBeforeFirstSpawn ?? '-'} | readsBeforeSpawn=${t.readsBeforeFirstSpawn ?? '-'} | sharedReadTargets=${t.sharedReadTargets} | peerMessages=${t.peerMessages} | waitsSettled=${t.waitsSettled} | delivery=${t.deliveredBy ?? '-'}`;
+  return `Team : rootTokens=${share} | workspaceCallsBeforeSpawn=${t.workspaceCallsBeforeFirstSpawn ?? '-'} | readsBeforeSpawn=${t.readsBeforeFirstSpawn ?? '-'} | sharedReadTargets=${t.sharedReadTargets} | peerMessages=${t.peerMessages} | waitsSettled=${t.waitsSettled}`;
 }
 
 export function renderTraceText(report: TraceReport): string {

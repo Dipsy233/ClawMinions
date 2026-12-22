@@ -134,7 +134,7 @@ function ChatRoom(
     }
   }, [activeRoom, seenByRoom, view.items.length, revision]);
 
-  const showTraces = tracesEnabled || typeFilter === 'trace' || Boolean(searchQuery.trim());
+  const showTraces = tracesEnabled || typeFilter === 'trace';
   const showSystem = systemEnabled || typeFilter === 'system' || Boolean(searchQuery.trim());
 
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
@@ -199,7 +199,7 @@ function ChatRoom(
       mode !== 'live'
         ? []
         : buildRoomFeed(view, safeLiveRoom, {
-            showTraces: inbox ? Boolean(searchQuery.trim()) : showTraces,
+            showTraces: !inbox && showTraces,
             showSystem: inbox ? Boolean(searchQuery.trim()) : showSystem,
             memberFilter: teamMemberFilter,
             pairFilter: group ? pairFilter : null,
@@ -253,7 +253,7 @@ function ChatRoom(
           members: view.order
             .map((id) => view.members[id])
             .filter((m): m is Member => Boolean(m))
-            .map((m) => ({ id: m.id, name: actorLabel(view, m.id), status: m.status })),
+            .map((m) => ({ id: m.id, name: actorLabel(view, m.id), status: m.status, retryable: m.retryable })),
         }}
         recipients={inbox || group ? allMentionOptions : undefined}
         touchedFiles={touchedFiles}

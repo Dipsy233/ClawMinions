@@ -1,8 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chmod, copyFile, lstat, mkdir, opendir, readFile, realpath, rename, rmdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
-import { HASH_CONCURRENCY, hashFile, idPattern, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
+import { HASH_CONCURRENCY, hashFile, idPattern, inspectScope, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
 import { git, oidPattern, writeGitBlobToFile } from './git.js';
 import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
@@ -74,10 +74,10 @@ export class LocalSnapshot implements SnapshotAdapter {
     const byPath = new Map<string, Entry>();
     for (const entry of manifest.entries) {
       safeRelative(entry.path, this.isExcluded);
-      const validFileBacking = entry.kind === 'file'
-        && typeof entry.hash === 'string'
-        && ((entry.backup !== undefined && /^file-\d+$/.test(entry.backup))
-          || (manifest.kind === 'git-shadow' && entry.blob !== undefined && oidPattern.test(entry.blob)));
+      const validFileBacking = typeof entry.hash === 'string' && /^[a-f0-9]{64}$/.test(entry.hash)
+        && (entry.backup !== undefined
+          ? typeof entry.backup === 'string' && /^file-\d+$/.test(entry.backup)
+          : manifest.kind === 'git-shadow' && typeof entry.blob === 'string' && oidPattern.test(entry.blob));
       if (
         !['file', 'directory', 'symlink'].includes(entry.kind)
         || !Number.isSafeInteger(entry.mode)
@@ -180,17 +180,20 @@ export class LocalSnapshot implements SnapshotAdapter {
   }); }
   restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void> { return this.exclusive(async () => {
     const { root, directory, manifest } = await this.load(id, signal);
-    const scopePaths = paths !== undefined
-      ? new Set(paths.map(raw => {
-          const norm = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '');
-          return normalizeSegment(safeRelative(norm, this.isExcluded));
-        }))
-      : undefined;
-    const inScope = (relPath: string): boolean => !scopePaths || scopePaths.has(normalizeSegment(relPath));
+    // Keep the manifest spelling for writes, using one normalized key for preflight, lookup and deletion.
+    const scopePaths = paths === undefined ? undefined : new Map(paths.map(raw => {
+      const rel = safeRelative(raw.replace(/\\/g, '/').replace(/^\.\//, ''), this.isExcluded);
+      return [normalizeSegment(rel), rel];
+    }));
+    const entries = scopePaths ? manifest.entries.filter(e => scopePaths.has(normalizeSegment(e.path))) : manifest.entries;
+    const desired = new Map(entries.map(entry => [entry.path, entry]));
+    if (scopePaths) {
+      for (const entry of entries) scopePaths.set(normalizeSegment(entry.path), entry.path);
+    }
     // Verify all in-scope backups or Git blobs exist before touching workspace. Never follow a backup symlink.
     const blobsToCheck = new Set<string>();
-    for (const entry of manifest.entries) {
-      if (entry.kind !== 'file' || !inScope(entry.path)) continue;
+    for (const entry of entries) {
+      if (entry.kind !== 'file') continue;
       if (entry.backup) {
         const backup = path.join(directory, entry.backup);
         const info = await lstat(backup);
@@ -211,41 +214,7 @@ export class LocalSnapshot implements SnapshotAdapter {
         throw new Error('Snapshot git blob is missing or corrupt');
       }
     }
-    const desired = new Map(manifest.entries.map(entry => [entry.path, entry]));
-    if (scopePaths) {
-      // Scoped restore: touch ONLY the explicitly requested relative paths so concurrent teammates' edits stay intact.
-      for (const rawRel of paths!) {
-        signal?.throwIfAborted();
-        const rel = safeRelative(rawRel.trim().replace(/\\/g, '/').replace(/^\.\//, ''), this.isExcluded);
-        const want = desired.get(rel);
-        const full = path.join(root, rel);
-        if (!want) {
-          await rm(full, { force: true }).catch(() => {});
-          continue;
-        }
-        if (want.kind === 'directory') {
-          await mkdir(full, { recursive: true });
-          continue;
-        }
-        await mkdir(path.dirname(full), { recursive: true });
-        if (want.kind === 'symlink') {
-          await rm(full, { force: true }).catch(() => {});
-          await symlink(want.target!, full);
-        } else if (want.backup) {
-          await copyFile(path.join(directory, want.backup), full);
-          if (process.platform !== 'win32') await chmod(full, want.mode & 0o777);
-        } else {
-          const cur = await lstat(full).catch(() => null);
-          const unchanged = cur?.isFile() && !cur.isSymbolicLink() && (await hashFile(full, signal)) === want.hash;
-          if (!unchanged) {
-            await writeGitBlobToFile(root, want.blob!, full, want.hash!, signal);
-          }
-          if (process.platform !== 'win32') await chmod(full, want.mode & 0o777);
-        }
-      }
-      return;
-    }
-    const current = await walk(root, this.isExcluded, signal);
+    const current = scopePaths ? await inspectScope(root, scopePaths.values(), signal) : await walk(root, this.isExcluded, signal);
     // Deleting files added since capture is intentional; ignored runtime/secrets survive.
     for (const entry of current.filter(entry => entry.kind !== 'directory')) {
       signal?.throwIfAborted();
@@ -254,15 +223,16 @@ export class LocalSnapshot implements SnapshotAdapter {
     }
     for (const entry of current.filter(entry => entry.kind === 'directory').sort((a, b) => b.path.length - a.path.length)) {
       signal?.throwIfAborted();
-      if (desired.get(entry.path)?.kind === 'directory') continue;
+      const want = desired.get(entry.path);
+      if (want?.kind === 'directory' || (scopePaths && !want)) continue;
       try { await rmdir(path.join(root, entry.path)); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || desired.has(entry.path)) throw error; }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || want) throw error; }
     }
-    for (const entry of manifest.entries.filter(entry => entry.kind === 'directory').sort((a, b) => a.path.length - b.path.length)) {
+    for (const entry of entries.filter(entry => entry.kind === 'directory').sort((a, b) => a.path.length - b.path.length)) {
       signal?.throwIfAborted();
       await mkdir(path.join(root, entry.path), { recursive: true });
     }
-    for (const entry of manifest.entries.filter(entry => entry.kind !== 'directory')) {
+    for (const entry of entries.filter(entry => entry.kind !== 'directory')) {
       signal?.throwIfAborted();
       const full = path.join(root, entry.path);
       await mkdir(path.dirname(full), { recursive: true });

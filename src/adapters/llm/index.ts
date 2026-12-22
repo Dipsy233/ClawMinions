@@ -24,6 +24,7 @@ import {
 import { RequestConcurrencyQueue } from './request-queue.js';
 import {
   ConcurrencyModelAdapter,
+  handlesDispatch,
   ProviderCooldownGate,
   type ConcurrencyModelAdapterOptions,
 } from './concurrency-adapter.js';
@@ -63,11 +64,36 @@ function integerOption(value: number | undefined, fallback: number, name: string
   return value;
 }
 
+function encodeRequest(protocol: ModelProtocol, config: ModelConfig, request: ModelRequest, useStream: boolean) {
+  // Keep historical names decodable, even if a capability was revoked since that turn.
+  const domainNames: string[] = [];
+  for (const capability of request.capabilities) domainNames.push(capability.name);
+  for (const message of request.messages) for (const call of message.toolCalls ?? []) domainNames.push(call.name);
+  const { toWire, fromWire: names } = buildWireMaps(domainNames);
+
+  // Runner supplies the exact wake boundary. Keep the tool-adjacency heuristic only for legacy callers.
+  let lastUserIndex = (request.replayFrom ?? 0) - 1;
+  if (request.replayFrom === undefined) {
+    for (let i = request.messages.length - 1; i >= 0; i--) {
+      if (request.messages[i]!.role !== 'user') continue;
+      let prev = i - 1;
+      while (prev >= 0 && request.messages[prev]!.role === 'user') prev--;
+      if (prev >= 0 && request.messages[prev]!.role === 'tool') continue;
+      lastUserIndex = i;
+      break;
+    }
+  }
+  const body = buildProtocolRequestBody(protocol, config, request, toWire, lastUserIndex, useStream);
+  const wire = JSON.stringify(body);
+  return { wire, names, requestBytes: Buffer.byteLength(wire) };
+}
+
 /**
  * Dependency-free multi-protocol LLM adapter (`openai-chat`, `openai-responses`, `anthropic-messages`, `google-gemini`).
  * Dispatches per configured model alias so mixed-protocol teams run seamlessly in one session.
  */
 export class OpenAIAdapter implements ModelAdapter {
+  readonly [handlesDispatch] = true;
   private models: Record<string, ModelConfig>;
   private readonly requestQueue: RequestConcurrencyQueue;
   private maxRetries: number;
@@ -188,29 +214,8 @@ export class OpenAIAdapter implements ModelAdapter {
     if (config.apiKeyEnv && !key) throw new Error(`Missing model credential environment variable: ${config.apiKeyEnv}`);
     applyProtocolHeaders(protocol, headers, key, useStream);
 
-    // Keep historical names decodable, even if a capability was revoked since that turn.
-    const domainNames: string[] = [];
-    for (const capability of request.capabilities) domainNames.push(capability.name);
-    for (const message of request.messages) for (const call of message.toolCalls ?? []) domainNames.push(call.name);
-    const { toWire, fromWire: names } = buildWireMaps(domainNames);
-
-    // Preserve reasoning/thinking replay metadata for assistant steps within the active wake turn.
-    // Skip mid-wake user notices injected immediately after a tool result (e.g. drainMessages) so previously
-    // sent reasoning/thinking blocks stay byte-identical and do not invalidate cloud KV prefix caches mid-wake.
-    let lastUserIndex = -1;
-    for (let i = request.messages.length - 1; i >= 0; i--) {
-      if (request.messages[i]!.role !== 'user') continue;
-      let prev = i - 1;
-      while (prev >= 0 && request.messages[prev]!.role === 'user') prev--;
-      if (prev >= 0 && request.messages[prev]!.role === 'tool') continue;
-      lastUserIndex = i;
-      break;
-    }
-
-    const body = buildProtocolRequestBody(protocol, config, request, toWire, lastUserIndex, useStream);
     const url = resolveProtocolEndpoint(protocol, config.baseUrl, config.model, useStream);
-    const wire = JSON.stringify(body);
-    const requestBytes = Buffer.byteLength(wire);
+    let encoded: ReturnType<typeof encodeRequest> | undefined;
     for (let attempt = 1; ; attempt++) {
       try {
         let wasQueued = false;
@@ -221,11 +226,18 @@ export class OpenAIAdapter implements ModelAdapter {
         let sent: { payload: JsonObject; ttftMs?: number };
         try {
           if (wasQueued) request.onAcquired?.();
-          sent = await this.send(url, headers, wire, protocol, request.signal, key, request.onDelta);
+          request.signal?.throwIfAborted();
+          if (!encoded) {
+            request.beforeDispatch?.();
+            request.signal?.throwIfAborted();
+            encoded = encodeRequest(protocol, config, request, useStream);
+          }
+          sent = await this.send(url, headers, encoded.wire, protocol, request.signal, key, request.onDelta);
         } finally {
           release();
         }
         const { payload, ttftMs } = sent;
+        const { names, requestBytes } = encoded;
         return {
           ...parseProtocolPayload(protocol, payload, names, attempt, requestBytes, key),
           attempts: attempt,
@@ -234,7 +246,8 @@ export class OpenAIAdapter implements ModelAdapter {
         };
       } catch (error) {
         // Caller cancellation and non-transient failures (credentials, 4xx, invalid payloads) end immediately.
-        if (request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
+        if (!encoded || request.signal?.aborted || !(error instanceof ModelRequestError)) throw error;
+        const { requestBytes } = encoded;
         const final = (message: string): ModelRequestError =>
           new ModelRequestError(
             `${redactSecrets(message, key)} [${attempt} attempt${attempt === 1 ? '' : 's'}]`,

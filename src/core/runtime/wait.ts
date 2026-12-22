@@ -1,0 +1,308 @@
+import { assertResolvable, blockedWaiters, type WaitGraph } from './wait-graph.js';
+import { ACTIVE_WAIT_STATUSES, clip, clearWait, errorText, hasPausedWake, type Actor } from './actor.js';
+import type { RuntimeContext } from './context.js';
+import type { WaitMode } from '../types/index.js';
+
+export function isWaitingOnPeers(actor: Actor): boolean {
+  return Boolean(actor.waitingFor?.size);
+}
+
+/** Initial idle targets have no wake receipt, unlike a completed edge in an all-wait. */
+export function hasCompletedWake(actor: Actor): boolean {
+  return actor.waitTargets?.some(id => actor.waitWakeIds?.[id] !== undefined && !actor.waitingFor?.has(id)) ?? false;
+}
+
+/** Follow blocking edges only. A suspended wait records progress without blocking its owner. */
+function* dependencies(rt: RuntimeContext, waiter: Actor): Generator<Actor> {
+  const pending = new Set(waiter.waitingFor);
+  for (const id of pending) {
+    const actor = rt.actors.get(id);
+    if (!actor || actor === waiter) continue;
+    yield actor;
+    for (const dep of actor.waitingFor ?? []) pending.add(dep);
+  }
+}
+
+export function dependsOn(rt: RuntimeContext, waiter: Actor, targetId: string): boolean {
+  for (const actor of dependencies(rt, waiter)) if (actor.minion.id === targetId) return true;
+  return false;
+}
+
+type WaitState = NonNullable<Actor['suspendedWait']>;
+
+function suspendWait(actor: Actor): WaitState {
+  const pending = [...actor.waitingFor!];
+  const state = {
+    waitingFor: pending, waitTargets: actor.waitTargets ?? [...pending],
+    waitWakeIds: actor.waitWakeIds ?? {}, waitMode: actor.waitMode,
+  };
+  clearWait(actor);
+  actor.suspendedWait = state;
+  return state;
+}
+
+function emitFailure(rt: RuntimeContext, actor: Actor, failedId: string, mode: WaitMode, retired: boolean): void {
+  const wait = actor.suspendedWait ?? actor;
+  rt.emit({ type: 'wait.failed', minionId: actor.minion.id, data: {
+    failedBy: [failedId], mode, retired, pending: [...(wait.waitingFor ?? [])], targets: [...(wait.waitTargets ?? [])],
+    suspended: !!actor.suspendedWait,
+  } });
+}
+
+/** Only the responsible manager may be interrupted; other dependents continue to await sleep. */
+export function interruptFailedDependency(rt: RuntimeContext, actor: Actor): boolean {
+  if (!actor.waitingFor?.size) return false;
+  const managerId = actor.minion.id;
+  for (const target of dependencies(rt, actor)) {
+    if (target.minion.status !== 'failed' || target.pausedByUser || rt.manager(target) !== managerId) continue;
+    const id = target.minion.id;
+    const state = suspendWait(actor);
+    emitFailure(rt, actor, id, state.waitMode ?? 'all', false);
+    const hasNotice = rt.mail.peek(managerId).some(({ from, metadata }) => from === 'system'
+      && metadata?.failureNotice && metadata.failedMemberId === id
+      && (metadata.failedWakeId === undefined || metadata.failedWakeId === target.wakeSequence));
+    if (!hasNotice) {
+      rt.enqueue('system', managerId,
+        `Control notice: dependency ${target.minion.name} failed. Suspended wait: ${state.waitingFor.map(peer => rt.handleOf(peer)).join(', ')}. Retry, reconfigure, or retire it.`,
+        { failureNotice: true, failedMemberId: id, failedWakeId: target.wakeSequence, waitFailure: true });
+    } else if (!actor.suspended && actor.minion.status !== 'running') {
+      // Failure routing already queued the control mail while this wait was active.
+      actor.minion.status = 'queued';
+      rt.wakeup?.();
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Hydrate and live notifications use the same wake receipts, even during failure recovery. */
+export function reconcileWaitProgress(rt: RuntimeContext, actor: Actor): void {
+  const wait = actor.suspendedWait ?? actor;
+  if (!wait.waitingFor) return;
+  const previous = [...wait.waitingFor];
+  const pending = previous.filter(id => {
+    const expected = wait.waitWakeIds?.[id];
+    // Legacy snapshots can omit the expected wake only for an already idle member.
+    return expected !== undefined && (rt.actors.get(id)!.lastSleepWakeId ?? 0) < expected;
+  });
+  if (pending.length === previous.length) return;
+  if (actor.suspendedWait) actor.suspendedWait.waitingFor = pending;
+  else actor.waitingFor = new Set(pending);
+  if (!pending.length || wait.waitMode === 'any') rt.settleWaiter(actor);
+  else if (!actor.suspendedWait) rt.emitWait(actor, pending);
+}
+
+function planWaitTargets(
+  targets: Actor[],
+  pending: (id: string) => number,
+  forceAwaitNext = false,
+): { pendingWait: string[]; earlySettled: Actor[]; waitWakeIds: Record<string, number> } {
+  const pendingWait: string[] = [];
+  const earlySettled: Actor[] = [];
+  const waitWakeIds: Record<string, number> = {};
+  for (const target of targets) {
+    const { id, status } = target.minion;
+    if (status === 'retired') throw new Error(`Minion is retired: ${id}`);
+    const unfinished = ACTIVE_WAIT_STATUSES.has(status) || status === 'failed' || target.suspended
+      || target.suspendedWait || target.forceWake || hasPausedWake(target) || pending(id);
+    if (!forceAwaitNext && !unfinished) {
+      earlySettled.push(target);
+      continue;
+    }
+    pendingWait.push(id);
+    // An already yielded wake cannot sleep; the target will finish in a subsequent wake.
+    waitWakeIds[id] = status === 'running' && target.wakeId && !target.wakeYield
+      ? target.wakeId : (target.wakeSequence ?? 0) + 1;
+  }
+  return { pendingWait, earlySettled, waitWakeIds };
+}
+
+function formatStillActive(ids: string[], actors: Map<string, Actor>): string {
+  if (!ids.length) return '';
+  const labels = ids.map(id => {
+    const peer = actors.get(id);
+    return peer ? `${clip(peer.minion.name, 30)} (${peer.minion.status})` : id;
+  });
+  return `\n[Still active: ${labels.join(', ')} — call wait to await more or retire to cancel]`;
+}
+
+function reachableWaitGraph(rt: RuntimeContext, target: Actor, edges: string[], mode: WaitMode): WaitGraph {
+  const pending: WaitGraph = new Map();
+  pending.set(target.minion.id, { deps: edges, mode });
+  for (const { deps } of pending.values()) {
+    for (const id of deps) {
+      const peer = rt.actors.get(id);
+      if (!pending.has(id) && peer?.waitingFor?.size) {
+        pending.set(id, { deps: [...peer.waitingFor], mode: peer.waitMode });
+      }
+    }
+  }
+  return pending;
+}
+
+export function checkActorWaitEdges(rt: RuntimeContext, target: Actor, edges: string[], mode: WaitMode = 'all'): void {
+  if (!edges.length) return;
+  const pending = reachableWaitGraph(rt, target, edges, mode);
+  try {
+    assertResolvable(pending);
+  } catch (error) {
+    rt.emitStall('wait_cycle', { detail: errorText(error), members: [...pending.keys()] });
+    throw error;
+  }
+}
+
+function armWait(rt: RuntimeContext, actor: Actor, targets: Actor[], pending: string[], wakeIds: Record<string, number>, mode?: WaitMode): void {
+  actor.waitingFor = new Set(pending);
+  actor.waitTargets = targets.map(peer => peer.minion.id);
+  actor.waitWakeIds = wakeIds;
+  actor.waitMode = mode === 'any' ? 'any' : undefined;
+  if (!actor.suspended && actor.minion.status !== 'running') actor.minion.status = 'waiting';
+  rt.emitWait(actor, pending);
+  // A new edge can expose an earlier failure to this waiter or to a manager waiting upstream.
+  for (const dependency of dependencies(rt, actor)) {
+    if (dependency.minion.status !== 'failed') continue;
+    const manager = rt.actors.get(rt.manager(dependency));
+    if (manager) interruptFailedDependency(rt, manager);
+  }
+}
+
+export function armActorWaitFor(
+  rt: RuntimeContext,
+  actor: Actor,
+  waitActors: Actor[],
+  waitMode: WaitMode | undefined,
+  prompt?: string,
+  senderId?: string,
+  forceAwaitNext = false,
+): void {
+  const { pendingWait, earlySettled, waitWakeIds } = planWaitTargets(waitActors, id => rt.mail.pending(id), forceAwaitNext);
+  clearWait(actor);
+  if (prompt !== undefined && senderId !== undefined) rt.enqueue(senderId, actor.minion.id, prompt);
+  if (pendingWait.length && !(waitMode === 'any' && earlySettled.length > 0)) {
+    armWait(rt, actor, waitActors, pendingWait, waitWakeIds, waitMode);
+    return;
+  }
+  if (actor.minion.status === 'waiting') {
+    actor.minion.status = rt.mail.pending(actor.minion.id) > 0 ? 'queued' : 'idle';
+  }
+  if (earlySettled.length) {
+    rt.enqueue('system', actor.minion.id, 'Wait already satisfied by members that were idle when the wait was configured.', {
+      waitCompletion: true, settledBy: earlySettled.map(peer => peer.minion.id), mode: waitMode === 'any' ? 'any' : 'all',
+    });
+  }
+}
+
+export function waitForPeers(
+  rt: RuntimeContext,
+  actorRef: string,
+  minionIds?: string[],
+  mode: WaitMode = 'all',
+): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string }> } {
+  const actor = rt.authorize(actorRef, 'wait');
+  // Resolve names once; wait edges use stable IDs.
+  const actorId = actor.minion.id;
+  const resolvedIds = minionIds
+    ? [...new Set(minionIds.map(id => rt.liveActor(id).minion.id))]
+    : [...rt.actors.values()]
+      .filter(candidate => candidate.minion.parentId === actorId && candidate.minion.status !== 'retired')
+      .map(candidate => candidate.minion.id);
+  const targets = resolvedIds.map(id => rt.actors.get(id)!);
+  if (targets.some(target => target.minion.id === actorId)) throw new Error('A minion cannot wait on itself');
+  for (const target of targets) {
+    if (!rt.isManaged(actorId, target.minion.id) && !rt.mail.connected(actorId, target.minion.id)) {
+      throw new Error(`Minion ${actorId} cannot wait on unrelated member ${target.minion.id}; connect to it or wait on a managed member`);
+    }
+  }
+  const { pendingWait: activeIds, earlySettled, waitWakeIds } = planWaitTargets(targets, id => rt.mail.pending(id));
+  const settled = earlySettled.map(target => ({
+    id: target.minion.id, name: target.minion.name, status: target.minion.status,
+  }));
+  const waiting = activeIds.length > 0 && !(mode === 'any' && settled.length > 0);
+  // Replace an interrupted wait only after the new graph has been validated.
+  if (waiting) rt.checkWaitEdges(actor, activeIds, mode);
+  if (waiting || actor.suspendedWait || actor.waitingFor?.size) {
+    clearWait(actor);
+    if (waiting) {
+      if (actor.minion.status === 'running') actor.wakeYield = 'waiting_on_peers';
+      armWait(rt, actor, targets, activeIds, waitWakeIds, mode);
+    } else if (actor.minion.status === 'waiting') {
+      actor.minion.status = rt.mail.pending(actorId) ? 'queued' : 'idle';
+    }
+    rt.changed();
+  }
+  return { waiting, pending: activeIds, ...(settled.length ? { settled } : {}) };
+}
+
+function removeRetiredTarget(rt: RuntimeContext, waiter: Actor, target: Actor): void {
+  const id = target.minion.id;
+  // A completed receipt belongs to the original cohort even after retirement.
+  const suspended = waiter.suspendedWait;
+  if (suspended) {
+    if (!suspended.waitingFor.includes(id)) return;
+    suspended.waitingFor = suspended.waitingFor.filter(peer => peer !== id);
+  } else if (!waiter.waitingFor?.delete(id)) return;
+  const wait = suspended ?? waiter;
+  const mode = wait.waitMode ?? 'all';
+  wait.waitTargets = wait.waitTargets?.filter(peer => peer !== id);
+  if (wait.waitWakeIds) delete wait.waitWakeIds[id];
+  const remaining = [...wait.waitingFor!];
+  if (!remaining.length) clearWait(waiter);
+  else if (!suspended && mode === 'any') {
+    // An any-wait may just have lost the only exit from an otherwise valid cycle.
+    const graph = reachableWaitGraph(rt, waiter, remaining, mode);
+    if (blockedWaiters(graph).has(waiter.minion.id)) suspendWait(waiter);
+  }
+  emitFailure(rt, waiter, id, mode, true);
+  const detail = remaining.length
+    ? `Remaining ${waiter.suspendedWait ? 'suspended' : 'active'} targets: ${remaining.map(peer => rt.handleOf(peer)).join(', ')}.`
+    : 'The wait ended without normal completion.';
+  rt.enqueue('system', waiter.minion.id, `Wait target ${target.minion.name} was retired. ${detail}`, { waitFailure: true, failedMemberId: id });
+}
+
+export function notifyPeerWaiters(rt: RuntimeContext, targetId: string, state: 'idle' | 'failed' | 'retired'): void {
+  const target = rt.actors.get(targetId)!;
+  if (state !== 'failed') {
+    for (const waiter of rt.actors.values()) {
+      if (waiter.minion.status === 'retired') continue;
+      if (state === 'retired') removeRetiredTarget(rt, waiter, target);
+      else if (waiter.waitingFor?.has(targetId) || waiter.suspendedWait?.waitingFor.includes(targetId)) {
+        reconcileWaitProgress(rt, waiter);
+      }
+    }
+  }
+  if (state !== 'idle') {
+    // Non-recursive retirement can also transfer a failed child to this manager.
+    const manager = rt.actors.get(rt.manager(target));
+    if (manager) interruptFailedDependency(rt, manager);
+  }
+}
+
+/** A receipt is final: do not re-evaluate previously settled targets by current status. */
+export function settlePeerWaiter(rt: RuntimeContext, waiter: Actor, fallbackDetail?: string): void {
+  const wait = waiter.suspendedWait ?? waiter;
+  const mode = wait.waitMode ?? 'all';
+  const pending = new Set(wait.waitingFor);
+  const stillActive = [...pending];
+  const settledBy = (wait.waitTargets ?? []).filter(id => !pending.has(id));
+  clearWait(waiter);
+  if (waiter.minion.status === 'retired') return;
+  rt.emit({
+    type: 'wait.settled', minionId: waiter.minion.id,
+    data: { settledBy, mode, ...(stillActive.length ? { stillActive } : {}) },
+  });
+  const activeNote = mode === 'any' ? formatStillActive(stillActive, rt.actors) : '';
+  const status = fallbackDetail ?? `Wait completed (${settledBy.length} targets satisfied).${activeNote}`;
+  rt.enqueue('system', waiter.minion.id, status, { waitCompletion: true, settledBy, mode });
+}
+
+export function emitActorWait(rt: RuntimeContext, actor: Actor, pending: string[]): void {
+  rt.emit({
+    type: 'minion.wait',
+    minionId: actor.minion.id,
+    data: {
+      pending,
+      ...(actor.waitTargets?.length ? { targets: [...actor.waitTargets] } : {}),
+      ...(actor.waitMode ? { mode: actor.waitMode } : {}),
+    },
+  });
+}

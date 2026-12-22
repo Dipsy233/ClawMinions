@@ -150,14 +150,6 @@ export {
 } from './host/index.js';
 export {
   applyModelDefaults,
-  loadConfig,
-  parseJsonc,
-  parseLimitsConfig,
-  type ClawConfig,
-  type ClawLimitsConfig,
-  type ModelDefaults,
-} from './config/schema.js';
-export {
   checkModelCredentials,
   deleteModelProfileFile,
   discoverMcpServers,
@@ -171,11 +163,14 @@ export {
   listRecentRuns,
   loadAgentsInstructions,
   loadClawEnvironment,
+  loadConfig,
   loadLimitsFile,
   loadMergedLimits,
   loadMergedSettings,
   mergeLimitsConfigs,
   migrateLegacyWorkspaceState,
+  parseJsonc,
+  parseLimitsConfig,
   parseModelProfileObject,
   pruneOldRuns,
   readModelProfileRaw,
@@ -195,6 +190,8 @@ export {
   type AgentsInstructionScope,
   type AgentsInstructionSource,
   type AgentsInstructionsResult,
+  type ClawConfig,
+  type ClawLimitsConfig,
   type ClawRunArchiveV1,
   type ClawSettings,
   type DeleteModelProfileOptions,
@@ -204,12 +201,21 @@ export {
   type ExportRunArchiveOptions,
   type ImportRunArchiveOptions,
   type ListRecentRunsOptions,
+  type ModelDefaults,
   type ModelProfile,
   type RecentRunSummary,
   type SaveModelProfileOptions,
 } from './config/index.js';
-export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './cli/trace.js';
-export { buildModelHints, loadDotEnvFile, main, type MainOptions } from './cli/index.js';
+export {
+  analyzeRun,
+  buildModelHints,
+  loadDotEnvFile,
+  main,
+  renderTraceHtml,
+  renderTraceText,
+  resolveRunDirectory,
+  type MainOptions,
+} from './cli/index.js';
 export {
   APP_VERSION,
   GITHUB_LATEST_RELEASE_API,

@@ -22,7 +22,6 @@ export interface RunHeadlessOptions {
     hydrateFrom?: JsonObject,
     resumedFrom?: string,
     resumeTarget?: { directory: string; runId: string },
-    options?: { detached?: boolean },
   ) => Promise<LiveSession>;
 }
 
@@ -51,6 +50,19 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
   const initialized = await initRunSession(hydratedState, resumedFromRunId, resumePointer);
   const activeRuntime = initialized.runtime;
   const activeTelemetry = initialized.telemetry;
+  // A continuation can keep or reset the inbox. Neither its length nor the text identifies new mail.
+  const printed = new Set(activeRuntime.getUserMessages().map(message => message.id));
+  const printNewMessages = (result: RuntimeResult): void => {
+    const messages = activeRuntime.getUserMessages();
+    // Programmatic runners may explicitly complete without mailbox sends.
+    if (!messages.length && result.status === 'completed' && result.output) stdout.write(`\n${result.output}\n`);
+    for (const message of messages) {
+      if (printed.has(message.id)) continue;
+      printed.add(message.id);
+      stdout.write(`\n${message.content}\n`);
+      for (const att of message.attachments ?? []) stdout.write(`[image: ${att.uri}]\n`);
+    }
+  };
 
   const onInterrupt = (): void => {
     activeRuntime.stop('Interrupted by user');
@@ -89,7 +101,7 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
         }
       }
       const instructions = await loadPrimeInstructions(resources.config.promptFile);
-      const initialGrants = resources.buildInitialGrants(initialized.capabilities);
+      const { initialGrants } = initialized;
       await activeRuntime.start({
         name: 'orchestrator',
         instructions,
@@ -100,23 +112,25 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
       result = await activeRuntime.run();
     }
 
+    printNewMessages(result);
     while (result.status === 'waiting' && isInteractive) {
       stdout.write(`\n[Question] ${result.question}\n`);
       const answer = await promptUser('> ');
       if (!answer.trim()) {
         activeRuntime.stop('Empty answer');
+        result = await activeRuntime.run();
         break;
       }
       result = await activeRuntime.resume(answer);
+      printNewMessages(result);
     }
 
     const summary = await activeTelemetry.finish();
-    if (result.status === 'completed') {
-      stdout.write(`\n${result.output ?? ''}\n`);
-    } else if (result.status === 'waiting') {
+    if (result.status === 'waiting') {
+      if (result.question) stdout.write(`\n[Question] ${result.question}\n`);
       stderr.write(`Waiting for user input; resume with: clawminions resume "${initialized.stateDirectory}" "<answer>"\n`);
-    } else {
-      stdout.write(`\n${result.output ?? result.reason ?? result.status}\n`);
+    } else if (result.status === 'stopped') {
+      stdout.write(`\n${result.reason ?? result.status}\n`);
     }
     stdout.write(formatRunSummary({
       summary,

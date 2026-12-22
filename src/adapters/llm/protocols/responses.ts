@@ -5,6 +5,7 @@ import {
   isObject,
   preferredWireName,
   ModelRequestError,
+  assertCompleted,
   emptyResponseError,
   assertNoProviderError,
   parseOpenAIResponsesUsage,
@@ -151,12 +152,9 @@ export function parseOpenAIResponsesPayload(
   secret?: string,
 ): ModelResponse {
   assertNoProviderError(payload, secret);
-  if (payload.status === 'failed') {
-    const errPayload = payload.error !== undefined ? { error: payload.error } : { error: { message: 'Responses request failed' } };
-    assertNoProviderError(errPayload, secret);
-  }
-  if (payload.status === 'incomplete') {
-    const details = isObject(payload.incomplete_details) ? payload.incomplete_details : undefined;
+  const details = isObject(payload.incomplete_details) ? payload.incomplete_details : undefined;
+  const status = payload.status === undefined && details?.reason ? 'incomplete' : payload.status;
+  if (status === 'incomplete') {
     const reason = typeof details?.reason === 'string' ? details.reason : 'incomplete';
     if (reason === 'max_output_tokens' || reason === 'length') {
       let truncatedUsage: Usage | undefined;
@@ -177,6 +175,8 @@ export function parseOpenAIResponsesPayload(
       throw new Error('Model output blocked by provider content filter');
     }
   }
+  const readUsage = () => parseOpenAIResponsesUsage(payload.usage);
+  assertCompleted('status', status, ['completed'], readUsage);
   if (!Array.isArray(payload.output)) throw new Error('Responses payload has no output array');
 
   const textParts: string[] = [];
@@ -189,6 +189,7 @@ export function parseOpenAIResponsesPayload(
 
   for (const rawItem of payload.output) {
     if (!isObject(rawItem)) continue;
+    assertCompleted('output.status', rawItem.status, ['completed'], readUsage);
     if (rawItem.type === 'message') {
       if (Array.isArray(rawItem.content)) {
         for (const part of rawItem.content) {
@@ -235,7 +236,7 @@ export function parseOpenAIResponsesPayload(
     throw new Error(`Model output blocked by provider refusal: ${refusalText}`);
   }
   const content = hasText ? textParts.join('') : null;
-  const usage = parseOpenAIResponsesUsage(payload.usage);
+  const usage = readUsage();
   if (content === null && !toolCalls.length) {
     throw emptyResponseError(attempts, requestBytes, usage);
   }
@@ -258,10 +259,11 @@ export interface ResponsesSseState {
   hasText: boolean;
   reasoning: string;
   reasoningItems: Map<number, JsonObject>;
-  calls: Map<number, { callId: string; itemId: string; name: string; arguments: string }>;
+  calls: Map<number, { callId: string; itemId: string; name: string; arguments: string; completed?: boolean }>;
   indexByItemId: Map<string, number>;
   usage: unknown;
   completedResponse?: JsonObject;
+  invalidItemStatus?: unknown;
 }
 
 export function createResponsesSseAccumulator(
@@ -305,11 +307,11 @@ export function createResponsesSseAccumulator(
         assertNoProviderError(chunk, secret);
       }
       state.chunks++;
-      if (type === 'response.failed' && isObject(chunk.response)) {
-        assertNoProviderError(
-          chunk.response.error !== undefined ? { error: chunk.response.error } : { error: { message: 'Responses stream failed' } },
-          secret,
-        );
+      if (type === 'response.failed' || type === 'response.cancelled' || type === 'response.canceled') {
+        const response = isObject(chunk.response) ? chunk.response : {};
+        assertNoProviderError(response, secret);
+        throw new ModelRequestError(`Model stream ${type}`, undefined, false, 1, undefined,
+          parseOpenAIResponsesUsage(response.usage ?? state.usage), undefined, 'incomplete', 'upstream');
       }
       if ((type === 'response.created' || type === 'response.in_progress') && isObject(chunk.response) && chunk.response.usage !== undefined) {
         state.usage = chunk.response.usage;
@@ -349,6 +351,7 @@ export function createResponsesSseAccumulator(
       } else if (type === 'response.output_item.done' && isObject(chunk.item)) {
         const idx = resolveIndex(chunk);
         const item = chunk.item;
+        if (item.status !== undefined && item.status !== 'completed') state.invalidItemStatus = item.status;
         if (item.type === 'function_call') {
           const prev = state.calls.get(idx);
           state.calls.set(idx, {
@@ -356,6 +359,7 @@ export function createResponsesSseAccumulator(
             itemId: typeof item.id === 'string' ? item.id : (prev?.itemId ?? ''),
             name: typeof item.name === 'string' && item.name ? item.name : (prev?.name ?? ''),
             arguments: typeof item.arguments === 'string' && item.arguments ? item.arguments : (prev?.arguments || '{}'),
+            completed: true,
           });
         } else if (item.type === 'message' && !state.hasText && Array.isArray(item.content)) {
           for (const part of item.content) {
@@ -368,9 +372,10 @@ export function createResponsesSseAccumulator(
           state.reasoningItems.set(idx, item);
           if (!state.reasoning) state.reasoning = extractResponsesReasoningText(item);
         }
-      } else if ((type === 'response.completed' || type === 'response.done' || type === 'response.incomplete') && isObject(chunk.response)) {
-        state.completedResponse = chunk.response;
-        if (chunk.response.usage !== undefined) state.usage = chunk.response.usage;
+      } else if (type === 'response.incomplete' || ((type === 'response.completed' || type === 'response.done') && isObject(chunk.response))) {
+        const response = isObject(chunk.response) ? chunk.response : {};
+        state.completedResponse = type === 'response.incomplete' ? { ...response, status: 'incomplete' } : response;
+        if (response.usage !== undefined) state.usage = response.usage;
         return true;
       }
       return false;
@@ -378,7 +383,12 @@ export function createResponsesSseAccumulator(
     finalize(): JsonObject {
       if (state.chunks === 0) throw new Error('Model stream ended without data');
       if (!state.completedResponse) throw new ModelRequestError('Model stream ended before response completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
-      if (state.completedResponse && Array.isArray(state.completedResponse.output) && state.completedResponse.output.length > 0) {
+      // Let response-level incomplete_details (especially max_output_tokens) take precedence.
+      if (state.completedResponse.status !== undefined && state.completedResponse.status !== 'completed') {
+        return { ...state.completedResponse, usage: state.usage };
+      }
+      assertCompleted('output.status', state.invalidItemStatus, ['completed'], () => parseOpenAIResponsesUsage(state.usage));
+      if (Array.isArray(state.completedResponse.output) && state.completedResponse.output.length > 0) {
         return state.completedResponse;
       }
       const output: JsonObject[] = [];
@@ -402,11 +412,12 @@ export function createResponsesSseAccumulator(
           call_id: tc.callId || tc.itemId,
           name: tc.name,
           arguments: tc.arguments.trim() ? tc.arguments : '{}',
-          status: 'completed',
+          // Deltas and output_item.added alone do not confirm a complete call.
+          status: tc.completed ? 'completed' : 'in_progress',
         });
       }
       return {
-        ...(state.completedResponse ?? { status: 'completed' }),
+        ...state.completedResponse,
         output,
         ...(state.usage !== undefined ? { usage: state.usage } : {}),
       };

@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { fixtureRunner } from './fixture-runner.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext } from '../../src/core/types/index.js';
+import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 // Failure, budget and pause semantics. Names/models are arbitrary fixtures, not roles.
 // Local RuntimePort test stubs for optional pause-on-question / hard-complete Runtime methods.
@@ -38,13 +39,18 @@ const make = (run: Runner['run'], extra: Partial<ConstructorParameters<typeof Ru
   new Runtime({ workspace: process.cwd(), runner: { async run(ctx) {
     const result = await run(ctx);
     // Direct Runner fixtures model one complete wake unless they fail, abort, or explicitly sleep.
-    if (!ctx.signal.aborted && result.error === undefined && !ctx.sleepRequested?.()
+    if (!ctx.signal.aborted && result.error === undefined && !ctx.sleepRequested?.() && !ctx.yieldRequested?.()
       && ctx.capabilities.some(capability => capability.name === 'sleep')) {
       await ctx.invoke('sleep', {});
     }
     return result;
   } }, capabilities, ...extra });
 const said = (ctx: RunnerContext, pattern: RegExp): boolean => ctx.messages.some(m => pattern.test(m.content));
+// Model inputs that a fixture has processed before askUser/complete aborts in-flight wakes.
+const acknowledge = (ctx: RunnerContext) => ctx.checkpoint!([
+  ...ctx.history,
+  ...ctx.messages.map(({ id, from, content }) => ({ role: 'user' as const, content, source: { id, from } })),
+]);
 
 test('failed child keeps its history, sleeps until messaged, and only its manager is told', async () => {
   let runtime: Runtime;
@@ -114,19 +120,18 @@ test('token budget warns first, then drains: in-flight sends are queued, no new 
   let state: JsonObject = {};
   const rootMessages: string[] = [];
   let rootWakes = 0;
-  let warned!: () => void;
-  const rootSawWarning = new Promise<void>(resolve => { warned = resolve; });
+
   runtime = make(async ctx => {
     if (ctx.minion.name === 'root') {
       rootWakes++;
       rootMessages.push(...ctx.messages.map(m => m.content));
       if (rootWakes === 1) {
         ctx.emit({ type: 'model.complete', usage: { inputTokens: 50, outputTokens: 10, totalTokens: 60 } });
+        rootMessages.push(...ctx.drainMessages!().map(m => m.content));
         await runtime.spawn(ctx.minion.id, spec('worker', { capabilities: only('org.send', 'org.spawn'), initialMessage: 'work' }));
-      } else warned();
+      }
       return {};
     }
-    await rootSawWarning;
     ctx.emit({ type: 'model.complete', usage: { inputTokens: 40, outputTokens: 10, totalTokens: 50 } });
     assert.equal(ctx.yieldRequested?.(), 'maxTokens');
     await ctx.invoke('org.send', { toId: ctx.minion.parentId!, content: 'result in out.md' });
@@ -137,7 +142,7 @@ test('token budget warns first, then drains: in-flight sends are queued, no new 
   const result = await runtime.run();
   assert.equal(result.status, 'stopped'); assert.equal(result.reason, 'maxTokens'); assert.equal(result.usage.totalTokens, 110);
   assert.ok(rootMessages.some(m => /Token budget notice: 60 of 100/.test(m)), 'initial minion was warned before the limit');
-  assert.equal(rootWakes, 2, 'no new wake after the limit');
+  assert.equal(rootWakes, 1, 'no new wake after the limit');
   assert.ok((state.queuedMessages as any[]).some(m => m.content === 'result in out.md'), 'drained send is kept, not skipped');
   assert.equal(runtime.list().length, 2);
 });
@@ -150,6 +155,7 @@ test('resume wakes minions whose work was interrupted by a user question', async
     if (ctx.minion.name === 'child') {
       childMessages.push(ctx.messages.map(m => m.content));
       if (childMessages.length === 1) {
+        acknowledge(ctx);
         runtime.send(ctx.minion.id, ctx.minion.parentId!, 'need a decision');
         await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
         return {};
@@ -159,7 +165,10 @@ test('resume wakes minions whose work was interrupted by a user question', async
     }
     rootWakes++;
     if (rootWakes === 1) await runtime.spawn(ctx.minion.id, spec('child', { capabilities: only('org.send') }));
-    else if (said(ctx, /need a decision/)) runtime.askUser(ctx.minion.id, 'Which option?');
+    else if (said(ctx, /need a decision/)) {
+      acknowledge(ctx);
+      runtime.askUser(ctx.minion.id, 'Which option?');
+    }
     else if (said(ctx, /^done$/)) runtime.complete(ctx.minion.id, 'ok');
     return {};
   });
@@ -193,19 +202,20 @@ test('retiring a minion mid-wake returns the work it was holding', async () => {
   assert.ok(!runtime.list().find(m => m.name === 'slow')!.history.some(m => m.content === 'stale'), 'stale wake result is discarded');
 });
 
-test('deadlock notice lists members with their last reply or error', async () => {
+test('deadlock notice lists members without exposing private prose', async () => {
   let runtime: Runtime;
   let notice = '';
   runtime = make(async ctx => {
     if (ctx.minion.name === 'waiter') return { text: 'Waiting for data.json from the fetcher' };
     const deadlock = ctx.messages.find(m => /All minions are idle/.test(m.content));
     if (deadlock) { notice = deadlock.content; runtime.complete(ctx.minion.id, 'partial'); }
-    else await runtime.spawn(ctx.minion.id, spec('waiter', { capabilities: [] }));
+    else await runtime.spawn(ctx.minion.id, spec('waiter', { capabilities: only('sleep') }));
     return {};
   });
   await runtime.start(spec('root'));
   assert.equal((await runtime.run()).status, 'completed');
-  assert.match(notice, /Members:\n- waiter \(idle\); last reply: Waiting for data\.json/);
+  assert.match(notice, /Members:\n- waiter \(idle\)/);
+  assert.doesNotMatch(notice, /Waiting for data\.json/);
 });
 
 test('LlmRunner sees budget warning on the next step within the same wake', async () => {
@@ -227,7 +237,7 @@ test('LlmRunner sees budget warning on the next step within the same wake', asyn
       };
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
   await runtime.start(spec('root'));
   const result = await runtime.run();
   assert.equal(sawWarning, true, 'model must receive budget.warning before step 2 in the same wake');
@@ -251,7 +261,7 @@ test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable
           message: {
             role: 'assistant',
             content: 'spawning helper',
-            toolCalls: [{ id: 's1', name: 'spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send'], initialMessage: 'hi' }) }],
+            toolCalls: [{ id: 's1', name: 'spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send', 'sleep'], initialMessage: 'hi' }) }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -268,12 +278,12 @@ test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
-      return { message: { role: 'assistant', content: 'helper idle' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
+      return { message: { role: 'assistant', content: 'helper idle', toolCalls: [{ id: 'sleep-helper', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
     },
   };
   const runtime = new Runtime({
     workspace: process.cwd(),
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     capabilities,
     persistState: state => { latestState = state; },
   });
@@ -329,12 +339,12 @@ test('org.wait batches explicit reports into one coordinator wake and sleep skip
       throw new Error(`Unexpected extra model request for ${actor} (#${n})`);
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities });
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'all batched');
-  // Coordinator needed only 2 requests total (spawn+wait, then complete); each worker needed only 1 (send+yield).
+  // Coordinator needed only 2 requests total (spawn+wait, then complete); each worker needed only 1 (send+sleep).
   assert.equal(requestsByActor.get('initial'), 2);
   assert.equal(requestsByActor.get('w1'), 1);
   assert.equal(requestsByActor.get('w2'), 1);
@@ -385,7 +395,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
       };
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities, limits: { maxTokens: 100, warnTokens: 80 } });
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
@@ -393,7 +403,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
   assert.equal(workerSawWarning, true);
   assert.equal(rootSawWarning, true);
 
-  // Part 2: If a worker finishes its wake (0 tool calls) on the exact step warnTokens fires,
+  // Part 2: If a worker explicitly sleeps on the exact step warnTokens fires,
   // its unread transientNotice must be dropped so it goes idle and settles downstream waitFor immediately.
   let finisherCalls = 0;
   const finishAdapter: ModelAdapter = {
@@ -411,7 +421,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
                 stepBack: true,
                 members: [
                   { name: 'writer', model: 'm', instructions: 'write', capabilities: ['org.send', 'sleep'] },
-                  { name: 'verifier', model: 'm', instructions: 'verify', waitFor: ['writer'], capabilities: ['org.complete', 'sleep'] },
+                  { name: 'verifier', model: 'm', instructions: 'verify', waitFor: ['writer'], capabilities: ['send', 'sleep'], contacts: ['user'] },
                 ],
               }),
             }],
@@ -421,19 +431,22 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
       }
       if (sys.includes('Current actor: writer')) {
         finisherCalls++;
-        // Crosses warnTokens (80) while finishing wake with NO tool calls!
+        // Crosses warnTokens (80) on the sleep step.
         return {
           message: { role: 'assistant', content: 'draft ready', toolCalls: [{ id: 'sleep-writer', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 60, outputTokens: 10, totalTokens: 70 },
         };
       }
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 'ok', name: 'org.complete', arguments: JSON.stringify({ output: 'settled cleanly' }) }] },
+        message: { role: 'assistant', content: null, toolCalls: [
+          { id: 'ok', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'settled cleanly' }) },
+          { id: 'sleep-verifier', name: 'sleep', arguments: '{}' },
+        ] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
       };
     },
   };
-  const rt2 = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(finishAdapter), capabilities, limits: { maxTokens: 120, warnTokens: 80 } });
+  const rt2 = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(finishAdapter), capabilities, limits: { maxTokens: 120, warnTokens: 80 } });
   await rt2.start(spec('root2'));
   const res2 = await rt2.run();
   assert.equal(res2.status, 'completed');
@@ -520,7 +533,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
       throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
     },
   };
-  runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, validModels: ['primary', 'fast'] });
+  runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities, validModels: ['primary', 'fast'] });
   await runtime.start(spec('initial', { model: 'primary' }));
   // Unknown model alias fails fast without consuming a minion slot.
   await assert.rejects(runtime.spawn(runtime.rootId, spec('bad', { model: 'nonexistent' })), /Unknown model alias "nonexistent"/);
@@ -553,7 +566,7 @@ test('org.wait reports wake status without private replies and resolves unique n
                 { id: 'sp-leaf', name: 'spawn', arguments: JSON.stringify({ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: ['sleep'], initialMessage: 'check X' }) },
                 { id: 'sp-team', name: 'spawn_team', arguments: JSON.stringify({ members: [
                   { name: 'peer-a', model: 'm', instructions: 'notify peer-b', capabilities: ['org.send', 'sleep'], initialMessage: 'ping peer-b' },
-                  { name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send', 'sleep'], contacts: ['peer-a'], initialMessage: 'stand by' },
+                  { name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send', 'sleep'], contacts: ['peer-a'], waitFor: ['peer-a'], initialMessage: 'stand by' },
                 ] }) },
                 { id: 'wt', name: 'wait', arguments: JSON.stringify({ minionIds: ['solo-leaf', 'peer-b'] }) },
               ],
@@ -583,10 +596,7 @@ test('org.wait reports wake status without private replies and resolves unique n
       }
       if (sys.includes('Current actor: peer-b')) {
         const allUser = req.messages.filter(m => m.role === 'user').map(m => m.content ?? '').join('\n');
-        if (!allUser.includes('from-peer-a')) {
-          return { message: { role: 'assistant', content: 'waiting for peer-a' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
-        }
-        peerBReceivedFromA = true;
+        peerBReceivedFromA = allUser.includes('from-peer-a');
         return {
           message: {
             role: 'assistant',
@@ -599,7 +609,7 @@ test('org.wait reports wake status without private replies and resolves unique n
       throw new Error(`Unexpected actor: ${sys.slice(0, 80)}`);
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities });
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
@@ -717,7 +727,7 @@ test('Runtime.hydrate + continueRun resumes waiting clarification, stopped token
   let savedCompleted: JsonObject = {};
   const r3 = make(async ctx => {
     if (ctx.minion.name === 'root') {
-      r3.complete(ctx.minion.id, 'v1 delivered');
+      await ctx.invoke('send', { to: 'user', content: 'v1 delivered' });
       return { text: 'v1 delivered' };
     }
     return {};
@@ -747,6 +757,8 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
   const requestsByActor = new Map<string, number>();
   let delivererPrompt = '';
   let delivererTail = '';
+  let armed!: () => void;
+  const waitArmed = new Promise<void>(resolve => { armed = resolve; });
   const adapter: ModelAdapter = {
     async complete(req) {
       const sys = req.messages[0]?.content ?? '';
@@ -768,14 +780,15 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
         };
       }
       if (actor === 'initial' && n === 2) {
-        // Step back to sleep without calling org.wait.
-        return { message: { role: 'assistant', content: 'Team assembled; stepping back.' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+        // All three spawns have returned: B can finish without racing wait setup.
+        armed();
+        return { message: { role: 'assistant', content: 'Team assembled; stepping back.', toolCalls: [{ id: 'sleep-root', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
       }
       if (actor === 'worker-a') {
         return { message: { role: 'assistant', content: 'A finished cleanly', toolCalls: [{ id: 'sleep-a', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
       }
       if (actor === 'worker-b') {
-        await new Promise(resolve => setTimeout(resolve, 15));
+        await waitArmed;
         return { message: { role: 'assistant', content: 'B finished cleanly', toolCalls: [{ id: 'sleep-b', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
       }
       if (actor === 'deliverer' && n === 1) {
@@ -792,7 +805,7 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
   };
   const runtime = new Runtime({
     workspace: process.cwd(),
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     capabilities,
     touchedFiles: id => (id === 'minion-1' ? ['a.txt'] : id === 'minion-2' ? ['b.txt'] : []),
   });
@@ -804,7 +817,7 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
   assert.equal(requestsByActor.get('initial'), 2);
   assert.equal(requestsByActor.get('deliverer'), 1);
   assert.match(delivererPrompt, /Verify A & B and deliver/);
-  assert.match(delivererPrompt, /Wait completed \(2 member wake/);
+  assert.match(delivererPrompt, /Wait completed \(2 targets satisfied\)/);
   assert.doesNotMatch(delivererPrompt, /A finished cleanly|B finished cleanly/, 'private prose must not become a wait receipt');
   assert.match(delivererTail, /worker-a.*contact/);
 });
@@ -899,7 +912,7 @@ test('org.spawn manager transfers parentId, default contact, and failure routing
   assert.equal(downstreamSawCleanFinish, true, 'downstream waitFor peer should wake only after worker actually recovers');
 });
 
-test('budget.warning routes to delegated waiting/active org.complete owner without waking idle root', async () => {
+test('budget.warning routes to a waiting member with send and user contact without waking idle root', async () => {
   let rootWakes = 0;
   let delivererSawWarning = false;
   let delivererSawLiveBudget = false;
@@ -917,13 +930,13 @@ test('budget.warning routes to delegated waiting/active org.complete owner witho
               content: null,
               toolCalls: [
                 { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list', 'sleep'], initialMessage: 'go' }) },
-                { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['org.complete', 'sleep'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
+                { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['send', 'sleep'], contacts: ['user'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           };
         }
-        return { message: { role: 'assistant', content: 'stepping back' }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
+        return { message: { role: 'assistant', content: 'stepping back', toolCalls: [{ id: 'sleep-root', name: 'sleep', arguments: '{}' }] }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } };
       }
       if (actor === 'worker') {
         workerSteps++;
@@ -941,19 +954,22 @@ test('budget.warning routes to delegated waiting/active org.complete owner witho
         delivererSawWarning = req.messages.some(m => (m.content ?? '').includes('Token budget notice'));
         delivererSawLiveBudget = /Budget critical: 105\/150 tokens used \(45 left\)/.test(req.messages.at(-1)?.content ?? '');
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'c', name: 'org.complete', arguments: JSON.stringify({ output: 'wrapped by deliverer' }) }] },
+          message: { role: 'assistant', content: null, toolCalls: [
+            { id: 'c', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'wrapped by deliverer' }) },
+            { id: 'sleep-deliverer', name: 'sleep', arguments: '{}' },
+          ] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
       throw new Error(`Unexpected actor ${actor}`);
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities, limits: { maxTokens: 150, warnTokens: 80 } });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities, limits: { maxTokens: 150, warnTokens: 80 } });
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'wrapped by deliverer');
-  assert.equal(rootWakes, 2, 'idle root should not be woken by budget.warning when deliverer owns org.complete');
+  assert.equal(rootWakes, 2, 'idle root should not be woken when a waiting member can contact the user');
   assert.equal(delivererSawWarning, true);
   assert.equal(delivererSawLiveBudget, true, 'deliverer should see live remaining tokens at wire tail even after worker spent more');
 });
@@ -1009,7 +1025,7 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
       throw new Error(`Unexpected extra request for ${actor} (#${n})`);
     },
   };
-  const runtime = new Runtime({ workspace: process.cwd(), runner: new LlmRunner(adapter), capabilities });
+  const runtime = new Runtime({ workspace: process.cwd(), runner: fixtureRunner(adapter), capabilities });
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
@@ -1018,7 +1034,7 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
   assert.equal(requestsByActor.get('initial'), 1);
   assert.equal(requestsByActor.get('deliverer'), 1);
   assert.equal(peerSawContact, true);
-  assert.match(delivererPrompt, /Wait completed \(2 member wake/);
+  assert.match(delivererPrompt, /Wait completed \(2 targets satisfied\)/);
   assert.doesNotMatch(delivererPrompt, /alpha finished|beta finished/);
 });
 
@@ -1167,6 +1183,7 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
       return { text: 'Angle A solved cleanly' };
     }
     if (ctx.minion.name === 'slow-racer') {
+      acknowledge(ctx);
       await new Promise<void>(resolve => {
         const timer = setTimeout(resolve, 5000);
         ctx.signal.addEventListener('abort', () => { slowAborted = true; clearTimeout(timer); resolve(); }, { once: true });
@@ -1175,7 +1192,7 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
     }
     if (ctx.minion.name === 'judge') {
       judgeWakeNotice = ctx.messages.map(m => m.content).join('\n');
-      // Judge managed by root? Wait: root manages slow-racer; let root or judge test wait(mode:"any")!
+      acknowledge(ctx);
       r1.complete(ctx.minion.id, 'race won by fast-racer');
       return {};
     }
@@ -1207,7 +1224,8 @@ test('waitMode:"any" wakes on first settled racer while cancelling slow straggle
           });
           // Must still be connected to judge even though 'root' was omitted from patch.contacts!
           r2.send(ctx.minion.id, 'judge', 'extra note from root while waiting');
-          r2.send(ctx.minion.id, 'fast-racer', 'update angle A', undefined, { yield: true });
+          r2.send(ctx.minion.id, 'fast-racer', 'update angle A');
+          await ctx.invoke('sleep', {});
           return {};
         }
         if (ctx.minion.name === 'fast-racer') {
@@ -1310,6 +1328,7 @@ test('org.retire with recursive:true retires entire managed subtree (even across
       return {};
     }
     if (ctx.minion.name === 'unrelated-peer') {
+      acknowledge(ctx);
       r.complete(ctx.minion.id, 'sibling unaffected');
       return {};
     }
@@ -1537,7 +1556,8 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
                     model: 'm',
                     instructions: 'Verify integration across api & ui and deliver.',
                     waitFor: ['api-owner', 'ui-owner'],
-                    capabilities: ['org.send', 'org.wait', 'org.complete', 'sleep'],
+                    capabilities: ['wait'],
+                    contacts: ['user'],
                     initialMessage: 'Verify once builders settle.',
                   },
                 ],
@@ -1619,11 +1639,10 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{
-              id: 'done-1',
-              name: 'org.complete',
-              arguments: JSON.stringify({ output: 'Crew delivered after peer rework!' }),
-            }],
+            toolCalls: [
+              { id: 'done-1', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'Crew delivered after peer rework!' }) },
+              { id: 'sleep-verifier', name: 'sleep', arguments: '{}' },
+            ],
           },
           usage: { inputTokens: 20, outputTokens: 6, totalTokens: 26 },
         };
@@ -1634,7 +1653,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
 
   const runtime = new Runtime({
     workspace: process.cwd(),
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     capabilities,
     persistState: s => { savedState = s; },
   });
@@ -1659,7 +1678,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
     'parallel co-workers sharing capability grants and Team brief share 100% leading system prefix',
   );
 
-  // Enriched teamSummary shows peer scopes, waiting targets, and deliverer role
+  // Team summary reflects peer scopes, waiting targets, and explicit user contact.
   assert.match(apiTeamSummary, /ui-owner \([^)]*contact[^)]*scope: src\/ui\/\*\*/);
   assert.match(apiTeamSummary, /verifier \([^)]*waiting:api-owner\+ui-owner[^)]*user-contact[^)]*contact/);
 
@@ -1694,7 +1713,7 @@ test('org.spawn_team linkPeers:false isolates siblings while waitFor on spawn/sp
   assert.doesNotThrow(() => runtime.send(d.id, a!.id, 'newly configured contact reachable'));
 });
 
-test('error_loop child suspends to wake manager without waking downstream waitFor deliverer, max_steps tags incomplete wake, concurrent ask_user coalesces, and hydrate keeps full lastReply', async () => {
+test('error_loop alerts manager only, max_steps does not settle, and concurrent questions resume without prose leakage', async () => {
   // Part A: error_loop on worker-a wakes stepped-back orchestrator, NOT downstream deliverer!
   let workerAttempts = 0;
   let delivererWakes = 0;
@@ -1796,7 +1815,7 @@ test('error_loop child suspends to wake manager without waking downstream waitFo
   assert.equal(delivererSawIncompleteTag, false);
   assert.ok(workerAttempts >= 3, 'manager retried the failed worker');
 
-  // Part B: Concurrent org.ask_user coalesces questions & hydrate preserves full >500-char lastReply + multi-askers
+  // Part B: Concurrent org.ask_user coalesces questions; hydrate keeps peer prose private.
   let savedWaiting: JsonObject = {};
   const longSummary = 'LONG_DETAIL_'.repeat(60); // 720 chars (> 240-char note clip!)
   let runtimeB!: Runtime;
@@ -1903,9 +1922,9 @@ test('crash recovery preserves messages claimed by drainMessages before later qu
     persistState: async snapshot => { saved = structuredClone(snapshot); },
     runner: { run: async ctx => {
       runtime.connect(ctx.minion.id, ctx.minion.id, ctx.minion.id);
-      runtime.send(ctx.minion.id, ctx.minion.id, 'drained task', undefined, { yield: false });
-      assert.equal(ctx.drainMessages()[0]!.content, 'drained task');
-      runtime.send(ctx.minion.id, ctx.minion.id, 'queued task', undefined, { yield: false });
+      runtime.send(ctx.minion.id, ctx.minion.id, 'drained task');
+      assert.equal(ctx.drainMessages!()[0]!.content, 'drained task');
+      runtime.send(ctx.minion.id, ctx.minion.id, 'queued task');
       await flushRecoveryState();
       crash = structuredClone(saved);
       runtime.stop('simulate process exit');
@@ -1925,6 +1944,41 @@ test('crash recovery preserves messages claimed by drainMessages before later qu
   assert.equal(new Set(delivered.map(message => message.id)).size, 3);
 });
 
+test('a thrown wake hands back only mail drained after the initial checkpoint', async () => {
+  let drained: Message[] = [];
+  let retried: Message[] = [];
+  let historyIds: (string | undefined)[] = [];
+  let firstId = '';
+  const runtime = make(async ctx => {
+    if (ctx.minion.name === 'root') {
+      if (ctx.messages.some(message => message.metadata?.failureNotice)) {
+        await ctx.invoke('send', { to: 'worker', content: 'retry' });
+      } else {
+        await runtime.spawn(ctx.minion.id, spec('worker', { initialMessage: 'initial task', contacts: ['user'] }));
+      }
+      return {};
+    }
+    if (!firstId) {
+      const first = ctx.messages[0]!;
+      firstId = first.id;
+      ctx.checkpoint!([{ role: 'user', content: first.content, source: { id: first.id, from: first.from } }]);
+      runtime.sendFromUser('new task', ctx.minion.id);
+      drained = ctx.drainMessages!();
+      throw new Error('interrupted after drain');
+    }
+    historyIds = ctx.history.map(item => item.source?.id);
+    retried = [...ctx.messages];
+    await ctx.invoke('send', { to: 'user', content: 'recovered' });
+    return {};
+  }, { limits: { maxConcurrent: 1 } });
+  await runtime.start(spec('root'));
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.deepEqual(drained.map(message => message.content), ['new task']);
+  assert.deepEqual(historyIds, [firstId]);
+  assert.deepEqual(retried.map(message => message.content), ['new task', 'retry']);
+  assert.equal(retried[0]!.id, drained[0]!.id);
+});
+
 for (const checkpointed of [false, true]) {
   test(`crash recovery resumes a ${checkpointed ? 'checkpointed' : 'claimed'} worker before settling its waiter`, async () => {
     let saved!: JsonObject;
@@ -1939,9 +1993,9 @@ for (const checkpointed of [false, true]) {
           runtime.wait(ctx.minion.id, [worker.id]);
         } else {
           if (checkpointed) {
-            await ctx.checkpoint(ctx.messages.map(message => ({ role: 'user' as const, content: message.content, source: { id: message.id, from: message.from } })));
+            await ctx.checkpoint!(ctx.messages.map(message => ({ role: 'user' as const, content: message.content, source: { id: message.id, from: message.from } })));
             // A later compacted checkpoint must not resurrect acknowledged mail.
-            await ctx.checkpoint([{ role: 'user', content: 'summary of worker task' }]);
+            await ctx.checkpoint!([{ role: 'user', content: 'summary of worker task' }]);
           }
           await flushRecoveryState();
           crash = structuredClone(saved);

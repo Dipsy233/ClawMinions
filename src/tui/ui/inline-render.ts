@@ -8,16 +8,16 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { LineEditor } from '../term/keys.js';
 import { truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
-import { actorName, fmtCacheHitPair, fmtTps, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
+import { actorName, askerNames, fmtCacheHitPair, fmtTps, itemText, renderAvatar, renderSquadStrip, t } from './format.js';
 import { brandGlyph, runMeters, runStatusText, shortenPath } from './top-bar.js';
 import { renderMarkdownLines } from './markdown.js';
 import { SLASH_COMMANDS, buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
 import { formatAttachmentChipsLine, type AttachmentLike } from './attachments.js';
 
 /** Acts are noisy in a scrollback; the live status line & squad strip show what everyone is doing instead. */
-export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think' && it.kind !== 'private';
+export const inlineVisible = (it: ConvItem): boolean => it.kind !== 'act' && it.kind !== 'think' && it.kind !== 'private' && it.kind !== 'deliver';
 
-export const isBlock = (kind: ConvItem['kind']) => kind === 'user' || kind === 'ask' || kind === 'deliver' || kind === 'notify';
+export const isBlock = ({ kind, to }: ConvItem) => kind === 'user' || kind === 'ask' || kind === 'notify' || (kind === 'msg' && to === 'user');
 
 /** Scrollback lines for one conversation item (pure; used by the live app, `--dump inline` and tests). */
 export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Styler, width: number): string[] {
@@ -53,11 +53,10 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
     }
     case 'ask':
       return [`${av}${st.bold(who, 'waiting')} ${st.dim(t(skin, 'chat.ask'))}`, ...body('waiting')];
-    case 'deliver':
-      return [`${av}${st.bold(who, 'done')} ${st.dim(t(skin, 'chat.deliver'))}`, ...body('done')];
     case 'notify':
       return [`${av}${st.bold(who, 'brand')} ${st.dim(t(skin, 'chat.progress'))}`, ...body('brand')];
     case 'msg': {
+      if (it.to === 'user') return [`${av}${st.bold(who, 'brand')} ${st.dim(`${skin.glyphs.arrowRight} ${t(skin, 'role.you')}`)}`, ...body('brand')];
       const target = actorName(v, it.to, skin);
       const first = text.split('\n')[0] ?? '';
       const more = text.includes('\n') ? ' …' : '';
@@ -72,6 +71,7 @@ export function renderInlineItem(it: ConvItem, v: RunView, skin: UiSkin, st: Sty
       return wrapAnsi(`✗ ${who !== '?' ? who + ': ' : ''}${text}`, w - 2, '  ').map(l => `  ${st.fg('error', l)}`);
     case 'act':
     case 'think':
+    case 'deliver':
     case 'private':
       return [];
   }
@@ -134,7 +134,7 @@ export function renderLiveRegion(
   let placeholder = t(skin, 'inl.phIdle');
   if (ctx.canReply) {
     role = 'waiting';
-    placeholder = t(skin, 'inl.phWait', { who: actorName(v, v.question?.actorId, skin) });
+    placeholder = t(skin, 'inl.phWait', { who: askerNames(v, skin) });
   } else if (ctx.canStart) {
     placeholder = t(skin, 'inl.phReady');
   } else if (ctx.canNote) {
@@ -233,14 +233,14 @@ export function renderInlineTranscript(v: RunView, skin: UiSkin, st: Styler, wid
   let prevBlock = true;
   for (const it of v.items) {
     if (!inlineVisible(it)) continue;
-    if (isBlock(it.kind) && !prevBlock) out.push('');
+    if (isBlock(it) && !prevBlock) out.push('');
     out.push(...renderInlineItem(it, v, skin, st, width));
-    if (isBlock(it.kind)) out.push('');
-    prevBlock = isBlock(it.kind);
+    if (isBlock(it)) out.push('');
+    prevBlock = isBlock(it);
   }
   const live = renderLiveRegion(v, skin, st, width, {
     editor: new LineEditor(), frame: 0, toast: '', ctrlCArmed: false,
-    canReply: v.status === 'waiting', canNote: v.status === 'running', canFollowUp: v.status === 'completed',
+    canReply: v.status === 'waiting', canNote: v.status === 'running', canFollowUp: v.status === 'completed' || v.status === 'stopped',
   });
   return [...out, ...live.lines];
 }

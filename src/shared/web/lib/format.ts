@@ -1,4 +1,4 @@
-import { buildWords, tr, type Language, type WordStyle } from '@claw-tui/i18n/words';
+import { buildWords, tr, type Language, type WordStyle } from '../../ui-copy/index';
 import {
   isMemberCostKnown,
   isRunCostKnown,
@@ -183,12 +183,15 @@ export function formatWaitProgress(view: RunView, m: Member): string | undefined
   if (!ws || !ws.waitingFor.length) return undefined;
   const { language } = getActiveWordConfig();
   const total = Math.max(ws.waitTargets.length, ws.waitingFor.length + ws.waitReported.length);
-  const done = Math.max(ws.waitReported.length, total - ws.waitingFor.length);
+  const done = ws.waitReported.length;
   const sep = language === 'en' ? ', ' : '、';
   const names = ws.waitingFor.slice(0, 2).map((id) => actorLabel(view, id)).join(sep);
   const suffix = ws.waitingFor.length > 2
     ? (language === 'en' ? ` +${ws.waitingFor.length - 2}` : ` 等 ${ws.waitingFor.length} 人`)
     : '';
+  if (ws.mode === 'any' && total > 1) {
+    return language === 'en' ? `Waiting on any of ${names}${suffix}` : `等待 ${names}${suffix} 中任一成员`;
+  }
   const ratio = total > 1 ? ` (${done}/${total})` : '';
   return language === 'en'
     ? `Waiting on ${names}${suffix}${ratio}`
@@ -200,7 +203,7 @@ export function memberStatusText(view: RunView, m: Member): string {
   const en = language === 'en';
   const ship = wordStyle === 'ship';
   if (m.status === 'running') {
-    if (m.liveText) return en ? `Writing: ${m.liveText}` : `输出中：${m.liveText}`;
+    if (m.liveText) return en ? 'Writing' : '输出中';
     if (m.liveTool) return en ? `Calling: ${m.liveTool}` : `准备调用：${m.liveTool}`;
     if (m.liveThink) return en ? `Thinking: ${m.liveThink}` : `思考中：${m.liveThink}`;
   }
@@ -235,7 +238,7 @@ export function memberStatusText(view: RunView, m: Member): string {
     case 'retry':
       return en ? 'Retrying with backoff…' : '异常退避重试中…';
     case 'done':
-      return en ? (ship ? 'Docked & delivered' : 'Completed') : (ship ? '靠岸交付' : '已完成交付');
+      return en ? 'Completed' : '已完成';
     case 'failed':
       return m.lastError
         ? (en ? `Failed: ${m.lastError.slice(0, 44)}` : `失败：${m.lastError.slice(0, 44)}`)
@@ -243,14 +246,9 @@ export function memberStatusText(view: RunView, m: Member): string {
     case 'retired':
       return en ? (ship ? 'Ashore' : 'Retired') : (ship ? '已离舰' : '已结束离开');
     default:
-      if (m.id === rId && view.status === 'completed') {
-        return en ? 'Delivered · standing by' : (ship ? '已靠岸 · 随时起航' : '已交付 · 随时待命');
-      }
       if (m.standby && m.requests === 0) return en ? 'Standby · 0 tok' : '待命 · 尚未唤醒';
       if (m.note) return en ? `Idle · ${m.note.slice(0, 36)}` : `休眠 · ${m.note.slice(0, 36)}`;
-      return m.requests > 0
-        ? (en ? 'Settled · sleeping (0 tok)' : '已完成本轮 · 休眠待命')
-        : (en ? 'Sleeping (0 tok)' : '休眠待命');
+      return en ? 'Sleeping (0 tok)' : '休眠待命';
   }
 }
 

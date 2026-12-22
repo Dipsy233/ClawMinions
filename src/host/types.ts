@@ -130,9 +130,11 @@ export interface CliRuntimeBridge {
   }>;
   /** Return buffered live events with `seq > sinceSeq` without disk I/O, or `undefined` when unavailable / truncated. */
   getRunEventsSince?(runIdOrDir: string, sinceSeq: number): Array<RuntimeEvent & { runId?: string; seq?: number }> | undefined;
-  /** Answer a pending org.ask_user pause when runtime is in "waiting" status. */
+  /** Answer a pending question only when the run is waiting; wait for the turn to settle. */
   replyQuestion(answer: string, runId?: string, attachments?: AttachmentRef[]): Promise<void>;
-  /** Start a follow-up; targetId or targetIds overrides the last responder / root default. */
+  /** Acknowledge a pending answer separately from turn completion. Never fall back to a follow-up. */
+  submitAnswer?(answer: string, runId?: string, attachments?: AttachmentRef[]): Promise<{ runId: string; completion: Promise<unknown> }>;
+  /** Follow up with explicit target(s) or root. Pending questions route to the asker(s) and reject explicit targets. */
   continueRun(followUp: string, overrides?: FollowUpOptions): Promise<string | void>;
   /** IPC can acknowledge submission separately from the asynchronous turn result. */
   submitContinuation?(followUp: string, overrides?: FollowUpOptions): Promise<{ runId?: string; completion?: Promise<unknown> }>;
@@ -148,7 +150,7 @@ export interface CliRuntimeBridge {
   stopMinion?(targetId: string, reason?: string, runId?: string): Promise<{ ok: boolean; minionId: string; wasRunning: boolean }>;
   /** Resume/retry a single suspended or stopped minion in-place without injecting a synthetic user prompt. */
   retryMinion?(targetId: string, runId?: string): Promise<{ ok: boolean; minionId: string; runId: string }>;
-  /** Manually compact a single minion's conversation context (defaults to root or last responder). */
+  /** Manually compact a single minion's conversation context (defaults to root). */
   compactMinion?(targetId?: string, options?: { runId?: string; resumeAfter?: boolean }): Promise<{
     minionId: string;
     applied: boolean;

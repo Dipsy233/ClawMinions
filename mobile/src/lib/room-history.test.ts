@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { initialView, reduce, type RawEvent } from '@claw-view';
-import { buildRoomFeed } from '../../../src/shared/web/lib/chatModel.ts';
+import { buildRoomFeed } from '@claw-web/lib/chatModel';
 
 const peerMessage: RawEvent = {
   type: 'mailbox.send',
@@ -39,7 +39,7 @@ test('peer mailbox history remains visible in selected team/member rooms after s
   if (recipientFeed[0]?.kind === 'item') assert.equal(recipientFeed[0].item.to, 'worker-b');
 });
 
-test('ordinary model prose is visible in DM, team and sender rooms after replay without traces', () => {
+test('ordinary model prose is private to its sender room with traces enabled', () => {
   const text = '普通回复'.repeat(1500);
   const view = restoredView([{
     ...peerMessage, type: 'model.message',
@@ -47,10 +47,19 @@ test('ordinary model prose is visible in DM, team and sender rooms after replay 
   }]);
   for (const room of ['dm', 'team', 'member:worker-a']) {
     const feed = buildRoomFeed(view, room, { showTraces: false });
-    assert.equal(feed.length, 1);
-    if (feed[0]?.kind === 'item') assert.equal(feed[0].item.text, text);
+    assert.equal(feed.length, 0);
   }
-  assert.equal(view.deliveryOutput, undefined);
+  for (const room of ['dm', 'team', 'member:worker-b']) {
+    assert.equal(buildRoomFeed(view, room, { showTraces: true }).length, 0);
+  }
+  const privateFeed = buildRoomFeed(view, 'member:worker-a', { showTraces: true });
+  assert.equal(privateFeed.length, 1);
+  assert.equal(privateFeed[0]?.kind, 'item');
+  if (privateFeed[0]?.kind === 'item') {
+    assert.equal(privateFeed[0].item.kind, 'private');
+    assert.equal(privateFeed[0].item.text, text);
+  }
+  assert.ok(!('deliveryOutput' in view));
   assert.notEqual(view.status, 'completed');
 });
 

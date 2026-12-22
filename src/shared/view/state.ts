@@ -1,21 +1,9 @@
-import { phrase, type MemberStatus, type RunView } from './view-model.js';
-import { ensureMember, parseAttachments, parseCapabilityGrants, strList } from './reduce.js';
+import { phrase, type ConvItem, type RunView } from './view-model.js';
+import { applyMemberState, ensureMember, parseAttachments, parseCapabilityGrants, strList, waitProgress } from './reduce.js';
 import { updateThroughputClock } from './throughput.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
   typeof x === 'object' && x !== null && !Array.isArray(x);
-
-const STATUS_MAP: Record<string, MemberStatus> = {
-  running: 'running',
-  active: 'running',
-  queued: 'queued',
-  waiting: 'waiting',
-  idle: 'idle',
-  sleeping: 'idle',
-  standby: 'idle',
-  failed: 'failed',
-  retired: 'retired',
-};
 
 export function hydrateFromState(v: RunView, state: unknown): void {
   if (!isObj(state)) return;
@@ -52,7 +40,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
 
   if (typeof state.deadlockWakeups === 'number') v.deadlockWakeups = state.deadlockWakeups;
 
-  const waitStates = isObj(state.waitStates) ? state.waitStates : {};
+  const waitStates = isObj(state.waitStates) ? state.waitStates : undefined;
   const touchedMap = isObj(state.touchedByMinion) ? state.touchedByMinion : {};
   const pendingMap = isObj(state.pendingMessages) ? state.pendingMessages : {};
   const usageMap = isObj(state.usageByMinion) ? state.usageByMinion : {};
@@ -101,36 +89,17 @@ export function hydrateFromState(v: RunView, state: unknown): void {
       };
     }
 
-    const rawWait = waitStates[item.id];
+    // Mail can remain queued on a paused actor. Only the runtime decides status.
+    applyMemberState(m, item);
+    const rawWait = waitStates?.[item.id];
     if (isObj(rawWait)) {
-      const wf = strList(rawWait.waitingFor);
-      const wt = strList(rawWait.waitTargets).length ? strList(rawWait.waitTargets) : [...wf];
-      const settledTargets = wt.filter(t => !wf.includes(t));
-      const reported = [...new Set([...strList(rawWait.waitReported), ...settledTargets])];
-      m.waitState = wf.length
-        ? {
-            waitingFor: wf,
-            waitTargets: wt,
-            waitReported: reported,
-            mode: rawWait.waitMode === 'any' ? 'any' : 'all',
-          }
+      const pending = strList(rawWait.waitingFor);
+      m.waitState = pending.length
+        ? waitProgress(pending, strList(rawWait.waitTargets), rawWait.waitMode)
         : undefined;
-    } else {
+      if (m.status === 'waiting' && pending.length) m.activity = phrase('act.waitN', { n: pending.length });
+    } else if (waitStates) {
       m.waitState = undefined;
-    }
-
-    const mapped = typeof item.status === 'string' ? STATUS_MAP[item.status] : undefined;
-    if (mapped && m.status !== 'retry') {
-      if (mapped !== 'idle') m.standby = false;
-      else if (item.status === 'standby' && m.requests === 0) m.standby = true;
-      if (mapped === 'idle' && m.requests > 0 && item.id !== rootId && !m.stepBack) {
-        m.status = 'done';
-      } else {
-        m.status = mapped;
-      }
-      if (mapped === 'queued') {
-        m.activity = phrase('act.queued');
-      }
     }
 
     if (item.id === rootId && !v.goal && typeof item.initialMessage === 'string') {
@@ -155,43 +124,66 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     };
   }
 
-  if (state.status === 'waiting' && typeof state.question === 'string') {
-    v.status = 'waiting';
-    const asker = typeof state.askingActor === 'string' ? state.askingActor : v.question?.actorId;
-    v.question = {
-      actorId: asker,
-      text: state.question,
-      at: v.question?.at ?? v.lastAt,
-      interrupted: strList(state.interrupted),
-    };
-    if (!v.items.some(it => it.kind === 'ask' && it.text === state.question)) {
-      v.items.push({ seq: v.seq++, at: v.lastAt, kind: 'ask', text: state.question, from: asker });
-    }
-  } else if (state.status === 'completed') {
-    v.status = 'completed';
-    const rawUserMsgs = Array.isArray(state.userMessages) ? state.userMessages : [];
-    const lastUserMsg = rawUserMsgs.length ? rawUserMsgs[rawUserMsgs.length - 1] : undefined;
-    const deliveryAttachments = isObj(lastUserMsg) ? parseAttachments(lastUserMsg.attachments) : [];
-    if (typeof state.output === 'string' || deliveryAttachments.length) {
-      const outputText = typeof state.output === 'string' ? state.output : '';
-      if (outputText) v.deliveryOutput = outputText;
-      const existingDeliver = [...v.items].reverse().find(it => it.kind === 'deliver' && it.text === outputText);
-      if (!existingDeliver) {
-        v.items.push({
-          seq: v.seq++,
-          at: v.lastAt,
-          kind: 'deliver',
-          text: outputText,
-          from: isObj(lastUserMsg) && typeof lastUserMsg.from === 'string' ? lastUserMsg.from : rootId,
-          ...(deliveryAttachments.length ? { attachments: deliveryAttachments } : {}),
-        });
-      } else if (deliveryAttachments.length && !existingDeliver.attachments?.length) {
-        existingDeliver.attachments = deliveryAttachments;
+  if (Array.isArray(state.userMessages) && state.userMessages.length) {
+    // Snapshots cover the current round only, while the event history spans rounds.
+    const byId = new Map<string, ConvItem>();
+    const legacy = new Map<string, ConvItem[]>();
+    for (const item of v.items) {
+      if (item.kind !== 'msg' || item.to !== 'user') continue;
+      if (item.messageId) byId.set(item.messageId, item);
+      else {
+        const key = JSON.stringify([item.from, item.text]);
+        const matches = legacy.get(key) ?? [];
+        matches.push(item);
+        legacy.set(key, matches);
       }
     }
-  } else if (state.status === 'stopped') {
-    v.status = 'stopped';
-    if (typeof state.reason === 'string') v.stopReason = state.reason;
+    for (const message of state.userMessages) {
+      if (!isObj(message)) continue;
+      const from = typeof message.from === 'string' ? message.from : undefined;
+      const text = typeof message.content === 'string' ? message.content : '';
+      const attachments = parseAttachments(message.attachments);
+      if (!text && !attachments.length) continue;
+      const messageId = typeof message.id === 'string' ? message.id : undefined;
+      let item = messageId ? byId.get(messageId) : undefined;
+      item ??= legacy.get(JSON.stringify([from, text]))?.shift();
+      if (!item) {
+        item = { seq: v.seq++, at: v.lastAt, kind: 'msg', to: 'user', from, text };
+        v.items.push(item);
+      }
+      if (messageId) {
+        item.messageId = messageId;
+        byId.set(messageId, item);
+      }
+      if (attachments.length && !item.attachments?.length) item.attachments = attachments;
+    }
+  }
+  if (state.status === 'waiting' && typeof state.question === 'string') {
+    v.status = 'waiting';
+    const sameQuestion = v.question?.text === state.question;
+    const actorIds = strList(state.askingActors ?? (sameQuestion ? v.question?.actorIds : undefined));
+    const asker = typeof state.askingActor === 'string' ? state.askingActor : actorIds[0] ?? v.question?.actorId;
+    if (asker && !actorIds.includes(asker)) actorIds.unshift(asker);
+    v.question = {
+      actorId: asker,
+      actorIds,
+      text: state.question,
+      at: v.question?.at ?? v.lastAt,
+      interrupted: strList(state.interrupted ?? (sameQuestion ? v.question?.interrupted : undefined)),
+    };
+    // A multi-asker snapshot merges questions already shown as separate chat items.
+    if (!sameQuestion && !v.items.some(it => it.kind === 'ask' && it.text === state.question)) {
+      v.items.push({ seq: v.seq++, at: v.lastAt, kind: 'ask', text: state.question, from: asker });
+    }
+  } else if (state.status === 'waiting' && v.question && Array.isArray(state.askingActors)) {
+    // LAN snapshots omit the text; retain the event-projected prompt.
+    v.question.actorIds = strList(state.askingActors);
+    v.question.actorId = v.question.actorIds[0] ?? v.question.actorId;
+  } else if (state.status === 'running' || state.status === 'completed' || state.status === 'stopped') {
+    v.status = state.status;
+    v.question = undefined;
+    if (state.status !== 'stopped') v.stopReason = undefined;
+    else if (typeof state.reason === 'string') v.stopReason = state.reason;
   }
   updateThroughputClock(v, 'state', v.lastAt, previousStatus, v.lastAt);
 }

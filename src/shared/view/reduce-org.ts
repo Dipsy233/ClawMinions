@@ -1,10 +1,10 @@
 import { phrase, type Phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { classifyError, ensureMember, friendlyActivity, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, summarizeToolArgs } from './reduce-utils.js';
+import { ensureMember, parseAttachments, sameAttachments, str, strList } from './reduce-utils.js';
 
 export function handleCapabilityActivated(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  const { d, id, m, say } = ctx;
+  if (m) {
     const names = new Set(strList(d.activated));
     for (const c of m.capabilities) {
       if (names.has(c.name)) c.deferred = false;
@@ -14,8 +14,8 @@ if (m) {
 }
 
 export function handleUserNotify(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-push('notify', str(d.message), { from: id });
+  const { d, id, push } = ctx;
+  push('notify', str(d.message), { from: id });
 }
 
 export function handleMailboxConnect(ctx: ReduceContext): void {
@@ -34,9 +34,16 @@ export function handleMailboxConnect(ctx: ReduceContext): void {
 }
 
 export function handleMailboxSend(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-  const sender = e.minionId;
+  const { v, e, at, d, m, push } = ctx;
+  const sender = typeof d.from === 'string' ? d.from : e.minionId;
   const to = str(d.to) || undefined;
+  const messageId = typeof d.messageId === 'string' && d.messageId || undefined;
+  const attachments = parseAttachments(d.attachments);
+  const existing = messageId && v.items.findLast(it => it.messageId === messageId);
+  if (existing) {
+    if (attachments.length && !existing.attachments?.length) existing.attachments = attachments;
+    return;
+  }
   if (to && to !== 'user' && to !== 'system') {
     const recipient = v.members[to];
     if (recipient) {
@@ -44,6 +51,7 @@ export function handleMailboxSend(ctx: ReduceContext): void {
       else recipient.pendingMail++;
       if (d.recipientStatus === 'queued' && recipient.status !== 'running' && recipient.status !== 'retry' && recipient.status !== 'retired') {
         recipient.standby = false;
+        recipient.retryable = false;
         recipient.status = 'queued';
         recipient.activity = phrase('act.queued');
       }
@@ -60,7 +68,6 @@ export function handleMailboxSend(ctx: ReduceContext): void {
       if (!m.touchedFiles.includes(fp)) m.touchedFiles.push(fp);
     }
   }
-  const attachments = parseAttachments(d.attachments);
   if (sender === 'user') {
     if (to && to !== 'user' && to !== 'system') {
       const recipient = ensureMember(v, to, at);
@@ -69,39 +76,44 @@ export function handleMailboxSend(ctx: ReduceContext): void {
     const content = str(d.content).trim();
     if (content || attachments.length) {
       if (!v.goal && content) v.goal = content;
-      const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
-      if (!lastUser || lastUser.text !== content || lastUser.to !== to) {
-        push('user', content, {
-          from: 'user',
-          to,
-          ...(attachments.length ? { attachments } : {}),
-        });
-      } else if (attachments.length && !lastUser.attachments?.length) {
-        lastUser.attachments = attachments;
+      // runtime.start/spawn can project the initial goal just before its mailbox event.
+      const goal = v.items.findLast(it => it.kind === 'user');
+      if (goal && !goal.messageId && goal.text === content && goal.to === to && sameAttachments(goal.attachments, attachments)) {
+        goal.messageId = messageId;
+      } else {
+        push('user', content, { from: 'user', to, messageId, ...(attachments.length ? { attachments } : {}) });
       }
     }
     return;
   }
-  // Ordinary messages only affect mailbox counts; wait completion is a separate lifecycle event.
-  if (sender === 'system') return;
+  // System failure notices are control-plane warnings, not ordinary mailbox chat.
+  if (sender === 'system') {
+    const metadata = d.metadata && typeof d.metadata === 'object' ? d.metadata as Record<string, unknown> : undefined;
+    if (metadata?.failureNotice === true || metadata?.waitFailure === true) {
+      const failedMemberId = typeof metadata.failedMemberId === 'string' ? metadata.failedMemberId : undefined;
+      push('warn', str(d.content), { from: 'system', to, subjectId: failedMemberId, messageId });
+    }
+    return;
+  }
   push('msg', str(d.content), {
-    from: id,
+    from: sender,
+    messageId,
     to,
     ...(attachments.length ? { attachments } : {}),
   });
 }
 
 export function handleMailboxDeadLetter(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-say('warn', phrase('evt.deadLetter', { reason: str(d.reason) }), {
+  const { d, id, say } = ctx;
+  say('warn', phrase('evt.deadLetter', { reason: str(d.reason) }), {
     from: typeof d.from === 'string' ? d.from : id,
     to: id,
   });
 }
 
 export function handleGateSet(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (d.cleared === true) {
+  const { v, d, id, say } = ctx;
+  if (d.cleared === true) {
     v.gate = undefined;
     say('sys', phrase('evt.gateCleared'), { from: id });
   } else {
@@ -124,8 +136,8 @@ if (d.cleared === true) {
 }
 
 export function handleGatePassed(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (v.gate) {
+  const { v, id, say } = ctx;
+  if (v.gate) {
     v.gate.status = 'passed';
     v.gate.failures = [];
   }
@@ -133,8 +145,8 @@ if (v.gate) {
 }
 
 export function handleGateRejected(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-const failures = strList(d.failures);
+  const { v, d, id, say } = ctx;
+  const failures = strList(d.failures);
   if (v.gate) {
     v.gate.status = 'rejected';
     v.gate.failures = failures;
@@ -151,6 +163,7 @@ export const orgHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'user.notify': handleUserNotify,
   'mailbox.connect': handleMailboxConnect,
   'mailbox.send': handleMailboxSend,
+  'mailbox.drain': ({ m, d }) => { if (m && typeof d.pending === 'number') m.pendingMail = d.pending; },
   'mailbox.dead_letter': handleMailboxDeadLetter,
   'gate.set': handleGateSet,
   'gate.updated': handleGateSet,

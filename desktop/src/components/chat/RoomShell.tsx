@@ -179,7 +179,7 @@ export function RoomShell(props: RoomShellProps) {
           {members.length > 0 && (
             <TeamSidebar members={members} activeRoom={activeRoom} disconnected={disconnected} onSelectRoom={onSelectRoom} />
           )}
-          {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考与工具调用" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
+          {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考、工具调用与个人房私有草稿" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
           <button type="button" className={`pane-tool-btn ${!systemEnabled ? 'on' : ''}`} title={systemEnabled ? '屏蔽错误与警告' : '显示错误与警告'} aria-pressed={!systemEnabled} onClick={onToggleSystem}><Icon name={systemEnabled ? 'volume' : 'volumeOff'} /><span>{systemEnabled ? '警告' : '已屏蔽'}</span></button>
           <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => (searchOpen ? onCloseSearch() : onOpenSearch())}><Icon name="search" /></button>
         </div>
@@ -199,7 +199,7 @@ export function RoomShell(props: RoomShellProps) {
           {data.statusAction}
           {data.statusTone === 'waiting' && pending && !answering && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
           {data.statusTone === 'peer-wait' && !group && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看群聊</button>}
-          {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看交付</button>}
+          {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看收件箱</button>}
         </div>
       )}
 
@@ -254,7 +254,7 @@ export function RoomShell(props: RoomShellProps) {
           <select aria-label="按消息类型筛选" value={typeFilter} onChange={(e) => onTypeFilter(e.target.value as MessageFilter)}>
             <option value="">全部类型</option>
             <option value="message">消息</option>
-            <option value="deliver">交付</option>
+            <option value="deliver">用户收件</option>
             <option value="trace">执行过程</option>
             <option value="system">系统与错误</option>
           </select>
@@ -279,7 +279,7 @@ export function RoomShell(props: RoomShellProps) {
         <div className="chat-filter-tags" aria-label="当前聊天筛选">
           {typeFilter && (
             <button type="button" onClick={() => onTypeFilter('')} aria-label="清除消息类型筛选">
-              {({ message: '消息', deliver: '交付', trace: '执行过程', system: '系统与错误' } as Record<string, string>)[typeFilter]} <Icon name="x" className="ico-xs" />
+              {({ message: '消息', deliver: '用户收件', trace: '执行过程', system: '系统与错误' } as Record<string, string>)[typeFilter]} <Icon name="x" className="ico-xs" />
             </button>
           )}
           {teamMemberFilter && (
@@ -324,7 +324,7 @@ export function RoomShell(props: RoomShellProps) {
         {showTurnNavigator && milestones && (
           <nav className="turn-navigator" aria-label="会话里程碑导航">
             {milestones.slice(-18).map((ms, idx) => {
-              const kindCls = ms.kind === 'deliver' ? 'is-deliver' : ms.kind === 'ask' ? 'is-ask' : 'is-user';
+              const kindCls = ms.kind === 'msg' || ms.kind === 'deliver' ? 'is-deliver' : ms.kind === 'ask' ? 'is-ask' : 'is-user';
               const inWindow = visibleKeysSet.has(ms.key);
               return (
                 <button

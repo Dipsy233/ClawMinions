@@ -139,6 +139,7 @@ export async function main(argv, options) {
       if (st) onRunState?.(target, st);
     },
     continueRun: async (followUp, opts) => {
+      if (followUp === 'fail-after-acceptance') throw new Error('boom-in-' + fixture.label);
       const target = opts?.runId || activeRunId || runs[0]?.runId;
       if (!opts?.detached) activeRunId = target;
       running.add(target);
@@ -207,11 +208,15 @@ export async function main(argv, options) {
       if (existsSync(runPath)) rmSync(runPath, { recursive: true, force: true });
       return wasRunning;
     },
+    submitAnswer: async (answer, runId) => {
+      if (answer === 'reject-answer') throw new Error('answer-rejected-' + fixture.label);
+      return { runId, completion: new Promise(() => {}) };
+    },
     retryMinion: async (targetId, runId) => {
       if (targetId === 'fail-boom') {
         throw new Error('boom-in-' + (fixture.label || 'ws'));
       }
-      return { ok: true, minionId: targetId, runId };
+      return { ok: true, minionId: targetId === 'leader' ? 'root' : targetId, runId };
     },
   };
 
@@ -868,9 +873,21 @@ test('Scenario 4: identical runId across two workspaces is strictly isolated for
   assert.equal(hitB.sessionKey, skB);
   assert.equal(seenB.some((f) => f.type === 'event' && f.sessionKey === skA), false, 'skA event leaked into skB SSE');
 
-  // Trigger scoped bridge_error on skB via retryMinion('fail-boom') -> must only reach sseB
-  // (and internal error details are redacted on LAN to the safe message)
-  assert.equal((await mobile.rpc('retryMinion', { sessionKey: skB, targetId: 'fail-boom' })).status, 200);
+  // Retry acknowledges admission only. Rejection must survive both RPC hops, not report success.
+  const retried = await host.pc('retryMinion', { sessionKey: skB, targetId: 'leader' });
+  assert.deepEqual(retried, { ok: true, minionId: 'root', runId: 'shared-run', workspaceKey: wsBKey, sessionKey: skB });
+  await assert.rejects(host.pc('retryMinion', { sessionKey: skB, targetId: 'fail-boom' }), /boom-in-repo-two/);
+  const rejected = await mobile.rpc('retryMinion', { sessionKey: skB, targetId: 'fail-boom' });
+  assert.notEqual(rejected.status, 200);
+  assert.doesNotMatch(JSON.stringify(rejected.body), /boom-in-repo-two/);
+
+  // Answer admission rejects stale requests but does not wait for model completion.
+  await assert.rejects(host.pc('replyQuestion', { sessionKey: skB, answer: 'reject-answer' }), /answer-rejected-repo-two/);
+  const admitted = await host.pc('replyQuestion', { sessionKey: skB, answer: 'accepted-answer' });
+  assert.deepEqual(admitted, { ok: true, runId: 'shared-run', workspaceKey: wsBKey, sessionKey: skB });
+
+  // Failure after continuation acceptance still travels as a scoped, redacted bridge_error.
+  assert.equal((await mobile.rpc('continueRun', { sessionKey: skB, followUp: 'fail-after-acceptance' })).status, 200);
   const errB = await sseB.nextFrameMatching((frame) => frame.type === 'bridge_error');
   assert.equal(errB.sessionKey, skB);
   assert.equal(errB.runId, 'shared-run');

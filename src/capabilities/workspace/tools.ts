@@ -1,12 +1,11 @@
-import { createHash } from 'node:crypto';
 import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
-import { compilePathPattern, isPathAllowedByScope } from './path-scope.js';
-import { WorkspaceTracker, computeFileDigest, type WorkspaceTrackerPort } from './tracker.js';
+import { compilePathPattern } from './path-scope.js';
+import { WorkspaceTracker, computeFileDigest, digestAfterWrite, fingerprint, type WorkspaceTrackerPort } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
 import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
-import { snapshotGitDirtyStats, snapshotWorkspaceStats } from './snapshot.js';
+import { attributeShellChanges, snapshotShellFiles } from './snapshot.js';
 import { isAttachmentUri, readImageAttachment } from './image.js';
 import { assertWriteAllowed, prepareTrackedRead } from './read.js';
 import { applyTextEdit } from './edit.js';
@@ -138,9 +137,9 @@ export function createWorkspaceCapabilities(options: {
         }, currentDigest, actorLabeler(ctx));
         await mkdir(path.dirname(file), { recursive: true });
         await atomicWriteUtf8(file, content, ctx.signal);
-        const nextDigest = createHash('sha256').update(content, 'utf8').digest('hex');
-        tracker.recordWrite(file, rel, ctx.minionId, nextDigest);
-        return { written: true, bytes: Buffer.byteLength(content), lines: countLines(content) };
+        const bytes = Buffer.byteLength(content);
+        tracker.recordWrite(file, rel, ctx.minionId, await digestAfterWrite(file, content, bytes));
+        return { written: true, bytes, lines: countLines(content) };
       });
     }),
     make('edit', 'edit', 'Edit a UTF-8 file by line range ({startLine, endLine?, newText} using 1-based line numbers from read), exact text ({oldText, newText, replaceAll?}), or atomic {edits:[...]}.', {
@@ -226,14 +225,15 @@ export function createWorkspaceCapabilities(options: {
       const rel = await relPosix(ctx.workspace, file);
       assertWriteAllowed(ctx, rel);
       return withFileMutationQueue(file, async () => {
-        const currentDigest = await computeFileDigest(file, ctx.signal);
+        const { digest, bytes } = await fingerprint(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
           ctx.emit?.({ type: 'workspace.conflict', minionId: ctx.minionId, data: info });
-        }, currentDigest, actorLabeler(ctx));
-        if ((await stat(file).catch(error => notFound(error, rawPath))).size > 16 * 1024 * 1024) {
+        }, digest, actorLabeler(ctx));
+        if (!bytes && digest) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
-        let current = await readFile(file, { encoding: 'utf8', signal: ctx.signal });
+        // Edit the exact bytes checked by CAS. Retry only a failed read for actionable diagnostics.
+        let current = bytes?.toString('utf8') ?? await readFile(file, { encoding: 'utf8', signal: ctx.signal }).catch(error => notFound(error, rawPath));
         let totalReplacements = 0;
         let indentAdjusted = false;
         const batch = ops.length > 1;
@@ -292,8 +292,7 @@ export function createWorkspaceCapabilities(options: {
           }
         }
         await atomicWriteUtf8(file, current, ctx.signal);
-        const nextDigest = createHash('sha256').update(current, 'utf8').digest('hex');
-        tracker.recordWrite(file, rel, ctx.minionId, nextDigest);
+        tracker.recordWrite(file, rel, ctx.minionId, await digestAfterWrite(file, current));
         return { edited: true, replacements: totalReplacements, lines: countLines(current), ...(indentAdjusted ? { indentAdjusted: true } : {}) };
       });
     }),
@@ -430,71 +429,11 @@ export function createWorkspaceCapabilities(options: {
     make('shell', 'shell', `Run shell command in workspace (${shellLabel}).`, { command: string, timeoutMs: positive }, ['command'], async (args, ctx) => {
       const cmd = textArg(args, 'command');
       const effTimeout = integer(args.timeoutMs === 0 ? undefined : args.timeoutMs, timeout, 'timeoutMs');
-      // Fast path in Git repos: query `git status --porcelain` and stat only dirty/untracked files instead of walking 5,000+ files twice.
-      const beforeGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
-      const beforeSnap = beforeGit ? null : await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
+      const before = await snapshotShellFiles(ctx.workspace, ctx.signal);
       const res = await runShell(cmd, ctx, effTimeout, limit);
-      if (!res.aborted && !ctx.signal.aborted) {
-        const writerScope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
-        const canAttribute = (rel: string): boolean => !writerScope?.length || isPathAllowedByScope(rel, writerScope);
-        if (beforeGit) {
-          const afterGit = await snapshotGitDirtyStats(ctx.workspace, ctx.signal).catch(() => null);
-          if (afterGit) {
-            for (const [rel, cur] of afterGit) {
-              if (!canAttribute(rel)) continue;
-              const prev = beforeGit.get(rel);
-              if (cur === null) {
-                if (prev) tracker.recordDelete(prev.full, rel, ctx.minionId);
-                else {
-                  const full = path.join(await realpath(ctx.workspace), rel);
-                  tracker.recordDelete(full, rel, ctx.minionId);
-                }
-                continue;
-              }
-              if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
-                const newDigest = await computeFileDigest(cur.full).catch(() => null);
-                const knownDigest = tracker.getDiskDigest(cur.full);
-                if (knownDigest === undefined || knownDigest !== newDigest) {
-                  tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
-                }
-              }
-            }
-            for (const [rel, prev] of beforeGit) {
-              if (!afterGit.has(rel) && prev && canAttribute(rel)) {
-                const curInfo = await stat(prev.full).catch(() => null);
-                if (!curInfo?.isFile()) {
-                  tracker.recordDelete(prev.full, rel, ctx.minionId);
-                } else if (curInfo.size !== prev.size || curInfo.mtimeMs !== prev.mtimeMs) {
-                  const newDigest = await computeFileDigest(prev.full).catch(() => null);
-                  const knownDigest = tracker.getDiskDigest(prev.full);
-                  if (knownDigest === undefined || knownDigest !== newDigest) {
-                    tracker.recordWrite(prev.full, rel, ctx.minionId, newDigest);
-                  }
-                }
-              }
-            }
-          }
-        } else if (beforeSnap && !beforeSnap.capped) {
-          const afterSnap = await snapshotWorkspaceStats(ctx.workspace, ctx.signal).catch(() => null);
-          if (afterSnap && !afterSnap.capped) {
-            for (const [rel, cur] of afterSnap.files) {
-              if (!canAttribute(rel)) continue;
-              const prev = beforeSnap.files.get(rel);
-              if (!prev || prev.size !== cur.size || prev.mtimeMs !== cur.mtimeMs) {
-                const newDigest = await computeFileDigest(cur.full).catch(() => null);
-                const knownDigest = tracker.getDiskDigest(cur.full);
-                if (knownDigest === undefined || knownDigest !== newDigest) {
-                  tracker.recordWrite(cur.full, rel, ctx.minionId, newDigest);
-                }
-              }
-            }
-            for (const [rel, prev] of beforeSnap.files) {
-              if (!afterSnap.files.has(rel) && canAttribute(rel)) {
-                tracker.recordDelete(prev.full, rel, ctx.minionId);
-              }
-            }
-          }
-        }
+      if (before && !res.aborted && !ctx.signal.aborted) {
+        const scope = ctx.runtime?.get?.(ctx.minionId)?.writablePaths;
+        await attributeShellChanges(before, ctx.signal, tracker, ctx.minionId, scope);
       }
       return res;
     }),

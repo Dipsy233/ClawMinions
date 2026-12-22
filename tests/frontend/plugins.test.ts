@@ -234,6 +234,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
   const traceOrder: string[] = [];
   let observedGoal = '';
   let observedStatus = '';
+  const settledBy: unknown[] = [];
 
   const outerAuditPlugin: ClawPlugin = {
     name: 'outer-audit',
@@ -242,6 +243,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
       api.onEvent(() => { throw new Error('broken plugin event listener'); });
       api.onEvent(ev => {
         if (ev.type === 'runtime.start') observedGoal = String(ev.data?.goal ?? '');
+        if (ev.type === 'wait.settled') settledBy.push(ev.data?.settledBy);
       });
       api.onState(() => { throw new Error('broken plugin state listener'); });
       api.onState(st => { observedStatus = String(st.status ?? ''); });
@@ -265,13 +267,9 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
         async run(ctx) {
           traceOrder.push(`router:${ctx.minion.model}`);
           if (ctx.minion.model === 'ext') {
+            await ctx.invoke('sleep', {});
             return {
               text: 'external-specialist-done',
-              history: [
-                ...ctx.history,
-                ...ctx.messages.map(m => ({ role: 'user' as const, content: m.content })),
-                { role: 'assistant', content: 'external-specialist-done' },
-              ],
               usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
             };
           }
@@ -295,7 +293,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [] }) },
+              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [{ name: 'sleep', delegable: false }] }) },
               { id: 'wt1', name: 'wait', arguments: '{}' },
             ],
           },
@@ -314,24 +312,16 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
   };
 
   const caps = [...createWorkspaceCapabilities(), ...createOrgCapabilities()];
-  const runner = registry.buildRunner(new LlmRunner(fakeAdapter), fakeAdapter, baseConfig);
+  const runner = registry.buildRunner(new LlmRunner(fakeAdapter, { maxSteps: 4 }), fakeAdapter, baseConfig);
   const runtime = new Runtime({
     workspace: dir,
     capabilities: caps,
     runner,
     validModels: ['planner', 'ext'],
-    telemetry: {
-      emit: ev => {
-        for (const fn of registry.eventListeners) {
-          try { fn(ev); } catch { /* isolated */ }
-        }
-      },
-    },
-    persistState: st => {
-      for (const fn of registry.stateListeners) {
-        try { fn(st); } catch { /* isolated */ }
-      }
-    },
+    // Arm the root's wait before the external runner gets its first wake.
+    limits: { maxConcurrent: 1 },
+    telemetry: { emit: ev => registry.emitEvent(ev) },
+    persistState: st => registry.emitState(st),
   });
 
   await runtime.start({
@@ -344,6 +334,10 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'hybrid team complete');
+  const worker = runtime.get('cli-worker');
+  assert.deepEqual(settledBy, [[worker.id]]);
+  assert.equal(worker.history.at(-1)?.content, 'external-specialist-done');
+  assert.doesNotMatch(JSON.stringify(runtime.get('initial').history), /external-specialist-done/);
   assert.equal(observedGoal, 'Test hybrid runner chain');
   assert.equal(observedStatus, 'completed');
   assert.ok(traceOrder.includes('router:planner'));

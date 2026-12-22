@@ -1,10 +1,10 @@
-import { phrase, type Phrase, type RunView } from './view-model.js';
+import { phrase, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { classifyError, friendlyActivity, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, summarizeToolArgs } from './reduce-utils.js';
+import { applyMemberState, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, waitProgress } from './reduce-utils.js';
 
 export function handleRuntimeStart(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'completed';
+  const { v, at, d, id, m, push } = ctx;
+  const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'completed';
   if (wasCompleted) {
     v.round++;
     v.budget.used = 0;
@@ -16,6 +16,8 @@ const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'compl
     v.lastAt = at;
   }
   v.status = 'running';
+  v.stopReason = undefined;
+  v.deadlockWakeups = 0;
   if (typeof d.resumedFrom === 'string') v.resumedFrom = d.resumedFrom;
   if (d.limits && typeof d.limits === 'object' && !Array.isArray(d.limits)) {
     const lim = d.limits as Record<string, unknown>;
@@ -27,8 +29,9 @@ const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'compl
   if ((typeof d.goal === 'string' && d.goal.trim()) || startAttachments.length) {
     const goal = typeof d.goal === 'string' ? d.goal.trim() : '';
     if (goal) v.goal = goal;
-    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
-    if (!lastUser || lastUser.text !== goal || !sameAttachments(lastUser.attachments, startAttachments)) {
+    // Continuations repeat the old goal even when no new input was submitted.
+    // Their actual user inputs arrive via mailbox.send.
+    if (!d.continuedFromPhase) {
       push('user', goal, {
         from: 'user',
         to: id,
@@ -40,8 +43,8 @@ const wasCompleted = v.status === 'completed' || d.continuedFromPhase === 'compl
 }
 
 export function handleMinionSpawn(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  const { v, at, d, id, m, push, say } = ctx;
+  if (!m) return;
   const parentId = typeof d.parentId === 'string' ? d.parentId : null;
   m.parentId = parentId;
   if (typeof d.spawnedBy === 'string') m.spawnedBy = d.spawnedBy;
@@ -83,7 +86,7 @@ if (!m) return;
   if (!parentId && typeof d.initialMessage === 'string' && d.initialMessage.trim()) {
     const goal = d.initialMessage.trim();
     if (!v.goal) v.goal = goal;
-    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
+    const lastUser = v.items.findLast(it => it.kind === 'user');
     if (!lastUser || lastUser.text !== goal) {
       push('user', goal, { from: 'user', to: id });
     }
@@ -96,7 +99,7 @@ if (!m) return;
 }
 
 export function handleMinionConfigure(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { d, id, m, say } = ctx;
   if (m) {
     if (typeof d.name === 'string' && d.name.trim()) m.name = d.name.trim();
     if (typeof d.model === 'string' && d.model.trim()) m.model = d.model.trim();
@@ -118,7 +121,7 @@ export function handleMinionConfigure(ctx: ReduceContext): void {
           waitReported: [],
           mode: d.waitMode === 'any' ? 'any' : 'all',
         };
-        m.activity = phrase(m.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: waitFor.length });
+        m.activity = phrase('act.waitN', { n: waitFor.length });
       } else {
         m.waitState = undefined;
         if (m.status === 'waiting') m.status = m.pendingMail > 0 ? 'queued' : 'idle';
@@ -134,34 +137,52 @@ export function handleMinionConfigure(ctx: ReduceContext): void {
 }
 
 export function handleMinionWait(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
-  const pending = strList(d.pending);
-  const targets = strList(d.targets);
-  const reported = strList(d.reported);
+  const { d, m } = ctx;
+  if (!m) return;
+  const pending = strList(d.pending ?? d.waitingFor);
+  const targets = strList(d.targets ?? d.waitTargets ?? m.waitState?.waitTargets);
   m.standby = false;
+  m.retryable = false;
   m.status = 'waiting';
-  m.waitState = {
-    waitingFor: pending,
-    waitTargets: targets.length ? targets : (m.waitState?.waitTargets.length ? m.waitState.waitTargets : [...pending]),
-    waitReported: reported.length ? reported : (m.waitState?.waitReported ?? []),
-    mode: d.mode === 'any' ? 'any' : 'all',
-  };
-  m.activity = phrase(m.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: pending.length });
+  m.waitState = waitProgress(pending, targets, d.mode ?? m.waitState?.mode);
+  m.activity = phrase('act.waitN', { n: pending.length });
 }
 
 export function handleWaitSettled(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) {
+  const { m } = ctx;
+  if (m) {
     m.waitState = undefined;
-    if (m.status === 'waiting') m.status = 'queued';
+    if (m.status === 'waiting') {
+      m.status = 'queued';
+      m.activity = phrase('act.queued');
+    }
   }
 }
 
+export function handleWaitFailed(ctx: ReduceContext): void {
+  const { d, id, m, say } = ctx;
+  const failedBy = strList(d.failedBy);
+  if (m) {
+    const old = d.retired === true ? m.waitState : undefined;
+    // Suspended dependencies are recovery metadata, not active scheduling edges.
+    const pending = d.suspended === true ? [] : Array.isArray(d.pending)
+      ? strList(d.pending) : old?.waitingFor.filter(id => !failedBy.includes(id)) ?? [];
+    const targets = Array.isArray(d.targets) ? strList(d.targets) : old?.waitTargets.filter(id => !failedBy.includes(id)) ?? [];
+    m.waitState = pending.length ? waitProgress(pending, targets, d.mode ?? old?.mode) : undefined;
+    if (m.status === 'waiting' || m.status === 'idle' || m.status === 'queued') {
+      m.status = pending.length ? 'waiting' : 'queued';
+      m.activity = pending.length ? phrase('act.waitN', { n: pending.length }) : phrase('act.queued');
+    }
+  }
+  say('warn', phrase('evt.waitFailed', { members: failedBy.join(', ') }), { from: id, subjectId: id });
+}
+
 export function handleMinionRetire(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, d, id, m, say } = ctx;
   if (m) {
     m.status = 'retired';
+    m.retryable = false;
+    m.pendingMail = 0;
     m.standby = false;
     m.activity = undefined;
     m.queuePosition = undefined;
@@ -176,10 +197,9 @@ export function handleMinionRetire(ctx: ReduceContext): void {
       const ws = waiter.waitState;
       if (!ws || !ws.waitingFor.includes(id)) continue;
       ws.waitingFor = ws.waitingFor.filter(x => x !== id);
-      if (!ws.waitReported.includes(id)) ws.waitReported = [...ws.waitReported, id];
-      if (ws.waitingFor.length > 0 && ws.mode !== 'any') {
-        waiter.activity = phrase(waiter.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: ws.waitingFor.length });
-      }
+      ws.waitTargets = ws.waitTargets.filter(x => x !== id);
+      if (!ws.waitingFor.length) waiter.waitState = undefined;
+      else waiter.activity = phrase('act.waitN', { n: ws.waitingFor.length });
     }
   }
   const actor = typeof d.actorId === 'string' ? d.actorId : undefined;
@@ -190,9 +210,10 @@ export function handleMinionRetire(ctx: ReduceContext): void {
 }
 
 export function handleMinionWake(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, relEnd, m } = ctx;
   if (m) {
     m.status = 'running';
+    m.retryable = false;
     m.pendingMail = 0;
     m.standby = false;
     m.stepBack = false;
@@ -209,14 +230,14 @@ export function handleMinionWake(ctx: ReduceContext): void {
 }
 
 export function handleRunnerYield(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m && d.reason === 'stepped_back') {
+  const { d, m } = ctx;
+  if (m && d.reason === 'stepped_back') {
     m.stepBack = true;
   }
 }
 
 export function handleMinionSleep(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, e, relEnd, d, m } = ctx;
   // Only the sleep event closes a wake; abnormal endings use minion.wake.end. Accept legacy sleep records without metadata.
   if (d.normal === false || (d.wakeId !== undefined && (typeof d.wakeId !== 'number' || !Number.isInteger(d.wakeId)))) return;
   if (m) {
@@ -227,20 +248,10 @@ export function handleMinionSleep(ctx: ReduceContext): void {
     m.liveText = undefined;
     m.liveTool = undefined;
     m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: d.wakeId === undefined ? 'wake' : `wake ${d.wakeId} sleep` });
-    if (m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
-      m.status = m.requests > 0 && m.id !== rootId(v) && !m.stepBack ? 'done' : 'idle';
-      m.activity = m.stepBack ? phrase('act.helmIdle') : undefined;
-    }
-    if (m.status === 'idle' || m.status === 'done') {
-      for (const waiter of Object.values(v.members)) {
-        const ws = waiter.waitState;
-        if (!ws || !ws.waitingFor.includes(m.id)) continue;
-        ws.waitingFor = ws.waitingFor.filter(x => x !== m.id);
-        if (!ws.waitReported.includes(m.id)) ws.waitReported = [...ws.waitReported, m.id];
-        if (ws.waitingFor.length > 0 && ws.mode !== 'any') {
-          waiter.activity = phrase(waiter.id === rootId(v) ? 'act.helmWait' : 'act.waitN', { n: ws.waitingFor.length });
-        }
-      }
+    applyMemberState(m, d);
+    if (!d.status && m.status !== 'failed' && m.status !== 'waiting' && m.status !== 'retired') {
+      m.status = m.pendingMail > 0 ? 'queued' : 'idle';
+      m.activity = undefined;
     }
   }
 }
@@ -255,7 +266,7 @@ export function handleMinionStopped(ctx: ReduceContext): void {
     m.liveText = undefined;
     m.liveTool = undefined;
     m.activity = undefined;
-    m.waitState = undefined;
+    applyMemberState(m, d);
     delete v.activeWakes[m.id];
     for (const [key, ownerId] of Object.entries(v.activeRequests)) {
       if (ownerId === m.id || key === m.id || key.startsWith(`${m.id}:`)) {
@@ -288,7 +299,10 @@ export function handleMinionWakeEnd(ctx: ReduceContext): void {
   m.liveThink = undefined;
   m.liveText = undefined;
   m.liveTool = undefined;
-  m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: `wake ${d.wakeId} ${reason}`, failed: true });
+  m.spans.push({ kind: 'wake', startMs, endMs: relEnd, label: `wake ${d.wakeId} ${reason}`, failed: reason === 'failed' });
+  if (reason === 'stepped_back') m.stepBack = true;
+  applyMemberState(m, d);
+  if (d.status) return;
   if (reason === 'failed') {
     m.status = 'failed';
     m.activity = phrase('act.failed');
@@ -299,7 +313,7 @@ export function handleMinionWakeEnd(ctx: ReduceContext): void {
 }
 
 export function handleMinionError(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, d, id, m, push } = ctx;
   if (m) {
     m.status = 'failed';
     m.queuePosition = undefined;
@@ -314,7 +328,7 @@ export function handleMinionError(ctx: ReduceContext): void {
 }
 
 export function handleUserQuestion(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, at, d, id, m, push } = ctx;
   v.status = 'waiting';
   const interrupted = strList(d.interrupted);
   if (m) {
@@ -325,76 +339,79 @@ export function handleUserQuestion(ctx: ReduceContext): void {
   const mergedQuestion = typeof d.mergedQuestion === 'string' && d.mergedQuestion.trim()
     ? d.mergedQuestion.trim()
     : singleQuestion;
-  v.question = { actorId: v.question?.actorId ?? id, text: mergedQuestion, at, interrupted };
+  const actorIds = [...(v.question?.actorIds ?? [])];
+  if (id && !actorIds.includes(id)) actorIds.push(id);
+  v.question = { actorId: actorIds[0], actorIds, text: mergedQuestion, at, interrupted };
   push('ask', singleQuestion || mergedQuestion, { from: id });
 }
 
 export function handleUserResume(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.status = 'running';
-  const prevAsker = v.question?.actorId ?? id;
+  const { v, d, id, push } = ctx;
+  v.status = 'running';
+  v.deadlockWakeups = 0;
+  const prevAsker = id ?? v.question?.actorId;
+  const recipients = strList(d.recipients ?? v.question?.actorIds);
   v.question = undefined;
-  if (prevAsker && v.members[prevAsker]?.status === 'waiting') {
-    v.members[prevAsker]!.status = 'queued';
-    v.members[prevAsker]!.activity = undefined;
+  if (!recipients.length && prevAsker) recipients.push(prevAsker);
+  for (const recipient of recipients) {
+    const member = v.members[recipient];
+    if (member?.status === 'waiting' && !member.waitState) {
+      member.status = 'queued';
+      member.activity = phrase('act.queued');
+    }
   }
   const resumeAttachments = parseAttachments(d.attachments);
   if ((typeof d.answer === 'string' && d.answer.trim()) || resumeAttachments.length) {
     const ans = typeof d.answer === 'string' ? d.answer.trim() : '';
-    const lastUser = [...v.items].reverse().find(it => it.kind === 'user');
-    if (!lastUser || lastUser.text !== ans) {
+    const lastUser = v.items.findLast(it => it.kind === 'user');
+    if (!lastUser || lastUser.text !== ans || (lastUser.to && !recipients.includes(lastUser.to)) || !sameAttachments(lastUser.attachments, resumeAttachments)) {
       push('user', ans, {
         from: 'user',
         to: prevAsker,
         ...(resumeAttachments.length ? { attachments: resumeAttachments } : {}),
       });
-    } else if (resumeAttachments.length && !lastUser.attachments?.length) {
-      lastUser.attachments = resumeAttachments;
     }
   }
 }
 
 export function handleUserMessage(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, d, id, push } = ctx;
   const content = str(d.content);
   const attachments = parseAttachments(d.attachments);
-  if (content || attachments.length) {
-    v.deliveryActorId = id;
-    if (content) v.deliveryOutput = content;
-    push('deliver', content, {
-      from: id,
-      ...(attachments.length ? { attachments } : {}),
-    });
+  if (!content && !attachments.length) return;
+  const from = id ?? (typeof d.from === 'string' ? d.from : undefined);
+  const messageId = typeof d.messageId === 'string' && d.messageId || undefined;
+  const last = messageId ? v.items.findLast(it => it.messageId === messageId) : v.items.at(-1);
+  if (last?.kind === 'msg' && last.to === 'user' && (messageId || (last.from === from && last.text === content))) {
+    if (attachments.length && !last.attachments?.length) last.attachments = attachments;
+    return;
   }
+  push('msg', content, { from, messageId, to: 'user', ...(attachments.length ? { attachments } : {}) });
 }
 
-export function handleRuntimeComplete(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+export function handleRuntimeComplete({ v }: ReduceContext): void {
   v.status = 'completed';
   v.question = undefined;
-  v.deliveryActorId = id;
-  v.deliveryOutput = str(d.output);
   v.activeRequests = {};
-  for (const mm of Object.values(v.members)) {
-    if (mm.status === 'running' || mm.status === 'queued') {
-      mm.status = mm.requests > 0 ? 'done' : 'idle';
-      mm.activity = undefined;
+  for (const member of Object.values(v.members)) {
+    if (member.status === 'running' || member.status === 'queued') {
+      member.status = 'idle';
+      member.activity = undefined;
     }
-  }
-  if (m) m.status = 'done';
-  if (!v.items.some(it => it.kind === 'deliver' && it.from === id && it.text === v.deliveryOutput)) {
-    push('deliver', v.deliveryOutput, { from: id });
   }
 }
 
 export function handleRuntimeResume(ctx: ReduceContext): void {
-  const { v, d, id } = ctx;
+  const { v, d } = ctx;
   v.status = 'running';
   v.stopReason = undefined;
-  const targetId = typeof d.retryTarget === 'string' ? d.retryTarget : id;
+  // Ordinary continuation may resume only other pending actors. It sends
+  // mailbox events for newly enqueued work; only retry has a guaranteed target.
+  const targetId = typeof d.retryTarget === 'string' ? d.retryTarget : undefined;
   const target = targetId ? v.members[targetId] : undefined;
-  if (target && target.status !== 'retired') {
+  if (target && target.status !== 'retired' && !target.waitState?.waitingFor.length) {
     target.status = 'queued';
+    target.retryable = false;
     target.queuePosition = undefined;
     target.activity = undefined;
     target.waitState = undefined;
@@ -403,9 +420,10 @@ export function handleRuntimeResume(ctx: ReduceContext): void {
 }
 
 export function handleRuntimeStop(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
+  const { v, d, say } = ctx;
   v.status = 'stopped';
-  v.stopReason = str(d.reason);
+  v.stopReason = ctx.e.type === 'runtime.persistence_error' ? `persistence error: ${str(d.error)}` : str(d.reason);
+  v.question = undefined;
   v.activeRequests = {};
   for (const mm of Object.values(v.members)) {
     if (mm.status === 'running' || mm.status === 'queued' || mm.status === 'retry') {
@@ -413,7 +431,7 @@ export function handleRuntimeStop(ctx: ReduceContext): void {
       mm.liveThink = undefined;
       mm.liveText = undefined;
       mm.liveTool = undefined;
-      mm.status = mm.requests > 0 && mm.id !== rootId(v) && !mm.stepBack ? 'done' : 'idle';
+      mm.status = 'idle';
       mm.activity = undefined;
     }
   }
@@ -423,8 +441,8 @@ export function handleRuntimeStop(ctx: ReduceContext): void {
 }
 
 export function handleRuntimeDeadlock(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-  const reason = d.reason === 'wait_cycle' || d.reason === 'stalled' ? d.reason : 'no_delivery';
+  const { v, d, say } = ctx;
+  const reason = d.reason;
   if (reason === 'wait_cycle') {
     say('err', phrase('evt.waitCycle', { detail: str(d.detail) }));
     return;
@@ -434,12 +452,12 @@ export function handleRuntimeDeadlock(ctx: ReduceContext): void {
     return;
   }
   v.deadlockWakeups = Number(d.wakeup ?? v.deadlockWakeups + 1);
-  say('warn', phrase('evt.noDelivery', { '@who': rootId(v) ?? '?', n: v.deadlockWakeups }));
+  say('warn', phrase(reason === 'unresolved' ? 'evt.unresolved' : 'evt.noDelivery', { '@who': rootId(v) ?? '?', n: v.deadlockWakeups }));
 }
 
 export function handleBudgetWarning(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-v.budget.warned = true;
+  const { v, d, say } = ctx;
+  v.budget.warned = true;
   if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
   if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
   if (typeof d.used === 'number') v.budget.used = d.used;
@@ -447,24 +465,24 @@ v.budget.warned = true;
 }
 
 export function handleBudgetTokens(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
+  const { v, d } = ctx;
+  if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
   if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
   if (typeof d.used === 'number') v.budget.used = d.used;
   v.budget.exhausted = d.exhausted === true || (Boolean(v.budget.max && v.budget.max > 0) && v.budget.used >= v.budget.max!);
 }
 
 export function handleSnapshotCreated(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (typeof d.snapshotId === 'string' && !v.snapshots.includes(d.snapshotId)) {
+  const { v, d, id, say } = ctx;
+  if (typeof d.snapshotId === 'string' && !v.snapshots.includes(d.snapshotId)) {
     v.snapshots.push(d.snapshotId);
   }
   say('sys', phrase('evt.snapshot', { id: str(d.snapshotId) }), { from: id });
 }
 
 export function handleSnapshotRestored(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-say('warn', phrase('evt.restore', { id: str(d.snapshotId) }), { from: id });
+  const { d, id, say } = ctx;
+  say('warn', phrase('evt.restore', { id: str(d.snapshotId) }), { from: id });
 }
 
 export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
@@ -475,6 +493,7 @@ export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'minion.configured': handleMinionConfigure,
   'minion.wait': handleMinionWait,
   'wait.settled': handleWaitSettled,
+  'wait.failed': handleWaitFailed,
   'minion.retire': handleMinionRetire,
   'minion.wake': handleMinionWake,
   'runner.yield': handleRunnerYield,
@@ -487,6 +506,7 @@ export const lifecycleHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'user.message': handleUserMessage,
   'runtime.complete': handleRuntimeComplete,
   'runtime.stop': handleRuntimeStop,
+  'runtime.persistence_error': handleRuntimeStop,
   'runtime.deadlock': handleRuntimeDeadlock,
   'budget.warning': handleBudgetWarning,
   'budget.tokens': handleBudgetTokens,

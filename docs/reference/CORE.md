@@ -1,21 +1,26 @@
 # Core Runtime 参考
 
-纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。实现：[`src/core/runtime/index.ts`](../../src/core/runtime/index.ts)（纯调度主循环与公共 Facade，内部拆为 `context` / `actor` / `team-ops` / `executor` / `wait-coordinator` / `member-controls` / `failure-routing` / `budget-routing` / `limits` / `gates` / `spec` / `waiting` / `hydrate` / `snapshot` / `wait-graph` / `team-summary` / `notices` 共 17 个零外部依赖子模块）、[`src/core/capability/index.ts`](../../src/core/capability/index.ts)、[`src/core/mailbox/index.ts`](../../src/core/mailbox/index.ts)，端口与类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
+纯内存核心调度层（无模型 SDK、文件系统、子进程或 Git 导入）。入口：[`Runtime`](../../src/core/runtime/index.ts)、[`CapabilityRegistry`](../../src/core/capability/index.ts)、[`Mailboxes`](../../src/core/mailbox/index.ts)。端口与类型见 [`src/core/types/index.ts`](../../src/core/types/index.ts)。
 
 ---
 
 ## 1. 核心机制
 
-- **统一成员模型**：所有成员均为同一种 `Minion` 实体（状态：`idle`/`queued`/`running`/`waiting`/`failed`/`retired`），不按名称赋予特权。
-- **成员快照**：`list()` 与 `get(id)` 默认返回含历史的独立副本。组织工具查询传 `{ includeHistory: false }`，跳过历史与压缩状态的深拷贝（`history` 为空数组，不含 `compact`），不改变运行与持久化数据。
-- **`Runtime` 生命周期**：
+- **统一成员模型**：所有成员均为同一种 `Minion` 实体（状态：`idle`/`queued`/`running`/`waiting`/`failed`/`retired`），不按名称赋予特权。成员等待依赖与运行整体等待用户答复（`phase: 'waiting'`）是两种不同的等待。
+- **宿主与能力端口**：宿主 `list()` / `get(id)` 默认返回含历史的独立副本，`{ includeHistory: false }` 跳过历史与压缩状态。能力通过[绑定本轮调用者的端口](../../src/core/runtime/capability-port.ts)操作，不能代其他成员调用或使用宿主 `sendFromUser`；成员查询只返回元数据（`history: []`，无 `compact`），原始 `lastError` 只对本人和直属管理者可见。
+- **`Runtime` 生命周期**：成员表、邮箱和恢复状态不属于调用方接口。
   - `start(spec, options?)`：仅可调一次；验证 `spec`（含可选 `validModels`）、展开 `bundle:<name>`、创建 `root`（`parentId: null`）、连通 `"user"` 并投递 `initialMessage`（或默认开场消息；`options.attachments` 可附带惰性 `AttachmentRef[]` 元数据信封，绝不存储或传输 base64）。
-  - `run()`：single-flight 驱动循环；仅在邮箱有消息时按 `maxConcurrent` 并发唤醒成员，同成员绝不重入，无消息即 `idle`。
+  - `run()`：single-flight 驱动循环；调度有待处理消息或 `forceWake` 标记的成员，同一成员不重入；等待未结算时普通来信只排队。
   - `sendFromUser(content, target?, attachments?)`：运行中非打断注入 `user` 消息，`target` 可为单个成员（默认 `root`，返回 `Message`）或非空成员数组（返回 `Message[]`）。先校验全部收件人、按解析后的 ID 保序去重，再分别投递、复制附件引用，幂等建立 `"user"` 回信联系（不授工具权）。
-  - `resume(content, attachments?)` / `askUser(actorId, question)`：程序级提问暂停（`phase: 'waiting'`），`resume` 将答复（及可选附件引用）投递给原提问方；支持多成员并发提问合并。
-  - `complete(actorId, output)` / `stop(reason?)`：程序级完成或合作式 `AbortSignal` 停止。
-  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含等待目标/wake ID、历史兼容字段 `lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion` 与消息 `attachments` 引用），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写（`options.attachments` 支持附带图片引用）；`options.targetId` 或互斥的 `options.targetIds` 可定向单人或多人，校验和去重同上；一次续跑只发一对 `runtime.start` / `runtime.resume`（首位收件人），每人一条 `mailbox.send`。`options.onlyTarget: true` 挂起目标集合外有残留队列的成员；`waiting` 仅接受非定向答复。需在投递后立即应答的宿主用 `beginContinuation(input?, options?)`，提交失败直接拒绝，成功后通过返回的 `completion` 等待轮次结果。
-  - **单成员精细控制**：`stopMinion(targetRef, reason?)` 仅合作式中止指定存活成员（置 `pausedByUser`/`suspended`，发 `minion.stopped`，不打断队友与全局运行）；`retryMinion(targetRef)` 对失败/暂停/截断成员清理损坏尾部并零污染原地重试（不向历史注入伪造用户消息，终态会话仅唤醒该成员）；`compactMinion(targetRef, { resumeAfter? })` 立即压缩空闲成员或标记运行中成员在下一步压缩（可选压缩后无缝续跑）；stop、retire 和历史 reset 会取消正在进行的压缩，revision guard 丢弃过期结果，且不会恢复已退休、重置或暂停的成员。
+  - `askUser(actorId, question)`（须 `org.ask_user`）暂停运行等待用户答复，支持多成员并发提问合并。`resume(content, attachments?)` 将答复投递给原提问方；`beginResume(content, attachments?, resumedFrom?)` 返回含 `completion` 的受理结果。受理前校验剩余预算，无附件时拒绝空白答复。直接调用 `beginResume` 成功时发 `user.resume`，传入非空 `resumedFrom` 时还会先发 `runtime.resume`。
+  - `complete(actorId, output)`（须 `org.complete`）程序级完成，`stop(reason?)` 通过 `AbortSignal` 合作式停止；两者均不是成员正常 `sleep`。
+  - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复组织，支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写。需立即确认受理的宿主使用 `beginContinuation`，提交失败直接拒绝，受理后通过返回的 `completion` 等待结果。
+    - 新指令（含仅传 `options.attachments` 的图片指令）清空本轮 `userMessages` 与输出预览。默认投递给根成员，`targetId` 或互斥的 `targetIds` 可定向单人或多人，校验和去重同 `sendFromUser`。首位收件人对应一对 `runtime.start` / `runtime.resume`，每人一条 `mailbox.send`。
+    - 显式指定收件人且 `onlyTarget: true` 时，挂起指定集合外有残留队列或 `forceWake` 的成员。`waiting` 仅接受非定向答复，`beginContinuation` 发 `runtime.resume` 后转交 `beginResume`，不是新指令。`completed` 续写重置本轮用量、wake 计数（`turns`）和验收门禁；其余续跑保留已用预算，先校验 `maxTokens`、`maxTurns` 与 `warnTokens` 再应用。
+  - **[单成员控制](../../src/core/runtime/member-controls.ts)**：
+    - `stopMinion(targetRef, reason?)` 只合作式暂停指定成员，发 `minion.stopped`，不清除等待进度。系统控制信不越过用户暂停。
+    - `retryMinion(targetRef)` 对可重试的成员清理损坏尾部并请求原地唤醒（`forceWake`），不注入伪造用户消息；等待用户答复、依赖未满足、正在执行或压缩、预算耗尽时拒绝。`beginRetryMinion(targetRef)` 将受理与完成分开，先返回 `{ minionId, completion }`。从 `stopped` 或 `completed` 重试时保留已有等待者；前者沿用本轮 `output` 和 `userMessages`，后者清空这两项。
+    - `compactMinion(targetRef, { resumeAfter? })` 用法见 [Compact](../design/COMPACT.md)；停止、退役和重置历史会取消正在进行的压缩，`revision` 校验防止过期结果覆盖新状态。
   - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
 
 ---
@@ -23,10 +28,14 @@
 ## 2. 授权、邮箱与等待拓扑
 
 - **授权校验（`CapabilityRegistry`）**：`spawn`/`spawnTeam`/`configure` 要求操作方持有对应能力，且授予的每项能力都必须自身持有并 `delegable: true`；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；`connect` 须管理至少一端（连接 `"user"` 须自身已连通 `"user"`）。
-- **`"user"` 联系端点与交付边界**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护 FIFO 队列与双向联系（`Message.attachments?: AttachmentRef[]` 在用户与队友间统一传递纯元数据惰性引用，收件模型按需调用 `read(uri)` 查看像素；外部 IO 统一通过 `AttachmentResolver` 端口倒置注入，`src/core/` 保持零外部依赖）。成员向 `"user"` 发 `send` 会发出 `user.message` 并记录 `lastUserResponder`（不打断活跃队友）。消息送达或 assistant 普通文本都不是 wake 完成或团队交付的证据；仅显式正常 `sleep` wake 完成事件可结算等待或支持运行完成，失败/停止不能伪装成正常完成。
-- **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 立即休眠。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。
-- **显式 wake / wait 结算**：每次 wake 有递增 `wakeId`。正常显式 sleep 发出 `minion.sleep`（`normal: true`, `wakeId`），结束 wake 并可满足等待；失败、停止或其他非 sleep 结束发出 `minion.wake.end`（`normal: false`, `wakeId`, `reason`），不能伪装为 sleep。wait 建立时捕获目标 wake ID；目标对应 wake 正常 sleep 后才按 `all`/`any` 结算。等待结算不读取 assistant 普通文本或 `lastReplies` 作为回执；`lastReplies` 仅为兼容恢复状态保留。waiting 成员收到普通 mailbox 消息时只入队，不直接完成 wait；running 成员也不重入，消息待安全边界处理。失败时 manager 收到例外控制通知；失败本身不算正常 sleep。`configure` 仅传 `waitMode` 保留已有等待进度，重设 `waitFor` 时按当前实现重新计算目标。
-- **验收门禁（`AcceptanceGate`）**：`setGate` 允许 `root`、持有 `"user"` 联系权与可转授 `send` 的主管（以及兼容的 `delegable` `org.complete` 管理者）设置/清除门禁，各拥有者规则合并叠加（子管理者传 `null` 仅清自身规则）。当前运行时在写文件时强制执行 `protectedPaths`（见 [WORKSPACE_SNAPSHOTS.md](WORKSPACE_SNAPSHOTS.md)）；`Runtime.complete` 本身不再运行 `requiredFiles`/`forbiddenPatterns`/`command` 检查。
+- **`"user"` 联系端点**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护双向联系。普通消息按 FIFO 入箱；`Message.attachments?: AttachmentRef[]` 只传元数据引用，收件模型按需调用 `read(uri)` 查看像素，外部 IO 经 `AttachmentResolver` 注入。向 `"user"` 发 `send` 会发出 `mailbox.send(to: 'user')` 与兼容的 `user.message`，不打断队友或结束发送者的 wake。宿主 `getUserMessages()` 返回本轮发给用户的消息副本。输出预览取最近一次显式发给用户的内容，不据此认定团队已完成。
+- **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 建队后立即让出（不结算正常 `sleep`）。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。
+- **[wake 生命周期](../../src/core/runtime/executor.ts)**：每个成员的 `wakeId` 递增。`running` 期间的来信不抢断请求或工具，Runner 在下一次请求前通过 `drainMessages` 纳入。经授权的显式 `sleep()` 正常结束本轮，发 `minion.sleep`（`normal: true`, `wakeId`）；其余结束发 `minion.wake.end`（`normal: false`, `wakeId`, `reason`）。普通模型文本只保留为成员历史，不自动发送或拼入等待摘要。
+- **[等待进度](../../src/core/runtime/wait.ts)**：`wait` 建边时针对有工作的目标记录预期 wake ID；已失败或有未完成工作的目标不能按空闲处理。若条件已满足（例如 `any` 有空闲目标），返回 `waiting: false`，不让出本轮。实际进入等待后，用户与队友来信都只排队。每个目标以 `lastSleepWakeId >= waitWakeIds[id]` 结算一次；`all` 要求全部满足，`any` 只需一个。即使目标紧接着再次排队或运行，也不会撤销之前的结算。`configure` 仅改 `waitMode` 时保留活跃等待进度；切为 `any` 时，已有目标在本次等待内正常 sleep 即可结算，不把建边时空闲的目标当作新的 sleep 凭证。重设 `waitFor` 则重新建边。
+- **等待进度通知**：活跃 `all` 等待部分完成时，`minion.wait` 更新 `pending` 并保留完整 `targets`；条件满足后发 `wait.settled`，系统信只说明完成状态，不传递成员的普通回复。
+- **故障与等待**：成员失败时，若直属管理者正直接或间接等待它，系统通知会中断该等待；先失败再建边也会检查。其他下游继续等待。被中断的等待转存 `suspendedWait`，不阻塞管理者处理故障，仍按原凭证记录进度并自动结算。显式 `wait` 或重新配置 `waitFor` 可替换该记录；用户暂停期间控制信只入队。
+- **裁撤与等待**：裁撤不会撤销先前已完成的凭证。裁撤未完成目标时移除对应边并发 `wait.failed`，不伪造正常完成；剩余依赖继续有效。若 `any` 失去最后的独立出口形成封闭环，则挂起该等待并发控制信。
+- **验收门禁（`AcceptanceGate`）**：`setGate` 要求 `spawn` 能力，且调用者须为 `root` 或同时持有 `"user"` 联系权与可转授 `send` 的主管。各拥有者规则合并叠加，传 `null` 仅清自身规则。`write` / `edit` 强制执行 `protectedPaths`（见 [WORKSPACE_SNAPSHOTS.md](WORKSPACE_SNAPSHOTS.md)）；`Runtime.complete` 本身不再运行 `requiredFiles`/`forbiddenPatterns`/`command` 检查。
 
 ---
 
@@ -35,18 +44,22 @@
 | `RuntimeLimits` | 默认值 | 说明 |
 | :--- | ---: | :--- |
 | `maxMinions` | `0` | `> 0` 时限制 lifetime 创建总数（含 `root`，退役不退额度） |
-| `maxConcurrent` | `5` | 同时执行的最大 wake 数（须 `>= 1`） |
+| `maxConcurrent` | `5` | 控制并发（须 `>= 1`）。`concurrencyScope` 默认 `wake`，限制同时执行的 wake 数；CLI 会话使用 `request`，由适配器限制并发请求 |
 | `maxTurns` | `0` | `> 0` 时限制总 wake 次数 |
 | `maxTokens` | `0` | `> 0` 时全局 KV 加权预算上限（软边界：做完当前步骤后停止） |
-| `warnTokens` | `0`（设 `maxTokens` 时默认 `80%`） | 首次达到时向活跃/等待负责人发预警（若 `root` 已放权休眠则不误唤醒 `root`），并开启尾部剩额提示 |
-| `maxDeadlockWakeups` | `1` | 全员 `idle` 且未完成时额外唤醒 `root` 次数；`runtime.deadlock.data.reason` 区分 `no_delivery` 与最终 `stalled`（带最多 20 名活跃/失败成员摘要） |
+| `warnTokens` | `0`（设 `maxTokens` 时默认 `80%`） | 首次达到时发 `budget.warning`；仍在运行且未耗尽时向活跃或等待中的成员投递预算提醒，不唤醒空闲或暂停成员 |
+| `maxDeadlockWakeups` | `1` | 无可调度工作但尚未自然收敛时，尝试向 `root` 投递恢复提示的次数 |
 
 - **KV 加权**：预算将云端命中 `cachedInputTokens` 按 `0.2x` 折算，未缓存输入与输出按 `1.0x`；账本 `usage.totalTokens` 保持原始精确值。
 - **Handle-First AI 标识与活成员唯一约束**：内部主键（账本、`state.json`、`RunView`）保持不可变 `minion-N`；面向模型的提示词、收件箱消息头（`[From: <handle>]`）、`[Runtime status]` 队友列表、`wait` 结算、`[Files touched by <handle>]` 与 CAS 冲突统一使用唯一句柄 `<handle>`（活成员名在 `spawn`/`spawn_team`/`configure` 强制唯一，禁止 `"user"`/`"system"`，`retired` 后释放；输入侧向下兼容 `minion-N` 与旧参数名）。
 - **三层错误分流（`RunnerResult.errorKind`）**：
-  - `global_config`（`auth`/`quota`）：无备用模型 alias 时系统级熔断直达用户，禁止多成员向 manager 轰炸重复邮件；有备用 alias 时按 `(managerId, model, errorKind)` 去重。
-  - `transient_infra`（`rate_limit`/`timeout`/`stream_idle`/`connection`/`upstream`）：按 `(managerId, model, errorKind)` 合并去重并裁剪原始 HTTP/堆栈噪声。
+  - `global_config`（`auth`/`quota`）：非根成员失败时通知直属管理者；有备用 alias 时列出备选模型，无备用时保留通知并停止运行。
+  - `transient_infra`（`rate_limit`/`timeout`/`stream_idle`/`connection`/`upstream`）：裁剪原始 HTTP/堆栈噪声，按失败成员和 wake 通知，不跨成员合并同模型的故障。
   - `task_blocked`（`stalled`/`error_loop`/`context_length`/4xx）：定向精简上报直属 manager 并附 `Files touched`。`rosterText` 与 `members` 不向无关成员泄露其他暂停成员的原始 `lastError`。
-- **失败与回退**：Runner 返回 `error` 或 `yieldReason: 'stalled' | 'error_loop'` 时提交部分历史、置 `failed` 并按上述三层分流处理（`root` 失败停止运行）。Runner 抛错则退回消息至队首（最多 3 次，超限记 `dead_letter`）。`resetHistory` 递增 `revision`、清历史与邮箱并投递短 `lesson`，抵挡旧结果写回。`retire(..., { recursive: true })` 递归裁撤整棵子树并返回未投递/进行中消息。
-- **停滞诊断**：保留兼容的 `runtime.deadlock` 事件名，但 `data.reason` 明确区分 `wait_cycle`（等待图校验拒绝闭环）、`no_delivery`（成员已停下但尚未向用户交付）和 `stalled`（恢复唤醒后仍无进展）。
-- **持久化与事件**：`persistState` 按状态变更顺序写入完整恢复快照（含 `nextId`、`nextMessage`、`mailboxes`、`claimedMessages`、兼容用 `lastReplies`、wake sequence / wait wake IDs、`budget` 等），持久化异常触发 `runtime.persistence_error` 并停止。领取邮箱及 `drainMessages` 后，未被 history checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩历史不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首；原 `running` 成员即使已 checkpoint，也会收到续跑唤醒，避免被等待者误认完工。恢复兼容无此字段的旧快照，但无法找回旧快照中已丢失的消息；外部副作用仍可能在崩溃后重做，不保证 exactly-once。`resetHistory` 会丢弃旧的未确认消息。全量事件字段见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)。
+- **失败与回退**：Runner 返回 `error` 或非根成员 `yieldReason: 'stalled' | 'error_loop'` 时提交部分历史、置 `failed` 并按上述三层分流处理（`root` 失败停止运行）。Runner 抛错或返回 `error` 时，只有已写入 checkpoint 或显式返回历史中的来信被确认。对未确认的来信（含根成员），按消息 ID 计数，前两次退到队首，第 3 次记 `mailbox.dead_letter`。合作式取消只回队，不消耗失败次数。`resetHistory` 递增 `revision`、清历史与邮箱并投递短 `lesson`，抵挡旧结果写回。`retire(..., { recursive: true })` 递归裁撤整棵子树并返回未投递/进行中消息。
+- **自然收敛**：调度器在活跃 wake 和手动压缩结束后，先检查预算与可调度工作。只有本轮至少发过一条显式消息给 `"user"`，且没有未决工作，才自然进入 `completed`。退役及用户主动暂停的成员不计入未决工作；其余成员的失败、尚未结算的等待（含 `suspendedWait`）、限步、停滞或无控制动作的 Runner 返回均不能当作已完成。
+- **停滞诊断**：`runtime.deadlock.data.reason` 区分 `wait_cycle`（建边拒绝封闭环）、`unresolved`（仍有未决工作但无可调度成员）、`no_delivery`（无未决工作但本轮未发信给用户）。后两种情况下尝试向 `root` 投递恢复提示；次数耗尽或 `root` 已退役、暂停或正在等待依赖，发 `stalled` 并停止，不强制穿透等待。
+- **[快照](../../src/core/runtime/snapshot.ts)与[恢复](../../src/core/runtime/hydrate.ts)**：`persistState` 按状态变更顺序写入恢复快照，持久化异常触发 `runtime.persistence_error` 并停止。字段包括：
+  - `mailboxes` 保存待处理消息。领取邮箱及 `drainMessages` 后，未被历史 checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首。`deliveryAttempts` 只保留待处理消息的失败次数，`deadLetters` 持久化裁剪预览。
+  - `wakeState` 保存 wake 序号、最近 sleep 凭证、`lastYieldReason` 与无信唤醒标志 `forceWake`；`waitStates` 保存目标、待满足集合、预期 wake ID、模式及暂停的等待；`pausedMinions` 独立记录用户暂停。`minions[].retryable` 是供界面使用的即时判断，不替代重试时的运行时校验。旧 `lastReplies` 仅迁移可识别的 `yieldReason`，不恢复回复或摘要缓存。
+  - 原 `running` 成员即使已 checkpoint，恢复时也不能被当作已正常完成。全局 `stop` 或 `maxTokens` 中断尚未完成或让出的 wake 时，如无待处理消息，`forceWake` 使该成员（包括非根成员）可在续跑时继续，不重放已确认来信。旧快照中已丢失的消息无法找回；外部副作用可能在崩溃后重做，不保证 exactly-once。`resetHistory` 丢弃旧的未确认消息。全量事件字段见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)。

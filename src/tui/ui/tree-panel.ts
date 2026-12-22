@@ -6,7 +6,7 @@ import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, fmtCacheHitPair, fmtCost, fmtDur, fmtTok, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
+  actorName, fmtCacheHitPair, fmtCost, fmtDur, fmtTok, renderAvatar, renderPhrase, statusMark, statusText, t,
 } from './format.js';
 import type { WordKey } from '../i18n/words.js';
 
@@ -33,7 +33,7 @@ function renderMemberDetail(
   };
 
   const title = isRoot ? `${t(skin, 'role.root')} (${m.name})` : m.name;
-  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(title)}${renderFactMarks(m, v, skin, st)} ${st.dim(`#${m.id}`)}`, width));
+  lines.push(truncateAnsi(` ${renderAvatar(m, v, skin, st)}${st.bold(title)} ${st.dim(`#${m.id}`)}`, width));
   lines.push(st.fg('border', '─'.repeat(width)));
 
   const kids = v.order.filter(id => v.members[id]?.parentId === m.id);
@@ -197,7 +197,6 @@ export function renderTreePanel(
       : ' ';
     const av = renderAvatar(m, v, skin, st);
     const mark = st.status(m.status, statusMark(m, skin, frame));
-    const facts = renderFactMarks(m, v, skin, st);
     const peerMark = !on && connectedSet.has(m.id) ? ` ${st.fg('waiting', g.mail)}` : '';
     const foldCnt = collapsed.has(m.id) && r.node.children.length ? st.dim(` (+${r.node.children.length})`) : '';
     const nameDisplay = isRoot ? `${t(skin, 'role.root')} (${m.name})` : m.name;
@@ -206,7 +205,7 @@ export function renderTreePanel(
     const tokVal = subtreeMode ? subtreeTokens(r.node) : m.usage.total;
     const rightCol = `${st.dim((m.model || '—').slice(0, 8).padEnd(8))} ${st.muted(padLeft(fmtTok(tokVal), 6))} `;
     const leftAvail = Math.max(10, treeW - visWidth(rightCol));
-    const leftPart = padRight(` ${st.dim(r.prefix)}${st.muted(foldGlyph)} ${av}${mark} ${styledName}${facts}${peerMark}${foldCnt}`, leftAvail);
+    const leftPart = padRight(` ${st.dim(r.prefix)}${st.muted(foldGlyph)} ${av}${mark} ${styledName}${peerMark}${foldCnt}`, leftAvail);
     const fullRow = `${leftPart}${rightCol}`;
     treeLines.push(on ? st.selected(fullRow) : fullRow);
   }

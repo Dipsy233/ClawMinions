@@ -1,13 +1,14 @@
-import { clearWait, clip, type Actor } from './actor.js';
+import { clearWait, clip, hasPausedWake, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
-import { clearFailureAlertsForModel, sanitizeHistoryForRetry } from './failure-routing.js';
+import { sanitizeHistoryForRetry } from './failure-routing.js';
 import type { Minion, RuntimeResult, Usage } from '../types/index.js';
 
 /** Freeze all other live actors with queued mail or forceWake so a targeted wake does not wake the whole team. */
-export function suspendOtherQueuedActors(rt: RuntimeContext, targetIds: ReadonlySet<string>): void {
+export function suspendOtherQueuedActors(rt: RuntimeContext, targetIds: ReadonlySet<string>, preserveWaiters = false): void {
   for (const other of rt.actors.values()) {
     const otherId = other.minion.id;
     if (targetIds.has(otherId) || other.minion.status === 'retired' || other.suspended) continue;
+    if (preserveWaiters && (other.waitingFor?.size || other.suspendedWait)) continue;
     if (rt.mail.pending(otherId) > 0 || other.forceWake) {
       other.suspended = true;
       other.pausedByUser = true;
@@ -17,18 +18,29 @@ export function suspendOtherQueuedActors(rt: RuntimeContext, targetIds: Readonly
   }
 }
 
-function isActorRetryable(rt: RuntimeContext, actor: Actor, includeQueuedMail: boolean): boolean {
-  return Boolean(
-    actor.suspended
-    || actor.pausedByUser
-    || actor.minion.status === 'failed'
-    || Boolean(actor.minion.lastError)
-    || (rt.phase === 'stopped' && actor.minion.history.length > 0)
-    || actor.lastYieldReason === 'max_steps'
-    || actor.lastYieldReason === 'stalled'
-    || actor.lastYieldReason === 'error_loop'
-    || (includeQueuedMail && rt.mail.pending(actor.minion.id) > 0),
-  );
+export function inBudget({ limits, turns, tokensExhausted }: Pick<RuntimeContext, 'limits' | 'turns' | 'tokensExhausted'>): boolean {
+  return !tokensExhausted && (limits.maxTurns === 0 || turns < limits.maxTurns);
+}
+
+/** Eligibility for both the retry command and its persisted UI projection. */
+export function isActorRetryable(actor: Actor, phase: string, pendingMail: number): boolean {
+  const { status, lastError, history } = actor.minion;
+  if (phase === 'waiting' || actor.waitingFor?.size || actor.compacting || actor.controller
+    || status === 'running' || status === 'retired' || (status === 'queued' && phase === 'running')) return false;
+  return Boolean(actor.suspended || status === 'failed' || lastError || hasPausedWake(actor)
+    || (phase === 'stopped' && history.length > 0 && (!actor.lastSleepWakeId || actor.lastSleepWakeId !== actor.wakeSequence))
+    || (phase !== 'running' && (pendingMail > 0 || actor.forceWake)));
+}
+
+/** A user pause changes scheduling eligibility, never the pending dependencies. */
+export function pauseMinion(rt: RuntimeContext, actor: Actor, reason: string): void {
+  actor.forceWake = false;
+  actor.suspended = true;
+  actor.pausedByUser = true;
+  actor.minion.status = 'idle';
+  actor.minion.note = clip(`Paused: ${reason}`, 240);
+  const retryable = inBudget(rt) && isActorRetryable(actor, rt.phase, rt.mail.pending(actor.minion.id));
+  rt.emit({ type: 'minion.stopped', minionId: actor.minion.id, data: { reason, retryable } });
 }
 
 /** Stop only one live minion without cancelling teammates or terminating the runtime. */
@@ -49,12 +61,7 @@ export function stopSingleMinion(
     actor.stopReason = reason;
     actor.controller.abort(reason);
   } else {
-    clearWait(actor);
-    actor.suspended = true;
-    actor.pausedByUser = true;
-    actor.minion.status = 'idle';
-    actor.minion.note = clip(`Paused: ${reason}`, 240);
-    rt.emit({ type: 'minion.stopped', minionId: id, data: { reason } });
+    pauseMinion(rt, actor, reason);
     rt.changed();
   }
   return { minionId: id, wasRunning };
@@ -62,7 +69,20 @@ export function stopSingleMinion(
 
 /** Retry a paused/failed/stopped minion in place without injecting any synthetic user message into its history. */
 export async function retrySingleMinion(rt: RuntimeContext, targetRef: string): Promise<RuntimeResult> {
+  return (await beginRetrySingleMinion(rt, targetRef)).completion;
+}
+
+/** Reject invalid requests before changing history, mailbox suspension or run state. */
+export async function beginRetrySingleMinion(
+  rt: RuntimeContext,
+  targetRef: string,
+): Promise<{ minionId: string; completion: Promise<RuntimeResult> }> {
   if (!rt.root) throw new Error('Runtime has not started');
+  const previousDrive = rt.driving;
+  if ((rt.phase === 'stopped' || rt.phase === 'completed') && previousDrive) {
+    await previousDrive;
+    if (rt.driving) throw new Error('Another continuation is already running');
+  }
   const actor = rt.liveActor(targetRef);
   const id = actor.minion.id;
   if (actor.controller || actor.minion.status === 'running' || rt.active.has(id)) {
@@ -71,7 +91,13 @@ export async function retrySingleMinion(rt: RuntimeContext, targetRef: string): 
   if (actor.compacting) {
     throw new Error(`Cannot retry minion "${actor.minion.name}" while it is compacting`);
   }
-  if (!isActorRetryable(rt, actor, true)) {
+  if (rt.phase === 'waiting' || actor.waitingFor?.size) {
+    throw new Error(`Cannot retry minion "${actor.minion.name}" while waiting for a user answer or dependencies`);
+  }
+  if (!inBudget(rt)) {
+    throw new Error('Runtime budget exhausted; raise the budget before retrying');
+  }
+  if (!isActorRetryable(actor, rt.phase, rt.mail.pending(id))) {
     throw new Error(`Minion "${actor.minion.name}" is idle and has no interrupted wake to retry`);
   }
   sanitizeHistoryForRetry(actor);
@@ -80,27 +106,26 @@ export async function retrySingleMinion(rt: RuntimeContext, targetRef: string): 
   actor.stopRequested = false;
   actor.stopReason = undefined;
   delete actor.minion.lastError;
+  delete actor.minion.note;
   actor.lastYieldReason = undefined;
-  clearFailureAlertsForModel(rt.notifiedFailureKeys, actor.minion.model);
-  clearWait(actor);
   actor.forceWake = true;
   actor.minion.status = 'queued';
   if (rt.phase === 'stopped' || rt.phase === 'completed') {
-    if (rt.driving) await rt.driving;
     const previousPhase = rt.phase;
-    suspendOtherQueuedActors(rt, new Set([id]));
+    // A retry must still let existing waiters receive this wake's completion.
+    suspendOtherQueuedActors(rt, new Set([id]), true);
     rt.phase = 'running';
-    rt.output = undefined;
     rt.reason = undefined;
     rt.deadlockWakeups = 0;
-    if (previousPhase === 'completed') rt.userMessages = [];
+    if (previousPhase === 'completed') {
+      rt.output = undefined;
+      rt.userMessages = [];
+    }
     rt.emit({ type: 'runtime.resume', minionId: id, data: { fromStatus: previousPhase, retryTarget: id } });
-    rt.changed();
-    return rt.run();
   }
   rt.changed();
   rt.wakeup?.();
-  return rt.driving ?? rt.run();
+  return { minionId: id, completion: rt.run() };
 }
 
 /** Manually compact a live minion's context (immediately when idle, or before the next model step when running). */
@@ -122,7 +147,7 @@ export async function compactSingleMinion(
   if (actor.compacting) {
     return { minionId: id, applied: false, reason: 'already_compacting' };
   }
-  const wasRetryable = isActorRetryable(rt, actor, false);
+  const wasRetryable = isActorRetryable(actor, rt.phase, 0);
   actor.compacting = true;
   const revision = actor.revision;
   const controller = new AbortController();
@@ -143,37 +168,20 @@ export async function compactSingleMinion(
     if (res.usage) rt.addUsage(id, res.usage);
     interrupted = actor.revision !== revision || actor.minion.status === 'retired' || controller.signal.aborted;
     if (interrupted) res = { ...res, applied: false, reason: 'interrupted' };
-    if (res.applied && res.compact) {
-      actor.minion.compact = structuredClone(res.compact);
-      rt.changed();
-    }
+    if (res.applied && res.compact) actor.minion.compact = structuredClone(res.compact);
   } finally {
     if (actor.compactController === controller) actor.compactController = undefined;
     actor.compacting = false;
     actor.compactDone = undefined;
+    rt.changed();
     finishCompact();
     rt.wakeup?.();
   }
   let resumed = false;
-  if (options?.resumeAfter === true) {
-    if (
-      wasRetryable
-      && !interrupted
-      && actor.revision === revision
-      && !actor.suspended
-      && !actor.pausedByUser
-      && actor.minion.status !== 'retired'
-      && !actor.controller
-      && actor.minion.status !== 'running'
-      && !rt.active.has(id)
-      && isActorRetryable(rt, actor, true)
-    ) {
-      // Prepare retry synchronously so caller/await runtime.run() immediately observes running/queued state;
-      // only report resumed:true if scheduling actually succeeded without synchronous rejection.
-      let rejected = false;
-      void retrySingleMinion(rt, id).catch(() => { rejected = true; });
-      resumed = !rejected && (actor.forceWake === true || actor.minion.status === 'queued' || actor.minion.status === 'running' || rt.active.has(id));
-    }
+  if (options?.resumeAfter && wasRetryable && !interrupted && !actor.suspended && !actor.pausedByUser) {
+    // Wait only for admission; the host can join the same drive via run().
+    const accepted = await beginRetrySingleMinion(rt, id).catch(() => undefined);
+    resumed = Boolean(accepted);
   }
   return {
     minionId: id,
@@ -193,9 +201,6 @@ export function resetMemberHistory(rt: RuntimeContext, actorRef: string, targetI
   target.revision++;
   target.compactController?.abort('history reset');
   clearWait(target);
-  target.lastReply = undefined;
-  target.replyRecipients = undefined;
-  target.lastSentSummary = undefined;
   target.lastYieldReason = undefined;
   target.systemGate = undefined;
   target.minion.history = [];

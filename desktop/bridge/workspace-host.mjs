@@ -1043,7 +1043,7 @@ export function createWorkspaceHost({
     stopMinion: (targetId, reason, runId, targetSpec = {}) =>
       callTarget({ ...targetSpec, runId }, 'stopMinion', { targetId, reason, ...(runId ? { runId } : {}) }).then((r) => r.result),
     retryMinion: (targetId, runId, targetSpec = {}) =>
-      callTarget({ ...targetSpec, runId }, 'retryMinion', { targetId, ...(runId ? { runId } : {}) }),
+      callTarget({ ...targetSpec, runId }, 'retryMinion', { targetId, ...(runId ? { runId } : {}) }).then((r) => r.result),
     compactMinion: (targetId, options = {}, targetSpec = {}) =>
       callTarget({ ...targetSpec, runId: options.runId }, 'compactMinion', { targetId, ...options }).then((r) => r.result),
     exportRunArchive: (runId, directory, targetSpec = {}) =>

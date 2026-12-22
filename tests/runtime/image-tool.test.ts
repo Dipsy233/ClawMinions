@@ -71,8 +71,9 @@ test('read tool emits lazy image_ref in persisted history and hydrates to image_
     emit: () => {},
   };
 
-  const result = await new LlmRunner(adapter, { attachments: store }).run(context);
+  const result = await new LlmRunner(adapter, { maxSteps: 2, attachments: store }).run(context);
   assert.equal(result.text, 'The image is available.');
+  assert.equal(result.yieldReason, 'max_steps', 'a text-only observation is not sleep');
   assert.equal(requests.length, 2);
 
   // Persisted history MUST store only lazy image_ref (zero base64)!
@@ -253,7 +254,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
         // Delete diagram.png after cache eviction (or test fresh runner store) -> verify wire has hydrated both right now
         return { message: { role: 'assistant', content: 'Inspected both images.', toolCalls: [{ id: 'sleep-worker', name: 'sleep', arguments: '{}' }] } };
       }
-      return { message: { role: 'assistant', content: 'done' } };
+      throw new Error('Unexpected model request after image worker slept');
     },
   };
 
@@ -261,7 +262,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
   const runtime = new Runtime({
     workspace,
     capabilities: [...wsTools, ...orgTools],
-    runner: new LlmRunner(adapter, { attachments: store }),
+    runner: new LlmRunner(adapter, { maxSteps: 8, attachments: store }),
     telemetry: { emit: e => events.push(e), flush: async () => {} },
     persistState: state => { persistedSnapshot = state; },
   });
@@ -279,6 +280,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
   const res = await runtime.run();
   assert.equal(res.status, 'completed');
   assert.equal(res.output, 'Verified!');
+  assert.equal(wirePerActor.get('worker')?.length, 2);
 
   // 1. Lead step 1 saw [Attachments] text with read("<uri>") instruction and ZERO image_url parts
   const leadStep1User = wirePerActor.get('lead')![0]![1]!;
@@ -318,7 +320,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
       capturedWire = req.messages;
       return { message: { role: 'assistant', content: 'handled missing image' } };
     },
-  }, { attachments: uncachedStore });
+  }, { maxSteps: 1, attachments: uncachedStore });
   const fallbackRes = await fallbackRunner.run({
     minion: { id: 'm1', name: 'm1', model: 'm', instructions: 'work', capabilities: [], status: 'running', history: [] },
     history: [
@@ -335,6 +337,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
   });
   assert.equal(fallbackRes.error, undefined);
   assert.equal(fallbackRes.text, 'handled missing image');
+  assert.equal(fallbackRes.yieldReason, 'max_steps');
   const degradedTool = capturedWire.find(m => m.role === 'tool' && m.toolCallId === 'tc1');
   assert.deepEqual(degradedTool?.contentParts, [{ type: 'text', text: '[Unavailable image attachment: diagram.png]' }]);
 });

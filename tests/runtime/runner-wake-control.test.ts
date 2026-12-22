@@ -1,0 +1,249 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import type { ChatMessage, ModelAdapter, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
+import { ConcurrencyModelAdapter, OpenAIAdapter } from '../../src/adapters/llm/index.js';
+
+test('mail received during a real tool call enters the same wake once, in FIFO order after its result', async () => {
+  let start!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { start = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const capabilities = [...createOrgCapabilities(), {
+    name: 'rename', description: 'Run a gated operation', parameters: { type: 'object' },
+    async execute() { start(); await gate; return { result: 'rename-ok' }; },
+  }];
+  const events: RuntimeEvent[] = [];
+  const requests: ChatMessage[][] = [];
+  const runtime = new Runtime({
+    workspace: '.', capabilities, limits: { maxTurns: 3 },
+    telemetry: { emit: e => { events.push(e); } },
+    runner: new LlmRunner({ async complete({ messages }) {
+      requests.push([...messages]);
+      const toolCalls = requests.length === 1
+        ? [{ id: 'op', name: 'rename', arguments: '{}' }]
+        : [{ id: 'reply', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'done' }) },
+           { id: 'end', name: 'sleep', arguments: '{}' }];
+      return { usage, message: { role: 'assistant', content: null, toolCalls } };
+    } }, { maxSteps: 3 }),
+  });
+  const root = await runtime.start({ name: 'worker', instructions: 'work', model: 'm', initialMessage: 'begin',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const peer = await runtime.spawn(root.id, { name: 'peer', instructions: 'assist', model: 'm', start: 'standby', capabilities: [{ name: 'send', delegable: false }] });
+  const completion = runtime.run();
+  await started;
+  try {
+    runtime.send(peer.id, root.id, 'peer-mail');
+    runtime.sendFromUser('user-mail', root.id);
+    assert.equal(runtime.get(root.id).status, 'running');
+    assert.equal(requests.length, 1);
+  } finally { release(); }
+  assert.equal((await completion).status, 'completed');
+  assert.equal(requests.length, 2);
+  assert.equal(events.filter(e => e.type === 'minion.wake').length, 1);
+  const ordered = requests[1]!.flatMap(m => m.content?.match(/rename-ok|peer-mail|user-mail/g) ?? []);
+  assert.deepEqual(ordered, ['rename-ok', 'peer-mail', 'user-mail']);
+});
+
+function fixture() {
+  let sleeping = false;
+  const invoked: string[] = [];
+  const context: RunnerContext = {
+    minion: { id: 'worker', name: 'worker', instructions: 'Do the task', model: 'test', capabilities: [], status: 'running', history: [] },
+    messages: [], history: [], workspace: process.cwd(), signal: new AbortController().signal,
+    capabilities: [{ name: 'sleep', description: 'End this wake normally', parameters: { type: 'object' } }],
+    invoke: async name => { invoked.push(name); sleeping = name === 'sleep'; return { content: 'ok' }; },
+    sleepRequested: () => sleeping,
+    emit: () => {},
+  };
+  return { context, invoked };
+}
+
+const sleepCall = { id: 'end', name: 'sleep', arguments: '{}' };
+const usage = { inputTokens: 9, outputTokens: 1, totalTokens: 10 };
+
+test('sleep and wait at maxTokens, and a successful stepBack, stop the batch before trailing send', async () => {
+  for (const [name, args, reason] of [
+    ['sleep', {}, undefined],
+    ['wait', { members: ['peer'] }, 'waiting_on_peers'],
+    ['spawn', { name: 'peer', model: 'm', instructions: 'work', capabilities: ['sleep'], stepBack: true }, 'stepped_back'],
+  ] as const) {
+    const capabilities = createOrgCapabilities();
+    const events: RuntimeEvent[] = [];
+    const runtime = new Runtime({
+      workspace: '.', capabilities, limits: { maxTokens: name === 'spawn' ? 100 : 10, maxTurns: name === 'spawn' ? 1 : 3, maxConcurrent: 1 }, concurrencyScope: 'wake',
+      telemetry: { emit: event => { events.push(event); } },
+      runner: new LlmRunner({ complete: async () => ({ usage, message: { role: 'assistant', content: null, toolCalls: [
+        { id: 'control', name, arguments: JSON.stringify(args) },
+        { id: 'tail', name: 'send', arguments: '{"to":"user","content":"must not run"}' },
+      ] } }) }, { maxSteps: 1 }),
+    });
+    const root = await runtime.start({ name: 'lead', instructions: 'work', model: 'm',
+      capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+    if (name === 'wait') await runtime.spawn(root.id, { name: 'peer', instructions: 'assist', model: 'm', capabilities: [{ name: 'sleep', delegable: false }] });
+    await runtime.run();
+    assert.equal(events.some(e => e.type === 'user.message'), false, name);
+    assert.equal(events.filter(e => e.type === 'tool.skipped' && e.data?.toolCallId === 'tail').length, 1, name);
+    assert.equal(events.filter(e => e.type === 'minion.sleep').length, name === 'sleep' ? 1 : 0, name);
+    assert.equal(events.find(e => e.type === 'runner.yield')?.data?.reason, reason, name);
+  }
+});
+
+test('real request queue includes user mail received after model.queued in the first dispatch, exactly once', async () => {
+  let release!: () => void, queued!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const pending = new Promise<void>(resolve => { queued = resolve; });
+  const requests: ChatMessage[][] = [];
+  const adapter = new ConcurrencyModelAdapter({ async complete(request) {
+    if (request.model === 'block') {
+      await gate;
+      return { usage, message: { role: 'assistant', content: 'ok' } };
+    }
+    requests.push(request.messages);
+    return { usage, message: { role: 'assistant', content: null, toolCalls: [
+      { id: 'reply', name: 'send', arguments: '{"to":"user","content":"done"}' }, sleepCall,
+    ] } };
+  } }, { maxConcurrent: 1 });
+  const blocker = adapter.complete({ model: 'block', messages: [], capabilities: [] });
+  const capabilities = createOrgCapabilities();
+  const runtime = new Runtime({
+    workspace: '.', capabilities, limits: { maxTurns: 3 },
+    telemetry: { emit: event => { if (event.type === 'model.queued') queued(); } },
+    runner: new LlmRunner(adapter, { maxSteps: 1 }),
+  });
+  const root = await runtime.start({ name: 'worker', instructions: 'work', model: 'm', initialMessage: 'begin',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const completion = runtime.run();
+  await pending;
+  try { runtime.sendFromUser('late-mail', root.id); } finally { release(); }
+  await blocker;
+  assert.equal((await completion).status, 'completed');
+  assert.equal(requests.length, 1);
+  for (const history of [requests[0]!, runtime.get(root.id).history]) {
+    assert.equal(history.filter(m => m.content?.includes('late-mail')).length, 1);
+  }
+});
+
+test('image hydration and queue wait both drain new mail in order; the wire status stays fresh', async () => {
+  const { context } = fixture();
+  context.history = [{ role: 'user', content: 'image', contentParts: [{ type: 'image_ref', ref: {
+    kind: 'workspace', id: 'img', mime: 'image/png', bytes: 1, uri: 'image.png', sha256: '0'.repeat(64),
+  } }] }];
+  const incoming: string[] = [];
+  context.drainMessages = () => incoming.splice(0).map(id => ({ id, content: id, timestamp: 'now', from: 'user', to: 'worker' }));
+  let team = 'old';
+  context.teamSummary = () => team;
+  let intermediate: ChatMessage[] = [], dispatched: ChatMessage[] = [];
+  const result = await new LlmRunner({ async complete(request) {
+    intermediate = request.messages.slice();
+    incoming.push('queued');
+    team = 'new';
+    request.beforeDispatch?.();
+    dispatched = request.messages;
+    return { usage, message: { role: 'assistant', content: null, toolCalls: [sleepCall] } };
+  } }, { maxSteps: 1, attachments: {
+    inspect: async () => undefined,
+    toDataUrl: async () => { incoming.push('hydrated'); return 'data:image/png;base64,AA=='; },
+  } }).run(context);
+  assert.match(intermediate.at(-1)?.content ?? '', /hydrated/);
+  assert.deepEqual(dispatched.flatMap(m => m.source?.id ?? []), ['hydrated', 'queued']);
+  assert.match(dispatched.at(-1)?.content ?? '', /Live teammates: new/);
+  assert.doesNotMatch(JSON.stringify(dispatched), /Live teammates: old/);
+  assert.doesNotMatch(JSON.stringify(result.history), /Runtime status|data:image/);
+});
+
+test('budget reached in queue cancels dispatch without a failed step or token charge', async () => {
+  const { context } = fixture();
+  let exhausted = false;
+  context.yieldRequested = () => exhausted ? 'maxTokens' : undefined;
+  const result = await new LlmRunner({ async complete(request) {
+    exhausted = true;
+    request.beforeDispatch?.();
+    return { usage, message: { role: 'assistant', content: null, toolCalls: [sleepCall] } };
+  } }, { maxSteps: 1 }).run(context);
+  assert.equal(result.yieldReason, 'maxTokens');
+  assert.equal(result.error, undefined);
+  assert.equal(result.usage?.totalTokens, 0);
+});
+
+test('Anthropic thinking continues private prose without assistant prefill or persisting the runtime boundary', async () => {
+  const { context } = fixture();
+  context.messages.push({ id: 'm1', from: 'user', to: 'worker', content: 'begin', timestamp: 'now' });
+  const bodies: { thinking: { type: string }; messages: { role: string; content: unknown }[] }[] = [];
+  context.teamSummary = () => bodies.length ? 'updated' : 'initial';
+  const adapter = new OpenAIAdapter({ test: {
+    model: 'claude-sonnet-4-5', protocol: 'anthropic-messages', stream: false, thinkingLevel: 'low', maxTokens: 4096,
+  } }, { fetch: async (_url, options) => {
+    bodies.push(JSON.parse(String(options?.body)));
+    const first = bodies.length === 1;
+    return Response.json({ role: 'assistant', type: 'message', stop_reason: first ? 'end_turn' : 'tool_use',
+      content: first ? [{ type: 'text', text: 'private' }] : [{ type: 'tool_use', id: 'end', name: 'sleep', input: {} }],
+      usage: { input_tokens: 1, output_tokens: 1 } });
+  } });
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(context);
+  assert.equal(result.sleepRequested, true, result.error);
+  assert.equal(bodies[1]?.thinking.type, 'enabled');
+  assert.deepEqual(bodies[1]?.messages.map(m => m.role), ['user', 'assistant', 'user']);
+  assert.match(JSON.stringify(bodies[1]?.messages.at(-1)), /Live teammates: updated/);
+  assert.equal(result.history?.filter(m => m.role === 'user').length, 1);
+  assert.doesNotMatch(JSON.stringify(result.history), /Runtime status/);
+});
+
+test('prose stays private and requests a second model response until explicit sleep', async () => {
+  const { context, invoked } = fixture();
+  let calls = 0;
+  const adapter: ModelAdapter = {
+    complete: async request => {
+      calls++;
+      if (calls === 1) return { usage, message: { role: 'assistant', content: 'A private observation.' } };
+      assert.ok(request.messages.some(message => message.role === 'assistant' && message.content === 'A private observation.'));
+      assert.equal(request.messages.filter(message => message.role === 'tool').length, 0, 'prose must not synthesize a tool result');
+      return { usage, message: { role: 'assistant', content: null, toolCalls: [{ id: 'sleep-1', name: 'sleep', arguments: '{}' }] } };
+    },
+  };
+  const result = await new LlmRunner(adapter, { maxSteps: 3 }).run(context);
+  assert.equal(calls, 2);
+  assert.deepEqual(invoked, ['sleep']);
+  assert.equal(result.sleepRequested, true);
+});
+
+test('prose and empty responses hit the default stall limit without normal sleep', async () => {
+  const { context, invoked } = fixture();
+  let calls = 0;
+  const result = await new LlmRunner({ complete: async () => {
+    if (++calls > 3) throw new Error('unbounded prose loop');
+    return { usage, message: { role: 'assistant', content: calls === 2 ? null : 'Private observation' } };
+  } }).run(context);
+  assert.equal(calls, 3);
+  assert.equal(result.yieldReason, 'stalled');
+  assert.notEqual(result.sleepRequested, true);
+  assert.deepEqual(invoked, []);
+});
+
+test('updating the stall limit recomputes the derived tool error limit but keeps explicit overrides', async () => {
+  for (const explicit of [undefined, 2]) {
+    const { context } = fixture();
+    context.invoke = async () => { throw new Error('tool error'); };
+    let calls = 0;
+    const runner = new LlmRunner({ complete: async () => ({ usage, message: {
+      role: 'assistant', content: null, toolCalls: [{ ...sleepCall, arguments: JSON.stringify({ attempt: ++calls }) }],
+    } }) }, { maxSteps: 10, maxConsecutiveErrorSteps: explicit });
+    runner.setMaxStalledSteps(5);
+    assert.equal((await runner.run(context)).yieldReason, 'error_loop');
+    assert.equal(calls, explicit ?? 6);
+  }
+});
+
+test('prose-only responses exhaust max steps without normal sleep', async () => {
+  const { context, invoked } = fixture();
+  let calls = 0;
+  const adapter: ModelAdapter = {
+    complete: async () => { calls++; return { usage, message: { role: 'assistant', content: 'Still thinking privately.' } }; },
+  };
+  const result = await new LlmRunner(adapter, { maxSteps: 3, maxStalledSteps: 0 }).run(context);
+  assert.equal(calls, 3);
+  assert.deepEqual(invoked, []);
+  assert.notEqual(result.sleepRequested, true);
+  assert.equal(result.yieldReason, 'max_steps');
+});

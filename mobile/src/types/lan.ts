@@ -183,20 +183,29 @@ export interface LanRunsMeta {
   resources?: ResourceStatusSummary | null;
 }
 
+export interface RuntimeSnapshot {
+  runId: string;
+  status: string | null;
+  members: Array<{ id: string; name: string | null; status: string | null; retryable?: boolean }>;
+  pendingMessages?: Record<string, number>;
+  askingActors?: string[];
+  waitStates?: Record<string, { waitingFor: string[]; waitTargets: string[]; waitMode: 'all' | 'any' }>;
+}
+
+interface LanSessionSnapshot extends RuntimeSnapshot {
+  type: 'session_snapshot';
+  workspaceKey?: string;
+  workspaceName?: string;
+  sessionKey?: string;
+}
+
 export interface LanRunSnapshot {
   sequence?: number;
   runId: string;
   workspaceKey?: string;
   workspaceName?: string;
   sessionKey?: string;
-  state: {
-    type: 'session_snapshot';
-    runId: string;
-    workspaceKey?: string;
-    sessionKey?: string;
-    status: string | null;
-    members: Array<{ id: string; name: string | null; status: string | null }>;
-  };
+  state: LanSessionSnapshot;
   events: RawEvent[];
   lastSeq?: number;
   touchedFiles?: string[];
@@ -221,15 +230,7 @@ export type LanFrame =
       };
     }
   | { type: 'session_reset'; runDir?: string }
-  | {
-      type: 'session_snapshot';
-      runId: string;
-      workspaceKey?: string;
-      workspaceName?: string;
-      sessionKey?: string;
-      status: string | null;
-      members: Array<{ id: string; name: string | null; status: string | null }>;
-    }
+  | LanSessionSnapshot
   | {
       type: 'event';
       runId?: string;

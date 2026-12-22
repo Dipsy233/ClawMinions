@@ -42,12 +42,8 @@ export type Actor = {
   waitTargets?: string[];
   waitWakeIds?: Record<string, number>;
   waitMode?: WaitMode;
-  lastReply?: string;
-  lastSentSummary?: string;
+  suspendedWait?: { waitingFor: string[]; waitTargets: string[]; waitWakeIds: Record<string, number>; waitMode?: WaitMode };
   lastYieldReason?: string;
-  /** Per-consumer receipts for the latest plain reply. Undefined means no replayable reply. */
-  replyRecipients?: Set<string>;
-  sentInWake?: Set<string>;
   /** Frozen acceptanceGate snapshot at history start (null = no gate in messages[0]) to keep KV cache intact across wakes. */
   systemGate?: AcceptanceGate | null;
 };
@@ -60,6 +56,12 @@ export const DEFAULT_RUNTIME_LIMITS: Omit<Required<RuntimeLimits>, 'warnTokens'>
 
 /** Statuses that still count as active work when a waiter checks whether its targets settled. */
 export const ACTIVE_WAIT_STATUSES = new Set(['running', 'queued', 'waiting']);
+
+/** An idle actor paused by a runner limit still has unfinished work. */
+export function hasPausedWake(actor: Actor): boolean {
+  return actor.lastYieldReason === 'max_steps' || actor.lastYieldReason === 'maxTokens'
+    || actor.lastYieldReason === 'returned' || actor.lastYieldReason === 'stalled' || actor.lastYieldReason === 'error_loop';
+}
 /** Hand-backs of the same message after failed wakes before it becomes a dead letter. */
 export const MAX_DELIVERY_ATTEMPTS = 3;
 
@@ -67,6 +69,7 @@ export const errorText = (error: unknown): string => error instanceof Error ? er
 export const clip = (text: string, size: number): string => text.length > size ? `${text.slice(0, size)}…` : text;
 
 export function clearWait(actor: Actor): void {
+  actor.suspendedWait = undefined;
   actor.waitingFor = undefined;
   actor.waitTargets = undefined;
   actor.waitWakeIds = undefined;

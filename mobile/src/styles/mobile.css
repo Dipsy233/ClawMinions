@@ -1567,7 +1567,6 @@ button.id-chip:active { background: color-mix(in srgb, var(--id-color) 26%, tran
   background: var(--elev);
   color: var(--mute);
 }
-.msg-badge.kind-deliver { color: var(--g); background: rgba(62, 224, 143, 0.14); }
 .msg-badge.kind-ask { color: var(--y); background: rgba(255, 210, 63, 0.16); }
 .msg-badge.kind-notify { color: var(--c); background: rgba(63, 217, 224, 0.14); }
 .msg-badge.kind-warn { color: var(--o); background: rgba(255, 154, 61, 0.15); }
@@ -1600,11 +1599,6 @@ button.id-chip:active { background: color-mix(in srgb, var(--id-color) 26%, tran
   color: var(--accent-ink);
   font-weight: 500;
   box-shadow: none;
-}
-
-.msg-row.kind-deliver .msg-bubble {
-  border-left: 3px solid var(--g);
-  background: linear-gradient(90deg, rgba(62, 224, 143, 0.08), var(--elev) 48%);
 }
 
 .msg-row.kind-ask .msg-bubble {
@@ -1919,13 +1913,19 @@ button.id-chip:active { background: color-mix(in srgb, var(--id-color) 26%, tran
   font-size: 12.5px;
 }
 
+.answer-box-head strong {
+  overflow-wrap: anywhere;
+  max-height: 4em;
+  overflow-y: auto;
+}
+
 .answer-box-q {
   font-size: 12.5px;
   color: var(--mute);
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: min(9em, 20dvh);
+  overflow-y: auto;
 }
 
 .choice-grid {
@@ -3572,87 +3572,16 @@ button.id-chip:active { background: color-mix(in srgb, var(--id-color) 26%, tran
   text-decoration: line-through;
 }
 
-/* ------------------------------------------------ Delivery Evidence Chips */
-.mobile-delivery-evidence {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--line2);
+/* ------------------------------------------------ Unsent member drafts */
+.msg-row.kind-private .msg-bubble {
+  opacity: 0.8;
+  border: 1px dashed var(--mute);
 }
 
-.delivery-evidence-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.delivery-file-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border-radius: 6px;
-  background: var(--bar);
-  border: 1px solid var(--line2);
-  color: var(--fg);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-
-.delivery-file-chip:not(:disabled):active {
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
-  color: var(--accent);
-}
-
-.delivery-file-chip span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 160px;
-}
-
-.delivery-file-chip.is-more {
+.msg-badge.kind-private {
   color: var(--mute);
-}
-
-.delivery-check-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 2px 7px;
-  border-radius: 6px;
-  font-size: 10.5px;
-  font-family: var(--mono);
-  border: 1px solid var(--line2);
-}
-
-.delivery-check-pill code {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 170px;
-}
-
-.delivery-check-pill em {
-  font-style: normal;
-  opacity: 0.85;
-}
-
-.delivery-check-pill.is-pass {
-  color: var(--g);
-  background: rgba(62, 224, 143, 0.11);
-  border-color: rgba(62, 224, 143, 0.3);
-}
-
-.delivery-check-pill.is-fail {
-  color: var(--r);
-  background: rgba(255, 84, 104, 0.12);
-  border-color: rgba(255, 84, 104, 0.34);
+  border: 1px dashed currentColor;
+  background: transparent;
 }
 
 /* ------------------------------------------------ Header Quick Room Switcher */

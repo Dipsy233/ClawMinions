@@ -1,10 +1,10 @@
-import { phrase, type Phrase } from './view-model.js';
+import { phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { classifyError, friendlyActivity, parseCapabilityGrants, rootId, str, strList, summarizeToolArgs } from './reduce-utils.js';
+import { friendlyActivity, str, strList, summarizeToolArgs } from './reduce-utils.js';
 
 export function handleToolStart(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  const { at, d, id, m, push, findCallItem } = ctx;
+  if (!m) return;
   const toolName = str(d.name);
   const summary = summarizeToolArgs(toolName, d);
   const callId = typeof d.toolCallId === 'string' && d.toolCallId ? d.toolCallId : undefined;
@@ -30,8 +30,8 @@ if (!m) return;
 }
 
 export function handleToolCompleteToolError(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (!m) return;
+  const { v, e, at, relEnd, d, id, m, push, findCallItem, say, recent } = ctx;
+  if (!m) return;
   const dur = e.durationMs ?? 0;
   const startMs = Math.max(0, relEnd - dur);
   const toolName = str(d.name);
@@ -119,14 +119,14 @@ if (!m) return;
 }
 
 export function handleWorkspaceDenied(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) m.denials++;
+  const { d, id, m, say } = ctx;
+  if (m) m.denials++;
   say('err', phrase('evt.denied', { path: str(d.path), scopes: strList(d.writablePaths).join(', ') }), { from: id });
 }
 
 export function handleWorkspaceConflict(ctx: ReduceContext): void {
-  const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
-if (m) m.conflicts++;
+  const { d, id, m, say } = ctx;
+  if (m) m.conflicts++;
   say('warn', phrase('evt.conflict', { path: str(d.path), '@by': str(d.lastWriter) }), { from: id });
 }
 

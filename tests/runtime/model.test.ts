@@ -19,6 +19,7 @@ import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { validateModelsMap } from '../../src/config/schema.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../../src/runners/llm-loop/index.js';
+import { fixtureRunner } from './fixture-runner.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
 import type { Capability, ChatMessage, ModelAdapter, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
@@ -40,7 +41,7 @@ test('real local HTTP OpenAI-compatible tool round trip preserves IDs and alias 
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const adapter = new OpenAIAdapter({ 'cheap-custom': { model: 'provider-specific-v1', baseUrl: `http://127.0.0.1:${address.port}/v1`, apiKey: 'offline-fixture-key' } });
   const called: unknown[] = [];
-  const result = await new LlmRunner(adapter).run(context(async (name, args) => { called.push({ name, args }); return { content: 'fixture notes' }; }));
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(context(async (name, args) => { called.push({ name, args }); return { content: 'fixture notes' }; }));
   assert.equal(result.text, 'File read.');
   assert.deepEqual(called, [{ name: 'workspace.read', args: { path: 'notes.md' } }]);
   assert.equal(requests.length, 2); assert.equal(requests[0].path, '/v1/chat/completions');
@@ -100,7 +101,7 @@ test('adapter encapsulates provider thinking and request options behind user-def
 test('runner converts malformed tool arguments and unknown tools into feedback, not crashes', async () => {
   let calls = 0, invoked = 0;
   const adapter = { complete: async () => ({ message: ++calls === 1 ? { role: 'assistant' as const, content: null, toolCalls: [{ id: 'bad-json', name: 'workspace.read', arguments: '{' }, { id: 'bad-tool', name: 'not-granted', arguments: '{}' }] } : { role: 'assistant' as const, content: 'Recovered.' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }) };
-  const result = await new LlmRunner(adapter).run(context(async () => { invoked++; return {}; }));
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(context(async () => { invoked++; return {}; }));
   assert.equal(result.text, 'Recovered.'); assert.equal(invoked, 0);
   const feedback = result.history?.filter(m => m.role === 'tool');
   assert.equal(feedback?.length, 2); assert.ok(feedback?.every(m => /error|invalid|unknown|not.*(?:available|grant)/i.test(m.content ?? '')));
@@ -181,7 +182,7 @@ test('runner returns partial history with an error instead of discarding complet
     if (++calls === 2) throw new Error('Model HTTP 524 origin timeout [3 attempts]');
     return { message: { role: 'assistant' as const, content: null, toolCalls: [{ id: 'w1', name: 'workspace.read', arguments: '{"path":"a.md"}' }] }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
   } };
-  const result = await new LlmRunner(adapter).run(context(async () => ({ content: 'a' })));
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(context(async () => ({ content: 'a' })));
   assert.match(result.error ?? '', /524/);
   assert.deepEqual(result.history?.map(m => m.role), ['user', 'assistant', 'tool'], 'consumed message and finished tool step survive');
   assert.equal(result.usage?.totalTokens, 2);
@@ -193,7 +194,7 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
   const adapter = { complete: async () => { calls++; return { message: { role: 'assistant' as const, content: null, toolCalls: [{ id: `r${calls}`, name: 'workspace.read', arguments: calls % 2 ? '{"path":"x.md"}' : '{ "path": "x.md" }' }] }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; } };
   const ctx = context(async () => { throw new Error('Not found: x.md'); });
   ctx.emit = event => { if (event.type === 'runner.yield') events.push(String(event.data?.reason)); };
-  const result = await new LlmRunner(adapter, { maxStalledSteps: 2 }).run(ctx);
+  const result = await new LlmRunner(adapter, { maxSteps: 5, maxStalledSteps: 2 }).run(ctx);
   assert.equal(calls, 3, 'first call is new; two unchanged repeats pause the wake');
   assert.deepEqual(events, ['stalled']);
   assert.doesNotMatch(result.history?.filter(m => m.role === 'tool')[1]?.content ?? '', /same call and same result/, 'repeat calls are executed without an injected natural-language nudge');
@@ -212,7 +213,7 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
       const toolCalls = wires.length <= 5 ? [{ name: 'workspace.search', arguments: '{}', id: `s${wires.length}` }] : [];
       return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
     },
-  });
+  }, { maxSteps: 6 });
   const full = await repeatRunner.run(repeatedCtx);
   assert.equal(invoked, 5);
   assert.match(wires[2]![1]!, /Identical result to s1/);
@@ -232,7 +233,7 @@ test('runner pauses a wake that only repeats identical calls with unchanged resu
       requests.push(messages);
       const toolCalls = requests.length < 3 ? [{ id: `c${requests.length}`, name: 'workspace.shell', arguments: '{}' }] : [];
       return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
-    } }).run(ctx);
+    } }, { maxSteps: 3 }).run(ctx);
     const first = requests[1]!.find(m => m.toolCallId === 'c1')!.content!;
     const secondViewOfFirst = requests[2]!.find(m => m.toolCallId === 'c1')!.content!;
     assert.equal(first.includes(large), !(warned && truncated));
@@ -254,7 +255,7 @@ test('runner starts no model request once the runtime asks it to yield', async (
   const adapter = { complete: async () => { calls++; return { message: { role: 'assistant' as const, content: 'x' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; } };
   const ctx = context(async () => ({}));
   ctx.yieldRequested = () => 'maxTokens';
-  const result = await new LlmRunner(adapter).run(ctx);
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(ctx);
   assert.equal(calls, 0); assert.equal(result.error, undefined); assert.equal(result.history?.length, 1);
 });
 
@@ -515,7 +516,7 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   });
   assert.match(deliverer, /User contact:.*send\(\{ to: "user", content \}\)/);
   assert.match(deliverer, /Sending a message does not end your wake/);
-  assert.match(deliverer, /Ordinary assistant text neither sends a message nor completes a wake/);
+  assert.match(deliverer, /Ordinary assistant text is private to your history: it neither sends a message nor completes a wake/);
   assert.match(lead, /Delegation:.*spawn.*wait/s);
   assert.match(lead, /Snapshots:/);
   assert.doesNotMatch(lead, /spawn_team|restore/);
@@ -532,15 +533,12 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|User contact:|Live teammates:|Final step/);
 
-  assert.equal(buildStepContext({ capabilities: [cap('send')] }, { step: 17, maxSteps: 20 }), undefined, 'steps 1..18 must not nag or bias model judgment');
-  assert.equal(buildStepContext({ capabilities: [cap('send')] }, { step: 18, maxSteps: 20 }), undefined, 'step limits must not inject wrap-up instructions');
+  assert.equal(buildStepContext({ capabilities: [cap('send')] }), undefined, 'step limits must not nag or bias model judgment');
   const stepCtx = buildStepContext(
     {
       capabilities: [cap('spawn'), cap('send')],
       teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
-      awaitedBy: () => ['minion-4 "verifier"'],
     },
-    { step: 19, maxSteps: 20 },
   );
   assert.match(stepCtx ?? '', /Live teammates:.*leaf/);
   assert.doesNotMatch(stepCtx ?? '', /Awaited by:|Final step|send\(yield:true\)/);
@@ -636,7 +634,7 @@ test('LlmRunner executes contiguous read-only tool batches concurrently with wri
       { name: 'workspace.write', description: 'write', parameters: { type: 'object' } },
     ],
   };
-  const result = await new LlmRunner(adapter).run(ctx);
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(ctx);
   assert.equal(result.text, 'done');
   assert.equal(maxConcurrentReads, 2, 'r1 and r2 should run concurrently');
   assert.equal(writeSawActiveReads, false, 'mutating call must wait for preceding read batch to finish');
@@ -667,7 +665,7 @@ test('LlmRunner nudges on repeated tool errors and pauses semantic error loops e
     capabilities: [{ name: 'workspace.edit', description: 'edit', parameters: { type: 'object' } }],
     emit: event => { if (event.type === 'runner.yield') yields.push(String(event.data?.reason)); },
   };
-  const result = await new LlmRunner(adapter, { maxStalledSteps: 3, maxConsecutiveErrorSteps: 3 }).run(ctx);
+  const result = await new LlmRunner(adapter, { maxSteps: 5, maxStalledSteps: 3, maxConsecutiveErrorSteps: 3 }).run(ctx);
   assert.equal(step, 3, '3 consecutive all-error steps with distinct args must pause via error_loop');
   assert.deepEqual(yields, ['error_loop']);
   const toolReplies = result.history?.filter(m => m.role === 'tool').map(m => m.content ?? '') ?? [];
@@ -706,7 +704,7 @@ test('repairJsonArguments deterministically heals unescaped prose quotes, raw ne
     ...context(async (_name, args) => { seenPath = String(args.path); return { ok: true }; }),
     emit: ev => events.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined }),
   };
-  const res = await new LlmRunner(adapter).run(ctx);
+  const res = await new LlmRunner(adapter, { maxSteps: 2 }).run(ctx);
   assert.equal(res.text, 'ok');
   assert.equal(seenPath, 'a"b.md');
   assert.equal(events.find(e => e.type === 'tool.complete')?.data?.jsonRepaired, true);
@@ -781,7 +779,7 @@ test('OpenAIAdapter streamIdleTimeoutMs aborts stalled mid-SSE stream and retrie
     workspace: '/ws',
     capabilities: [{ name: 'write', description: 'w', parameters: {} }],
   });
-  assert.match(noShellPrompt, /Ordinary assistant text remains private to your history/);
+  assert.match(noShellPrompt, /Ordinary assistant text is private to your history/);
   assert.doesNotMatch(noShellPrompt, /reply concisely without tool calls so your summary flows downstream/);
   assert.doesNotMatch(noShellPrompt, /assigned file changes/);
   assert.doesNotMatch(noShellPrompt, /Use shell for execution/);
@@ -858,7 +856,7 @@ test('OpenAIAdapter redacts leaked credentials in HTTP/provider errors, supports
     teamSummary: () => 'minion-1 "helper" (idle)',
     emit: ev => emitted.push({ type: ev.type, usage: ev.usage }),
   };
-  const result = await new LlmRunner(adapter, { maxSteps: 4 }).run(runnerCtx);
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(runnerCtx);
   assert.equal(result.error, undefined, 'single finish_reason=length step should self-heal on next step');
   assert.equal(result.text, 'Chunked recovery ok.');
   assert.equal(result.usage?.totalTokens, 260, '200 truncated tokens + 60 recovery tokens must both be accounted');
@@ -899,7 +897,7 @@ test('LlmRunner emits tool.start before tool execution and OpenAIAdapter classif
     await new Promise(resolve => setTimeout(resolve, 10));
     return 'lines 10-25';
   }, [readCap]);
-  const res1 = await new LlmRunner(toolAdapter).run({
+  const res1 = await new LlmRunner(toolAdapter, { maxSteps: 2 }).run({
     ...baseCtx,
     emit: ev => {
       if (ev.type.startsWith('tool.')) {
@@ -1083,7 +1081,7 @@ test('openai-responses protocol supports SSE streaming, flat tools, reasoning re
   const streamedTools: string[] = [];
   const base = context(async (_name, args) => ({ ok: true, read: args.path }));
   base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
-  const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
+  const result = await new LlmRunner(adapter, { maxSteps: 3 }).run({
     ...base,
     minion: { ...base.minion, model: 'resp' },
     messages: [],
@@ -1217,7 +1215,7 @@ test('anthropic-messages protocol handles event/data SSE, x-api-key, cache_contr
     return { ok: true, name };
   });
   base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
-  const result = await new LlmRunner(adapter, { maxSteps: 5 }).run({
+  const result = await new LlmRunner(adapter, { maxSteps: 3 }).run({
     ...base,
     minion: { ...base.minion, model: 'claude' },
     capabilities: [
@@ -1248,7 +1246,7 @@ test('anthropic-messages protocol handles event/data SSE, x-api-key, cache_contr
   assert.equal(requests[0]!.body.max_tokens, 8192);
   // Automatic cloud prompt caching breakpoints on system, last tool, and last user block
   assert.deepEqual(requests[0]!.body.system[0].cache_control, { type: 'ephemeral' });
-  assert.deepEqual(requests[0]!.body.tools[1].cache_control, { type: 'ephemeral' });
+  assert.deepEqual(requests[0]!.body.tools.at(-1).cache_control, { type: 'ephemeral' });
   assert.equal(requests[0]!.body.messages[0].content[1].type, 'image');
   assert.equal(requests[0]!.body.messages[0].content[1].source.media_type, 'image/png');
   assert.deepEqual(requests[0]!.body.messages[0].content[1].cache_control, { type: 'ephemeral' });
@@ -1331,7 +1329,7 @@ test('google-gemini protocol streams SSE chunks, strips $schema, preserves thoug
   const streamedTools: string[] = [];
   const base = context(async (_name, args) => ({ content: `loaded ${String(args.path)}` }));
   base.emit = event => { if (event.type === 'model.delta' && event.data?.kind === 'tool') streamedTools.push(String(event.data.delta)); };
-  const result = await new LlmRunner(adapter).run({
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run({
     ...base,
     minion: { ...base.minion, model: 'gem' },
     capabilities: [{
@@ -1505,7 +1503,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
   const orgCaps = createOrgCapabilities();
   const runtime = new Runtime({
     workspace: dir,
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     capabilities: orgCaps,
     telemetry,
     validModels: Object.keys(models),
@@ -1621,7 +1619,7 @@ test('compactWireHistory stabilizes short-history cutoff, LlmRunner recovers fro
   assert.equal(adapter.contextWindowTokens('resp'), 32_768);
   assert.equal(adapter.contextWindowTokens('customChat'), undefined);
 
-  const runner = new LlmRunner(adapter, { maxSteps: 4 });
+  const runner = new LlmRunner(adapter, { maxSteps: 2 });
   const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
   const hugeToolHistory: ChatMessage[] = [
     { role: 'user', content: 'U'.repeat(4000) },
@@ -1648,7 +1646,7 @@ test('compactWireHistory stabilizes short-history cutoff, LlmRunner recovers fro
   const retryWireSize = JSON.stringify(seenBodies[1]!.body.input).length;
   assert.ok(retryWireSize < firstWireSize, 'retry after context_length error must send aggressively compacted wire history');
   let attempts = 0;
-  const tooSmall = new LlmRunner({ complete: async () => { attempts++; throw new Error('context_length_exceeded'); } });
+  const tooSmall = new LlmRunner({ complete: async () => { attempts++; throw new Error('context_length_exceeded'); } }, { maxSteps: 2 });
   const failed = await tooSmall.run(context(async () => ({})));
   assert.match(failed.error ?? '', /context_length_exceeded/);
   assert.equal(attempts, 1, 'no identical retry if nothing can be folded');
@@ -1684,6 +1682,8 @@ test('LlmRunner defaults to unbounded maxSteps (0), shares cacheKey across unbri
           usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 },
         };
       }
+      // Leave the production default untouched through request 29, then bound both scripted wakes.
+      runner.setMaxSteps(steps === 29 ? 29 : 1);
       return { message: { role: 'assistant', content: 'finished-29' }, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
     },
   };
@@ -1701,7 +1701,7 @@ test('LlmRunner defaults to unbounded maxSteps (0), shares cacheKey across unbri
     minion: { id: 'minion-1', name: 'w1', model: 'm', instructions: 'a', capabilities: [], status: 'running', history: [] },
   });
   assert.equal(resA.text, 'finished-29');
-  assert.equal(resA.yieldReason, undefined);
+  assert.equal(resA.yieldReason, 'max_steps');
   assert.equal(steps, 29);
 
   const keyWorker1 = seenCacheKeys[0]!;
@@ -1735,7 +1735,7 @@ test('LlmRunner defaults to unbounded maxSteps (0), shares cacheKey across unbri
       return { message: { role: 'assistant', content: 'batch-done' }, usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
     },
   };
-  const boundedRunner = new LlmRunner(batchAdapter, { maxReadConcurrency: 3 });
+  const boundedRunner = new LlmRunner(batchAdapter, { maxSteps: 2, maxReadConcurrency: 3 });
   const batchRes = await boundedRunner.run({
     ...context(async (_name, args) => {
       inFlight++;
@@ -1778,16 +1778,18 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
       return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } };
     },
   };
+  const gateBase = context(async () => ({ ok: true }));
   const gateCtx: RunnerContext = {
-    ...context(async () => ({ ok: true })),
+    ...gateBase,
+    minion: { ...gateBase.minion, contacts: ['user'] },
     capabilities: [
       { name: 'workspace.read', description: 'read', parameters: { type: 'object' }, readOnly: true },
-      { name: 'org.complete', description: 'complete', parameters: { type: 'object' } },
+      { name: 'send', description: 'send', parameters: { type: 'object' } },
     ],
     workspaceOverview: 'Workspace layout: src/, tests/, package.json\nGit branch: main',
     get acceptanceGate() { return activeGate; },
   };
-  const gateRes = await new LlmRunner(gateAdapter).run(gateCtx);
+  const gateRes = await new LlmRunner(gateAdapter, { maxSteps: 3 }).run(gateCtx);
   assert.equal(gateRes.text, 'done');
   assert.equal(systems.length, 3);
   assert.equal(systems[1], systems[0], 'mid-wake gate update must never mutate messages[0]');
@@ -1795,7 +1797,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
   assert.doesNotMatch(systems[0]!, /Workspace layout:/, 'workspaceOverview must not pollute messages[0]');
   assert.match(tails[0]!, /Workspace layout: src\/, tests\/, package\.json/, 'step 0 tail receives one-shot workspaceOverview');
   assert.doesNotMatch(tails[1]!, /Workspace layout:/, 'workspaceOverview must not repeat on step 1');
-  assert.match(tails[1]!, /Acceptance gate \(run and verify before final delivery\): command="npm test"/, 'mid-wake gate change attaches append-only at tail');
+  assert.match(tails[1]!, /Acceptance gate \(run and verify before finishing\): command="npm test"/, 'mid-wake gate change attaches append-only at tail');
   assert.doesNotMatch(tails[2]!, /Acceptance gate/, 'unchanged gate must not repeat on step 2');
 
   // 2. Mid-wake user notice immediately after a tool message must NOT strip earlier in-wake reasoning_content.
@@ -1879,7 +1881,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
       };
     },
   };
-  const crossRt = new Runtime({ workspace: process.cwd(), capabilities: orgCaps, runner: new LlmRunner(crossWakeAdapter) });
+  const crossRt = new Runtime({ workspace: process.cwd(), capabilities: orgCaps, runner: fixtureRunner(crossWakeAdapter) });
   await crossRt.start({ name: 'root', model: 'm', instructions: 'coord', capabilities: orgGrants });
   const crossRes = await crossRt.run();
   assert.equal(crossRes.status, 'completed');
@@ -1945,7 +1947,7 @@ test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix w
   const rt = new Runtime({
     workspace: process.cwd(),
     capabilities: caps,
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     agentsInstructions: '[AGENTS.md (global: /home/.clawminions/AGENTS.md)]\nAlways verify.',
   });
   await rt.start({
@@ -2179,7 +2181,7 @@ test('Runtime concurrencyScope="request" wakes multiple minions concurrently for
   const rt = new Runtime({
     workspace: process.cwd(),
     capabilities: caps,
-    runner: new LlmRunner(adapter),
+    runner: fixtureRunner(adapter),
     limits: { maxConcurrent: 1 },
     concurrencyScope: 'request',
     telemetry: {

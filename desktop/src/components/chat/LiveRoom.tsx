@@ -8,7 +8,8 @@ import { resolveMemberVisual } from '../../lib/avatars';
 import { findIdentityById, getViewIdentities, makeIdentity, type MemberIdentity } from '../../lib/mentions';
 import { IdentityTag } from '../Mentions';
 import {
-  collectDeliveryChecks,
+  getAskerIds,
+  getAskerLabel,
   getAskerMemberRoomId,
   isIncomingChatItem,
   isPeerMessageInMemberRoom,
@@ -27,7 +28,6 @@ import {
   uiTerm,
 } from '../../lib/format';
 import { computeLiveRoomFocusAndAttention } from './liveRoomFocus';
-import { DeliveryEvidence } from './DeliveryEvidence';
 import { FeedEntry as FeedRow } from './FeedEntry';
 import { ProcessGroup } from './ProcessGroup';
 import { LiveAnswer } from './LiveAnswer';
@@ -94,7 +94,7 @@ function resolveMemberRoleBadge(member: Member | undefined, isRoot: boolean): Ro
   }
   if (!member) return undefined;
   if (member.contacts?.includes('user')) {
-    return { label: '直连', tone: 'direct', title: '持有 "user" 联系端点，可直接向你汇报交付' };
+    return { label: '直连', tone: 'direct', title: '持有 "user" 联系端点，可直接向你发消息' };
   }
   return { label: '内部邮箱', tone: 'internal', title: '纯内部协作成员，通过异步邮箱与队友点对点协同' };
 }
@@ -427,7 +427,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       item.kind === 'private'
         ? 'private'
         : item.kind === 'ask'
-          ? view.status === 'waiting' && (!view.question?.actorId || view.question.actorId === fromId)
+          ? pending && (!askerIds.length || !!fromId && askerIds.includes(fromId))
             ? 'ask'
             : 'default'
         : item.kind === 'deliver'
@@ -445,7 +445,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const isErr = item.kind === 'err';
     const badge =
       item.kind === 'private'
-        ? '模型草稿'
+        ? '私有草稿 · 未发送'
         : item.kind === 'ask'
           ? uiTerm('ask')
         : item.kind === 'deliver'
@@ -467,15 +467,13 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     const canMention = Boolean(
       !isErr &&
       (safeLiveRoom === 'dm' || safeLiveRoom === 'team') &&
-        view.status !== 'waiting' &&
-        fromId &&
-        view.members[fromId]?.status !== 'retired',
+      view.status !== 'waiting' &&
+      sender && sender.status !== 'retired',
     );
     const canQuote = Boolean(
-      !isErr &&
+      !isErr && item.kind !== 'private' &&
       canUseQuoteInRoom &&
-      fromId &&
-      view.members[fromId]?.status !== 'retired',
+      sender && sender.status !== 'retired',
     );
 
     const senderDisplayName = isErr ? 'ERROR' : actorLabel(view, fromId);
@@ -520,19 +518,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef) : undefined}
         onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
         onRetrySender={
-          isErr && fromId && fromId !== 'user' && onRetryMinion && tauriAvailable && !disconnected && view.members[fromId]?.status !== 'retired'
+          isErr && fromId && sender?.retryable && onRetryMinion && tauriAvailable && !disconnected
             ? () => void onRetryMinion(fromId)
             : undefined
         }
         time={time}
         variant={variant}
-        evidence={item.kind === 'deliver' ? (
-          <DeliveryEvidence
-            files={[...new Set((isSenderRoot ? allMembers : sender ? [sender] : []).flatMap((m) => m.touchedFiles))]}
-            checks={collectDeliveryChecks(view, isSenderRoot ? undefined : fromId, item.seq)}
-            onOpenFile={onOpenLiveFile}
-          />
-        ) : undefined}
         badge={badge}
         text={bodyText}
         attachments={item.attachments}
@@ -547,7 +538,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const members: RoomMember[] = allMembers.map((m) => {
     const isRoot = m.id === rId;
     const waitProgress = formatWaitProgress(view, m);
-    const zeroTokSleeping = m.status === 'idle' && (m.stepBack || m.standby || m.requests >= 0);
+    const zeroTokSleeping = m.status === 'idle' && !m.retryable;
     const rb = resolveMemberRoleBadge(m, isRoot);
     return {
       id: m.id,
@@ -581,8 +572,11 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
   const workers = members.filter((m) => m.working);
   const pending = view.status === 'waiting' ? view.question : undefined;
-  const asker = pending && actorLabel(view, pending.actorId ?? rId);
-  const answering = !!pending && (inbox || group || safeLiveRoom === getAskerMemberRoomId(view));
+  const askerIds = getAskerIds(view);
+  const asker = pending && (getAskerLabel(view) || actorLabel(view, rId));
+  const answering = !!pending && (inbox || group || (askerIds.length
+    ? !!currentMemberObj && askerIds.includes(currentMemberObj.id)
+    : safeLiveRoom === getAskerMemberRoomId(view)));
   const member = currentMemberObj;
   const visual = member ? resolveMemberVisual(view, member, member.id === rId) : rootVis;
 
@@ -591,14 +585,14 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   for (const entry of liveFeedEntries) {
     if (entry.kind !== 'item') continue;
     const it = entry.item;
-    if (it.kind !== 'user' && it.kind !== 'ask' && it.kind !== 'deliver') continue;
+    if (it.kind !== 'user' && it.kind !== 'ask' && it.kind !== 'deliver' && !(it.kind === 'msg' && it.to === 'user')) continue;
     const parsed = parseLeadingReplyQuote(it.text || '');
     const snippet = (parsed.body || renderPhrase(view, it.phrase)).replace(/\s+/g, ' ').trim().slice(0, 42);
     const prefix = it.kind === 'user'
       ? `${uiTerm('you')}：`
       : it.kind === 'ask'
         ? `${actorLabel(view, it.from)} ${uiTerm('ask')}：`
-        : `${actorLabel(view, it.from)} ${uiTerm('deliver')}：`;
+        : `${actorLabel(view, it.from)} → ${uiTerm('you')}：`;
     milestones.push({
       key: `it_${it.seq}`,
       kind: it.kind,
@@ -615,12 +609,11 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     members,
     workers,
     member,
-    rId,
     pending,
     asker,
     liveFeedEntries,
   });
-  const retryTargetId = focus?.retryMemberId ?? focus?.failedMemberId;
+  const retryTargetId = focus?.retryMemberId;
   const focusAction = retryTargetId && onRetryMinion && tauriAvailable && !disconnected ? (
     <button
       type="button"
@@ -648,10 +641,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         (m.status === 'waiting' && Boolean(m.waitState?.waitingFor.length)))
     : [];
 
-  const streamingMembers = !disconnected && !searchQuery.trim()
-    ? (isMemberRoom && member ? [member] : inbox ? allMembers.filter(m => m.id === rId || m.contacts?.includes('user')) : [])
-      .filter(m => m.status === 'running' && m.liveDraft?.trim())
-    : [];
+  const streamingMembers = tracesEnabled && isMemberRoom && member && !disconnected && !searchQuery.trim()
+    && member.status === 'running' && member.liveDraft?.trim() ? [member] : [];
 
   const feedbackNode: React.ReactNode = (() => {
     const parts: React.ReactNode[] = [];
@@ -697,7 +688,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           avatarCls={visual.cls}
           mentions={identities}
           time={clock.format(member.lastAt || Date.now())}
-          badge="输出中"
+          variant="private"
+          badge="私有草稿 · 未发送"
           roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, isRootMember) : undefined}
           text={member.liveDraft!}
           streamingDraft
@@ -849,7 +841,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       );
     }
     if (answering && pending) {
-      const key = JSON.stringify([workspacePath, view.runId, pending.actorId, pending.at, pending.text]);
+      const key = JSON.stringify([workspacePath, view.runId, askerIds, pending.at, pending.text]);
       const choices = extractQuestionChoices(pending.text);
       return (
         <LiveAnswer
@@ -900,7 +892,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
             : undefined;
     const pauseNotice = inbox && view.status === 'stopped' && retryTargetId && onRetryMinion && tauriAvailable && !disconnected ? (
       <div className="composer-pause-notice" role="status">
-        <span><strong>{actorLabel(view, retryTargetId)} 已暂停</strong>{focus?.detail ? ` · ${focus.detail.replace(/ · 可原地重试或发消息继续$/, '')}` : ''}</span>
+        <span><strong>{actorLabel(view, retryTargetId)} {focus?.badge}</strong>{focus?.detail ? ` · ${focus.detail}` : ''}</span>
         <button type="button" onClick={() => void onRetryMinion(retryTargetId)}>
           <Icon name="refresh" className="ico-xs" /> 重试
         </button>
@@ -912,12 +904,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const memberHeaderActions = (() => {
     if (!isMemberRoom || !member || !tauriAvailable || disconnected || member.status === 'retired') return undefined;
     const isWorking = member.status === 'running' || member.status === 'retry' || member.status === 'queued';
-    const hasMemberActivity = member.usage.lastInput > 0 || member.usage.total > 0 || view.items.length > 0;
-    const canRetry = !isWorking && (
-      member.status === 'failed'
-      || view.status === 'stopped'
-      || (member.status === 'idle' && hasMemberActivity)
-    );
+    const canRetry = member.retryable === true;
     if (!isWorking && !canRetry) return undefined;
     return (
       <>

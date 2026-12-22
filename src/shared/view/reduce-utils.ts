@@ -1,5 +1,5 @@
 import {
-  emptyUsage, phrase, type AttachmentView, type CapabilityGrantView, type Member, type Phrase, type RunView,
+  emptyUsage, phrase, type AttachmentView, type CapabilityGrantView, type Member, type MemberStatus, type Phrase, type RunView, type WaitStateView,
 } from './view-model.js';
 
 export const str = (v: unknown): string =>
@@ -7,6 +7,37 @@ export const str = (v: unknown): string =>
 
 export const strList = (v: unknown): string[] =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && Boolean(x.trim())) : [];
+
+const statuses = new Map<string, MemberStatus>([
+  ['running', 'running'], ['active', 'running'], ['queued', 'queued'], ['waiting', 'waiting'],
+  ['idle', 'idle'], ['sleeping', 'idle'], ['standby', 'idle'], ['failed', 'failed'], ['retired', 'retired'],
+]);
+
+export function applyMemberState(m: Member, data: Record<string, unknown>): void {
+  if (typeof data.pending === 'number') m.pendingMail = data.pending;
+  if (typeof data.retryable === 'boolean') m.retryable = data.retryable;
+  const status = typeof data.status === 'string' ? statuses.get(data.status) : undefined;
+  if (!status) return;
+  if (status !== 'idle') m.standby = false;
+  else if (data.status === 'standby' && m.requests === 0) m.standby = true;
+  if (status !== 'waiting') m.waitState = undefined;
+  if (status === 'running' && m.status === 'retry') return;
+  if (status !== m.status) m.activity = undefined;
+  m.status = status;
+  if (status === 'queued') m.activity = phrase('act.queued');
+  if (status === 'failed') m.activity = phrase('act.failed');
+}
+
+export function waitProgress(pending: string[], targets: string[], mode: unknown): WaitStateView {
+  const remaining = new Set(pending);
+  const waitTargets = targets.length ? targets : [...pending];
+  return {
+    waitingFor: pending,
+    waitTargets,
+    waitReported: waitTargets.filter(id => !remaining.has(id)),
+    mode: mode === 'any' ? 'any' : 'all',
+  };
+}
 
 const DATA_URL_RE = /^data:/i;
 

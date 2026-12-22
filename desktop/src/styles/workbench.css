@@ -192,32 +192,7 @@ aside.session-rail { max-width: calc(100% - 24px); }
   border-radius: var(--radius-md);
   animation: attentionPulse 1.3s ease-out;
 }
-.delivery-evidence { min-width: 0; max-width: 100%; margin-top: 10px; padding: 11px 12px; border: 1px solid var(--line2); border-radius: var(--radius-md); background: var(--bar); font-size: 12px; }
-.delivery-quick-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; min-width: 0; }
-.delivery-chip { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--accent-line); background: var(--accent-soft); color: var(--accent); font: 600 11.5px/1.4 var(--mono); max-width: 100%; }
-.delivery-chip:hover { background: var(--sel); }
-.delivery-chip-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--g); flex: none; }
-.delivery-more-hint { color: var(--dim); font-size: 11px; }
-.delivery-check-pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line2); color: var(--mute); margin-left: auto; }
-.delivery-check-pill.is-pass { color: var(--g); border-color: color-mix(in srgb, var(--g) 36%, var(--line)); background: color-mix(in srgb, var(--g) 12%, transparent); }
-.delivery-check-pill.is-fail { color: var(--r); border-color: color-mix(in srgb, var(--r) 36%, var(--line)); background: color-mix(in srgb, var(--r) 12%, transparent); }
-.delivery-files strong { display: block; margin-bottom: 6px; color: var(--mute); font-size: 11px; font-weight: 500; }
-.delivery-files > div { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
-.delivery-files button { min-width: 0; max-width: 100%; padding: 3px 7px; border: 1px solid var(--accent-line); border-radius: var(--radius-sm); color: var(--accent); background: var(--accent-soft); font: 11px/1.6 var(--mono); overflow-wrap: anywhere; text-align: left; }
-.delivery-files button:hover { background: var(--sel); }
-.delivery-checks { min-width: 0; margin-top: 10px; }
-.delivery-checks summary { cursor: pointer; color: var(--mute); overflow-wrap: anywhere; }
-.delivery-checks small { display: block; margin-block: 6px; color: var(--dim); font-size: 11px; }
-.delivery-checks details { min-width: 0; margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
-.delivery-checks code { font: 11px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.delivery-checks summary > span { display: inline-block; margin-left: 8px; color: var(--dim); white-space: nowrap; }
-.delivery-checks pre { min-width: 0; max-width: 100%; max-height: 260px; overflow: auto; padding: 8px; border-radius: var(--radius-sm); background: var(--paper); color: var(--mute); font: 11px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-/* A delivery's evidence belongs below its prose, within the same available width. */
-.chat-msg-col > .delivery-evidence { flex: none; width: 100%; min-width: 0; max-width: 100%; }
 .chat-msg-col > .chat-msg-body { min-width: 0; width: 100%; }
-.delivery-files > summary { cursor: pointer; color: var(--mute); overflow-wrap: anywhere; }
-.delivery-files[open] > summary { margin-bottom: 8px; }
-.delivery-files > div { max-height: 260px; overflow-y: auto; align-items: flex-start; }
 /* Trace wrappers must not reserve a message-sized 100px blank row. */
 .feed-entry:has(> .trace-row), .feed-entry:has(> .process-group) { contain-intrinsic-size: auto 32px; gap: 0; }
 .feed-entry:has(> .trace-row) + .feed-entry:has(> .trace-row),

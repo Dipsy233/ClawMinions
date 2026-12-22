@@ -171,7 +171,6 @@ export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
   const source: RunSource = isMock
     ? new MockSource({
         speed: options.dumpPanel ? 200 : (options.speed ?? 1),
-        autoReply: Boolean(options.dumpPanel) || !process.stdin.isTTY,
         workspace: options.workspace,
       })
     : new TelemetrySource(

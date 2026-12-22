@@ -1,4 +1,5 @@
 import { assertResolvable, type WaitGraph } from './wait-graph.js';
+import { hasCompletedWake } from './wait.js';
 import { USER_CONTACT_ID, clearWait, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
 import type {
@@ -10,6 +11,22 @@ import type {
   SpawnOptions,
   SpawnTeamOptions,
 } from '../types/index.js';
+
+/** Model-supplied records may include undeclared fields. Only persist spec data;
+ * runtime state such as standby, compact and failure notes belongs to the scheduler. */
+function childSpec(spec: MinionSpec, sharedBrief?: string): MinionSpec {
+  const { name, instructions, model, capabilities, writablePaths, initialMessage, metadata } = spec;
+  const ownBrief = spec.brief?.trim();
+  const brief = sharedBrief && ownBrief && sharedBrief !== ownBrief
+    ? `${sharedBrief}\n\n${ownBrief}` : (ownBrief || sharedBrief);
+  return {
+    name, instructions, model, capabilities,
+    ...(brief ? { brief } : {}),
+    ...(writablePaths?.length ? { writablePaths } : {}),
+    ...(initialMessage !== undefined ? { initialMessage } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
+  };
+}
 
 export async function spawnMember(
   rt: RuntimeContext,
@@ -44,17 +61,14 @@ export async function spawnMember(
   const waitActors: Actor[] = [];
   const seenWait = new Set<string>();
   for (const ref of waitRefs) {
-    const target = rt.actor(ref);
+    const target = rt.liveActor(ref);
     if (seenWait.has(target.minion.id)) continue;
     seenWait.add(target.minion.id);
     waitActors.push(target);
   }
   if (options?.gate !== undefined) rt.applyGate(actorId, options.gate);
-  const { manager: _manager, start: _start, waitFor: _waitFor, waitMode: _waitMode, ...storedSpec } = expanded;
-  if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
-  if (storedSpec.brief !== undefined && !storedSpec.brief.trim()) delete storedSpec.brief;
   const child = rt.createActor({
-    ...storedSpec,
+    ...childSpec(expanded),
     ...(expanded.contacts ? { contacts: contactIds } : {}),
     ...(expanded.start === 'standby' && !waitActors.length ? { standby: true } : {}),
   }, managerId);
@@ -135,7 +149,7 @@ export async function spawnMemberTeam(
     }
     for (const ref of item.waitFor ?? []) {
       if (ref === item.name) throw new Error(`Minion "${item.name}" cannot waitFor itself`);
-      if (!batchNames.has(ref)) rt.actor(ref);
+      if (!batchNames.has(ref)) rt.liveActor(ref);
     }
     // Existing members cannot depend on this uncreated batch and are independent exits.
     if (item.waitFor?.length) batchWaitsByName.set(item.name, { deps: item.waitFor, mode: item.waitMode });
@@ -157,16 +171,8 @@ export async function spawnMemberTeam(
   const created: Array<{ actor: Actor; spec: MinionSpec }> = [];
   const byName = new Map<string, Actor>();
   for (const item of expandedList) {
-    const { manager: _m, start: _s, waitFor: _w, waitMode: _wm, contacts: _c, ...storedSpec } = item;
-    if (storedSpec.writablePaths && !storedSpec.writablePaths.length) delete storedSpec.writablePaths;
-    const memberBrief = storedSpec.brief?.trim() ? storedSpec.brief.trim() : undefined;
-    const mergedBrief = sharedBrief && memberBrief && sharedBrief !== memberBrief
-      ? `${sharedBrief}\n\n${memberBrief}`
-      : (memberBrief ?? sharedBrief);
-    if (mergedBrief) storedSpec.brief = mergedBrief;
-    else delete storedSpec.brief;
     const actor = rt.createActor({
-      ...storedSpec,
+      ...childSpec(item, sharedBrief),
       ...(item.start === 'standby' && !item.waitFor?.length ? { standby: true } : {}),
     }, actorId);
     created.push({ actor, spec: item });
@@ -272,7 +278,7 @@ export async function configureMember(
   }
   let waitActors: Actor[] | undefined;
   if (expandedPatch.waitFor !== undefined) {
-    const clearingUnusedWait = expandedPatch.waitFor.length === 0 && !target.waitingFor?.size;
+    const clearingUnusedWait = expandedPatch.waitFor.length === 0 && !target.waitingFor?.size && !target.suspendedWait;
     if (!clearingUnusedWait) {
       if (target.minion.status === 'running') {
         throw new Error(`Cannot set waitFor on running minion ${resolvedId}; wait for it to finish or retire it`);
@@ -280,7 +286,7 @@ export async function configureMember(
       waitActors = [];
       const seenWait = new Set<string>();
       for (const ref of expandedPatch.waitFor) {
-        const peer = rt.actor(ref);
+        const peer = rt.liveActor(ref);
         if (peer.minion.id === resolvedId) throw new Error(`Minion "${target.minion.name}" cannot waitFor itself`);
         if (seenWait.has(peer.minion.id)) continue;
         seenWait.add(peer.minion.id);
@@ -342,11 +348,9 @@ export async function configureMember(
     }
   } else if (expandedPatch.waitMode !== undefined && target.waitingFor?.size) {
     target.waitMode = expandedPatch.waitMode === 'any' ? 'any' : undefined;
-    // Preserve queued reports and the original cohort, including already settled peers.
-    const pending = target.waitingFor!;
-    // Changing waitMode never turns an already queued peer message or a prior
-    // idle snapshot into a completion receipt; only a new normal sleep settles it.
-    rt.emitWait(target, [...pending]);
+    // Only a sleep receipt from this cohort counts, not initial idle or queued messages.
+    if (target.waitMode === 'any' && hasCompletedWake(target)) rt.settleWaiter(target);
+    else rt.emitWait(target, [...target.waitingFor]);
   }
   const configureContacts = rt.mail.contacts(resolvedId);
   rt.emit({

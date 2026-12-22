@@ -1,10 +1,12 @@
-import { USER_CONTACT_ID, clip, errorText, type Actor } from './actor.js';
+import { errorText, type Actor } from './actor.js';
+import { bindCapabilityPort } from './capability-port.js';
+import { inBudget, isActorRetryable, pauseMinion } from './member-controls.js';
 import type { RuntimeContext } from './context.js';
-import { clearFailureAlertsForModel, routeMinionFailure } from './failure-routing.js';
+import { routeMinionFailure } from './failure-routing.js';
 import { budgetTokensOf } from './limits.js';
 import { capacityStatusText, runnerBudgetStatus } from './notices.js';
 import { buildTeamSummary, formatAwaitedBy } from './team-summary.js';
-import { MAX_REPLY_CHARS, clipWithNotice, isWaitingOnPeers } from './waiting.js';
+import { isWaitingOnPeers } from './wait.js';
 import type {
   ChatMessage,
   JsonObject,
@@ -12,13 +14,12 @@ import type {
   Minion,
   RunnerErrorKind,
   RuntimeEvent,
-  Usage,
 } from '../types/index.js';
 
 /** Execute one scheduled minion wake from mailbox drain through settlement and sleep. */
 export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promise<void> {
   // An earlier slot can reconfigure a peer between reservation and this microtask.
-  if (rt.phase !== 'running' || !rt.schedulable(actor)) {
+  if (rt.phase !== 'running' || rt.tokensExhausted || !rt.schedulable(actor)) {
     rt.turns--;
     return;
   }
@@ -39,7 +40,6 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
   actor.wakeSequence = (actor.wakeSequence ?? 0) + 1;
   actor.wakeId = actor.wakeSequence;
   actor.sleepRequested = false;
-  actor.sentInWake = new Set();
   if (actor.systemGate === undefined && actor.minion.history.length === 0) {
     actor.systemGate = rt.getGate() ?? null;
   }
@@ -50,13 +50,26 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
     type: 'minion.wake',
     minionId: id,
     model: actor.minion.model,
-    data: { messages: messages.length, concurrent: rt.active.size },
+    data: { wakeId: actor.wakeId, messageCount: messages.length },
   });
   rt.changed();
   let modelUsageReported = false;
   let responsesAfterLimit = 0;
+  let resultYieldReason: string | undefined;
   let actorStepTokens = 0;
+  const interrupted = (): boolean => rt.phase === 'stopped' || (rt.tokensExhausted && rt.phase === 'running');
+  const current = (): boolean => revision === actor.revision && actor.minion.status !== 'retired';
+  const ownsWake = (): boolean => current() && actor.controller === controller;
+  const active = (): boolean => ownsWake() && !controller.signal.aborted && !actor.sleepRequested && !actor.wakeYield;
+  const assertActive = (readOnly = false): void => {
+    controller.signal.throwIfAborted();
+    if (!ownsWake()) throw new Error('This wake is no longer active');
+    if (!readOnly && (actor.sleepRequested || actor.wakeYield)) {
+      throw new Error(`This wake already yielded (${actor.wakeYield ?? 'sleep'})`);
+    }
+  };
   const emit = (event: RuntimeEvent): void => {
+    if (actor.controller !== controller) return;
     if ((event.type === 'model.complete' || event.type === 'model.error') && event.usage) {
       modelUsageReported = true;
       actorStepTokens = budgetTokensOf(event.usage);
@@ -66,9 +79,14 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
     }
     rt.emit({ model: actor.minion.model, ...event, minionId: id });
   };
-  const current = (): boolean => revision === actor.revision && actor.minion.status !== 'retired';
-  let failure: { error: string; handBack: Message[]; errorKind?: RunnerErrorKind } | undefined;
+  const persistHistory = (history: ChatMessage[]): void => {
+    actor.minion.history = structuredClone(history);
+    const persisted = new Set(history.map(m => m.source?.id));
+    actor.uncheckpointed = actor.uncheckpointed?.filter(m => !persisted.has(m.id));
+  };
+  let failure: { error: string; errorKind?: RunnerErrorKind } | undefined;
   try {
+    const runtime = bindCapabilityPort(rt, id, assertActive);
     const context = {
       get minion() { return rt.view(actor); },
       get managerName() {
@@ -86,29 +104,27 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       workspace: rt.options.workspace,
       signal: controller.signal,
       emit,
-      yieldRequested: () => rt.tokensExhausted ? 'maxTokens' : actor.wakeYield,
+      yieldRequested: () => actor.wakeYield ?? (!actor.sleepRequested && rt.tokensExhausted ? 'maxTokens' : undefined),
       compactRequested: () => {
-        if (!actor.compactRequested) return false;
+        if (!active() || !actor.compactRequested) return false;
         actor.compactRequested = false;
         return true;
       },
       sleepRequested: (): boolean => actor.sleepRequested === true,
       drainMessages: (): Message[] => {
-        if (!current() || !rt.mail.pending(id)) return [];
+        if (!active() || !rt.mail.pending(id)) return [];
         const incoming = rt.mail.drain(id);
         if (incoming.length) {
           actor.claimed = [...(actor.claimed ?? []), ...incoming];
           actor.uncheckpointed = [...(actor.uncheckpointed ?? []), ...incoming];
+          rt.emit({ type: 'mailbox.drain', minionId: id, data: { pending: rt.mail.pending(id) } });
           rt.changed();
         }
         return incoming;
       },
-      checkpoint: (history: ChatMessage[], text?: string, compact?: Minion['compact'] | null): void => {
-        if (!current()) return;
-        actor.minion.history = structuredClone(history);
-        const persisted = new Set(actor.minion.history.map(m => m.source?.id).filter((x): x is string => Boolean(x)));
-        actor.uncheckpointed = actor.uncheckpointed?.filter(m => !persisted.has(m.id));
-        if (text?.trim()) actor.minion.note = clip(text.trim(), 240);
+      checkpoint: (history: ChatMessage[], _text?: string, compact?: Minion['compact'] | null): void => {
+        if (!ownsWake()) return;
+        persistHistory(history);
         if (compact === null) delete actor.minion.compact;
         else if (compact) actor.minion.compact = structuredClone(compact);
         rt.changed();
@@ -145,10 +161,6 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         warnTokens: rt.limits.warnTokens,
         maxTokens: rt.limits.maxTokens,
         stepEst: Math.max(actorStepTokens, rt.lastRequestTokens, 1),
-        canReplyUser: (
-          rt.mail.connected(id, USER_CONTACT_ID)
-          && actor.minion.capabilities.some(g => rt.registry.resolveName(g.name) === 'send')
-        ) || actor.minion.capabilities.some(g => g.name === 'org.complete'),
       }),
       get availableModels() {
         return rt.validModels ? [...rt.validModels] : undefined;
@@ -170,126 +182,109 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       ...(id === rt.root && rt.options.workspaceOverview ? { workspaceOverview: rt.options.workspaceOverview } : {}),
       ...(rt.options.agentsInstructions ? { agentsInstructions: rt.options.agentsInstructions } : {}),
       invoke: async (name: string, args: JsonObject): Promise<unknown> => {
-        controller.signal.throwIfAborted();
+        assertActive();
         if (name !== 'org.ask_user' || rt.phase !== 'waiting') rt.assertRunning();
         const capability = rt.registry.require(rt.liveActor(id).minion.capabilities, name);
         return capability.execute(args, {
           minionId: id,
           workspace: rt.options.workspace,
           signal: controller.signal,
-          runtime: rt.asPort(),
-          emit: event => rt.emit({ ...event, minionId: id, model: actor.minion.model }),
+          runtime,
+          emit: event => { if (ownsWake()) rt.emit({ ...event, minionId: id, model: actor.minion.model }); },
         });
       },
     };
     const result = await rt.options.runner.run(context);
     if (result.usage && !modelUsageReported) rt.addUsage(id, result.usage);
     if (current()) {
-      // Returned history holds the consumed messages and every completed step, even when the wake failed.
-      actor.minion.history = result.history ? structuredClone(result.history) : [
-        ...actor.minion.history,
-        ...messages.map(message => ({ role: 'user' as const, content: `[${message.from}] ${message.content}`, source: { id: message.id, from: message.from } })),
-        ...(result.text === undefined ? [] : [{ role: 'assistant' as const, content: result.text }]),
-      ];
-      const persisted = new Set(actor.minion.history.map(m => m.source?.id).filter((x): x is string => Boolean(x)));
-      actor.uncheckpointed = actor.uncheckpointed?.filter(m => !persisted.has(m.id));
+      // An explicit history also acknowledges inputs by source when a wake fails.
+      // A history-less successful runner consumes the initial AND mid-wake mail.
+      if (result.history) persistHistory(result.history);
+      else if (result.error === undefined && !controller.signal.aborted) {
+        actor.minion.history.push(...(actor.uncheckpointed ?? []).map(message => ({
+          role: 'user' as const, content: `[${message.from}] ${message.content}`, source: { id: message.id, from: message.from },
+        })));
+        if (result.text !== undefined) actor.minion.history.push({ role: 'assistant', content: result.text });
+        actor.uncheckpointed = [];
+      }
       if (result.compact === null) delete actor.minion.compact;
       else if (result.compact) actor.minion.compact = structuredClone(result.compact);
-      actor.lastYieldReason = result.yieldReason;
-      if (result.text?.trim()) {
-        const trimmed = result.text.trim();
-        actor.minion.note = clip(trimmed, 240);
-        actor.lastReply = clipWithNotice(trimmed, MAX_REPLY_CHARS);
-        actor.replyRecipients = actor.sentInWake ?? new Set();
-      } else if (actor.lastSentSummary) {
-        actor.lastReply = actor.lastSentSummary;
-        actor.replyRecipients = actor.sentInWake ?? new Set();
-      } else {
-        actor.lastReply = undefined;
-        actor.replyRecipients = undefined;
-      }
-      if (result.error !== undefined && !controller.signal.aborted) {
-        failure = { error: result.error, handBack: [], errorKind: result.errorKind };
-      } else if (
-        !controller.signal.aborted
-        && id !== rt.root
-        && (result.yieldReason === 'stalled' || result.yieldReason === 'error_loop')
-      ) {
-        failure = {
-          error: `Wake paused (${result.yieldReason}): minion failed to make progress across consecutive steps`,
-          handBack: [],
-          errorKind: 'task_blocked',
-        };
-      } else if (result.error === undefined) {
-        delete actor.minion.lastError;
-        clearFailureAlertsForModel(rt.notifiedFailureKeys, actor.minion.model);
-      }
-      if (controller.signal.aborted && !actor.stopRequested && rt.isWaiting() && id !== rt.askingActor && !rt.askingActors.includes(id)) {
-        const unpersisted = (actor.claimed ?? messages).filter(m => !persisted.has(m.id));
-        if (unpersisted.length) rt.mail.requeue(id, unpersisted);
+      resultYieldReason = result.yieldReason;
+      if (!controller.signal.aborted) {
+        if (result.error !== undefined) failure = { error: result.error, errorKind: result.errorKind };
+        else if (id !== rt.root && (result.yieldReason === 'stalled' || result.yieldReason === 'error_loop')) {
+          failure = {
+            error: `Wake paused (${result.yieldReason}): minion failed to make progress across consecutive steps`,
+            errorKind: 'task_blocked',
+          };
+        } else {
+          delete actor.minion.lastError;
+        }
       }
     }
     if (result.usage) rt.emit({ type: 'minion.usage', minionId: id, model: actor.minion.model, usage: result.usage });
   } catch (error) {
-    // A throwing runner committed no history, so its messages are handed back rather than lost.
-    if (!controller.signal.aborted) failure = { error: errorText(error), handBack: current() ? messages : [] };
-    else if (!actor.stopRequested && rt.isWaiting() && id !== rt.askingActor && !rt.askingActors.includes(id) && current()) {
-      rt.mail.requeue(id, messages);
-    }
+    if (current() && !controller.signal.aborted) failure = { error: errorText(error) };
   } finally {
-    const stoppedByUser = Boolean(actor.stopRequested && controller.signal.aborted);
-    const stopReason = actor.stopReason ?? 'Stopped by user';
+    const wakeYield = actor.wakeYield;
+    const aborted = controller.signal.aborted;
+    const stoppedByUser = actor.stopRequested && aborted;
+    const handBack = actor.uncheckpointed ?? [];
+    const waitingOnUser = rt.isWaiting() && (rt.askingActor === id || rt.askingActors.includes(id));
+    // Only the authorized wake action counts; the runner's sleepRequested flag is not authority.
+    const normalSleep = current() && actor.sleepRequested && !failure && !aborted && !actor.suspended
+      && !isWaitingOnPeers(actor) && !waitingOnUser && !wakeYield && (!resultYieldReason || resultYieldReason === 'maxTokens');
     if (actor.controller === controller) {
       actor.controller = undefined;
       actor.claimed = undefined;
       actor.uncheckpointed = undefined;
       actor.wakeYield = undefined;
-      actor.sentInWake = undefined;
+      actor.sleepRequested = false;
       actor.stopRequested = false;
-      actor.stopReason = undefined;
     }
-    if (stoppedByUser && current()) {
-      actor.suspended = true;
-      actor.pausedByUser = true;
-      actor.forceWake = false;
-      actor.minion.status = 'idle';
-      actor.minion.note = clip(`Paused: ${stopReason}`, 240);
-      rt.emit({ type: 'minion.stopped', minionId: id, data: { reason: stopReason } });
-    } else {
-      if (failure) {
-        actor.pausedByUser = false;
-        routeMinionFailure(rt, actor, failure.error, failure.handBack, failure.errorKind);
-      }
-      if (current()) {
-        // Drop unread transient system notices (like budget.warning) when a wake ends cleanly, so a finished
-        // worker does not wake a second time only to read a stale warning and stay pending for waiters.
-        if (!failure && !actor.suspended && !rt.isWaiting()) {
-          const remaining = rt.mail.peek(id);
-          if (remaining.length > 0 && remaining.every(m => m.from === 'system' && m.metadata?.transientNotice === true)) {
-            rt.mail.drain(id);
+    if (current()) {
+      if (aborted && handBack.length) rt.mail.requeue(id, handBack);
+      if (stoppedByUser) {
+        pauseMinion(rt, actor, actor.stopReason ?? 'Stopped by user');
+      } else {
+        if (failure) {
+          actor.pausedByUser = false;
+          routeMinionFailure(rt, actor, failure.error, handBack, failure.errorKind);
+        } else if (!aborted) {
+          // A non-control return is not completion, even when the runner invents a yield reason.
+          actor.lastYieldReason = normalSleep || wakeYield ? undefined
+            : ['maxTokens', 'max_steps', 'stalled', 'error_loop'].includes(resultYieldReason ?? '') ? resultYieldReason : 'returned';
+          if ((normalSleep || wakeYield === 'stepped_back') && rt.mail.pending(id)) {
+            const remaining = rt.mail.peek(id);
+            if (remaining.every(m => m.from === 'system' && m.metadata?.transientNotice === true)) rt.mail.drain(id);
           }
         }
-        const waitingOnUser = rt.isWaiting() && (rt.askingActor === id || rt.askingActors.includes(id));
+        // A checkpoint can consume the entire inbox before a global interruption.
+        // Preserve the wake itself so resume also drives non-root members.
+        if (interrupted() && !failure && !normalSleep && !wakeYield && !isWaitingOnPeers(actor) && !rt.mail.pending(id)) {
+          actor.forceWake = true;
+        }
         actor.minion.status = actor.suspended
           ? (actor.pausedByUser ? 'idle' : 'failed')
           : (waitingOnUser || isWaitingOnPeers(actor))
             ? 'waiting'
             : (rt.mail.pending(id) || actor.forceWake) ? 'queued' : 'idle';
         if (actor.minion.status === 'failed') rt.notifyWaiters(id, 'failed');
-        else if (actor.sleepRequested && !actor.pausedByUser) {
-          actor.lastSleepWakeId = actor.wakeId;
-          rt.notifyWaiters(id, 'idle');
-        }
       }
+      if (normalSleep) actor.lastSleepWakeId = actor.wakeId;
     }
-    if (actor.sleepRequested && !stoppedByUser && !failure) {
-      rt.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started,
-        data: { wakeId: actor.wakeId, normal: true } });
+    actor.stopReason = undefined;
+    const pending = rt.mail.pending(id);
+    const retryable = inBudget(rt) && isActorRetryable(actor, rt.phase, pending);
+    const data = { wakeId: actor.wakeId, pending, status: actor.minion.status, retryable };
+    if (normalSleep) {
+      rt.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started, data: { ...data, normal: true } });
+      rt.notifyWaiters(id, 'idle');
     } else {
-      rt.emit({ type: 'minion.wake.end', minionId: id, durationMs: Date.now() - started,
-        data: { wakeId: actor.wakeId, normal: false, reason: failure ? 'failed' : stoppedByUser ? 'stopped' : actor.wakeYield ?? 'returned' } });
+      const reason = failure ? 'failed' : stoppedByUser ? 'stopped' : !current() ? 'superseded'
+        : aborted ? 'aborted' : wakeYield ?? resultYieldReason ?? 'returned';
+      rt.emit({ type: 'minion.wake.end', minionId: id, durationMs: Date.now() - started, data: { ...data, normal: false, reason } });
     }
-    actor.sleepRequested = false;
     rt.changed();
   }
 }

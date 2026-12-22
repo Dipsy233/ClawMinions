@@ -58,7 +58,7 @@ export interface SlashSuggestionContext {
   limits: LimitsConfig;
   resources: ResourceStatusSummary | null;
   pluginCommands: PluginCommandInfo[];
-  members?: Array<{ id: string; name: string; status?: string }>;
+  members?: Array<{ id: string; name: string; status?: string; retryable?: boolean }>;
 }
 
 export function findBuiltinCommand(name: string): BuiltinSlashCommand | undefined {
@@ -81,15 +81,16 @@ function buildDynamicOptions(cmdName: string, ctx: SlashSuggestionContext): Slas
 
   if (cmdName === 'retry') {
     const memberOpts: SlashSuggestion[] = (ctx.members ?? [])
-      .filter((m) => m.status !== 'retired')
+      .filter((m) => m.retryable === true)
       .map((m) => ({
         value: `/retry @${m.name}`,
         label: `@${m.name}`,
         desc: `原地重试 ${m.name} (${m.id}) 上一次中断或失败的唤醒`,
         badge: m.status === 'failed' ? '异常' : '成员',
       }));
+    if (!memberOpts.length) return [];
     return [
-      { value: '/retry', label: '(当前异常/聚焦成员)', desc: '原地重试当前异常或聚焦成员（不注入新消息）', badge: '默认' },
+      { value: '/retry', label: '(异常或暂停成员)', desc: '原地重试异常或暂停成员（不注入新消息）', badge: '默认' },
       ...memberOpts,
     ];
   }

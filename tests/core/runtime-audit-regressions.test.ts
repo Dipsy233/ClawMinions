@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import type { MinionSpec, Runner } from '../../src/core/types/index.js';
+import type { Message, MinionSpec, Runner } from '../../src/core/types/index.js';
 
 const capabilities = createOrgCapabilities({ capture: async () => 's1', restore: async () => {}, diff: async () => '' });
 const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
@@ -32,19 +32,38 @@ test('FileTelemetry.finish waits for asynchronously buffered events before publi
 });
 
 test('failed waited peer failure reason is queued even with unrelated pending mail', async () => {
-  const runtime = new Runtime(opts({ run: async () => ({}) }));
-  await runtime.start(spec('root'));
-  const child = await runtime.spawn(runtime.rootId, spec('child'));
-  const root = runtime.actors.get(runtime.rootId)!;
-  runtime.actors.get(child.id)!.minion.status = 'running';
-  runtime.wait(root.minion.id, [child.id]);
-  runtime.send(child.id, root.minion.id, 'unrelated pending note');
-
-  runtime.notifyWaiters(child.id, 'failed');
-
-  const messages = runtime.mail.drain(root.minion.id).map(message => message.content);
-  assert.ok(messages.some(message => message.includes('unrelated pending note')));
-  assert.ok(messages.some(message => message.includes('waited member child failed')));
+  const inbox: Message[] = [];
+  let runtime!: Runtime;
+  runtime = new Runtime({
+    ...opts({ async run(ctx) {
+      if (ctx.minion.name === 'root') {
+        if (ctx.messages.some(m => m.from === 'user')) {
+          // Each failure must reach the manager, even when two members share a model.
+          await runtime.spawn(ctx.minion.id, spec('other'));
+          await runtime.spawn(ctx.minion.id, spec('child'));
+          await ctx.invoke('wait', { members: ['child'] });
+        } else {
+          inbox.push(...ctx.messages);
+          await ctx.invoke('send', { to: 'user', content: 'received' });
+          await ctx.invoke('sleep', {});
+        }
+        return {};
+      }
+      if (ctx.minion.name === 'child') {
+        await ctx.invoke('send', { to: 'root', content: 'unrelated pending note' });
+      }
+      return { errorKind: 'transient_infra', error: 'temporary outage' };
+    } }),
+    limits: { maxConcurrent: 1, maxTurns: 6 },
+  });
+  await runtime.start(spec('root', { initialMessage: 'go' }));
+  assert.equal((await runtime.run()).status, 'stopped', 'unresolved failures still block completion');
+  const childId = runtime.get('child').id;
+  assert.ok(inbox.some(m => m.from === childId && m.content === 'unrelated pending note'));
+  const notices = inbox.filter(m => m.from === 'system' && m.metadata?.waitFailure && m.metadata.failedMemberId === childId);
+  assert.equal(notices.length, 1);
+  assert.match(notices[0]!.content, /child.*temporary outage/);
+  assert.equal(notices[0]!.metadata?.failedWakeId, 1);
 });
 
 test('resumeAfter does not restart a member paused while its compact is in flight', async () => {

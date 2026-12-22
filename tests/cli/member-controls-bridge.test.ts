@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../src/cli/index.js';
 import type { ClawPlugin, CliRuntimeBridge } from '../../src/host/index.js';
-import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
+import type { ModelAdapter, ModelRequest, ModelResponse, RuntimeEvent } from '../../src/core/types/index.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
 
 async function createTempEnv(t: test.TestContext): Promise<{ root: string; workspace: string; globalDir: string }> {
@@ -60,12 +60,13 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
       if (content === 'boot') {
         await ctx.invoke('org.spawn_team', {
           members: ['alpha', 'beta'].map(name => ({ name, model: 'worker', instructions: name, start: 'standby' })),
-          sharedCapabilities: ['org.send'],
+          sharedCapabilities: ['org.send', 'sleep'],
         });
         teamReady();
         await gate;
       }
       await ctx.invoke('org.send', { to: 'user', content: `${ctx.minion.name}: ${content}` });
+      await ctx.invoke('sleep', {});
       return {};
     },
   }));
@@ -74,6 +75,7 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
     tui: async bridge => {
       const targetIds = ['minion-2', 'minion-1', 'alpha'];
       await assert.rejects(bridge.continueRun('no session', { targetIds }), /before a run has started/);
+      await assert.rejects(bridge.replyQuestion('no session'), /No active session/);
       const id = await bridge.startGoal!('boot', { detached: true });
       assert.ok(id);
       await ready;
@@ -86,6 +88,11 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
       });
       try {
         await assert.rejects(bridge.submitContinuation!('bad', { runId: id, targetIds }), /already active/);
+        await assert.rejects(bridge.submitContinuation!('bad', { runId: id, targetId: 'alpha' }), /already active/);
+        await assert.rejects(bridge.retryMinion!('orchestrator', id), /running/);
+        await assert.rejects(bridge.retryMinion!('missing', id), /Unknown minion/);
+        await assert.rejects(bridge.replyQuestion('not asked', id), /not waiting/);
+        assert.ok(bridge.listActiveRunIds!().includes(id), 'rejected controls must not replace or stop the active turn');
         assert.throws(() => bridge.sendFromUser('bad', targetIds, 'unknown-run'), /not currently live/);
         assert.throws(() => bridge.sendFromUser('bad', ['alpha', 'missing'], id), /Unknown minion/);
         bridge.sendFromUser('live', targetIds, id);
@@ -106,6 +113,57 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
     },
   });
   assert.equal(code, 0);
+});
+
+test('cold question accepts a single answer before completion and never converts a duplicate into a continuation', { timeout: 10000 }, async t => {
+  const { workspace } = await createTempEnv(t);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const plugin: ClawPlugin = api => api.setRunner(() => ({
+    async run(ctx) {
+      if (ctx.messages.at(-1)?.content !== 'seed') await gate;
+      await ctx.invoke('org.send', { to: 'user', content: 'received' });
+      await ctx.invoke('sleep', {});
+      return {};
+    },
+  }));
+  let runId = '';
+  let runDir = '';
+  const code = await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      runId = (await bridge.continueRun('seed', { detached: true })) as string;
+      runDir = (await bridge.getRunSnapshot!(runId)).runDir;
+    },
+  });
+  assert.equal(code, 0);
+  // The default organization tools no longer create questions. Simulate a persisted legacy pause.
+  const statePath = join(runDir, 'state.json');
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  await writeFile(statePath, JSON.stringify({ ...state, status: 'waiting', question: 'Which?', askingActor: state.rootId }));
+  const resumed = await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      await bridge.switchSessionToRun!(runId);
+      const answers = await Promise.allSettled([
+        bridge.submitAnswer!('first'), bridge.submitAnswer!('second', runDir),
+      ]);
+      const accepted = answers.filter(result => result.status === 'fulfilled');
+      try {
+        assert.equal(accepted.length, 1);
+        assert.equal(accepted[0]!.value.runId, runId);
+        assert.match(String(answers.find(result => result.status === 'rejected')?.reason), /not waiting|already running/);
+        assert.deepEqual(bridge.listActiveRunIds!(), [runId]);
+      } finally { release(); }
+      await accepted[0]!.value.completion;
+      await assert.rejects(bridge.replyQuestion('late'), /not waiting/);
+      const snap = await bridge.getRunSnapshot!(runId);
+      assert.equal(snap.state?.status, 'completed');
+      assert.equal(snap.events.filter(event => event.type === 'user.resume').length, 1);
+      assert.equal(snap.events.filter(event => event.type === 'runtime.resume').length, 1);
+    },
+  });
+  assert.equal(resumed, 0);
 });
 
 test('bridge.stopMinion stops only the target minion while teammates finish normally', async t => {
@@ -137,7 +195,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
         await workerBGate;
         workerBCompleted = true;
         return {
-          message: { role: 'assistant', content: 'beta finished work' },
+          message: { role: 'assistant', content: 'beta finished work', toolCalls: [{ id: 'beta-sleep', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
@@ -152,8 +210,8 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
               name: 'spawn_team',
               arguments: JSON.stringify({
                 members: [
-                  { name: 'alpha', instructions: 'alpha-role', model: 'worker', capabilities: ['send'], initialMessage: 'work A' },
-                  { name: 'beta', instructions: 'beta-role', model: 'worker', capabilities: ['send'], initialMessage: 'work B' },
+                  { name: 'alpha', instructions: 'alpha-role', model: 'worker', capabilities: ['send', 'sleep'], initialMessage: 'work A' },
+                  { name: 'beta', instructions: 'beta-role', model: 'worker', capabilities: ['send', 'sleep'], initialMessage: 'work B' },
                 ],
                 wait: false,
               }),
@@ -163,7 +221,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
         };
       }
       return {
-        message: { role: 'assistant', content: 'team spawned' },
+        message: { role: 'assistant', content: 'team spawned', toolCalls: [{ id: 'root-sleep', name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
       };
     },
@@ -190,12 +248,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
         stopResult = await bridge.stopMinion!('alpha', 'Manual pause', capturedRunId);
         releaseWorkerB();
         await turnPromise;
-        const waitDone = Date.now() + 5000;
-        while (Date.now() < waitDone) {
-          const snap = await bridge.getRunSnapshot!(capturedRunId);
-          if (!snap.running) break;
-          await new Promise(resolve => setTimeout(resolve, 25));
-        }
+        assert.equal((await bridge.getRunSnapshot!(capturedRunId)).running, false);
       } finally {
         off();
       }
@@ -210,8 +263,10 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
   assert.equal(sawMinionStoppedEvent, true, 'minion.stopped event should be emitted');
 });
 
-test('bridge.retryMinion resumes a stopped minion in-place after cold hydration without synthetic user message', async t => {
+test('concurrent cold retries share one runtime and ACK one in-place retry before completion', { timeout: 10000 }, async t => {
   const { workspace } = await createTempEnv(t);
+  let release!: () => void;
+  const retryGate = new Promise<void>(resolve => { release = resolve; });
   let attempt = 0;
   let retryPromptMessages: Array<{ role: string; content: string | null }> = [];
 
@@ -222,6 +277,7 @@ test('bridge.retryMinion resumes a stopped minion in-place after cold hydration 
       if (attempt === 1) {
         throw new Error('HTTP 502 upstream gateway error');
       }
+      await retryGate;
       retryPromptMessages = req.messages.map(m => ({ role: m.role, content: m.content }));
       return {
         message: {
@@ -250,13 +306,9 @@ test('bridge.retryMinion resumes a stopped minion in-place after cold hydration 
     plugins: [api => { api.setModelAdapter(() => failingAdapter); }],
     tui: async (bridge: CliRuntimeBridge) => {
       runId = (await bridge.continueRun('solve task', { detached: true })) as string;
-      const failDeadline = Date.now() + 5000;
-      while (Date.now() < failDeadline) {
-        const snap = await bridge.getRunSnapshot!(runId);
-        runDir = snap.runDir;
-        if (!snap.running) break;
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      const snap = await bridge.getRunSnapshot!(runId);
+      runDir = snap.runDir;
+      assert.equal(snap.state?.status, 'stopped');
     },
   });
   assert.equal(code1, 0);
@@ -270,17 +322,24 @@ test('bridge.retryMinion resumes a stopped minion in-place after cold hydration 
     isTTY: true,
     plugins: [api => { api.setModelAdapter(() => failingAdapter); }],
     tui: async (bridge: CliRuntimeBridge) => {
-      retryRes = await bridge.retryMinion!('orchestrator', runId);
-      // Wait for retry turn to settle
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const snap = await bridge.getRunSnapshot!(runId);
-        if (!snap.running && snap.state?.status === 'completed') {
-          finalStatus = String(snap.state.status);
-          break;
-        }
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      const retries = await Promise.allSettled([
+        bridge.retryMinion!('orchestrator', runId),
+        bridge.retryMinion!('minion-0', runDir),
+      ]);
+      try {
+        const accepted = retries.filter(result => result.status === 'fulfilled');
+        assert.equal(accepted.length, 1, 'run directory and ID must not hydrate independent runtimes');
+        retryRes = accepted[0]!.value;
+        assert.equal(retryRes.minionId, 'minion-0');
+        assert.match(String(retries.find(result => result.status === 'rejected')?.reason), /running|no interrupted wake/);
+        assert.deepEqual(bridge.listActiveRunIds!(), [runId]);
+      } finally { release(); }
+      await new Promise<void>(resolve => {
+        const off = bridge.onActiveRunsChange!(ids => {
+          if (!ids.includes(runId)) { off(); resolve(); }
+        });
+      });
+      finalStatus = String((await bridge.getRunSnapshot!(runId)).state?.status);
       // Also exercise bridge.exportRunArchive + importRunArchive round-trip
       const archive = await bridge.exportRunArchive!(runId);
       archivedRunId = archive.runId;
@@ -291,6 +350,7 @@ test('bridge.retryMinion resumes a stopped minion in-place after cold hydration 
   });
 
   assert.equal(code2, 0);
+  assert.equal(attempt, 2);
   assert.equal(retryRes?.ok, true);
   assert.equal(retryRes?.runId, runId);
   assert.equal(finalStatus, 'completed');
@@ -312,8 +372,7 @@ test('bridge.compactMinion manually compacts an idle minion context', async t =>
   const adapter: ModelAdapter = {
     contextWindowTokens: () => 4096,
     async complete(req: ModelRequest): Promise<ModelResponse> {
-      const sys = req.messages.find(m => m.role === 'system')?.content ?? '';
-      if (sys.includes('compact') || sys.includes('summary') || sys.includes('Summarize')) {
+      if (req.summaryTokens !== undefined) {
         return {
           message: { role: 'assistant', content: 'Compact summary of earlier work.' },
           usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 },
@@ -343,7 +402,7 @@ test('bridge.compactMinion manually compacts an idle minion context', async t =>
             id: 'tc-done',
             name: 'send',
             arguments: JSON.stringify({ to: ['user'], content: 'Finished multi-step work.' }),
-          }],
+          }, { id: 'tc-sleep', name: 'sleep', arguments: '{}' }],
         },
         usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
       };
@@ -356,12 +415,7 @@ test('bridge.compactMinion manually compacts an idle minion context', async t =>
     plugins: [api => { api.setModelAdapter(() => adapter); }],
     tui: async (bridge: CliRuntimeBridge) => {
       const runId = (await bridge.continueRun('do several steps', { detached: true })) as string;
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const snap = await bridge.getRunSnapshot!(runId);
-        if (!snap.running && snap.state?.status === 'completed') break;
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
+      assert.equal((await bridge.getRunSnapshot!(runId)).state?.status, 'completed');
       compactRes = await bridge.compactMinion!(undefined, { runId });
     },
   });
@@ -371,6 +425,109 @@ test('bridge.compactMinion manually compacts an idle minion context', async t =>
   assert.equal(compactRes.minionId, 'minion-0');
   assert.equal(compactRes.applied, true, `expected manual compact to apply, got ${JSON.stringify(compactRes)}`);
   assert.ok((compactRes.after ?? 0) < (compactRes.before ?? 0));
+});
+
+test('manual compaction respects a concurrent stop and an already paused minion', { timeout: 10000 }, async t => {
+  const { workspace } = await createTempEnv(t);
+  let started!: () => void;
+  const compacting = new Promise<void>(resolve => { started = resolve; });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let wakes = 0;
+  const plugin: ClawPlugin = api => api.setRunner(() => ({
+    async run(ctx) {
+      if (ctx.messages.at(-1)?.content !== 'other') wakes++;
+      await ctx.invoke('org.send', { to: 'user', content: 'seeded' });
+      await ctx.invoke('sleep', {});
+      return {};
+    },
+    async compact() {
+      started();
+      await gate;
+      return { compact: null, applied: false, reason: 'nothing_to_compact' };
+    },
+  }));
+  const code = await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      const runId = await bridge.continueRun('seed', { detached: true });
+      assert.ok(runId);
+      const options = { runId, resumeAfter: true };
+      const first = bridge.compactMinion!(undefined, options);
+      await compacting;
+      try {
+        // Exceed the warm-session capacity before the compact operation has a drive to track.
+        await Promise.all(Array.from({ length: 7 }, () => bridge.continueRun('other', { detached: true })));
+        assert.ok(bridge.getSessionReplayEvents!(runId), 'an in-flight compact must remain live');
+        await bridge.stopMinion!('orchestrator', 'paused while compacting', runId);
+      } finally { release(); }
+      const interrupted = await first;
+      assert.equal(interrupted.reason, 'interrupted');
+      assert.equal(interrupted.resumed, false);
+      assert.equal((await bridge.compactMinion!(undefined, options)).resumed, false);
+      assert.deepEqual(bridge.listActiveRunIds!(), []);
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(wakes, 1);
+});
+
+test('a ledger failure after acceptance rejects completion and signals live clients without replaying the submission', { timeout: 10000 }, async t => {
+  const { workspace } = await createTempEnv(t);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const plugin: ClawPlugin = api => api.setRunner(() => ({
+    async run(ctx) {
+      await gate;
+      await ctx.invoke('org.send', { to: 'user', content: 'delivered' });
+      await ctx.invoke('sleep', {});
+      return {};
+    },
+  }));
+  const code = await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      const failures: RuntimeEvent[] = [];
+      const off = bridge.onRunEvent!(event => {
+        if (event.type === 'runtime.persistence_error') failures.push(event);
+      });
+      const { runId, completion } = await bridge.submitContinuation!('go', { detached: true });
+      assert.ok(runId && completion);
+      try {
+        const { runDir } = await bridge.getRunSnapshot!(runId);
+        // Prevent the final summary rename without blocking state or event writes.
+        await mkdir(join(runDir, 'summary.json'));
+      } finally { release(); }
+      await assert.rejects(completion, /summary\.json/);
+      off();
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0]!.ephemeral, true);
+      const snap = await bridge.getRunSnapshot!(runId);
+      assert.equal(snap.running, false);
+      assert.equal(snap.events.filter(e => e.type === 'runtime.start').length, 1);
+      assert.equal(snap.events.some(e => e.type === 'runtime.persistence_error'), false);
+    },
+  });
+  assert.equal(code, 0);
+});
+
+test('interactive preflight rejects submissions without acknowledging a goal or allocating a run', async t => {
+  const { workspace, globalDir } = await createTempEnv(t);
+  await writeFile(join(globalDir, 'models', 'default.json'), JSON.stringify({
+    defaultModel: 'lead', models: { lead: { model: 'mock', apiKeyEnv: 'CLAW_TEST_MISSING_KEY_FOR_BRIDGE' } },
+  }));
+  const code = await main(['--workspace', workspace], {
+    isTTY: true,
+    tui: async bridge => {
+      const missing = /CLAW_TEST_MISSING_KEY_FOR_BRIDGE/;
+      await assert.rejects(bridge.startGoal!('start'), missing);
+      await assert.rejects(bridge.startNewSession!('new'), missing);
+      await assert.rejects(bridge.submitContinuation!('follow'), missing);
+      assert.deepEqual(bridge.listActiveRunIds!(), []);
+      assert.deepEqual(await bridge.listRecentRuns!(), []);
+    },
+  });
+  assert.equal(code, 0);
 });
 
 test('RunView reduces minion.stopped without turning global view.status into stopped', () => {

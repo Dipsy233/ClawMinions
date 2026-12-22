@@ -19,7 +19,6 @@ export function shortCacheKey(input: string): string {
   }
   return `claw-${(h1 >>> 0).toString(36)}-${(h2 >>> 0).toString(36)}`;
 }
-export const REPEAT_NOTE = '\n[Runtime: same call and same result as earlier in this wake. If you are waiting for another minion, reply without tool calls to sleep until a message wakes you.]';
 
 export function shellPreview(value: unknown): string | undefined {
   if (!value || typeof value !== 'object') return undefined;

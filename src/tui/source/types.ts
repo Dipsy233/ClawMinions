@@ -25,7 +25,7 @@ export interface RunSource {
   runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
   stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;
   startGoal?(goal: string, attachments?: AttachmentRef[]): void | Promise<void>;
-  /** Submit answer when status === 'waiting' (`org.ask_user`). */
+  /** Submit answer when status === 'waiting'. */
   reply?(answer: string, attachments?: AttachmentRef[]): void | Promise<void>;
   /** Submit follow-up goal when status === 'completed' or 'stopped' (`runtime.continueRun`). */
   followUp?(goal: string, attachments?: AttachmentRef[]): void | Promise<void>;

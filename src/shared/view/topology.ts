@@ -4,24 +4,44 @@
  */
 import { isMemberCostKnown, type Member, type RunView } from './view-model.js';
 
-export interface TreeNode {
-  m: Member;
-  children: TreeNode[];
+export interface TreeNode<T = Member> {
+  m: T;
+  children: TreeNode<T>[];
 }
 
 export type TreeFilter = 'all' | 'active' | 'attention' | 'retired';
 
-export function buildForest(v: RunView): TreeNode[] {
-  const nodes = new Map<string, TreeNode>();
-  for (const id of v.order) {
-    const m = v.members[id];
-    if (m) nodes.set(id, { m, children: [] });
+type TreeMember = { id: string; parentId?: string | null };
+
+export function buildForest(v: RunView): TreeNode[];
+export function buildForest<T extends TreeMember>(members: readonly T[]): TreeNode<T>[];
+export function buildForest(source: RunView | readonly TreeMember[]): TreeNode<TreeMember>[] {
+  const members = 'order' in source ? source.order.map(id => source.members[id]) : source;
+  const nodes = new Map<string, TreeNode<TreeMember>>();
+  for (const m of members) if (m) nodes.set(m.id, { m, children: [] });
+  const roots: TreeNode<TreeMember>[] = [];
+  const visited = new Set<TreeNode<TreeMember>>();
+  const parentOf = (node: TreeNode<TreeMember>) => node.m.parentId ? nodes.get(node.m.parentId) : undefined;
+  for (const node of nodes.values()) {
+    const parent = parentOf(node);
+    if (parent) parent.children.push(node);
+    else roots.push(node);
   }
-  const roots: TreeNode[] = [];
-  for (const n of nodes.values()) {
-    const p = n.m.parentId ? nodes.get(n.m.parentId) : undefined;
-    if (p) p.children.push(n);
-    else roots.push(n);
+  // Preserve every member even for cyclic or partial histories.
+  for (const start of nodes.values()) {
+    if (visited.has(start)) continue;
+    const path = new Set<TreeNode<TreeMember>>();
+    let node: TreeNode<TreeMember> | undefined = start;
+    while (node && !visited.has(node)) {
+      path.add(node);
+      visited.add(node);
+      node = parentOf(node);
+    }
+    if (node && path.has(node)) {
+      const parent = parentOf(node)!;
+      parent.children.splice(parent.children.indexOf(node), 1);
+      roots.push(node);
+    }
   }
   return roots;
 }
@@ -40,35 +60,48 @@ export function subtreeCostKnown(v: RunView, n: TreeNode): boolean {
 
 export interface WaitChainInfo {
   chain: string[];
+  /** A closed wait cycle remains after all possible exits have propagated. */
   hasCycle: boolean;
 }
 
 export function traceWaitChain(v: RunView, memberId: string): WaitChainInfo {
-  const chain: string[] = [];
+  // Keep the DFS order for display, but detect only closed waits. An any-wait
+  // with a reachable exit can release the whole cycle, unlike an all-wait.
   const discovered = new Set<string>();
-  const active = new Set<string>();
-  const completed = new Set<string>();
-  let hasCycle = false;
-
-  const dfs = (curId: string) => {
-    active.add(curId);
-    for (const targetId of v.members[curId]?.waitState?.waitingFor ?? []) {
-      if (!discovered.has(targetId)) {
-        discovered.add(targetId);
-        chain.push(targetId);
-      }
-      if (active.has(targetId)) {
-        hasCycle = true;
-      } else if (!completed.has(targetId)) {
-        dfs(targetId);
+  const stack = [...(v.members[memberId]?.waitState?.waitingFor ?? [])].reverse();
+  const dependents = new Map<string, string[]>();
+  const needed = new Map<string, number>();
+  const ready: string[] = [];
+  while (stack.length) {
+    const id = stack.pop()!;
+    if (discovered.has(id)) continue;
+    discovered.add(id);
+    const wait = v.members[id]?.waitState;
+    if (!wait?.waitingFor.length) {
+      ready.push(id);
+      continue;
+    }
+    needed.set(id, wait.mode === 'any' ? 1 : wait.waitingFor.length);
+    for (let i = wait.waitingFor.length - 1; i >= 0; i--) {
+      const target = wait.waitingFor[i]!;
+      stack.push(target);
+      const list = dependents.get(target);
+      if (list) list.push(id);
+      else dependents.set(target, [id]);
+    }
+  }
+  for (const id of ready) {
+    for (const waiter of dependents.get(id) ?? []) {
+      const count = needed.get(waiter);
+      if (!count) continue;
+      if (count > 1) needed.set(waiter, count - 1);
+      else {
+        needed.delete(waiter);
+        ready.push(waiter);
       }
     }
-    active.delete(curId);
-    completed.add(curId);
-  };
-
-  dfs(memberId);
-  return { chain, hasCycle };
+  }
+  return { chain: [...discovered], hasCycle: needed.size > 0 };
 }
 
 export function memberAuthorityFlags(m: Member): {
@@ -89,16 +122,14 @@ export function memberAuthorityFlags(m: Member): {
       deferredCount++;
       continue;
     }
+    if (g.name === 'ask_user' || g.name === 'org.ask_user') canAskUser = true;
     if (g.name === 'spawn' || g.name === 'spawn_team' || g.name === 'org.spawn' || g.name === 'org.spawn_team') {
       canDelegate = true;
       if (g.delegable) delegableSpawn = true;
     }
-    if (g.name === 'org.complete') canDeliver = true;
-    if (g.name === 'org.ask_user') canAskUser = true;
   }
   if (m.contacts.includes('user') && m.capabilities.some((g) => !g.deferred && (g.name === 'send' || g.name === 'org.send'))) {
     canDeliver = true;
-    canAskUser = true;
   }
 
   return { canDelegate, delegableSpawn, canDeliver, canAskUser, deferredCount };

@@ -18,7 +18,7 @@ test('every accepted response exposes full prose, including tool commentary, wit
       ? { role: 'assistant', content: '先检查一下', toolCalls: [{ id: 'c1', name: 'missing', arguments: '{}' }] }
       : { role: 'assistant', content: longReply },
     usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-  }) }, { compact: { enabled: false } });
+  }) }, { maxSteps: 2, compact: { enabled: false } });
   await runner.run(context);
   const messages = events.filter(e => e.type === 'model.message');
   assert.equal(messages.length, 2);
@@ -33,7 +33,7 @@ test('every accepted response exposes full prose, including tool commentary, wit
   ]);
   assert.equal(view.items[0]?.text, '先检查一下');
   assert.ok(view.items[1]?.text === longReply, 'private projection must preserve the full long response');
-  assert.equal(view.deliveryOutput, undefined);
+  assert.ok(!('deliveryOutput' in view));
   assert.notEqual(view.status, 'completed');
 });
 
@@ -42,7 +42,7 @@ test('empty and thinking-only responses do not fabricate visible prose', async (
   const runner = new LlmRunner({ complete: async () => ({
     message: { role: 'assistant', content: '   ', reasoningContent: 'private reasoning' },
     usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-  }) });
+  }) }, { maxSteps: 1 });
   await runner.run({
     minion: { id: 'worker', name: 'worker', model: 'm', instructions: 'work', capabilities: [], status: 'running', history: [] },
     history: [], messages: [], workspace: '.', signal: new AbortController().signal,

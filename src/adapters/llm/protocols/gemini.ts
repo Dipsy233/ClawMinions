@@ -5,6 +5,7 @@ import {
   isObject,
   preferredWireName,
   ModelRequestError,
+  assertCompleted,
   emptyResponseError,
   assertNoProviderError,
   parseGeminiUsage,
@@ -179,7 +180,7 @@ export function buildGoogleGeminiBody(
             name: wireName,
             args: safeParseArgsObject(call.arguments),
           },
-          ...(call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
+          ...(i > lastUserIndex && call.thoughtSignature ? { thoughtSignature: call.thoughtSignature } : {}),
         });
       }
       appendTurn('model', parts);
@@ -203,9 +204,8 @@ export function buildGoogleGeminiBody(
         for (let k = batchStart; k <= i; k++) {
           const tm = request.messages[k]!;
           if (!tm.contentParts?.some(p => p.type !== 'text')) continue;
-          mediaBatch.push({ text: `Tool result ${tm.toolCallId ?? ''}: ${tm.content ?? ''}` });
+          mediaBatch.push({ text: `Tool result ${tm.toolCallId ?? ''}:` });
           for (const part of tm.contentParts) {
-            if (part.type === 'text') continue;
             const serialized = serializeGeminiPart(part);
             if (serialized) mediaBatch.push(serialized);
           }
@@ -290,6 +290,7 @@ export function parseGoogleGeminiPayload(
     throw new Error(`Model output blocked by Gemini filter (${finishReason})`);
   }
 
+  assertCompleted('finishReason', candidate.finishReason, ['STOP'], () => parseGeminiUsage(payload.usageMetadata));
   const contentObj = isObject(candidate.content) ? candidate.content : undefined;
   const parts = Array.isArray(contentObj?.parts) ? contentObj.parts : [];
   const textParts: string[] = [];

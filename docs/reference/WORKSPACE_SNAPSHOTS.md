@@ -8,7 +8,7 @@
 
 - **保留目录与受控 `attachment://` URI**：`localPath` 严格拒绝解析出工作区根、拒绝任何 `.git`/`.claw`/`.clawminions` 分段及指向它们的符号链接（Windows 拒绝相对路径 `:`）。外部或剪贴板暂存图片由 [`WorkspaceAttachmentStore`](../../src/adapters/attachments/index.ts)（`createAttachmentStore(workspace)`）按 SHA-256 内容寻址原子落盘至 `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>`（`0o600`），工作区内图片保持相对 POSIX 路径零拷贝引用；`read` **仅允许通过显式 `attachment://<64位hex>.<ext>` URI 经注入的 `AttachmentResolver` 受控读取暂存图片**，任何直接访问 `.clawminions/...` 文件路径的请求仍被 `localPath` 拦截。纯 TS 二进制头解析（`inspectImageHeader`）校验 PNG/JPEG/GIF/WebP 魔数并提取 `width`/`height`，内置有界内存 LRU Data-URL 水合缓存。不存在目标报错引导模型结束本轮等消息而非空转轮询。
 - **`writablePaths` 与 `protectedPaths`**：`write`/`edit` 执行前先校验成员 `writablePaths`（支持 `!` 排除项）及 `ctx.runtime.getGate()?.protectedPaths`，越界则发出 `workspace.denied` 并拒绝（不限制只读工具及 `shell` 内宿主机命令）。
-- **乐观并发冲突（`WorkspaceTracker` CAS）**：成员 `read`（及 `seedFiles`）登记当前读到的文件摘要；若 `write`/`edit` 时文件已被其他成员或 `shell`/外部改动，发出 `workspace.conflict` 并拒绝，提示重新 `read`。`shell` 在 Git 仓库中通过 `git status --porcelain=v1 -z -uall` 快速追踪改动并更新 `touchedFiles`。
+- **乐观并发冲突（`WorkspaceTracker` CAS）**：成员 `read`（及 `seedFiles`）登记当前读到的文件摘要（≤16 MiB 取 SHA-256，超过时取文件大小与 mtime；写后沿用相同规则）；若 `write`/`edit` 时文件已被其他成员或 `shell`/外部改动，发出 `workspace.conflict` 并拒绝，提示重新 `read`。`shell` 在 Git 仓库中通过 `git status --porcelain=v1 -z -uall` 对比前后状态，在写域内更新 `touchedFiles`。已删除且仍缺失的路径不重复归因；消失的脏记录会复查磁盘，以区分删除与恢复至干净状态。无 Git 基线时回退有界目录扫描（最多 5000 个文件），不完整的对比不登记。归因基于文件状态，不能区分所有同路径并发 shell 操作。
 
 ---
 
@@ -23,7 +23,7 @@
 | `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
 | `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions`；不递归 `IGNORED_TREE_DIRS`（13 个：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）；返回 `{ entries, count, truncated }` |
 | `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；最多 16 路并发扫描，跳过上述保留/忽略目录、>2 MiB 文件及二进制文件，命中 `maxMatches` 即停 |
-| `shell` | 否 | `command, timeoutMs?=120000`；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾；`AbortSignal`/超时尽量清进程树 |
+| `shell` | 否 | `command, timeoutMs?=120000`；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾；`AbortSignal`/超时终止命令树并等待清理（Windows `taskkill /T /F`，POSIX 独立进程组 `SIGKILL`）；主动脱离的进程不在保证范围内，管道占用另设收尾上限 |
 
 对严格 Schema 网关的 `oldText: ""`、`startLine: 1`+`endLine: 0/1`、`endLine: 0`、`glob: ""`、`maxMatches: 0` 等占位参数自动容错。
 
@@ -38,4 +38,4 @@
   - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.clawminions/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 命令上限 30s、stdout 16 MiB。
   - 非 Git 目录或子目录回退文件备份（`kind: 'backup'`）；按 `maxSnapshots`（默认 20，`0` 关闭）自动淘汰最旧快照目录。
   - **排除规则**：固定跳过 `.git`/`.claw`/`.clawminions`、`node_modules`/`dist`/`build`/`coverage`/`.next`/`.turbo`/`.cache`/`.venv`/`venv`/`__pycache__`/`.pytest_cache`/`.mypy_cache`、`.claw-tmp-*`、`.env*`（`.env.example` 除外）、`*.pem`/`*.key`/`*.log`/`*.tsbuildinfo`、`claw.config.local.json` 及 `exclude` 额外项。
-  - **`restore(id, signal?, paths?)`**：校验 `manifest.json` 与 SHA-256 后还原；传 `paths` 时仅局部恢复指定路径，不删除工作区其他新增文件；`diff(id)` 返回最多 14,000 字符的 `A/M/D` 路径摘要。外部 shell/网络副作用不可回滚。
+  - **`restore(id, signal?, paths?)`**：校验 `manifest.json` 与 SHA-256 后还原；传 `paths` 时仅局部恢复指定路径（Windows 忽略大小写查找，写回采用快照原名），保留文件名空白（Windows 拒绝尾点或尾空格歧义路径）并预检父目录，拒绝沿符号链接或 junction 进入其他目录，不删除工作区其他新增文件；`diff(id)` 返回最多 14,000 字符的 `A/M/D` 路径摘要。外部 shell/网络副作用不可回滚。

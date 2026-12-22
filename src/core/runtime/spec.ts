@@ -18,6 +18,9 @@ export function validateMinionSpec(
   if (normalizedName === 'system') {
     throw new Error('Minion name "system" is reserved for runtime notices');
   }
+  if (spec.initialMessage !== undefined && typeof spec.initialMessage !== 'string') {
+    throw new Error('Minion initialMessage must be a string');
+  }
   if (spec.brief !== undefined && typeof spec.brief !== 'string') {
     throw new Error('Minion brief must be a string');
   }

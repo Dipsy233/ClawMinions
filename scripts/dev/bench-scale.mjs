@@ -74,18 +74,31 @@ try {
   });
   const { LlmRunner } = await load('runners/llm-loop/index.js');
   let requests = 0;
+  let firstResult, repeatedResult;
   const runner = new LlmRunner({ complete: async ({ messages }) => {
     requests++;
-    if (requests === 3) console.log(`repeated search, second result on wire: ${messages.at(-1).content.length} chars`);
-    const toolCalls = requests < 3 ? [{ name: search.name, id: `s${requests}`, arguments: '{"pattern":"row"}' }] : [];
-    return { message: { role: 'assistant', content: 'ok', toolCalls }, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 } };
-  } });
-  const result = await runner.run({ workspace, signal, history: [], messages: [], capabilities: [search],
-    minion: { id: 'm', model: 'offline', name: 'm', instructions: '', capabilities: [] },
-    emit() {}, invoke: async () => body.slice(0, 16000),
+    if (requests === 3) {
+      const resultFor = id => messages.find(m => m.role === 'tool' && m.toolCallId === id)?.content;
+      firstResult = resultFor('s1');
+      repeatedResult = resultFor('s2');
+    }
+    const toolCalls = requests < 3
+      ? [{ name: search.name, id: `s${requests}`, arguments: '{"pattern":"row"}' }]
+      : [{ name: 'send', id: 'report', arguments: '{"to":"user","content":"done"}' },
+         { name: 'sleep', id: 'end', arguments: '{}' }];
+    return { message: { role: 'assistant', content: null, toolCalls } };
+  } }, { maxSteps: 3 });
+  // Keep the payload constant while exercising real grants, wire folding and wake termination.
+  const probe = new Runtime({ workspace, runner, limits: { maxDeadlockWakeups: 0 },
+    capabilities: [...createOrgCapabilities(), { ...search, execute: async () => body.slice(0, 16000) }],
   });
-  assert.equal(result.error, undefined);
+  await probe.start({ ...base, name: 'probe', capabilities: [search.name, 'send', 'sleep'].map(name => ({ name, delegable: false })) });
+  const result = await probe.run();
+  assert.equal(result.status, 'completed', result.reason);
   assert.equal(requests, 3);
+  assert.equal(firstResult?.length, 16000, 'first search must return the full payload');
+  assert.ok(repeatedResult && repeatedResult.length < firstResult.length, 'second search result should be folded');
+  console.log(`repeated search, second result on wire: ${repeatedResult.length} chars`);
   const event = JSON.stringify({ type: 'model.retry', timestamp: '2026-01-01T00:00:00Z' }) + '\n';
   await writeFile(join(workspace, 'events.jsonl'), event.repeat(200_000));
   await measure('trace, 200k events', async () => assert.equal((await analyzeRun(workspace)).totals.retries, 200_000));

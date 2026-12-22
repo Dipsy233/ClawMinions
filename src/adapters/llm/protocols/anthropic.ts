@@ -5,6 +5,7 @@ import {
   isObject,
   preferredWireName,
   ModelRequestError,
+  assertCompleted,
   emptyResponseError,
   assertNoProviderError,
   parseAnthropicUsage,
@@ -108,7 +109,8 @@ export function buildAnthropicMessagesBody(
       const prevLast = prev.content[prev.content.length - 1];
       const nextFirst = blocks[0];
       if (role === 'user' && prevLast?.type === 'text' && nextFirst?.type === 'text') {
-        prev.content.push({ type: 'text', text: '\n\n' });
+        prevLast.text += `\n\n${nextFirst.text}`;
+        blocks.shift();
       }
       prev.content.push(...blocks);
     } else {
@@ -153,7 +155,7 @@ export function buildAnthropicMessagesBody(
           }
         }
       }
-      if (msg.content !== null && msg.content !== '') {
+      if (msg.content?.trim()) {
         blocks.push({ type: 'text', text: msg.content });
       }
       for (const call of msg.toolCalls ?? []) {
@@ -164,7 +166,6 @@ export function buildAnthropicMessagesBody(
           input: safeParseArgsObject(call.arguments),
         });
       }
-      if (!blocks.length) blocks.push({ type: 'text', text: ' ' });
       appendMessage('assistant', blocks);
       continue;
     }
@@ -270,6 +271,7 @@ export function parseAnthropicPayload(
   if (payload.stop_reason === 'refusal') {
     throw new Error('Model output blocked by provider refusal policy');
   }
+  assertCompleted('stop_reason', payload.stop_reason, ['end_turn', 'tool_use', 'stop_sequence', 'pause_turn'], () => parseAnthropicUsage(payload.usage));
   if (!Array.isArray(payload.content)) throw new Error('Anthropic response has no content array');
 
   const textParts: string[] = [];

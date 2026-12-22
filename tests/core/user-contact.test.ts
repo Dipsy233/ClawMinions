@@ -4,7 +4,7 @@ import { Runtime, USER_CONTACT_ID } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import type { JsonObject, Runner, RuntimeEvent } from '../../src/core/types/index.js';
 
-test('user-as-contact: peer crew shares "user" contact, completes naturally on idle without cancelling peers, and routes follow-ups back to responder', async () => {
+test('user-as-contact: peer crew shares "user" contact, completes naturally on idle without cancelling peers, and routes explicitly targeted follow-ups back to responder', async () => {
   const events: RuntimeEvent[] = [];
   let savedState: JsonObject | undefined;
   let workerFinished = false;
@@ -70,14 +70,14 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
   assert.equal(workerFinished, true);
   assert.ok(events.some(e => e.type === 'user.message' && e.data?.content === 'Initial delivery from liaison'));
 
-  // Hydrate from persisted state and continue: follow-up should route directly to liaison!
+  // Hydrate and explicitly target liaison; untargeted follow-ups default to root.
   assert.ok(savedState);
   const hydrated = Runtime.hydrate(savedState, {
     workspace: process.cwd(),
     runner,
     capabilities: caps,
   });
-  const second = await hydrated.continueRun('thanks, one more tweak');
+  const second = await hydrated.continueRun('thanks, one more tweak', { targetId: hydrated.get('liaison').id });
   assert.equal(second.status, 'completed');
   assert.equal(second.output, 'Follow-up received: thanks, one more tweak');
   assert.equal(responderGotFollowUp, true);
@@ -161,18 +161,23 @@ test('continueRun targets only the selected warm member, including root, in comp
           const message = ctx.messages.at(-1)!;
           if (message.content === 'boot') {
             await ctx.invoke('org.spawn_team', {
-              sharedCapabilities: ['org.send'],
+              sharedCapabilities: ['org.send', 'sleep'],
               members: ['recipient', 'bystander'].map(name => ({
                 name, model: 'm', instructions: 'stand by', start: 'standby',
               })),
             });
             await ctx.invoke('org.send', { to: 'user', content: 'ready' });
-            if (phase === 'stopped') runtime.stop('test checkpoint');
+            if (phase === 'stopped') {
+              ctx.checkpoint?.([{ role: 'user', content: 'boot', source: { id: message.id, from: message.from } }]);
+              runtime.stop('test checkpoint');
+              return {};
+            }
           } else {
             assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'runner sees the return contact');
             deliveries.push({ id: ctx.minion.id, content: message.content });
             await ctx.invoke('org.send', { to: 'user', content: `${ctx.minion.name}: ${message.content}` });
           }
+          await ctx.invoke('sleep', {});
           return {};
         },
       };
@@ -193,7 +198,11 @@ test('continueRun targets only the selected warm member, including root, in comp
       const recipientId = runtime.list().find(m => m.name === 'recipient')!.id;
       assert.ok(!runtime.list().find(m => m.id === recipientId)!.contacts?.includes(USER_CONTACT_ID));
       events.length = 0;
-      assert.equal((await runtime.continueRun('direct message', { targetId: recipientId })).output, 'recipient: direct message');
+      // An interrupted, checkpointed root has unfinished work even without queued mail.
+      const direct = await runtime.continueRun('direct message', {
+        targetId: recipientId, ...(phase === 'stopped' ? { onlyTarget: true } : {}),
+      });
+      assert.equal(direct.output, 'recipient: direct message');
       assert.deepEqual(deliveries, [{ id: recipientId, content: 'direct message' }]);
       assert.equal(events.filter(e => e.type === 'mailbox.connect' && e.minionId === recipientId).length, 1);
       assert.ok(!runtime.list().find(m => m.name === 'bystander')!.contacts?.includes(USER_CONTACT_ID));
@@ -201,9 +210,9 @@ test('continueRun targets only the selected warm member, including root, in comp
       if (hydrate) runtime = Runtime.hydrate(savedState, options);
       assert.ok(events.filter(e => e.type === 'runtime.start' || e.type === 'runtime.resume').every(e => e.minionId === recipientId));
       assert.deepEqual(events.filter(e => e.type === 'minion.wake').map(e => e.minionId), [recipientId]);
-      assert.equal((await runtime.continueRun('default reply')).output, 'recipient: default reply', 'omitting target preserves the last-responder default');
+      assert.equal((await runtime.continueRun('default reply')).output, 'orchestrator: default reply', 'omitting target always selects root');
       assert.equal((await runtime.continueRun('root message', { targetId: rootId })).output, 'orchestrator: root message', 'explicit root must override the last responder');
-      assert.deepEqual(deliveries.map(d => d.id), [recipientId, recipientId, rootId]);
+      assert.deepEqual(deliveries.map(d => d.id), [recipientId, rootId, rootId]);
       if (hydrate) runtime = Runtime.hydrate(initialCheckpoint, options);
       events.length = 0;
       const image = { id: 'pic', kind: 'workspace' as const, uri: 'pic.png', mime: 'image/png', bytes: 42, sha256: 'a'.repeat(64) };
@@ -235,6 +244,7 @@ test('continueRun rejects unknown/retired targets before changing the run', asyn
         ctx.emit({ type: 'model.complete', usage: { inputTokens: 3, outputTokens: 2, totalTokens: 5 } });
       }
       await ctx.invoke('org.send', { to: 'user', content: 'ready' });
+      await ctx.invoke('sleep', {});
       return {};
     },
   };
@@ -264,34 +274,36 @@ test('running user messages establish a persistent return contact only for recip
     async run(ctx) {
       if (ctx.minion.name === 'orchestrator') {
         await ctx.invoke('org.spawn_team', {
-          sharedCapabilities: ['org.send'],
+          sharedCapabilities: ['org.send', 'sleep'],
           members: ['recipient', 'bystander'].map(name => ({
             name, model: 'm', instructions: 'stand by', start: 'standby',
           })),
         });
         await ctx.invoke('org.spawn', {
-          name: 'no-tools', model: 'm', instructions: 'stand by', start: 'standby', capabilities: [],
+          name: 'no-send', model: 'm', instructions: 'stand by', start: 'standby', capabilities: ['sleep'],
         });
         const recipient = runtime.list().find(m => m.name === 'recipient')!;
-        const noTools = runtime.list().find(m => m.name === 'no-tools')!;
+        const noSend = runtime.list().find(m => m.name === 'no-send')!;
         assert.ok(!recipient.contacts?.includes(USER_CONTACT_ID));
         assert.throws(() => runtime.sendFromUser('invalid', [recipient.id, 'missing']), /Unknown minion/);
         assert.throws(() => runtime.sendFromUser('invalid', []), /non-empty array/);
         assert.ok(!runtime.get(recipient.id).contacts?.includes(USER_CONTACT_ID));
         assert.equal(runtime.sendFromUser('first', recipient.id).to, recipient.id);
         const image = { id: 'pic', kind: 'workspace' as const, uri: 'pic.png', mime: 'image/png', bytes: 42, sha256: 'a'.repeat(64) };
-        const messages = runtime.sendFromUser('second', [noTools.id, recipient.id, 'recipient', noTools.id], [image]);
-        assert.deepEqual(messages.map(m => m.to), [noTools.id, recipient.id]);
+        const messages = runtime.sendFromUser('second', [noSend.id, recipient.id, 'recipient', noSend.id], [image]);
+        assert.deepEqual(messages.map(m => m.to), [noSend.id, recipient.id]);
         assert.notEqual(messages[0]!.id, messages[1]!.id);
         assert.notEqual(messages[0]!.attachments![0], messages[1]!.attachments![0]);
         image.uri = 'changed.png';
+        await ctx.invoke('sleep', {});
         return {};
       }
       assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'runner sees contact before processing the message');
       const second = ctx.messages.find(m => m.content === 'second');
       if (second) assert.equal(second.attachments?.[0]?.uri, 'pic.png');
-      if (ctx.minion.name === 'no-tools') {
+      if (ctx.minion.name === 'no-send') {
         await assert.rejects(ctx.invoke('org.send', { to: 'user', content: 'forbidden' }), /Capability not held/);
+        await ctx.invoke('sleep', {});
         return {};
       }
       assert.equal(ctx.minion.name, 'recipient', 'unaddressed bystander must remain asleep');
@@ -299,6 +311,7 @@ test('running user messages establish a persistent return contact only for recip
         deliveries.push(message.content);
         await ctx.invoke('org.send', { to: 'user', content: `reply: ${message.content}` });
       }
+      await ctx.invoke('sleep', {});
       return {};
     },
   };

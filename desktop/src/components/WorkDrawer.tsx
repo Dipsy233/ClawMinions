@@ -238,12 +238,12 @@ export function WorkDrawer(props: WorkDrawerProps) {
           text: item.text,
           time,
         });
-      } else if (item.kind === 'deliver') {
+      } else if ((item.kind === 'msg' && item.to === 'user') || item.kind === 'deliver') {
         out.push({
           key: `tr_${item.seq}`,
           actorId: item.from,
-          title: '验收交付',
-          text: item.text,
+          title: '发给你的消息',
+          text: item.text || (item.attachments?.length ? '[图片]' : ''),
           time,
         });
       }

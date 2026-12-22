@@ -18,10 +18,10 @@ export interface DemoMember {
 }
 
 export const DEMO_CREW: DemoMember[] = [
-  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', tools: ['read', 'spawn_team', 'send', 'ask_user', 'complete'], role: '分解目标、组队协调并向你交付' },
-  { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', tools: ['read', 'write', 'edit', 'send'], role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
-  { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', tools: ['read', 'edit', 'send'], role: '修复窄屏导航溢出并接入主题开关' },
-  { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', tools: ['read', 'shell', 'wait', 'send'], role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
+  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', tools: ['read', 'spawn_team', 'send', 'ask_user', 'sleep'], role: '分解目标、组队协调并向你交付' },
+  { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', tools: ['read', 'write', 'edit', 'send', 'sleep'], role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
+  { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', tools: ['read', 'edit', 'send', 'sleep'], role: '修复窄屏导航溢出并接入主题开关' },
+  { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', tools: ['read', 'shell', 'wait', 'send', 'sleep'], role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
 ];
 
 export const DEMO_PHASES = ['① 需求', '② 组队', '③ 首版', '④ 问你', '⑤ 验证', '⑥ 交付'] as const;
@@ -42,7 +42,7 @@ export const DEMO_QUESTION = '320px 下导航栏会溢出 12px，需要你定一
 export const DEMO_UPDATES = ['320px 下隐藏品牌文字，主题开关保留在右上角。', '品牌全称已保留，主题开关已移入抽屉菜单。'] as const;
 
 export const DEMO_STATES: readonly (readonly string[])[] = [
-  ['阅读项目结构', '正在组队', '空闲 · 团队干活中', '等你回复', '已转交你的选择', '空闲 · 已交付'],
+  ['阅读项目结构', '正在组队', '空闲 · 团队干活中', '等你回复', '已转交你的选择', '休眠 · 本轮结束'],
   ['', '读取 styles/tokens.css', '已写入 tokens.css', '等待导航定稿', '核对主题切换', '已完成'],
   ['', '检查 Nav.tsx 结构', '已写入 Nav.tsx', '等待你的选择', '更新 Nav.tsx', '已完成'],
   ['', '等待首版就绪', '检查 320px 布局', '发现菜单溢出 12px', '运行 npm test', '12 项通过'],
@@ -282,7 +282,8 @@ export const DEMO_MEMBER_LOGS: ReadonlyArray<ReadonlyArray<[number, string, stri
     [0, '00:00', '读取 README.md, package.json'],
     [1, '00:14', 'org.spawn_team · 创建 theme, nav, check'],
     [3, '01:28', 'org.ask_user · 询问窄屏布局方案'],
-    [5, '02:04', 'org.complete · 提交交付'],
+    [5, '02:04', 'org.send · 向你发送结果'],
+    [5, '02:04', 'org.sleep · 结束本轮唤醒'],
   ],
   [
     [1, '00:20', '读取 src/styles/tokens.css'],

@@ -75,11 +75,7 @@ export function ChatHeader({
   const roomMember = memberId ? view.members[memberId] : undefined;
   const canRetryMember = Boolean(
     memberId
-    && roomMember
-    && (
-      roomMember.status === 'failed'
-      || (roomMember.status === 'idle' && (view.status === 'stopped' || roomMember.usage.total > 0 || view.items.length > 0))
-    )
+    && roomMember?.retryable === true
     && onRetryMinion,
   );
   const canStopMember = Boolean(

@@ -1,37 +1,63 @@
-import type { AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, RuntimeLimits, Usage } from '../types/index.js';
-import { USER_CONTACT_ID, zeroUsage, type Actor } from './actor.js';
-import type { CapabilityRegistry } from '../capability/index.js';
-import type { Mailboxes } from '../mailbox/index.js';
+import type { AcceptanceGate, JsonObject, Message, Minion, Usage } from '../types/index.js';
+import { USER_CONTACT_ID, hasPausedWake, zeroUsage, type Actor } from './actor.js';
+import type { RuntimeContext } from './context.js';
+import { interruptFailedDependency, reconcileWaitProgress } from './wait.js';
 
-export interface RuntimeHydrationState {
-  root: string;
-  registry: CapabilityRegistry;
-  actors: Map<string, Actor>;
-  mail: Mailboxes;
-  actorUsage: Map<string, Usage>;
-  gatesByOwner: Map<string, AcceptanceGate>;
+export interface RuntimeHydrationState extends RuntimeContext {
   priorTouched: Map<string, Set<string>>;
   nextId: number;
   nextMessage: number;
-  turns: number;
-  deadlockWakeups: number;
   usage: Usage;
-  phase: 'running' | 'waiting' | 'completed' | 'stopped';
-  askingActors: string[];
-  askingActor?: string;
   goal?: string;
   question?: string;
-  output?: string;
-  reason?: string;
-  lastUserResponder?: string;
-  userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }>;
-  interrupted: Set<string>;
-  tokensExhausted: boolean;
-  tokenWarned: boolean;
-  limits: Required<RuntimeLimits>;
-  validModels?: Set<string>;
-  defaultModel?: string;
-  budgetTokens(): number;
+}
+
+/** Restore live mail once, in original claim order before later arrivals. Never replay clipped previews. */
+function restoreMail(runtime: RuntimeHydrationState, snapshot: JsonObject): number {
+  const claims = snapshot.claimedMessages as Record<string, Message[]> | undefined;
+  const queued = snapshot.mailboxes as Record<string, Message[]> | undefined;
+  const attempts = snapshot.deliveryAttempts as Record<string, number> | undefined;
+  let maxId = -1;
+  function observe(id: string): void {
+    const match = id.match(/^message-(\d+)$/);
+    if (match) maxId = Math.max(maxId, Number(match[1]));
+  }
+  // Previously acknowledged IDs cannot be reused: the next restore would drop fresh mail.
+  if (Array.isArray(snapshot.userMessages)) {
+    for (const message of snapshot.userMessages) if (typeof message?.id === 'string') observe(message.id);
+  }
+  for (const [id, actor] of runtime.actors) {
+    const lists = [claims?.[id], queued?.[id]].filter(Array.isArray);
+    const seen = new Set<string>();
+    for (const { source } of actor.minion.history) {
+      if (typeof source?.id !== 'string') continue;
+      observe(source.id);
+      if (lists.length) seen.add(source.id);
+    }
+    if (!lists.length || actor.minion.status === 'retired') continue;
+    for (const list of lists) {
+      for (const message of list) {
+        if (typeof message?.id !== 'string' || message.to !== id) continue;
+        observe(message.id);
+        if (seen.has(message.id)) continue;
+        seen.add(message.id);
+        runtime.mail.enqueue(message);
+        const count = attempts?.[message.id];
+        if (count && Number.isSafeInteger(count) && count > 0) runtime.deliveryAttempts.set(message.id, count);
+      }
+    }
+    if (runtime.mail.pending(id) && !actor.suspended) actor.minion.status = 'queued';
+  }
+  // Dead letters are bounded audit previews, not deliverable messages.
+  if (Array.isArray(snapshot.deadLetters)) {
+    for (const entry of snapshot.deadLetters) {
+      if (typeof entry?.id !== 'string' || typeof entry.content !== 'string' || typeof entry.reason !== 'string') continue;
+      const { reason, ...message } = structuredClone(entry);
+      observe(message.id);
+      runtime.deadLetters.push({ message, reason });
+    }
+  }
+  return maxId;
 }
 
 /** Restore a persisted state.json snapshot into a freshly constructed Runtime. */
@@ -42,9 +68,6 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     const pausedMinions = new Set(Array.isArray(snapshot.pausedMinions)
       ? snapshot.pausedMinions.filter((id): id is string => typeof id === 'string')
       : []);
-    const savedReplies = (snapshot.lastReplies && typeof snapshot.lastReplies === 'object' && !Array.isArray(snapshot.lastReplies))
-      ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; recipients?: string[]; yieldReason?: string }>
-      : undefined;
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
       if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
@@ -61,26 +84,23 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
           model = runtime.defaultModel;
         }
       }
-      const minion: Minion = {
-        ...structuredClone(raw),
-        model,
-        capabilities: expandedCaps,
-        status,
-        history: structuredClone(raw.history ?? []),
-      };
-      const savedReply = savedReplies?.[minion.id];
+      const minion: Minion = { ...structuredClone(raw), model, capabilities: expandedCaps, status };
+      minion.history ??= [];
+      // Never trust the UI projection or legacy private assistant text as runtime state.
+      delete minion.retryable;
+      delete minion.note;
       const actor: Actor = {
         minion,
         revision: 0,
-        suspended: pausedMinions.has(minion.id) || status === 'failed' || Boolean(minion.lastError),
+        // A retry retains lastError until success, even though new mail already resumed it.
+        suspended: pausedMinions.has(minion.id) || status === 'failed',
         pausedByUser: pausedMinions.has(minion.id),
-        lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
-        ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
-        ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),
-        // Old snapshots only recorded a global delivered bit; don't replay consumed replies.
-        replyRecipients: Array.isArray(savedReply?.recipients) ? new Set(savedReply.recipients)
-          : savedReply?.delivered === false ? new Set() : undefined,
       };
+      // Pre-migration snapshots stored this control alongside private reply text. Only migrate the control.
+      const legacy = (snapshot.lastReplies as Record<string, JsonObject> | undefined)?.[raw.id]?.yieldReason;
+      if (legacy === 'max_steps' || legacy === 'stalled' || legacy === 'error_loop' || legacy === 'maxTokens') {
+        actor.lastYieldReason = legacy;
+      }
       runtime.actors.set(minion.id, actor);
       if (status !== 'retired') runtime.mail.add(minion.id);
       runtime.actorUsage.set(minion.id, zeroUsage());
@@ -101,70 +121,62 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     if (runtime.root && runtime.actors.get(runtime.root)?.minion.status !== 'retired' && !runtime.mail.connected(runtime.root, USER_CONTACT_ID)) {
       runtime.mail.connect(runtime.root, USER_CONTACT_ID);
     }
-    // Restore queued messages if present (full mailboxQueues preferred; fallback ignores clipped preview).
-    let maxMsgNum = -1;
-    if (snapshot.mailboxes && typeof snapshot.mailboxes === 'object' && !Array.isArray(snapshot.mailboxes)) {
-      for (const [id, list] of Object.entries(snapshot.mailboxes as Record<string, unknown>)) {
-        const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || !Array.isArray(list)) continue;
-        for (const msg of list as Message[]) {
-          const mMatch = msg.id?.match(/^message-(\d+)$/);
-          if (mMatch) maxMsgNum = Math.max(maxMsgNum, Number(mMatch[1]));
-          runtime.mail.enqueue(structuredClone(msg));
-          if (actor.minion.status === 'idle' && !actor.pausedByUser) actor.minion.status = 'queued';
-        }
-      }
-    }
-    // Replay uncheckpointed in-flight messages before later queued mail. Source receipts
-    // also tolerate snapshots that contain a message in both history and claimedMessages.
-    if (snapshot.claimedMessages && typeof snapshot.claimedMessages === 'object' && !Array.isArray(snapshot.claimedMessages)) {
-      for (const [id, list] of Object.entries(snapshot.claimedMessages as Record<string, unknown>)) {
-        const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || !Array.isArray(list)) continue;
-        const seen = new Set([
-          ...actor.minion.history.flatMap(message => message.source ? [message.source.id] : []),
-          ...runtime.mail.peek(id).map(message => message.id),
-        ]);
-        const replay: Message[] = [];
-        for (const message of list as Message[]) {
-          const match = message.id?.match(/^message-(\d+)$/);
-          if (match) maxMsgNum = Math.max(maxMsgNum, Number(match[1]));
-          if (seen.has(message.id)) continue;
-          seen.add(message.id);
-          replay.push(structuredClone(message));
-        }
-        runtime.mail.requeue(id, replay);
-        if (runtime.mail.pending(id) && actor.minion.status === 'idle' && !actor.pausedByUser) actor.minion.status = 'queued';
-      }
-    }
+    const maxMsgNum = restoreMail(runtime, snapshot);
     if (snapshot.wakeState && typeof snapshot.wakeState === 'object' && !Array.isArray(snapshot.wakeState)) {
       for (const [id, rawWake] of Object.entries(snapshot.wakeState as Record<string, unknown>)) {
         const actor = runtime.actors.get(id);
         if (!actor || !rawWake || typeof rawWake !== 'object' || Array.isArray(rawWake)) continue;
         const state = rawWake as Record<string, unknown>;
         if (typeof state.sequence === 'number') actor.wakeSequence = state.sequence;
+        if (typeof state.lastYieldReason === 'string') actor.lastYieldReason = state.lastYieldReason;
         if (typeof state.lastSleepWakeId === 'number') actor.lastSleepWakeId = state.lastSleepWakeId;
+        if (state.forceWake === true && !actor.suspended && actor.minion.status !== 'retired') {
+          actor.forceWake = true;
+          actor.minion.status = 'queued';
+        }
       }
     }
-    // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
     if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
-      for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
-        const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || actor.pausedByUser || !rawWait || typeof rawWait !== 'object') continue;
-        const wf = Array.isArray(rawWait.waitingFor)
-          ? rawWait.waitingFor.filter((x): x is string => typeof x === 'string' && runtime.actors.has(x) && runtime.actors.get(x)!.minion.status !== 'retired')
-          : [];
-        if (!wf.length) continue;
-        actor.waitingFor = new Set(wf);
-        actor.waitTargets = Array.isArray(rawWait.waitTargets)
-          ? rawWait.waitTargets.filter((x): x is string => typeof x === 'string')
-          : [...wf];
-        if (rawWait.waitWakeIds && typeof rawWait.waitWakeIds === 'object' && !Array.isArray(rawWait.waitWakeIds)) {
-          actor.waitWakeIds = Object.fromEntries(Object.entries(rawWait.waitWakeIds as Record<string, unknown>)
-            .filter((entry): entry is [string, number] => typeof entry[1] === 'number'));
+      const statuses = new Map(minions.map(m => [m.id, m.status]));
+      const liveId = (id: unknown): id is string => typeof id === 'string' && statuses.has(id) && statuses.get(id) !== 'retired';
+      const restoreWait = (value: unknown): Actor['suspendedWait'] => {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) return;
+        const raw = value as JsonObject;
+        const waitingFor = Array.isArray(raw.waitingFor) ? raw.waitingFor.filter(liveId) : [];
+        if (!waitingFor.length) return;
+        // The full list also records peers which slept and were subsequently retired.
+        const waitTargets = Array.isArray(raw.waitTargets) ? raw.waitTargets.filter(id => statuses.has(id)) : [...waitingFor];
+        const waitWakeIds: Record<string, number> = {};
+        if (raw.waitWakeIds && typeof raw.waitWakeIds === 'object' && !Array.isArray(raw.waitWakeIds)) {
+          for (const [id, expected] of Object.entries(raw.waitWakeIds)) {
+            if (waitTargets.includes(id) && typeof expected === 'number' && Number.isSafeInteger(expected) && expected > 0) waitWakeIds[id] = expected;
+          }
         }
-        actor.waitMode = rawWait.waitMode === 'any' ? 'any' : undefined;
-        actor.minion.status = 'waiting';
+        for (const id of waitingFor) {
+          if (waitWakeIds[id] !== undefined) continue;
+          const target = runtime.actors.get(id)!;
+          // Legacy states without wake counters can only identify work by its recorded status/mail.
+          if (target.wakeSequence === undefined && target.minion.status === 'idle' && statuses.get(id) === 'idle'
+            && !target.suspended && !hasPausedWake(target) && !target.forceWake && !runtime.mail.pending(id)) continue;
+          const sequence = target.wakeSequence ?? 0;
+          waitWakeIds[id] = statuses.get(id) === 'idle' || statuses.get(id) === 'running' ? Math.max(1, sequence) : sequence + 1;
+        }
+        return { waitingFor, waitTargets, waitWakeIds, ...(raw.waitMode === 'any' ? { waitMode: 'any' } : {}) };
+      };
+      for (const [id, raw] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
+        const actor = runtime.actors.get(id);
+        if (!actor || actor.minion.status === 'retired' || !raw || typeof raw !== 'object') continue;
+        const active = restoreWait(raw);
+        if (!active) {
+          // A suspended wait is a record for the manager, not a reason to queue a wake.
+          actor.suspendedWait = restoreWait(raw.suspendedWait);
+          continue;
+        }
+        actor.waitingFor = new Set(active.waitingFor);
+        actor.waitTargets = active.waitTargets;
+        actor.waitWakeIds = active.waitWakeIds;
+        actor.waitMode = active.waitMode;
+        if (!actor.suspended) actor.minion.status = 'waiting';
       }
     }
     if (snapshot.acceptanceGatesByOwner && typeof snapshot.acceptanceGatesByOwner === 'object' && !Array.isArray(snapshot.acceptanceGatesByOwner)) {
@@ -182,7 +194,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     // continuation wake instead of exposing it as idle to its dependants.
     for (const raw of minions) {
       const actor = runtime.actors.get(raw.id)!;
-      if (raw.status !== 'running' || actor.waitingFor?.size || runtime.mail.pending(raw.id)) continue;
+      if (raw.status !== 'running' || actor.suspended || actor.forceWake || actor.waitingFor?.size || runtime.mail.pending(raw.id)) continue;
       runtime.mail.enqueue({ id: `message-${runtime.nextMessage++}`, from: 'system', to: raw.id,
         content: 'Resumed interrupted wake from its persisted history. Continue the unfinished work.',
         timestamp: new Date().toISOString() });
@@ -236,14 +248,17 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     if (typeof snapshot.question === 'string') runtime.question = snapshot.question;
     if (typeof snapshot.output === 'string') runtime.output = snapshot.output;
     if (typeof snapshot.reason === 'string') runtime.reason = snapshot.reason;
-    if (typeof snapshot.lastUserResponder === 'string' && runtime.actors.has(snapshot.lastUserResponder)) {
-      runtime.lastUserResponder = snapshot.lastUserResponder;
-    }
     if (Array.isArray(snapshot.userMessages)) {
       runtime.userMessages = structuredClone(snapshot.userMessages as typeof runtime.userMessages);
     }
     if (Array.isArray(snapshot.interrupted)) {
       for (const id of snapshot.interrupted) if (typeof id === 'string') runtime.interrupted.add(id);
+    }
+    // A sleep receipt wins over a subsequent failure on the same target. Reconcile
+    // every edge first, then look for failed dependencies through the restored graph.
+    for (const actor of runtime.actors.values()) reconcileWaitProgress(runtime, actor);
+    for (const actor of runtime.actors.values()) {
+      if (actor.waitingFor?.size) interruptFailedDependency(runtime, actor);
     }
     const usedBudget = runtime.budgetTokens();
     runtime.tokensExhausted = runtime.limits.maxTokens > 0 && usedBudget >= runtime.limits.maxTokens;

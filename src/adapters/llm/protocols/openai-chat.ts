@@ -5,6 +5,7 @@ import {
   isObject,
   preferredWireName,
   ModelRequestError,
+  assertCompleted,
   emptyResponseError,
   assertNoProviderError,
   parseOpenAIChatUsage,
@@ -231,6 +232,7 @@ export function parseOpenAIChatPayload(
     );
   }
   if (choice.finish_reason === 'content_filter') throw new Error('Model output blocked by provider content filter');
+  assertCompleted('finish_reason', choice.finish_reason, ['stop', 'tool_calls', 'function_call'], () => parseOpenAIChatUsage(payload.usage));
   const message = choice.message;
   if (!isObject(message) || message.role !== 'assistant') throw new Error('Model choice must contain an assistant message');
   const content = extractAssistantText(message.content);

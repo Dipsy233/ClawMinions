@@ -13,7 +13,6 @@ import { mergeLanSavedProfileWithExisting } from './lan-rpc.mjs';
 
 const compiled = await build({
   stdin: { contents: `export { collectTouchedFiles } from '@claw-web/lib/format';
-    export { DeliveryEvidence } from '@claw-web/components/DeliveryEvidence';
     export { MarkdownText as DesktopMarkdown } from './src/components/MarkdownText';
     export { MarkdownText as MobileMarkdown } from '../mobile/src/components/MarkdownText';
     export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server';
@@ -22,7 +21,7 @@ const compiled = await build({
 });
 const mod = { exports: {} };
 new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(mod, mod.exports, createRequire(import.meta.url));
-const { collectTouchedFiles, DeliveryEvidence, DesktopMarkdown, MobileMarkdown, createElement, renderToStaticMarkup, initialView, reduce } = mod.exports;
+const { collectTouchedFiles, DesktopMarkdown, MobileMarkdown, createElement, renderToStaticMarkup, initialView, reduce } = mod.exports;
 
 test('touched-file projection only revisits in-flight records and invalidates equal-length snapshots', () => {
   let reads = 0;
@@ -51,13 +50,20 @@ test('desktop and mobile share safe Markdown images, nested lists, tables, tasks
   assert.match(html, /<img/); assert.doesNotMatch(html, /href="javascript:|<script>/);
 });
 
-test('shared delivery evidence keeps Mobile-specific compact layout and file action', () => {
-  const html = renderToStaticMarkup(createElement(DeliveryEvidence, {
-    variant: 'mobile', files: ['src/one.ts', 'src/two.ts'], checks: [], onOpenFile: () => {},
-  }));
-  assert.match(html, /mobile-delivery-evidence/);
-  assert.equal((html.match(/delivery-file-chip/g) || []).length, 2);
-  assert.doesNotMatch(html, /delivery-quick-strip/);
+test('user inbox uses explicit messages and never promotes runtime completion to a delivery', () => {
+  const view = initialView();
+  const data = { from: 'worker', to: 'user', content: 'Question?' };
+  for (const id of ['m1', 'm2']) {
+    reduce(view, { type: 'mailbox.send', minionId: 'worker', data: { ...data, messageId: id } });
+    reduce(view, { type: 'user.message', minionId: 'worker', data: { ...data, messageId: id } });
+  }
+  reduce(view, { type: 'runtime.complete', minionId: 'root', data: { output: 'other' } });
+  assert.deepEqual(view.items.map(({ kind, from, to, text, messageId }) => [kind, from, to, text, messageId]), [
+    ['msg', 'worker', 'user', 'Question?', 'm1'],
+    ['msg', 'worker', 'user', 'Question?', 'm2'],
+  ]);
+  assert.equal(view.deliveryOutput, undefined);
+  assert.equal(view.deliveryActorId, undefined);
 });
 
 test('full live draft retains multiline deltas and is cleared on model completion', () => {
@@ -119,6 +125,15 @@ test('concurrent desktop/mobile answers have one winner and stale questions rece
   await assert.rejects(claim(resolved, expected), error => error.status === 409);
   events = [{ ...question, seq: 9, timestamp: '2026-01-01T00:01:00Z' }];
   await claim(resolved, { ...expected, at: Date.parse(events[0].timestamp) });
+
+  events = [{ ...question, seq: 10, data: { mergedQuestion: 'Approve private value?' } }];
+  const masked = { ...expected, text: 'Approve [redacted]?' };
+  await assert.rejects(claim(resolved, masked), error => error.status === 409);
+  const release = await claim(resolved, masked, text => text.replace('private value', '[redacted]'));
+  const original = { ...expected, text: events[0].data.mergedQuestion };
+  await assert.rejects(claim(resolved, original), error => error.status === 409);
+  release();
+  await claim(resolved, original);
 });
 
 test('LAN profile merge preserves unknown advanced extensions but respects explicit null', () => {

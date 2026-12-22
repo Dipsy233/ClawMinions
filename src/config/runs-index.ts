@@ -9,6 +9,7 @@ import {
   workspaceRunsIndexFile,
   writeFileAtomic,
 } from './paths.js';
+import { normalizeGoal, normalizeIso, normalizePreview, runTotalTokens, statePreview } from './run-metadata.js';
 import type { ListRecentRunsOptions, RecentRunSummary } from './types.js';
 
 export type { RunMetaFile };
@@ -39,22 +40,6 @@ function enqueueWorkspaceWrite<T>(workspace: string, task: () => Promise<T>): Pr
   });
   writeChains.set(key, tail);
   return next;
-}
-
-function normalizeGoal(raw: unknown): string {
-  return typeof raw === 'string' ? raw.replace(/\s+/g, ' ').trim().slice(0, 80) : '';
-}
-
-function normalizePreview(raw: unknown): string | undefined {
-  if (typeof raw !== 'string') return undefined;
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 160);
-  return cleaned || undefined;
-}
-
-function normalizeIso(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string' || !raw.trim()) return fallback;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : fallback;
 }
 
 function normalizeSummary(raw: unknown): RecentRunSummary | null {
@@ -155,17 +140,9 @@ export async function inspectRunDirectory(dir: string, dirName: string): Promise
     readJsonOptional(join(dir, 'summary.json')),
   ]);
   if (!state) return null;
-  const summaryUsage = isRecord(summary?.usage) ? summary.usage : undefined;
-  const stateUsage = isRecord(state.usage) ? state.usage : undefined;
-  const totalTokens = typeof summaryUsage?.totalTokens === 'number' && Number.isFinite(summaryUsage.totalTokens)
-    ? summaryUsage.totalTokens
-    : (typeof stateUsage?.totalTokens === 'number' && Number.isFinite(stateUsage.totalTokens) ? stateUsage.totalTokens : 0);
+  const totalTokens = runTotalTokens(state.usage, summary);
   const minionsArr = Array.isArray(state.minions) ? state.minions : undefined;
-  const userMsgs = Array.isArray(state.userMessages) ? state.userMessages : undefined;
-  const lastUserMsg = userMsgs?.length && isRecord(userMsgs[userMsgs.length - 1])
-    ? userMsgs[userMsgs.length - 1]!.content
-    : undefined;
-  const lastPreview = normalizePreview(state.output ?? lastUserMsg);
+  const lastPreview = statePreview(state);
   const updatedAt = st.mtime.toISOString();
   const createdAt = st.birthtimeMs > 0 ? st.birthtime.toISOString() : updatedAt;
   return {
@@ -230,7 +207,8 @@ export async function upsertRunIndexEntry(workspace: string, summary: RecentRunS
       ...normalized,
       createdAt: normalized.createdAt ?? prev?.createdAt ?? normalized.updatedAt,
       goal: normalized.goal || prev?.goal || '',
-      totalTokens: Math.max(0, normalized.totalTokens || prev?.totalTokens || 0),
+      totalTokens: Math.max(normalized.totalTokens, prev?.totalTokens ?? 0),
+      lastPreview: normalized.lastPreview,
     });
     await writeIndexFile(workspace, [...byId.values()]);
   });
@@ -261,16 +239,9 @@ export function buildRunSummaryFromState(options: {
 }): RecentRunSummary {
   const { runId, directory, state } = options;
   const nowIso = options.updatedAt ?? new Date().toISOString();
-  const stateUsage = isRecord(state?.usage) ? state.usage : undefined;
-  const totalTokens = typeof options.totalTokens === 'number' && Number.isFinite(options.totalTokens)
-    ? options.totalTokens
-    : (typeof stateUsage?.totalTokens === 'number' && Number.isFinite(stateUsage.totalTokens) ? stateUsage.totalTokens : 0);
+  const totalTokens = runTotalTokens(state?.usage, undefined, options.totalTokens);
   const minionsArr = Array.isArray(state?.minions) ? state.minions : undefined;
-  const userMsgs = Array.isArray(state?.userMessages) ? state.userMessages : undefined;
-  const lastUserMsg = userMsgs?.length && isRecord(userMsgs[userMsgs.length - 1])
-    ? userMsgs[userMsgs.length - 1]!.content
-    : undefined;
-  const lastPreview = normalizePreview(state?.output ?? lastUserMsg);
+  const lastPreview = statePreview(state);
   return {
     runId,
     directory,

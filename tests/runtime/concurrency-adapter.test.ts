@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   ConcurrencyModelAdapter,
   ModelRequestError,
+  OpenAIAdapter,
   ProviderCooldownGate,
 } from '../../src/adapters/llm/index.js';
 import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
@@ -123,6 +124,64 @@ test('ConcurrencyModelAdapter shares per-provider 429 cooldown across aliases on
   const sharedRetryElapsed = providerStartTimes.shared![1]! - providerStartTimes.shared![0]!;
   assert.ok(otherElapsed < 60, `unrelated provider should not wait on shared cooldown (elapsed ${otherElapsed}ms)`);
   assert.ok(sharedRetryElapsed >= 70, `same-provider peer must honor 429 cooldown (elapsed ${sharedRetryElapsed}ms)`);
+});
+
+test('beforeDispatch runs once at the innermost slot, and retries reuse the first wire body', async () => {
+  const bodies: string[] = [];
+  let release!: () => void;
+  const busy = new Promise<void>(resolve => { release = resolve; });
+  const adapter = new ConcurrencyModelAdapter(new OpenAIAdapter({ m: { model: 'fixture' } }, {
+    maxConcurrent: 1, maxRetries: 1, retryBaseDelayMs: 1,
+    fetch: async (_url, init) => {
+      bodies.push(String(init?.body));
+      if (bodies.length === 1) await busy;
+      if (bodies.length === 2) return new Response('', { status: 503 });
+      return Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+    },
+  }), { maxConcurrent: 2 });
+  const first = adapter.complete(req('m'));
+  const second = req('m');
+  let hooks = 0;
+  second.beforeDispatch = () => {
+    hooks++;
+    second.messages.push({ role: 'user', content: 'mail received while queued' });
+  };
+  second.onRetry = () => { second.messages.push({ role: 'user', content: 'too late' }); };
+  const pending = adapter.complete(second);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(bodies.length, 1);
+  assert.equal(hooks, 0);
+  release();
+  await first;
+  const result = await pending;
+  assert.equal(hooks, 1);
+  assert.equal(result.attempts, 2);
+  assert.match(bodies[1]!, /mail received while queued/);
+  assert.equal(bodies[1], bodies[2]);
+  assert.equal(result.requestBytes, Buffer.byteLength(bodies[1]!));
+  const stopped = new ModelRequestError('budget exhausted', undefined, true);
+  await assert.rejects(adapter.complete(req('m', { beforeDispatch: () => { throw stopped; } })), error => error === stopped);
+  assert.equal(bodies.length, 3);
+  assert.equal(adapter.getQueue().getActive(), 0);
+});
+
+test('plugin adapters receive updated messages only after queue acquisition; hook failures release slots', async () => {
+  const adapter = new ConcurrencyModelAdapter({
+    async complete(request) {
+      assert.equal(request.beforeDispatch, undefined);
+      return okResponse(request.messages.at(-1)?.content ?? '');
+    },
+  }, { maxConcurrent: 1 });
+  const release = await adapter.getQueue().acquire();
+  const queued = req('plugin');
+  queued.beforeDispatch = () => queued.messages.push({ role: 'user', content: 'new message' });
+  const response = adapter.complete(queued);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(queued.messages.length, 1);
+  release();
+  assert.equal((await response).message.content, 'new message');
+  await assert.rejects(adapter.complete(req('plugin', { beforeDispatch: () => { throw new Error('cancel'); } })), /cancel/);
+  assert.equal(adapter.getQueue().getActive(), 0);
 });
 
 test('ProviderCooldownGate honors AbortSignal and bounds recorded cooldown to cooldownMaxMs', async () => {

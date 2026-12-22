@@ -3,7 +3,7 @@
   "scripts": {
     "dev": "vite", "typecheck": "tsc --noEmit", "build": "tsc --noEmit && vite build", "preview": "vite preview --port 5174",
     "android:sync": "npm run build && cap sync android", "android:debug": "node scripts/build-android.mjs",
-    "test": "tsx --test src/lib/*.test.ts", "test:e2e": "node ../desktop/node_modules/@playwright/test/cli.js test"
+    "test": "node --import tsx ../scripts/dev/test.mjs src/lib", "test:e2e": "node ../desktop/node_modules/@playwright/test/cli.js test"
   },
   "dependencies": { "@capacitor/android": "^7.4.4", "@capacitor/core": "^7.4.4", "@capacitor/app": "^7.1.0", "react": "^19.1.0", "react-dom": "^19.1.0" },
   "devDependencies": { "@capacitor/cli": "^7.4.4", "@types/node": "^24.0.0", "@types/react": "^19.1.0", "@types/react-dom": "^19.1.0", "@vitejs/plugin-react": "^4.4.1", "typescript": "^5.9.0", "vite": "^6.3.5", "tsx": "^4.20.0" }

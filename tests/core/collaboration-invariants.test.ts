@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import type { MinionSpec, Runner, RuntimeEvent } from '../../src/core/types/index.js';
+import type { Capability, MinionSpec, Runner, RuntimeEvent, RuntimePort } from '../../src/core/types/index.js';
 
 const capabilities = createOrgCapabilities();
 const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
@@ -27,6 +27,7 @@ test('runtime rejects organization mutations after completion and stop', async (
   runtime = makeRuntime({
     async run(ctx) {
       runtime.send(ctx.minion.id, 'user', 'done');
+      await ctx.invoke('sleep', {});
       return {};
     },
   });
@@ -84,7 +85,8 @@ test('waiters settle only after the sender finishes its wake', async () => {
         }
         if (ctx.minion.name === 'verifier') {
           verifierWokeAfterWorker = true;
-          assert.ok(ctx.messages.some(message => /Wait completed/.test(message.content) || /progress report/.test(message.content)));
+          assert.deepEqual(ctx.messages.slice(0, 4).map(m => m.content), ['verify', 'progress report', 'peer update', 'user update']);
+          assert.ok(!ctx.messages.some(message => message.content.includes('worker final result')));
           runtime.send(ctx.minion.id, 'user', 'verified');
           runtime.sleep(ctx.minion.id);
           return {};
@@ -97,6 +99,9 @@ test('waiters settle only after the sender finishes its wake', async () => {
   await runtime.start(spec('root'));
   const run = runtime.run();
   await workerSent;
+  runtime.send('root', 'verifier', 'peer update');
+  runtime.sendFromUser('user update', 'verifier');
+  assert.equal(verifierWokeAfterWorker, false);
   assert.equal(runtime.get('verifier').status, 'waiting');
   assert.equal(events.some(event => event.type === 'wait.settled'), false);
 
@@ -104,6 +109,7 @@ test('waiters settle only after the sender finishes its wake', async () => {
   const result = await run;
   assert.equal(result.status, 'completed');
   assert.equal(verifierWokeAfterWorker, true);
+  assert.equal(events.filter(event => event.type === 'wait.settled').length, 1);
   assert.equal(result.output, 'verified');
 });
 
@@ -119,6 +125,7 @@ test('natural completion does not hide a still-waiting member', async () => {
         await runtime.spawn(ctx.minion.id, spec('waiter', { waitFor: [worker.id], initialMessage: 'wait for worker' }));
         runtime.stopMinion(worker.id, 'paused for review');
         runtime.send(ctx.minion.id, 'user', 'premature delivery');
+        await ctx.invoke('sleep', {});
       } else if (ctx.minion.name === 'paused-worker') {
         signalWorkerStarted();
         await new Promise<void>(resolve => {
@@ -138,6 +145,24 @@ test('natural completion does not hide a still-waiting member', async () => {
   assert.equal(runtime.get(root.id).status, 'idle');
 });
 
+test('a progress message cannot turn an unresolved runner limit into completion', async () => {
+  for (const yieldReason of ['max_steps', 'stalled', 'error_loop'] as const) {
+    const events: RuntimeEvent[] = [];
+    const runtime = new Runtime({ workspace: '.', capabilities, limits: { maxDeadlockWakeups: 0 },
+      telemetry: { emit: event => { events.push(event); } },
+      runner: { async run(ctx) {
+        await ctx.invoke('send', { to: 'user', content: 'progress' });
+        return { yieldReason };
+      } },
+    });
+    await runtime.start(spec('root'));
+    assert.equal((await runtime.run()).status, 'stopped');
+    assert.ok(events.some(e => e.type === 'user.message'));
+    assert.ok(events.some(e => e.type === 'minion.wake.end' && e.data?.reason === yieldReason));
+    assert.ok(!events.some(e => e.type === 'runtime.complete' || e.type === 'minion.sleep'));
+  }
+});
+
 test('multi-recipient send validates all targets before delivering any message', async () => {
   let runtime!: Runtime;
   runtime = makeRuntime({
@@ -153,6 +178,7 @@ test('multi-recipient send validates all targets before delivering any message',
         );
         assert.equal(runtime.get(child.id).status, 'idle');
         runtime.send(ctx.minion.id, 'user', 'atomic send verified');
+        await ctx.invoke('sleep', {});
       }
       return {};
     },
@@ -178,6 +204,7 @@ test('wait rejects unrelated members until a mailbox connection exists', async (
         runtime.connect(ctx.minion.id, a.id, b.id);
         assert.equal(runtime.wait(a.id, [b.id]).waiting, false);
         runtime.send(ctx.minion.id, 'user', 'wait topology verified');
+        await ctx.invoke('sleep', {});
       }
       return {};
     },
@@ -187,4 +214,117 @@ test('wait rejects unrelated members until a mailbox connection exists', async (
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'wait topology verified');
+});
+
+test('spawn_team and configure validate initialMessage before mutating team state', async () => {
+  let runtime!: Runtime;
+  runtime = makeRuntime({
+    async run(ctx) {
+      const members = [spec('valid'), { ...spec('invalid'), initialMessage: 42 }];
+      await assert.rejects(runtime.spawnTeam(ctx.minion.id, members as MinionSpec[]), /initialMessage/);
+      await assert.rejects(ctx.invoke('spawn_team', { members }), /initialMessage/);
+      assert.deepEqual(runtime.list().map(m => m.name), ['root']);
+      const standby = await runtime.spawn(ctx.minion.id, spec('standby', { start: 'standby', initialMessage: undefined }));
+      await assert.rejects(ctx.invoke('configure', {
+        member: 'standby', patch: { name: 'renamed', waitFor: ['root'], initialMessage: 42 },
+      }), /initialMessage/);
+      assert.deepEqual(runtime.get(standby.id), standby);
+      await ctx.invoke('send', { to: 'user', content: 'checked' });
+      await ctx.invoke('sleep', {});
+      return {};
+    },
+  });
+  await runtime.start(spec('root'));
+  assert.equal((await runtime.run()).status, 'completed');
+});
+
+test('spawn cannot inject runtime-only state or pass on a nondelegable sleep grant', async () => {
+  const runtime = makeRuntime({ async run(ctx) {
+    const injected = { standby: false, lastError: 'forged', note: 'forged', compact: { summary: 'forged' } };
+    const worker = { ...spec('worker', { capabilities: [] }), ...injected };
+    await assert.rejects(ctx.invoke('spawn_team', { members: [worker], sharedCapabilities: ['org.sleep'] }), /not delegable.*sleep/);
+    await assert.rejects(ctx.invoke('spawn', { ...worker, capabilities: ['sleep'] }), /not delegable.*sleep/);
+    for (const tool of ['spawn', 'spawn_team']) {
+      const member = { ...worker, name: tool, start: 'standby', initialMessage: undefined, metadata: { key: 'kept' } };
+      await ctx.invoke(tool, tool === 'spawn' ? member : { members: [member] });
+      const created = runtime.get(tool);
+      assert.equal(created.standby, true);
+      assert.equal(created.note, undefined);
+      assert.equal(created.lastError, undefined);
+      assert.equal(created.compact, undefined);
+      assert.deepEqual(created.metadata, { key: 'kept' });
+    }
+    await ctx.invoke('send', { to: 'user', content: 'checked' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } });
+  await runtime.start(spec('root', { capabilities: grants.map(g => ({ ...g, delegable: g.name !== 'sleep' })) }));
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal(runtime.list().length, 3);
+});
+
+test('switching all to any honors an earlier sleep even if that peer is queued again', async () => {
+  const events: RuntimeEvent[] = [];
+  const runtime = new Runtime({ workspace: '.', capabilities, limits: { maxConcurrent: 1 },
+    telemetry: { emit(event) { events.push(event); } },
+    runner: { async run(ctx) {
+      if (ctx.minion.name === 'root') await ctx.invoke('send', { to: 'user', content: 'ready' });
+      if (ctx.minion.name === 'b') {
+        runtime.sendFromUser('again', 'a');
+        assert.equal(runtime.get('a').status, 'queued');
+        assert.equal(runtime.get('waiter').status, 'waiting');
+        await runtime.configure('root', 'waiter', { waitMode: 'any' });
+        assert.equal(runtime.get('waiter').status, 'queued');
+        assert.deepEqual(events.find(e => e.type === 'wait.settled')?.data?.settledBy, [runtime.get('a').id]);
+      }
+      if (ctx.minion.name === 'waiter') {
+        assert.equal(ctx.messages.filter(m => m.content === 'begin').length, 1);
+      }
+      await ctx.invoke('sleep', {});
+      return {};
+    } },
+  });
+  const root = await runtime.start(spec('root'));
+  await runtime.spawnTeam(root.id, [spec('a'), spec('b'), spec('waiter', { waitFor: ['a', 'b'] })]);
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal(events.filter(e => e.type === 'wait.settled').length, 1);
+});
+
+test('capability runtime is caller-bound, wake-scoped, and cannot impersonate the user', async () => {
+  let oldPort: RuntimePort | undefined;
+  let probes = 0;
+  const probe: Capability = {
+    name: 'probe', description: 'Check the capability boundary', parameters: {},
+    async execute(_, { minionId, runtime }) {
+      probes++;
+      assert.equal(runtime.sendFromUser, undefined);
+      assert.throws(() => runtime.send(runtime.rootId, 'user', 'forged'), /another minion/);
+      assert.throws(() => runtime.wait(runtime.rootId), /another minion/);
+      assert.throws(() => runtime.sleep(runtime.rootId), /another minion/);
+      assert.throws(() => runtime.send(minionId, 'user', 'not granted'), /Capability not held/);
+      assert.deepEqual(runtime.get(runtime.rootId, { includeHistory: true }).history, []);
+      if (oldPort) {
+        assert.throws(() => oldPort!.list());
+        assert.throws(() => oldPort!.sleep(minionId));
+      }
+      oldPort = runtime;
+    },
+  };
+  const runtime = new Runtime({ workspace: '.', capabilities: [...capabilities, probe],
+    runner: { async run(ctx) {
+      if (ctx.minion.name === 'root') {
+        if (!oldPort) await ctx.invoke('spawn', { name: 'child', model: 'm', instructions: 'test', capabilities: ['probe', 'sleep'] });
+        await ctx.invoke('send', { to: 'user', content: 'ready' });
+      } else {
+        await ctx.invoke('probe', {});
+      }
+      await ctx.invoke('sleep', {});
+      if (ctx.minion.name === 'child') assert.throws(() => oldPort!.sleep(ctx.minion.id));
+      return { text: 'private' };
+    } },
+  });
+  await runtime.start(spec('root', { capabilities: [...grants, { name: 'probe', delegable: true }] }));
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal((await runtime.continueRun('next wake', { targetIds: [runtime.rootId, runtime.get('child').id] })).status, 'completed');
+  assert.equal(probes, 2);
 });

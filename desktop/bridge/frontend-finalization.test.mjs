@@ -14,7 +14,7 @@ const compiled = await build({
 });
 const module = { exports: {} };
 new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(module, module.exports, require);
-const { buildRoomFeed, collectDeliveryChecks, countRoomUnread } = module.exports;
+const { buildRoomFeed, countRoomUnread } = module.exports;
 
 test('streaming projections reuse history and detect in-place tool completion without rescanning old items', () => {
   let oldReads = 0;
@@ -24,18 +24,16 @@ test('streaming projections reuse history and detect in-place tool completion wi
   const tool = { seq: 2001, at: 2001, kind: 'act', from: 'root', text: 'shell', toolName: 'shell', toolArgs: '{"command":"npm test"}', status: 'running' };
   const view = { runId: 'streaming', seq: 2001, order: [], members: {}, items: [...history, tool] };
   const feed = buildRoomFeed(view, 'team');
-  const checks = collectDeliveryChecks(view, undefined, 3000);
   const unread = countRoomUnread(view, 'team', -1);
   oldReads = 0;
   assert.equal(buildRoomFeed(view, 'team'), feed);
-  assert.equal(collectDeliveryChecks(view, undefined, 3000), checks);
   assert.equal(countRoomUnread(view, 'team', -1), unread);
   assert.ok(oldReads < 20, `warm streaming tick read ${oldReads} historical properties`);
   tool.status = 'done'; tool.exitCode = 0;
   assert.notEqual(buildRoomFeed(view, 'team'), feed);
-  assert.deepEqual(collectDeliveryChecks(view, undefined, 3000), [tool]);
-  view.items.push({ seq: 2002, at: 2002, kind: 'deliver', from: 'root', text: 'done' });
+  view.items.push({ seq: 2002, at: 2002, kind: 'msg', to: 'user', from: 'root', text: 'done' });
   assert.equal(buildRoomFeed(view, 'dm').at(-1).item.text, 'done');
+  assert.deepEqual(buildRoomFeed(view, 'dm', { typeFilter: 'deliver' }).map(e => e.item.kind), ['msg']);
   assert.equal(countRoomUnread(view, 'dm', -1), 1);
 
   // A model completion can remove its empty thinking item and append an error in one batch.

@@ -4,8 +4,12 @@ import { calls, mockBridge } from './mockBridge';
 const workspaceKey = 'scope-fixture';
 const files = { globalFile: 'C:/global/settings.json', projectFile: 'C:/qa-workspace/.clawminions/settings.json' };
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-async function open(page: Page, title: string) {
+async function open(page: Page, title: string, initial: 'global' | 'project' = 'project') {
   await page.locator('.nav-dock').getByRole('button', { name: title, exact: true }).click();
+  if (initial === 'global') {
+    await expect(button(page, '全局默认')).toHaveAttribute('aria-pressed', 'true');
+    await button(page, '当前项目').click();
+  }
   await expect(button(page, '当前项目')).toHaveAttribute('aria-pressed', 'true');
 }
 const params = async (page: Page, method: string) => (await calls(page)).filter(call => call.method === method).at(-1)?.params;
@@ -13,7 +17,7 @@ const params = async (page: Page, method: string) => (await calls(page)).filter(
 test('project preferences stay sparse across reload and resetting follows subsequent global edits', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');
-  await open(page, '偏好与提示音');
+  await open(page, '偏好与提示音', 'global');
   const font = page.getByRole('radiogroup', { name: '代码字号' });
   await font.getByText('舒适 14px').click();
   const stored = () => page.evaluate(() => JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1.project:C:/qa-workspace') ?? 'null'));
@@ -91,7 +95,7 @@ test('plugin project edits omit inherited secrets; resource enablement has its o
     getResourceSettings: { ...files, global: {}, project: { 'plugin:fixture': true } },
   } });
   await page.goto('/');
-  await open(page, '插件 / MCP / 技能');
+  await open(page, '插件 / MCP / 技能', 'global');
   await page.locator('#plugin-cfg-fixture-name').fill('test');
   await button(page, '保存到项目').click();
   await expect.poll(() => params(page, 'updatePluginConfig')).toMatchObject({ workspaceKey, scope: 'project' });

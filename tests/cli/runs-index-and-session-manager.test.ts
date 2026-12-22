@@ -5,7 +5,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  buildRunSummaryFromState,
   deleteModelProfileFile,
+  exportRunArchive,
+  inspectRunDirectory,
   listRecentRuns,
   readModelProfileRaw,
   rebuildRunsIndex,
@@ -17,6 +20,31 @@ import {
 import { SessionManager } from '../../src/cli/session-manager.js';
 import type { LiveSession } from '../../src/cli/session-types.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
+
+test('run index and archive preserve cumulative tokens and never reuse an earlier continuation preview', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-run-metadata-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const runId = 'run-continuation';
+  const directory = join(workspace, '.clawminions', 'runs', runId);
+  await mkdir(directory, { recursive: true });
+  const state = { status: 'waiting', usage: { totalTokens: 20 }, output: ' ', question: 'Which\n file?' };
+  const summary = { usage: { totalTokens: 30 }, cumulativeUsage: { totalTokens: 130 } };
+  await writeFile(join(directory, 'state.json'), JSON.stringify(state));
+  await writeFile(join(directory, 'summary.json'), JSON.stringify(summary));
+  const legacy = await inspectRunDirectory(directory, runId);
+  assert.ok(legacy);
+  const archive = await exportRunArchive({ workspace, runId });
+  const current = buildRunSummaryFromState({ directory, runId, state, totalTokens: 130 });
+  for (const item of [legacy, current, archive.meta]) {
+    assert.equal(item.totalTokens, 130);
+    assert.equal(item.lastPreview, 'Which file?');
+  }
+  await upsertRunIndexEntry(workspace, current);
+  await upsertRunIndexEntry(workspace, buildRunSummaryFromState({ directory, runId, state: { usage: { totalTokens: 5 } } }));
+  const [latest] = await listRecentRuns(workspace);
+  assert.equal(latest?.totalTokens, 130);
+  assert.equal(latest?.lastPreview, undefined);
+});
 
 function makeStubSession(runId: string, dir: string, opts: { running?: boolean; status?: string; pendingHydratedWaiting?: boolean } = {}): LiveSession {
   let flushed = false;
@@ -39,7 +67,7 @@ function makeStubSession(runId: string, dir: string, opts: { running?: boolean; 
       updateConfig: () => {},
     } as unknown as LiveSession['runtime'],
     runner: {} as LiveSession['runner'],
-    capabilities: [],
+    initialGrants: [],
     latestPersistedState: { runId, status: opts.status ?? 'completed' },
     pendingHydratedWaiting: Boolean(opts.pendingHydratedWaiting),
     finalStatus: opts.status ?? 'completed',

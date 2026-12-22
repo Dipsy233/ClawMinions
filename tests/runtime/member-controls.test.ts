@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import type { Capability, ChatMessage, ModelAdapter, RuntimeEvent } from '../../src/core/types/index.js';
+import type { Capability, ChatMessage, JsonObject, Minion, ModelAdapter, RuntimeEvent } from '../../src/core/types/index.js';
 
 const orgCaps = createOrgCapabilities();
 const allGrants = orgCaps.map(c => ({ name: c.name, delegable: true }));
@@ -124,11 +124,9 @@ test('retryMinion resumes in place without injecting user messages and strips [R
   };
 
   const runner = new LlmRunner(adapter, { maxSteps: 10 });
-  const runtime = new Runtime({
-    workspace: process.cwd(),
-    capabilities: [...orgCaps, slowTool],
-    runner,
-  });
+  let snapshot!: JsonObject;
+  const options = { workspace: process.cwd(), capabilities: [...orgCaps, slowTool], runner };
+  const runtime = new Runtime({ ...options, persistState: state => { snapshot = structuredClone(state); } });
 
   await runtime.start({
     name: 'root',
@@ -143,14 +141,18 @@ test('retryMinion resumes in place without injecting user messages and strips [R
   runtime.stop('paused-session');
   await firstRun;
 
-  // Manually simulate a leftover dangling toolCall + [Runtime: ...] pseudo-user message at history tail as well.
-  const rootActor = (runtime as unknown as { actors: Map<string, { minion: { history: ChatMessage[] } }> }).actors.get(runtime.rootId)!;
-  rootActor.minion.history.push(
-    { role: 'assistant', content: 'dangling call', toolCalls: [{ id: 'tc-dangling', name: 'slow_op', arguments: '{}' }] },
+  // Reproduce an interrupted tool batch in the persisted checkpoint, not the live runtime.
+  const root = (snapshot.minions as Minion[]).find(m => m.id === runtime.rootId)!;
+  root.history.push(
+    { role: 'assistant', content: 'interrupted batch', toolCalls: [
+      { id: 'tc-finished', name: 'slow_op', arguments: '{}' },
+      { id: 'tc-dangling', name: 'slow_op', arguments: '{}' },
+    ] },
+    { role: 'tool', toolCallId: 'tc-finished', content: 'operation already applied' },
     { role: 'user', content: '[Runtime: this wake reached its 20-step limit. Pause here.]' },
   );
-
-  const retryResult = await runtime.retryMinion('root');
+  const restored = Runtime.hydrate(snapshot, options);
+  const retryResult = await restored.retryMinion('root');
   assert.equal(retryResult.status, 'completed');
   assert.equal(retryResult.output, 'retried cleanly');
 
@@ -160,6 +162,8 @@ test('retryMinion resumes in place without injecting user messages and strips [R
   assert.match(userMessages[0]!.content!, /original prompt/);
   assert.ok(!retryMessages.some(m => m.role === 'user' && m.content?.includes('[Runtime: this wake')));
   assert.ok(!retryMessages.some(m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === 'tc-dangling')), 'dangling toolCalls must be stripped');
+  assert.ok(retryMessages.some(m => m.toolCalls?.some(tc => tc.id === 'tc-finished')));
+  assert.ok(retryMessages.some(m => m.toolCallId === 'tc-finished' && m.content?.includes('operation already applied')));
 });
 
 test('compactMinion compacts idle minion immediately (with optional resumeAfter) and queues while running', async () => {
@@ -201,30 +205,21 @@ test('compactMinion compacts idle minion immediately (with optional resumeAfter)
   };
 
   const runner = new LlmRunner(adapter, { maxSteps: 10 });
-  const runtime = new Runtime({
-    workspace: process.cwd(),
-    capabilities: orgCaps,
-    telemetry: { emit: ev => events.push(ev) },
-    runner,
+  const root: Minion = {
+    id: 'minion-0', name: 'root', model: 'm', instructions: 'lead', capabilities: allGrants,
+    status: 'idle', contacts: ['user'], history: [
+      { role: 'user', content: '[From: user]\nstep 1 request' },
+      { role: 'assistant', content: 'step 1 detailed response '.repeat(40) },
+      { role: 'user', content: '[From: user]\nstep 2 request' },
+      { role: 'assistant', content: 'step 2 response' },
+    ],
+  };
+  const runtime = Runtime.hydrate({
+    rootId: root.id, minions: [root], status: 'stopped', pausedMinions: [root.id],
+  }, {
+    workspace: process.cwd(), capabilities: orgCaps,
+    telemetry: { emit: ev => events.push(ev) }, runner,
   });
-
-  await runtime.start({ name: 'root', model: 'm', instructions: 'lead', capabilities: allGrants, initialMessage: 'hello' });
-  const rootActor = (runtime as unknown as {
-    actors: Map<string, { minion: { history: ChatMessage[]; status: string }; suspended?: boolean; pausedByUser?: boolean }>;
-    mail: { drain(id: string): void };
-  }).actors.get(runtime.rootId)!;
-  (runtime as unknown as { mail: { drain(id: string): void } }).mail.drain(runtime.rootId);
-  rootActor.minion.history = [
-    { role: 'user', content: '[From: user]\nstep 1 request' },
-    { role: 'assistant', content: 'step 1 detailed response '.repeat(40) },
-    { role: 'user', content: '[From: user]\nstep 2 request' },
-    { role: 'assistant', content: 'step 2 response' },
-  ];
-  rootActor.minion.status = 'idle';
-  rootActor.suspended = true;
-  rootActor.pausedByUser = true;
-  runtime.stop('paused');
-
   const compactRes = await runtime.compactMinion('root', { resumeAfter: true });
   assert.equal(compactRes.applied, true);
   // A user-paused member must not be resumed implicitly by compaction.
@@ -325,6 +320,7 @@ test('continueRun with onlyTarget:true freezes other actors with leftover queued
           return {};
         }
         await ctx.invoke('send', { to: 'user', content: `${ctx.minion.name} replied` });
+        await ctx.invoke('sleep', {});
         return { text: `${ctx.minion.name} replied` };
       },
     },

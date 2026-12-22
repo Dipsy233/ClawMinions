@@ -51,7 +51,7 @@ export default function App() {
       ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
       : '';
   }, [conn.activeSessionKey || conn.view.runId]);
-  // Haptic alerts when the team asks for user input or finishes delivery.
+  // Haptic alerts when the team asks for user input or finishes the run.
   useEffect(() => {
     const prevStatus = prevRunStatusRef.current;
     const nextStatus = conn.view.status;

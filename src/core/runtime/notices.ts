@@ -1,35 +1,9 @@
 import { clip, type Actor } from './actor.js';
 
-export interface BudgetNoticeOptions {
-  used: number;
-  warnTokens: number;
-  maxTokens: number;
-  remaining: number;
-  lastRequestTokens: number;
-  critical: boolean;
-}
-
-export function delivererBudgetNotice(options: BudgetNoticeOptions): string {
-  const { used, warnTokens, maxTokens, remaining, lastRequestTokens, critical } = options;
-  if (maxTokens <= 0) {
-    return `Token budget notice: ${used} tokens used (crossed soft warning threshold ${warnTokens}; no hard token cap). Converge cleanly when ready.`;
-  }
-  return critical
-    ? `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left; last step used ${lastRequestTokens}). Your next request is likely the FINAL model call before stop — send your final reply to "user" via send IN THIS SAME REPLY.`
-    : `Token budget notice: ${used} of ${maxTokens} tokens used (${remaining} left). At the limit no new model requests start and the run stops. Wrap up now and send your final reply to "user" via send.`;
-}
-
-export function workerBudgetNotice(options: {
-  used: number;
-  warnTokens: number;
-  maxTokens: number;
-  remaining: number;
-  action: string;
-}): string {
-  const { used, warnTokens, maxTokens, remaining, action } = options;
+export function budgetNotice({ used, warnTokens, maxTokens }: { used: number; warnTokens: number; maxTokens: number }): string {
   return maxTokens > 0
-    ? `Token budget notice: ${used} of ${maxTokens} team tokens used (${remaining} left). Converge now and ${action}.`
-    : `Token budget notice: ${used} team tokens used (soft warning threshold ${warnTokens}). Converge cleanly and ${action}.`;
+    ? `Token budget notice: ${used} of ${maxTokens} team tokens used (${maxTokens - used} left). At the limit no new model requests start.`
+    : `Token budget notice: ${used} team tokens used (soft warning threshold ${warnTokens}; no hard token cap).`;
 }
 
 export function capacityStatusText(options: {
@@ -75,25 +49,15 @@ export function runnerBudgetStatus(options: {
   warnTokens: number;
   maxTokens: number;
   stepEst: number;
-  canReplyUser: boolean;
 }): string | undefined {
-  const { tokenWarned, used, warnTokens, maxTokens, stepEst, canReplyUser } = options;
+  const { tokenWarned, used, warnTokens, maxTokens, stepEst } = options;
   if (!tokenWarned) return undefined;
   if (maxTokens <= 0) {
     return `Budget notice: ${used} tokens used (crossed soft warning threshold ${warnTokens}; no hard token cap).`;
   }
   const remaining = Math.max(0, maxTokens - used);
   const isFinalCall = stepEst > 0 && remaining <= Math.ceil(stepEst * 1.5);
-  if (isFinalCall) {
-    const urgent = canReplyUser
-      ? 'if ready to reply to the user, send your final reply to "user" via send now; for a subtask, return your summary to waiters'
-      : 'return your final summary immediately without tool calls';
-    return `Budget critical (${used}/${maxTokens} tokens used, ${remaining} left; this may be the last request): ${urgent}.`;
-  }
-  const action = canReplyUser
-    ? 'converge now and send your final reply to "user" via send when ready'
-    : 'converge now and return your final summary';
-  return `Budget critical: ${used}/${maxTokens} tokens used (${remaining} left) — ${action}.`;
+  return `Budget critical: ${used}/${maxTokens} tokens used (${remaining} left).${isFinalCall ? ' This may be the last request.' : ''}`;
 }
 
 export function rosterText(options: {
@@ -108,10 +72,9 @@ export function rosterText(options: {
     const pendingCount = options.pending(minion.id);
     const waitingInfo = waitingFor?.size ? `waiting on [${[...waitingFor].map(formatRef).join(', ')}]` : '';
     const yieldInfo = lastYieldReason ? `paused (${lastYieldReason})` : '';
-    const replyInfo = minion.note ? `last reply: ${clip(minion.note, 160)}` : 'no reply yet';
-    // Never leak another member's raw upstream/HTTP error across unrelated notices.
-    const detail = suspended ? 'paused (needs attention)' : waitingInfo || (yieldInfo ? `${yieldInfo}; ${replyInfo}` : replyInfo);
-    return `- ${clip(minion.name, 40)} (${minion.status}${pendingCount ? `, ${pendingCount} queued` : ''}); ${detail}`;
+    // Describe scheduling state only; neither private prose nor upstream errors belong in the roster.
+    const detail = suspended ? 'paused (needs attention)' : waitingInfo || yieldInfo;
+    return `- ${clip(minion.name, 40)} (${minion.status}${pendingCount ? `, ${pendingCount} queued` : ''})${detail ? `; ${detail}` : ''}`;
   });
   if (members.length > 20) lines.push(`- ... ${members.length - 20} more (members)`);
   return `\nMembers:\n${lines.join('\n')}`;

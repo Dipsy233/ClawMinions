@@ -1,8 +1,9 @@
 import { isRunCacheSavedKnown, isRunCostKnown, type RunView } from '../../shared/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
-import { actorName, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, t } from './format.js';
+import { actorName, askerNames, allTouchedFiles, fmtCacheHitPair, fmtCost, fmtDur, fmtSec, t } from './format.js';
 import { runStatusText } from './top-bar.js';
+import { formatAttachmentChipsLine } from './attachments.js';
 
 export function renderExitReceipt(
   v: RunView,
@@ -34,22 +35,22 @@ export function renderExitReceipt(
   const statusTag = runStatusText(v, skin, st);
 
   lines.push('');
-  // Compact (inline layout): the conversation, delivery included, already sits in the scrollback.
+  // Inline layout already includes the conversation in the scrollback.
   if (!options.compact) {
     lines.push(`${st.bold(`${g.brandIcon} ClawMinions`, 'brand')} · ${statusTag}${v.goal ? ` · ${st.muted(v.goal)}` : ''}`);
-  }
-
-  if (options.compact) {
-    // Delivery, question and stop reason are already printed above.
-  } else if (v.deliveryOutput) {
-    const by = v.deliveryActorId ? ` · ${actorName(v, v.deliveryActorId, skin)}` : '';
-    lines.push(st.dim(`${t(skin, 'rc.deliver', { by })}──────────────────────────────`));
-    lines.push(v.deliveryOutput.trim());
-  } else if (v.status === 'waiting' && v.question) {
-    lines.push(st.fg('waiting', t(skin, 'rc.waiting', { who: actorName(v, v.question.actorId, skin) })));
-    lines.push(v.question.text.trim());
-  } else if (v.stopReason) {
-    lines.push(st.fg('error', t(skin, 'rc.stop', { r: v.stopReason })));
+    for (const item of v.items) {
+      if (item.kind !== 'msg' || item.to !== 'user') continue;
+      const by = item.from ? ` · ${actorName(v, item.from, skin)}` : '';
+      lines.push(st.dim(`${t(skin, 'rc.message', { by })}──────────────────────────────`));
+      lines.push(item.text.trim());
+      if (item.attachments?.length) lines.push(formatAttachmentChipsLine(item.attachments));
+    }
+    if (v.status === 'waiting' && v.question) {
+      lines.push(st.fg('waiting', t(skin, 'rc.waiting', { who: askerNames(v, skin) })));
+      lines.push(v.question.text.trim());
+    } else if (v.status === 'stopped' && v.stopReason) {
+      lines.push(st.fg('error', t(skin, 'rc.stop', { r: v.stopReason })));
+    }
   }
 
   const touched = allTouchedFiles(v);

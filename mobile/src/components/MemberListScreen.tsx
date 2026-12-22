@@ -3,13 +3,13 @@ import { type MemberStatus, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   countRoomUnread,
-  dedupeViewItems,
+  getDedupedViewItems,
   formatRoomPreviewLine,
+  getAskerLabel,
   getAskerMemberRoomId,
   getRoomLastPreview,
 } from '@claw-web/lib/chatModel';
 import {
-  actorLabel,
   memberStatusText,
   resolveMemberTone,
   uiTerm,
@@ -45,7 +45,7 @@ const RUN_STATUS_TEXT: Record<RunView['status'], string> = {
   idle: '待命',
   running: '执行中',
   waiting: '等待回复',
-  completed: '已交付',
+  completed: '已结束',
   stopped: '已停止',
 };
 
@@ -88,7 +88,7 @@ export function MemberListScreen({
   const drafts = useMobileDrafts();
   const { settings } = useMobileSettings();
 
-  const items = useMemo(() => dedupeViewItems(view.items), [view.items, view.items.length, view.seq]);
+  const items = useMemo(() => getDedupedViewItems(view), [view.items, view.items.length, view.seq]);
   const rId = rootId(view);
   const peers = view.order.filter(id => id !== rId && view.members[id]);
   const touchedFiles = useMemo(
@@ -98,6 +98,7 @@ export function MemberListScreen({
 
   const question = view.status === 'waiting' ? view.question : undefined;
   const askerRoom = question ? (getAskerMemberRoomId(view) as ChatRoomId) : undefined;
+  const askerLabel = getAskerLabel(view) || uiTerm('root');
   const activeRun = view.status === 'running' || view.status === 'waiting';
 
   const rows = useMemo<ContactRow[]>(() => {
@@ -125,7 +126,7 @@ export function MemberListScreen({
         name: uiTerm('inbox'),
         aliases: '私聊 收件箱 给我 我的消息',
         avatar: { kind: 'dm' },
-        preview: question ? `${actorLabel(view, question.actorId ?? rId)}：${question.text}` : dmLatest.preview,
+        preview: question ? `${askerLabel}：${question.text}` : dmLatest.preview,
         draftText: draftFor('dm'),
         time: question ? clock.format(question.at) : dmLatest.time,
         asking: Boolean(question),
@@ -148,11 +149,10 @@ export function MemberListScreen({
       const member = id ? view.members[id] : undefined;
       const room: ChatRoomId = isRoot ? 'root' : `member:${id!}`;
       const visual = resolveMemberVisual(view, member, isRoot);
-      const asking = room === askerRoom;
+      const asking = room === askerRoom || Boolean(id && question?.actorIds?.includes(id));
       let status: MemberStatus = member?.status ?? 'idle';
       if (asking) status = 'waiting';
       else if (isRoot && view.status === 'completed') status = 'done';
-      else if (isRoot && view.status === 'stopped') status = 'failed';
       const activity = member ? memberStatusText(view, member) : '待命 · 发消息启动任务';
       const tone = resolveMemberTone(view, member, asking);
       const stateBadge =
@@ -162,7 +162,7 @@ export function MemberListScreen({
               : tone === 'queued' ? '排队'
                 : tone === 'retry' ? '重试中'
                   : tone === 'failed' ? '异常'
-                    : tone === 'done' ? '已交付'
+                    : tone === 'done' ? '已结束'
                       : '休眠待命';
       const last = latest(room, '');
 
@@ -200,6 +200,7 @@ export function MemberListScreen({
     peers,
     question,
     askerRoom,
+    askerLabel,
     seenSeqByRoom,
     replayFloorSeq,
     drafts,
@@ -357,7 +358,7 @@ export function MemberListScreen({
         >
           <span className="ask-strip-badge">需你拍板</span>
           <span className="ask-strip-text">
-            <strong>{actorLabel(view, question.actorId ?? rId)}</strong>：{question.text}
+            <strong>{askerLabel}</strong>：{question.text}
           </span>
           <Icon name="right" className="ico-xs" />
         </button>
@@ -368,7 +369,7 @@ export function MemberListScreen({
             {workingCount > 0
               ? `${workingCount} 人并行工作中`
               : view.status === 'completed'
-                ? '本轮已交付完成'
+                ? '本轮已结束'
                 : '团队休眠待命'}
             {waitingPeerCount > 0 ? ` · ${waitingPeerCount} 人等协同` : ''}
             {queuedCount > 0 ? ` · ${queuedCount} 人排队` : ''}

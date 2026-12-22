@@ -32,22 +32,22 @@ const isIncomingDmAlert = (item: ConvItem): boolean =>
 /**
  * Bounded background OS notification (DSH discipline):
  * Only fires when window is hidden/unfocused and a top-level user-facing milestone
- * (`ask`, `deliver`, or fatal `err`) arrives—never spams internal peer chatter.
+ * (inbox message, question, notification, or fatal error) arrives.
  */
 function maybeNotifyBackgroundAlert(view: RunView, newItems: ConvItem[]): void {
   if (typeof document === 'undefined' || typeof Notification === 'undefined') return;
   const unfocused = document.hidden || (typeof document.hasFocus === 'function' && !document.hasFocus());
   if (!unfocused || Notification.permission !== 'granted') return;
   const important = [...newItems].reverse().find(
-    (it) => it.kind === 'ask' || it.kind === 'deliver' || (it.kind === 'err' && !it.from),
+    (it) => isIncomingDmAlert(it) || (it.kind === 'err' && !it.from),
   );
   if (!important) return;
   const sender = actorLabel(view, important.from);
   const title =
     important.kind === 'ask'
       ? `${sender} · ${uiTerm('ask')}`
-      : important.kind === 'deliver'
-        ? `${sender} · ${uiTerm('deliver')}`
+      : important.kind !== 'err'
+        ? `${sender} · 新消息`
         : 'ClawMinions 运行异常';
   const body = (important.text || '').replace(/\s+/g, ' ').trim().slice(0, 120) || '点击返回工作台查看详情';
   try {
@@ -301,7 +301,8 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         !frameMsg.replay &&
         (frameMsg.event.type === 'runtime.start' ||
           frameMsg.event.type === 'runtime.complete' ||
-          frameMsg.event.type === 'runtime.stop');
+          frameMsg.event.type === 'runtime.stop' ||
+          frameMsg.event.type === 'runtime.persistence_error');
       const isFileWriteEvent =
         !frameMsg.replay &&
         frameMsg.event.type === 'tool.complete' &&

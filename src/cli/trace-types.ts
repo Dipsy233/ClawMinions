@@ -66,7 +66,6 @@ export interface TraceReport {
     sharedReadTargets: number;
     peerMessages: number;
     waitsSettled: number;
-    deliveredBy?: string;
   };
   totals: {
     estimatedCost?: number;

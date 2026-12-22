@@ -104,7 +104,7 @@ export interface RoomMemberProfile extends Pick<Member, 'name' | 'model' | 'brie
 /** Milestone tick rendered in the minimalist right-edge `.turn-navigator`. */
 export interface TurnMilestone {
   key: string;
-  kind: 'user' | 'ask' | 'deliver';
+  kind: 'user' | 'ask' | 'msg' | 'deliver';
   tip: string;
 }
 

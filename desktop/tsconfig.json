@@ -20,7 +20,6 @@
     "baseUrl": ".",
     "paths": {
       "@claw-view": ["../src/shared/view/index.ts"],
-      "@claw-tui/*": ["../src/tui/*"],
       "@claw-web/*": ["../src/shared/web/*"]
     }
   },

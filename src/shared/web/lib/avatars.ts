@@ -1,4 +1,4 @@
-import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '@claw-tui/skin/presets';
+import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../ui-copy/index';
 import type { Member, RunView } from '@claw-view';
 import { getUserPreferences, type AvatarPreset } from './preferences';
 

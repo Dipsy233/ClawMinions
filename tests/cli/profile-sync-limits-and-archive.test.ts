@@ -76,8 +76,8 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
                 name: 'helper',
                 instructions: 'You are helper.',
                 model: 'worker',
-                capabilities: ['send'],
-                initialMessage: 'say hi to orchestrator',
+                capabilities: ['sleep'],
+                initialMessage: 'verify your model and sleep',
               }),
             }, {
               id: 'tc-spawn-2',
@@ -86,8 +86,8 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
                 name: 'scout',
                 instructions: 'You are scout.',
                 model: 'legacyOnly',
-                capabilities: ['send'],
-                initialMessage: 'say hi to orchestrator',
+                capabilities: ['sleep'],
+                initialMessage: 'verify your model and sleep',
               }),
             }],
           },
@@ -95,13 +95,6 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
         };
       }
       if (req.model === 'fast') {
-        const alreadySentUser = req.messages.some(m => m.role === 'tool' && m.toolCallId === 'tc-user');
-        if (alreadySentUser) {
-          return {
-            message: { role: 'assistant', content: 'Done.' },
-            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-          };
-        }
         return {
           message: {
             role: 'assistant',
@@ -110,13 +103,13 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
               id: 'tc-user',
               name: 'send',
               arguments: JSON.stringify({ to: ['user'], content: 'All done.' }),
-            }],
+            }, { id: 'tc-stop', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
       return {
-        message: { role: 'assistant', content: 'Worker finished.' },
+        message: { role: 'assistant', content: 'Worker finished.', toolCalls: [{ id: `tc-${req.model}`, name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       };
     },
@@ -134,15 +127,8 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
     plugins: [plugin],
     tui: async (bridge: CliRuntimeBridge) => {
       capturedRunId = (await bridge.continueRun!('start team', { detached: true })) as string;
-      // Wait for the detached turn to complete (orchestrator, helper, and scout settled).
-      const deadline = Date.now() + 5000;
-      while (Date.now() < deadline) {
-        const snapCheck = await bridge.getRunSnapshot!(capturedRunId);
-        const mins = (snapCheck.state?.minions as Array<{ name: string; model: string }>) ?? [];
-        if (snapCheck.state?.status === 'completed' && mins.some(m => m.name === 'helper') && mins.some(m => m.name === 'scout')) break;
-        await new Promise(resolve => setTimeout(resolve, 25));
-      }
       const snap1 = await bridge.getRunSnapshot!(capturedRunId);
+      assert.equal(snap1.state?.status, 'completed');
       capturedRunDir = snap1.runDir;
       const beforeMinions = (snap1.state?.minions as Array<{ name: string; model: string }>) ?? [];
       assert.equal(beforeMinions.find(m => m.name === 'helper')?.model, 'worker');
@@ -151,8 +137,6 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
       // Switch to beta: 'worker' matches beta's alias and stays 'worker'; unmatched 'fast'/'legacyOnly' fall back to beta's defaultModel ('lead').
       await bridge.switchModelProfile!('beta', { syncAllModels: true });
       await bridge.flushSession!(capturedRunId);
-      // Wait a tick for async persistStateAsync chain to land on disk.
-      await new Promise(resolve => setTimeout(resolve, 60));
 
       const snap2 = await bridge.getRunSnapshot!(capturedRunId);
       syncedMinionsAfterSwitch = ((snap2.state?.minions as Array<{ name: string; model: string }>) ?? [])
@@ -175,6 +159,57 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
   assert.equal(persistedMinionsAfterSwitch.find(m => m.name === 'scout')?.model, 'lead', 'persisted state.json reflects fallback defaultModel');
 });
 
+test('a warm session adopts new stall limits but retains its plugin tools across reload', async t => {
+  const { workspace, globalDir } = await createTempEnv(t);
+  const previous = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = globalDir;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = previous;
+  });
+  await writeFile(join(globalDir, 'models', 'default.json'), JSON.stringify({
+    defaultModel: 'fast', models: { fast: { model: 'mock', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'test' } },
+  }));
+  await writeFile(join(globalDir, 'limits.json'), JSON.stringify({ maxStalledSteps: 1 }));
+  let generation = 0;
+  const disposed: number[] = [];
+  const invoked: number[] = [];
+  let calls = 0;
+  const plugin: ClawPlugin = api => {
+    const id = ++generation;
+    api.addCapability({
+      name: 'probe', description: 'Record plugin generation', parameters: { type: 'object', properties: {} },
+      async execute() { invoked.push(id); return { id }; },
+    });
+    api.setModelAdapter(() => ({
+      async complete(): Promise<ModelResponse> {
+        calls++;
+        const usage = { inputTokens: 2, outputTokens: 1, totalTokens: 3 };
+        if (calls === 2) return { usage, message: { role: 'assistant', content: 'private' } };
+        return { usage, message: { role: 'assistant', content: null, toolCalls: [
+          { id: `probe-${calls}`, name: 'probe', arguments: '{}' },
+          { id: `send-${calls}`, name: 'send', arguments: JSON.stringify({ to: 'user', content: 'ok' }) },
+          { id: `sleep-${calls}`, name: 'sleep', arguments: '{}' },
+        ] } };
+      },
+    }));
+    return () => { disposed.push(id); };
+  };
+  await main(['--workspace', workspace], {
+    isTTY: true, plugins: [plugin],
+    tui: async bridge => {
+      const runId = String(await bridge.continueRun('one', { detached: true }));
+      await bridge.reloadResources!();
+      assert.deepEqual(disposed, []);
+      await bridge.updateLimitsConfig!({ maxStalledSteps: 2 });
+      await bridge.continueRun('two', { runId, detached: true });
+      assert.equal((await bridge.getRunSnapshot!(runId)).state?.status, 'completed');
+      await bridge.continueRun('three', { detached: true });
+      assert.deepEqual(invoked, [1, 1, 2]);
+    },
+  });
+  assert.deepEqual(disposed, [1, 2]);
+});
 test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped by maxTurns', async t => {
   const { workspace, globalDir } = await createTempEnv(t);
   const prevHome = process.env.CLAWMINIONS_DIR;
@@ -206,7 +241,7 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
     async complete(): Promise<ModelResponse> {
       callCount++;
       if (callCount === 1) {
-        // Trigger a self-yield / non-delivering step so maxTurns=1 stops the run or complete cleanly after 1 turn.
+        // A progress send does not settle the wake; the first turn hits both limits.
         return {
           message: {
             role: 'assistant',
@@ -243,7 +278,7 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
             id: 'tc-final',
             name: 'send',
             arguments: JSON.stringify({ to: ['user'], content: 'Unblocked after maxTurns=0 & maxSteps=0' }),
-          }],
+          }, { id: 'tc-sleep', name: 'sleep', arguments: '{}' }],
         },
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       };
@@ -284,6 +319,7 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
             capabilities: [
               { name: 'send', delegable: true },
               { name: 'ls', delegable: true },
+              { name: 'sleep', delegable: true },
             ],
             contacts: ['user'],
             history: [{ role: 'user', content: 'old task' }],
@@ -306,7 +342,8 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
 
   assert.equal(code, 0);
   assert.equal(finalStatus, 'completed');
-  assert.ok(finalOutput.includes('Turn 1 output') || finalOutput.includes('Unblocked'));
+  assert.equal(callCount, 3);
+  assert.equal(finalOutput, 'Unblocked after maxTurns=0 & maxSteps=0');
 });
 
 test('exportRunArchive and importRunArchive round-trip with collision handling, security validation, and runs-index registration', async t => {

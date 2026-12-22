@@ -28,37 +28,40 @@ for (const mode of modes) {
         const filename = `${ctx.minion.name}.txt`;
         await invoke(ctx, 'write', { path: filename, content: `${mode}: artifact from ${ctx.minion.id}\n` });
         await invoke(ctx, 'send', { to: ctx.minion.parentId, content: `ready: ${filename}` });
-        return {};
+        await invoke(ctx, 'sleep', {});
+        return { sleepRequested: true };
       }
       if (ctx.minion.model === 'fixture-branch') {
         if (ctx.messages.some((message) => message.content.startsWith('ready:'))) {
           await invoke(ctx, 'send', { to: ctx.minion.parentId, content: 'ready: delta.txt (created by delegated child)' });
         } else {
-          await invoke(ctx, 'spawn', { name: 'delta', instructions: 'Create delta.txt and report its path.', model: 'fixture-leaf', capabilities: grants(['write', 'send']), contacts: [ctx.minion.id], initialMessage: 'Produce the artifact.' });
+          await invoke(ctx, 'spawn', { name: 'delta', instructions: 'Create delta.txt and report its path.', model: 'fixture-leaf', capabilities: grants(['write', 'send', 'sleep']), contacts: [ctx.minion.id], initialMessage: 'Produce the artifact.' });
         }
-        return {};
+        await invoke(ctx, 'sleep', {});
+        return { sleepRequested: true };
       }
       if (!started) {
         started = true;
         if (mode === 'single') {
           await invoke(ctx, 'write', { path: 'result.txt', content: 'Single-minion artifact.\n' });
-          await invoke(ctx, 'send', { to: 'user', content: 'Created result.txt without creating a team.', yield: true });
+          await invoke(ctx, 'send', { to: 'user', content: 'Created result.txt without creating a team.' });
         } else if (mode === 'dynamic') {
-          for (const name of ['alpha', 'omega']) await invoke(ctx, 'spawn', { name, instructions: `Write ${name}.txt and report its path.`, model: 'fixture-leaf', capabilities: grants(['write', 'send']), contacts: [ctx.minion.id], initialMessage: 'Produce your artifact independently.' });
+          for (const name of ['alpha', 'omega']) await invoke(ctx, 'spawn', { name, instructions: `Write ${name}.txt and report its path.`, model: 'fixture-leaf', capabilities: grants(['write', 'send', 'sleep']), contacts: [ctx.minion.id], initialMessage: 'Produce your artifact independently.' });
         } else {
-          await invoke(ctx, 'spawn', { name: 'gamma', instructions: 'Independently recruit a collaborator and report its artifact.', model: 'fixture-branch', capabilities: grants(['spawn', 'send', 'write'], true), contacts: [ctx.minion.id], initialMessage: 'Recruit and produce a referenced artifact.' });
+          await invoke(ctx, 'spawn', { name: 'gamma', instructions: 'Independently recruit a collaborator and report its artifact.', model: 'fixture-branch', capabilities: grants(['spawn', 'send', 'write', 'sleep'], true), contacts: [ctx.minion.id], initialMessage: 'Recruit and produce a referenced artifact.' });
         }
       } else {
         for (const message of ctx.messages) if (message.content.startsWith('ready:')) received.add(message.from);
-        if (received.size >= (mode === 'dynamic' ? 2 : 1)) await invoke(ctx, 'send', { to: 'user', content: `${mode} collaboration finished; inspect workspace artifacts and .clawminions/runs/demo ledger.`, yield: true });
+        if (received.size >= (mode === 'dynamic' ? 2 : 1)) await invoke(ctx, 'send', { to: 'user', content: `${mode} collaboration finished; inspect workspace artifacts and .clawminions/runs/demo ledger.` });
       }
-      return {};
+      await invoke(ctx, 'sleep', {});
+      return { sleepRequested: true };
     },
   };
   const runtime = new Runtime({ workspace, runner, capabilities, telemetry, persistState: (state) => telemetry.persistState(state), limits: { maxTurns: 20, maxConcurrent: 4, maxDeadlockWakeups: 0 } });
   await runtime.start({ name: 'initial', instructions: 'Offline scripted acceptance policy.', model: 'fixture-root', capabilities: capabilities.map(({ name }) => ({ name, delegable: true })), initialMessage: `Run ${mode} fixture.` });
   const result = await runtime.run();
-  const summary = telemetry.finish();
+  const summary = await telemetry.finish();
   if (result.status !== 'completed') throw new Error(`${mode} fixture failed: ${JSON.stringify(result)}`);
   results.push({ fixture: mode, kind: 'deterministic-offline-not-live-model', result, organization: runtime.list().map(({ history: _, ...member }) => member), summary });
   console.log(`${mode}: ${result.status}, ${result.turns} turns, ${runtime.list().length} minions, ${summary.elapsedMs} ms`);

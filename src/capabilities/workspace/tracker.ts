@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
+
+const HASH_LIMIT = 16 * 1024 * 1024;
 
 export interface WorkspaceSliceRef {
   path: string;
@@ -28,7 +29,7 @@ interface ReadSliceRecord {
 export async function fingerprint(filePath: string, signal?: AbortSignal): Promise<{ digest: string | null; bytes?: Buffer }> {
   const info = await stat(filePath).catch(() => null);
   if (!info || !info.isFile()) return { digest: null };
-  if (info.size > 16 * 1024 * 1024) return { digest: `stat:${info.size}:${info.mtimeMs}` };
+  if (info.size > HASH_LIMIT) return { digest: `stat:${info.size}:${info.mtimeMs}` };
   const bytes = await readFile(filePath, signal ? { signal } : undefined).catch(() => null);
   if (!bytes) return { digest: null };
   return { digest: createHash('sha256').update(bytes).digest('hex'), bytes };
@@ -37,6 +38,11 @@ export async function fingerprint(filePath: string, signal?: AbortSignal): Promi
 /** Compute a fast content digest (SHA-256 up to 16 MiB, stat fingerprint above, null when absent). */
 export async function computeFileDigest(filePath: string, signal?: AbortSignal): Promise<string | null> {
   return (await fingerprint(filePath, signal)).digest;
+}
+
+/** Keep post-write CAS in the same digest domain as the next disk fingerprint. */
+export async function digestAfterWrite(filePath: string, text: string, bytes = Buffer.byteLength(text)): Promise<string | null> {
+  return bytes > HASH_LIMIT ? computeFileDigest(filePath) : createHash('sha256').update(text, 'utf8').digest('hex');
 }
 
 export interface WorkspaceTrackerPort {

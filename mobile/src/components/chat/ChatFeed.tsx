@@ -1,4 +1,3 @@
-import { DeliveryEvidence } from '@claw-web/components/DeliveryEvidence';
 import { IdentityTag, MentionText } from '@claw-web/components/Mentions';
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
@@ -12,8 +11,6 @@ import {
   type MemberIdentity,
 } from '@claw-web/lib/mentions';
 import {
-  collectDeliveryChecks,
-  getCachedTestCommand,
   memberToRoomId,
   parseLeadingReplyQuote,
   type FeedEntry,
@@ -29,7 +26,7 @@ import type { ChatRoomId } from '../MemberListScreen';
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
 
 const BADGE_LABEL: Partial<Record<ConvItem['kind'], string>> = {
-  deliver: '交付',
+  private: '私有草稿 · 未发送',
   ask: '提问',
   notify: '通知',
   warn: '警告',
@@ -174,33 +171,6 @@ function MobileAttachmentCards({
   );
 }
 
-function MobileDeliveryEvidence({
-  view,
-  item,
-  onOpenArtifact,
-}: {
-  view: RunView;
-  item: ConvItem;
-  onOpenArtifact?: (filePath?: string) => void;
-}) {
-  const senderFiles = useMemo(() => {
-    const member = item.from ? view.members[item.from] : undefined;
-    if (member && member.touchedFiles.length > 0) {
-      return [...new Set(member.touchedFiles.map(f => f.replace(/\\/g, '/')))];
-    }
-    return [...new Set(Object.values(view.members).flatMap(m => m.touchedFiles.map(f => f.replace(/\\/g, '/'))))];
-  }, [view.members, view.seq, item.from]);
-
-  const checkTraces = useMemo(
-    () => collectDeliveryChecks(view, item.from, item.seq).slice(-4),
-    [view, view.items.length, view.seq, item.from, item.seq],
-  );
-
-  if (senderFiles.length === 0 && checkTraces.length === 0) return null;
-
-  return <DeliveryEvidence files={senderFiles} checks={checkTraces} onOpenFile={file => onOpenArtifact?.(file)} variant="mobile" />;
-}
-
 function TraceRow({ view, item, identities }: { view: RunView; item: ConvItem; identities: MemberIdentity[] }) {
   const [open, setOpen] = useState(false);
   const content = item.phrase ? renderPhrase(view, item.phrase) : item.text;
@@ -244,7 +214,6 @@ function MessageItem({
   onClickMember,
   onQuoteReply,
   onJumpToQuoteSeq,
-  onOpenArtifact,
 }: {
   view: RunView;
   item: ConvItem;
@@ -257,7 +226,6 @@ function MessageItem({
   onClickMember: (room: ChatRoomId) => void;
   onQuoteReply?: (quote: ReplyQuoteRef) => void;
   onJumpToQuoteSeq?: (seq: number) => void;
-  onOpenArtifact?: (filePath?: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -303,7 +271,7 @@ function MessageItem({
   }
 
   function handleQuote() {
-    if (!onQuoteReply) return;
+    if (item.kind === 'private' || !onQuoteReply) return;
     const senderName = isUser ? actorLabel(view, 'user') : actorLabel(view, item.from);
     const excerpt = (bodyText || (item.attachments?.length ? '[图片]' : '')).replace(/\s+/g, ' ').trim().slice(0, 100);
     onQuoteReply({
@@ -419,9 +387,6 @@ function MessageItem({
             )}
           </div>
 
-          {item.kind === 'deliver' && (
-            <MobileDeliveryEvidence view={view} item={item} onOpenArtifact={onOpenArtifact} />
-          )}
 
           <div className="msg-bubble-foot">
             {isLong && (
@@ -429,7 +394,7 @@ function MessageItem({
                 {expanded ? '收起' : '展开全文'}
               </button>
             )}
-            {onQuoteReply && (bodyText || (item.attachments?.length ?? 0) > 0) && (
+            {item.kind !== 'private' && onQuoteReply && (bodyText || (item.attachments?.length ?? 0) > 0) && (
               <button type="button" className="bubble-mini-btn" onClick={handleQuote} aria-label="引用回复此消息">
                 <Icon name="reply" className="ico-xs" />
                 <span>引用</span>
@@ -466,7 +431,6 @@ export interface ChatFeedProps {
   onSwitchRoom: (room: ChatRoomId) => void;
   onScrollToBottom: () => void;
   onQuoteReply?: (quote: ReplyQuoteRef) => void;
-  onOpenArtifact?: (filePath?: string) => void;
 }
 
 export function ChatFeed({
@@ -488,7 +452,6 @@ export function ChatFeed({
   onSwitchRoom,
   onScrollToBottom,
   onQuoteReply,
-  onOpenArtifact,
 }: ChatFeedProps) {
   const [lightbox, setLightbox] = useState<{ items: LightboxGalleryItem[]; index: number; zoom: number } | null>(null);
   const pinchDistRef = useRef<number | null>(null);
@@ -619,7 +582,6 @@ export function ChatFeed({
         onClickMember={onSwitchRoom}
         onQuoteReply={onQuoteReply}
         onJumpToQuoteSeq={handleJumpToQuoteSeq}
-        onOpenArtifact={onOpenArtifact}
       />,
     );
     prevMsg = item.kind === 'sys' ? null : item;

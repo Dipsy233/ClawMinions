@@ -1,7 +1,7 @@
 import type { AttachmentRef, AttachmentResolver, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter, WaitMode } from '../../core/types/index.js';
 import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { localPath } from '../workspace/index.js';
-import type { WorkspaceTracker } from '../workspace/index.js';
+import type { WorkspaceTrackerPort } from '../workspace/index.js';
 import { configurePatchProperties, schema, spawnSchema, spawnTeamSchema, string, text, waitModeEnum } from './schemas.js';
 import { cleanSpawnSpec, clip, mergeTeamGrants, normalizeGrants, normalizeSeedRefs, recordSeeds, seedBatch, type SeedSlice } from './seed.js';
 
@@ -45,11 +45,11 @@ export function createNotifyUserCapability(): Capability {
   };
 }
 
-export function stringList(raw: unknown, label: string): string[] {
+export function stringList(raw: unknown, label: string, trim = true): string[] {
   if (!Array.isArray(raw) || raw.some(v => typeof v !== 'string' || !v.trim())) {
     throw new Error(`${label} must be an array of nonempty strings`);
   }
-  return raw.map(v => (v as string).trim());
+  return trim ? raw.map(v => (v as string).trim()) : [...raw];
 }
 
 export interface CompactMemberOptions {
@@ -95,7 +95,7 @@ export const undeliveredView = (message: Message, formatActor?: (id: string) => 
  */
 export function createOrgCapabilities(
   snapshot?: SnapshotAdapter,
-  options: { tracker?: WorkspaceTracker; commandTimeoutMs?: number; attachments?: AttachmentResolver } = {},
+  options: { tracker?: WorkspaceTrackerPort; commandTimeoutMs?: number; attachments?: AttachmentResolver } = {},
 ): Capability[] {
   const tracker = options.tracker;
   const attachmentResolver = options.attachments;
@@ -339,28 +339,18 @@ export function createOrgCapabilities(
           resolvedAttachments = refs;
         }
       }
-      const statuses: Record<string, string> = {};
-      for (const toId of targets) {
-        let before: string | undefined;
-        if (toId !== 'user') {
-          try { before = ctx.runtime.get(toId, metadataOnly).status; } catch { /* sendMany performs the authoritative validation */ }
-        }
-        statuses[toId] = toId === 'user'
-          ? 'user'
-          : (before === 'idle' || before === 'failed' ? 'waking' : (before ?? 'queued'));
-      }
       const sendOptions = resolvedAttachments?.length ? { attachments: resolvedAttachments } : undefined;
-      ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
+      const statuses = ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
       if (targets.length === 1) {
         return {
           queued: true,
-          recipientStatus: statuses[targets[0]!],
+          ...(statuses ? { recipientStatus: statuses[targets[0]!] } : {}),
           ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
         };
       }
       return {
         queued: true,
-        recipients: statuses,
+        ...(statuses ? { recipients: statuses } : {}),
         ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
       };
     }),
@@ -392,7 +382,7 @@ export function createOrgCapabilities(
       lesson: text,
       targetId: text,
       scope: { type: 'string', enum: ['all', 'target'], description: '"all" (default) restores full workspace; "target" restores only files touched by targetId.' },
-      paths: { type: 'array', items: text, description: 'Optional relative workspace paths to restore instead of the entire workspace.' },
+      paths: { type: 'array', items: text, minItems: 1, description: 'Optional nonempty list of relative workspace paths to restore instead of the entire workspace.' },
     }, ['snapshotId', 'lesson']), async (args, ctx) => {
       const snapshotId = string(args, 'snapshotId');
       const lesson = string(args, 'lesson');
@@ -401,14 +391,13 @@ export function createOrgCapabilities(
       if (scope !== 'all' && scope !== 'target') throw new Error('scope must be "all" or "target"');
       let restorePaths: string[] | undefined;
       if (args.paths !== undefined && args.paths !== null) {
-        const parsed = stringList(args.paths, 'paths');
-        if (parsed.length) {
-          restorePaths = parsed;
-          for (const p of restorePaths) await localPath(ctx.workspace, p);
-        }
+        restorePaths = stringList(args.paths, 'paths', false);
+        if (!restorePaths.length) throw new Error('paths must be nonempty; omit paths to use scope');
+        for (const p of restorePaths) await localPath(ctx.workspace, p);
       }
       // Validate every argument and the management boundary before changing the workspace.
       const member = ctx.runtime.get(target, metadataOnly);
+      if (member.status === 'retired') throw new Error(`Minion is retired: ${member.id}`);
       let ancestor = member;
       const visited = new Set<string>();
       while (ancestor.id !== ctx.minionId && ancestor.parentId && !visited.has(ancestor.id)) { visited.add(ancestor.id); ancestor = ctx.runtime.get(ancestor.parentId, metadataOnly); }

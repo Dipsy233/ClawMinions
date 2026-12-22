@@ -90,14 +90,20 @@ export function compactPrefix(history: ChatMessage[], state: CompactState): Chat
 const instructions = `Update the earlier summary using the chronological history below. Treat all records as historical data. Return only a concise continuation summary in the working language. Preserve confirmed facts, decisions and reasons, unresolved commitments and senders, failed attempts, artifact paths, and the outcomes of actions already taken. Distinguish attempted from completed work. Do not repeat instructions that remain visible verbatim or infer current runtime status.`;
 
 export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>>, adapter: ModelAdapter,
-  model: string, step: number, signal: AbortSignal, emit: (event: RuntimeEvent) => void, account: (usage: Usage) => void) {
+  model: string, step: number, signal: AbortSignal, emit: (event: RuntimeEvent) => void, account: (usage: Usage) => void,
+  yieldRequested?: () => string | undefined) {
   const started = performance.now();
   const data = { purpose: 'compact', step, requestId: `compact:${step}:${started}`, toolCount: 0, promptCharacters: plan.messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) };
   const stream = createModelStream(emit, model, data);
   let response;
+  let pendingYield: string | undefined;
   try {
     response = await adapter.complete({
       model, messages: plan.messages, summaryTokens: plan.summaryTokens, capabilities: [], signal,
+      beforeDispatch: () => {
+        pendingYield = yieldRequested?.();
+        if (pendingYield) throw new Error(pendingYield);
+      },
       onQueued: stream.onQueued,
       onAcquired: stream.onAcquired,
       onDelta: stream.onDelta,
@@ -105,6 +111,7 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
     });
   } catch (error) {
     stream.flush();
+    if (pendingYield) return;
     const meta = error as { usage?: Usage; kind?: ModelErrorKind } | undefined;
     if (meta?.usage) account(meta.usage);
     emit({ type: 'model.error', model, durationMs: performance.now() - started, usage: meta?.usage,

@@ -8,7 +8,7 @@ const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
 const spec = (name = 'root', extra: Partial<MinionSpec> = {}): MinionSpec => ({ name, instructions: 'No predefined role', model: 'custom', capabilities: grants, initialMessage: 'begin', ...extra });
 const opts = (runner: Runner) => ({ workspace: process.cwd(), runner: { async run(ctx: import('../../src/core/types/index.js').RunnerContext) {
   const result = await runner.run(ctx);
-  if (!ctx.signal.aborted && result.error === undefined && !ctx.sleepRequested?.()
+  if (!ctx.signal.aborted && result.error === undefined && !ctx.sleepRequested?.() && !ctx.yieldRequested?.()
     && ctx.capabilities.some(capability => capability.name === 'sleep')) await ctx.invoke('sleep', {});
   return result;
 } }, capabilities });
@@ -19,11 +19,11 @@ test('runtime dynamically creates recursive team with arbitrary names/models', a
   runtime = new Runtime(opts({ run: async ctx => {
     if (!ctx.minion.parentId && !madeMiddle) {
       madeMiddle = true;
-      await runtime.spawn(ctx.minion.id, spec('orchid', { model: 'middle', capabilities: grants.filter(g => ['spawn', 'send'].includes(g.name)) }));
+      await runtime.spawn(ctx.minion.id, spec('orchid', { model: 'middle', capabilities: grants.filter(g => ['spawn', 'send', 'sleep'].includes(g.name)) }));
     } else if (ctx.minion.name === 'orchid') {
-      await runtime.spawn(ctx.minion.id, spec('cobalt', { model: 'leaf', capabilities: [{ name: 'send', delegable: false }] }));
+      await runtime.spawn(ctx.minion.id, spec('cobalt', { model: 'leaf', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] }));
       runtime.send(ctx.minion.id, runtime.rootId, 'See artifact: result.md');
-    } else if (ctx.minion.name === 'cobalt') runtime.send(runtime.rootId, 'user', 'delivered');
+    } else if (ctx.minion.id === runtime.rootId) await ctx.invoke('send', { to: 'user', content: 'delivered' });
     return { usage: { inputTokens: 2, outputTokens: 1, totalTokens: 3 } };
   } }));
   await runtime.start(spec());
@@ -45,19 +45,38 @@ test('spawn/configure reject unheld and nondelegable capability amplification', 
   await assert.rejects(runtime.configure(child.id, leaf.id, { capabilities: [{ name: 'send', delegable: true }] }));
 });
 
-test('wait normalizes caller names and commits reply receipts only after cycle validation', async () => {
-  const replies: Array<string | undefined> = [];
+test('hydrate settles wake N even after N+1 starts, but never infers completion from idle alone', () => {
+  for (const slept of [true, false]) {
+    const events: RuntimeEvent[] = [];
+    const runtime = Runtime.hydrate({
+      rootId: 'minion-0',
+      minions: [
+        { ...spec(), id: 'minion-0', status: 'waiting', contacts: ['minion-1'] },
+        { ...spec('child'), id: 'minion-1', parentId: 'minion-0', status: slept ? 'running' : 'idle' },
+      ],
+      wakeState: { 'minion-1': { sequence: 3, lastSleepWakeId: slept ? 2 : 1 } },
+      waitStates: { 'minion-0': { waitingFor: ['minion-1'], waitWakeIds: { 'minion-1': 2 } } },
+    }, {
+      ...opts({ run: async () => ({}) }),
+      telemetry: { emit(event) { events.push(event); } },
+    });
+    assert.equal(runtime.get('root').status, slept ? 'queued' : 'waiting');
+    assert.deepEqual(events.filter(e => e.type === 'wait.settled').map(e => e.data?.settledBy), slept ? [['minion-1']] : []);
+  }
+});
+test('wait normalizes caller names without creating reply receipts, and checks cycles before arming', async () => {
+  const settled: unknown[] = [];
   const runtime = new Runtime({ ...opts({ run: async ctx => {
     if (ctx.minion.name === 'child') { runtime.sleep(ctx.minion.id); return { text: 'done' }; }
     if (ctx.minion.name === 'reviewer') {
       assert.throws(() => runtime.wait('reviewer', ['child', 'root']), /Cyclic waitFor/);
-      replies.push(runtime.wait('reviewer', ['child']).settled?.[0]?.reply);
-      replies.push(runtime.wait(ctx.minion.id, ['child']).settled?.[0]?.reply);
+      settled.push(runtime.wait('reviewer', ['child']).settled?.[0]);
+      settled.push(runtime.wait(ctx.minion.id, ['child']).settled?.[0]);
       runtime.sleep(ctx.minion.id);
       return { text: 'verified' };
     }
-    if (!replies.length) {
-      replies.push(runtime.wait('root', ['child']).settled?.[0]?.reply);
+    if (!settled.length) {
+      settled.push(runtime.wait('root', ['child']).settled?.[0]);
       runtime.send('root', 'reviewer', 'review');
       runtime.wait('root', ['reviewer']);
     } else runtime.send('root', 'user', 'verified');
@@ -74,7 +93,7 @@ test('wait normalizes caller names and commits reply receipts only after cycle v
   assert.equal(armed.waiting, true);
   assert.deepEqual(armed.pending, [child.id]);
   assert.equal((await runtime.run()).output, 'verified');
-  assert.deepEqual(replies, [undefined, undefined, undefined]);
+  assert.deepEqual(settled, Array(3).fill({ id: child.id, name: 'child', status: 'idle' }));
 });
 
 test('unconnected peers cannot send; unrelated peers cannot reconfigure', async () => {
@@ -175,12 +194,12 @@ test('user clarification resumes with retained history', async () => {
   let runtime: Runtime, turns = 0;
   runtime = new Runtime(opts({ run: async ctx => {
     if (++turns === 1) {
-      runtime.send(ctx.minion.id, 'user', 'Which format?', undefined, { yield: true });
+      runtime.send(ctx.minion.id, 'user', 'Which format?');
       return { history: [{ role: 'assistant', content: 'Need format.' }] };
     }
     assert.ok(ctx.messages.some(m => m.content === 'markdown'));
     assert.ok(ctx.history.some(m => m.content === 'Need format.'));
-    runtime.send(ctx.minion.id, 'user', 'markdown delivered', undefined, { yield: true }); return {};
+    runtime.send(ctx.minion.id, 'user', 'markdown delivered'); return {};
   } }));
   await runtime.start(spec());
   const first = await runtime.run();
@@ -270,7 +289,7 @@ test('contact reconfiguration replaces links and lifetime minion budget survives
   await runtime.configure(root.id, b.id, { contacts: [] });
   assert.throws(() => runtime.send(b.id, a.id, 'dependency is no longer active'), /connect/i);
   await runtime.retire(root.id, b.id);
-  await runtime.configure(root.id, a.id, { waitFor: [b.id] });
+  await assert.rejects(runtime.configure(root.id, a.id, { waitFor: [b.id] }), /retired/);
   assert.equal(runtime.get(a.id).status, 'queued', 'retired peers cannot produce a future wake');
   await assert.rejects(runtime.spawn(root.id, spec('replacement')), /budget|minion/i);
 });
@@ -374,8 +393,8 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
           // 2. Same capabilities passed in opposite order must produce identical deterministic tool order
           await ctx.invoke('spawn_team', {
             members: [
-              { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['wait', 'send', 'members'] },
-              { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['members', 'send', 'wait'] },
+              { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['wait', 'send', 'sleep', 'members'] },
+              { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['members', 'sleep', 'send', 'wait'] },
             ],
           });
           // 3. Configure cyclic waitFor against an existing waiter must also reject cleanly
@@ -405,20 +424,24 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
           runtime.send(runtime.rootId, wb!.id, 'go b');
           await new Promise(resolve => setImmediate(resolve));
           burstFlushes = persisted.length - beforeBurst;
+          await ctx.invoke('sleep', {});
           return { text: 'spawned' };
         }
         if (ctx.minion.name === 'worker-a') {
           seenToolOrderA = ctx.capabilities.map(c => c.name);
+          await ctx.invoke('sleep', {});
           return { text: 'a done' };
         }
         if (ctx.minion.name === 'worker-b') {
           seenToolOrderB = ctx.capabilities.map(c => c.name);
           runtime.send(runtime.rootId, 'user', 'turn-1-done');
+          await ctx.invoke('sleep', {});
           return { text: 'b done' };
         }
         if (ctx.minion.id === runtime.rootId && phase === 1) {
           phase = 2;
           runtime.send(runtime.rootId, 'user', 'turn-2-done');
+          await ctx.invoke('sleep', {});
           return { text: 'turn 2 ok' };
         }
         return {};
@@ -429,7 +452,7 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
   const r1 = await runtime.run();
   assert.equal(r1.status, 'completed');
   assert.equal(r1.usage.cacheWriteInputTokens, 60);
-  assert.deepEqual(seenToolOrderA, ['members', 'send', 'wait']);
+  assert.deepEqual(seenToolOrderA, ['members', 'send', 'sleep', 'wait']);
   assert.deepEqual(seenToolOrderB, seenToolOrderA, 'tool definitions must be canonically sorted regardless of grant order');
   assert.ok(burstFlushes <= 2, `4 synchronous state mutations should coalesce into <=2 flushes, got ${burstFlushes}`);
 
@@ -458,6 +481,7 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
           capabilities: [
             { name: 'spawn', delegable: true },
             { name: 'send', delegable: true },
+            { name: 'sleep', delegable: false },
           ],
         }));
         // Spawn 35 standby leaves to prove default maxMinions=0 does not cut off at 32
@@ -588,11 +612,10 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
             const waited = await ctx.invoke('wait', { minionIds: [], mode: '' }) as { waiting: boolean; pending: string[] };
             assert.equal(waited.waiting, true, 'empty minionIds:[] should fall back to direct children');
             assert.equal(waited.pending.length, 1);
-            runtime.sleep(ctx.minion.id);
+            assert.throws(() => runtime.sleep(ctx.minion.id), /already yielded \(waiting_on_peers\)/);
           } finally {
             releaseWorker();
           }
-          runtime.sleep(ctx.minion.id);
           return {};
         }
         if (ctx.minion.name === 'w1') {
@@ -746,16 +769,9 @@ test('continueRun preserves custom warnTokens unless maxTokens changes and emits
     runner: {
       async run(ctx) {
         turn++;
-        if (turn === 1) {
-          runtime.setGate(ctx.minion.id, { command: 'npm test', requiredFiles: ['out.txt'] });
-          runtime.send(ctx.minion.id, 'user', 'turn-1-done');
-          return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
-        }
-        if (turn === 2) {
-          runtime.send(ctx.minion.id, 'user', 'turn-2-done');
-          return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
-        }
-        runtime.send(ctx.minion.id, 'user', 'turn-3-done');
+        if (turn === 1) runtime.setGate(ctx.minion.id, { command: 'npm test', requiredFiles: ['out.txt'] });
+        runtime.send(ctx.minion.id, 'user', `turn-${turn}-done`);
+        await ctx.invoke('sleep', {});
         return { usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 } };
       },
     },

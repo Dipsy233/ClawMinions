@@ -95,9 +95,10 @@ export function ChatScreen({
   );
   const activeRun = view.status === 'running' || view.status === 'waiting';
   const pendingQuestion = view.status === 'waiting' ? view.question : undefined;
+  const askerCount = pendingQuestion?.actorIds?.length ?? 0;
   const choices = useMemo(
-    () => (pendingQuestion ? extractQuestionChoices(pendingQuestion.text) : []),
-    [pendingQuestion?.text],
+    () => (pendingQuestion && askerCount <= 1 ? extractQuestionChoices(pendingQuestion.text) : []),
+    [pendingQuestion?.text, askerCount],
   );
 
   const draftKey = buildMobileDraftKey(view.runId, room, draftScope);
@@ -139,14 +140,14 @@ export function ChatScreen({
   const pendingAlertLabel = useMemo(() => {
     if (atBottom) return undefined;
     if (pendingQuestion) {
-      return `${actorLabel(view, pendingQuestion.actorId ?? rId)} 等你拍板`;
+      return askerCount > 1 ? `${askerCount} 位成员等你回复` : `${actorLabel(view, pendingQuestion.actorId ?? rId)} 等你拍板`;
     }
     const failedMember = Object.values(view.members).find(m => m.status === 'failed');
     if (failedMember) {
       return `${actorLabel(view, failedMember.id)} 运行异常`;
     }
     return undefined;
-  }, [atBottom, pendingQuestion, view, rId]);
+  }, [atBottom, pendingQuestion, askerCount, view, rId]);
 
   useEffect(() => {
     setShowTraces(defaultShowTraces);
@@ -354,9 +355,9 @@ export function ChatScreen({
   let roomStatus: MemberStatus | undefined;
   if (roomMember || isRoot) {
     roomStatus = roomMember?.status ?? 'idle';
-    if (pendingQuestion && pendingQuestion.actorId === (memberId ?? rId)) roomStatus = 'waiting';
+    const roomId = memberId ?? rId;
+    if (pendingQuestion && (pendingQuestion.actorId === roomId || (roomId && pendingQuestion.actorIds?.includes(roomId)))) roomStatus = 'waiting';
     else if (isRoot && view.status === 'completed') roomStatus = 'done';
-    else if (isRoot && view.status === 'stopped') roomStatus = 'failed';
   }
 
   const roomSub =
@@ -368,7 +369,7 @@ export function ChatScreen({
           : view.status === 'waiting'
             ? '等待你的回复'
             : view.status === 'completed'
-              ? '本轮已交付 · 可继续追问'
+              ? '本轮已结束 · 可继续追问'
               : view.status === 'stopped'
                 ? '已停止 · 可继续发消息'
                 : '发送消息以启动任务'
@@ -507,7 +508,6 @@ export function ChatScreen({
           }
           textareaRef.current?.focus();
         }}
-        onOpenArtifact={onOpenArtifacts}
       />
 
       <ChatComposer

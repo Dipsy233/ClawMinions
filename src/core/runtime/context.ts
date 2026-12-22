@@ -39,7 +39,6 @@ export interface RuntimeContext {
   readonly deadLetters: Array<{ message: Message; reason: string }>;
   readonly lastTouchedByPair: Map<string, Set<string>>;
   readonly interrupted: Set<string>;
-  readonly notifiedFailureKeys: Set<string>;
   readonly gatesByOwner: Map<string, AcceptanceGate>;
   readonly askingActors: string[];
   validModels?: Set<string>;

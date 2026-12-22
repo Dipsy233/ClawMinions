@@ -2,7 +2,8 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
-import { matchesPathPattern } from './path-scope.js';
+import { isPathAllowedByScope, matchesPathPattern } from './path-scope.js';
+import { computeFileDigest, type WorkspaceTrackerPort } from './tracker.js';
 import { IGNORED_TREE_DIRS, RESERVED_DIRS, checkAbort, isReservedPart, isTempArtifact } from './text.js';
 
 export async function snapshotProtectedDigests(
@@ -54,7 +55,9 @@ export async function execGitQuick(workspace: string, args: string[], signal?: A
     signal?.addEventListener('abort', onAbort, { once: true });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
-      if (out.length < 4 * 1024 * 1024) out += chunk;
+      // A truncated porcelain record can look like an unrelated (deleted) file.
+      if (out.length + chunk.length > 4 * 1024 * 1024) onAbort();
+      else out += chunk;
     });
     child.on('error', () => finish(null));
     child.on('close', code => finish(code === 0 ? out : null));
@@ -80,10 +83,10 @@ export async function resolveGitRoot(workspace: string, signal?: AbortSignal): P
  * Fast Git-backed dirty-path snapshot used by workspace.shell in Git repositories:
  * queries `git status --porcelain=v1 -z -uall` and stats ONLY dirty/untracked files instead of walking 5,000+ files.
  */
-export async function snapshotGitDirtyStats(
+async function snapshotGitDirtyStats(
   workspace: string,
   signal: AbortSignal,
-): Promise<Map<string, { full: string; size: number; mtimeMs: number } | null> | null> {
+): Promise<Map<string, FileStat | null> | null> {
   const gitRoot = await resolveGitRoot(workspace, signal);
   if (!gitRoot) return null;
   const raw = await execGitQuick(gitRoot, ['status', '--porcelain=v1', '-z', '-uall'], signal);
@@ -106,15 +109,62 @@ export async function snapshotGitDirtyStats(
       }
     }
   }
-  const result = new Map<string, { full: string; size: number; mtimeMs: number } | null>();
-  const pathList = [...relPaths];
-  await Promise.all(pathList.map(async rel => {
-    const full = path.join(gitRoot, rel);
-    const info = await stat(full).catch(() => null);
-    if (info?.isFile()) result.set(rel, { full, size: info.size, mtimeMs: info.mtimeMs });
-    else result.set(rel, null);
+  const result = new Map<string, FileStat | null>();
+  await Promise.all([...relPaths].map(async rel => {
+    result.set(rel, await fileStat(path.join(gitRoot, rel)));
   }));
   return result;
+}
+
+interface FileStat { full: string; size: number; mtimeMs: number }
+interface ShellSnapshot {
+  root: string;
+  git: boolean;
+  files: ReadonlyMap<string, FileStat | null>;
+}
+
+async function fileStat(full: string): Promise<FileStat | null> {
+  const info = await stat(full).catch(() => null);
+  return info?.isFile() ? { full, size: info.size, mtimeMs: info.mtimeMs } : null;
+}
+
+async function walkShellFiles(root: string, signal: AbortSignal) {
+  const snap = await snapshotWorkspaceStats(root, signal).catch(() => null);
+  return snap && !snap.capped ? snap.files : null;
+}
+
+export async function snapshotShellFiles(workspace: string, signal: AbortSignal): Promise<ShellSnapshot | null> {
+  const root = await realpath(workspace).catch(() => null);
+  if (!root) return null;
+  const dirty = await snapshotGitDirtyStats(root, signal).catch(() => null);
+  const files = dirty ?? await walkShellFiles(root, signal);
+  return files && { root, git: !!dirty, files };
+}
+
+export async function attributeShellChanges(
+  before: ShellSnapshot, signal: AbortSignal, tracker: WorkspaceTrackerPort, minionId: string, scope?: string[],
+): Promise<void> {
+  const { root, git, files } = before;
+  // Compare like with like: a failed/capped second scan cannot establish deletions.
+  const after = git ? await snapshotGitDirtyStats(root, signal).catch(() => null) : await walkShellFiles(root, signal);
+  if (!after) return;
+  for (const rel of new Set([...files.keys(), ...after.keys()])) {
+    if (signal.aborted) return;
+    if (scope?.length && !isPathAllowedByScope(rel, scope)) continue;
+    const prev = files.get(rel);
+    let cur = after.get(rel);
+    // Git null = dirty and missing; undefined = no longer dirty (possibly restored to clean).
+    if (cur === undefined) cur = git ? await fileStat(path.join(root, rel)) : null;
+    if (!cur) {
+      if (prev !== null) tracker.recordDelete(prev?.full ?? path.join(root, rel), rel, minionId);
+      continue;
+    }
+    if (prev && prev.size === cur.size && prev.mtimeMs === cur.mtimeMs) continue;
+    const digest = await computeFileDigest(cur.full, signal);
+    if (!signal.aborted && digest !== null && tracker.getDiskDigest(cur.full) !== digest) {
+      tracker.recordWrite(cur.full, rel, minionId, digest);
+    }
+  }
 }
 
 /**
@@ -174,8 +224,8 @@ export async function snapshotWorkspaceStats(
   workspace: string,
   signal: AbortSignal,
   maxFiles = 5000,
-): Promise<{ files: Map<string, { full: string; size: number; mtimeMs: number }>; capped: boolean }> {
-  const files = new Map<string, { full: string; size: number; mtimeMs: number }>();
+): Promise<{ files: Map<string, FileStat>; capped: boolean }> {
+  const files = new Map<string, FileStat>();
   let capped = false;
   const root = await realpath(workspace);
   const walk = async (dir: string, prefix: string): Promise<void> => {

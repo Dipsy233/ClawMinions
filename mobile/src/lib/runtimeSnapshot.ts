@@ -1,10 +1,9 @@
 import { hydrateFromState, type RunView } from '@claw-view';
+import type { RuntimeSnapshot } from '../types/lan';
 
-export interface RuntimeSnapshot {
-  runId: string;
-  status: string | null;
-  members: Array<{ id: string; name: string | null; status: string | null }>;
-}
+export type { RuntimeSnapshot } from '../types/lan';
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const bounded = (value: unknown, max: number): value is string => typeof value === 'string' && value.length > 0 && value.length <= max;
 
 /** Parse the deliberately narrow LAN runtime projection. Unknown/raw state fields are discarded. */
@@ -20,9 +19,39 @@ export function parseRuntimeSnapshot(value: unknown): RuntimeSnapshot {
     const member = raw as Record<string, unknown>;
     if (!bounded(member.id, 128) || !(member.name === null || bounded(member.name, 128)) ||
         !(member.status === null || bounded(member.status, 48))) throw new Error('PC 运行状态快照格式错误');
-    return { id: member.id, name: member.name, status: member.status };
+    return {
+      id: member.id, name: member.name, status: member.status,
+      ...(typeof member.retryable === 'boolean' ? { retryable: member.retryable } : {}),
+    };
   });
-  return { runId: input.runId, status: input.status, members };
+  const snapshot: RuntimeSnapshot = { runId: input.runId, status: input.status, members };
+  const ids = new Set(members.map(member => member.id));
+  const memberIds = (value: unknown): string[] => Array.isArray(value)
+    ? value.slice(0, 200).filter(id => ids.has(id))
+    : [];
+  const askingActors = memberIds(input.askingActors);
+  if (askingActors.length) snapshot.askingActors = askingActors;
+  if (isRecord(input.pendingMessages)) {
+    snapshot.pendingMessages = {};
+    for (const id of ids) {
+      const count = input.pendingMessages[id];
+      if (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0) snapshot.pendingMessages[id] = count;
+    }
+  }
+  if (isRecord(input.waitStates)) {
+    snapshot.waitStates = {};
+    for (const id of ids) {
+      const wait = input.waitStates[id];
+      if (!isRecord(wait)) continue;
+      const waitingFor = memberIds(wait.waitingFor);
+      if (!waitingFor.length) continue;
+      snapshot.waitStates[id] = {
+        waitingFor, waitTargets: memberIds(wait.waitTargets),
+        waitMode: wait.waitMode === 'any' ? 'any' : 'all',
+      };
+    }
+  }
+  return snapshot;
 }
 
 /** Hydrate only the allowlisted runtime fields; never pass a raw LAN frame/state object through. */
@@ -35,6 +64,9 @@ export function hydrateRuntimeSnapshot(view: RunView, value: unknown) {
   hydrateFromState(view, {
     ...(snapshot.runId ? { runId: snapshot.runId } : {}),
     status: snapshot.status,
-    minions: snapshot.members.map(({ id, name, status }) => ({ id, name, status })),
+    minions: snapshot.members,
+    waitStates: snapshot.waitStates,
+    askingActors: snapshot.askingActors,
+    pendingMessages: snapshot.pendingMessages,
   });
 }

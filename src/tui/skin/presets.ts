@@ -2,19 +2,14 @@ import type {
   AvatarBadge, AvatarContext, AvatarProvider, BuiltinThemeName, GlyphSet, ThemePalette, UiBehaviorConfig,
 } from './types.js';
 
-/** Strict 3-column visual width kaomoji pool (verified CJK/SSH alignment safe). */
-export const DEFAULT_KAOMOJI_FACES: readonly string[] = [
-  '•ᴗ•', '◕‿◕', 'ò_ó', 'ᵔᴥᵔ', '⊙_⊙', '^‿^', '-‿-', '°o°', '>‿<', '•_•',
-  'ˇωˇ', '•ω•', '◔_◔', '≖_≖', 'ᵒᴥᵒ', 'σ_σ', 'ó‿ò', '¬_¬', 'ˆ⌣ˆ', 'ᴖ‿ᴖ',
-  'º_º', '◉_◉', '·ᴥ·', 'Ò‿Ó', 'ᵕᴗᵕ', '˘ᵕ˘', '•̀ᴗ•́', '⁰▿⁰', '˘▾˘', '•▿•',
-];
+import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../shared/ui-copy/index.js';
+export { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE };
 
 export const DEFAULT_ASCII_FACES: readonly string[] = [
   '^_^', 'o_O', '-_-', '>_<', '*_*', '0_0', '=_=', 'T_T', 'u_u', 'x_x',
   '@_@', '._.', 'e_e', 'q_p', 'n_n', 'v_v', '$_$', '#_#', '~_~', 'O_o',
 ];
 
-export const DEFAULT_ROOT_FACE = '◕ᴗ◕';
 export const DEFAULT_ASCII_ROOT_FACE = '^o^';
 
 function hashSeed(text: string): number {
@@ -347,7 +342,6 @@ export const UNICODE_GLYPHS: GlyphSet = {
   },
   seals: {
     delegableMark: '⇢',
-    deliver: '⚑',
     deferred: '⊞',
     writable: '✎',
     protected: '⊘',
@@ -390,7 +384,6 @@ export const ASCII_GLYPHS: GlyphSet = {
   },
   seals: {
     delegableMark: '->',
-    deliver: '[OK]',
     deferred: '[..]',
     writable: 'W:',
     protected: 'RO:',

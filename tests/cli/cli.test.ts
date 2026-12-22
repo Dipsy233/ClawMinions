@@ -59,7 +59,8 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   const runLog = await readFile(join(latest.directory, 'run.log'), 'utf8');
   assert.match(runLog, /\[model\.complete\] minion-0/);
   assert.match(runLog, /\[tool\.complete\] minion-0 write/);
-  assert.match(runLog, /\[runtime\.complete\] minion-0/);
+  assert.match(runLog, /\[user\.message\] minion-0 Offline CLI delivered\./);
+  assert.match(runLog, /\[runtime\.complete\]$/m);
   const state = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
   const summary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
   assert.equal(state.status, 'completed'); assert.equal(state.minions.length, 1); assert.equal(state.runId, latest.runId);
@@ -85,7 +86,7 @@ test('built CLI uses real local HTTP adapter through file tool and final deliver
   assert.equal(resumed.code, 0, `stdout=${resumed.stdout}\nstderr=${resumed.stderr}`);
   assert.match(resumed.stdout, /Offline CLI delivered/);
   assert.equal(resumed.stderr, '');
-  assert.match(await readFile(customLog, 'utf8'), /\[runtime\.complete\] minion-0/);
+  assert.match(await readFile(customLog, 'utf8'), /\[runtime\.complete\]$/m);
   const resumedReq = requests.at(-2);
   assert.ok(resumedReq.messages.some((m: any) => /Create an artifact and deliver/.test(m.content ?? '')), 'resumed run must keep prior history');
   assert.ok(resumedReq.messages.some((m: any) => /Refine the artifact/.test(m.content ?? '')), 'resumed run must deliver follow-up instruction');
@@ -177,7 +178,7 @@ test('CLI supports --opt=value, "--" end-of-options for goals containing flags, 
   assert.match(seenGoal, /Explain --help and --verbose behavior/, 'flags after "--" must pass through into goal');
 });
 
-test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQuestion + continueRun, and honours --plain / --plugin', { timeout: 30000 }, async t => {
+test('CLI TUI bridge replays frame-0 events after async UI init, supports continueRun after send + sleep, and honours --plain / --plugin', { timeout: 30000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-tui-bridge-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -264,21 +265,20 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports replyQ
         await new Promise(r => setTimeout(r, 25));
         let stage = 0;
         let finishUi!: () => void;
-        const donePromise = new Promise<void>(r => { finishUi = r; });
+        let failUi!: (reason: unknown) => void;
+        const donePromise = new Promise<void>((resolve, reject) => { finishUi = resolve; failUi = reject; });
 
         const unsubState = bridge.onState(s => { seenStates.push(s); });
         const unsubEvent = bridge.onEvent(ev => {
           seenEvents.push({ type: ev.type, data: ev.data as Record<string, unknown> | undefined });
           if (ev.type === 'runtime.complete') {
             stage++;
-            if (stage === 1) void bridge.continueRun('Ocean Blue');
-            else if (stage === 2) void bridge.continueRun('Now stamp v2 badge');
+            if (stage === 1) void bridge.continueRun('Ocean Blue').catch(failUi);
+            else if (stage === 2) void bridge.continueRun('Now stamp v2 badge').catch(failUi);
             else if (stage === 3) finishUi();
           }
         });
-        await donePromise;
-        unsubEvent();
-        unsubState();
+        try { await donePromise; } finally { unsubEvent(); unsubState(); }
       },
     },
   );
@@ -362,15 +362,16 @@ test('multi-session switching keeps background sessions running and hydrates his
       isTTY: true,
       tui: async bridge => {
         const { readdir } = await import('node:fs/promises');
-        const seenFocused: string[] = [];
-        let bCompleted!: () => void;
-        const bDone = new Promise<void>(r => { bCompleted = r; });
-
+        let bFinished = false;
         const unsub = bridge.onEvent(ev => {
-          seenFocused.push(ev.type);
-          if (ev.type === 'runtime.complete' && ev.data?.output === 'Finished Quick Job B') {
-            bCompleted();
-          }
+          if (ev.type === 'runtime.complete' && ev.data?.output === 'Finished Quick Job B') bFinished = true;
+        });
+        const settled = (remaining: number) => new Promise<void>(resolve => {
+          const off = bridge.onActiveRunsChange!(ids => {
+            if (ids.length !== remaining) return;
+            off();
+            resolve();
+          });
         });
 
         // 1. Start Session A (blocks on slowGate)
@@ -382,14 +383,15 @@ test('multi-session switching keeps background sessions running and hydrates his
         // 2. Switch to a brand-new Session B WITHOUT interrupting Session A!
         await bridge.startNewSession!('Quick Job B');
         runDirB = bridge.runDir;
-        await bDone;
+        // The completion event precedes the final ledger write. Wait for the host's idle boundary.
+        if (bridge.listActiveRunIds!().length > 1) await settled(1);
+        assert.ok(bFinished, 'Session B must have delivered before becoming idle');
         assert.equal(bridge.listActiveRunIds!().length, 1, 'Session A must still be running in the background while B finishes');
 
         // 3. Release Session A while still focused on Session B -> A finishes cleanly in background!
+        const aDone = settled(0);
         releaseSlow();
-        for (let i = 0; i < 60 && bridge.listActiveRunIds!().length > 0; i++) {
-          await new Promise(r => setTimeout(r, 20));
-        }
+        await aDone;
         assert.equal(bridge.listActiveRunIds!().length, 0, 'Session A completed cleanly in background without being aborted');
 
         // 4. Switch back to Session A -> instant in-memory replay, no duplicate folder created!
@@ -424,10 +426,11 @@ test('CLI bridge forwards continueRun targetId to a completed warm member and ex
     api.setRunner(() => ({ async run(ctx) {
       const content = ctx.messages.at(-1)?.content;
       if (content === 'boot') {
-        await ctx.invoke('org.spawn', { name: 'recipient', model: 'fast', instructions: 'stand by', start: 'standby', contacts: ['user'], capabilities: ['org.send'] });
+        await ctx.invoke('org.spawn', { name: 'recipient', model: 'fast', instructions: 'stand by', start: 'standby', contacts: ['user'], capabilities: ['org.send', 'sleep'] });
       }
       await ctx.invoke('org.send', { to: 'user', content: ctx.minion.name + ': ' + content });
-      return {};
+      await ctx.invoke('sleep', {});
+      return { sleepRequested: true };
     }}));
   };`);
   const configPath = join(dir, 'config.json');

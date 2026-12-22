@@ -64,7 +64,7 @@
     "dist": "node scripts/package/dist.mjs",
     "dist:install": "node scripts/package/dist.mjs --install",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "tsx --test tests/**/*.test.ts",
+    "test": "node --import tsx scripts/dev/test.mjs",
     "check": "npm run typecheck && npm test",
     "start": "tsx src/cli/index.ts",
     "demo": "tsx experiments/offline-demo.ts",

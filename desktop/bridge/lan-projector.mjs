@@ -1,23 +1,8 @@
 /**
  * LAN security projection, secret redaction, UI state slimming, and per-run artifact registry.
  */
-import { validateArtifactPath } from './lan/index.mjs';
+import { sanitizeSessionSnapshot, validateArtifactPath } from './lan/index.mjs';
 import { parseAttachmentUri } from './attachments.mjs';
-
-const LAN_RUN_STATUSES = new Set([
-  'running',
-  'idle',
-  'waiting',
-  'queued',
-  'pending',
-  'starting',
-  'asking',
-  'blocked',
-  'completed',
-  'stopped',
-  'failed',
-  'error',
-]);
 
 export function computeEventsLastSeq(events) {
   if (!Array.isArray(events) || events.length === 0) return 0;
@@ -63,49 +48,27 @@ const WORKSPACE_KEY_RE = /^ws_[0-9a-f]{16}$/;
 const SESSION_KEY_RE = /^(ws_[0-9a-f]{16})__([a-zA-Z0-9._-]+)$/;
 
 export function projectLanSessionSnapshot(raw, runId, extra = {}) {
-  const safeLabel = (value, max) =>
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= max &&
-    /^[a-zA-Z0-9][a-zA-Z0-9 _.-]*$/.test(value)
-      ? value
-      : null;
-  const safeName = (value, max) => {
-    if (typeof value !== 'string') return null;
-    const trimmed = value.trim();
-    if (!trimmed || trimmed.length > max || /[\x00-\x1f\x7f<>]/.test(trimmed)) return null;
-    return trimmed;
-  };
-  const safeStatus = (value) => {
-    const status = safeLabel(value, 48)?.toLowerCase();
-    return status && LAN_RUN_STATUSES.has(status) ? status : null;
-  };
   const rawMembers = raw?.minions ?? raw?.members;
   const values = Array.isArray(rawMembers)
     ? rawMembers
     : rawMembers && typeof rawMembers === 'object'
       ? Object.values(rawMembers)
       : [];
-  const members = values.slice(0, 128).flatMap((member) => {
-    if (!member || typeof member !== 'object' || Array.isArray(member)) return [];
-    const id = safeLabel(member.id ?? member.minionId ?? member.name, 64);
-    if (!id) return [];
-    return [{ id, name: safeName(member.name ?? id, 64) ?? id, status: safeStatus(member.status) }];
+  return sanitizeSessionSnapshot({
+    type: 'session_snapshot', runId,
+    workspaceKey: extra.workspaceKey,
+    sessionKey: extra.sessionKey,
+    status: raw?.status,
+    members: values.slice(0, 128).map(member => ({
+      id: member?.id ?? member?.minionId ?? member?.name,
+      name: member?.name,
+      status: member?.status,
+      retryable: member?.retryable,
+    })),
+    pendingMessages: raw?.pendingMessages,
+    waitStates: raw?.waitStates,
+    askingActors: raw?.askingActors,
   });
-  const wsKey = typeof extra?.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(extra.workspaceKey.trim())
-    ? extra.workspaceKey.trim()
-    : undefined;
-  const sk = typeof extra?.sessionKey === 'string' && SESSION_KEY_RE.test(extra.sessionKey.trim())
-    ? extra.sessionKey.trim()
-    : undefined;
-  return {
-    type: 'session_snapshot',
-    runId: runId === '' ? '' : (safeLabel(runId, 128) ?? ''),
-    ...(wsKey ? { workspaceKey: wsKey } : {}),
-    ...(sk ? { sessionKey: sk } : {}),
-    status: safeStatus(raw?.status),
-    members,
-  };
 }
 
 /**
@@ -308,14 +271,16 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'runtime.resume':
         copy('fromStatus', 'resumedFrom', 'retryTarget');
         break;
+      case 'runtime.deadlock':
+        copy('reason', 'wakeup', 'detail');
+        break;
       case 'runtime.complete':
-        copy('output', 'reason', 'stats');
+        copy('output', 'reason', 'stats', 'messageCount');
         break;
       case 'runtime.stop':
         copy('reason', 'stats');
         break;
       case 'minion.spawn':
-      case 'minion.created':
         copy(
           'name',
           'model',
@@ -352,32 +317,34 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
           'fields',
         );
         break;
-      case 'minion.retired':
       case 'minion.retire':
         copy('reason');
         break;
       case 'minion.wake':
-      case 'minion.wake.start':
-        copy('wake', 'messageCount');
+        copy('wakeId', 'messageCount');
         break;
       case 'minion.wake.end':
-        copy('wake', 'status', 'responsePreview');
+        copy('wakeId', 'normal', 'reason', 'pending', 'status', 'retryable');
         break;
       case 'minion.sleep':
-      case 'minion.wait.start':
+        copy('wakeId', 'normal', 'pending', 'status', 'retryable');
+        break;
       case 'minion.wait':
         copy('pending', 'targets', 'reported', 'mode', 'waitingFor', 'waitTargets', 'reason');
         break;
-      case 'minion.wait.end':
       case 'wait.settled':
+        copy('settledBy', 'mode', 'stillActive', 'reason');
+        break;
+      case 'wait.failed':
+        copy('failedBy', 'mode', 'retired', 'pending', 'targets', 'suspended');
+        break;
+      case 'minion.stopped':
         copy('reason');
         break;
+      case 'runtime.persistence_error':
       case 'minion.error':
         copy('error', 'reason');
         if (typeof data.error === 'string') data.error = data.error.slice(0, 500);
-        break;
-      case 'minion.retry':
-        copy('attempt', 'maxAttempts', 'delayMs', 'reason');
         break;
       case 'minion.compact':
         copy('trigger', 'beforeTokens', 'afterTokens', 'removedMessages', 'summary');
@@ -400,7 +367,6 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         copy('usage', 'contextTokens', 'contextWindowTokens', 'inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteTokens', 'totalTokens', 'model');
         break;
       case 'tool.start':
-      case 'tool.call':
       case 'tool.error':
       case 'tool.complete': {
         copy('toolCallId', 'name', 'ok', 'exitCode', 'recipients', 'queued');
@@ -493,19 +459,31 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         }
         break;
       }
+      case 'mailbox.connect':
+        copy('leftId', 'rightId');
+        break;
+      case 'mailbox.drain':
+        copy('pending');
+        break;
       case 'mailbox.send':
-      case 'mailbox.deliver':
-      case 'message':
+        copy('id', 'from', 'to', 'content', 'kind', 'replyTo', 'messageId', 'recipientStatus', 'pending', 'touchedFiles');
+        if (d.metadata && typeof d.metadata === 'object' && !Array.isArray(d.metadata)) {
+          const metadata = {};
+          for (const key of ['waitFailure', 'failedMemberId', 'failureNotice', 'waitCompletion', 'settledBy', 'mode']) {
+            if (d.metadata[key] !== undefined) metadata[key] = redact(d.metadata[key]);
+          }
+          if (Object.keys(metadata).length) data.metadata = metadata;
+        }
+        copyAttachments();
+        break;
       case 'user.message':
-        copy('id', 'from', 'to', 'content', 'kind', 'replyTo', 'messageId');
+        copy('id', 'from', 'to', 'content', 'messageId');
         copyAttachments();
         break;
       case 'user.question':
-      case 'user.ask':
-        copy('id', 'from', 'question', 'choices', 'options', 'context');
+        copy('id', 'from', 'question', 'mergedQuestion', 'interrupted', 'choices', 'options', 'context');
         break;
       case 'user.resume':
-      case 'user.answer':
         copy('id', 'to', 'answer', 'content', 'recipients', 'resumedPeers');
         copyAttachments();
         break;
@@ -521,8 +499,6 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         break;
       case 'gate.passed':
       case 'gate.rejected':
-      case 'gate.pass':
-      case 'gate.reject':
         copy('status', 'summary', 'failures', 'command', 'count');
         break;
       default:

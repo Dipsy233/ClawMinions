@@ -111,16 +111,17 @@ export interface CapabilityDefinition {
   bundle?: string;
 }
 export type WaitMode = 'all' | 'any';
+/** Acceptance criteria for the team, not automatic run-completion checks. */
 export interface AcceptanceGate {
-  /** Relative workspace files that must exist and be non-empty before final delivery succeeds. */
+  /** Relative workspace files expected to exist and be non-empty. */
   requiredFiles?: string[];
-  /** Regex patterns that must have zero matches across requiredFiles and touched workspace files. */
+  /** Regex patterns expected not to match required or touched files. */
   forbiddenPatterns?: string[];
-  /** Relative path/glob patterns whose files must not be modified or deleted. */
+  /** Relative path/glob patterns enforced by workspace write/edit tools. */
   protectedPaths?: string[];
   /** SHA-256 digests of matching protected files recorded when the gate was set. */
   protectedDigests?: Record<string, string>;
-  /** Shell command executed in workspace that must exit with code 0 before final delivery succeeds. */
+  /** Suggested workspace verification command; the scheduler does not execute it. */
   command?: string;
 }
 export interface MinionSpec {
@@ -137,7 +138,7 @@ export interface MinionSpec {
   contacts?: string[];
   /** Controls initial activation: 'now' (default) wakes immediately; 'standby' stays idle (0 tokens) until messaged. */
   start?: 'now' | 'standby';
-  /** Optional peer IDs or unique names to await (0 tokens) before waking, receiving their settled reports. */
+  /** Peer IDs or unique names whose current work must end in normal sleep before waking. Messages are independent. */
   waitFor?: string[];
   /** 'all' (default) wakes once every waitFor peer settles; 'any' wakes as soon as the first waitFor peer settles. */
   waitMode?: WaitMode;
@@ -152,7 +153,9 @@ export interface Minion extends MinionSpec {
   history: ChatMessage[];
   /** Runtime-managed: true when spawned with start:'standby' and never woken yet (persisted across state.json). */
   standby?: boolean;
-  /** Runtime-managed: last assistant text of a completed wake (truncated). */
+  /** Computed for persisted views, not restored as control state. */
+  retryable?: boolean;
+  /** Runtime-managed control status, never a copy of private assistant text. */
   note?: string;
   /** Runtime-managed: error of the last failed wake; cleared by the next successful wake. */
   lastError?: string;
@@ -190,7 +193,7 @@ export interface RunnerContext {
   deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
   /** Summary of enabled skills whose full instructions can be loaded via skill.load. */
   availableSkills?: Array<{ name: string; description: string }>;
-  /** Active objective acceptance contract verified before final delivery succeeds, if configured. */
+  /** Active objective acceptance criteria, if configured. */
   acceptanceGate?: Readonly<AcceptanceGate>;
   /** Gate snapshot frozen at the start of this minion's history so messages[0] never mutates across wakes. */
   initialAcceptanceGate?: Readonly<AcceptanceGate> | null;
@@ -247,7 +250,7 @@ export interface RuntimeContinueOverrides {
   targetId?: string;
   /** Non-empty recipient list, mutually exclusive with targetId. */
   targetIds?: string[];
-  /** When targeted, pause other live minions with leftover queued mail. */
+  /** When targeted, pause other live minions with leftover queued mail or a pending forceWake. */
   onlyTarget?: boolean;
   attachments?: AttachmentRef[];
 }
@@ -255,7 +258,7 @@ export interface Runner {
   run(context: RunnerContext): Promise<RunnerResult>;
   compact?(context: CompactRunContext): Promise<CompactRunResult>;
 }
-export type RuntimeStallReason = 'wait_cycle' | 'no_delivery' | 'stalled';
+export type RuntimeStallReason = 'wait_cycle' | 'no_delivery' | 'unresolved' | 'stalled';
 export interface RuntimeEvent {
   type: string;
   timestamp?: string;
@@ -299,7 +302,7 @@ export interface RetireResult {
   retiredIds?: string[];
 }
 export interface SpawnOptions {
-  /** Sleep caller immediately after spawning. */
+  /** Yield the caller after spawning without settling waiters as a normal sleep. */
   stepBack?: boolean;
   /** Optional acceptance gate applied atomically only after validation succeeds. */
   gate?: AcceptanceGate | null;
@@ -324,7 +327,8 @@ export interface RuntimePort {
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
+  /** Post-enqueue statuses keyed by caller-provided recipient references. Legacy ports may omit the result. */
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): Record<string, string> | void;
   wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string }> };
   /** Mark the caller's current wake as a normal completion. */
   sleep(actorId: string): { sleeping: true; wakeId: number };
@@ -461,6 +465,10 @@ export interface ModelRequest {
   signal?: AbortSignal;
   /** Optional stable cache routing key forwarded to providers that support prompt_cache_key (e.g. OpenAI). */
   cacheKey?: string;
+  /** First index in messages (including system) eligible for reasoning replay, inclusive. */
+  replayFrom?: number;
+  /** After acquiring a slot, before first serialization. May append to messages or throw to cancel without retry. */
+  beforeDispatch?(): void;
   /** Called if the request waits in the global FIFO concurrency queue before starting HTTP transmission. */
   onQueued?(info: ModelQueueInfo): void;
   /** Called once a concurrency slot is acquired and HTTP transmission is starting (after queueing). */

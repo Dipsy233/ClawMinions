@@ -1,4 +1,4 @@
-import { type ConvItem, type RunView, rootId } from '@claw-view';
+import { type ConvItem, type RunView, getAskerIds, rootId } from '@claw-view';
 import { actorLabel, getActiveWordConfig, renderPhrase } from './format';
 
 export type FeedEntry =
@@ -29,6 +29,12 @@ export function messageCategory(kind: ConvItem['kind']): Exclude<MessageFilter, 
   if (kind === 'deliver') return 'deliver';
   if (kind === 'sys' || kind === 'warn' || kind === 'err') return 'system';
   return 'message';
+}
+
+/** The historical `deliver` filter selects inbox messages, without changing their kind. */
+function matchesType(item: ConvItem, filter: MessageFilter): boolean {
+  return !filter || messageCategory(item.kind) === filter ||
+    (filter === 'deliver' && item.kind === 'msg' && item.to === 'user');
 }
 
 export interface RoomFeedOptions {
@@ -129,7 +135,6 @@ interface ProjectionCache {
 
 const projectionCacheByView = new WeakMap<RunView, ProjectionCache>();
 const sendMetaByItem = new WeakMap<ConvItem, ParsedSendMeta | null>();
-const shellTestCmdByItem = new WeakMap<ConvItem, string | null>();
 
 interface HistoryIndex {
   items: ConvItem[];
@@ -140,9 +145,7 @@ interface HistoryIndex {
   root?: string;
   memberCount: number;
   pending: Map<ConvItem, ConvItem['status']>;
-  checks: Map<number, ConvItem>;
   feeds: Map<string, { version: number; entries: FeedEntry[] }>;
-  deliveries: Map<string, { version: number; items: ConvItem[] }>;
   unread: Map<string, { version: number; count: number }>;
 }
 const historyIndexes = new WeakMap<RunView, HistoryIndex>();
@@ -154,8 +157,7 @@ function syncHistoryIndex(view: RunView): HistoryIndex {
     || (index.cursor > 0 && index.tail !== view.items[index.cursor - 1])) {
     index = {
       items: view.items, first: view.items[0], cursor: 0, version: 0,
-      memberCount: -1, pending: new Map(), checks: new Map(),
-      feeds: new Map(), deliveries: new Map(), unread: new Map(),
+      memberCount: -1, pending: new Map(), feeds: new Map(), unread: new Map(),
     };
     historyIndexes.set(view, index);
   }
@@ -170,7 +172,6 @@ function syncHistoryIndex(view: RunView): HistoryIndex {
     if (item.status !== status) changed = true;
     if (item.status !== 'running') {
       index.pending.delete(item);
-      if (getCachedTestCommand(item)) index.checks.set(item.seq, item);
     } else {
       index.pending.set(item, item.status);
     }
@@ -178,14 +179,12 @@ function syncHistoryIndex(view: RunView): HistoryIndex {
   while (index.cursor < view.items.length) {
     const item = view.items[index.cursor++]!;
     if (item.status === 'running') index.pending.set(item, item.status);
-    if (getCachedTestCommand(item)) index.checks.set(item.seq, item);
     changed = true;
   }
   index.tail = view.items[index.cursor - 1];
   if (changed) {
     index.version++;
     index.feeds.clear();
-    index.deliveries.clear();
     index.unread.clear();
   }
   return index;
@@ -232,60 +231,7 @@ function getParsedSendMeta(item: ConvItem): ParsedSendMeta | null {
   }
 }
 
-/** Cached shell test command extractor (parses `toolArgs` at most once per completed ConvItem). */
-export function getCachedTestCommand(item: ConvItem): string | undefined {
-  if (item.kind !== 'act' || item.toolName?.replace(/^workspace\./, '') !== 'shell' || item.exitCode === undefined) {
-    return undefined;
-  }
-  const cached = shellTestCmdByItem.get(item);
-  if (cached !== undefined) return cached ?? undefined;
-  let command = item.toolTarget || item.text;
-  if (item.toolArgs) {
-    try {
-      const args = JSON.parse(item.toolArgs) as { command?: unknown };
-      if (typeof args.command === 'string') command = args.command;
-    } catch { /* fallback to toolTarget */ }
-  }
-  const matched = /\b(test|check|pytest|vitest|jest|playwright)\b/i.test(command) ? command : null;
-  shellTestCmdByItem.set(item, matched);
-  return matched ?? undefined;
-}
-
-/** Pre-collect delivery verification shell items for a given sender before `beforeSeq` without O(N) JSON.parse. */
-export function collectDeliveryChecks(view: RunView, fromId: string | undefined, beforeSeq: number): ConvItem[] {
-  const index = syncHistoryIndex(view);
-  const key = JSON.stringify([fromId, beforeSeq]);
-  const cached = index.deliveries.get(key);
-  if (cached?.version === index.version) return cached.items;
-  const items = [...index.checks.values()]
-    .filter(item => item.seq < beforeSeq && (!fromId || item.from === fromId))
-    .sort((a, b) => a.seq - b.seq);
-  index.deliveries.set(key, { version: index.version, items });
-  return items;
-}
-
-/**
- * Remove duplicate `msg(to='user')` entries that the runtime emits right before
- * the corresponding `deliver` (`user.message`) event with identical sender and text.
- */
-export function dedupeViewItems(items: ConvItem[]): ConvItem[] {
-  const out: ConvItem[] = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    if (item.kind === 'msg' && item.to === 'user') {
-      const n1 = items[i + 1];
-      const n2 = items[i + 2];
-      const isDup =
-        (n1 && n1.kind === 'deliver' && n1.from === item.from && n1.text === item.text) ||
-        (n2 && n2.kind === 'deliver' && n2.from === item.from && n2.text === item.text);
-      if (isDup) continue;
-    }
-    out.push(item);
-  }
-  return out;
-}
-
-/** Fast memoized `dedupeViewItems` keyed on `(RunView, items.length, lastSeq)`. */
+/** Stable snapshot for memoized components while the reducer appends to the live array. */
 export function getDedupedViewItems(view: RunView): ConvItem[] {
   const items = view.items;
   const len = items.length;
@@ -294,7 +240,7 @@ export function getDedupedViewItems(view: RunView): ConvItem[] {
   if (cached && cached.runId === view.runId && cached.items === items && cached.lastLen === len && cached.lastSeq === lastSeq) {
     return cached.deduped;
   }
-  const deduped = dedupeViewItems(items);
+  const deduped = items.slice();
   projectionCacheByView.set(view, {
     runId: view.runId,
     items,
@@ -357,7 +303,7 @@ export function itemBelongsToRoom(
   room: string,
   rId: string | undefined,
 ): boolean {
-  if (item.kind === 'private') return resolveRoomMemberId(room, rId) === item.from;
+  if (item.kind === 'private') return !!item.from && resolveRoomMemberId(room, rId) === item.from;
   if (room === 'team') return true;
 
   if (room === 'dm') {
@@ -427,6 +373,13 @@ export function isPeerMessageInMemberRoom(item: ConvItem, memberId: string): boo
   if (item.kind !== 'msg') return false;
   if (item.to === 'user') return false;
   return item.from === memberId || item.to === memberId;
+}
+
+export { getAskerIds };
+
+export function getAskerLabel(view: RunView): string {
+  const separator = getActiveWordConfig().language === 'en' ? ', ' : '、';
+  return getAskerIds(view).map(id => actorLabel(view, id)).join(separator);
 }
 
 export function getAskerMemberRoomId(view: RunView): string {
@@ -586,14 +539,14 @@ export function buildRoomFeed(
     itemBelongsToRoom(item, room, rId) &&
     (!memberFilter || itemMatchesMemberFilter(item, memberFilter)) &&
     (!pairFilter || itemMatchesPairFilter(item, pairFilter)) &&
-    (!typeFilter || messageCategory(item.kind) === typeFilter),
+    matchesType(item, typeFilter),
   );
   const hiddenSends = redundantSendSeqs(deduped, evidence);
   const filtered: ConvItem[] = [];
   for (const item of deduped) {
     if (hiddenSends.has(item.seq)) continue;
     if (!itemBelongsToRoom(item, room, rId)) continue;
-    if (typeFilter && messageCategory(item.kind) !== typeFilter) continue;
+    if (!matchesType(item, typeFilter)) continue;
     if (!showSystem && (item.kind === 'sys' || item.kind === 'warn' || item.kind === 'err')) continue;
     if (!showTraces && (item.kind === 'think' || item.kind === 'act' || item.kind === 'private')) continue;
     if (memberFilter && !itemMatchesMemberFilter(item, memberFilter)) continue;

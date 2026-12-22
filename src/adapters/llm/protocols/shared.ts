@@ -68,6 +68,18 @@ export class ModelRequestError extends Error {
   }
 }
 
+/** Some gateways omit stop/status fields. An explicit non-success must never authorize a partial tool call. */
+export function assertCompleted(
+  field: string, status: unknown, accepted: readonly string[], usage: () => Usage,
+): void {
+  if (status === undefined || (typeof status === 'string' && accepted.includes(status))) return;
+  const label = typeof status === 'string' && /^[a-z_]{1,48}$/i.test(status) ? status : 'invalid';
+  throw new ModelRequestError(
+    `Model response not completed (${field}=${label})`, undefined, false, 1, undefined,
+    usage(), undefined, 'incomplete', 'upstream',
+  );
+}
+
 export function emptyResponseError(attempts: number, requestBytes?: number, usage?: Usage): ModelRequestError {
   return new ModelRequestError(
     'Model response has neither assistant content nor tool calls',

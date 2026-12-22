@@ -138,7 +138,7 @@ test('spawn_team defaults omitted capabilities to [] and merges sharedCapabiliti
         if (rootCalls === 1) {
           // Spawn one member omitting `capabilities` (no sharedCapabilities error!) and one overriding `send` as delegable
           await context.invoke('spawn_team', {
-            sharedCapabilities: ['read', 'send'],
+            sharedCapabilities: ['read', 'send', 'sleep'],
             members: [
               { name: 'reader', model: 'fast', instructions: 'read', start: 'standby' },
               {
@@ -160,10 +160,11 @@ test('spawn_team defaults omitted capabilities to [] and merges sharedCapabiliti
           context.invoke('send', { to: 'ghost', content: 'hi' }),
           /Unknown minion: ghost.*Live members:.*orchestrator.*reader.*lead/,
         );
-        // Send to both reader and user via unified `to` array
-        await context.invoke('send', { to: ['user'], content: 'All done via unified to!' });
+        await context.invoke('send', { to: ['reader', 'user'], content: 'All done via unified to!' });
+        await context.invoke('sleep', {});
         return { history: context.history, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, text: 'done' };
       }
+      await context.invoke('sleep', {});
       return { history: context.history, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, text: 'ok' };
     },
   };
@@ -182,14 +183,17 @@ test('spawn_team defaults omitted capabilities to [] and merges sharedCapabiliti
   assert.match(seenPrompts.lead!, /send\(\{ to: "user", content \}\)/);
 
   // Also test spawn_team with NO sharedCapabilities and member omitting capabilities
-  const runtime2 = new Runtime({ workspace: dir, runner: {
+  const runtime2: Runtime = new Runtime({ workspace: dir, runner: {
     async run(context) {
       if (context.minion.name === 'orchestrator') {
         await context.invoke('spawn_team', {
-          members: [{ name: 'thinker', model: 'fast', instructions: 'just think' }],
+          members: [{ name: 'thinker', model: 'fast', instructions: 'just think', start: 'standby' }],
         });
-        await context.invoke('send', { to: 'user', content: 'spawned zero-cap member' });
+        assert.deepEqual(runtime2.get('thinker').capabilities, []);
+        await context.invoke('configure', { member: 'thinker', patch: { addCapabilities: ['sleep'] } });
+        await context.invoke('send', { to: ['thinker', 'user'], content: 'spawned zero-cap member' });
       }
+      await context.invoke('sleep', {});
       return { history: context.history, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, text: 'ok' };
     },
   }, capabilities });
@@ -229,7 +233,8 @@ test('LlmRunner reports available tool names when model calls an ungranted tool'
       };
     },
   };
-  const runner = new LlmRunner(adapter);
+  // This read-only fixture has no sleep grant. Stop after observing the correction.
+  const runner = new LlmRunner(adapter, { maxSteps: 2 });
   const res = await runner.run({
     minion: { id: 'm0', name: 'worker', model: 'fast', instructions: 'do work', capabilities: [{ name: 'read', delegable: false }], status: 'running', history: [] },
     messages: [{ id: 'msg-1', from: 'user', to: 'm0', content: 'read a.txt', timestamp: new Date().toISOString() }],
@@ -240,6 +245,8 @@ test('LlmRunner reports available tool names when model calls an ungranted tool'
     invoke: async () => ({}),
     emit: () => {},
   });
+  assert.equal(turn, 2);
+  assert.equal(res.yieldReason, 'max_steps');
   assert.equal(res.text, 'corrected');
   assert.match(capturedToolError, /Available tools: read/);
 });

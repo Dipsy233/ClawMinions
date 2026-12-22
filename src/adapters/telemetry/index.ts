@@ -41,6 +41,19 @@ export function hasCachedPrice(
     && price.cachedInputCostPerMillion >= 0;
 }
 
+/** Only lifecycle events change the current phase. Other events may follow completion. */
+export function runPhaseForEvent(type: string): 'running' | 'waiting' | 'stopped' | 'completed' | undefined {
+  switch (type) {
+    case 'runtime.start':
+    case 'runtime.resume':
+    case 'user.resume': return 'running';
+    case 'user.question': return 'waiting';
+    case 'runtime.stop':
+    case 'runtime.persistence_error': return 'stopped';
+    case 'runtime.complete': return 'completed';
+  }
+}
+
 export interface LedgerSummary {
   runId?: string;
   elapsedMs: number;
@@ -135,7 +148,8 @@ function buildRunMeta(state: JsonObject, fallbackRunId: string, createdAt: strin
   } else if (Array.isArray(state.userMessages) && state.userMessages.length > 0) {
     const lastMsg = state.userMessages[state.userMessages.length - 1] as Record<string, unknown> | undefined;
     if (typeof lastMsg?.content === 'string' && lastMsg.content.trim()) previewSource = lastMsg.content;
-  } else if (typeof state.question === 'string' && state.question.trim()) {
+  }
+  if (!previewSource && typeof state.question === 'string' && state.question.trim()) {
     previewSource = state.question;
   }
   const lastPreview = previewSource ? previewSource.replace(/\s+/g, ' ').trim().slice(0, 160) : undefined;
@@ -201,6 +215,8 @@ export class FileTelemetry implements Telemetry {
   private pendingEventLines: string[] = [];
   private eventFlushScheduled = false;
   private eventWriteChain: Promise<void> = Promise.resolve();
+  // Keep both queues drainable after a failure, but never acknowledge a partial ledger.
+  private writeError?: unknown;
   private eventsFileInitialized = false;
   private asyncPersistChain: Promise<void> = Promise.resolve();
   private costAcc = 0;
@@ -220,9 +236,8 @@ export class FileTelemetry implements Telemetry {
     this.runId = options.runId;
     this.syncEvents = options.syncEvents === true;
     if (options.seedSummary) this.applySeedSummary(options.seedSummary);
-    if (options.priorUsage && options.priorUsage.totalTokens > 0) {
-      this.priorUsage = structuredClone(options.priorUsage);
-    }
+    const priorUsage = options.priorUsage ?? options.seedSummary?.priorUsage;
+    if (priorUsage && priorUsage.totalTokens > 0) this.priorUsage = structuredClone(priorUsage);
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
     mkdirSync(directory, { recursive: true });
@@ -290,7 +305,7 @@ export class FileTelemetry implements Telemetry {
       else if (this.anonInflight > 0) this.anonInflight--;
       return;
     }
-    if (/model\.(end|ended|complete|completed|response|error)$/.test(type)) {
+    if (type === 'model.complete' || type === 'model.error') {
       const hadKey = reqId ? this.inflightRequests.delete(reqId) : false;
       if (!hadKey && !reqId && this.anonInflight > 0) this.anonInflight--;
       // If a non-streaming adapter emitted complete/error without a preceding model.start, still count peak >= 1.
@@ -310,21 +325,31 @@ export class FileTelemetry implements Telemetry {
     const chunk = this.pendingEventLines.join('');
     this.pendingEventLines.length = 0;
     const eventsPath = join(this.directory, 'events.jsonl');
-    const next = this.eventWriteChain.then(() => appendFile(eventsPath, chunk, 'utf8'));
-    this.eventWriteChain = next.catch(() => {});
-    return next;
+    this.eventWriteChain = this.eventWriteChain
+      .then(() => appendFile(eventsPath, chunk, 'utf8'))
+      .catch(error => { this.writeError ??= error; });
+    return this.eventWriteChain;
+  }
+  private appendEventsSync(chunk: string): void {
+    try {
+      appendFileSync(join(this.directory, 'events.jsonl'), chunk, 'utf8');
+    } catch (error) {
+      this.writeError ??= error;
+      throw error;
+    }
   }
   /** Wait for all buffered JSONL events (and any queued async state/meta flushes) to settle on disk. */
   async flush(): Promise<void> {
-    await this.drainEventsAsync();
-    await this.asyncPersistChain;
+    await Promise.all([this.drainEventsAsync(), this.asyncPersistChain]);
+    if (this.writeError) throw this.writeError;
   }
   /** Synchronously flush only lines not yet queued for asynchronous append. Prefer flush() at lifecycle boundaries. */
   flushSync(): void {
+    if (this.writeError) throw this.writeError;
     if (!this.pendingEventLines.length) return;
     const chunk = this.pendingEventLines.join('');
     this.pendingEventLines.length = 0;
-    appendFileSync(join(this.directory, 'events.jsonl'), chunk, 'utf8');
+    this.appendEventsSync(chunk);
   }
   emit(event: RuntimeEvent): void {
     const entry = { ...event, ...(this.runId ? { runId: this.runId } : {}), timestamp: event.timestamp ?? new Date().toISOString() };
@@ -337,24 +362,24 @@ export class FileTelemetry implements Telemetry {
     // Write the very first persisted event synchronously so events.jsonl exists immediately
     // for callers/tests inspecting the file right after emit(), then batch all subsequent events asynchronously.
     if (this.syncEvents || !this.eventsFileInitialized) {
+      this.appendEventsSync(line);
       this.eventsFileInitialized = true;
-      appendFileSync(join(this.directory, 'events.jsonl'), line, 'utf8');
     } else {
       this.pendingEventLines.push(line);
       this.scheduleEventFlush();
     }
     const type = event.type;
-    if (/turn\.(start|started)$/.test(type) || type === 'minion.wake') {
+    if (type === 'minion.wake') {
       this.ledger.turns++;
       if (event.minionId) this.active.add(event.minionId);
       this.ledger.peakActiveMinions = Math.max(this.ledger.peakActiveMinions, this.active.size);
       this.ledger.maxConcurrent = Math.max(this.ledger.maxConcurrent, this.ledger.peakActiveMinions);
     }
-    if ((/turn\.(end|ended|complete|completed|error|failed)$/.test(type) || type === 'minion.sleep') && event.minionId) this.active.delete(event.minionId);
-    if (/model\.(end|ended|complete|completed|response|error)$/.test(type)) {
+    if ((type === 'minion.sleep' || type === 'minion.wake.end') && event.minionId) this.active.delete(event.minionId);
+    if (type === 'model.complete' || type === 'model.error') {
       this.ledger.modelMs += event.durationMs ?? 0;
       this.ledger.modelRequests++;
-      if (type.endsWith('error')) this.ledger.failedModelRequests++;
+      if (type === 'model.error') this.ledger.failedModelRequests++;
       count(this.ledger.requestsByMinion, event.minionId);
       count(this.ledger.requestsByModel, event.model);
       const bytes = Number(event.data?.requestBytes ?? 0);
@@ -365,9 +390,10 @@ export class FileTelemetry implements Telemetry {
     if (type === 'tool.skipped') this.ledger.toolsSkipped++;
     if (type.includes('error') || type.includes('failed')) this.ledger.errors++;
     if (type === 'snapshot.restored') this.ledger.restores++;
-    if (type === 'runtime.completed' || type === 'runtime.complete' || type === 'task.completed') this.ledger.completed = true;
-    // Usage is counted only at model-response level; turn totals are observational duplicates.
-    if (event.usage && type.startsWith('model.')) {
+    const phase = runPhaseForEvent(type);
+    if (phase) this.ledger.completed = phase === 'completed';
+    // Retry and turn events can duplicate request usage.
+    if (event.usage && (type === 'model.complete' || type === 'model.error')) {
       add(this.ledger.usage, event.usage);
       if (!type.endsWith('error') && event.usage.inputTokens > 0) {
         this.ledger.lastRequestUsage = structuredClone(event.usage);
@@ -409,10 +435,13 @@ export class FileTelemetry implements Telemetry {
     this.ledger.toolDescriptionCharacters += Number(event.data?.toolDescriptionCharacters ?? 0);
     this.observer?.(entry);
   }
+  private get totalTokens(): number {
+    return (this.priorUsage?.totalTokens ?? 0) + this.ledger.usage.totalTokens;
+  }
   persistState(state: JsonObject): void {
     const stamped = this.runId ? { ...state, runId: this.runId } : state;
     const stateBody = `${JSON.stringify(stamped)}\n`;
-    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.ledger.usage.totalTokens);
+    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.totalTokens);
     const metaBody = `${JSON.stringify(meta)}\n`;
     atomicWriteSync(join(this.directory, 'state.json'), stateBody);
     atomicWriteSync(join(this.directory, 'meta.json'), metaBody);
@@ -425,17 +454,16 @@ export class FileTelemetry implements Telemetry {
     const stateTarget = join(this.directory, 'state.json');
     const metaTarget = join(this.directory, 'meta.json');
     const stateBody = `${JSON.stringify(stamped)}\n`;
-    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.ledger.usage.totalTokens);
+    const meta = buildRunMeta(stamped, this.runId ?? '', this.createdAt, this.totalTokens);
     const metaBody = `${JSON.stringify(meta)}\n`;
     const writeOp = async (): Promise<void> => {
-      await Promise.all([
-        atomicWriteAsync(stateTarget, stateBody),
-        atomicWriteAsync(metaTarget, metaBody),
-      ]);
+      await atomicWriteAsync(stateTarget, stateBody);
+      await atomicWriteAsync(metaTarget, metaBody);
       await this.drainEventsAsync();
+      if (this.writeError) throw this.writeError;
     };
     const next = this.asyncPersistChain.then(writeOp);
-    this.asyncPersistChain = next.catch(() => {});
+    this.asyncPersistChain = next.catch(error => { this.writeError ??= error; });
     return next;
   }
   summary(): LedgerSummary {

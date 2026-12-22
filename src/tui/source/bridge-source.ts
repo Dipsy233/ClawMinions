@@ -143,11 +143,15 @@ export class BridgeSource implements RunSource {
   }
 
   async reply(answer: string, attachments?: AttachmentRef[]): Promise<void> {
-    await this.bridge.replyQuestion(answer, undefined, attachments);
+    if (this.bridge.submitAnswer) await this.bridge.submitAnswer(answer, undefined, attachments);
+    else await this.bridge.replyQuestion(answer, undefined, attachments);
   }
 
   async followUp(goal: string, attachments?: AttachmentRef[]): Promise<void> {
-    await this.bridge.continueRun(goal, attachments?.length ? { attachments } : undefined);
+    const options = attachments?.length ? { attachments } : undefined;
+    // The host tracks turn errors after acceptance. Only a rejected submission is retryable here.
+    if (this.bridge.submitContinuation) await this.bridge.submitContinuation(goal, options);
+    else await this.bridge.continueRun(goal, options);
   }
 
   sendNote(content: string, targetId?: string, attachments?: AttachmentRef[]): void {

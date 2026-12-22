@@ -188,6 +188,31 @@ test('shell attribution does not steal files edited by another minion or outside
   assert.equal(await readFile(join(dir, 'frontend.ts'), 'utf8'), 'export const ui = 3;\n');
 });
 
+test('Git shell attribution distinguishes new deletions, unchanged deletions and recovery to clean', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-shell-delete-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  await writeFile(join(dir, 'shared.txt'), 'base');
+  execFileSync('git', ['add', 'shared.txt'], { cwd: dir });
+  execFileSync('git', ['-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-qm', 'init'], { cwd: dir });
+
+  const tracker = new WorkspaceTracker();
+  const shell = createWorkspaceCapabilities({ tracker }).find(c => c.name === 'shell')!;
+  const owner: Minion = { id: 'owner', name: 'owner', instructions: '', model: 'm', capabilities: [], status: 'running', history: [] };
+  const peer = { ...owner, id: 'peer', name: 'peer' };
+  const members = new Map([[owner.id, owner], [peer.id, peer]]);
+  const file = join(dir, 'shared.txt');
+  await shell.execute({ command: `node -e "require('fs').unlinkSync('shared.txt')"` }, makeContext(dir, owner, members));
+  assert.deepEqual(tracker.touchedFiles(owner.id), ['shared.txt']);
+  await shell.execute({ command: 'echo done' }, makeContext(dir, peer, members));
+  assert.deepEqual(tracker.touchedFiles(peer.id), []);
+  tracker.assertFreshForWrite(file, 'shared.txt', owner.id, undefined, null);
+
+  await shell.execute({ command: `node -e "require('fs').writeFileSync('shared.txt', 'base')"` }, makeContext(dir, peer, members));
+  assert.deepEqual(tracker.touchedFiles(peer.id), ['shared.txt']);
+  assert.throws(() => tracker.assertFreshForWrite(file, 'shared.txt', owner.id), /modified by peer/);
+});
+
 test('read auto-swaps reversed positive startLine/endLine ranges and marks rangeSwapped', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-read-swap-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

@@ -63,7 +63,7 @@ const displayName = (value, max = 64) => {
   if (!trimmed || trimmed.length > max || /[\x00-\x1f\x7f<>]/.test(trimmed)) return null;
   return trimmed;
 };
-const runStatuses = new Set(['running', 'idle', 'waiting', 'queued', 'pending', 'starting', 'asking', 'blocked', 'interrupted', 'stopped', 'completed', 'complete', 'failed', 'error']);
+const runStatuses = new Set(['running', 'idle', 'waiting', 'queued', 'pending', 'starting', 'asking', 'blocked', 'interrupted', 'stopped', 'completed', 'complete', 'failed', 'error', 'retired', 'standby']);
 const safeRunStatus = value => { const status = stateLabel(value, 48)?.toLowerCase(); return status && runStatuses.has(status) ? status : null; };
 export function sanitizeSessionSnapshot(frame) {
   if (!frame || frame.type !== 'session_snapshot' || !Array.isArray(frame.members)) return null;
@@ -71,8 +71,27 @@ export function sanitizeSessionSnapshot(frame) {
     if (!member || typeof member !== 'object' || Array.isArray(member)) return [];
     const id = stateLabel(member.id);
     if (!id) return [];
-    return [{ id, name: displayName(member.name) ?? id, status: safeRunStatus(member.status) }];
+    return [{
+      id, name: displayName(member.name) ?? id, status: safeRunStatus(member.status),
+      ...(typeof member.retryable === 'boolean' ? { retryable: member.retryable } : {}),
+    }];
   });
+  const ids = new Set(members.map(m => m.id));
+  const memberIds = values => Array.isArray(values) ? values.slice(0, 128).filter(id => ids.has(id)) : [];
+  const askingActors = memberIds(frame.askingActors);
+  const pendingMessages = {};
+  const waitStates = {};
+  for (const id of ids) {
+    const count = frame.pendingMessages?.[id];
+    if (Number.isSafeInteger(count) && count >= 0) pendingMessages[id] = count;
+    const wait = frame.waitStates?.[id];
+    const waitingFor = memberIds(wait?.waitingFor);
+    if (!waitingFor.length) continue;
+    waitStates[id] = {
+      waitingFor, waitTargets: memberIds(wait.waitTargets),
+      waitMode: wait.waitMode === 'any' ? 'any' : 'all',
+    };
+  }
   const wsKey = typeof frame.workspaceKey === 'string' && WORKSPACE_KEY_RE.test(frame.workspaceKey.trim())
     ? frame.workspaceKey.trim()
     : null;
@@ -86,6 +105,9 @@ export function sanitizeSessionSnapshot(frame) {
     ...(sk ? { sessionKey: sk } : {}),
     status: safeRunStatus(frame.status),
     members,
+    ...(Object.keys(pendingMessages).length ? { pendingMessages } : {}),
+    ...(Object.keys(waitStates).length ? { waitStates } : {}),
+    ...(askingActors.length ? { askingActors } : {}),
   };
 }
 export function sanitizeFrame(frame) {

@@ -135,14 +135,3 @@ export function hasHelpOrVersion(args: string[]): 'help' | 'version' | undefined
   if (beforeDash.includes('--version') || beforeDash.includes('-v')) return 'version';
   return undefined;
 }
-
-export const CLI_HELP = `ClawMinions — dynamic minion teams (Node.js 22+)
-
-Usage: clawminions [options] [--] ["goal"]
-       clawminions resume [runDir|state.json|latest] [options] [--] ["answer or follow-up"]
-       clawminions watch [runDir|latest|mock] [--workspace path] [--skin reef|pink|yellow|green|path] [--avatar preset] [--dashboard] [--ascii|--unicode] [--speed N]
-       clawminions trace [runDir|latest] [--workspace path] [--html report.html]
-       clawminions update [--check] [--force]
-
-Use --help for command help. Run with no goal in a TTY to enter interactive standby.
-`;

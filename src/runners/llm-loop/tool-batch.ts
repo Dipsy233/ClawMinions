@@ -279,15 +279,18 @@ export async function executeToolBatch(
   const isReadOnly = (name: string): boolean => context.capabilities.find(capability => capability.name === name)?.readOnly
     ?? READ_ONLY_CAPS.has(name);
   for (let i = 0; i < calls.length; ) {
-    if (context.sleepRequested?.()) {
+    const yieldReason = context.yieldRequested?.();
+    const sleeping = context.sleepRequested?.();
+    const organizationYield = yieldReason === 'waiting_on_peers' || yieldReason === 'stepped_back';
+    if (organizationYield || sleeping) {
+      const reason = organizationYield ? `wake yielded (${yieldReason})` : 'wake sleeping';
+      const detail = organizationYield
+        ? `Tool skipped: this wake yielded (${yieldReason}) before the call could execute.`
+        : 'Tool skipped: this wake ended with sleep before the call could execute.';
       for (; i < calls.length; i++) {
         const call = calls[i]!;
-        emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000), reason: 'wake sleeping' } });
-        state.history.push({
-          role: 'tool',
-          content: toolText({ error: 'Tool skipped: this wake ended with sleep before the call could execute.', tool: call.name }),
-          toolCallId: call.id,
-        });
+        emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000), reason } });
+        state.history.push({ role: 'tool', content: toolText({ error: detail, tool: call.name }), toolCallId: call.id });
       }
       break;
     }

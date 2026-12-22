@@ -60,7 +60,6 @@ export interface AvatarProvider {
 /** Authority & contract badges derived from CapabilityGrant[] without hardcoding glyphs in views. */
 export interface AuthoritySeals {
   delegableMark: string;
-  deliver: string;
   deferred: string;
   writable: string;
   protected: string;

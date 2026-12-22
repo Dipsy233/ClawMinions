@@ -172,6 +172,7 @@ export class SessionManager {
   private readonly sessions = new Map<string, LiveSession>();
   private readonly lastTouchedAt = new Map<string, number>();
   private readonly sharedTracker = new WorkspaceTracker();
+  private readonly reservations = new WeakMap<LiveSession, number>();
   private readonly maxWarmSessions: number;
   private readonly warmSessionTtlMs: number;
   private readonly now: () => number;
@@ -246,9 +247,21 @@ export class SessionManager {
     this.lastTouchedAt.set(runId, this.now());
   }
 
+  /** Keep a session resident while a host operation awaits acceptance, even before a drive exists. */
+  async withReservation<T>(session: LiveSession, operation: () => Promise<T>): Promise<T> {
+    this.reservations.set(session, (this.reservations.get(session) ?? 0) + 1);
+    try {
+      return await operation();
+    } finally {
+      const pending = this.reservations.get(session)! - 1;
+      if (pending) this.reservations.set(session, pending);
+      else this.reservations.delete(session);
+    }
+  }
+
   /** Whether a session is actively executing or paused waiting for user input (ineligible for eviction). */
   isActiveOrWaiting(session: LiveSession): boolean {
-    if (session.running) return true;
+    if (session.running || session.activeTurn) return true;
     const status = typeof session.latestPersistedState?.status === 'string'
       ? session.latestPersistedState.status
       : session.finalStatus;
@@ -281,7 +294,7 @@ export class SessionManager {
     const now = this.now();
     const warmCandidates: Array<{ session: LiveSession; touchedAt: number; pinned: boolean }> = [];
     for (const session of this.sessions.values()) {
-      if (this.isActiveOrWaiting(session)) continue;
+      if (this.reservations.has(session) || this.isActiveOrWaiting(session)) continue;
       warmCandidates.push({
         session,
         touchedAt: this.lastTouchedAt.get(session.runId) ?? 0,
@@ -309,6 +322,7 @@ export class SessionManager {
       this.sessions.delete(session.runId);
       this.lastTouchedAt.delete(session.runId);
       void session.telemetry.flush?.().catch(() => {});
+      session.releaseExtensions?.();
       evicted.push(session.runId);
     }
     return evicted;
@@ -324,6 +338,7 @@ export class SessionManager {
     await live.telemetry.flush?.().catch(() => {});
     this.sessions.delete(live.runId);
     this.lastTouchedAt.delete(live.runId);
+    live.releaseExtensions?.();
     return live;
   }
 

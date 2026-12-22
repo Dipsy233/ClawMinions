@@ -5,7 +5,7 @@ import { createAttachmentStore, type WorkspaceAttachmentStore } from '../adapter
 import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
-import { createWorkspaceCapabilities, type WorkspaceTracker, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
+import { createWorkspaceCapabilities, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../capabilities/mcp/index.js';
 import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import {
@@ -55,6 +55,8 @@ import { buildModelHints, loadDotEnvFile } from './prompt.js';
 import { buildResourceStatus as buildResourceStatusView } from './resource-status.js';
 import type { SessionManager } from './session-manager.js';
 
+type McpSession = Awaited<ReturnType<typeof connectMcpCapabilities>>;
+
 export interface ResourceCoordinatorOptions {
   workspace: string;
   explicitConfigPath?: string;
@@ -73,7 +75,10 @@ export interface ResourceCoordinatorOptions {
  * `ConcurrencyModelAdapter` chain for a CLI/bridge process.
  */
 export class ResourceCoordinator {
-  readonly pluginRegistry = new PluginRegistry();
+  private plugins = new PluginRegistry();
+  get pluginRegistry(): PluginRegistry { return this.plugins; }
+  private readonly extensionRefs = new Map<PluginRegistry | McpSession, number>();
+  private readonly pendingDisposals = new Set<Promise<void>>();
   readonly defaultAdapter: OpenAIAdapter;
   readonly concurrencyAdapter: ConcurrencyModelAdapter;
   readonly attachmentStore: WorkspaceAttachmentStore;
@@ -83,7 +88,7 @@ export class ResourceCoordinator {
   activeLimitsConfig: ClawLimitsConfig;
   modelConfigs: Record<string, ModelConfig>;
   currentSkills: DiscoveredSkill[];
-  mcpSession?: Awaited<ReturnType<typeof connectMcpCapabilities>>;
+  mcpSession?: McpSession;
   mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }> = [];
   private readonly workspace: string;
   private readonly explicitConfigPath?: string;
@@ -194,9 +199,9 @@ export class ResourceCoordinator {
     Object.assign(this.config, this.activeLimitsConfig);
     this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
-    const nextMaxSteps = this.activeLimitsConfig.maxSteps ?? 0;
     for (const s of this.sessionManager.values()) {
-      s.runner.setMaxSteps(nextMaxSteps);
+      s.runner.setMaxSteps(limits.maxSteps ?? 0);
+      s.runner.setMaxStalledSteps(limits.maxStalledSteps);
       s.runtime.updateConfig({ limits: this.activeLimitsConfig.limits });
     }
   }
@@ -226,7 +231,19 @@ export class ResourceCoordinator {
   }
 
   async loadActivePlugins(cacheBust = false): Promise<void> {
-    await this.pluginRegistry.reset();
+    const next = new PluginRegistry();
+    try {
+      await this.populatePlugins(next, cacheBust);
+    } catch (error) {
+      await next.dispose();
+      throw error;
+    }
+    const previous = this.plugins;
+    this.plugins = next;
+    await this.disposeUnused(previous);
+  }
+
+  private async populatePlugins(registry: PluginRegistry, cacheBust: boolean): Promise<void> {
     const dirs = this.getPluginConfigDirs();
 
     if (this.discoveredEnv) {
@@ -237,7 +254,7 @@ export class ResourceCoordinator {
             schema: plug.configSchema,
             ...dirs,
           });
-          this.pluginRegistry.recordPluginState({
+          registry.recordPluginState({
             id: plug.id,
             name: plug.name,
             source: plug.source,
@@ -265,7 +282,7 @@ export class ResourceCoordinator {
             ...dirs,
           });
           if (cfgInfo.warnings.length) {
-            this.pluginRegistry.recordPluginState({
+            registry.recordPluginState({
               id: plug.id,
               name: plug.name,
               source: plug.source,
@@ -279,7 +296,7 @@ export class ResourceCoordinator {
               })),
             });
           }
-          await this.pluginRegistry.apply(mod, this.config, this.workspace, {
+          await registry.apply(mod, this.config, this.workspace, {
             id: plug.id,
             name: plug.name,
             source: plug.source,
@@ -297,7 +314,7 @@ export class ResourceCoordinator {
           });
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          this.pluginRegistry.recordPluginState({
+          registry.recordPluginState({
             id: plug.id,
             name: plug.name,
             source: plug.source,
@@ -333,7 +350,7 @@ export class ResourceCoordinator {
         schema: effectiveSchema,
         ...dirs,
       }).catch(() => undefined);
-      await this.pluginRegistry.apply(mod, this.config, this.workspace, {
+      await registry.apply(mod, this.config, this.workspace, {
         id: pluginId,
         name: (typeof mod !== 'function' && mod?.name) ? mod.name : spec,
         source,
@@ -361,7 +378,7 @@ export class ResourceCoordinator {
         schema: effectiveSchema,
         ...dirs,
       }).catch(() => undefined);
-      await this.pluginRegistry.apply(inlinePlugin, this.config, this.workspace, {
+      await registry.apply(inlinePlugin, this.config, this.workspace, {
         id: pluginId,
         source: 'inline',
         enabled: true,
@@ -375,7 +392,7 @@ export class ResourceCoordinator {
       });
     }
 
-    if (this.tuiOverride) this.pluginRegistry.tuiHost = this.tuiOverride;
+    if (this.tuiOverride) registry.tuiHost = this.tuiOverride;
   }
   async notifyActiveProfileToPlugins(): Promise<void> {
     const profile = this.discoveredEnv?.activeProfile;
@@ -415,13 +432,13 @@ export class ResourceCoordinator {
     }
   }
 
-  buildInitialGrants(capabilities: Capability[]): Array<{ name: string; delegable: true; deferred?: true }> {
+  private buildInitialGrants(capabilities: Capability[], plugins: PluginRegistry, mcp?: McpSession) {
     return capabilities.map(({ name, bundle }) => ({
       name,
       delegable: true as const,
       ...(bundle
-        && !this.mcpSession?.immediateNames.has(name)
-        && !this.pluginRegistry.immediateCapabilityNames.has(name)
+        && !mcp?.immediateNames.has(name)
+        && !plugins.immediateCapabilityNames.has(name)
         ? { deferred: true as const }
         : {}),
     }));
@@ -454,9 +471,6 @@ export class ResourceCoordinator {
   async connectActiveMcp(): Promise<void> {
     const seq = ++this.mcpConnectSeq;
     const prevSession = this.mcpSession;
-    this.mcpSession = undefined;
-    await prevSession?.close();
-    if (seq !== this.mcpConnectSeq) return;
     if (this.explicitConfigPath) {
       if (this.config.mcpServers && Object.keys(this.config.mcpServers).length) {
         const next = await connectMcpCapabilities(this.config.mcpServers, { workspace: this.workspace });
@@ -489,6 +503,10 @@ export class ResourceCoordinator {
     } else {
       this.mcpStatuses = [];
     }
+    if (prevSession) {
+      if (this.mcpSession === prevSession) this.mcpSession = undefined;
+      await this.disposeUnused(prevSession);
+    }
   }
 
   startDeferredMcp(): void {
@@ -498,9 +516,45 @@ export class ResourceCoordinator {
       .catch(() => { this.notifyResourcesChange(); });
   }
 
-  buildCapabilitiesList = (workspaceTracker: WorkspaceTrackerPort): Capability[] => {
+  // The registry and MCP connection rotate independently. Capture both before
+  // the first session-init await, including while a cold resume reads its ledger.
+  acquireExtensions() {
+    const pluginRegistry = this.plugins;
+    const mcp = this.mcpSession;
+    const held = new Set<PluginRegistry | McpSession>([pluginRegistry]);
+    if (mcp) held.add(mcp);
+    for (const ref of held) this.extensionRefs.set(ref, (this.extensionRefs.get(ref) ?? 0) + 1);
+    return {
+      pluginRegistry,
+      buildTools: (tracker: WorkspaceTrackerPort) => {
+        const capabilities = this.buildCapabilitiesList(tracker, pluginRegistry, mcp);
+        return { capabilities, initialGrants: this.buildInitialGrants(capabilities, pluginRegistry, mcp) };
+      },
+      release: () => {
+        for (const ref of held) {
+          const count = this.extensionRefs.get(ref)! - 1;
+          if (count) this.extensionRefs.set(ref, count);
+          else {
+            this.extensionRefs.delete(ref);
+            if (ref !== this.plugins && ref !== this.mcpSession) void this.disposeUnused(ref);
+          }
+        }
+        held.clear();
+      },
+    };
+  }
+
+  private disposeUnused(ref: PluginRegistry | McpSession): Promise<void> | undefined {
+    if (this.extensionRefs.has(ref)) return;
+    const pending = ('close' in ref ? ref.close() : ref.dispose()).catch(() => {});
+    this.pendingDisposals.add(pending);
+    void pending.then(() => this.pendingDisposals.delete(pending));
+    return pending;
+  }
+
+  private buildCapabilitiesList(workspaceTracker: WorkspaceTrackerPort, plugins: PluginRegistry, mcp?: McpSession): Capability[] {
     const snap = this.resolveEffectiveSnapshot();
-    const customSnapshotFactory = this.pluginRegistry.snapshotModes.get(snap);
+    const customSnapshotFactory = plugins.snapshotModes.get(snap);
     const snapshotAdapter = snap === 'noop'
       ? undefined
       : customSnapshotFactory
@@ -518,18 +572,18 @@ export class ResourceCoordinator {
         attachments: this.attachmentStore,
       }),
       ...createOrgCapabilities(snapshotAdapter, {
-        tracker: workspaceTracker as WorkspaceTracker,
+        tracker: workspaceTracker,
         commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
         attachments: this.attachmentStore,
       }),
       ...(enabledSkills.length ? [createSkillCapability(() => this.currentSkills)] : []),
-      ...(this.mcpSession?.capabilities ?? []),
-      ...this.pluginRegistry.capabilities,
+      ...(mcp?.capabilities ?? []),
+      ...plugins.capabilities,
     ];
     return baseCapabilities.some(c => Boolean(c.bundle))
       ? [...baseCapabilities, createDiscoveryCapability()]
       : baseCapabilities;
-  };
+  }
 
   getPromptSkillCatalog = (): Array<{ name: string; description: string }> =>
     this.currentSkills
@@ -802,6 +856,7 @@ export class ResourceCoordinator {
       for (const s of this.sessionManager.values()) {
         s.runner.setCompactConfig(this.config.compact);
         s.runner.setMaxSteps(this.activeLimitsConfig.maxSteps ?? 0);
+        s.runner.setMaxStalledSteps(this.activeLimitsConfig.maxStalledSteps);
         s.telemetry.setPrices(this.modelConfigs);
         s.runtime.updateConfig({
           defaultModel: this.config.defaultModel,
@@ -849,6 +904,8 @@ export class ResourceCoordinator {
   async shutdown(): Promise<void> {
     this.mcpConnectSeq++;
     await this.mcpConnectPromise?.catch(() => {});
+    for (const session of this.sessionManager.values()) session.releaseExtensions?.();
+    await Promise.all(this.pendingDisposals);
     await this.mcpSession?.close().catch(() => {});
     await this.pluginRegistry.dispose().catch(() => {});
   }

@@ -18,7 +18,7 @@ export interface DiscoveredPlugin {
   author?: string;
   homepage?: string;
   tags?: string[];
-  configSchema?: import('../host/index.js').PluginConfigSchema;
+  configSchema?: import('../shared/plugin-entry.js').PluginConfigSchema;
 }
 
 export interface DiscoveredMcpEntry {

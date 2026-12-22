@@ -39,7 +39,7 @@ export function buildTeamSummary(view: TeamSummaryView): string | undefined {
         .map(wid => clip(actors.get(wid)?.minion.name ?? wid, 20));
       parts.push(`waiting:${waitNames.join('+')}${other.waitingFor.size > 3 ? `+${other.waitingFor.size - 3}` : ''}`);
     }
-    if (minion.id !== root && (connected(minion.id, USER_CONTACT_ID) || minion.capabilities.some(g => g.name === 'org.complete'))) {
+    if (minion.id !== root && connected(minion.id, USER_CONTACT_ID)) {
       parts.push('user-contact');
     }
     if (connected(id, minion.id)) {

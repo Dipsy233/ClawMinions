@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { type RunView, rootId } from '@claw-view';
+import type { RunView } from '@claw-view';
 import { Icon } from './Icons';
-import { actorLabel } from '../lib/format';
+import { getAskerLabel } from '../lib/chatModel';
 import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode } from '../types/bridge';
 
@@ -117,15 +117,14 @@ export function TopBar({
       .catch(() => {});
   };
 
-  const rId = rootId(view);
-  const askerName = view.question ? actorLabel(view, view.question.actorId ?? rId) : '领队';
+  const askerName = getAskerLabel(view) || '领队';
 
   let statusCls = 'idle';
   let statusLabel = '待命';
 
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已交付' : '执行中';
+    statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已结束' : '执行中';
   } else if (tauriAvailable && (bridgePhase.kind === 'error' || bridgeError)) {
     statusCls = 'stop';
     statusLabel = '后台服务异常';
@@ -150,7 +149,7 @@ export function TopBar({
         break;
       case 'completed':
         statusCls = 'done';
-        statusLabel = '已交付';
+        statusLabel = '本轮已结束';
         break;
       case 'stopped':
         statusCls = 'stop';

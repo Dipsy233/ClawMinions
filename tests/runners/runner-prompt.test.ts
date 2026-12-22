@@ -20,6 +20,39 @@ test('system prompt requires explicit messaging and sleep, not prose-based compl
   assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
 });
 
+test('prompts distinguish using sleep from granting it to new members', () => {
+  const prompt = (delegable?: boolean) => {
+    const capabilities = [{ name: 'spawn', delegable: true }, { name: 'send', delegable: true }];
+    if (delegable !== undefined) capabilities.push({ name: 'sleep', delegable });
+    return buildSystemPrompt({
+      minion: { id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], capabilities },
+      workspace: '/workspace', capabilities: capabilities.map(grant => capability(grant.name)),
+    });
+  };
+  assert.doesNotMatch(prompt(), /\bsleep\b|Use wait/);
+  assert.match(prompt(false), /Use sleep to end/);
+  assert.doesNotMatch(prompt(false), /Grant sleep/);
+  assert.match(prompt(true), /Grant sleep explicitly/);
+});
+
+test('prompt does not equate local messaging, skill or deferred tool access with delegation', () => {
+  const prompt = (delegable: boolean) => buildSystemPrompt({
+    minion: {
+      id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], contacts: ['user'],
+      capabilities: ['spawn', 'skill', 'send', 'remote'].map(name => ({ name, delegable, deferred: name === 'remote' })),
+    },
+    workspace: '.', capabilities: ['spawn', 'skill', 'send'].map(capability),
+    availableSkills: [{ name: 'local', description: 'local skill' }],
+    deferredBundles: [{ bundle: 'remote', count: 1, tools: ['remote'] }],
+  });
+  assert.match(prompt(false), /User contact:/);
+  assert.doesNotMatch(prompt(false), /Share "user"|delegate skill|delegate "bundle:|activate_tools/);
+  assert.match(prompt(true), /Share "user" via contacts/);
+  assert.match(prompt(true), /delegate skill/);
+  assert.match(prompt(true), /delegate "bundle:/);
+  assert.doesNotMatch(prompt(true), / or connect,/);
+});
+
 test('sleep ends a wake after its tool result and skips later calls in the batch', async () => {
   let requests = 0;
   const calls: string[] = [];
@@ -38,7 +71,7 @@ test('sleep ends a wake after its tool result and skips later calls in the batch
         usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
       };
     },
-  });
+  }, { maxSteps: 2 });
   const context: RunnerContext = {
     minion: {
       id: 'm1', name: 'worker', instructions: 'Do work', model: 'test', status: 'running', history: [],
@@ -78,7 +111,7 @@ test('messages drained after a tool batch appear before the next model request',
       }
       return { message: { role: 'assistant', content: 'done' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
     },
-  });
+  }, { maxSteps: 2 });
   const ctx: RunnerContext = {
     ...{
       minion: {
@@ -92,16 +125,17 @@ test('messages drained after a tool batch appear before the next model request',
     drainMessages: () => {
       if (requests === 0 || drained) return [];
       drained = true;
-      return [{ id: 'msg-1', from: 'peer', content: 'new update', createdAt: Date.now() }];
+      return [{ id: 'msg-1', from: 'peer', to: 'm1', content: 'new update', timestamp: new Date().toISOString() }];
     },
   };
-  await runner.run(ctx);
+  const result = await runner.run(ctx);
+  assert.equal(result.yieldReason, 'max_steps');
   assert.equal(requests, 2);
   assert.ok(requestMessages[1]?.some(content => content.includes('[From: peer]\nnew update')),
     'message arriving after request #1 is included in request #2');
 });
 
 test('step context does not instruct natural-text acknowledgements or implicit yielding', () => {
-  const text = buildStepContext({ capabilities: [capability('send')], awaitedBy: () => ['peer'] }, { step: 9, maxSteps: 10 });
+  const text = buildStepContext({ capabilities: [capability('send')] });
   assert.equal(text, undefined);
 });

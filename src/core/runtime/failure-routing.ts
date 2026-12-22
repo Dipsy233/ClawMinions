@@ -1,18 +1,11 @@
 import { MAX_DELIVERY_ATTEMPTS, clip, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
+import { dependsOn } from './wait.js';
 import type { Message, RunnerErrorKind } from '../types/index.js';
 
 function summarizeFailureReason(error: string): string {
   const firstLine = error.split(/\r?\n/)[0]?.trim() ?? error.trim();
   return clip(firstLine, 160);
-}
-
-/** Clear cached L1/L2 deduplication alerts for a model once a wake on that model recovers. */
-export function clearFailureAlertsForModel(notifiedFailureKeys: Set<string>, model: string): void {
-  const token = `|${model}|`;
-  for (const key of notifiedFailureKeys) {
-    if (key.includes(token)) notifiedFailureKeys.delete(key);
-  }
 }
 
 /** Remove runner-injected [Runtime: ...] tails and dangling unmatched assistant toolCalls before an in-place retry. */
@@ -32,11 +25,14 @@ export function sanitizeHistoryForRetry(actor: Actor): void {
     }
     const anchor = i >= 0 ? history[i]! : undefined;
     if (anchor?.role === 'assistant' && anchor.toolCalls?.length) {
-      const complete = anchor.toolCalls.every(call => responded.has(call.id));
-      if (!complete) {
+      // A partially executed batch can already have performed side effects (e.g. send).
+      // Keep the matched calls and their results so a retry sees what actually happened.
+      const answered = anchor.toolCalls.filter(call => responded.has(call.id));
+      if (!answered.length) {
         history.length = i;
         continue;
       }
+      anchor.toolCalls = answered;
     }
     break;
   }
@@ -64,10 +60,6 @@ export function routeMinionFailure(
       ...(errorKind ? { errorKind } : {}),
     },
   });
-  if (id === rt.root) {
-    rt.stop(`runner error: ${error}`, errorKind ? { errorKind, model } : undefined);
-    return;
-  }
   const kept: Message[] = [];
   for (const message of handBack) {
     const attempts = (rt.deliveryAttempts.get(message.id) ?? 0) + 1;
@@ -77,44 +69,45 @@ export function routeMinionFailure(
   }
   if (kept.length) rt.mail.requeue(id, kept);
   actor.suspended = true;
+  if (id === rt.root) {
+    rt.stop(`runner error: ${error}`, errorKind ? { errorKind, model } : undefined);
+    return;
+  }
   if (rt.phase !== 'running' && rt.phase !== 'waiting') return;
 
   const alternativeModels = rt.validModels
     ? [...rt.validModels].filter(alias => alias !== model)
     : [];
   const managerId = rt.manager(actor);
+  const manager = rt.actors.get(managerId)!;
+  const notifyManager = (content: string): void => {
+    const targets = manager.waitingFor?.size && dependsOn(rt, manager, id)
+      ? `\nSuspended wait: ${[...manager.waitingFor].map(peer => rt.actors.get(peer)?.minion.name).join(', ')}. Completion progress is preserved.` : '';
+    rt.enqueue('system', managerId, content + targets, {
+      failureNotice: true, failedMemberId: id, failedWakeId: actor.wakeSequence, ...(targets ? { waitFailure: true } : {}),
+    });
+  };
   const queued = kept.length ? ` ${kept.length} unprocessed message(s) stay queued for it.` : '';
 
-  // L2: Global configuration fault (auth / quota). If there is no alternative model alias to fail over to,
-  // circuit-break the run directly for the user instead of flooding managers with N identical auth/quota mails.
+  // L2: retain the failure notice for recovery even if a single-model configuration must stop.
   if (errorKind === 'global_config') {
     if (alternativeModels.length === 0) {
+      notifyManager(`Member ${handle} paused due to a model configuration/quota issue on "${model}" (${summarizeFailureReason(error)}). No alternative model is configured.`);
       rt.stop(`model configuration error (${model}): ${clip(error, 300)}`, { errorKind: 'global_config', model });
       return;
     }
-    const dedupeKey = `${managerId}|${model}|global_config`;
-    if (rt.notifiedFailureKeys.has(dedupeKey)) return;
-    rt.notifiedFailureKeys.add(dedupeKey);
-    rt.enqueue(
-      'system',
-      managerId,
+    notifyManager(
       `Member ${handle} paused due to a model configuration/quota issue on "${model}" (${summarizeFailureReason(error)}). Switch its model with configure (available alternatives: ${alternativeModels.join(', ')}) or retire it.`,
     );
     return;
   }
 
-  // L1: Transient upstream/transport error. Deduplicate concurrent alerts for the same (manager, model)
-  // and strip raw HTTP/stack dumps so managers do not act as manual retry scripts.
+  // L1: keep a concise alert for each failed wake, even when several share a model.
   if (errorKind === 'transient_infra') {
-    const dedupeKey = `${managerId}|${model}|transient_infra`;
-    if (rt.notifiedFailureKeys.has(dedupeKey)) return;
-    rt.notifiedFailureKeys.add(dedupeKey);
     const modelHint = alternativeModels.length
       ? ` You can switch its model with configure (${alternativeModels.join(', ')}), message it to retry, or retire it.`
       : ' Message it to retry when ready, or retire it if no longer needed.';
-    rt.enqueue(
-      'system',
-      managerId,
+    notifyManager(
       `Member ${handle} paused after transient upstream failure on "${model}" (${summarizeFailureReason(error)}). Its history is kept.${queued}${modelHint}`,
     );
     return;
@@ -123,9 +116,7 @@ export function routeMinionFailure(
   // L3: Task-level blocker (or unclassified runner/custom error) — send concise, actionable alert to direct manager.
   const touched = rt.formatTouched(id);
   const touchedLine = touched ? `\nFiles touched: ${touched}` : '';
-  rt.enqueue(
-    'system',
-    managerId,
-    `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It sleeps until it receives a new message. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`,
+  notifyManager(
+    `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It remains suspended until retry or new mail. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`,
   );
 }

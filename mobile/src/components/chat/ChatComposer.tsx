@@ -1,6 +1,6 @@
 import { useRef, type CSSProperties, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
-import type { ReplyQuoteRef } from '@claw-web/lib/chatModel';
+import { getAskerLabel, type ReplyQuoteRef } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@claw-web/lib/format';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import {
@@ -116,7 +116,9 @@ export function ChatComposer({
         <div className="answer-box">
           <div className="answer-box-head">
             <span className="ask-strip-badge">等待回复</span>
-            <strong>{actorLabel(view, pendingQuestion.actorId ?? rootMemberId)} 正在等你确认</strong>
+            <strong>{pendingQuestion.actorIds && pendingQuestion.actorIds.length > 1
+              ? `同时回复：${getAskerLabel(view)}`
+              : `${actorLabel(view, pendingQuestion.actorId ?? rootMemberId)} 正在等你确认`}</strong>
           </div>
           <p className="answer-box-q">{pendingQuestion.text}</p>
           {choices.length > 0 && (

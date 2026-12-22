@@ -44,8 +44,7 @@ const feHash = computeInputsHash(repoRoot, [
   'mobile/package-lock.json',
   'src/shared/web',
   'src/shared/view',
-  'src/tui',
-  'desktop/src/lib',
+  'src/shared/ui-copy',
 ]);
 if (!forceBuild && isCacheHit(feStamp, feHash, [join(root, 'dist', 'index.html')])) {
   process.stdout.write('  [cache hit] mobile frontend (dist/) unchanged, skipped.\n');

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { AttachmentRef, JsonObject, ModelConfig, RuntimeEvent, RuntimeResult } from '../core/types/index.js';
 import { runShell } from '../capabilities/workspace/index.js';
@@ -13,10 +13,9 @@ import {
   type RecentRunSummary,
 } from '../config/index.js';
 import type { CliRuntimeBridge } from '../host/index.js';
-import type { UserSkinConfig } from '../tui/index.js';
 import { APP_VERSION, checkForUpdates } from '../shared/update.js';
 import { loadPrimeInstructions } from './prompt.js';
-import { loadHydratedState } from './resume.js';
+import { loadHydratedState, readEventsFromDisk } from './resume.js';
 import type { ResourceCoordinator } from './resource-coordinator.js';
 import type { SessionManager } from './session-manager.js';
 import type { DeferredSession, LiveSession } from './session-types.js';
@@ -26,8 +25,6 @@ export interface RuntimeBridgeControllerOptions {
   workspace: string;
   clawDirectory: string;
   useTui: boolean;
-  maxTokensOverride?: number;
-  cliSkinOverrides?: UserSkinConfig;
   resources: ResourceCoordinator;
   sessionManager: SessionManager;
   initialState?: Record<string, unknown>;
@@ -35,42 +32,10 @@ export interface RuntimeBridgeControllerOptions {
     hydrateFrom?: JsonObject,
     resumedFrom?: string,
     resumeTarget?: { directory: string; runId: string },
-    options?: { detached?: boolean },
   ) => Promise<LiveSession>;
 }
 
-/** Read and normalize persisted JSONL events from disk, assigning monotonic 1-based sequence numbers. */
-export async function readEventsFromDisk(
-  dir: string,
-  fallbackRunId: string,
-): Promise<{ events: Array<RuntimeEvent & { runId?: string; seq?: number }>; lastSeq: number }> {
-  const eventsFile = join(dir, 'events.jsonl');
-  if (!existsSync(eventsFile)) return { events: [], lastSeq: 0 };
-  const raw = await readFile(eventsFile, 'utf8').catch(() => '');
-  if (!raw) return { events: [], lastSeq: 0 };
-  const parsed: Array<RuntimeEvent & { runId?: string; seq?: number }> = [];
-  let nextSeq = 0;
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    try {
-      const item = JSON.parse(trimmed) as RuntimeEvent & { runId?: string; seq?: number };
-      if (item && typeof item === 'object' && typeof item.type === 'string') {
-        nextSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > nextSeq
-          ? item.seq
-          : nextSeq + 1;
-        parsed.push({
-          ...item,
-          runId: item.runId || fallbackRunId,
-          seq: nextSeq,
-        });
-      }
-    } catch {
-      /* ignore malformed trailing line */
-    }
-  }
-  return { events: parsed, lastSeq: nextSeq };
-}
+export { readEventsFromDisk } from './resume.js';
 
 /**
  * Owns interactive multi-session focus pointers, event fanout, turn lifecycle tracking,
@@ -87,10 +52,11 @@ export class RuntimeBridgeController {
   private readonly workspace: string;
   private readonly clawDirectory: string;
   private readonly useTui: boolean;
-  private readonly maxTokensOverride?: number;
   private readonly resources: ResourceCoordinator;
   private readonly sessionManager: SessionManager;
   private readonly initRunSession: RuntimeBridgeControllerOptions['initRunSession'];
+  private readonly hydrating = new Map<string, Promise<LiveSession>>();
+  private readonly trackedDrives = new WeakMap<Promise<RuntimeResult>, Promise<RuntimeResult>>();
 
   private readonly tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>();
   private readonly runEventListeners = new Set<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>();
@@ -111,7 +77,6 @@ export class RuntimeBridgeController {
     this.workspace = options.workspace;
     this.clawDirectory = options.clawDirectory;
     this.useTui = options.useTui;
-    this.maxTokensOverride = options.maxTokensOverride;
     this.resources = options.resources;
     this.sessionManager = options.sessionManager;
     this.initRunSession = options.initRunSession;
@@ -119,7 +84,7 @@ export class RuntimeBridgeController {
 
     this.syncBridgeModels(this.resources.modelConfigs);
     this.resources.onModelsChange(models => this.syncBridgeModels(models));
-    this.bridge = this.createBridge(options.cliSkinOverrides);
+    this.bridge = this.createBridge();
   }
 
   getFocusedStateDir(): string {
@@ -192,14 +157,17 @@ export class RuntimeBridgeController {
   };
 
   trackTurn(session: LiveSession, turnPromise: Promise<RuntimeResult>): Promise<RuntimeResult> {
+    // A member retry can join an already tracked team drive.
+    const existing = this.trackedDrives.get(turnPromise);
+    if (existing) return existing;
+    const wasRunning = session.running;
     session.running = true;
     this.sessionManager.touch(session.runId);
-    this.notifyActiveRuns();
     const tracked = turnPromise.then(
       async res => {
+        if (session.activeTurn !== tracked) return res;
         session.latestResult = res;
         session.finalStatus = res.status;
-        session.running = false;
         if (session === this.activeSession) this.finalStatus = res.status;
         try {
           const summary = await session.telemetry.finish();
@@ -208,25 +176,40 @@ export class RuntimeBridgeController {
               runId: session.runId,
               directory: session.stateDirectory,
               state: session.latestPersistedState,
-              totalTokens: summary.usage.totalTokens,
+              totalTokens: summary.cumulativeUsage?.totalTokens ?? summary.usage.totalTokens,
             })).catch(() => {});
           }
-        } catch { /* ignore telemetry finish errors during teardown */ }
-        this.sessionManager.evictWarmSessions(this.activeSession ? new Set([this.activeSession.runId]) : undefined);
-        this.notifyActiveRuns();
+        } catch (error) {
+          // The ledger itself is unavailable: notify live subscribers without trying to append to it.
+          const event = {
+            type: 'runtime.persistence_error', ephemeral: true, runId: session.runId,
+            timestamp: new Date().toISOString(), data: { error: error instanceof Error ? error.message : String(error) },
+          };
+          this.emitAnyRunEvent(event);
+          if (session === this.activeSession) this.emitUiEvent(event);
+          throw error;
+        }
         return res;
       },
       err => {
-        session.running = false;
+        if (session.activeTurn !== tracked) throw err;
         session.finalStatus = 'stopped';
         if (session === this.activeSession) this.finalStatus = 'stopped';
-        this.notifyActiveRuns();
         throw err;
       },
     ).finally(() => {
-      if (session.activeTurn === tracked) session.activeTurn = undefined;
+      if (session.activeTurn !== tracked) return;
+      session.running = false;
+      session.settling = false;
+      session.activeTurn = undefined;
+      this.sessionManager.evictWarmSessions(this.activeSession ? new Set([this.activeSession.runId]) : undefined);
+      this.notifyActiveRuns();
     });
+    this.trackedDrives.set(turnPromise, tracked);
     session.activeTurn = tracked;
+    // ACK-only clients need not observe completion; clients awaiting it still see rejection.
+    void tracked.catch(() => {});
+    if (!wasRunning) this.notifyActiveRuns();
     return tracked;
   }
 
@@ -242,80 +225,86 @@ export class RuntimeBridgeController {
     }
   }
 
-  private preflightModelCheck(detached: boolean): boolean {
-    if (this.resources.hasCustomModelAdapter) return true;
+  private preflightModelCheck(detached: boolean): void {
+    if (this.resources.hasCustomModelAdapter) return;
     const problems = this.resources.defaultAdapter.preflight();
-    if (!problems.length) return true;
-    if (detached) {
-      throw new Error(`Model configuration check failed: ${problems.join('; ')}`);
-    }
-    this.emitUiEvent({
+    if (!problems.length) return;
+    const error = `Model configuration check failed: ${problems.join('; ')}`;
+    if (!detached) this.emitUiEvent({
       type: 'model.error',
       timestamp: new Date().toISOString(),
-      data: { error: `Model configuration check failed: ${problems.join('; ')}`, kind: 'auth' },
+      data: { error, kind: 'auth' },
     });
-    return false;
+    throw new Error(error);
   }
 
-  private async ensureHydratedActiveSession(): Promise<LiveSession | undefined> {
-    if (this.activeSession) return this.activeSession;
-    if (!this.deferredSession) return undefined;
-    const target = this.deferredSession;
-    const hydrated = await this.initRunSession(
-      target.state,
-      target.runId,
-      { directory: target.directory, runId: target.runId },
-    );
-    hydrated.pendingHydratedWaiting = target.state.status === 'waiting';
-    return hydrated;
-  }
-
-  private async ensureHydratedSessionByRunId(targetRunId: string, detached = true): Promise<LiveSession> {
-    const existing = this.sessionManager.find(targetRunId);
-    if (existing) return existing;
-    const loaded = await loadHydratedState(targetRunId, this.workspace);
-    const existingById = this.sessionManager.find(loaded.fromRunId);
-    if (existingById) return existingById;
-    const hydrated = await this.initRunSession(
-      loaded.state,
-      loaded.fromRunId,
-      { directory: loaded.directory, runId: loaded.fromRunId },
-      { detached },
-    );
-    hydrated.pendingHydratedWaiting = loaded.state.status === 'waiting';
-    return hydrated;
+  /** Run IDs, directory aliases and deferred focus must share one runtime and one ledger writer. */
+  private async withSession<T>(
+    targetRunId: string | undefined,
+    detached: boolean,
+    action: string,
+    submit: (session: LiveSession) => Promise<T>,
+  ): Promise<T> {
+    const focused = this.activeSession;
+    const deferred = this.deferredSession;
+    const target = targetRunId || deferred?.runId;
+    let session = target ? this.sessionManager.find(target) : focused;
+    if (!session) {
+      if (!target) throw new Error(`No active session to ${action}.`);
+      const { state, directory, fromRunId: runId } = await loadHydratedState(targetRunId || deferred!.directory, this.workspace);
+      session = this.sessionManager.find(runId);
+      if (!session) {
+        let pending = this.hydrating.get(runId);
+        if (!pending) {
+          pending = this.initRunSession(state, runId, { directory, runId });
+          this.hydrating.set(runId, pending);
+        }
+        try {
+          session = await pending;
+          if (!this.sessionManager.has(runId)) this.handleSessionCreated(session, true);
+        } finally {
+          this.hydrating.delete(runId);
+        }
+      }
+    }
+    if (!detached && this.activeSession === focused && this.deferredSession === deferred) {
+      this.syncFocusedPointers(session);
+    }
+    return this.sessionManager.withReservation(session, async () => {
+      // Event callbacks can submit the next turn before the previous state/ledger is durable.
+      if (session.settling && session.activeTurn) await session.activeTurn;
+      return submit(session);
+    });
   }
 
   private async launchFreshGoal(
     goalText: string,
     options?: { detached?: boolean; attachments?: AttachmentRef[] },
-  ): Promise<string | undefined> {
+  ): Promise<{ runId: string; completion: Promise<RuntimeResult> }> {
     const detached = options?.detached === true;
-    if (!this.preflightModelCheck(detached)) return undefined;
-    const session = !detached && this.activeSession && this.activeSession.runtime.list().length === 0
-      ? this.activeSession
-      : await this.initRunSession(undefined, undefined, undefined, { detached });
-    const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
-    const initialGrants = this.resources.buildInitialGrants(session.capabilities);
-    const effectiveGoal = goalText.trim() || (options?.attachments?.length ? '[Attached image]' : '');
-    await session.runtime.start({
-      name: 'orchestrator',
-      instructions,
-      model: this.resources.config.defaultModel,
-      capabilities: initialGrants,
-      initialMessage: effectiveGoal,
-    }, options?.attachments?.length ? { attachments: options.attachments } : undefined);
-    void this.trackTurn(session, session.runtime.run()).catch(() => {});
-    return session.runId;
+    this.preflightModelCheck(detached);
+    const session = await this.initRunSession();
+    this.handleSessionCreated(session, detached);
+    return this.sessionManager.withReservation(session, async () => {
+      const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
+      const effectiveGoal = goalText.trim() || (options?.attachments?.length ? '[Attached image]' : '');
+      await session.runtime.start({
+        name: 'orchestrator',
+        instructions,
+        model: this.resources.config.defaultModel,
+        capabilities: session.initialGrants,
+        initialMessage: effectiveGoal,
+      }, options?.attachments?.length ? { attachments: options.attachments } : undefined);
+      return { runId: session.runId, completion: this.trackTurn(session, session.runtime.run()) };
+    });
   }
 
-  private createBridge(cliSkinOverrides?: UserSkinConfig): CliRuntimeBridge {
+  private createBridge(): CliRuntimeBridge {
     const self = this;
     return {
       workspace: this.workspace,
       get runDir() { return self.getFocusedStateDir(); },
       models: this.bridgeModels,
-      ...(cliSkinOverrides ? { cliSkinOverrides } : {}),
       ...(this.resources.config.ui ? { uiConfig: this.resources.config.ui } : {}),
       runCommand: (command, opts) => runShell(
         command,
@@ -397,7 +386,7 @@ export class RuntimeBridgeController {
         if (sinceSeq + 1 < firstBufferedSeq) return undefined;
         return live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
       },
-      startGoal: async (nextGoal, options) => this.launchFreshGoal(nextGoal, options),
+      startGoal: async (nextGoal, options) => (await this.launchFreshGoal(nextGoal, options)).runId,
       startNewSession: async (nextGoal, options) => {
         this.syncFocusedPointers(undefined, undefined);
         if (nextGoal?.trim() || options?.attachments?.length) {
@@ -431,7 +420,7 @@ export class RuntimeBridgeController {
       },
       flushSession: async runIdOrDir => {
         const live = this.sessionManager.find(runIdOrDir);
-        if (live) await live.telemetry.flush?.().catch(() => {});
+        if (live) await live.telemetry.flush();
       },
       switchSessionToRun: async runIdOrDir => {
         const live = this.sessionManager.find(runIdOrDir);
@@ -497,12 +486,12 @@ export class RuntimeBridgeController {
         let targetRunDir: string;
         if (explicitRunId) {
           const live = this.sessionManager.find(explicitRunId);
-          if (live) await live.telemetry.flush?.().catch(() => {});
+          if (live) await live.telemetry.flush();
           targetRunDir = live
             ? live.stateDirectory
             : await resolveRunDirectory(explicitRunId, this.workspace);
         } else {
-          if (this.activeSession) await this.activeSession.telemetry.flush?.().catch(() => {});
+          if (this.activeSession) await this.activeSession.telemetry.flush();
           const focusedDir = this.getFocusedStateDir();
           targetRunDir = existsSync(join(focusedDir, 'events.jsonl'))
             ? focusedDir
@@ -515,7 +504,7 @@ export class RuntimeBridgeController {
       },
       exportRunArchive: async (targetRunId, directory): Promise<ClawRunArchiveV1> => {
         const live = this.sessionManager.find(targetRunId);
-        if (live) await live.telemetry.flush?.().catch(() => {});
+        if (live) await live.telemetry.flush();
         return exportRunArchive({
           workspace: this.workspace,
           runId: live?.runId ?? targetRunId,
@@ -548,28 +537,22 @@ export class RuntimeBridgeController {
       },
       readAttachment: idOrUri => this.resources.attachmentStore.readBytes(idOrUri),
       replyQuestion: async (answer, targetRunId, attachments) => {
-        const session = targetRunId
-          ? await this.ensureHydratedSessionByRunId(targetRunId, true)
-          : await this.ensureHydratedActiveSession();
-        if (!session) return;
-        const effectiveAnswer = answer.trim() ? answer : (attachments?.length ? '[Attached image]' : answer);
-        if (session.pendingHydratedWaiting) {
-          session.pendingHydratedWaiting = false;
+        const { completion } = await this.bridge.submitAnswer!(answer, targetRunId, attachments);
+        await completion;
+      },
+      submitAnswer: (answer, targetRunId, attachments) => this.withSession(
+        targetRunId, Boolean(targetRunId), 'answer a question', async session => {
+          this.preflightModelCheck(Boolean(targetRunId));
           if (this.resources.activeLimitsConfig.limits) {
             session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
           }
-          await this.trackTurn(session, session.runtime.continueRun(effectiveAnswer, {
-            ...(this.maxTokensOverride === undefined ? {} : { maxTokens: this.maxTokensOverride }),
-            ...(this.resources.activeLimitsConfig.limits?.maxTurns !== undefined
-              ? { maxTurns: this.resources.activeLimitsConfig.limits.maxTurns }
-              : {}),
-            resumedFrom: session.resumedFromRunId,
-            ...(attachments?.length ? { attachments } : {}),
-          }));
-          return;
-        }
-        await this.trackTurn(session, session.runtime.resume(effectiveAnswer, attachments));
-      },
+          const { completion } = await session.runtime.beginResume(
+            answer, attachments, session.pendingHydratedWaiting ? session.resumedFromRunId : undefined,
+          );
+          session.pendingHydratedWaiting = false;
+          return { runId: session.runId, completion: this.trackTurn(session, completion) };
+        },
+      ),
       continueRun: async (followUp, overrides) => {
         const { runId, completion } = await this.bridge.submitContinuation!(followUp, overrides);
         await completion;
@@ -579,27 +562,27 @@ export class RuntimeBridgeController {
         const targeted = overrides?.targetId !== undefined || overrides?.targetIds !== undefined;
         const explicitRunId = overrides?.runId?.trim();
         const detached = overrides?.detached ?? Boolean(explicitRunId);
-        const session = explicitRunId
-          ? await this.ensureHydratedSessionByRunId(explicitRunId, detached)
-          : await this.ensureHydratedActiveSession();
-        if (!session) {
+        if (!explicitRunId && !this.activeSession && !this.deferredSession) {
           if (targeted) throw new Error('Cannot target a minion before a run has started');
-          return { runId: await this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments }) };
+          return this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments });
         }
-        if (session.running && overrides?.targetIds !== undefined) {
-          throw new Error('Run is already active; send a live note instead of continuing it');
-        }
-        if (!this.preflightModelCheck(detached || targeted)) return { runId: session.runId };
-        const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
-        if (this.resources.activeLimitsConfig.limits) {
-          session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
-        }
-        const { completion } = await session.runtime.beginContinuation(followUp, {
-          ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
-          ...runtimeOverrides,
-          onlyTarget: runtimeOverrides.onlyTarget ?? targeted,
+        return this.withSession(explicitRunId, detached, 'continue a run', async session => {
+          if (session.running && targeted) {
+            throw new Error('Run is already active; send a live note instead of continuing it');
+          }
+          this.preflightModelCheck(detached || targeted);
+          const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
+          if (this.resources.activeLimitsConfig.limits) {
+            session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
+          }
+          const { completion } = await session.runtime.beginContinuation(followUp, {
+            ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
+            ...runtimeOverrides,
+            onlyTarget: runtimeOverrides.onlyTarget ?? targeted,
+          });
+          session.pendingHydratedWaiting = false;
+          return { runId: session.runId, completion: this.trackTurn(session, completion) };
         });
-        return { runId: session.runId, completion: this.trackTurn(session, completion) };
       },
       sendFromUser: (content, recipients, targetRunId, attachments) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;
@@ -627,59 +610,31 @@ export class RuntimeBridgeController {
       },
       retryMinion: async (targetId, targetRunId) => {
         const explicitRunId = targetRunId?.trim();
-        const session = explicitRunId
-          ? await this.ensureHydratedSessionByRunId(explicitRunId, true)
-          : await this.ensureHydratedActiveSession();
-        if (!session) {
-          throw new Error(explicitRunId
-            ? `Run "${explicitRunId}" not found.`
-            : 'No active session to retry minion.');
-        }
-        if (!this.preflightModelCheck(true)) {
-          return { ok: false, minionId: targetId, runId: session.runId };
-        }
-        if (this.resources.activeLimitsConfig.limits) {
-          session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
-        }
-        const resolvedMinionId = session.runtime.list().find(
-          m => m.id === targetId || m.name === targetId,
-        )?.id ?? targetId;
-        const turn = session.runtime.retryMinion(targetId);
-        void this.trackTurn(session, turn).catch(() => {});
-        return { ok: true, minionId: resolvedMinionId, runId: session.runId };
+        return this.withSession(explicitRunId, Boolean(explicitRunId), 'retry minion', async session => {
+          this.preflightModelCheck(true);
+          if (this.resources.activeLimitsConfig.limits) {
+            session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
+          }
+          const { minionId, completion } = await session.runtime.beginRetryMinion(targetId);
+          this.trackTurn(session, completion);
+          return { ok: true, minionId, runId: session.runId };
+        });
       },
       compactMinion: async (targetId, options) => {
         const explicitRunId = options?.runId?.trim();
-        const session = explicitRunId
-          ? await this.ensureHydratedSessionByRunId(explicitRunId, true)
-          : await this.ensureHydratedActiveSession();
-        if (!session) {
-          throw new Error(explicitRunId
-            ? `Run "${explicitRunId}" not found.`
-            : 'No active session to compact minion.');
-        }
-        const rawTarget = targetId?.trim();
-        const fallbackResponder = typeof session.latestPersistedState?.lastUserResponder === 'string'
-          ? session.latestPersistedState.lastUserResponder
-          : undefined;
-        const resolvedTarget = rawTarget || fallbackResponder || session.runtime.rootId;
-        if (!resolvedTarget) {
-          throw new Error('Session has not started yet.');
-        }
-        if (this.resources.activeLimitsConfig.limits) {
-          session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
-        }
-        const compactRes = await session.runtime.compactMinion(resolvedTarget, { resumeAfter: false });
-        if (options?.resumeAfter && !compactRes.queued) {
-          try {
-            const turn = session.runtime.retryMinion(compactRes.minionId);
-            void this.trackTurn(session, turn).catch(() => {});
-            return { ...compactRes, resumed: true };
-          } catch {
-            return compactRes;
+        return this.withSession(explicitRunId, Boolean(explicitRunId), 'compact minion', async session => {
+          const rawTarget = targetId?.trim();
+          const resolvedTarget = rawTarget || session.runtime.rootId;
+          if (!resolvedTarget) {
+            throw new Error('Session has not started yet.');
           }
-        }
-        return compactRes;
+          if (this.resources.activeLimitsConfig.limits) {
+            session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
+          }
+          const compactRes = await session.runtime.compactMinion(resolvedTarget, { resumeAfter: options?.resumeAfter });
+          if (compactRes.resumed) this.trackTurn(session, session.runtime.run());
+          return compactRes;
+        });
       },
     };
   }

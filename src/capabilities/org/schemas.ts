@@ -78,7 +78,7 @@ export const configurePatchProperties = {
 };
 export const stepBackSchema = {
   type: 'boolean',
-  description: 'Sleep immediately after launch.',
+  description: 'Yield immediately after launch without signaling normal sleep to waiters.',
 };
 export const spawnProperties = {
   ...specProperties,

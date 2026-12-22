@@ -285,13 +285,18 @@ export function useChatActions(opts: UseChatActionsOptions) {
     async (targetId: string) => {
       try {
         bridgeSession.current.assertReady();
+        if (!viewRef.current.members[targetId]?.retryable) {
+          showToast('该成员当前不可原地重试', true);
+          return;
+        }
         setTaskError('');
         const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
         const res = await transport.retryMinion(targetId, targetRunId, {
           sessionKey: activeSessionKeyRef.current || undefined,
           workspaceKey: activeWorkspaceKeyRef.current || undefined,
         });
-        showToast(`已原地重试 ${actorLabel(viewRef.current, res.minionId || targetId)}`);
+        if (!res.ok) throw new Error('原地重试请求未被受理');
+        showToast(`已受理 ${actorLabel(viewRef.current, res.minionId || targetId)} 的原地重试请求`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), true);
       }
@@ -554,8 +559,10 @@ export function useChatActions(opts: UseChatActionsOptions) {
               });
               target = found ?? arg.replace(/^@/, '').trim();
             } else {
-              const failedId = v.order.find((id) => v.members[id]?.status === 'failed');
-              target = failedId ?? resolveCurrentCompactTarget();
+              const eligible = v.order.filter((id) => v.members[id]?.retryable);
+              const focused = resolveCurrentCompactTarget();
+              target = eligible.find((id) => v.members[id]?.status === 'failed')
+                ?? eligible.find((id) => id === focused) ?? eligible[0];
             }
             if (!target) {
               showToast('当前会话尚无可原地重试的成员', true);

@@ -20,7 +20,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 - `src/shared/` **禁止**导入 `src/tui/`、`src/cli/`、`src/adapters/`、`src/capabilities/`；`src/shared/view/` 100% 零跨层外部导入（`jsonc.ts` 仅对 `core/types` 做纯类型导入，无运行时副作用）。
 - `src/shared/view/` 禁止出现终端转义码、DOM、`process.stdout` 或任何渲染逻辑。
 - `src/shared/web/` 只放纯前端模块；平台能力通过调用方注入的 props/transport 提供，不导入 Tauri 或 Capacitor API。
-- `desktop/` 与 `mobile/` 可从 `@claw-web` 导入 Markdown/GFM、图标、头像、房间投影、交付证据、模型草稿、偏好格式化、图片缩放和错误边界等共用模块。
+- `desktop/` 与 `mobile/` 可从 `@claw-web` 导入 Markdown/GFM、图标、头像、房间投影、模型配置草稿、偏好格式化、图片缩放和错误边界等共用模块。
 
 ---
 
@@ -44,15 +44,16 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`view/reduce-lifecycle.ts`](../../src/shared/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约；显式 `minion.sleep` 仅表现为正常 wake 结束，`minion.wake.end` 保留非正常结束原因，不据普通 assistant 文本推断成员完成 |
 | [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步；assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
 | [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新 |
-| [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 组织拓扑、等待链与用户联系事件归约 |
-| [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 区分 DFS 当前路径和已完成节点，汇聚 DAG 不算环，TUI 仅重导出共享实现 |
+| [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 邮箱、联系人及授权事件归约；`mailbox.drain` 在忙时更新待处理数，不会开启新 wake |
+| [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 保留深度优先顺序，按 `all` / `any` 传播可达出口，仅剩封闭等待环时 `hasCycle` 为真（汇聚 DAG、有出口的 `any` 环不告警），TUI 仅重导出共享实现 |
 | [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
 | [`view/state.ts`](../../src/shared/view/state.ts) | `state.json` 水合（跨进程 `resume`/`watch` 复用） |
 | `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
 | `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx`、`Mentions.tsx` | Desktop/Mobile 共用的安全 GFM、图标、头像与身份胶囊（迷你头像 + 成员色姓名，`@提及` 经 `IdentityScope` 渲染） |
-| `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目）、文案派生、头像偏好与成员身份/`@` 别名分词 |
+| `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目；成员私有模型文本仅在本人房间的跟踪视图显示）、文案派生、头像偏好与成员身份/`@` 别名分词 |
 | `web/lib/modelDraft.ts`、`mobileModelDraft.ts` | 模型配置文档与移动端编辑草稿的纯转换 |
-| `web/components/DeliveryEvidence.tsx`、`ErrorBoundary.tsx` | 共用交付证据卡和渲染错误边界 |
+| `web/components/ErrorBoundary.tsx` | 共用渲染错误边界 |
+| `ui-copy/words.ts` | 共享前端词包；只服务展示，Web 不反向依赖 TUI |
 | `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |
 
 ---
@@ -65,6 +66,12 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | `src/tui/` | 通过 `../shared/view/index.js` 导入视图层；`src/tui/index.ts` 保留同名 re-export 以兼容既有 SDK 消费者 |
 | `desktop/` / `mobile/` | `@claw-view` 指向 `src/shared/view/index.ts`；`@claw-web` 指向 `src/shared/web/` |
 | `src/shared/web/` | React 与 Web API 依赖由根开发依赖提供，Desktop/Mobile 构建均从源码打包；不生成独立运行时包 |
+
+**事件与快照合并规则**：
+
+- `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时只能按来源、文本和出现次数兼容。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
+- `Member.waitState` 仅投影当前有效等待。`waitReported` 是 `waitTargets` 减 `waitingFor` 的已结算集合，不是发过信的人；`wait.failed` 有剩余活边时继续等待，`suspended` 的故障恢复边不阻塞管理者。`runtime.deadlock` 的 `unresolved` 与 `no_delivery` 分别表示工作未决和未向用户发信。
+- `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
 
 **验证边界是否被破坏**：
 

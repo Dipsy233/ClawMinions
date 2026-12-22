@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileTelemetry, type RunMetaFile } from '../../src/adapters/telemetry/index.js';
+import { analyzeRun } from '../../src/cli/trace.js';
 import { formatAcceptanceGate } from '../../src/runners/llm-loop/prompt.js';
 
 test('FileTelemetry writes compact state.json, atomic meta.json, and flushes buffered JSONL events cleanly', async t => {
@@ -115,12 +116,90 @@ test('FileTelemetry tracks peakActiveMinions independently from peakInflightRequ
   assert.equal(lines.length, 11);
 });
 
+test('FileTelemetry remembers failed background appends at every write barrier and preserves the previous summary', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-telemetry-append-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const telemetry = new FileTelemetry(dir);
+  telemetry.emit({ type: 'runtime.start' });
+  const previous = await telemetry.finish();
+  const path = join(dir, 'events.jsonl');
+  await rm(path);
+  await mkdir(path);
+  telemetry.emit({ type: 'runtime.complete' });
+  await Promise.resolve(); // Let the scheduled microtask take the buffered lines first.
+  await assert.rejects(telemetry.flush(), /EISDIR|EPERM|EACCES/);
+  await rm(path, { recursive: true });
+  telemetry.emit({ type: 'runtime.resume' });
+  await assert.rejects(telemetry.persistStateAsync({ status: 'running' }), /EISDIR|EPERM|EACCES/);
+  await assert.rejects(telemetry.finish(), /EISDIR|EPERM|EACCES/);
+  assert.deepEqual(JSON.parse(await readFile(join(dir, 'summary.json'), 'utf8')), previous);
+});
+
+test('FileTelemetry does not conceal a failed first append or queued state write at finish', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-telemetry-write-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const events = new FileTelemetry(dir);
+  await mkdir(join(dir, 'events.jsonl'));
+  assert.throws(() => events.emit({ type: 'runtime.start' }), /EISDIR|EPERM|EACCES/);
+  await assert.rejects(events.finish(), /EISDIR|EPERM|EACCES/);
+  const state = new FileTelemetry(dir);
+  await mkdir(join(dir, 'state.json'));
+  await assert.rejects(state.persistStateAsync({ status: 'stopped' }), /EISDIR|EPERM|EACCES/);
+  await assert.rejects(state.flush(), /EISDIR|EPERM|EACCES/);
+  await assert.rejects(state.finish(), /EISDIR|EPERM|EACCES/);
+});
+
+test('ledger and trace use the current lifecycle, not a previous completion or a member event', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-telemetry-phase-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const telemetry = new FileTelemetry(dir);
+  const check = async (type: string, status: string) => {
+    telemetry.emit({ type });
+    assert.equal((await telemetry.finish()).completed, status === 'completed', type);
+    assert.equal((await analyzeRun(dir)).status, status, type);
+  };
+  await check('runtime.complete', 'completed');
+  await check('runtime.start', 'running');
+  await check('task.completed', 'running');
+  await check('runtime.completed', 'running');
+  await check('user.question', 'waiting');
+  await check('user.resume', 'running');
+  await check('runtime.complete', 'completed');
+  await check('minion.wake.end', 'completed');
+  await check('runtime.resume', 'running');
+  await check('runtime.stop', 'stopped');
+  await check('runtime.complete', 'completed');
+  await check('runtime.persistence_error', 'stopped');
+});
+
+test('cold continuation preserves priorUsage exactly once across ledgers and metadata', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-telemetry-prior-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const priorUsage = { inputTokens: 90, outputTokens: 10, totalTokens: 100 };
+  const usage = { inputTokens: 9, outputTokens: 1, totalTokens: 10 };
+  const first = new FileTelemetry(dir, {}, undefined, { priorUsage });
+  first.emit({ type: 'model.complete', minionId: 'a', usage });
+  first.emit({ type: 'runtime.complete' });
+  const next = new FileTelemetry(dir, {}, undefined, { seedSummary: await first.finish() });
+  assert.equal(next.summary().completed, false);
+  next.emit({ type: 'runtime.start' });
+  next.emit({ type: 'model.retry', minionId: 'a', usage });
+  next.emit({ type: 'model.error', minionId: 'a', usage });
+  next.emit({ type: 'runtime.stop' });
+  await next.persistStateAsync({ status: 'stopped', usage });
+  const summary = await next.finish();
+  assert.equal(summary.usage.totalTokens, 20);
+  assert.equal(summary.cumulativeUsage?.totalTokens, 120);
+  assert.equal((await analyzeRun(dir)).totals.totalTokens, 20);
+  assert.equal(JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8')).totalTokens, 120);
+});
+
 test('formatAcceptanceGate describes final delivery without exposing deprecated org.complete tool name', () => {
   const formatted = formatAcceptanceGate({
     requiredFiles: ['dist/app.js'],
     command: 'npm test',
   });
   assert.ok(formatted);
-  assert.match(formatted, /run and verify before final delivery/);
+  assert.match(formatted, /run and verify before finishing/);
   assert.doesNotMatch(formatted, /org\.complete/);
 });

@@ -35,3 +35,27 @@ test('wait describes normal wake completion, not assistant reply collection', ()
   assert.match(wait.description, /normally finish a wake/);
   assert.doesNotMatch(wait.description, /reply/i);
 });
+
+test('restore rejects empty paths and retired targets before touching files and preserves path spelling', async () => {
+  const restores: Array<string[] | undefined> = [];
+  let resets = 0;
+  const restore = createOrgCapabilities({
+    capture: async () => 's', diff: async () => '',
+    restore: async (_id, _signal, paths) => { restores.push(paths); },
+  }).find(c => c.name === 'restore')!;
+  const runtime = {
+    get: (id: string) => ({ id, parentId: 'root', status: id === 'gone' ? 'retired' : 'running' }),
+    resetHistory: () => { resets++; },
+  } as unknown as RuntimePort;
+  const context: CapabilityContext = {
+    minionId: 'root', workspace: '.', signal: new AbortController().signal, emit: () => {}, runtime,
+  };
+  const args = { snapshotId: 's', lesson: 'retry' };
+  await assert.rejects(restore.execute({ ...args, paths: [] }, context), /nonempty/);
+  await assert.rejects(restore.execute({ ...args, targetId: 'gone' }, context), /retired/);
+  assert.deepEqual(restores, []);
+  assert.equal(resets, 0);
+  await restore.execute({ ...args, paths: [' leading-space.txt'] }, context);
+  assert.deepEqual(restores, [[' leading-space.txt']]);
+  assert.equal(resets, 1);
+});

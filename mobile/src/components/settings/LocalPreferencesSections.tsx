@@ -263,7 +263,7 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
           />
           <SwitchRow
             title="消息提示与震动反馈"
-            description="团队等待你回复或交付完成时轻震提醒"
+            description="团队等待你回复或本轮结束时轻震提醒"
             checked={settings.hapticAlerts}
             onChange={next => {
               onUpdate({ hapticAlerts: next });

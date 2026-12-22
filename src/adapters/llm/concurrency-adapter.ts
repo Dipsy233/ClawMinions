@@ -2,6 +2,9 @@ import type { ModelAdapter, ModelRequest, ModelResponse } from '../../core/types
 import { RequestConcurrencyQueue } from './request-queue.js';
 import { sleep } from './transport.js';
 
+/** Nested queue owners defer the pre-dispatch hook to the innermost slot. */
+export const handlesDispatch = Symbol('handlesDispatch');
+
 const DEFAULT_COOLDOWN_MAX_MS = 30_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 1_500;
 
@@ -80,6 +83,7 @@ export interface ConcurrencyModelAdapterOptions {
  * and per-provider 429 cooldown gating across any inner adapter (built-in or plugin-provided).
  */
 export class ConcurrencyModelAdapter implements ModelAdapter {
+  readonly [handlesDispatch] = true;
   private inner: ModelAdapter;
   private readonly queue: RequestConcurrencyQueue;
   private readonly cooldown: ProviderCooldownGate;
@@ -159,7 +163,14 @@ export class ConcurrencyModelAdapter implements ModelAdapter {
 
     try {
       if (wasQueued) request.onAcquired?.();
-      return await this.inner.complete(innerRequest);
+      request.signal?.throwIfAborted();
+      const inner = this.inner;
+      if (!(handlesDispatch in inner) && request.beforeDispatch) {
+        request.beforeDispatch();
+        request.signal?.throwIfAborted();
+        delete innerRequest.beforeDispatch;
+      }
+      return await inner.complete(innerRequest);
     } catch (error) {
       if (error && typeof error === 'object') {
         const meta = error as { kind?: unknown; retryAfterMs?: unknown };

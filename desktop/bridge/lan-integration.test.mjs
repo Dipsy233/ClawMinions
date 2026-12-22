@@ -705,10 +705,13 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
   }
   await waitFor(f => f.type === 'ready');
   let id = 0;
-  async function pc(method, params = {}) {
+  async function requestFrame(method, params) {
     const key = String(++id);
     child.stdin.write(JSON.stringify({ id: key, method, params }) + '\n');
-    const frame = await waitFor(f => f.id === key);
+    return waitFor(f => f.id === key);
+  }
+  async function pc(method, params = {}) {
+    const frame = await requestFrame(method, params);
     assert.equal(frame.ok, true, JSON.stringify(frame));
     return frame.result;
   }
@@ -720,11 +723,10 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
   const retryRes = await pc('retryMinion', { runId: 'run-x', targetId: 'minion-1' });
   assert.equal(retryRes.ok, true);
 
-  const retryBoom = await pc('retryMinion', { runId: 'run-x', targetId: 'boom' });
-  assert.equal(retryBoom.ok, true);
-  const errFrame = seen.find(f => f.type === 'bridge_error' && f.runId === 'run-x')
-    ?? await waitFor(f => f.type === 'bridge_error' && f.runId === 'run-x');
-  assert.match(errFrame.error, /retry exploded/);
+  const retryBoom = await requestFrame('retryMinion', { runId: 'run-x', targetId: 'boom' });
+  assert.equal(retryBoom.ok, false);
+  assert.match(retryBoom.error, /retry exploded/);
+  assert.ok(!seen.some(f => f.type === 'bridge_error' && f.runId === 'run-x'));
 
   const cmpRes = await pc('compactMinion', { runId: 'run-x', targetId: 'minion-1', resumeAfter: true });
   assert.equal(cmpRes.applied, true);
@@ -765,6 +767,10 @@ test('bridge routes stopMinion, retryMinion, compactMinion, exportRunArchive/imp
 
   assert.equal((await rpc('stopMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
   assert.equal((await rpc('retryMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
+  const rejected = await rpc('retryMinion', { runId: 'run-x', targetId: 'boom' });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.body.error.code, 'RPC_ERROR');
+  assert.doesNotMatch(rejected.body.error.message, /retry exploded/);
   assert.equal((await rpc('compactMinion', { runId: 'run-x', targetId: 'minion-1' })).status, 200);
   assert.equal((await rpc('exportRunArchive', { runId: 'run-x' })).status, 403);
   assert.equal((await rpc('importRunArchive', { archive: memExport.archive })).status, 403);

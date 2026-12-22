@@ -73,6 +73,7 @@ export function createBridgeRpcHandler({
   buildSnapshot,
   desktopMedia,
   loadRawRunSnapshot,
+  redactLanText,
   getProfileDirs,
   readProfileDoc,
   isWorker = false,
@@ -399,26 +400,32 @@ export function createBridgeRpcHandler({
         case 'replyQuestion': {
           const target = extractTargetSpec(params, remote);
           const attachments = sanitizeAttachmentRefs(params.attachments);
+          const answer = String(params.answer ?? '');
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
-            const release = params.expectedQuestion ? await claimQuestion(resolved, params.expectedQuestion) : undefined;
-            void bridge.replyQuestion(String(params.answer ?? ''), resolved.runId, target, attachments).catch((err) => { release?.(); emitScopedError(resolved, err); });
+            const release = params.expectedQuestion
+              ? await claimQuestion(resolved, params.expectedQuestion, remote ? redactLanText : undefined)
+              : undefined;
+            try {
+              await bridge.replyQuestion(answer, resolved.runId, target, attachments);
+            } catch (error) {
+              release?.();
+              throw error;
+            }
             result = {
               ok: true,
               ...(resolved.runId ? { runId: resolved.runId } : {}),
               workspaceKey: resolved.workspaceKey,
               ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
             };
+          } else if (typeof bridge.submitAnswer === 'function') {
+            const { runId, completion } = await bridge.submitAnswer(answer, target.runId, attachments);
+            void completion.catch(err => emitScopedError({ runId }, err));
+            result = { ok: true, runId };
           } else {
-            const targetRunId = target.runId;
-            void Promise.resolve(bridge.replyQuestion(String(params.answer ?? ''), targetRunId, attachments)).catch((err) => {
-              emitFrame({
-                type: 'bridge_error',
-                ...(targetRunId ? { runId: targetRunId } : {}),
-                error: err instanceof Error ? err.message : String(err),
-              });
-            });
-            result = { ok: true, ...(targetRunId ? { runId: targetRunId } : {}) };
+            // Legacy SDKs expose only the full-turn reply promise.
+            void Promise.resolve(bridge.replyQuestion(answer, target.runId, attachments)).catch(err => emitScopedError(target, err));
+            result = { ok: true, ...(target.runId ? { runId: target.runId } : {}) };
           }
           break;
         }
@@ -579,24 +586,14 @@ export function createBridgeRpcHandler({
           if (!targetId) throw new Error('targetId is required');
           if (isHostMode) {
             const resolved = bridge.resolveEntry(target);
-            void bridge.retryMinion(targetId, resolved.runId, target).catch((err) => emitScopedError(resolved, err));
+            const accepted = await bridge.retryMinion(targetId, resolved.runId, target);
             result = {
-              ok: true,
-              minionId: targetId,
-              ...(resolved.runId ? { runId: resolved.runId } : {}),
+              ...accepted,
               workspaceKey: resolved.workspaceKey,
               ...(resolved.sessionKey ? { sessionKey: resolved.sessionKey } : {}),
             };
           } else {
-            const targetRunId = target.runId;
-            void Promise.resolve(bridge.retryMinion(targetId, targetRunId)).catch((err) => {
-              emitFrame({
-                type: 'bridge_error',
-                ...(targetRunId ? { runId: targetRunId } : {}),
-                error: err instanceof Error ? err.message : String(err),
-              });
-            });
-            result = { ok: true, minionId: targetId, ...(targetRunId ? { runId: targetRunId } : {}) };
+            result = await bridge.retryMinion(targetId, target.runId);
           }
           break;
         }

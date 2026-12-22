@@ -1,7 +1,39 @@
 import { readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import type { JsonObject } from '../core/types/index.js';
-import { resolveRunDirectory } from './trace.js';
+import type { JsonObject, RuntimeEvent } from '../core/types/index.js';
+import { resolveRunDirectory } from '../shared/run-locator.js';
+
+type RecordedEvent = RuntimeEvent & { runId?: string; seq?: number };
+
+/** Normalize the entire log before truncating so hydration resumes at the correct sequence. */
+export async function readEventsFromDisk(
+  dir: string,
+  fallbackRunId: string,
+  maxEvents?: number,
+): Promise<{ events: RecordedEvent[]; lastSeq: number }> {
+  const raw = await readFile(join(dir, 'events.jsonl'), 'utf8').catch(() => '');
+  const events: RecordedEvent[] = [];
+  let lastSeq = 0;
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let item: RecordedEvent;
+    try {
+      item = JSON.parse(trimmed) as RecordedEvent;
+    } catch {
+      continue; // A partial line must not prevent recovery of other events.
+    }
+    if (!item || typeof item !== 'object' || typeof item.type !== 'string') continue;
+    lastSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > lastSeq
+      ? item.seq
+      : lastSeq + 1;
+    events.push({ ...item, runId: item.runId || fallbackRunId, seq: lastSeq });
+  }
+  const buffered = maxEvents !== undefined && events.length > maxEvents
+    ? events.slice(events.length - maxEvents)
+    : events;
+  return { events: buffered, lastSeq };
+}
 
 export async function loadHydratedState(
   target: string,

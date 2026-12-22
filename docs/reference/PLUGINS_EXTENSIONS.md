@@ -26,7 +26,7 @@
 - **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；同时从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `id`、`name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。
 - **导出形式（向后兼容）**：`export default setup`、`export default { name, setup, ...manifest }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
 - **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断，绝不污染其他插件。
-- **热重载与双层开关**：执行 `/reload` 或 `/plugins <id>` 时，按 **LIFO 逆序**调用清理函数并重置注册表后重新加载（启用插件时同步清理 global 与 project `settings.json` 的禁用项）；退出时同样逆序 `dispose()`。
+- **热重载与双层开关**：`/reload` 或 `/plugins <id>` 重载后的插件与 MCP 工具供新会话使用；已有会话继续使用创建时持有的实例。最后一个引用旧实例的会话被移除或进程退出时，宿主才关闭旧 MCP 连接、调用旧插件注册表的 `dispose()`（按注册逆序执行清理函数）。启用插件时同步清理 global 与 project `settings.json` 的禁用项。会话回收规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。
 
 ---
 
@@ -44,9 +44,12 @@
 
 ## 4. 端口实现约束（不变量）
 
-- **`Capability`**：`execute(args, ctx)` 必须在信任边界自检参数并响应 `ctx.signal`；只读无副作用设 `readOnly: true` 以启用同轮并发；通过 `ctx.runtime` 组合调用，禁导具体 `Runtime` 类。
+- **`Capability`**：`execute(args, ctx)` 必须在信任边界自检参数并响应 `ctx.signal`；只读无副作用设 `readOnly: true` 以启用同轮并发。通过 `ctx.runtime` 组合调用，禁导具体 `Runtime` 类。
+  - 端口绑定调用成员与当前 wake，操作发起者只能是 `ctx.minionId`，不能借用其他成员的授权，也不暴露宿主的 `sendFromUser`。不要缓存端口，过期后不能继续读写。
+  - `list`、`get` 及变更操作返回的成员视图不含对话或压缩内容；只有本人和直属管理者可见 `lastError` 原文。此限制针对能力端口，不是进程沙箱；能接收宿主状态快照的插件仍需可信。
 - **`ModelAdapter`**：`req.model` 是配置别名；必须返回 `role: 'assistant'` 与真实 `Usage`（云端未报缓存时保持 `undefined`，勿填 `0`）；可选实现 `contextWindowTokens?(alias)` 与 `outputReserveTokens?(alias)`；响应 `req.signal`。
-- **`Runner`**：`run(ctx)` 不得原地修改 `ctx.history`；必须保证 `assistant.toolCalls` 与 `tool` 消息配对完整；普通文本回复只代表休眠让出，向 `"user"` 发 `send`（全员 `idle`）才自然交付。
+- **`Runner`**：`run(ctx)` 不得原地修改 `ctx.history`；必须保证 `assistant.toolCalls` 与 `tool` 消息配对完整。每次请求前在安全边界调用 `ctx.drainMessages?.()` 纳入新消息；自行返回历史时保留已处理消息的 `source`，供持久化确认。
+  - 普通文本只写入成员自身历史。`await ctx.invoke('send', args)` 只投递消息；`wait` 返回 `waiting: true` 后应交还控制权；正常结束本轮须先 `await ctx.invoke('sleep', {})` 再返回。不能用 Runner 返回值代替工具授权和正常结算。
 - **`SnapshotAdapter`**：`capture(label?, signal?)`、`diff(id, signal?)`、`restore(id, signal?, paths?)` 仅操作工作区文件（须跳过 `.git`/`.claw`/`.clawminions`）；历史重置由上层 `Runtime.resetHistory` 负责。
 - **交互命令执行端口**：`CliRuntimeBridge.runCommand` 是可选宿主能力；TUI 仅经此端口执行用户输入的 `!` 命令，不直接依赖工作区执行模块。未提供该端口的自定义 TUI Host 显示“Shell commands are unavailable”。
 
@@ -87,7 +90,7 @@ export default {
 };
 ```
 
-测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（8 项：导出形态、目录清单、事务回滚、归属追踪、配置校验与双层持久化、脚手架安全、`onState` 接线、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（3 项：`setModelFetch` 链式包裹/异常隔离/回滚、`OpenAIAdapter` 非流式与 SSE 传输及 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（5 项：配置表单纯逻辑与 JSON 格式化、扩展中心 SSR、LAN 脱敏/403 边界、桌面桥接与真实 SDK 端到端）。
+测试参考 [`tests/frontend/plugins.test.ts`](../../tests/frontend/plugins.test.ts)（注册事务、配置与脚手架、`setRunner` 显式睡眠与等待、监听器异常隔离、热重载）、[`tests/frontend/model-fetch.test.ts`](../../tests/frontend/model-fetch.test.ts)（传输链、SSE 与 CLI 禁用还原）与 [`desktop/bridge/plugins-bridge.test.mjs`](../../desktop/bridge/plugins-bridge.test.mjs)（扩展中心、LAN 脱敏与权限、桌面桥接与真实 SDK 端到端）。
 
 ---
 

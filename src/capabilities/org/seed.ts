@@ -1,5 +1,5 @@
 import type { CapabilityContext, CapabilityGrant, JsonObject, MinionSpec } from '../../core/types/index.js';
-import { prepareTrackedRead, readWorkspaceSlice, type WorkspaceSliceRef, type WorkspaceTracker } from '../workspace/index.js';
+import { prepareTrackedRead, readWorkspaceSlice, type WorkspaceSliceRef, type WorkspaceTrackerPort } from '../workspace/index.js';
 import { string } from './schemas.js';
 
 export const clip = (value: string, size: number): string => value.length > size ? `${value.slice(0, size)}…` : value;
@@ -37,9 +37,10 @@ export function cleanSpawnSpec(raw: JsonObject): JsonObject {
 export type SeedSlice = Awaited<ReturnType<typeof readWorkspaceSlice>> & { digest: string | null; requestedEnd: number };
 
 /** One launch only: cache bounded text and its read-time fingerprint, never whole files or live tracker state. */
-export function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTracker) {
+export function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTrackerPort) {
   const cache = new Map<string, SeedSlice>();
   return async (raw: JsonObject, common: WorkspaceSliceRef[] = []) => {
+    if (raw.initialMessage !== undefined && typeof raw.initialMessage !== 'string') throw new Error('initialMessage must be a string');
     const refs = raw.seedFiles === undefined ? common : [...common, ...normalizeSeedRefs(raw.seedFiles)];
     const seen = new Set<string>();
     const slices: SeedSlice[] = [];
@@ -75,7 +76,7 @@ export function seedBatch(ctx: CapabilityContext, tracker?: WorkspaceTracker) {
   };
 }
 
-export function recordSeeds(tracker: WorkspaceTracker, id: string, slices: SeedSlice[]): void {
+export function recordSeeds(tracker: WorkspaceTrackerPort, id: string, slices: SeedSlice[]): void {
   for (const s of slices) {
     tracker.recordRead(s.resolvedPath, id, s.digest);
     tracker.recordReadSlice(s.resolvedPath, id, s.startLine, s.requestedEnd, s.endLine, s.digest, s.truncated);

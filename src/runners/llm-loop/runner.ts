@@ -93,8 +93,16 @@ export class LlmRunner implements Runner {
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
     this.maxSteps = maxSteps;
   }
-  private readonly maxStalledSteps: number;
-  private readonly maxConsecutiveErrorSteps: number;
+  private maxStalledSteps = 3;
+  private readonly explicitErrorLimit?: number;
+  private get maxConsecutiveErrorSteps(): number {
+    return this.explicitErrorLimit ?? Math.max(this.maxStalledSteps + 1, 4);
+  }
+  /** Apply the new no-progress policy on the next step, including the derived error limit. */
+  setMaxStalledSteps(maxStalledSteps = 3): void {
+    if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 0) throw new Error('maxStalledSteps must be a nonnegative integer');
+    this.maxStalledSteps = maxStalledSteps;
+  }
   private readonly maxReadConcurrency: number;
   private readonly attachments?: AttachmentResolver;
   private readonly fallbackStores = new Map<string, AttachmentResolver>();
@@ -105,13 +113,11 @@ export class LlmRunner implements Runner {
   ) {
     this.compactConfig = { ...DEFAULT_COMPACT, ...compact };
     if (!Number.isSafeInteger(maxSteps) || maxSteps < 0) throw new Error('maxSteps must be a nonnegative integer (0 = unlimited)');
-    if (!Number.isSafeInteger(maxStalledSteps) || maxStalledSteps < 0) throw new Error('maxStalledSteps must be a nonnegative integer');
-    const errorLimit = maxConsecutiveErrorSteps ?? (maxStalledSteps > 0 ? Math.max(maxStalledSteps + 1, 4) : 4);
-    if (!Number.isSafeInteger(errorLimit) || errorLimit < 0) throw new Error('maxConsecutiveErrorSteps must be a nonnegative integer');
+    this.setMaxStalledSteps(maxStalledSteps);
+    if (maxConsecutiveErrorSteps !== undefined && (!Number.isSafeInteger(maxConsecutiveErrorSteps) || maxConsecutiveErrorSteps < 0)) throw new Error('maxConsecutiveErrorSteps must be a nonnegative integer');
     if (!Number.isSafeInteger(maxReadConcurrency) || maxReadConcurrency < 1) throw new Error('maxReadConcurrency must be a positive integer');
     this.maxSteps = maxSteps;
-    this.maxStalledSteps = maxStalledSteps;
-    this.maxConsecutiveErrorSteps = errorLimit;
+    this.explicitErrorLimit = maxConsecutiveErrorSteps;
     this.maxReadConcurrency = maxReadConcurrency;
     this.attachments = attachments;
   }
@@ -177,7 +183,9 @@ export class LlmRunner implements Runner {
   async run(context: RunnerContext): Promise<RunnerResult> {
     // Never mutate context.history: reset/rollback can replace it while a turn is running.
     const history = context.history.map(copyMessage);
-    const savedCompact = context.minion.compact;
+    // The runtime exposes detached views of the full member history. Never re-clone it for each streamed event.
+    let minion = context.minion;
+    const savedCompact = minion.compact;
     let compact = restoreCompact(history, savedCompact);
     const { enabled, thresholdPercent, maxRequests } = this.compactConfig;
     // One assistant record per accepted ordinary response. Retained tail calls predate the reset.
@@ -192,7 +200,7 @@ export class LlmRunner implements Runner {
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let text: string | undefined;
     const emit = (event: RuntimeEvent): void => context.emit({
-      minionId: context.minion.id, model: context.minion.model, ...event,
+      minionId: minion.id, model: minion.model, ...event,
     });
     // Partial history is always returned, so completed steps and consumed messages survive a failure.
     const result = (error?: string, yieldReason?: string, errorKind?: RunnerErrorKind, sleepRequested = false): RunnerResult => {
@@ -222,7 +230,8 @@ export class LlmRunner implements Runner {
         });
       }
     };
-    const isFreshHistory = history.length === 0;
+    const wakeStart = history.length;
+    const isFreshHistory = wakeStart === 0;
     const pinnedGate = context.initialAcceptanceGate !== undefined
       ? (context.initialAcceptanceGate ?? undefined)
       : (isFreshHistory ? context.acceptanceGate : undefined);
@@ -261,6 +270,15 @@ export class LlmRunner implements Runner {
     const MAX_AUTO_COMPACTIONS = 3;
     let overflowError: string | undefined;
     let refreshStatus = false;
+    const drainMail = () => {
+      const incoming = context.drainMessages?.();
+      if (!incoming?.length) return;
+      appendMessages(incoming);
+      stalled = 0;
+      consecutiveErrorSteps = 0;
+      consecutiveTruncations = 0;
+      toolErrorStreak.clear();
+    };
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; ) {
       if (context.signal.aborted) return result();
       if (context.sleepRequested?.()) return result(undefined, undefined, undefined, true);
@@ -270,75 +288,54 @@ export class LlmRunner implements Runner {
         return result(undefined, yieldReason);
       }
       // Never interrupt an in-flight request or tool batch. Claim mail only before the next request.
-      const incoming = context.drainMessages?.() ?? [];
-      if (incoming.length) {
-        appendMessages(incoming);
-        stalled = 0;
-        consecutiveErrorSteps = 0;
-        consecutiveTruncations = 0;
-        toolErrorStreak.clear();
-      }
-      const model = context.minion.model;
+      drainMail();
+      minion = context.minion;
+      const model = minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
       const capabilities = context.capabilities;
-      const scopeKey = context.minion.brief ?? capabilities.map(c => c.name).join(',');
+      const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
-      const hasDelivery = Boolean(context.minion.contacts?.includes('user'))
-        || capabilities.some(c => c.name === 'org.complete');
-      const system = buildSystemPrompt({ ...context, capabilities, acceptanceGate: pinnedGate });
-      let gateUpdate: string | undefined;
-      if (hasDelivery) {
-        const currentGateLine = formatAcceptanceGate(context.acceptanceGate) ?? '';
-        if (refreshStatus || currentGateLine !== lastGateLine) {
-          lastGateLine = currentGateLine;
-          gateUpdate = currentGateLine || 'Acceptance gate cleared.';
-        }
-      }
-      const refreshAfterCompact = refreshStatus;
-      refreshStatus = false;
-      const overviewPending = !overviewSent && Boolean(context.workspaceOverview);
-      const workspaceOverview = overviewPending ? context.workspaceOverview : undefined;
+      const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');
+      const system = buildSystemPrompt({
+        minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace, managerName: context.managerName,
+        availableModels: context.availableModels, modelHints: context.modelHints, deferredBundles: context.deferredBundles,
+        availableSkills: context.availableSkills, agentsInstructions: context.agentsInstructions,
+      });
       const isCoordinator = capabilities.some(c =>
         c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
         || c.name === 'configure' || c.name === 'org.configure',
       );
-      const stepContext = buildStepContext(
-        {
+      // A projected status counts as delivered only after a successful business request.
+      const readStatus = () => {
+        const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) ?? '' : lastGateLine;
+        const team = context.teamSummary?.();
+        const teamKey = (isCoordinator
+          ? team?.replace(/, \d+ queued/g, '')
+          : team?.replace(/\((?:running|queued)(?=[,)])/g, '(active')) ?? '';
+        const capacity = context.capacityStatus?.();
+        const text = buildStepContext({
           capabilities,
-          workspaceOverview,
-          gateUpdate,
-          teamSummary: () => {
-            const raw = context.teamSummary?.();
-            if (!raw) return undefined;
-            const key = isCoordinator
-              ? raw.replace(/, \d+ queued/g, '')
-              : raw.replace(/\((?:running|queued)(?=[,)])/g, '(active');
-            if (key === lastTeamKey) return undefined;
-            lastTeamKey = key;
-            return raw;
-          },
-          capacityStatus: () => {
-            const current = context.capacityStatus?.();
-            if (current === lastCapacity) return undefined;
-            lastCapacity = current;
-            return current;
-          },
+          workspaceOverview: overviewSent ? undefined : context.workspaceOverview,
+          gateUpdate: hasDelivery && (refreshStatus || gateLine !== lastGateLine)
+            ? gateLine || 'Acceptance gate cleared.' : undefined,
+          teamSummary: () => teamKey !== lastTeamKey ? team : undefined,
+          capacityStatus: () => capacity !== lastCapacity ? capacity : undefined,
           budgetStatus: context.budgetStatus,
-        },
-      );
+        });
+        return { text, gateLine, teamKey, capacity };
+      };
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
       const wireHistory = projectHistory(forceAggressiveFold, foldThreshold);
-      const wireMessages = attachStepContext(wireHistory, stepContext);
-      const messages: ChatMessage[] = [{ role: 'system', content: system }, ...wireMessages];
+      let status = readStatus();
       const manualCompact = context.compactRequested?.() === true;
       const byCount = maxRequests > 0 && requests >= maxRequests;
       const canSummarize = manualCompact
         || (enabled && !compactBlocked && autoCompactions < MAX_AUTO_COMPACTIONS && context.yieldRequested?.() !== 'maxTokens');
       if (canSummarize && (manualCompact || ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([{ role: 'system', content: system }]) + textTokens(JSON.stringify(capabilities));
-        const before = fixed + messageTokens(wireMessages);
+        const before = fixed + messageTokens(attachStepContext(wireHistory, status.text));
         const window = ctxWin ?? Math.max(before, 32_000);
         const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
         const plan = (manualCompact || forceAggressiveFold || byCount || before >= trigger)
@@ -351,7 +348,7 @@ export class LlmRunner implements Runner {
             autoCompactions++;
           }
           const started = performance.now();
-          const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage);
+          const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage, context.yieldRequested);
           if (context.signal.aborted) return result();
           let after = before;
           let applied = false;
@@ -379,21 +376,46 @@ export class LlmRunner implements Runner {
           continue;
         }
       }
-      if (overviewPending) overviewSent = true;
       if (overflowError) return result(overflowError, undefined, 'task_blocked');
       const currentStep = step;
       step++;
       const modelStarted = performance.now();
-      const requestId = `${context.minion.id}:s${currentStep + 1}:${Math.round(modelStarted)}`;
+      const requestId = `${minion.id}:s${currentStep + 1}:${Math.round(modelStarted)}`;
       const { onDelta, onQueued, onAcquired, flush: flushDelta } = createModelStream(emit, model, { step: currentStep + 1, requestId });
       let response;
+      let pendingYield: string | undefined;
+      const messages: ChatMessage[] = [{ role: 'system', content: system }];
       try {
-        const wireForComplete = messages.some(m => m.contentParts?.some(p => p.type === 'image_ref'))
-          ? await hydrateWireMessages(messages, this.resolverFor(context.workspace), context.signal)
-          : messages;
+        // A slot or image resolution can take much longer than a tool batch. Rebuild only the
+        // ephemeral tail after each asynchronous boundary; claimed mail itself stays in history.
+        const hydrate = wireHistory.some(m => m.contentParts?.some(p => p.type === 'image_ref'));
+        const projected = hydrate
+          ? await hydrateWireMessages(wireHistory, this.resolverFor(context.workspace), context.signal)
+          : wireHistory;
+        for (let i = 0; i < projected.length - 1; i++) messages.push(projected[i]!);
+        const fixedLength = messages.length;
+        const tail = projected.slice(-1);
+        const renderTail = () => {
+          messages.length = fixedLength;
+          for (const message of attachStepContext(tail, status.text)) messages.push(message);
+        };
+        const updateTail = () => {
+          context.signal.throwIfAborted();
+          pendingYield = context.yieldRequested?.();
+          if (pendingYield) throw new Error(pendingYield);
+          const offset = history.length;
+          drainMail();
+          for (let i = offset; i < history.length; i++) tail.push(history[i]!);
+          status = readStatus();
+          renderTail();
+        };
+        if (hydrate) updateTail();
+        else renderTail();
         response = await this.adapter.complete({
           model,
-          messages: wireForComplete, capabilities, signal: context.signal, cacheKey,
+          messages, capabilities, signal: context.signal, cacheKey,
+          replayFrom: 1 + prefix.length + Math.max(0, wakeStart - (compact?.end ?? 0)),
+          beforeDispatch: updateTail,
           onQueued,
           onAcquired,
           onRetry: info => emit({ type: 'model.retry', model, data: { ...info } }),
@@ -401,6 +423,10 @@ export class LlmRunner implements Runner {
         });
       } catch (error) {
         flushDelta();
+        if (pendingYield) {
+          emit({ type: 'runner.yield', data: { reason: pendingYield, steps: currentStep } });
+          return result(undefined, pendingYield);
+        }
         const classified = classifyModelError(error);
         if (classified.usage) accumulateUsage(classified.usage);
         emit({
@@ -444,7 +470,12 @@ export class LlmRunner implements Runner {
       }
       flushDelta();
       consecutiveTruncations = 0;
-      if (refreshAfterCompact) compactBlocked = false;
+      if (refreshStatus) compactBlocked = false;
+      refreshStatus = false;
+      overviewSent = true;
+      lastGateLine = status.gateLine;
+      lastTeamKey = status.teamKey;
+      lastCapacity = status.capacity;
       forceAggressiveFold = false;
       accumulateUsage(response.usage);
       const reasoningSummary = response.message.reasoningContent?.trim().slice(0, 6_000);
@@ -474,17 +505,22 @@ export class LlmRunner implements Runner {
       if (assistant.content?.trim()) {
         emit({ type: 'model.message', data: { requestId, content: assistant.content } });
       }
-      if (!calls.length) return result();
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
         calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency,
       );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());
       if (context.sleepRequested?.()) return result(undefined, undefined, undefined, true);
-      stalled = stepExecuted > 0 && !progressed ? stalled + 1 : 0;
+      const postBatchYield = context.yieldRequested?.();
+      if (postBatchYield) {
+        emit({ type: 'runner.yield', data: { reason: postBatchYield, steps: step } });
+        return result(undefined, postBatchYield);
+      }
+      // Empty batches (including private prose) must not bypass the no-progress limit.
+      stalled = progressed ? 0 : stalled + 1;
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step } });
-        history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps only repeated earlier calls with unchanged results, so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
+        history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps made no tool progress (no calls or repeated calls with unchanged results), so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });
         return result(undefined, 'stalled');
       }
       consecutiveErrorSteps = stepExecuted > 0 && !stepSucceeded ? consecutiveErrorSteps + 1 : 0;

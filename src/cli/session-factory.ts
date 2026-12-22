@@ -16,6 +16,7 @@ import {
 import type { PluginRegistry } from '../host/index.js';
 import { LlmRunner } from '../runners/llm-loop/index.js';
 import { buildModelHints } from './prompt.js';
+import { readEventsFromDisk } from './resume.js';
 import type { LiveSession } from './session-types.js';
 
 export interface RunSessionInitHost {
@@ -29,11 +30,11 @@ export interface RunSessionInitHost {
   attachments?: AttachmentResolver;
   resumedFromRunId?: string;
   createWorkspaceTracker?(runId: string): WorkspaceTrackerPort;
-  buildCapabilitiesList(tracker: WorkspaceTrackerPort): Capability[];
+  buildTools(tracker: WorkspaceTrackerPort): { capabilities: Capability[]; initialGrants: LiveSession['initialGrants'] };
   getPromptSkillCatalog(): Array<{ name: string; description: string }>;
   createObserver(sessionRef: { current?: LiveSession }, logPath: string, runId: string): (event: RuntimeEvent & { runId?: string; seq?: number }) => void;
   onPersistState(sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void;
-  onSessionCreated(session: LiveSession): void;
+  releaseExtensions(): void;
   runsMaxCount?: number;
   agentsInstructions?: string;
   getProtectedRunDirectories?: () => string[];
@@ -47,39 +48,6 @@ async function loadSeedSummary(runDirectory: string, runId: string): Promise<Led
     return parsed;
   } catch {
     return undefined;
-  }
-}
-
-async function loadPriorEventsForHydration(
-  runDirectory: string,
-  runId: string,
-): Promise<{ events: Array<RuntimeEvent & { runId?: string; seq?: number }>; lastSeq: number }> {
-  try {
-    const raw = await readFile(join(runDirectory, 'events.jsonl'), 'utf8');
-    const parsed: Array<RuntimeEvent & { runId?: string; seq?: number }> = [];
-    let nextSeq = 0;
-    for (const line of raw.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed) continue;
-      try {
-        const item = JSON.parse(trimmed) as RuntimeEvent & { runId?: string; seq?: number };
-        if (!item || typeof item !== 'object' || typeof item.type !== 'string') continue;
-        nextSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > nextSeq
-          ? item.seq
-          : nextSeq + 1;
-        parsed.push({
-          ...item,
-          runId: item.runId || runId,
-          seq: nextSeq,
-        });
-      } catch {
-        /* ignore malformed trailing line */
-      }
-    }
-    const buffered = parsed.length > 4000 ? parsed.slice(parsed.length - 4000) : parsed;
-    return { events: buffered, lastSeq: nextSeq };
-  } catch {
-    return { events: [], lastSeq: 0 };
   }
 }
 
@@ -100,7 +68,7 @@ export async function createRunSession(
   const [seedSummary, priorEvents] = resumeDir
     ? await Promise.all([
         loadSeedSummary(nextStateDir, nextRunId),
-        loadPriorEventsForHydration(nextStateDir, nextRunId),
+        readEventsFromDisk(nextStateDir, nextRunId, 4000),
       ])
     : [undefined, { events: [], lastSeq: 0 }];
   const priorUsage = (
@@ -118,7 +86,9 @@ export async function createRunSession(
   let lastIndexKey = '';
   let lastIndexWriteMs = 0;
   const syncRunIndex = (state: Record<string, unknown>, force = false): void => {
+    const ledger = activeTelemetry.summary();
     const summary = buildRunSummaryFromState({
+      totalTokens: (ledger.cumulativeUsage ?? ledger.usage).totalTokens,
       runId: nextRunId,
       directory: nextStateDir,
       state,
@@ -168,7 +138,7 @@ export async function createRunSession(
     ? host.createWorkspaceTracker(nextRunId)
     : new WorkspaceTracker();
   if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
-  const capabilities = host.buildCapabilitiesList(workspaceTracker);
+  const { capabilities, initialGrants } = host.buildTools(workspaceTracker);
   const modelHints = buildModelHints(modelConfigs);
   const defaultRunner = new LlmRunner(liveAdapter, {
     compact: config.compact,
@@ -203,7 +173,8 @@ export async function createRunSession(
     telemetry: activeTelemetry,
     runtime: nextRuntime,
     runner: defaultRunner,
-    capabilities,
+    initialGrants,
+    releaseExtensions: host.releaseExtensions,
     latestPersistedState: hydrateFrom,
     pendingHydratedWaiting: Boolean(hydrateFrom && hydrateFrom.status === 'waiting'),
     resumedFromRunId: resumedFrom ?? host.resumedFromRunId,
@@ -213,6 +184,5 @@ export async function createRunSession(
     eventBuffer: priorEvents.events,
   };
   sessionRef.current = session;
-  host.onSessionCreated(session);
   return session;
 }

@@ -29,10 +29,11 @@ import { KeyParser, type KeyEvent } from '../../src/tui/term/keys.js';
 import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
 import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
 import { MockSource } from '../../src/tui/source/mock-source.js';
+import { BridgeSource } from '../../src/tui/source/bridge-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../../src/tui/model/tree.js';
 import { renderTopBar } from '../../src/tui/ui/top-bar.js';
 import { renderSquadStrip } from '../../src/tui/ui/format.js';
-import { renderChatPanel } from '../../src/tui/ui/chat-panel.js';
+import { filterConvItems, renderChatPanel } from '../../src/tui/ui/chat-panel.js';
 import { renderTreePanel } from '../../src/tui/ui/tree-panel.js';
 import { FileTelemetry } from '../../src/adapters/telemetry/index.js';
 import { renderStatsPanel } from '../../src/tui/ui/stats-panel.js';
@@ -40,6 +41,73 @@ import { renderExitReceipt } from '../../src/tui/ui/receipt.js';
 import { runSlashCommand } from '../../src/tui/ui/inline-commands.js';
 
 const execFileAsync = promisify(execFile);
+
+test('bridge submit methods acknowledge a draft without waiting for a whole turn', async () => {
+  const submissions: unknown[][] = [];
+  const accept = async (...args: unknown[]) => {
+    submissions.push(args);
+    return { runId: 'turn', get completion() { assert.fail('execution belongs to the host'); } };
+  };
+  const source = new BridgeSource({ submitContinuation: accept, submitAnswer: accept } as never);
+  const attachments = [{ id: 'shot', kind: 'workspace' as const, uri: 'shot.png', mime: 'image/png', bytes: 27, sha256: 'a'.repeat(64) }];
+  await source.followUp('continue', attachments);
+  await source.reply('yes', attachments);
+  assert.deepEqual(submissions, [['continue', { attachments }], ['yes', undefined, attachments]]);
+});
+
+test('TUI distinguishes a productive any-wait, a closed cycle and a normal idle root with children', () => {
+  const skin = resolveSkin({ language: 'en', style: 'plain' });
+  const st = createStyler(skin);
+  const store = new Store({}, 0);
+  const root = 'minion-0';
+  store.apply({ type: 'runtime.start', minionId: root, data: { goal: 'test' } });
+  for (const id of [root, 'B', 'C']) {
+    store.apply({ type: 'minion.spawn', minionId: id, data: { name: id, parentId: id === root ? null : root } });
+  }
+  store.apply({ type: 'minion.wait', minionId: 'B', data: { pending: [root] } });
+  for (const mode of ['any', 'all']) {
+    store.apply({ type: 'minion.wait', minionId: root, data: { pending: ['B', 'C'], mode } });
+    store.flush();
+    const { view } = store.getSnapshot();
+    assert.equal(traceWaitChain(view, root).hasCycle, mode === 'all');
+    assert.match(stripAnsi(renderSquadStrip(view, skin, st, 0, 130)), /waiting/);
+    const rows = flattenForest(buildForest(view), new Set(), skin.glyphs);
+    const detail = stripAnsi(renderTreePanel(view, rows, 0, new Set(), false, 'all', skin, st, 0, 180, 18).join('\n'));
+    assert.equal(detail.includes('waiting on each other'), mode === 'all');
+  }
+  store.apply({ type: 'minion.sleep', minionId: root, data: { normal: true, status: 'idle' } });
+  store.flush();
+  const strip = stripAnsi(renderSquadStrip(store.getSnapshot().view, skin, st, 0, 130));
+  assert.doesNotMatch(strip, /helm/i);
+});
+
+test('receipts list real user messages once, with images, merged askers and independent stop reasons', () => {
+  const skin = resolveSkin({ language: 'en', style: 'plain' });
+  const st = createStyler(skin);
+  const store = new Store({}, 0);
+  const receipt = (compact = false) => {
+    store.flush();
+    return stripAnsi(renderExitReceipt(store.getSnapshot().view, skin, st, { sourceLabel: 'mock', hosted: true, compact }));
+  };
+  store.apply({ type: 'runtime.start', minionId: 'minion-0', data: { goal: 'begin' } });
+  for (const id of ['Alpha', 'Beta']) {
+    store.apply({ type: 'minion.spawn', minionId: id, data: { name: id, parentId: 'minion-0' } });
+    store.apply({ type: 'mailbox.send', minionId: id, data: { messageId: id, to: 'user', content: `sent-${id}`,
+      attachments: [{ id: 'shot', uri: 'shot.png', mime: 'image/png' }] } });
+    store.apply({ type: 'model.message', minionId: id, data: { content: `draft-${id}` } });
+    store.apply({ type: 'user.question', minionId: id, data: { question: `from ${id}?`, mergedQuestion: `through ${id}?` } });
+  }
+  assert.match(receipt(), /sent-Alpha[\s\S]*shot\.png[\s\S]*sent-Beta[\s\S]*Alpha, Beta[\s\S]*through Beta\?/);
+  const { view } = store.getSnapshot();
+  assert.deepEqual(flattenForest(buildForest(view), new Set(), skin.glyphs, 'attention', view.question?.actorIds)
+    .map(row => row.node.m.id), ['minion-0', 'Alpha', 'Beta']);
+  store.apply({ type: 'runtime.stop', data: { reason: 'external-stop' } });
+  const stopped = receipt();
+  assert.deepEqual(stopped.match(/sent-\w+/g), ['sent-Alpha', 'sent-Beta']);
+  assert.match(stopped, /external-stop/);
+  assert.doesNotMatch(stopped, /draft-|through Beta/);
+  assert.doesNotMatch(receipt(true), /sent-Alpha|sent-Beta/);
+});
 
 test('/budget save persists the current limits through the public command syntax', async () => {
   const calls: unknown[][] = [];
@@ -195,7 +263,7 @@ test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kao
   await writeFile(skinFile, JSON.stringify({
     theme: 'green',
     colors: { waiting: '#abcdef' },
-    seals: { deliver: '★终审' },
+    seals: { writable: '★可写' },
     behavior: { labels: { rootName: '大总管' } },
   }), 'utf8');
 
@@ -203,7 +271,7 @@ test('TUI ships the signature reef theme plus pink/yellow/green, defaults to kao
   const customSkin = resolveSkin({ ...loadedCfg, avatar: customAvatar }, { WT_SESSION: '1' });
   assert.equal(customSkin.theme.name, 'green');
   assert.equal(customSkin.theme.waiting, '#abcdef');
-  assert.equal(customSkin.glyphs.seals.deliver, '★终审');
+  assert.equal(customSkin.glyphs.seals.writable, '★可写');
   assert.equal(customSkin.behavior.labels.rootName, '大总管');
   assert.equal(customSkin.words.map['role.root'], '大总管', 'label overrides win over the wording pack');
   assert.equal(customSkin.avatar.id, 'custom-tag');
@@ -230,7 +298,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     minionId: 'minion-0',
     model: 'planner',
     timestamp: ts(10),
-    data: { parentId: null, name: 'initial', capabilities: [{ name: 'org.spawn_team', delegable: true }, { name: 'org.complete', delegable: true }] },
+    data: { parentId: null, name: 'initial', capabilities: [{ name: 'org.spawn_team', delegable: true }, { name: 'org.send', delegable: true }] },
   });
   store.apply({ type: 'minion.wake', minionId: 'minion-0', timestamp: ts(20) });
   store.apply({
@@ -250,7 +318,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     data: {
       parentId: 'minion-0',
       name: 'pay-core',
-      capabilities: [{ name: 'workspace.write', delegable: false }, { name: 'org.ask_user', delegable: false }],
+      capabilities: [{ name: 'workspace.write', delegable: false }, { name: 'org.send', delegable: false }],
       writablePaths: ['src/pay/**'],
     },
   });
@@ -262,13 +330,12 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     data: {
       parentId: 'minion-0',
       name: 'verifier',
-      capabilities: [{ name: 'workspace.shell', delegable: false }, { name: 'org.complete', delegable: false }],
+      capabilities: [{ name: 'workspace.shell', delegable: false }, { name: 'org.send', delegable: false }],
       waitFor: ['minion-1'],
     },
   });
-  store.apply({ type: 'runner.yield', minionId: 'minion-0', timestamp: ts(1270), data: { reason: 'stepped_back' } });
-  store.apply({ type: 'minion.sleep', minionId: 'minion-0', timestamp: ts(1280) });
-  store.apply({ type: 'user.notify', minionId: 'minion-1', timestamp: ts(1500), data: { message: '已完成接口契约扫描，开始写入适配器' } });
+  store.apply({ type: 'minion.wake.end', minionId: 'minion-0', timestamp: ts(1270), data: { wakeId: 1, normal: false, reason: 'stepped_back' } });
+  store.apply({ type: 'mailbox.send', minionId: 'minion-1', timestamp: ts(1500), data: { to: 'user', content: '已完成接口契约扫描，开始写入适配器' } });
   store.apply({ type: 'mailbox.send', minionId: 'user', timestamp: ts(1600), data: { to: 'minion-1', content: '记得兼容幂等键 Idempotency-Key' } });
   store.apply({ type: 'workspace.denied', minionId: 'minion-1', timestamp: ts(1700), data: { path: 'tests/pay.test.ts', writablePaths: ['src/pay/**'] } });
   store.apply({ type: 'tool.complete', minionId: 'minion-1', durationMs: 80, timestamp: ts(1800), data: { name: 'workspace.write', arguments: '{"path":"src/pay/gateway.ts"}' } });
@@ -284,6 +351,17 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
 
   const view = store.getSnapshot().view;
   assert.equal(view.members['minion-0']?.stepBack, true);
+  for (const minionId of ['minion-0', 'minion-1']) {
+    store.apply({ type: 'model.message', minionId, timestamp: ts(1900), data: { content: `draft-${minionId}` } });
+  }
+  store.flush();
+  const privateItems = (room: string, traces: boolean) => filterConvItems(store.getSnapshot().view, room, traces)
+    .filter(it => it.kind === 'private').map(it => it.from);
+  assert.deepEqual(privateItems('group', true), []);
+  assert.deepEqual(privateItems('root', false), []);
+  assert.deepEqual(privateItems('minion-1', false), []);
+  assert.deepEqual(privateItems('root', true), ['minion-0']);
+  assert.deepEqual(privateItems('minion-1', true), ['minion-1']);
   assert.equal(view.members['minion-1']?.denials, 1);
   assert.deepEqual(view.members['minion-1']?.touchedFiles, ['src/pay/gateway.ts']);
   assert.ok(view.savedCacheCost > 0, 'KV cache savings must be tracked');
@@ -433,7 +511,7 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() { return stdin; } });
   const io = { stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream };
 
-  const source = new MockSource({ speed: 40, autoReply: true, workspace: dir });
+  const source = new MockSource({ speed: 40, workspace: dir });
   source.runCommand = async command => ({
     exitCode: 0, timedOut: false, aborted: false, stdout: `executed:${command}\n`, stderr: '', truncated: false,
   });
@@ -475,7 +553,10 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
 
   const plain = stripAnsi(stdout.data);
   assert.match(plain, /船长 › 给官网加个暗色模式/, 'goal printed into scrollback');
-  assert.match(plain, /qa 靠岸交付/);
+  assert.match(plain, /qa (?:→|->) 船长/);
+  assert.match(plain, /已完成官网暗色模式与移动端导航修复/);
+  assert.match(plain, /客观校验/);
+  assert.equal(store.getSnapshot().view.items.filter(it => it.kind === 'msg' && it.to === 'user' && it.from === 'm5').length, 1);
   assert.match(plain, /\/style/, 'new project tip mentions /style');
   assert.match(plain, /\/crew\s+船员名单/, '/help lists commands');
   assert.match(plain, /Language: English/);

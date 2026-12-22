@@ -1,10 +1,10 @@
-import { rootId, type AttachmentView, type ConvItem, type Member, type RunView } from '../../shared/view/index.js';
+import { getAskerIds, rootId, type AttachmentView, type ConvItem, type Member, type RunView } from '../../shared/view/index.js';
 import { buildForest, flattenForest } from '../model/tree.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { joinColumns, padLeft, padRight, truncateAnsi, visWidth, wrapAnsi } from '../term/width.js';
 import {
-  actorName, itemText, renderAvatar, renderFactMarks, renderPhrase, statusMark, statusText, t,
+  actorName, itemText, renderAvatar, renderPhrase, statusMark, statusText, t,
 } from './format.js';
 import { formatAttachmentChipsLine } from './attachments.js';
 
@@ -36,25 +36,25 @@ export function buildConvListIds(v: RunView, sortMode: MemberSortMode, glyphs: U
 
 /** System/alert phrases that belong in the root conversation even when someone else triggered them. */
 const ROOT_SYS = new Set(['evt.rootStart', 'evt.gateSet', 'evt.gateCleared', 'evt.gatePassed', 'evt.snapshot']);
-const ROOT_ALERT = new Set(['evt.gateRejected', 'evt.stop', 'evt.fatal', 'evt.deadlock', 'evt.budgetWarn', 'evt.restore']);
+const ROOT_ALERT = new Set(['evt.gateRejected', 'evt.stop', 'evt.fatal', 'evt.deadlock', 'evt.unresolved', 'evt.waitCycle', 'evt.stalled', 'evt.budgetWarn', 'evt.restore']);
 
-export function filterConvItems(v: RunView, conv: string): ConvItem[] {
+export function filterConvItems(v: RunView, conv: string, showTraces = false): ConvItem[] {
   const rId = rootId(v);
   if (conv === 'root') {
     return v.items.filter(i =>
-      (i.kind === 'user' && (!i.to || i.to === rId || i.to === v.question?.actorId)) ||
+      i.kind === 'user' ||
       i.kind === 'notify' ||
       i.kind === 'ask' ||
-      i.kind === 'deliver' ||
       (i.kind === 'sys' && (i.from === rId || ROOT_SYS.has(i.phrase?.k ?? ''))) ||
-      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || ROOT_ALERT.has(i.phrase?.k ?? ''))) ||
-      (i.from === rId && (i.kind === 'act' || i.kind === 'msg')),
+      ((i.kind === 'warn' || i.kind === 'err') && (!i.from || i.from === rId || i.to === rId || ROOT_ALERT.has(i.phrase?.k ?? ''))) ||
+      (i.kind === 'msg' && (i.from === rId || i.to === rId || i.to === 'user')) ||
+      (i.from === rId && (i.kind === 'act' || (showTraces && !!rId && i.kind === 'private'))),
     );
   }
   if (conv === 'group') {
-    return v.items.filter(i => i.kind === 'msg' || i.kind === 'notify' || i.kind === 'sys' || i.kind === 'warn' || i.kind === 'err' || i.kind === 'deliver');
+    return v.items.filter(i => i.kind === 'msg' || i.kind === 'notify' || i.kind === 'sys' || i.kind === 'warn' || i.kind === 'err');
   }
-  return v.items.filter(i => i.from === conv || i.to === conv || i.subjectId === conv);
+  return v.items.filter(i => i.kind === 'private' ? showTraces && i.from === conv : i.from === conv || i.to === conv || i.subjectId === conv);
 }
 
 interface DisplayEntry {
@@ -142,16 +142,11 @@ function renderEntryLines(
       const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
       return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
     }
-    case 'deliver': {
-      const hdr = `${av}${st.bold(who, 'done')} ${st.dim(`${time} · ${t(skin, 'chat.deliver')} · ${verbatim}`)}`;
-      const bar = st.fg('done', '┃ ');
-      const body = wrapAnsi(entry.text, Math.max(10, width - 3)).map(l => `${bar}${st.fg('done', l)}`);
-      const chipRows = chipsLine ? wrapAnsi(chipsLine, Math.max(10, width - 3)).map(l => `${bar}${st.fg('brand', l)}`) : [];
-      return [truncateAnsi(hdr, width), ...body, ...chipRows, ''];
-    }
+    case 'deliver':
+      return [];
     case 'private': {
-      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.original')}`)}`;
-      return [hdr, ...wrapAnsi(entry.text, Math.max(10, width - 3)).map(line => `  ${st.dim(line)}`), ''];
+      const hdr = `${av}${st.bold(who, 'brand')} ${st.dim(`${time} · ${t(skin, 'chat.private')}`)}`;
+      return [truncateAnsi(hdr, width), ...wrapAnsi(entry.text, Math.max(10, width - 3)).map(line => `  ${st.dim(line)}`), ''];
     }
     case 'msg': {
       const target = actorName(v, entry.to, skin);
@@ -193,6 +188,7 @@ function renderSidebar(
   const rId = rootId(v);
   const g = skin.glyphs;
   const rows: Array<{ id: string; lines: string[] }> = [];
+  const askers = v.status === 'waiting' ? getAskerIds(v) : [];
 
   for (const id of ids) {
     const selected = id === conv;
@@ -200,7 +196,7 @@ function renderSidebar(
       const r = rId ? v.members[rId] : undefined;
       const av = renderAvatar(r, v, skin, st);
       const mark = r ? st.status(r.status, statusMark(r, skin, frame)) : ' ';
-      const askBang = v.status === 'waiting' && v.question?.actorId === rId ? ` ${st.bold('!', 'waiting')}` : '';
+      const askBang = rId && askers.includes(rId) ? ` ${st.bold('!', 'waiting')}` : '';
       const line1 = ` ${av}${mark} ${st.bold(t(skin, 'role.root'), 'brand')}${askBang}`;
       const act = renderPhrase(v, skin, r?.activity);
       const sub = act ? `   ${st.dim(act)}` : '';
@@ -232,10 +228,9 @@ function renderSidebar(
     const parentNote = m.parentId && m.parentId !== rId
       ? st.dim(` ${g.arrowLeft}${actorName(v, m.parentId, skin)}`)
       : '';
-    const facts = renderFactMarks(m, v, skin, st);
-    const askBang = v.status === 'waiting' && v.question?.actorId === id ? ` ${st.bold('!', 'waiting')}` : '';
+    const askBang = askers.includes(id) ? ` ${st.bold('!', 'waiting')}` : '';
     const nameStr = m.status === 'retired' ? st.dim(m.name) : m.name;
-    const line1 = ` ${av}${mark} ${nameStr}${facts}${parentNote}${askBang}`;
+    const line1 = ` ${av}${mark} ${nameStr}${parentNote}${askBang}`;
     const act = m.status !== 'done' && m.status !== 'retired' ? renderPhrase(v, skin, m.activity) : '';
     const rawLines = act ? [line1, `   ${st.dim(act)}`] : [line1];
     rows.push({
@@ -290,12 +285,12 @@ export function renderChatPanel(
     }
     if (m) {
       const scope = m.writablePaths.length ? ` · ${skin.glyphs.seals.writable} ${m.writablePaths.join(', ')}` : '';
-      return ` ${renderAvatar(m, v, skin, st)}${st.bold(m.name)}${renderFactMarks(m, v, skin, st)} ${st.dim(`· ${m.model || '—'} · ${t(skin, 'chat.superior')} ${actorName(v, m.parentId ?? undefined, skin)} · ${statusText(skin, m.status)}${scope}`)}`;
+      return ` ${renderAvatar(m, v, skin, st)}${st.bold(m.name)} ${st.dim(`· ${m.model || '—'} · ${t(skin, 'chat.superior')} ${actorName(v, m.parentId ?? undefined, skin)} · ${statusText(skin, m.status)}${scope}`)}`;
     }
     return ` ${conv}`;
   })();
 
-  const entries = collapseItems(filterConvItems(v, conv), foldActions && conv === 'root', v, skin);
+  const entries = collapseItems(filterConvItems(v, conv, !foldActions), foldActions && conv === 'root', v, skin);
   const contentLines: string[] = [];
   if (m?.instructions) {
     contentLines.push(st.dim(t(skin, 'chat.task')));

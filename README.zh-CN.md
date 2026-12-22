@@ -8,7 +8,7 @@
 
 **ClawMinions（虾兵蟹将）** 是一个基于 **TypeScript / Node.js 22+** 的轻量级动态多智能体（Multi-Agent）编排运行时、交互式终端工具、**Tauri v2 桌面工作台**与**局域网移动端**（当前版本 `v0.4.0`，核心运行时**零第三方运行时依赖**）。
 
-你只需向初始节点（`orchestrator`）给出任务目标，它会自动判断是否需要组建团队，并在运行时动态创建执行成员、分配不同模型档位、划定文件写边界与客观验收标准，以事件驱动的方式并发完成任务并交付结果。
+你只需向初始节点（`orchestrator`）给出任务目标，它会自动判断是否需要组建团队，并在运行时动态创建执行成员、分配模型档位和工具权限、划定文件写入范围，以事件驱动的方式并发完成任务并交付结果。
 
 ---
 
@@ -19,8 +19,8 @@
 
 ![ClawMinions 桌面端演示 - 团队创建与请示澄清](docs/show1.png)
 
-### 任务交付卡片与右侧实时产物预览
-> 交付阶段汇总改动说明与测试结果，右侧滑出 **产物** 抽屉支持 **预览 / 变更 / 追溯**（图中为 `320px` 移动端窄屏实时对比预览）。
+### 团队消息与右侧实时产物预览
+> 在团队消息旁查看文件改动，右侧滑出 **产物** 抽屉支持 **预览 / 变更 / 追溯**（图中为 `320px` 移动端窄屏实时对比预览）。
 
 ![ClawMinions 桌面端 - 交付汇报与 320px 产物预览](docs/show2.png)
 
@@ -33,9 +33,10 @@
 
 ## 核心特性
 
-- **动态船队编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `spawn_team` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、点对点返工闭环（`send` + `wait`）、`stepBack` 掌舵休眠，以及单成员控制（停止 / 原地重试 / 手动压缩）。持有 `"user"` 联系权的成员可通过 `send({ to: "user", content })` 直接向用户回复，全员空闲即自然收敛完成。
-- **事件驱动与 KV 前缀缓存保活**：成员仅在收到信箱消息时唤醒，空闲保持 0 Token 消耗；通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，并支持自动（默认 90% 上下文窗口）与手动成员级上下文压缩（`compact.json`）。**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
-- **零拷贝写边界、恢复与多模态图片链路**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）、同目录临时文件原子写与模糊匹配编辑回退、可选 `git-shadow` 零重复拷贝快照回退、`AcceptanceGate` 客观验收门禁，以及贯穿 CLI（`--attach`）、TUI（`/attach`、`/paste`、拖入图片）、桌面端与移动端的惰性内容寻址 `image_ref` 图片链路（`events.jsonl` 与 `state.json` 零 base64 持久化）。
+- **动态船队编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `spawn_team` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、点对点返工闭环（`send` + `wait`）、`stepBack` 建队后让出，以及单成员控制（停止 / 原地重试 / 手动压缩）。持有 `send` 与 `"user"` 联系权的成员可通过 `send({ to: "user", content })` 直接向用户回复。
+- **显式邮箱协议**：`send` 只投递，不结束发送者本轮执行。`wait` / `waitFor` 按目标正常 `sleep()` 事件结算，不按普通文本或收到的消息结算。等待期间来信只排队；忙碌成员在当前工具批次结束、下一模型请求前收信。模型普通文本可在成员历史和审计日志中查看，但不会作为消息发给队友或用户。`sleep()` 只结束当前成员本轮执行，不结束整个团队运行。
+- **事件驱动与 KV 前缀缓存保活**：成员空闲或等待时不消耗 Token；通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，并支持自动（默认 90% 上下文窗口）与手动成员级上下文压缩（`compact.json`）。**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
+- **零拷贝写边界、恢复与多模态图片链路**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）、同目录临时文件原子写与模糊匹配编辑回退、可选 `git-shadow` 零重复拷贝快照回退、`write` / `edit` 的 `AcceptanceGate.protectedPaths` 写保护，以及贯穿 CLI（`--attach`）、TUI（`/attach`、`/paste`、拖入图片）、桌面端与移动端的惰性内容寻址 `image_ref` 图片链路（`events.jsonl` 与 `state.json` 零 base64 持久化）。
 - **多协议模型混编、插件、MCP 与 Skill**：内置零依赖多协议 SSE 流式适配器（支持在同一 `models` 配置中按别名混搭 `openai-chat`、`openai-responses`、`anthropic-messages`、`google-gemini`，支持实时思考/文本流、SSE 空闲超时自愈、自定义 `headers`、按需单价与凭据脱敏）、零依赖 `stdio` / Streamable HTTP MCP 桥接（默认延迟激活）、`SKILL.md` 按需技能、多层 `AGENTS.md` 指令叠加，以及统一插件宿主 `ClawPlugin`（支持 `/reload` 热重载、`setModelFetch` 请求拦截链与双层插件配置）。
 - **开箱即用的全端协同体验（TUI · 桌面端 · 局域网移动端）**：
   - **交互式终端（TUI）**：零依赖交互界面（默认 `inline` 滚动对话流 + `--dashboard` 全屏四面板，内置 23 个 `/` 命令、`@文件` 补全、`!命令` 快捷方式、`/attach` 与剪贴板 `/paste` 读图、中英文 × `ship`/`plain` 文案与多套配色主题），支持 `watch` 旁路观察与 `trace --html` 离线并发甘特图分析。
@@ -48,13 +49,14 @@ flowchart TB
     Root["🧠 初始协调节点（orchestrator）\n分析目标 · 决定单兵或建队 · 动态委派能力 · 兜底收口"]
 
     subgraph Org["动态多智能体运行时（按需并发 · 空闲休眠 · 邮箱驱动）"]
-        Lead["协调 / 子管理节点\n（可获授委派与验收权）"]
-        Workers["一线执行节点\n（按任务拆分并发执行，受 writablePaths 与门禁约束）"]
+        Lead["协调 / 子管理节点\n（可获授委派与用户联系权）"]
+        Workers["一线执行节点\n（并发执行，按成员限定文件写入范围）"]
     end
 
     User <-->|"目标 · 图片附件 · 澄清答复"| Root
-    Root -->|"动态创建 · 授权 · 移交交付"| Org
-    Lead <-->|"邮箱消息 / waitFor 聚合"| Workers
+    Root -->|"动态创建 · 授权 · 移交任务"| Org
+    Lead <-->|"邮箱消息 / waitFor 依赖"| Workers
+    User <-->|"与已连接成员直接通信"| Org
 ```
 
 ---

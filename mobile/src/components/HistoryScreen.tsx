@@ -57,7 +57,7 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   idle: '待命',
   running: '执行中',
   waiting: '等待回复',
-  completed: '已交付',
+  completed: '已结束',
   stopped: '已停止',
   failed: '已失败',
 };

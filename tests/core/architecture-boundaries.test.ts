@@ -1,209 +1,120 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { isBuiltin } from 'node:module';
+import { posix as path } from 'node:path';
+import ts from 'typescript';
 
-const SRC_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src');
+const repo = new URL('../../', import.meta.url);
+const roots = ['src', 'desktop/src', 'desktop/bridge', 'mobile/src'];
 
-const TOP_LEVEL_DOMAINS = new Set([
-  'core',
-  'runners',
-  'adapters',
-  'capabilities',
-  'host',
-  'config',
-  'cli',
-  'tui',
-  'shared',
-]);
-
-async function collectTsFiles(dir: string): Promise<string[]> {
+async function collectSources(dir: string): Promise<string[]> {
   const out: string[] = [];
-  const entries = await readdir(dir, { withFileTypes: true });
+  const entries = await readdir(new URL(dir, repo), { withFileTypes: true });
   for (const entry of entries) {
-    const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      out.push(...await collectTsFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith('.ts')) {
-      out.push(full);
+    const file = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) out.push(...await collectSources(file));
+    else if (entry.isFile() && /\.(?:tsx?|mjs)$/.test(file) && !/\.(?:test|spec)\./.test(file)) out.push(file);
+  }
+  return out;
+}
+
+/** Parse literal dependencies, including TSX, type imports and lazy imports, without matching comments or UI text. */
+function imports(file: string, text: string): { specifier: string; line: number }[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+  const result: { specifier: string; line: number }[] = [];
+  function visit(node: ts.Node): void {
+    let literal: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) literal = node.moduleSpecifier;
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) literal = node.argument.literal;
+    if (ts.isExternalModuleReference(node)) literal = node.expression;
+    if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      (ts.isIdentifier(node.expression) && node.expression.text === 'require'))) literal = node.arguments[0];
+    if (literal && ts.isStringLiteralLike(literal)) {
+      const { line } = source.getLineAndCharacterOfPosition(literal.getStart(source));
+      result.push({ specifier: literal.text, line: line + 1 });
     }
+    ts.forEachChild(node, visit);
   }
-  return out.sort();
+  visit(source);
+  return result;
 }
 
-function stripComments(source: string): string {
-  // Replace block comments and line comments (// ...) while ignoring :// inside string URLs and preserving newlines.
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '))
-    .replace(/(^|[^:\\'"])\/\/.*$/gm, '$1');
+function localTarget(file: string, specifier: string): string | undefined {
+  if (specifier === '@claw-view') return 'src/shared/view/index.ts';
+  if (specifier.startsWith('@claw-view/')) return path.join('src/shared/view', specifier.slice('@claw-view/'.length));
+  if (specifier.startsWith('@claw-web/')) return path.join('src/shared/web', specifier.slice('@claw-web/'.length));
+  if (specifier.startsWith('.')) return path.join(path.dirname(file), specifier);
+  return undefined;
 }
 
-interface ParsedImport {
-  specifier: string;
-  line: number;
+/** Top-level shared utilities are public files; view, ui-copy, and Web are separate layers. */
+function moduleUnit(file: string): string {
+  const [root, top = '', sub, leaf] = file.split('/');
+  if (root !== 'src') return `${root}/${top}`;
+  if (!sub) return 'root';
+  if (/^(core|runners|adapters|capabilities)$/.test(top) || (top === 'shared' && leaf)) return `${top}/${sub}`;
+  return top;
 }
 
-function extractModuleSpecifiers(source: string): ParsedImport[] {
-  const cleaned = stripComments(source);
-  const results: ParsedImport[] = [];
-  const lineAt = (offset: number): number => {
-    let line = 1;
-    for (let i = 0; i < offset; i++) {
-      if (cleaned.charCodeAt(i) === 10) line++;
-    }
-    return line;
-  };
+function violation(file: string, specifier: string): string | undefined {
+  const from = moduleUnit(file);
+  const target = localTarget(file, specifier);
+  const to = target && moduleUnit(target);
+  if (from.startsWith('core/') && !to?.startsWith('core/')) return 'core may depend only on core';
+  if (from === 'shared/view' && to !== from) return 'shared/view must be self-contained';
+  if (from === 'shared/ui-copy' && to !== from && to !== 'shared/view') return 'ui-copy may depend only on view';
+  const webClient = from === 'desktop/src' || from === 'mobile/src';
+  const browser = webClient || from === 'shared/web';
+  if (browser && isBuiltin(specifier)) return 'Web code cannot depend on Node builtins';
+  if (!target || !to || from === to) return;
 
-  // 1. Static import/export ... from 'specifier'
-  const fromRe = /\b(?:import|export)\s+(?:type\s+)?(?:[\w*\s{},$]+?\s+from\s+)['"]([^'"]+)['"]/g;
-  for (const match of cleaned.matchAll(fromRe)) {
-    results.push({ specifier: match[1]!, line: lineAt(match.index ?? 0) });
+  if (webClient && to === 'shared/web') return; // @claw-web/* is the public component/library surface.
+  if (browser && to !== 'shared/view' && to !== 'shared/ui-copy') {
+    return 'Web code must not depend on another client or the host';
   }
-
-  // 2. Side-effect import 'specifier'
-  const sideEffectRe = /\bimport\s+['"]([^'"]+)['"]/g;
-  for (const match of cleaned.matchAll(sideEffectRe)) {
-    results.push({ specifier: match[1]!, line: lineAt(match.index ?? 0) });
-  }
-
-  // 3. Dynamic import('specifier') and TypeScript inline import('specifier').Type
-  const dynamicRe = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/g;
-  for (const match of cleaned.matchAll(dynamicRe)) {
-    results.push({ specifier: match[1]!, line: lineAt(match.index ?? 0) });
-  }
-
-  return results;
+  if (from === 'shared' && to !== 'core/types') return 'shared utilities may depend only on core types';
+  if (target === 'dist/index.js' && from === 'desktop/bridge') return;
+  if (to === 'shared' && /^src\/shared\/[^/]+\.[jt]s$/.test(target)) return;
+  if (target.startsWith('src/') && /^index(?:\.[jt]s)?$/.test(path.basename(target)) &&
+    path.dirname(target) === `src/${to}` && to !== 'shared/web') return;
+  return `private cross-module import (${target}); use the public barrel`;
 }
 
-function toPosixRel(fullPath: string): string {
-  return path.relative(SRC_ROOT, fullPath).split(path.sep).join('/');
-}
-
-/**
- * Logical module ownership key for boundary checks:
- * - core/<subpkg>        (e.g. core/types, core/runtime, core/capability, core/mailbox)
- * - runners/<subpkg>     (e.g. runners/llm-loop)
- * - adapters/<subpkg>    (e.g. adapters/llm, adapters/attachments, adapters/snapshot, adapters/telemetry)
- * - capabilities/<subpkg>(e.g. capabilities/org, capabilities/workspace, capabilities/mcp, capabilities/skills)
- * - shared/view          (view state/reducer layer)
- * - shared               (top-level shared utility files src/shared/<tool>.ts)
- * - host | config | cli | tui
- * - root                 (src/index.ts top-level package aggregator)
- */
-function moduleUnitOf(relPosix: string): { top: string; unit: string } {
-  const parts = relPosix.split('/');
-  if (parts.length === 1) return { top: 'root', unit: 'root' };
-  const top = parts[0]!;
-  if (top === 'core' || top === 'runners' || top === 'adapters' || top === 'capabilities') {
-    return { top, unit: parts.length >= 2 ? `${top}/${parts[1]!}` : top };
-  }
-  if (top === 'shared') {
-    return parts[1] === 'view' ? { top: 'shared', unit: 'shared/view' } : { top: 'shared', unit: 'shared' };
-  }
-  return { top, unit: top };
-}
-
-function isPublicBarrelTarget(targetRelJs: string): boolean {
-  const parts = targetRelJs.split('/');
-  const top = parts[0]!;
-  if (top === 'shared') {
-    // Either src/shared/<top-tool>.js or src/shared/view/index.js
-    if (parts.length === 2 && parts[1]!.endsWith('.js')) return true;
-    if (parts.length === 3 && parts[1] === 'view' && parts[2] === 'index.js') return true;
-    return false;
-  }
-  if (top === 'core' || top === 'runners' || top === 'adapters' || top === 'capabilities') {
-    // Each subpackage exposes src/<top>/<subpkg>/index.js
-    return parts.length === 3 && parts[2] === 'index.js';
-  }
-  if (top === 'host' || top === 'config' || top === 'cli' || top === 'tui') {
-    // Single-level top domains expose src/<top>/index.js
-    return parts.length === 2 && parts[1] === 'index.js';
-  }
-  return false;
-}
-
-test('architecture guardrails: core zero external dependencies, shared/view isolation, and strict cross-module barrel imports', async () => {
-  const files = await collectTsFiles(SRC_ROOT);
-  assert.ok(files.length > 50, 'must scan the TypeScript source tree under src/');
-
-  const coreViolations: string[] = [];
-  const sharedViewViolations: string[] = [];
-  const barrelViolations: string[] = [];
-
-  for (const file of files) {
-    const relFile = toPosixRel(file);
-    const source = await readFile(file, 'utf8');
-    const imports = extractModuleSpecifiers(source);
-    const fromOwner = moduleUnitOf(relFile);
-
-    for (const { specifier, line } of imports) {
-      const loc = `src/${relFile}:${line}`;
-
-      // Guard a: src/core/** must have zero node:*, third-party package, or outer-module imports.
-      if (fromOwner.top === 'core') {
-        if (!specifier.startsWith('.')) {
-          coreViolations.push(`${loc} imports external/builtin module "${specifier}"`);
-          continue;
-        }
-        const resolved = path.resolve(path.dirname(file), specifier);
-        const targetRel = toPosixRel(resolved);
-        if (targetRel.startsWith('..') || !targetRel.startsWith('core/')) {
-          coreViolations.push(`${loc} escapes src/core/ via "${specifier}" -> "${targetRel}"`);
-          continue;
-        }
-      }
-
-      if (!specifier.startsWith('.')) {
-        // Guard b (non-relative): src/shared/view/** must stay pure (no node:* or external SDKs either, or outer layers).
-        if (fromOwner.unit === 'shared/view') {
-          sharedViewViolations.push(`${loc} imports external/builtin module "${specifier}"`);
-        }
-        continue;
-      }
-
-      const resolved = path.resolve(path.dirname(file), specifier);
-      const targetRel = toPosixRel(resolved);
-      if (targetRel.startsWith('..')) {
-        barrelViolations.push(`${loc} resolves outside src/ via "${specifier}"`);
-        continue;
-      }
-      const toOwner = moduleUnitOf(targetRel);
-
-      // Guard b: src/shared/view/** zero cross-layer imports (no core runtime, tui, cli, adapters, capabilities, host, config).
-      if (fromOwner.unit === 'shared/view' && toOwner.unit !== 'shared/view') {
-        sharedViewViolations.push(`${loc} imports across layer "${specifier}" (target: src/${targetRel})`);
-      }
-
-      // Guard c: Cross-top-level-domain imports (and any external module accessing shared/view or sibling subpackages)
-      // must 100% go through the target module's public index.js barrel (or src/shared/<top-tool>.js).
-      // Root package entry src/index.ts is the top-level public facade re-exporting barrels; check it if you want or enforce barrel access across domains.
-      if (fromOwner.top === 'root') continue;
-
-      const crossesTopDomain =
-        TOP_LEVEL_DOMAINS.has(fromOwner.top)
-        && TOP_LEVEL_DOMAINS.has(toOwner.top)
-        && fromOwner.top !== toOwner.top;
-      const accessesSharedViewExternally = toOwner.unit === 'shared/view' && fromOwner.unit !== 'shared/view';
-      const crossesSubpackage = fromOwner.unit !== toOwner.unit && (
-        fromOwner.top === 'core'
-        || fromOwner.top === 'runners'
-        || fromOwner.top === 'adapters'
-        || fromOwner.top === 'capabilities'
-      );
-
-      if (crossesTopDomain || accessesSharedViewExternally || crossesSubpackage) {
-        if (!isPublicBarrelTarget(targetRel)) {
-          barrelViolations.push(
-            `${loc} penetrates private file "src/${targetRel}" via "${specifier}" (must import public index.js barrel or src/shared/<tool>.js)`,
-          );
-        }
+test('architecture guardrails: core isolation, shared layer direction and cross-module barrels including SDK and clients', async () => {
+  const violations: string[] = [];
+  for (const root of roots) {
+    const files = await collectSources(root);
+    assert.ok(files.length > 0, `must scan ${root}`);
+    for (const file of files) {
+      const source = await readFile(new URL(file, repo), 'utf8');
+      for (const { specifier, line } of imports(file, source)) {
+        const error = violation(file, specifier);
+        if (error) violations.push(`${file}:${line} ${specifier}: ${error}`);
       }
     }
   }
+  assert.deepEqual(violations, []);
+});
 
-  assert.deepEqual(coreViolations, [], `src/core/** boundary violations:\n${coreViolations.join('\n')}`);
-  assert.deepEqual(sharedViewViolations, [], `src/shared/view/** isolation violations:\n${sharedViewViolations.join('\n')}`);
-  assert.deepEqual(barrelViolations, [], `Cross-module barrel violations:\n${barrelViolations.join('\n')}`);
+test('boundary checks distinguish actual dependencies from quoted imports and reject SDK, alias and UI backdoors', () => {
+  const file = 'src/shared/web/components/Card.tsx';
+  const source = [
+    `// import 'node:fs'`,
+    `const card = <span>{"import('example')"}</span>;`,
+    `import type { Phrase } from '@claw-view';`,
+    `export { title } from '../../../tui/index.js';`,
+    `type Word = import('../../ui-copy/words.js').WordKey;`,
+    `const load = () => import(\`@claw-web/../view/reduce\`);`,
+  ].join('\n');
+  const edges = imports(file, source);
+  assert.deepEqual(edges.map(edge => edge.line), [3, 4, 5, 6]);
+  assert.deepEqual(edges.filter(edge => violation(file, edge.specifier)).map(edge => edge.line), [4, 5, 6]);
+  assert.ok(violation('src/index.ts', './cli/trace.js'));
+  assert.ok(violation('src/core/runtime/index.ts', 'node:fs'));
+  assert.ok(violation('src/shared/view/index.ts', '@claw-web/lib/format'));
+  assert.ok(violation(file, 'node:path'));
+  assert.ok(violation(file, '@claw-view/reduce'));
+  assert.ok(violation('mobile/src/app.tsx', '../../desktop/src/lib/format'));
+  assert.ok(violation('desktop/src/app.tsx', '../../src/shared/view/reduce'));
 });

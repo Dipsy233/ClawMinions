@@ -6,7 +6,7 @@ import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import { clipWithNotice, MAX_REPLY_CHARS } from '../../src/core/runtime/waiting.js';
+import { fixtureRunner } from './fixture-runner.js';
 import type { ChatMessage, JsonObject, ModelAdapter, ModelConfig, ModelRequest, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 function makeChatHistory(pairs: number, body = 'x'.repeat(200)): ChatMessage[] {
@@ -145,7 +145,7 @@ test('LlmRunner allows compaction during soft budget warning, applies valid byCo
     maxSteps: 1,
     compact: { enabled: true, maxRequests: 2 },
   });
-  runner.setMaxSteps(4);
+  runner.setMaxSteps(2);
 
   // Exceed compactLimits(32_000).recent (4096 tokens) so planCompact has a non-empty prefix to summarize.
   const hist = makeChatHistory(20, 'x'.repeat(1200));
@@ -163,6 +163,8 @@ test('LlmRunner allows compaction during soft budget warning, applies valid byCo
 
   const res = await runner.run(ctx);
   assert.equal(res.text, 'done');
+  assert.equal(res.yieldReason, 'max_steps');
+  assert.equal(seenRequests.filter(r => r.summaryTokens === undefined).length, 2);
   assert.ok(res.compact, 'byCount compaction must still apply during soft budget warning');
   const compactEv = events.find(e => e.type === 'context.compact');
   assert.ok(compactEv);
@@ -239,13 +241,41 @@ test('Runtime.updateConfig(syncAllModels) persists and emits minion.configured, 
   assert.equal(hydrated.get(retired.id).model, 'old-b');
 });
 
-test('clipWithNotice allows up to 6000 chars intact and appends explicit truncation notice beyond limit', () => {
-  assert.equal(MAX_REPLY_CHARS, 6000);
-  const exact = 'a'.repeat(6000);
-  assert.equal(clipWithNotice(exact), exact);
-
-  const over = 'b'.repeat(6250);
-  const clipped = clipWithNotice(over);
-  assert.ok(clipped.startsWith('b'.repeat(6000)));
-  assert.match(clipped, /truncated 250 chars/);
+test('wait settlement never forwards long private prose, even as a clipped summary', async () => {
+  const capabilities = createOrgCapabilities();
+  const events: RuntimeEvent[] = [];
+  const waiterInputs: ChatMessage[][] = [];
+  const privateText = 'PRIVATE_WORKER_NOTE '.repeat(500);
+  const runtime = new Runtime({
+    workspace: process.cwd(), capabilities,
+    telemetry: { emit: event => events.push(event) },
+    runner: fixtureRunner({ async complete(request) {
+      const system = request.messages[0]!.content ?? '';
+      if (system.includes('Current actor: lead')) {
+        return { message: { role: 'assistant', content: null, toolCalls: [{
+          id: 'team', name: 'spawn_team', arguments: JSON.stringify({ stepBack: true, members: [
+            { name: 'worker', model: 'm', instructions: 'work', capabilities: ['sleep'] },
+            { name: 'waiter', model: 'm', instructions: 'observe', waitFor: ['worker'], contacts: ['user'], capabilities: ['send', 'sleep'] },
+          ] }),
+        }] } };
+      }
+      const isWaiter = system.includes('Current actor: waiter');
+      if (isWaiter) waiterInputs.push(request.messages);
+      const toolCalls = [{ id: 'sleep', name: 'sleep', arguments: '{}' }];
+      if (isWaiter) toolCalls.unshift({ id: 'report', name: 'send', arguments: '{"to":"user","content":"observed"}' });
+      return { message: { role: 'assistant', content: isWaiter ? null : privateText, toolCalls } };
+    } }),
+  });
+  await runtime.start({ name: 'lead', model: 'm', instructions: 'delegate',
+    capabilities: capabilities.map(c => ({ name: c.name, delegable: true })) });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed', result.reason);
+  assert.equal(result.output, 'observed');
+  const workerId = runtime.get('worker').id;
+  const waiterId = runtime.get('waiter').id;
+  assert.ok(events.some(e => e.type === 'model.message' && e.minionId === workerId && e.data?.content === privateText));
+  const settled = events.find(e => e.type === 'wait.settled' && e.minionId === waiterId);
+  assert.deepEqual(settled?.data?.settledBy, [workerId]);
+  assert.equal(waiterInputs.length, 1);
+  assert.doesNotMatch(JSON.stringify([settled, waiterInputs]), /PRIVATE_WORKER_NOTE/);
 });

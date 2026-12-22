@@ -23,7 +23,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - **长期 Host 与工作区运行时解耦**：Rust 宿主（`desktop/src-tauri/src/lib.rs`）启动一次 `desktop/bridge/server.mjs` 并长期保活；普通切换工作区通过 Host RPC `selectWorkspace` 完成，**绝不重启 Node Host**，因此 LAN 网关（端口、配对码、已配对 Token、移动端 SSE 流）和其它工作区后台运行的会话均保持存活。仅在首次启动、进程异常退出重连（`forceRestart: true`）或关闭应用时启停 Host。
 - **Opaque `workspaceKey` / `sessionKey` 与服务端注册表**：[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 维护服务端 `WorkspaceRegistry`，为每个已登记工作区生成确定性不透明 `workspaceKey`（`ws_<sha256[:16]>`）及完整会话身份 `sessionKey`（`${workspaceKey}__${runId}`）。桌面前端启动后通过 `registerWorkspaces` / `listWorkspacesRuns` 同步已知工作区，使待机态手机即可查询全部历史；空闲工作区只读列表/快照/删除优先直读磁盘，仅在需要运行态交互时按需拉起 [`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs)，且绝不抢占 PC 当前聚焦工作区。
 - `sendFromUser`（运行中）与 `continueRun`（续跑）均支持单选 `targetId` 或多选 `targetIds: string[]`，二者互斥。多选用一次 RPC 提交非空列表，保序去重并整体校验，任一目标无效则全部不投递；不在前端循环调用续跑。附件与会话路由沿用单选契约，回答待答问题仍经 `replyQuestion`。
-- `continueRun` 的成功响应表示续发请求已提交，不等待整轮模型执行结束；后续执行失败通过 `bridge_error` 帧报告，前端可及时清空输入框并恢复编辑。
+- `continueRun`、`replyQuestion` 分别经 `submitContinuation`、`submitAnswer` 等待运行时受理，不等待整轮模型执行结束。受理前拒绝走 RPC 错误，保留草稿并释放本次答题占用；后续执行失败通过 `bridge_error` 帧报告，账本写入失败另发临时 `runtime.persistence_error`。多人同时提问时显示完整提问者列表，任一提问者房间均可统一回答。桥接按各端实际显示的题文比对（LAN 使用脱敏文本），同一会话和提问事件共用一个答题占用。
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
 - **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责长期 Host 入口、stdio 帧投影、订阅过滤与持久 LAN 网关；[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 负责 `WorkspaceRegistry` 与懒加载 `WorkspaceWorker` 子进程池；[`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs) 是纯单工作区 `CliTuiHost` Worker；图片魔数/尺寸解析与内容寻址暂存收口在 [`attachments.mjs`](../../desktop/bridge/attachments.mjs)；桌面全量 RPC 路由在 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 以及仅限本地桌面的 `attachment.stagePath`/`attachment.stageBytes`/`attachment.resolvePath`/`attachment.read`，`startGoal`/`startNewSession`/`continueRun`/`replyQuestion`/`sendFromUser` 均支持转发校验后的惰性 `AttachmentRef[]` 与显式 `sessionKey`/`workspaceKey` 路由）；LAN 受限 RPC 网关在 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务：保持 `POST /v1/rpc` 64 KiB 上限，禁止 `attachment.*` 本地路径 RPC 及 `getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand` 等敏感插件 RPC 并返回 403；另提供 Bearer 鉴权的二进制图片上传 `POST /v1/attachments`［≤ 8 MiB］与不可变缓存预览 `GET /v1/attachments/:id`［`ETag`/`304`］，确保 LAN SSE/RPC 零多兆 base64 传输，移动端通过 `Authorization` 头拉取 `Blob` 生成本地预览 URL 不在 `<img src>` 泄露 Token）；工作区文件与 Git 操作在 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)；LAN 脱敏投影与按 `sessionKey` 隔离的 `ArtifactRegistry` 在 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)（保留净化的 `AttachmentRef[]` 元数据并剥离任何 `data:` URI，插件状态投影严格剥离 `entryPath`、`configSchema`、`uiContributions`、`diagnostics` 与任何 secret）；远端模型拉取在 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
 - **LAN 恢复**：只有长期 Host 向 [`lan/preferences.mjs`](../../desktop/bridge/lan/preferences.mjs) 注入 `~/.clawminions/desktop-lan.json`。保存开关、选定的 IPv4 地址和端口、授权设备元数据及令牌摘要，不保存明文令牌或配对码。首次默认关闭；重启按原地址恢复，不回退到全网卡。退出应用保留开关；桌面停用服务不撤销授权，撤销设备是独立操作。独立创建的网关默认无磁盘状态。详见 [LAN 参考](../../desktop/bridge/lan/README.md)。
@@ -39,8 +39,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输与媒体 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts)、[`lib/imageResize.ts`](../../desktop/src/lib/imageResize.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC（退出/IPC 失败立即拒绝待处理请求），以及基于原生 `createImageBitmap` + `<canvas>` 的超大图暂存前自动缩放压缩（保留 ≤8 MiB 动图 GIF） |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、连续同内容多收件人群发合并与 `mergedTo` 收件人列表），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
-| 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-tui/skin/presets`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
-| 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-tui/i18n/words`） |
+| 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-web/lib/avatars`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
+| 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-web/lib/format`） |
 | 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
 
 ### 组件分组
@@ -66,10 +66,11 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 实时 `RunView` → `Conversation` 的纯投影 |
 | [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
 | [`chat/LiveAnswer.tsx`](../../desktop/src/components/chat/LiveAnswer.tsx) | 待答问题的输入框（仅持有本地草稿） |
-| [`chat/DeliveryEvidence.tsx`](../../desktop/src/components/chat/DeliveryEvidence.tsx) | 交付证据卡（触及文件与真实 shell 测试命令退出码） |
 | [`chat/FeedEntry.tsx`](../../desktop/src/components/chat/FeedEntry.tsx) / [`chat/ProcessGroup.tsx`](../../desktop/src/components/chat/ProcessGroup.tsx) | 气泡项与连续过程聚合组渲染原子 |
 
 **数据流**：`ChatPane` 算出 `safeDemoRoom`/`safeLiveRoom` 与筛选参数 → 分派给 `buildDemoConversation` 或 `buildLiveConversation` → 两者返回同一个 `Conversation` 对象 → `RoomShell` 渲染骨架。新增房间类型时只需实现一个返回 `Conversation` 的构建函数，无需碰骨架。
+
+**等待与重试**：等待进度使用共享视图的 `formatWaitProgress`，按目标本轮正常结束结算，不按消息数、成员当前是否空闲或退役推断。停止和失败优先于尚未结算的协同等待展示。成员栏、错误气泡、暂停提示和 `/retry` 使用 `Member.retryable` 筛选，最终由运行时校验。`retryMinion` 在 Worker 和 Host 两层均等待运行时受理，返回真实 `minionId`，拒绝直接返回 RPC 错误，不等整轮执行完成。
 
 **收件人**：`ChatComposer` 左键或 Enter 单选收起，右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
 
@@ -84,7 +85,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `hooks/useBridgeConnection.ts` 管理长期 Host 首次启动与订阅生命周期，`hooks/useBridgeFrames.ts` 集中处理桥接帧投影（按 `workspaceKey` / `sessionKey` 严格隔离），`hooks/useSessionManager.ts` 管理已知工作区同步登记、无感 `selectWorkspace` 切换（不重启 Host、不中断其他工作区后台运行）、多会话切换与归档导入导出，`hooks/useChatActions.ts` 承载消息发送、单成员控制与斜杠命令（含 `/retry [@成员]`），`hooks/useDemoPlayback.ts` 管理演示播放；回调引用保持最新，卸载后异步恢复不再更新 UI。
 - `hooks/useToast.ts` 和 `useKeyboardShortcuts.ts` 管理提示计时及单一全局键盘监听；存在 `role="dialog"` 时让出键盘处理，避免同时关闭下层面板。
 工作台布局状态收口在 `hooks/useWorkbenchLayout.ts`（响应式侧栏、产物抽屉、会话列表、命令面板与焦点恢复）；当前运行/工作区身份与快照代际由 `hooks/WorkspaceSessionContext.tsx` 管理，并向工作台子树提供上下文。消息行通过 `FeedEntry` 的局部错误边界隔离异常。聊天历史按页挂载，保留锚点与搜索索引。
-- `lib/chatModel.ts` 按 `RunView` 缓存房间投影、验证命令索引与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。`ChatPane` 以冻结前缀与活动尾部分开渲染；前缀身份、筛选/展示配置或可见窗口变化时才重新生成历史块，仍不宣称任意事件形状下都是 O(1) 的完整增量投影。
+- `lib/chatModel.ts` 按 `RunView` 缓存房间投影与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。`ChatPane` 以冻结前缀与活动尾部分开渲染；前缀身份、筛选/展示配置或可见窗口变化时才重新生成历史块，仍不宣称任意事件形状下都是 O(1) 的完整增量投影。
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换工作区/卸载后忽略旧响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
@@ -93,7 +94,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 ### 产物与真实证据
 
-文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。`DiffViewer` 保留每行缩进及 Prism 内联标记，超长行在差异容器内横滚。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。`chat/DeliveryEvidence.tsx` 在真实交付卡中关联当前运行触及文件，并只展示交付之前真实 shell 测试/检查命令的退出码与输出，不自动推断测试通过；成员卡只引用本人证据，根成员交付汇总团队证据。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
+文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。`DiffViewer` 保留每行缩进及 Prism 内联标记，超长行在差异容器内横滚。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。工具结果与文件变更保留各自来源，不按消息内容或时序拼接交付卡。模型普通文本只在对应成员房间的过程跟踪中显示，不作为聊天消息。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
 
 ### 媒体传输与问题回答并发门禁
 
@@ -144,9 +145,8 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 | :--- | :--- | :--- |
 | `@claw-view` | [`src/shared/view/index.ts`](../../src/shared/view/index.ts) | 视图模型、`reduce`、`hydrateFromState`、`Store` —— **数据层全部从这里来** |
 | `@claw-web` | [`src/shared/web/`](../../src/shared/web/) | Desktop 与 Mobile 共用的纯 Web 组件、Markdown/GFM、图标、头像、聊天投影、模型草稿、偏好工具、图片缩放与错误边界 |
-| `@claw-tui/*` | `src/tui/` | 仅限**无终端副作用**的静态资源：`skin/presets`（头像/配色）、`i18n/words`（文案包） |
 
-禁止：`@claw-tui/model/*`、`@claw-tui/adapter/*`、`@claw-tui/state/*`、`@claw-tui/term/*`、`@claw-tui/ui/*`。
+桌面端不设 `@claw-tui` 别名，不直接导入 `src/tui/`。
 
 别名定义在两处，改一处必须同步另一处：
 
@@ -182,7 +182,7 @@ npm --prefix desktop run build                            # Desktop Vite 生产�
 npm --prefix mobile run typecheck                         # Mobile 类型检查
 npm --prefix mobile test                                  # Mobile 单测
 npm --prefix desktop run test:e2e                         # Chromium 回归（含 LAN 移动网页）
-node --test desktop/bridge/*.test.mjs                     # Desktop 桥接及组件回归
+node --import tsx scripts/dev/test.mjs desktop/bridge                     # Desktop 桥接及组件回归
 ```
 
 浏览器回归：在 `desktop/` 执行 `npm run test:e2e`（首次需 `npx playwright install chromium`）。`tests/` 使用真实 Chromium 验证演示交互、响应式和统一弹窗，并通过模拟 Tauri IPC 驱动真实 transport 验证连接恢复与任务错误隔离。模拟 IPC 不替代原生 Tauri 验收。改动桥接或 `reduce` 消费方式时仍须跑上述桥接与会话恢复回归；发布前需在 `npm run tauri:dev` 人工验证窗口控件、文件选择器、Node 子进程退出/重启和真实模型请求。

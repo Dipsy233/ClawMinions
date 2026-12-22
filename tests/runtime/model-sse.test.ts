@@ -58,6 +58,36 @@ test('Responses accepts native completed/done/incomplete terminal events without
   await assert.rejects(readSseResponse(streamResponse(frame({ type: 'response.failed', response: { error: { message: 'fixture failed' } } })), 'openai-responses'), /fixture failed/);
 });
 
+test('Responses never promotes provisional, incomplete or cancelled streamed calls to completed output', async () => {
+  const call = { type: 'function_call', call_id: 's', name: 'sleep', arguments: '{}' };
+  const added = frame({ type: 'response.output_item.added', output_index: 0, item: call });
+  const done = (status: string) => frame({ type: 'response.output_item.done', output_index: 0, item: { ...call, status } });
+  const completed = frame({ type: 'response.completed', response: { status: 'completed', output: [] } });
+  let wire = '';
+  let attempts = 0;
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', protocol: 'openai-responses' } }, {
+    maxRetries: 1, retryBaseDelayMs: 1,
+    fetch: async () => { attempts++; return streamResponse(wire); },
+  });
+  const complete = () => adapter.complete({ model: 'm', messages: [], capabilities: [] });
+  for (const terminal of [
+    completed,
+    done('incomplete') + completed,
+    done('completed') + frame({ type: 'response.cancelled' }),
+    done('completed') + frame({ type: 'response.incomplete', response: { output: [call] } }),
+    done('completed') + frame({ type: 'response.done', response: { status: 'cancelled' } }),
+  ]) {
+    attempts = 0;
+    wire = added + terminal;
+    await assert.rejects(complete(), (error: unknown) => error instanceof ModelRequestError && !error.retryable && error.code === 'incomplete');
+    assert.equal(attempts, 1);
+  }
+  wire = added + done('incomplete') + frame({ type: 'response.incomplete', response: { incomplete_details: { reason: 'max_output_tokens' } } });
+  await assert.rejects(complete(), (error: unknown) => error instanceof ModelRequestError && error.kind === 'length');
+  wire = added + done('completed') + completed;
+  assert.equal((await complete()).message.toolCalls?.[0]?.name, 'sleep');
+});
+
 test('Gemini accepts finishReason and prompt blocking feedback without DONE', async () => {
   for (const finishReason of ['STOP', 'MAX_TOKENS', 'SAFETY']) {
     const result = await readSseResponse(streamResponse(geminiDelta + frame({ candidates: [{ finishReason }] })), 'google-gemini');

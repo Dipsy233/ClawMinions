@@ -53,7 +53,6 @@ export interface ChatBubbleProps {
   attachmentRouting?: SessionRoutingOptions;
   /** Optional custom content (e.g. text + inline action button); if omitted, renders trimmed MarkdownText */
   children?: React.ReactNode;
-  evidence?: React.ReactNode;
   /** Play a short entry animation on mount */
   animatePop?: boolean;
   /** Compact style inside dense lists */
@@ -162,7 +161,6 @@ const ChatBubbleImpl = function ChatBubble({
   attachments,
   attachmentRouting,
   children,
-  evidence,
   animatePop = false,
   compact = false,
   grouped = false,
@@ -420,7 +418,6 @@ const ChatBubbleImpl = function ChatBubble({
             </div>
           )}
         </div>
-        {evidence}
       </div>
     </div>
   );
@@ -467,7 +464,6 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.pairSpotlightActive === next.pairSpotlightActive &&
   prev.animatePop === next.animatePop &&
   prev.children === next.children &&
-  prev.evidence === next.evidence &&
   Boolean(prev.onClickSender) === Boolean(next.onClickSender) &&
   Boolean(prev.onTogglePairFilter) === Boolean(next.onTogglePairFilter) &&
   Boolean(prev.onMentionSender) === Boolean(next.onMentionSender) &&

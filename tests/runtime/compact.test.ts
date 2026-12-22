@@ -11,6 +11,7 @@ import { Runtime } from '../../src/core/runtime/index.js';
 import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
+import { fixtureRunner } from './fixture-runner.js';
 import { compactLimits, messageTokens, planCompact, restoreCompact } from '../../src/runners/llm-loop/compact.js';
 import type { ChatMessage, JsonObject, ModelRequest, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
@@ -56,12 +57,12 @@ test('automatic compact uses 90 percent by default and respects custom threshold
   assert.equal(compactLimits(256000).trigger, 230400);
   for (const [compact, expected] of [[{}, false], [{ thresholdPercent: 80 }, true], [{ enabled: false, maxRequests: 1, thresholdPercent: 80 }, false]] as const) {
     const ctx = context(history(27));
-    const result = await new LlmRunner({ contextWindowTokens: () => 32000, complete: async () => reply('done') }, { compact }).run(ctx);
+    const result = await new LlmRunner({ contextWindowTokens: () => 32000, complete: async () => reply('done') }, { compact, maxSteps: 1 }).run(ctx);
     assert.equal(!!result.compact, expected);
   }
   let calls = 0;
   const failed = await new LlmRunner({ complete: async () => { calls++; throw new Error('context_length_exceeded'); } },
-    { compact: { enabled: false } }).run(context());
+    { compact: { enabled: false }, maxSteps: 2 }).run(context());
   assert.match(failed.error!, /context_length/);
   assert.equal(calls, 1);
 });
@@ -74,7 +75,7 @@ test('per-member request threshold works without a window and resets across wake
       req.onDelta?.({ kind: 'text', text: 'summary' });
     }
     return reply(req.summaryTokens ? 'summary' : '答'.repeat(3000));
-  } }, { compact: { maxRequests: 3 } });
+  } }, { maxSteps: 1, compact: { maxRequests: 3 } });
   const ctx = context(history(2));
   ctx.history[1]!.content = '文'.repeat(9000);
   ctx.history[2]!.content = '文'.repeat(5000);
@@ -82,15 +83,15 @@ test('per-member request threshold works without a window and resets across wake
   for (const expected of [0, 1, 1, 1, 2]) {
     const result = await runner.run(ctx);
     assert.equal(events.filter(e => e.type === 'context.compact' && e.data?.reason === 'requests' && e.data.applied).length, expected);
-    ctx.history = ctx.minion.history = result.history!;
-    ctx.minion.compact = result.compact ? structuredClone(result.compact) : undefined;
+    ctx.history = result.history!;
+    ctx.minion = { ...ctx.minion, history: ctx.history, compact: result.compact ? structuredClone(result.compact) : undefined };
   }
   const compactEvents = events.filter(event => event.data?.purpose === 'compact');
   assert.equal(compactEvents.filter(event => event.type === 'model.start').length, 2);
   assert.equal(compactEvents.filter(event => event.type === 'model.delta').map(event => event.data?.delta).join(''), 'compact summarycompact summary');
   assert.equal(compactEvents.filter(event => event.type === 'model.complete').length, 2);
   assert.equal((await runner.run(context(history(2)))).compact, undefined);
-  assert.equal((await new LlmRunner({ complete: async () => reply('done') }).run(context())).compact, undefined);
+  assert.equal((await new LlmRunner({ complete: async () => reply('done') }, { maxSteps: 1 }).run(context())).compact, undefined);
 });
 
 test('256K deep compact releases most of the window, preserves mail, does not consume maxSteps and reuses a frozen prefix', async t => {
@@ -103,7 +104,7 @@ test('256K deep compact releases most of the window, preserves mail, does not co
   const runner = new LlmRunner({ contextWindowTokens: () => 256_000, complete: async req => {
     requests.push(req);
     return reply(req.summaryTokens ? summary : 'done');
-  } }, { maxSteps: 2 });
+  } }, { maxSteps: 1 });
   ctx.drainMessages = () => [{ id: 'later', from: 'peer', content: 'new mail', timestamp: 'now', to: 'a' }];
   const result = await runner.run(ctx);
   assert.equal(requests.length, 2);
@@ -125,12 +126,11 @@ test('256K deep compact releases most of the window, preserves mail, does not co
   assert.equal(result.history![1]!.content, ctx.history[1]!.content);
   assert.ok(!result.history!.some(m => m.content?.includes(summary)));
   const next = context(result.history!);
-  next.minion.compact = JSON.parse(JSON.stringify(result.compact));
+  next.minion = { ...next.minion, compact: JSON.parse(JSON.stringify(result.compact)) };
   await runner.run(next);
   assert.equal(requests.length, 3);
-  // Compaction did not consume a business step, so the first business model call ran at step 0 (not Final step),
-  // and the persisted history prefix stays clean and identical on wake 2.
-  assert.ok(!wire.at(-1)!.content!.includes('Final step'));
+  // The sole business step ran after compaction; the prefix stays clean across wakes.
+  assert.equal(result.yieldReason, 'max_steps');
   assert.deepEqual(requests[2]!.messages.slice(0, wire.length - 1), wire.slice(0, -1));
   assert.ok(!requests[2]!.messages[wire.length - 1]!.content!.includes('[Runtime status]'));
   assert.ok(requests[2]!.messages[wire.length - 1]!.content!.includes('new mail'));
@@ -148,7 +148,7 @@ test('256K tool history compresses once after light folding and keeps the latest
   const result = await new LlmRunner({ contextWindowTokens: () => 256000, complete: async request => {
     requests.push(request);
     return reply(request.summaryTokens ? 'file observations' : 'done');
-  } }).run(ctx);
+  } }, { maxSteps: 1 }).run(ctx);
   assert.equal(requests.length, 2);
   assert.ok(messageTokens(requests[0]!.messages) + 4096 < 256000);
   assert.ok(messageTokens(requests[1]!.messages) < 30000);
@@ -157,7 +157,8 @@ test('256K tool history compresses once after light folding and keeps the latest
     if (message.role === 'tool') assert.equal(message.toolCallId, wire[i - 1]!.toolCalls![0]!.id);
   }
   assert.equal(wire.at(-2)!.toolCallId, 'r799');
-  assert.equal(result.history!.length, raw.length + 2);
+  assert.deepEqual(result.history!.slice(raw.length).map(m => m.role), ['user', 'assistant', 'user']);
+  assert.equal(result.yieldReason, 'max_steps');
 });
 
 test('incremental summaries use only new history, keep complete tool groups and reject changed snapshots', () => {
@@ -194,7 +195,7 @@ test('summary failures, unexpected calls, cancellation, soft budget and step lim
       if (mode === 'cancel') controller.abort();
       if (mode === 'tools') return { message: { ...reply('bad').message, toolCalls: [{ id: 'bad', name: 'no', arguments: '{}' }] }, usage };
       return reply(mode === 'empty' ? ' ' : 'summary');
-    } }, { maxSteps: mode === 'limit' ? 1 : 2 }).run(ctx);
+    } }, { maxSteps: 1 }).run(ctx);
     // Soft budget warning (warn) and tight maxSteps (limit=1) still allow compaction because compaction does not consume business maxSteps.
     assert.equal(calls, ['throw', 'tools', 'empty', 'warn', 'limit'].includes(mode) ? 2 : 1, mode);
     assert.equal(result.usage!.totalTokens, calls * 12);
@@ -202,6 +203,23 @@ test('summary failures, unexpected calls, cancellation, soft budget and step lim
     assert.equal(!!result.compact, ['spent', 'warn', 'limit'].includes(mode), mode);
     assert.equal(result.text, ['spent', 'cancel'].includes(mode) ? undefined : 'normal');
   }
+});
+
+test('compact waiting for a model slot respects a newly exhausted budget without reporting a model failure', async () => {
+  const ctx = context();
+  const events: RuntimeEvent[] = [];
+  ctx.emit = e => { events.push(e); };
+  let exhausted = false;
+  ctx.yieldRequested = () => exhausted ? 'maxTokens' : undefined;
+  const result = await new LlmRunner({ contextWindowTokens: () => 32000, complete: async request => {
+    exhausted = true;
+    request.beforeDispatch?.();
+    return reply('must not dispatch');
+  } }, { maxSteps: 1 }).run(ctx);
+  assert.equal(result.yieldReason, 'maxTokens');
+  assert.equal(result.usage?.totalTokens, 0);
+  assert.equal(result.compact, undefined);
+  assert.equal(events.some(e => e.type === 'model.error'), false);
 });
 
 test('automatic compact does not consume business maxSteps quota across multi-step tool wakes', async () => {
@@ -219,6 +237,7 @@ test('automatic compact does not consume business maxSteps quota across multi-st
         return reply('compact summary');
       }
       businessCalls++;
+      assert.equal(req.messages[req.replayFrom!]?.source?.id, 'next', 'replay excludes compact prefix and retained old wake');
       if (businessCalls === 1) {
         return {
           message: { role: 'assistant', content: null, toolCalls: [{ id: 'tc-1', name: 'read', arguments: '{}' }] },
@@ -233,7 +252,7 @@ test('automatic compact does not consume business maxSteps quota across multi-st
   assert.equal(summaryCalls, 1, 'auto compaction must run once');
   assert.equal(businessCalls, 2, 'member must still get all 2 business model steps under maxSteps:2');
   assert.equal(invoked, 1);
-  assert.equal(result.yieldReason, undefined, 'must not fail early with max_steps');
+  assert.equal(result.yieldReason, 'max_steps', 'quota is reached only after both business steps');
   assert.equal(result.text, 'two full business steps completed');
   assert.equal(Boolean(result.compact), true);
 });
@@ -245,7 +264,7 @@ test('unknown window recovers once from overflow and never repeats unchanged inp
       requests.push(request);
       if (requests.length === 1) throw new Error('context_length_exceeded');
       return reply(request.summaryTokens ? (success ? 'summary' : '') : 'recovered');
-    } }).run(context());
+    } }, { maxSteps: 2 }).run(context());
     assert.equal(requests.length, success ? 3 : 2);
     if (success) assert.equal(result.text, 'recovered');
     else assert.match(result.error!, /context_length/);
@@ -255,7 +274,7 @@ test('unknown window recovers once from overflow and never repeats unchanged inp
 test('runtime persists compact state across hydrate and clears it with history reset', async () => {
   let snapshot: JsonObject = {};
   const capabilities = [...createOrgCapabilities(), { name: 'restore', aliases: ['org.restore'], description: '', parameters: {}, execute: async () => ({}) }];
-  const runner = new LlmRunner({ contextWindowTokens: () => 32000, complete: async req => req.summaryTokens ? reply('saved summary') : {
+  const runner = fixtureRunner({ contextWindowTokens: () => 32000, complete: async req => req.summaryTokens ? reply('saved summary') : {
     message: { role: 'assistant', content: null, toolCalls: [{ id: 'ask', name: 'send', arguments: '{"to":"user","content":"continue?"}' }, { id: 'sleep', name: 'sleep', arguments: '{}' }] }, usage,
   } });
   const runtime = new Runtime({ workspace: '.', capabilities, persistState: state => { snapshot = state; },

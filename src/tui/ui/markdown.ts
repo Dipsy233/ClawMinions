@@ -37,7 +37,7 @@ function styleInlineMarkdown(line: string, st: Styler, baseRole?: 'waiting' | 'd
 }
 
 /**
- * Dependency-free terminal Markdown renderer for `deliver`, `ask`, and `notify` blocks.
+ * Dependency-free terminal Markdown renderer for messages to the user, `ask`, and `notify` blocks.
  * Handles fenced code blocks, headings, blockquotes, lists, inline `code` and **bold** with CJK-accurate wrapping.
  */
 export function renderMarkdownLines(

@@ -13,7 +13,6 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: {
       '@claw-view': resolve(repoRoot, 'src/shared/view/index.ts'),
-      '@claw-tui': resolve(repoRoot, 'src/tui'),
       '@claw-web': resolve(repoRoot, 'src/shared/web'),
     },
   },
@@ -21,7 +20,7 @@ export default defineConfig({
     port: 1420,
     strictPort: true,
     fs: {
-      allow: [rootDir, resolve(repoRoot, 'src/tui'), resolve(repoRoot, 'src/shared')],
+      allow: [rootDir, resolve(repoRoot, 'src/shared')],
     },
   },
   envPrefix: ['VITE_', 'TAURI_ENV_*'],

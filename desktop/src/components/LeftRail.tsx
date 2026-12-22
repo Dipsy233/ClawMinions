@@ -5,8 +5,10 @@ import type { DemoFollowUp } from './ChatPane';
 import { Icon } from './Icons';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
-  dedupeViewItems,
+  getDedupedViewItems,
   formatRoomPreviewLine,
+  getAskerIds,
+  getAskerLabel,
   getAskerMemberRoomId,
   getRoomLastPreview,
 } from '../lib/chatModel';
@@ -15,7 +17,6 @@ import {
   useDraftPreviews,
 } from '../lib/draftPreviewStore';
 import {
-  actorLabel,
   fmtElapsed,
   fmtRunCost,
   fmtTokens,
@@ -158,7 +159,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   const root = rootId(view);
   const peers = view.order.filter((id) => id !== root && view.members[id]);
   const question = view.status === 'waiting' ? view.question : undefined;
-  const askerRoom = question && getAskerMemberRoomId(view);
+  const askerIds = getAskerIds(view);
   const { language } = getActiveWordConfig();
   const isEn = language === 'en';
   const inboxLabel = uiTerm('inbox');
@@ -182,7 +183,7 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     asking: Boolean(question),
   }];
   if (question) {
-    rows[0]!.preview = `${actorLabel(view, question.actorId ?? root)}：${question.text}`;
+    rows[0]!.preview = `${getAskerLabel(view) || rootLabel}：${question.text}`;
     rows[0]!.time = clock.format(question.at);
   }
   if (peers.length || items.some((item) => item.kind === 'msg')) {
@@ -201,11 +202,10 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     const member = id ? view.members[id] : undefined;
     const room = isRoot ? 'root' : `member:${id}`;
     const visual = resolveMemberVisual(view, member, isRoot);
-    const asking = room === askerRoom;
+    const asking = !!question && (askerIds.length ? !!id && askerIds.includes(id) : room === getAskerMemberRoomId(view));
     let status = member?.status ?? 'idle';
     if (asking) status = 'waiting';
     else if (isRoot && view.status === 'completed') status = 'done';
-    else if (isRoot && view.status === 'stopped') status = 'failed';
     const activity = member ? memberStatusText(view, member) : (isEn ? 'Standby' : '待命');
     const tone = resolveMemberTone(view, member, asking);
     const liveIntent =
@@ -460,7 +460,7 @@ export function LeftRail({
   const draftsNoWs = useDraftPreviews(scopeNoWs);
 
   const items = useMemo(
-    () => (mode === 'live' ? dedupeViewItems(view.items) : []),
+    () => (mode === 'live' ? getDedupedViewItems(view) : []),
     [mode, view.items, view.items.length, view.seq],
   );
   const demo = mode === 'demo';
@@ -542,7 +542,7 @@ export function LeftRail({
               <Icon name="stop" className="ico-xs" />
             </span>
           )}
-          {!demo && row.memberId && (row.status === 'failed' || (row.status === 'idle' && view.status === 'stopped')) && onRetryMinion && (
+          {!demo && row.memberId && view.members[row.memberId]?.retryable && onRetryMinion && (
             <span
               role="button"
               tabIndex={0}

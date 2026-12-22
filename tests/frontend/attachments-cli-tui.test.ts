@@ -24,6 +24,7 @@ import {
 } from '../../src/tui/index.js';
 import { LineEditor } from '../../src/tui/term/keys.js';
 import { renderChatPanel } from '../../src/tui/ui/chat-panel.js';
+import { runTuiApp } from '../../src/tui/ui/controller.js';
 import { runInlineApp } from '../../src/tui/ui/inline.js';
 import type { RunSource } from '../../src/tui/source/types.js';
 import type { AttachmentRef } from '../../src/core/types/index.js';
@@ -221,10 +222,10 @@ test('shared view parseAttachments rejects data URLs and projects attachments ac
   }
   const peerMsg = items.find(it => it.kind === 'msg' && it.from === 'm0' && it.to === 'm1');
   assert.equal(peerMsg?.attachments?.[0]?.uri, 'artifacts/diff.png');
-  const delivered = items.find(it => it.kind === 'deliver' && it.from === 'm1');
-  assert.equal(delivered?.attachments?.[0]?.uri, 'artifacts/diff.png');
+  const inboxMessage = items.find(it => (it.kind === 'msg' && it.to === 'user') && it.from === 'm1');
+  assert.equal(inboxMessage?.attachments?.[0]?.uri, 'artifacts/diff.png');
 
-  // State hydration restores userMessages[].attachments onto deliver items
+  // State hydration restores userMessages[].attachments onto user-directed messages
   const hydrated = initialView();
   hydrateFromState(hydrated, {
     runId: 'run-hydrate-att',
@@ -238,9 +239,9 @@ test('shared view parseAttachments rejects data URLs and projects attachments ac
       { id: 'um-1', from: 'm0', to: 'user', content: 'Final visual report', timestamp: new Date().toISOString(), attachments: [peerAtt] },
     ],
   });
-  const hydratedDeliver = hydrated.items.find(it => it.kind === 'deliver');
-  assert.equal(hydratedDeliver?.attachments?.length, 1);
-  assert.equal(hydratedDeliver?.attachments?.[0]?.uri, 'artifacts/diff.png');
+  const hydratedMessage = hydrated.items.find(it => (it.kind === 'msg' && it.to === 'user'));
+  assert.equal(hydratedMessage?.attachments?.length, 1);
+  assert.equal(hydratedMessage?.attachments?.[0]?.uri, 'artifacts/diff.png');
 
   // Direct reduce check
   reduce(hydrated, { type: 'user.message', minionId: 'm0', data: { content: 'Ping', attachments: [userAtt] } });
@@ -282,7 +283,7 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   store.flush();
   const view = store.getSnapshot().view;
 
-  for (const item of view.items.filter(it => it.kind === 'user' || it.kind === 'deliver')) {
+  for (const item of view.items.filter(it => it.kind === 'user' || (it.kind === 'msg' && it.to === 'user'))) {
     const lines = renderInlineItem(item, view, skin, st, 90).map(stripAnsi).join('\n');
     assert.match(lines, /\[image #1: mockup\.png \(1280x720, 84 KiB\)\]/);
   }
@@ -379,7 +380,58 @@ test('TUI attachments: chip formatting, dropped path detection, rendering, and /
   assert.equal(submittedGoals[0]!.attachments?.length, 1);
   assert.equal(submittedGoals[0]!.attachments?.[0]?.name, 'clipboard.png');
 
+  // A rejected follow-up rolls back only the submitted draft. Enter retries with the same staged image.
+  fakeSource.followUp = async (goal, attachments) => {
+    submittedGoals.push({ goal, attachments });
+    if (submittedGoals.length === 2) throw new Error('Turn budget already exhausted');
+  };
+  idleStore.apply({ type: 'runtime.stop', data: { reason: 'maxTurns' } });
+  await sendLine('/paste');
+  await sendLine('Retry with more turns');
+  assert.match(stripAnsi(capturedOut), /Turn budget already exhausted/);
+  assert.equal(submittedGoals[1]?.attachments?.[0]?.name, 'clipboard.png');
+  await sendLine('');
+  assert.deepEqual(submittedGoals[2], submittedGoals[1]);
+  assert.equal(submittedGoals[2]?.goal, 'Retry with more turns');
+  await sendLine('Done');
+  assert.deepEqual(submittedGoals[3], { goal: 'Done', attachments: undefined });
+
+  const newGoals: typeof submittedGoals = [];
+  fakeSource.startNewSession = async (goal, attachments) => {
+    newGoals.push({ goal: goal ?? '', attachments });
+    if (newGoals.length === 1) throw new Error('Cannot open a new session');
+  };
+  await sendLine('/paste');
+  await sendLine('/new fresh');
+  await sendLine('');
+  assert.equal(newGoals[0]?.goal, 'fresh');
+  assert.equal(newGoals[0]?.attachments?.[0]?.name, 'clipboard.png');
+  assert.deepEqual(newGoals[1], newGoals[0], 'retry runs /new, not a normal prompt');
   await sendLine('/quit');
   await appPromise;
   assert.match(stripAnsi(capturedOut), /clipboard\.png/);
+
+  // Test the alternate-screen composer as well: reject an answer and retry with the same attachment.
+  const answers: typeof submittedGoals = [];
+  fakeSource.reply = async (goal, attachments) => {
+    answers.push({ goal, attachments });
+    if (answers.length === 1) throw new Error('Answer rejected');
+  };
+  idleStore.apply({ type: 'user.question', minionId: 'member', data: { question: 'Which one?' } });
+  idleStore.flush();
+  fakeIn.resume(); // Embedded dashboards inherit their parent's flowing input stream.
+  const dashboard = runTuiApp({
+    store: idleStore, source: fakeSource, initialSkin: skin, embedded: true,
+    io: { stdin: fakeIn, stdout: fakeOut },
+    clipboardReader: async () => ({ bytes: new Uint8Array(PNG_2X3), name: 'answer.png', mime: 'image/png' }),
+  });
+  await sendLine('/paste');
+  await sendLine('This one');
+  await sendLine('');
+  fakeIn.write('\x03');
+  await dashboard;
+  assert.match(stripAnsi(capturedOut), /Answer rejected/);
+  assert.equal(answers[0]?.goal, 'This one');
+  assert.equal(answers[0]?.attachments?.[0]?.name, 'answer.png');
+  assert.deepEqual(answers[1], answers[0]);
 });

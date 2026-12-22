@@ -11,8 +11,7 @@
     "baseUrl": ".",
     "paths": {
       "@claw-view": ["../view/index.ts"],
-      "@claw-web/*": ["./*"],
-      "@claw-tui/*": ["../../tui/*"]
+      "@claw-web/*": ["./*"]
     }
   },
   "include": ["lib", "components"]

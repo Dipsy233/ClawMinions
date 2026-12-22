@@ -1,7 +1,7 @@
 import { CapabilityRegistry } from '../capability/index.js';
 import { Mailboxes } from '../mailbox/index.js';
 import {
-  USER_CONTACT_ID, clearWait, clip, errorText, isOrgCap, zeroUsage,
+  ACTIVE_WAIT_STATUSES, USER_CONTACT_ID, errorText, hasPausedWake, zeroUsage,
   type Actor,
 } from './actor.js';
 import { evaluateTokenBudget } from './budget-routing.js';
@@ -11,7 +11,7 @@ import { canActorOwnGate, gateEventData, mergeAcceptanceGates } from './gates.js
 import { restoreRuntimeState, type RuntimeHydrationState } from './hydrate.js';
 import { addUsageTo, budgetTokensOf, mergeRuntimeLimits, resolveRuntimeLimits } from './limits.js';
 import {
-  compactSingleMinion, resetMemberHistory, retrySingleMinion, stopSingleMinion, suspendOtherQueuedActors,
+  beginRetrySingleMinion, compactSingleMinion, resetMemberHistory, retrySingleMinion, stopSingleMinion, suspendOtherQueuedActors,
 } from './member-controls.js';
 import { rosterText } from './notices.js';
 import { buildRuntimeStateSnapshot } from './snapshot.js';
@@ -20,10 +20,9 @@ import {
   activateMemberCapabilities, configureMember, connectMembers, retireMember, spawnMember, spawnMemberTeam,
 } from './team-ops.js';
 import {
-  armActorWaitFor, checkActorWaitEdges, emitActorWait, notifyPeerWaiters, reconcileIdlePeerWaiters, settlePeerWaiter,
-  waitForPeers,
-} from './wait-coordinator.js';
-import { MAX_REPLY_CHARS, clipWithNotice, isWaitingOnPeers } from './waiting.js';
+  armActorWaitFor, checkActorWaitEdges, emitActorWait, notifyPeerWaiters, settlePeerWaiter,
+  isWaitingOnPeers, waitForPeers,
+} from './wait.js';
 import type {
   AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeContinueOverrides,
   RuntimeEvent, RuntimeLimits, RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, RuntimeStartOptions,
@@ -32,8 +31,14 @@ import type {
 
 export { USER_CONTACT_ID } from './actor.js';
 
+/** Public operations only. Mutable coordination and hydration state stay internal. */
+export type Runtime = Pick<RuntimeEngine,
+  keyof RuntimePort | 'asPort' | 'getLimits' | 'getUserMessages' | 'updateConfig' | 'start' | 'run' | 'stop'
+  | 'continueRun' | 'beginContinuation' | 'resume' | 'beginResume' | 'stopMinion' | 'retryMinion' | 'beginRetryMinion' | 'compactMinion'
+>;
+
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
-export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationState {
+class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationState {
   readonly registry: CapabilityRegistry;
   readonly mail = new Mailboxes();
   readonly actors = new Map<string, Actor>();
@@ -50,7 +55,6 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   readonly priorTouched = new Map<string, Set<string>>();
   readonly lastTouchedByPair = new Map<string, Set<string>>();
   readonly interrupted = new Set<string>();
-  readonly notifiedFailureKeys = new Set<string>();
   root = '';
   nextId = 0;
   nextMessage = 0;
@@ -65,7 +69,6 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   askingActor?: string;
   readonly askingActors: string[] = [];
   userMessages: Array<{ id: string; from: string; content: string; timestamp: string; attachments?: AttachmentRef[] }> = [];
-  lastUserResponder?: string;
   readonly gatesByOwner = new Map<string, AcceptanceGate>();
   goal?: string;
   reason?: string;
@@ -96,6 +99,9 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
 
   get rootId(): string { return this.root; }
   getLimits(): Readonly<Required<RuntimeLimits>> { return { ...this.limits }; }
+  getUserMessages(): Message[] {
+    return structuredClone(this.userMessages.map(message => ({ ...message, to: USER_CONTACT_ID })));
+  }
 
   /** Update active model aliases, routing hints, skill catalog, or budget limits between interactive turns. */
   updateConfig(patch: {
@@ -224,33 +230,36 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.sendMany(fromId, [toId], content, metadata, options);
   }
 
-  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
+  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): Record<string, string> {
     const sender = this.authorize(fromRef, 'send');
     const fromId = sender.minion.id;
     if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
 
     // Resolve and validate every recipient before delivering any message. This keeps a
     // multi-recipient send from partially succeeding when a later target is invalid.
-    const resolvedTargets = new Set<string>();
+    const resolvedTargets = new Map<string, Actor | undefined>();
     for (const toId of toIds) {
       if (typeof toId !== 'string' || !toId.trim()) throw new Error('Recipient must be a nonempty string');
-      const resolved = toId === USER_CONTACT_ID ? USER_CONTACT_ID : this.liveActor(toId).minion.id;
+      const recipient = toId === USER_CONTACT_ID ? undefined : this.liveActor(toId);
+      const resolved = recipient?.minion.id ?? USER_CONTACT_ID;
       if (!this.mail.connected(fromId, resolved)) {
         if (resolved === USER_CONTACT_ID) throw new Error(`Minion ${fromId} is not connected to "user".${this.formatContacts(fromId)}`);
         throw new Error(`Minions ${fromId} and ${resolved} are not connected.${this.formatContacts(fromId)}`);
       }
-      resolvedTargets.add(resolved);
+      resolvedTargets.set(toId, recipient);
     }
 
-    for (const resolvedTo of resolvedTargets) {
-      this.sendOne(sender, resolvedTo, content, metadata, options);
+    // Name and ID may denote the same peer. Deliver once; report actual queue state by input reference.
+    for (const recipient of new Set(resolvedTargets.values())) {
+      this.sendOne(sender, recipient, content, metadata, options?.attachments);
     }
     this.changed();
+    return Object.fromEntries([...resolvedTargets].map(([ref, target]) => [ref, target?.minion.status ?? USER_CONTACT_ID]));
   }
 
-  private sendOne(sender: Actor, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
-    const attachments = options?.attachments?.length ? structuredClone(options.attachments) : undefined;
-    if (toId === USER_CONTACT_ID) {
+  private sendOne(sender: Actor, recipient: Actor | undefined, content: string, metadata?: JsonObject, refs?: AttachmentRef[]): void {
+    if (!recipient) {
+      const attachments = refs?.length ? structuredClone(refs) : undefined;
       const messageId = `message-${this.nextMessage++}`;
       const timestamp = new Date().toISOString();
       this.userMessages.push({
@@ -260,14 +269,13 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
         timestamp,
         ...(attachments ? { attachments } : {}),
       });
-      this.lastUserResponder = sender.minion.id;
       this.output = content;
       const touched = this.formatIncrementalTouched(sender.minion.id, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
         minionId: sender.minion.id,
         data: {
-          to: USER_CONTACT_ID,
+          from: sender.minion.id, to: USER_CONTACT_ID,
           messageId,
           content,
           ...(touched ? { touchedFiles: touched } : {}),
@@ -289,7 +297,6 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       return;
     }
 
-    const recipient = this.liveActor(toId);
     const resolvedTo = recipient.minion.id;
     const touched = this.formatIncrementalTouched(sender.minion.id, resolvedTo);
     let delivered = content;
@@ -298,13 +305,11 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       const needsNote = !content.includes(touched.split(', ')[0]!);
       if (needsNote) delivered = `${content}\n[Files touched by ${fromHandle}: ${touched}]`;
     }
-    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, attachments);
+    this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, refs);
   }
 
   sleep(actorRef: string): { sleeping: true; wakeId: number } {
-    const actor = this.liveActor(actorRef);
-    actor.controller?.signal.throwIfAborted();
-    this.registry.require(actor.minion.capabilities, 'sleep');
+    const actor = this.authorize(actorRef, 'sleep');
     if (actor.minion.status !== 'running' || actor.controller === undefined) {
       throw new Error('sleep can only end the caller\'s running wake');
     }
@@ -331,10 +336,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
 
   askUser(actorRef: string, question: string): void {
     if (this.phase !== 'running' && this.phase !== 'waiting') throw new Error(`Runtime is ${this.phase}`);
-    const asker = this.liveActor(actorRef);
+    const asker = this.authorizeActor(actorRef, 'org.ask_user');
     const actorId = asker.minion.id;
-    asker.controller?.signal.throwIfAborted();
-    this.registry.require(asker.minion.capabilities, 'org.ask_user');
     if (this.phase === 'waiting' && this.askingActors.length > 0) {
       this.interrupted.delete(actorId);
       const isNewAsker = !this.askingActors.includes(actorId);
@@ -405,7 +408,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     const savedLimits = (snapshot.limits && typeof snapshot.limits === 'object' && !Array.isArray(snapshot.limits))
       ? snapshot.limits as RuntimeLimits
       : {};
-    const runtime = new Runtime({ ...options, limits: { ...savedLimits, ...options.limits } });
+    const runtime = new RuntimeEngine({ ...options, limits: { ...savedLimits, ...options.limits } });
     restoreRuntimeState(runtime, snapshot);
     return runtime;
   }
@@ -424,8 +427,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   /**
    * Continue a hydrated (or completed/stopped/waiting) runtime:
    * - waiting: answers askingActor and wakes interrupted peers (requires input);
-   * - completed: starts a follow-up on the targets, the last responder, or root (requires input);
-   * - stopped: lifts budgets if overrides raise them, optionally delivers input to the targets (or last responder / root),
+   * - completed: starts a follow-up on explicit targets or root (requires input);
+   * - stopped: lifts budgets if overrides raise them, optionally delivers input to explicit targets or root,
    *   and resumes pending work.
    */
   async continueRun(input?: string, overrides: RuntimeContinueOverrides = {}): Promise<RuntimeResult> {
@@ -436,7 +439,10 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   /** Acknowledge validated, enqueued input without waiting for the ensuing model turns. */
   async beginContinuation(input?: string, overrides: RuntimeContinueOverrides = {}): Promise<{ completion: Promise<RuntimeResult> }> {
     if (!this.root) throw new Error('Runtime has not started');
-    if (this.driving) await this.driving;
+    if (this.driving) {
+      await this.driving;
+      if (this.driving !== undefined) throw new Error('Another continuation is already running');
+    }
     const { targetId, targetIds } = overrides;
     if (targetId !== undefined && targetIds !== undefined) throw new Error('targetId and targetIds are mutually exclusive');
     const explicit = targetId !== undefined ? [targetId] : targetIds;
@@ -444,29 +450,25 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     if (this.phase === 'waiting' && recipients) {
       throw new Error('Cannot target a minion while runtime is waiting for user input; use resume to answer the pending question');
     }
-    if (overrides.maxTokens !== undefined) {
-      if (!Number.isSafeInteger(overrides.maxTokens) || overrides.maxTokens < 0) throw new Error('maxTokens must be a nonnegative integer (0 = unlimited)');
-      if (overrides.maxTokens !== this.limits.maxTokens) {
-        this.limits.maxTokens = overrides.maxTokens;
-        if (overrides.warnTokens === undefined) {
-          this.limits.warnTokens = overrides.maxTokens > 0 ? Math.floor(overrides.maxTokens * 0.8) : 0;
-        }
-      }
-    }
-    if (overrides.warnTokens !== undefined) {
-      if (!Number.isSafeInteger(overrides.warnTokens) || overrides.warnTokens < 0) throw new Error('warnTokens must be a nonnegative integer (0 = disabled)');
-      this.limits.warnTokens = overrides.warnTokens;
-    }
-    if (overrides.maxTurns !== undefined) {
-      if (!Number.isSafeInteger(overrides.maxTurns) || overrides.maxTurns < 0) throw new Error('maxTurns must be a nonnegative integer (0 = unlimited)');
-      this.limits.maxTurns = overrides.maxTurns;
-    }
     const continueAttachments = overrides.attachments?.length ? structuredClone(overrides.attachments) : undefined;
+    const trimmedInput = input?.trim() || (continueAttachments ? '[Attached image]' : undefined);
     const previousPhase = this.phase;
+    if (!trimmedInput && previousPhase === 'completed') throw new Error('Continuing a completed run requires a follow-up user instruction');
+    if (!trimmedInput && previousPhase === 'waiting') throw new Error('Resuming a waiting run requires a user answer');
+    // Stage the entire patch: rejecting a continuation must not partially raise the running budget.
+    const { maxTokens, maxTurns, warnTokens } = overrides;
+    for (const [key, value] of Object.entries({ maxTokens, maxTurns, warnTokens })) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new Error(`${key} must be a nonnegative integer`);
+    }
+    const limits = mergeRuntimeLimits(this.limits, {
+      maxTokens: maxTokens === this.limits.maxTokens ? undefined : maxTokens, maxTurns, warnTokens,
+    });
+    const usedBudget = previousPhase === 'completed' ? 0 : this.budgetTokens();
+    if (previousPhase !== 'completed') this.assertResumeBudget(limits, usedBudget);
+    Object.assign(this.limits, limits);
+    this.tokensExhausted = false;
+    this.tokenWarned = limits.warnTokens > 0 && usedBudget >= limits.warnTokens;
     if (previousPhase === 'completed') {
-      if (!input?.trim() && !continueAttachments?.length) {
-        throw new Error('Continuing a completed run requires a follow-up user instruction');
-      }
       this.usage.inputTokens = 0;
       this.usage.outputTokens = 0;
       this.usage.totalTokens = 0;
@@ -485,31 +487,19 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
         this.emit({ type: 'gate.updated', minionId: this.root, data: gateEventData(undefined) });
       }
     }
-    const usedBudget = this.budgetTokens();
-    this.tokensExhausted = this.limits.maxTokens > 0 && usedBudget >= this.limits.maxTokens;
-    this.tokenWarned = this.limits.warnTokens > 0 && usedBudget >= this.limits.warnTokens;
-    if (this.tokensExhausted) {
-      throw new Error(`Token budget already exhausted (${usedBudget}/${this.limits.maxTokens}); pass a higher --max-tokens (or 0 for unlimited) to resume`);
-    }
-    if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) {
-      throw new Error(`Turn budget already exhausted (${this.turns}/${this.limits.maxTurns}); raise maxTurns (or 0 for unlimited) to resume`);
-    }
     if (previousPhase === 'waiting') {
-      if (!input?.trim() && !continueAttachments?.length) throw new Error('Resuming a waiting run requires a user answer');
       this.emit({ type: 'runtime.resume', minionId: this.askingActor ?? this.root, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
-      return { completion: this.resume(input?.trim() || '[Attached image]', continueAttachments) };
+      return this.beginResume(trimmedInput!, continueAttachments);
     }
     this.phase = 'running';
-    this.output = undefined;
     this.reason = undefined;
     this.deadlockWakeups = 0;
-    if (previousPhase === 'completed') this.userMessages = [];
-    this.notifiedFailureKeys.clear();
-    const trimmedInput = input?.trim() || (continueAttachments?.length ? '[Attached image]' : undefined);
-    if (trimmedInput) this.goal = trimmedInput;
-    const replyTarget = recipients?.[0] ?? ((this.lastUserResponder && this.actors.get(this.lastUserResponder)?.minion.status !== 'retired')
-      ? this.lastUserResponder
-      : this.root);
+    if (trimmedInput) {
+      this.goal = trimmedInput;
+      this.userMessages = [];
+      this.output = undefined;
+    }
+    const replyTarget = recipients?.[0] ?? this.root;
     this.emit({
       type: 'runtime.start',
       minionId: replyTarget,
@@ -521,7 +511,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
         continuedFromPhase: previousPhase,
       },
     });
-    const hasPending = [...this.actors.values()].some(actor => actor.minion.status !== 'retired' && !actor.suspended && this.mail.pending(actor.minion.id) > 0);
+    const hasPending = [...this.actors.values()].some(actor => this.schedulable(actor));
     for (const id of recipients ?? [replyTarget]) {
       if (trimmedInput) {
         this.enqueue('user', id, trimmedInput, undefined, continueAttachments);
@@ -560,12 +550,31 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     this.driving = this.drive().finally(() => { this.driving = undefined; });
     return this.driving;
   }
+  private assertResumeBudget(limits: Required<RuntimeLimits>, usedBudget: number): void {
+    if (limits.maxTokens > 0 && usedBudget >= limits.maxTokens) {
+      throw new Error(`Token budget already exhausted (${usedBudget}/${limits.maxTokens}); pass a higher --max-tokens (or 0 for unlimited) to resume`);
+    }
+    if (limits.maxTurns > 0 && this.turns >= limits.maxTurns) {
+      throw new Error(`Turn budget already exhausted (${this.turns}/${limits.maxTurns}); raise maxTurns (or 0 for unlimited) to resume`);
+    }
+  }
   /** Answer a pending user question and continue from the preserved actor histories and mailboxes. */
   async resume(content: string, attachments?: AttachmentRef[]): Promise<RuntimeResult> {
+    return (await this.beginResume(content, attachments)).completion;
+  }
+  async beginResume(content: string, attachments?: AttachmentRef[], resumedFrom?: string): Promise<{ completion: Promise<RuntimeResult> }> {
+    if (this.phase === 'waiting' && this.driving) {
+      await this.driving;
+      if (this.driving !== undefined) throw new Error('Another continuation is already running');
+    }
     if (this.phase !== 'waiting' || (!this.askingActor && !this.askingActors.length)) {
       throw new Error('Runtime is not waiting for user input');
     }
-    if (this.driving) await this.driving;
+    if (!content.trim()) {
+      if (!attachments?.length) throw new Error('Resuming a waiting run requires a user answer');
+      content = '[Attached image]';
+    }
+    this.assertResumeBudget(this.limits, this.budgetTokens());
     const rawRecipients = this.askingActors.length ? [...this.askingActors] : [this.askingActor!];
     const recipients = rawRecipients.filter(id => {
       const a = this.actors.get(id);
@@ -575,6 +584,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     const primaryRecipient = recipients[0]!;
     const recipientSet = new Set(recipients);
     const clonedAttachments = attachments?.length ? structuredClone(attachments) : undefined;
+    if (resumedFrom) this.emit({ type: 'runtime.resume', minionId: primaryRecipient, data: { fromStatus: 'waiting', resumedFrom } });
     this.phase = 'running';
     this.question = undefined;
     this.askingActor = undefined;
@@ -602,7 +612,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       },
     });
     this.changed();
-    return this.run();
+    return { completion: this.run() };
   }
   stop(reason = 'cancelled', extra?: JsonObject): void {
     if (this.phase === 'completed' || this.phase === 'stopped') return;
@@ -614,6 +624,10 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
 
   stopMinion(targetRef: string, reason = 'Stopped by user'): { minionId: string; wasRunning: boolean } {
     return stopSingleMinion(this.ctx(), targetRef, reason);
+  }
+
+  beginRetryMinion(targetRef: string): Promise<{ minionId: string; completion: Promise<RuntimeResult> }> {
+    return beginRetrySingleMinion(this.ctx(), targetRef);
   }
 
   retryMinion(targetRef: string): Promise<RuntimeResult> {
@@ -658,24 +672,22 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       if (this.tokensExhausted) { this.stop('maxTokens'); break; }
       if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) { this.stop('maxTurns'); break; }
       if ([...this.actors.values()].some(actor => this.schedulable(actor))) continue;
-      if (reconcileIdlePeerWaiters(this.ctx())) continue;
-      if (this.userMessages.length > 0) {
-        const unresolved = [...this.actors.values()].some(actor =>
-          actor.minion.status === 'running'
-          || actor.minion.status === 'queued'
-          || actor.minion.status === 'waiting',
-        );
-        if (!unresolved) {
-          // Natural convergence: all live minions settled and at least one message was sent to "user".
-          const last = this.userMessages[this.userMessages.length - 1]!;
-          this.phase = 'completed';
-          this.output = last.content;
-          this.emit({ type: 'runtime.complete', minionId: last.from, data: { output: last.content, messageCount: this.userMessages.length } });
-          this.changed();
-          break;
-        }
+      const unresolved = [...this.actors.values()].some(actor =>
+        actor.minion.status !== 'retired' && !actor.pausedByUser && (
+          ACTIVE_WAIT_STATUSES.has(actor.minion.status) || actor.minion.status === 'failed'
+          || actor.suspended || actor.suspendedWait || isWaitingOnPeers(actor) || hasPausedWake(actor)
+        ),
+      );
+      if (!unresolved && this.userMessages.length > 0) {
+        // Keep the CLI output preview without crediting a sender with team completion.
+        this.phase = 'completed';
+        this.emit({ type: 'runtime.complete', data: { output: this.output, messageCount: this.userMessages.length } });
+        this.changed();
+        break;
       }
-      if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups || this.actors.get(this.root)?.minion.status === 'retired') {
+      const root = this.actors.get(this.root)!;
+      if (this.deadlockWakeups >= this.limits.maxDeadlockWakeups || root.minion.status === 'retired'
+        || root.suspended || isWaitingOnPeers(root)) {
         this.emitStall('stalled', {
           wakeup: this.deadlockWakeups,
           maxWakeups: this.limits.maxDeadlockWakeups,
@@ -683,13 +695,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
         this.stop('stalled (no progress after deadlock wakeup)');
         break;
       }
-      const unresolved = [...this.actors.values()].some(actor =>
-        actor.minion.status === 'running'
-        || actor.minion.status === 'queued'
-        || actor.minion.status === 'waiting',
-      );
       this.deadlockWakeups++;
-      this.emitStall('no_delivery', { wakeup: this.deadlockWakeups });
+      this.emitStall(unresolved ? 'unresolved' : 'no_delivery', { wakeup: this.deadlockWakeups });
       const recoveryMessage = unresolved
         ? `Some minions remain unresolved while no wake is schedulable.${this.roster()}\nCoordinate/reconfigure, retry, or retire blocked members. Reply to "user" only after the remaining work is settled.`
         : `All minions are idle and no message was sent to "user" (plain assistant text is visible in the transcript but does not count as explicit delivery).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`;
@@ -871,9 +878,15 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   }
   authorize(id: string, capability: string): Actor {
     this.assertRunning();
+    return this.authorizeActor(id, capability);
+  }
+  private authorizeActor(id: string, capability: string): Actor {
     const actor = this.liveActor(id);
     actor.controller?.signal.throwIfAborted();
     this.registry.require(actor.minion.capabilities, capability);
+    if (actor.minion.status === 'running' && (actor.sleepRequested || actor.wakeYield)) {
+      throw new Error(`Cannot call ${capability}() in a wake that already yielded (${actor.wakeYield ?? 'sleep'})`);
+    }
     return actor;
   }
   isManaged(actorId: string, targetId: string): boolean {
@@ -921,17 +934,17 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       timestamp: new Date().toISOString(),
     };
     this.mail.enqueue(message);
-    // A new message is the explicit signal that ends a failure/user-pause suspension.
-    actor.suspended = false;
-    actor.pausedByUser = false;
-    if (actor.minion.status !== 'running') {
-      actor.minion.status = (actor.waitingFor && actor.waitingFor.size > 0) ? 'waiting' : 'queued';
+    // Control notices are queued for recovery but must not retry a failed or user-paused actor.
+    if (!actor.suspended || from !== 'system' || !metadata) {
+      actor.suspended = false;
+      actor.pausedByUser = false;
+      if (actor.minion.status !== 'running') actor.minion.status = isWaitingOnPeers(actor) ? 'waiting' : 'queued';
     }
     this.emit({
       type: 'mailbox.send',
       minionId: from,
       data: {
-        to,
+        from, to,
         messageId: message.id,
         content,
         metadata,
@@ -982,10 +995,10 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       root: this.root, status: this.phase, goal: this.goal, minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage, usage: this.usage, actorUsage: this.actorUsage,
       mail: this.mail, actors: this.actors, filesOf: id => this.filesOf(id), gatesByOwner: this.gatesByOwner,
-      effectiveGate: this.getGate(), deadLetters: this.deadLetters, limits: this.limits,
+      effectiveGate: this.getGate(), deadLetters: this.deadLetters, deliveryAttempts: this.deliveryAttempts, limits: this.limits,
       tokenWarned: this.tokenWarned, tokensExhausted: this.tokensExhausted, budgetTokens: this.budgetTokens(),
       deadlockWakeups: this.deadlockWakeups, askingActor: this.askingActor, askingActors: this.askingActors,
-      interrupted: this.interrupted, lastUserResponder: this.lastUserResponder, userMessages: this.userMessages,
+      interrupted: this.interrupted, userMessages: this.userMessages,
       output: this.output, question: this.question, reason: this.reason,
     });
   }
@@ -1018,3 +1031,8 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       question: this.question, reason: this.reason, turns: this.turns, usage: { ...this.usage } };
   }
 }
+
+export const Runtime: {
+  new (options: RuntimeOptions): Runtime;
+  hydrate(snapshot: JsonObject, options: RuntimeOptions): Runtime;
+} = RuntimeEngine;

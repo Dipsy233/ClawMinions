@@ -70,7 +70,7 @@ test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/
     checkpoint: h => checkpoints.push(h.map(m => ({ ...m }))),
   };
 
-  const res = await new LlmRunner(adapter).run(ctx);
+  const res = await new LlmRunner(adapter, { maxSteps: 3 }).run(ctx);
   assert.equal(res.text, 'all done');
   assert.equal(wireRequests.length, 3);
 
@@ -147,16 +147,17 @@ test('buildTeamSummary drops transient queued counts and scopes worker visibilit
         capturedSummaries.set(ctx.minion.name, ctx.teamSummary?.() ?? '');
         if (ctx.minion.name === 'root') {
           await runtime.spawnTeam(ctx.minion.id, [
-            { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'send', delegable: false }] },
-            { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'send', delegable: false }] },
-            { name: 'isolated-c', model: 'm', instructions: 'c', capabilities: [{ name: 'send', delegable: false }] },
+            { name: 'worker-a', model: 'm', instructions: 'a', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] },
+            { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] },
+            { name: 'isolated-c', model: 'm', instructions: 'c', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] },
           ], { linkPeers: false });
           runtime.connect(ctx.minion.id, 'worker-a', 'worker-b');
           // Queue an extra message to worker-b so pending(worker-b) > 0 while summaries are inspected
           runtime.send(ctx.minion.id, 'worker-b', 'extra note');
           capturedSummaries.set('root-after-spawn', ctx.teamSummary?.() ?? '');
-          runtime.send(ctx.minion.id, 'user', 'done', undefined, { yield: true });
+          runtime.send(ctx.minion.id, 'user', 'done');
         }
+        await ctx.invoke('sleep', {});
         return { text: 'ok' };
       },
     },
