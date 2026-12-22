@@ -1517,7 +1517,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
     initialMessage: 'Ship feature across mixed protocols',
   });
   const outcome = await runtime.run();
-  const ledger = telemetry.finish();
+  const ledger = await telemetry.finish();
 
   assert.equal(outcome.status, 'completed');
   assert.equal(outcome.output, 'Mixed-protocol team delivered!');

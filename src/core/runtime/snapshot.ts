@@ -102,6 +102,7 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
     ...(Object.keys(waitStates).length ? { waitStates } : {}),
     ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
     ...(Object.keys(lastReplies).length ? { lastReplies } : {}),
+    pausedMinions: [...actors.values()].filter(a => a.pausedByUser).map(a => a.minion.id),
     ...(input.effectiveGate ? { acceptanceGate: input.effectiveGate } : {}),
     ...(persistScopedGates ? { acceptanceGatesByOwner: Object.fromEntries([...input.gatesByOwner.entries()].map(([k, g]) => [k, structuredClone(g)])) } : {}),
     deadLetters: input.deadLetters.map(({ message, reason }) => ({ ...snapshotMessagePreview(message), reason })),

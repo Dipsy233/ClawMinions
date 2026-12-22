@@ -18,6 +18,10 @@ const handlers: Record<string, (ctx: ReduceContext) => void> = {
   ...orgHandlers,
 };
 
+const MAX_CONVERSATION_ITEMS = 4000;
+// Trim in chunks once over the cap to avoid shifting the entire history on every subsequent event.
+const CONVERSATION_TRIM_CHUNK = 256;
+
 export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   syncPricingView(v, prices);
   const previousStatus = v.status;
@@ -47,7 +51,9 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   ): ConvItem => {
     const item: ConvItem = { seq: v.seq++, at, kind, text, ...extra };
     v.items.push(item);
-    if (v.items.length > 4000) v.items.splice(0, v.items.length - 4000);
+    if (v.items.length > MAX_CONVERSATION_ITEMS + CONVERSATION_TRIM_CHUNK) {
+      v.items.splice(0, CONVERSATION_TRIM_CHUNK);
+    }
     return item;
   };
   const findCallItem = (kind: ItemKind, callId: string | undefined): ConvItem | undefined => {

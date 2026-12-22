@@ -39,6 +39,9 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     runtime.root = snapshot.rootId as string;
     const minions = snapshot.minions as Minion[];
     let maxMinionNum = -1;
+    const pausedMinions = new Set(Array.isArray(snapshot.pausedMinions)
+      ? snapshot.pausedMinions.filter((id): id is string => typeof id === 'string')
+      : []);
     const savedReplies = (snapshot.lastReplies && typeof snapshot.lastReplies === 'object' && !Array.isArray(snapshot.lastReplies))
       ? snapshot.lastReplies as Record<string, { reply?: string; sentSummary?: string; delivered?: boolean; recipients?: string[]; yieldReason?: string }>
       : undefined;
@@ -69,7 +72,8 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       const actor: Actor = {
         minion,
         revision: 0,
-        suspended: status === 'failed' || Boolean(minion.lastError),
+        suspended: pausedMinions.has(minion.id) || status === 'failed' || Boolean(minion.lastError),
+        pausedByUser: pausedMinions.has(minion.id),
         lastReply: typeof savedReply?.reply === 'string' ? savedReply.reply : minion.note,
         ...(typeof savedReply?.sentSummary === 'string' ? { lastSentSummary: savedReply.sentSummary } : {}),
         ...(typeof savedReply?.yieldReason === 'string' ? { lastYieldReason: savedReply.yieldReason } : {}),
@@ -107,7 +111,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
           const mMatch = msg.id?.match(/^message-(\d+)$/);
           if (mMatch) maxMsgNum = Math.max(maxMsgNum, Number(mMatch[1]));
           runtime.mail.enqueue(structuredClone(msg));
-          if (actor.minion.status === 'idle') actor.minion.status = 'queued';
+          if (actor.minion.status === 'idle' && !actor.pausedByUser) actor.minion.status = 'queued';
         }
       }
     }
@@ -130,14 +134,14 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
           replay.push(structuredClone(message));
         }
         runtime.mail.requeue(id, replay);
-        if (runtime.mail.pending(id) && actor.minion.status === 'idle') actor.minion.status = 'queued';
+        if (runtime.mail.pending(id) && actor.minion.status === 'idle' && !actor.pausedByUser) actor.minion.status = 'queued';
       }
     }
     // Restore active org.wait / waitFor dependencies so coordinators or downstream stages stay asleep across user clarification pauses.
     if (snapshot.waitStates && typeof snapshot.waitStates === 'object' && !Array.isArray(snapshot.waitStates)) {
       for (const [id, rawWait] of Object.entries(snapshot.waitStates as Record<string, JsonObject>)) {
         const actor = runtime.actors.get(id);
-        if (!actor || actor.minion.status === 'retired' || !rawWait || typeof rawWait !== 'object') continue;
+        if (!actor || actor.minion.status === 'retired' || actor.pausedByUser || !rawWait || typeof rawWait !== 'object') continue;
         const wf = Array.isArray(rawWait.waitingFor)
           ? rawWait.waitingFor.filter((x): x is string => typeof x === 'string' && runtime.actors.has(x) && runtime.actors.get(x)!.minion.status !== 'retired')
           : [];

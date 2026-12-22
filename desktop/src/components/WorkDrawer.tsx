@@ -46,6 +46,8 @@ import type { AppMode, DrawerTab, FileDiffPayload, WorkspaceFilePayload } from '
 export interface WorkDrawerProps {
   mode: AppMode;
   view: RunView;
+  /** Changes whenever the mutable RunView receives an event. */
+  revision?: number;
   tab: DrawerTab;
   touchedFiles: TouchedFileEntry[];
   activeSessionKey?: string;
@@ -128,6 +130,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const {
     mode,
     view,
+    revision,
     tab,
     touchedFiles,
     activeSessionKey,
@@ -246,7 +249,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
       }
     }
     return out;
-  }, [view]);
+  }, [view, revision]);
 
   const previewableFiles = useMemo(
     () =>
@@ -259,7 +262,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const topologyRows = useMemo(() => {
     const roots = buildForest(view);
     return flattenTopologyForest(roots, collapsedNodes);
-  }, [view, collapsedNodes]);
+  }, [view, revision, collapsedNodes]);
 
   const renderDemoPreview = () => {
     const before = demoOld || demoStep < 2;

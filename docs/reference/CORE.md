@@ -15,7 +15,7 @@
   - `resume(content, attachments?)` / `askUser(actorId, question)`：程序级提问暂停（`phase: 'waiting'`），`resume` 将答复（及可选附件引用）投递给原提问方；支持多成员并发提问合并。
   - `complete(actorId, output)` / `stop(reason?)`：程序级完成或合作式 `AbortSignal` 停止。
   - `Runtime.hydrate(state, options)` + `continueRun(input?, options?)`：从 `state.json` 恢复完整组织（含 `waitStates`、`lastReplies`、`mailboxes`、`lastUserResponder`、`acceptanceGatesByOwner`、`askingActors`、`touchedByMinion` 与消息 `attachments` 引用），支持 `waiting` 答复、`stopped` 提预算续跑及 `completed` 多轮续写（`options.attachments` 支持附带图片引用）；`options.targetId` 或互斥的 `options.targetIds` 可定向单人或多人，校验和去重同上；一次续跑只发一对 `runtime.start` / `runtime.resume`（首位收件人），每人一条 `mailbox.send`。`options.onlyTarget: true` 挂起目标集合外有残留队列的成员；`waiting` 仅接受非定向答复。需在投递后立即应答的宿主用 `beginContinuation(input?, options?)`，提交失败直接拒绝，成功后通过返回的 `completion` 等待轮次结果。
-  - **单成员精细控制**：`stopMinion(targetRef, reason?)` 仅合作式中止指定存活成员（置 `pausedByUser`/`suspended`，发 `minion.stopped`，不打断队友与全局运行）；`retryMinion(targetRef)` 对失败/暂停/截断成员清理损坏尾部并零污染原地重试（不向历史注入伪造用户消息，终态会话仅唤醒该成员）；`compactMinion(targetRef, { resumeAfter? })` 立即压缩空闲成员或标记运行中成员在下一步压缩（可选压缩后无缝续跑）。
+  - **单成员精细控制**：`stopMinion(targetRef, reason?)` 仅合作式中止指定存活成员（置 `pausedByUser`/`suspended`，发 `minion.stopped`，不打断队友与全局运行）；`retryMinion(targetRef)` 对失败/暂停/截断成员清理损坏尾部并零污染原地重试（不向历史注入伪造用户消息，终态会话仅唤醒该成员）；`compactMinion(targetRef, { resumeAfter? })` 立即压缩空闲成员或标记运行中成员在下一步压缩（可选压缩后无缝续跑）；stop、retire 和历史 reset 会取消正在进行的压缩，revision guard 丢弃过期结果，且不会恢复已退休、重置或暂停的成员。
   - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
 
 ---
@@ -35,7 +35,7 @@
 | `RuntimeLimits` | 默认值 | 说明 |
 | :--- | ---: | :--- |
 | `maxMinions` | `0` | `> 0` 时限制 lifetime 创建总数（含 `root`，退役不退额度） |
-| `maxConcurrent` | `4` | 同时执行的最大 wake 数（须 `>= 1`） |
+| `maxConcurrent` | `5` | 同时执行的最大 wake 数（须 `>= 1`） |
 | `maxTurns` | `0` | `> 0` 时限制总 wake 次数 |
 | `maxTokens` | `0` | `> 0` 时全局 KV 加权预算上限（软边界：做完当前步骤后停止） |
 | `warnTokens` | `0`（设 `maxTokens` 时默认 `80%`） | 首次达到时向活跃/等待负责人发预警（若 `root` 已放权休眠则不误唤醒 `root`），并开启尾部剩额提示 |

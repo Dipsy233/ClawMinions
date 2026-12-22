@@ -120,6 +120,9 @@ export function buildSystemPrompt(
     sections.push(`Available skills (${action}): ${list}`);
   }
 
+  const gate = formatAcceptanceGate(context.acceptanceGate);
+  if (gate) sections.push(gate);
+
   if (context.agentsInstructions?.trim()) {
     sections.push(`Instructions (AGENTS.md):\n${context.agentsInstructions.trim()}`);
   }

@@ -163,6 +163,7 @@ export const orgHandlers: Record<string, (ctx: ReduceContext) => void> = {
   'mailbox.send': handleMailboxSend,
   'mailbox.dead_letter': handleMailboxDeadLetter,
   'gate.set': handleGateSet,
+  'gate.updated': handleGateSet,
   'gate.passed': handleGatePassed,
   'gate.rejected': handleGateRejected,
 };

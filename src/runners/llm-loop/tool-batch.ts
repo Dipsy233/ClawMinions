@@ -177,6 +177,10 @@ export async function executeToolBatch(
     const argPreview = call.arguments.slice(0, 1200);
     try {
       if (!context.capabilities.some(capability => capability.name === call.name)) {
+        const deferred = context.deferredBundles?.find(bundle => bundle.tools.includes(call.name));
+        if (deferred) {
+          throw new Error(`Tool "${call.name}" is in deferred bundle "${deferred.bundle}" and is not active yet. Call activate_tools with bundle "${deferred.bundle}" before using it.`);
+        }
         const available = context.capabilities.map(c => c.name).join(', ');
         throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
       }
@@ -272,10 +276,12 @@ export async function executeToolBatch(
     });
   };
 
+  const isReadOnly = (name: string): boolean => context.capabilities.find(capability => capability.name === name)?.readOnly
+    ?? READ_ONLY_CAPS.has(name);
   for (let i = 0; i < calls.length; ) {
-    if (!context.signal.aborted && READ_ONLY_CAPS.has(calls[i]!.name)) {
+    if (!context.signal.aborted && isReadOnly(calls[i]!.name)) {
       let j = i + 1;
-      while (j < calls.length && READ_ONLY_CAPS.has(calls[j]!.name)) j++;
+      while (j < calls.length && isReadOnly(calls[j]!.name)) j++;
       if (j - i > 1) {
         const outcomes = await runBounded(calls.slice(i, j), maxReadConcurrency, executeCall);
         for (const outcome of outcomes) recordOutcome(outcome);

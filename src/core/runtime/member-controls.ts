@@ -43,6 +43,7 @@ export function stopSingleMinion(
   const wasRunning = Boolean(actor.controller);
   actor.forceWake = false;
   actor.compactRequested = false;
+  actor.compactController?.abort(reason);
   if (actor.controller) {
     actor.stopRequested = true;
     actor.stopReason = reason;
@@ -123,8 +124,13 @@ export async function compactSingleMinion(
   }
   const wasRetryable = isActorRetryable(rt, actor, false);
   actor.compacting = true;
+  const revision = actor.revision;
   const controller = new AbortController();
+  actor.compactController = controller;
+  let finishCompact!: () => void;
+  actor.compactDone = new Promise<void>(resolve => { finishCompact = resolve; });
   let res: { compact: Minion['compact'] | null; usage?: Usage; applied: boolean; before?: number; after?: number; reason?: string };
+  let interrupted = false;
   try {
     res = await rt.options.runner.compact({
       minion: rt.view(actor),
@@ -135,17 +141,27 @@ export async function compactSingleMinion(
       force: true,
     });
     if (res.usage) rt.addUsage(id, res.usage);
+    interrupted = actor.revision !== revision || actor.minion.status === 'retired' || controller.signal.aborted;
+    if (interrupted) res = { ...res, applied: false, reason: 'interrupted' };
     if (res.applied && res.compact) {
       actor.minion.compact = structuredClone(res.compact);
       rt.changed();
     }
   } finally {
+    if (actor.compactController === controller) actor.compactController = undefined;
     actor.compacting = false;
+    actor.compactDone = undefined;
+    finishCompact();
+    rt.wakeup?.();
   }
   let resumed = false;
   if (options?.resumeAfter === true) {
     if (
       wasRetryable
+      && !interrupted
+      && actor.revision === revision
+      && !actor.suspended
+      && !actor.pausedByUser
       && actor.minion.status !== 'retired'
       && !actor.controller
       && actor.minion.status !== 'running'
@@ -175,6 +191,7 @@ export function resetMemberHistory(rt: RuntimeContext, actorRef: string, targetI
   const target = rt.managed(actorId, targetId);
   const resolvedId = target.minion.id;
   target.revision++;
+  target.compactController?.abort('history reset');
   clearWait(target);
   target.lastReply = undefined;
   target.replyRecipients = undefined;

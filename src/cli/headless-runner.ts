@@ -110,7 +110,7 @@ export async function runHeadlessCli(options: RunHeadlessOptions): Promise<numbe
       result = await activeRuntime.resume(answer);
     }
 
-    const summary = activeTelemetry.finish();
+    const summary = await activeTelemetry.finish();
     if (result.status === 'completed') {
       stdout.write(`\n${result.output ?? ''}\n`);
     } else if (result.status === 'waiting') {

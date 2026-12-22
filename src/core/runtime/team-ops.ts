@@ -422,6 +422,7 @@ export async function retireMember(
     inProgress.push(...itemInProgress);
     undelivered.push(...itemUndelivered);
     item.controller?.abort('retired');
+    item.compactController?.abort('retired');
     rt.mail.remove(resolvedId);
     rt.notifyWaiters(resolvedId, 'retired');
     rt.emit({

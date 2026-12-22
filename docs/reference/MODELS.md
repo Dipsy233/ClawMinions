@@ -33,7 +33,7 @@
 构造：`new LlmRunner(adapter, { compact?, attachments?, maxSteps = 0, maxStalledSteps = 3, maxConsecutiveErrorSteps?, maxReadConcurrency = 8 })`（支持 `setCompactConfig`；`attachments` 为 `AttachmentResolver`，缺省按 `context.workspace` 懒加载 `createAttachmentStore`）。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
-   - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态（`acceptanceGate` 虽在签名中但由 `buildStepContext` 处理，不进 `messages[0]`）。
+   - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态；`acceptanceGate` 由 `buildSystemPrompt` 格式化并附加在系统提示末尾（见 `src/runners/llm-loop/prompt.ts`）。
    - 用户与队友消息上的 `Message.attachments` 在入队历史时由 `formatMessageAttachments` 格式化为紧凑 `[Attachments]` 元数据提示（`inspect with read("<uri>")`），**绝不在投递时急切注入图像像素**。
    - `buildStepContext` / `attachStepContext` 仅在 `projectHistory()` 之后附加（或幂等替换末尾 `[Runtime status]` 段）到本次请求的临时 wire 尾消息，**严禁回写持久化 `history`**；仅在变化时追加门禁变更、一次性 `workspaceOverview`、按角色裁剪的团队状态（去瞬态 `queued` 噪声）、阈值化硬配额（`concurrencyScope === 'request'` 时不再向模型暴露底层并发队列细节）与低预算警告；中途 `drainMessages()` 不破坏同 wake 推理签名重放边界。
 2. **折叠、媒体窗口与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存；活跃图片窗口上限 `WIRE_MAX_ACTIVE_IMAGES = 6`（激进溢出折叠时为 `2`），仅在超出窗口或文本折叠越过该步时将更早的 `image_ref` 降级为 `[Previously inspected image: <uri> (WxH); call read("<uri>") to view again]`。同 wake 重复只读大结果以原调用 ID 引用精简；`planCompact()` 支持对含 `image_ref` 的历史轮次生成摘要（在摘要输入中保留 URI/mime/尺寸描述并在 `compactPrefix` 剥离原始 `contentParts`）；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。

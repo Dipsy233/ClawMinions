@@ -649,11 +649,12 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
           this.active.set(id, task);
         }
       }
-      if (this.active.size) {
+      const compactions = [...this.actors.values()].flatMap(actor => actor.compactDone ? [actor.compactDone] : []);
+      if (this.active.size || compactions.length) {
         // New mail/spawns can use free slots while another minion is still running.
         let notify!: () => void;
         const incoming = new Promise<void>(resolve => { notify = resolve; this.wakeup = resolve; });
-        await Promise.race([incoming, ...this.active.values()]);
+        await Promise.race([incoming, ...this.active.values(), ...compactions]);
         if (this.wakeup === notify) this.wakeup = undefined;
         continue;
       }
@@ -699,7 +700,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
       this.enqueue('system', this.root, recoveryMessage);
       this.changed();
     }
-    await Promise.all(this.active.values());
+    await Promise.all([...this.active.values(), ...[...this.actors.values()].flatMap(actor => actor.compactDone ? [actor.compactDone] : [])]);
     await this.persistence;
     return this.result();
   }
@@ -739,6 +740,7 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
   schedulable(actor: Actor): boolean {
     return actor.minion.status !== 'retired'
       && !actor.suspended
+      && !actor.compacting
       && !isWaitingOnPeers(actor)
       && (this.mail.pending(actor.minion.id) > 0 || actor.forceWake === true);
   }
@@ -962,7 +964,10 @@ export class Runtime implements RuntimePort, RuntimeContext, RuntimeHydrationSta
     if (this.phase !== 'running') throw new Error(`Runtime is ${this.phase}`);
   }
   private abortActive(reason: string): void {
-    for (const actor of this.actors.values()) actor.controller?.abort(reason);
+    for (const actor of this.actors.values()) {
+      actor.controller?.abort(reason);
+      actor.compactController?.abort(reason);
+    }
   }
   budgetTokens(): number {
     return budgetTokensOf(this.usage);

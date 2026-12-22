@@ -942,6 +942,7 @@ export function App() {
           }}
           mode={mode}
           view={view}
+          revision={viewTick}
           tab={drawerTab}
           touchedFiles={touchedFiles}
           activeSessionKey={activeSessionKey}

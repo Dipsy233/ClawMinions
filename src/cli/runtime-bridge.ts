@@ -196,13 +196,13 @@ export class RuntimeBridgeController {
     this.sessionManager.touch(session.runId);
     this.notifyActiveRuns();
     const tracked = turnPromise.then(
-      res => {
+      async res => {
         session.latestResult = res;
         session.finalStatus = res.status;
         session.running = false;
         if (session === this.activeSession) this.finalStatus = res.status;
         try {
-          const summary = session.telemetry.finish();
+          const summary = await session.telemetry.finish();
           if (session.latestPersistedState) {
             void upsertRunIndexEntry(this.workspace, buildRunSummaryFromState({
               runId: session.runId,
