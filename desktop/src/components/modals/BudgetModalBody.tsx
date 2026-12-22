@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '../Dialog';
-import { SettingsScope } from '../SettingsScope';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from '../SettingsScope';
 import { useWorkspaceSession } from '../../hooks/WorkspaceSessionContext';
 import { transport, isTauriRuntime } from '../../lib/transport';
 import type { LimitsConfig, LimitsSettings, SettingsScopeId } from '../../types/bridge';
@@ -27,14 +27,15 @@ export interface BudgetModalBodyProps {
   setBusy: (v: boolean) => void;
   setError: (v: string) => void;
   onDirtyChange: (dirty: boolean) => void;
-  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean) => Promise<void>;
+  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean, unset?: string[]) => Promise<void>;
   onSaved: () => void;
 }
 
 export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange, onUpdateLimits, onSaved }: BudgetModalBodyProps) {
   const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
   const [settings, setSettings] = useState<LimitsSettings>();
-  const [scope, setScope] = useState<SettingsScopeId>('project');
+  const autoScopeWorkspace = useRef<string | null>(null);
+  const [scope, setScope] = useState<SettingsScopeId>(DEFAULT_SETTINGS_SCOPE);
   const [draft, setDraft] = useState<Partial<Record<Field['key'], string>>>({});
   const [pending, setPending] = useState<SettingsScopeId | 'inherit'>();
   const [ready, setReady] = useState(!isTauriRuntime());
@@ -44,7 +45,11 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
     transport.getLimitsSettings(activeWorkspaceKey).then(data => {
       if (!active) return;
       setSettings(data);
-      if (!data.projectFile || data.globalFile === data.projectFile) setScope('global');
+      if (autoScopeWorkspace.current !== activeWorkspaceKey) {
+        autoScopeWorkspace.current = activeWorkspaceKey;
+        setScope(data.projectFile !== data.globalFile && Object.keys(data.project).length > 0 ? 'project' : DEFAULT_SETTINGS_SCOPE);
+        setDraft({});
+      }
       setReady(true);
     }).catch(err => { if (active) setError(String(err)); });
     return () => { active = false; };
@@ -55,7 +60,16 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
     ? { ...flatten(settings.global), ...(scope === 'project' ? project : {}) }
     : flatten(limits);
   const initial = ({ key, fallback, unit }: Field) => String((baseline[key] ?? fallback * (unit === '秒' ? 1000 : 1)) / (unit === '秒' ? 1000 : 1));
-  const changed = fields.filter(f => draft[f.key] !== undefined && draft[f.key] !== initial(f));
+  const inheritedInitial = ({ key, fallback, unit }: Field) => {
+    const global = settings ? flatten(settings.global)[key] : undefined;
+    return String((global ?? fallback * (unit === '秒' ? 1000 : 1)) / (unit === '秒' ? 1000 : 1));
+  };
+  const changed = fields.filter(f => {
+    const value = draft[f.key];
+    if (value === undefined) return false;
+    if (value.trim() === '') return scope === 'project' && project[f.key] !== undefined;
+    return value !== initial(f);
+  });
   const dirty = changed.length > 0;
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
 
@@ -63,9 +77,16 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
     if (busy || !ready || (persist && !settings)) return;
     setError('');
     const patch: LimitsConfig = {};
+    const unset: string[] = [];
     // Never materialize inherited or untouched options (including custom warning limits).
     for (const { key, label, min, unit } of reset ? [] : changed) {
       const raw = draft[key]!;
+      if (!raw.trim()) {
+        if (persist && scope === 'project' && project[key] !== undefined) {
+          unset.push(['maxTokens', 'maxConcurrent', 'maxMinions', 'maxTurns'].includes(key) ? `limits.${key}` : key);
+        }
+        continue;
+      }
       const value = Number(raw);
       const scaled = value * (unit === '秒' ? 1000 : 1);
       if (!raw.trim() || !Number.isSafeInteger(scaled) || value < min || (key === 'maxRetries' && value > 20)) {
@@ -79,7 +100,7 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
     }
     setBusy(true);
     try {
-      await onUpdateLimits(patch, persist, scope, reset);
+      await onUpdateLimits(patch, persist, scope, reset, unset.length ? unset : undefined);
       if (activeWorkspaceKeyRef.current === activeWorkspaceKey) onSaved();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -92,7 +113,9 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
       <label htmlFor={`set-${id}`}>{label}</label>
       <div className="finput-suffix">
         <input id={`set-${id}`} className="finput mono" type="number" min={min} max={key === 'maxRetries' ? 20 : undefined}
-          step={unit === '秒' ? 0.001 : 1} disabled={busy} value={draft[key] ?? initial(field)}
+          step={unit === '秒' ? 0.001 : 1} disabled={busy}
+          value={draft[key] ?? (scope === 'project' ? (project[key] === undefined ? '' : String(project[key] / (unit === '秒' ? 1000 : 1))) : initial(field))}
+          placeholder={scope === 'project' && (project[key] === undefined || draft[key]?.trim() === '') ? inheritedInitial(field) : undefined}
           onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
         {unit && <span className="d">{unit}</span>}
       </div>

@@ -360,7 +360,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleUpdateLimits = useCallback(
-    async (patch: LimitsConfig, persist: boolean, scope?: SettingsScopeId, reset?: boolean) => {
+    async (patch: LimitsConfig, persist: boolean, scope?: SettingsScopeId, reset?: boolean, unset?: string[]) => {
       if (!tauriAvailable) {
         setLimits((prev) => ({
           ...prev,
@@ -371,7 +371,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       }
       try {
         const workspaceKey = activeWorkspaceKeyRef.current;
-        const next = await transport.updateLimitsConfig(patch, persist, { workspaceKey, scope, reset });
+        const next = await transport.updateLimitsConfig(patch, persist, { workspaceKey, scope, reset, unset });
         if (workspaceKey !== activeWorkspaceKeyRef.current) return;
         setLimits(next);
         showToast(persist ? '运行与请求重试设置已保存至 limits.json' : '运行与请求重试设置已在当前会话生效');

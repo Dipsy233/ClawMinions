@@ -1,5 +1,5 @@
 import { Dialog } from './Dialog';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icons';
 import { FetchedModelPickerDialog } from './FetchedModelPickerDialog';
 import { transport } from '../lib/transport';
@@ -18,6 +18,7 @@ import {
 } from './model-form/draft';
 import { ProfileListView } from './model-form/ProfileListView';
 import { ProfileFormView } from './model-form/ProfileFormView';
+import { DEFAULT_SETTINGS_SCOPE } from './SettingsScope';
 
 /**
  * Model profile manager modal.
@@ -58,15 +59,20 @@ export function ModelConfigModal({
 }: ModelConfigModalProps) {
   const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
   const [settings, setSettings] = useState<ModelSettings>();
+  const autoScopeWorkspace = useRef<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [scope, setScope] = useState<SettingsScopeId>(projectModelsDir && projectModelsDir !== globalModelsDir ? 'project' : 'global');
+  const [scope, setScope] = useState<SettingsScopeId>(DEFAULT_SETTINGS_SCOPE);
   useEffect(() => {
     if (!tauriAvailable || loadingProfiles) return;
     let active = true;
     transport.getModelSettings(activeWorkspaceKey).then(next => {
       if (!active) return;
       setSettings(next);
-      if (!next.projectFile || next.projectFile === next.globalFile) setScope('global');
+      if (autoScopeWorkspace.current !== activeWorkspaceKey) {
+        autoScopeWorkspace.current = activeWorkspaceKey;
+        setScope(next.projectFile !== next.globalFile && typeof next.project === 'string' && next.project.trim() !== ''
+          ? 'project' : DEFAULT_SETTINGS_SCOPE);
+      }
     }).catch(err => { if (active) onNotify(String(err), true); });
     return () => { active = false; };
   }, [activeWorkspaceKey, tauriAvailable, loadingProfiles, revision, onNotify]);

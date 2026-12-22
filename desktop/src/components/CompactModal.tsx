@@ -1,7 +1,7 @@
 import { Dialog } from './Dialog';
-import { SettingsScope } from './SettingsScope';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from './SettingsScope';
 import { useWorkspaceSession } from '../hooks/WorkspaceSessionContext';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { transport, isTauriRuntime } from '../lib/transport';
 import type { CompactConfig, CompactSettings } from '../types/bridge';
 import { Icon } from './Icons';
@@ -24,7 +24,9 @@ export function CompactModal({
 }) {
   const { activeWorkspaceKey, activeWorkspaceKeyRef } = useWorkspaceSession();
   const [settings, setSettings] = useState<CompactSettings>();
-  const [scope, setScope] = useState<'global' | 'project'>('project');
+  const initializedWorkspace = useRef<string | null>(null);
+  const autoScopeWorkspace = useRef<string | null>(null);
+  const [scope, setScope] = useState<'global' | 'project'>(DEFAULT_SETTINGS_SCOPE);
   const [draft, setDraft] = useState<Partial<CompactConfig>>({});
   const [busy, setBusy] = useState(false);
   const [compacting, setCompacting] = useState(false);
@@ -53,6 +55,11 @@ export function CompactModal({
     && Number.isSafeInteger(value.maxRequests) && value.maxRequests >= 0;
 
   useEffect(() => {
+    if (initializedWorkspace.current !== activeWorkspaceKey) {
+      initializedWorkspace.current = activeWorkspaceKey;
+      autoScopeWorkspace.current = null;
+      setScope(DEFAULT_SETTINGS_SCOPE);
+    }
     let active = true;
     if (!isTauriRuntime()) {
       setError('请在桌面应用中打开工作区后配置上下文压缩。');
@@ -60,10 +67,13 @@ export function CompactModal({
     }
     transport.getCompactConfig(activeWorkspaceKey).then(data => {
       if (!active) return;
-      const initial = !data.projectFile || data.projectFile === data.globalFile ? 'global' : 'project';
       setSettings(data);
-      setScope(initial);
-      setDraft(data[initial]);
+      if (autoScopeWorkspace.current !== activeWorkspaceKey) {
+        autoScopeWorkspace.current = activeWorkspaceKey;
+        const initialScope = data.projectFile !== data.globalFile && Object.keys(data.project).length > 0 ? 'project' : DEFAULT_SETTINGS_SCOPE;
+        setScope(initialScope);
+        setDraft(data[initialScope]);
+      }
     }).catch(err => { if (active) setError(message(err)); });
     return () => { active = false; };
   }, [activeWorkspaceKey]);

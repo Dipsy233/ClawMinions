@@ -24,7 +24,7 @@ export interface ModalsProps {
   onClose: () => void;
   onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   onDeleteRun?: (runId: string, directory?: string, sessionKey?: string) => Promise<void>;
-  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean) => Promise<void>;
+  onUpdateLimits: (patch: LimitsConfig, persist: boolean, scope: SettingsScopeId, reset?: boolean, unset?: string[]) => Promise<void>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
 }
 

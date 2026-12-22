@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Dialog } from '../Dialog';
-import { SettingsScope } from '../SettingsScope';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from '../SettingsScope';
 import { useWorkspaceSession } from '../../hooks/WorkspaceSessionContext';
 import { transport } from '../../lib/transport';
 import type { ResourceSettings, SettingsScopeId } from '../../types/bridge';
@@ -15,7 +15,8 @@ export function ResourceScopeDialog({ target, onClose, onToggle }: {
 }) {
   const { activeWorkspaceKey } = useWorkspaceSession();
   const [settings, setSettings] = useState<ResourceSettings>();
-  const [scope, setScope] = useState<SettingsScopeId>('project');
+  const [scope, setScope] = useState<SettingsScopeId>(DEFAULT_SETTINGS_SCOPE);
+  const autoScopeContext = useRef<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const { kind, id } = target;
@@ -24,11 +25,16 @@ export function ResourceScopeDialog({ target, onClose, onToggle }: {
     let active = true;
     transport.getResourceSettings(activeWorkspaceKey).then(data => {
       if (!active) return;
-      if (!data.projectFile || data.globalFile === data.projectFile) setScope('global');
       setSettings(data);
+      const context = `${activeWorkspaceKey}\n${key}`;
+      if (autoScopeContext.current !== context) {
+        autoScopeContext.current = context;
+        setScope(data.projectFile !== data.globalFile && data.project[key] !== undefined
+          ? 'project' : DEFAULT_SETTINGS_SCOPE);
+      }
     }).catch(err => { if (active) setError(String(err)); });
     return () => { active = false; };
-  }, [activeWorkspaceKey]);
+  }, [activeWorkspaceKey, key]);
   const project = settings?.project[key];
   const global = settings?.global[key] ?? true;
   const effective = project ?? global;

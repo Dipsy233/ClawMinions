@@ -191,7 +191,7 @@ export interface CliRuntimeBridge {
   /** Read current budget & runtime execution limits (`/budget`). */
   getLimitsConfig?(): ClawLimitsConfig;
   /** Update session budget/limits (and optionally save to `limits.json`). */
-  updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean; scope?: PluginScope; reset?: boolean }): Promise<ClawLimitsConfig>;
+  updateLimitsConfig?(patch: ClawLimitsConfig, options?: { persist?: boolean; scope?: PluginScope; reset?: boolean; unset?: string[] }): Promise<ClawLimitsConfig>;
   getLimitsSettings?(): Promise<{ global: ClawLimitsConfig; project: ClawLimitsConfig; globalFile: string; projectFile: string }>;
   /** Inspect discovered plugins, MCP servers, skills, and warnings (`/plugins`, `/mcp`, `/skills`). */
   getResourceStatus?(): ResourceStatusSummary;

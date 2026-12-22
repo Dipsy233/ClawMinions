@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from '../Icons';
 import { Dialog } from '../Dialog';
-import { SettingsScope } from '../SettingsScope';
+import { DEFAULT_SETTINGS_SCOPE, SettingsScope } from '../SettingsScope';
 import {
   buildScopeDraft,
   formatJsonDraftValue,
@@ -47,7 +47,7 @@ export function PluginConfigForm({
   onReloadConfig,
   onSaveConfig,
 }: PluginConfigFormProps) {
-  const [scope, setScope] = useState<PluginConfigScope>('project');
+  const [scope, setScope] = useState<PluginConfigScope>(DEFAULT_SETTINGS_SCOPE);
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [baseline, setBaseline] = useState<string>('');
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -56,21 +56,27 @@ export function PluginConfigForm({
   const [pendingScope, setPendingScope] = useState<PluginConfigScope | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const lastPluginIdRef = useRef<string | null>(null);
+  const lastConfigContextRef = useRef<string | null>(null);
 
   const sameConfigFile = !config?.projectFile || config.globalFile === config.projectFile;
   const inherited = useMemo(() => config ? buildScopeDraft({ ...config, [scope]: {} }, scope) : {}, [config, scope]);
 
   useEffect(() => {
     if (!config || config.pluginId !== pluginId) return;
+    const contextKey = `${pluginId}\n${config.projectFile ?? ''}`;
+    const isNewContext = lastConfigContextRef.current !== contextKey;
     const isNewPlugin = lastPluginIdRef.current !== pluginId;
     lastPluginIdRef.current = pluginId;
-    const nextScope: PluginConfigScope = sameConfigFile
-      ? 'global'
-      : isNewPlugin ? 'project' : scope;
+    if (isNewContext) lastConfigContextRef.current = contextKey;
+    const nextScope: PluginConfigScope = isNewContext
+      ? sameConfigFile || Object.keys(config.project).length === 0 ? DEFAULT_SETTINGS_SCOPE : 'project'
+      : scope;
     const nextDraft = layerDraft(config, nextScope);
     setScope(nextScope);
-    setDraft(nextDraft);
-    setBaseline(JSON.stringify(nextDraft));
+    if (isNewContext) {
+      setDraft(nextDraft);
+      setBaseline(JSON.stringify(nextDraft));
+    }
     setFieldErrors({});
     setSubmitError('');
     if (isNewPlugin) setRevealedSecrets({});

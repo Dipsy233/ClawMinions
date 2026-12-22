@@ -28,6 +28,7 @@ import {
   settingsTargetDir,
   writeFileAtomic,
   saveLimitsPatch,
+  LIMITS_UNSET_PATHS,
   saveSettingsPatch,
   type ClawConfig,
   type ClawLimitsConfig,
@@ -638,12 +639,19 @@ export class ResourceCoordinator {
     return loadLimitsSettings(this.discoveredEnv);
   }
 
-  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean; scope?: PluginScope; reset?: boolean }): Promise<ClawLimitsConfig> {
+  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean; scope?: PluginScope; reset?: boolean; unset?: string[] }): Promise<ClawLimitsConfig> {
+    const unset = opts?.unset ?? [];
+    if (!Array.isArray(unset) || unset.some(path => typeof path !== 'string' || !LIMITS_UNSET_PATHS.has(path))) {
+      throw new Error('Invalid limits unset paths');
+    }
+    if (unset.length && (!opts?.persist || !opts.scope || (opts.scope !== 'global' && opts.scope !== 'project'))) {
+      throw new Error('Limits fields can be unset only for a persisted scoped update');
+    }
     if (opts?.persist && opts.scope) {
       const env = this.discoveredEnv;
       if (!env) throw new Error('Limits settings require directory configuration mode');
       const file = join(settingsTargetDir(env, opts.scope), 'limits.json');
-      await saveLimitsPatch(file, patch, opts.reset);
+      await saveLimitsPatch(file, patch, opts.reset, unset);
       const { limitsConfig, targetFile } = await loadMergedLimits(env);
       env.limitsConfig = limitsConfig;
       env.limitsTargetFile = targetFile;

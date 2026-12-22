@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import type { SettingsScopeId } from '../types/bridge';
 
+export const DEFAULT_SETTINGS_SCOPE: SettingsScopeId = 'global';
+
 /** The write target and the effective layer are independent (a project can mask a global edit). */
 export function SettingsScope({ scope, onChange, globalFile, projectFile, overridden, busy, children, detail }: {
   scope: SettingsScopeId;
