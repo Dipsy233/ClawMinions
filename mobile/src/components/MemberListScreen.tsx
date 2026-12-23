@@ -10,14 +10,14 @@ import {
   getRoomLastPreview,
 } from '@claw-web/lib/chatModel';
 import {
-  memberStatusText,
-  resolveMemberTone,
+  memberActivity,
   uiTerm,
   type SemanticMemberTone,
 } from '@claw-web/lib/format';
 import { buildMobileDraftKey, useMobileDrafts } from '../lib/mobileDrafts';
 import { useMobileSettings } from '../lib/settings';
 import { Avatar, type AvatarProps } from './Avatar';
+import { ConnectionNotice } from './ConnectionNotice';
 import { Icon } from './Icons';
 import { SessionTelemetryBar } from './SessionTelemetryBar';
 
@@ -59,6 +59,7 @@ interface ContactRow {
   draftText?: string;
   liveActivity?: string;
   stateBadge?: string;
+  pending?: string;
   tone?: SemanticMemberTone;
   time: string;
   status?: MemberStatus;
@@ -85,6 +86,7 @@ export function MemberListScreen({
   const [query, setQuery] = useState('');
   const [confirmStop, setConfirmStop] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState('');
   const drafts = useMobileDrafts();
   const { settings } = useMobileSettings();
 
@@ -126,10 +128,9 @@ export function MemberListScreen({
         name: uiTerm('inbox'),
         aliases: '私聊 收件箱 给我 我的消息',
         avatar: { kind: 'dm' },
-        preview: question ? `${askerLabel}：${question.text}` : dmLatest.preview,
+        preview: dmLatest.preview,
         draftText: draftFor('dm'),
-        time: question ? clock.format(question.at) : dmLatest.time,
-        asking: Boolean(question),
+        time: dmLatest.time,
         unread: unreadFor('dm'),
       },
       {
@@ -137,7 +138,7 @@ export function MemberListScreen({
         name: uiTerm('group'),
         aliases: '群聊 协作 全队 团队群聊',
         avatar: { kind: 'group' },
-        ...latest('team', peers.length ? `${peers.length + 1} 位成员协作中` : '团队协作动态与群消息'),
+        ...latest('team', '团队协作动态与成员消息'),
         draftText: draftFor('team'),
         unread: unreadFor('team'),
       },
@@ -149,21 +150,12 @@ export function MemberListScreen({
       const member = id ? view.members[id] : undefined;
       const room: ChatRoomId = isRoot ? 'root' : `member:${id!}`;
       const visual = resolveMemberVisual(view, member, isRoot);
-      const asking = room === askerRoom || Boolean(id && question?.actorIds?.includes(id));
+      const activity = member && memberActivity(view, member);
+      const asking = activity?.tone === 'asking';
       let status: MemberStatus = member?.status ?? 'idle';
       if (asking) status = 'waiting';
       else if (isRoot && view.status === 'completed') status = 'done';
-      const activity = member ? memberStatusText(view, member) : '待命 · 发消息启动任务';
-      const tone = resolveMemberTone(view, member, asking);
-      const stateBadge =
-        asking ? '等你拍板'
-          : tone === 'running' ? '工作中'
-            : tone === 'peer-wait' ? '协同等待'
-              : tone === 'queued' ? '排队'
-                : tone === 'retry' ? '重试中'
-                  : tone === 'failed' ? '异常'
-                    : tone === 'done' ? '已结束'
-                      : '休眠待命';
+      const tone = activity?.tone;
       const last = latest(room, '');
 
       list.push({
@@ -181,8 +173,9 @@ export function MemberListScreen({
         },
         status,
         tone,
-        liveActivity: asking && question ? question.text : activity,
-        stateBadge,
+        liveActivity: activity?.detail ?? '发消息启动任务',
+        pending: activity?.pending,
+        stateBadge: activity?.badge ?? '待命',
         asking,
         time: asking && question ? clock.format(question.at) : last.time,
         preview: last.preview,
@@ -199,8 +192,6 @@ export function MemberListScreen({
     rId,
     peers,
     question,
-    askerRoom,
-    askerLabel,
     seenSeqByRoom,
     replayFloorSeq,
     drafts,
@@ -212,20 +203,26 @@ export function MemberListScreen({
 
   const needle = query.trim().toLowerCase();
   const filtered = rows.filter(
-    row => !needle || [row.name, row.id, row.aliases, row.preview].some(f => f?.toLowerCase().includes(needle)),
+    row => !needle || [row.name, row.id, row.aliases, row.preview, row.stateBadge, row.liveActivity, row.pending].some(f => f?.toLowerCase().includes(needle)),
   );
   const channelRows = filtered.filter(row => !row.status);
   const memberRows = filtered.filter(row => Boolean(row.status));
-  const workingCount = memberRows.filter(row => row.tone === 'running' || row.tone === 'retry').length;
-  const waitingPeerCount = memberRows.filter(row => row.tone === 'peer-wait').length;
-  const queuedCount = memberRows.filter(row => row.tone === 'queued').length;
+  const count = (...tones: SemanticMemberTone[]) => rows.filter(row => row.tone && tones.includes(row.tone)).length;
+  const workingCount = count('running', 'retry');
+  const summary = [
+    [workingCount, '工作中'], [count('peer-wait'), '等成员'], [count('waiting'), '等待中'],
+    [count('queued'), '排队'], [count('failed'), '异常'],
+  ].filter(([n]) => n).map(([n, label]) => `${n} 人${label}`).join(' · ');
 
   async function handleConfirmStop() {
     if (stopping || !canControl) return;
     setStopping(true);
+    setStopError('');
     try {
       await onStop();
       setConfirmStop(false);
+    } catch (reason) {
+      setStopError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       setStopping(false);
     }
@@ -246,11 +243,12 @@ export function MemberListScreen({
             {row.model && <small className="im-row-model">{row.model}</small>}
             {row.time && <time className="im-row-time">{row.time}</time>}
           </span>
-          {row.liveActivity ? (
+          {row.stateBadge ? (
             <>
               <span className="im-row-intent-line">
-                {row.stateBadge && <em className={`im-intent-pill tone-${row.tone ?? 'idle'}`}>{row.stateBadge}</em>}
+                <em className={`im-intent-pill tone-${row.tone ?? 'idle'}`}>{row.stateBadge}</em>
                 <span className="im-intent-text">{row.liveActivity}</span>
+                {row.pending && <span className="mail-pending">{row.pending}</span>}
                 {row.unread > 0 && (
                   <span className="im-unread" aria-label={`${row.unread} 条未读`}>
                     {row.unread > 99 ? '99+' : row.unread}
@@ -269,7 +267,6 @@ export function MemberListScreen({
           ) : (
             <span className="im-row-bottom">
               <span className="im-row-preview">
-                {row.asking && <em className="im-tag-ask">待回复</em>}
                 {row.draftText ? (
                   <>
                     <em className="im-tag-draft">[草稿]</em>
@@ -301,7 +298,7 @@ export function MemberListScreen({
           <strong>{view.goal || (view.runId ? '当前会话' : '新会话')}</strong>
           <small className="nav-status-line">
             <i className={`state-dot is-${view.status}`} aria-hidden="true" />
-            <span>{RUN_STATUS_TEXT[view.status]}</span>
+            <span>{view.status === 'waiting' && !question ? '正在同步问题' : RUN_STATUS_TEXT[view.status]}</span>
             {Object.keys(view.members).length > 0 && <span> · {Object.keys(view.members).length} 位成员</span>}
           </small>
         </div>
@@ -318,7 +315,7 @@ export function MemberListScreen({
               type="button"
               className="nav-stop-btn"
               disabled={!canControl || stopping}
-              onClick={() => setConfirmStop(true)}
+              onClick={() => { setStopError(''); setConfirmStop(true); }}
               aria-label="停止运行"
             >
               <Icon name="stop" className="ico-xs" />
@@ -327,20 +324,13 @@ export function MemberListScreen({
         </div>
       </header>
 
-      {connectionStatus !== 'connected' && (
-        <div className="offline-strip" role="status">
-          <span>{connectionStatus === 'reconnecting' ? '离线 · 重连中…' : '离线 · 正在恢复会话'}</span>
-          {onRetryConnect && (
-            <button type="button" onClick={onRetryConnect}>重试</button>
-          )}
-        </div>
-      )}
+      <ConnectionNotice status={connectionStatus} onRetry={onRetryConnect} />
 
       {confirmStop && activeRun && (
         <div className="confirm-strip" role="alert">
-          <span>确认停止当前运行中的会话？</span>
+          <span>{stopError || '确认停止整个会话？'}</span>
           <div className="confirm-strip-actions">
-            <button type="button" className="btn-danger-sm" disabled={stopping} onClick={() => void handleConfirmStop()}>
+            <button type="button" className="btn-danger-sm" disabled={stopping || !canControl} onClick={() => void handleConfirmStop()}>
               {stopping ? '停止中…' : '停止'}
             </button>
             <button type="button" className="btn-ghost-sm" onClick={() => setConfirmStop(false)}>
@@ -362,17 +352,11 @@ export function MemberListScreen({
           </span>
           <Icon name="right" className="ico-xs" />
         </button>
-      ) : memberRows.length > 0 && (
+      ) : view.status === 'running' && summary && (
         <div className="hud-pulse-strip" role="status">
-          <span className={`hud-pulse-dot ${workingCount > 0 ? 'is-working' : view.status === 'completed' ? 'is-done' : ''}`} />
+          <span className={`hud-pulse-dot ${workingCount > 0 ? 'is-working' : ''}`} />
           <span className="hud-pulse-summary">
-            {workingCount > 0
-              ? `${workingCount} 人并行工作中`
-              : view.status === 'completed'
-                ? '本轮已结束'
-                : '团队休眠待命'}
-            {waitingPeerCount > 0 ? ` · ${waitingPeerCount} 人等协同` : ''}
-            {queuedCount > 0 ? ` · ${queuedCount} 人排队` : ''}
+            {summary}
           </span>
           {touchedFiles.length > 0 && (
             <button type="button" className="hud-files-pill" onClick={onOpenArtifacts}>
@@ -389,7 +373,7 @@ export function MemberListScreen({
           <Icon name="search" className="ico-xs" />
           <input
             type="search"
-            placeholder="搜索频道或成员"
+            placeholder="搜索频道、成员或当前活动"
             value={query}
             onChange={event => setQuery(event.target.value)}
             aria-label="搜索频道或成员"
@@ -416,7 +400,6 @@ export function MemberListScreen({
                 <div className="im-group-head">
                   <span>成员</span>
                   <small>{memberRows.length}</small>
-                  {workingCount > 0 && <em className="im-live-pill">{workingCount} 工作中</em>}
                 </div>
                 <div className="im-list-group">{memberRows.map(renderRow)}</div>
               </>

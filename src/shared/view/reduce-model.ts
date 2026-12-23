@@ -109,10 +109,9 @@ export function handleModelStart(ctx: ReduceContext): void {
   m.liveText = undefined;
   m.liveDraft = undefined;
   m.liveTool = undefined;
-  if (m.status !== 'running') {
-    m.status = 'running';
-    if (m.activity?.k === 'act.queued') m.activity = phrase('act.think');
-  }
+  m.status = 'running';
+  m.activeTools = undefined;
+  m.activity = phrase(d.purpose === 'compact' ? 'act.model.compact' : 'act.model.request');
   if (reqId && !findCallItem('think', reqId)) {
     push('think', '', { from: id, callId: reqId, status: 'running', startedAt: at });
   }
@@ -122,14 +121,15 @@ export function handleModelDelta(ctx: ReduceContext): void {
   const { v, e, prices, at, relEnd, d, id, m, push, findCallItem, removeItem, latestNonEmptyLine, say, recent } = ctx;
   if (!m) return;
   m.queuePosition = undefined;
-  if (m.status === 'queued') {
-    m.status = 'running';
-    if (m.activity?.k === 'act.queued') m.activity = phrase('act.think');
-  }
+  if (m.status === 'queued' || m.status === 'retry') m.status = 'running';
   const reqId = typeof d.requestId === 'string' && d.requestId ? d.requestId : `${m.id}:live`;
   const deltaText = typeof d.delta === 'string' ? d.delta : '';
   if (!deltaText) return;
   recordOutputDelta(v, at, deltaText);
+  if (m.status === 'running' && (d.kind === 'text' || d.kind === 'thinking' || d.kind === 'tool')) {
+    const key = d.purpose === 'compact' ? 'act.model.compact' : `act.model.${d.kind}`;
+    if (m.activity?.k !== key) m.activity = phrase(key);
+  }
   if (d.kind === 'thinking') {
     let item = findCallItem('think', reqId);
     if (!item) {
@@ -204,6 +204,7 @@ export function handleModelCompleteModelError(ctx: ReduceContext): void {
   } else if (m.status === 'retry' || m.status === 'queued') {
     m.status = 'running';
   }
+  if (m.status === 'running') m.activity = undefined;
   if (e.usage) {
     applyUsage(v, m, e.usage, prices, e.model ?? m.model, failed);
     const step = Number(d.step ?? m.requests);

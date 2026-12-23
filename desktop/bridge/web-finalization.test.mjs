@@ -12,16 +12,90 @@ import { getFileDiff } from './workspace-files.mjs';
 import { mergeLanSavedProfileWithExisting } from './lan-rpc.mjs';
 
 const compiled = await build({
-  stdin: { contents: `export { collectTouchedFiles } from '@claw-web/lib/format';
+  stdin: { contents: `export { collectTouchedFiles, memberActivity, setActiveWordConfigOverride } from '@claw-web/lib/format';
+    export { canAnswerInRoom, getAskerMemberRoomId, questionKey } from '@claw-web/lib/chatModel';
     export { MarkdownText as DesktopMarkdown } from './src/components/MarkdownText';
     export { MarkdownText as MobileMarkdown } from '../mobile/src/components/MarkdownText';
     export { createElement } from 'react'; export { renderToStaticMarkup } from 'react-dom/server';
-    export { initialView, reduce } from '@claw-view';`, resolveDir: resolve('desktop'), loader: 'tsx' },
+    export { initialView, reduce, hydrateFromState } from '@claw-view';`, resolveDir: resolve('desktop'), loader: 'tsx' },
   absWorkingDir: resolve('desktop'), bundle: true, write: false, platform: 'node', format: 'cjs', logLevel: 'silent',
 });
 const mod = { exports: {} };
 new Function('module', 'exports', 'require', compiled.outputFiles[0].text)(mod, mod.exports, createRequire(import.meta.url));
 const { collectTouchedFiles, DesktopMarkdown, MobileMarkdown, createElement, renderToStaticMarkup, initialView, reduce } = mod.exports;
+
+const { memberActivity, setActiveWordConfigOverride, canAnswerInRoom, questionKey, hydrateFromState } = mod.exports;
+
+test('presence shows public phases, not streaming content, arguments or obsolete parallel calls', (t) => {
+  setActiveWordConfigOverride({ language: 'zh', wordStyle: 'plain' });
+  t.after(() => setActiveWordConfigOverride(null));
+  const view = initialView();
+  const emit = (type, data, minionId = 'a') => reduce(view, { type, data, minionId });
+  const activity = () => memberActivity(view, view.members.a);
+  emit('model.queued', { position: 3 });
+  assert.equal(activity().text, '模型排队 · 入队时第 3 位');
+  emit('model.start', { requestId: 'r' });
+  assert.equal(activity().text, '请求模型');
+  for (const [kind, badge] of [['thinking', '思考中'], ['text', '生成文本'], ['tool', '准备调用工具']]) {
+    emit('model.delta', { requestId: 'r', kind, delta: 'private' });
+    assert.equal(activity().text, badge);
+  }
+  emit('model.complete', { requestId: 'r' });
+  assert.equal(activity().text, '工作中');
+  const read = { name: 'workspace.read', toolCallId: 'one', arguments: '{"path":"private"}' };
+  const shell = { name: 'shell', toolCallId: 'two', arguments: '{"command":"private"}' };
+  emit('tool.start', read);
+  emit('tool.start', shell);
+  emit('tool.start', shell, 'b');
+  assert.equal(activity().text, '执行命令 · 2 项并行');
+  emit('tool.error', { ...shell, error: 'private' });
+  assert.equal(activity().text, '读文件');
+  assert.equal(view.items.find(it => it.from === 'b' && it.callId === 'two').status, 'running');
+  emit('tool.complete', read);
+  assert.equal(activity().text, '工作中');
+  emit('tool.start', { name: 'send', toolCallId: 'message', arguments: '{"content":"private"}' });
+  assert.equal(activity().text, '发送消息');
+  hydrateFromState(view, { minions: [{ id: 'a', status: 'idle', retryable: true }], pendingMessages: { a: 2 } });
+  assert.equal(activity().text, '可重试 · 待取 2 条');
+  assert.equal(view.members.a.activeTools, undefined);
+  emit('minion.wake', {});
+  emit('model.start', { purpose: 'compact' });
+  setActiveWordConfigOverride({ language: 'en', wordStyle: 'ship' });
+  assert.equal(activity().text, 'Compacting context');
+});
+
+test('waiting on peers, awaiting a user answer and waiting without a known target stay distinct', (t) => {
+  setActiveWordConfigOverride({ language: 'zh', wordStyle: 'plain' });
+  t.after(() => setActiveWordConfigOverride(null));
+  const view = initialView();
+  const minions = ['lead', 'a', 'b', 'c'].map(id => ({ id, name: id.toUpperCase(), status: 'waiting' }));
+  hydrateFromState(view, { runId: 'run', rootId: 'lead', minions, status: 'waiting', askingActors: ['a'] });
+  assert.equal(view.status, 'waiting');
+  assert.equal(canAnswerInRoom(view, 'dm'), false);
+  assert.equal(memberActivity(view, view.members.a).tone, 'waiting');
+  reduce(view, { type: 'minion.wait', minionId: 'lead', data: { pending: ['a', 'b'], mode: 'any' } });
+  assert.match(memberActivity(view, view.members.lead).detail, /A、B 中任一成员/);
+  reduce(view, { type: 'minion.wait', minionId: 'lead', data: { pending: ['b'], targets: ['a', 'b'], mode: 'all' } });
+  reduce(view, { type: 'mailbox.send', data: { from: 'user', to: 'lead', content: 'private', pending: 1 } });
+  assert.equal(memberActivity(view, view.members.lead).text, '等待协同 · B (1/2) · 待取 1 条');
+  reduce(view, { type: 'user.question', minionId: 'a', data: { question: 'same' } });
+  const first = questionKey(view);
+  hydrateFromState(view, { status: 'waiting', askingActors: ['a', 'b'] });
+  assert.notEqual(questionKey(view), first);
+  for (const room of ['dm', 'team', 'member:a', 'member:b']) assert.ok(canAnswerInRoom(view, room));
+  for (const room of ['root', 'member:c']) assert.equal(canAnswerInRoom(view, room), false);
+  assert.equal(memberActivity(view, view.members.b).tone, 'asking');
+  delete view.question.actorId;
+  assert.equal(mod.exports.getAskerMemberRoomId(view), 'member:a');
+  assert.equal(memberActivity(view, view.members.lead).tone, 'peer-wait');
+  hydrateFromState(view, { status: 'waiting', question: 'legacy without ID' });
+  assert.ok(canAnswerInRoom(view, 'root'));
+  assert.equal(memberActivity(view, view.members.lead).tone, 'asking');
+  assert.equal(canAnswerInRoom(view, 'member:a'), false);
+  reduce(view, { type: 'user.resume', data: { answer: 'done' } });
+  assert.equal(questionKey(view), '');
+  assert.equal(canAnswerInRoom(view, 'dm'), false);
+});
 
 test('touched-file projection only revisits in-flight records and invalidates equal-length snapshots', () => {
   let reads = 0;

@@ -42,6 +42,8 @@ export function useWorkspaceFiles(
     if (!enabled || !path) return;
     const id = ++diffRequest.current;
     setSelectedFilePath(path);
+    // The previous generation's finally block can no longer clear its loading state.
+    setDiffMoreLoading(false);
     setFileDiff(null);
     setFileDiffLoading(true);
     try {

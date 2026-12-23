@@ -3,7 +3,7 @@ import { type Member, rootId } from '@claw-view';
 import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { resolveMemberVisual } from '../lib/avatars';
-import { buildRoomFeed, resolveRoomMemberId, type MessageFilter } from '../lib/chatModel';
+import { buildRoomFeed, countRoomUnread, resolveRoomMemberId, type MessageFilter } from '../lib/chatModel';
 import { buildDraftScopeKey, setDraftPreview } from '../lib/draftPreviewStore';
 import { ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import { actorLabel, memberStatusText, uiTerm } from '../lib/format';
@@ -18,15 +18,9 @@ import { useRoomHistory, type RoomHistory } from '../hooks/useRoomHistory';
 
 export type { ChatPaneProps, DemoFollowUp };
 
-interface LastSeenByRoom {
-  scope: string;
-  byRoom: Map<string, number>;
-}
-
 export function ChatPane(props: ChatPaneProps) {
   const [drafts] = useState(() => new Map<string, Draft>());
   const [rooms] = useState(() => new Map<string, RoomHistory>());
-  const lastSeenRef = useRef<LastSeenByRoom>({ scope: '', byRoom: new Map() });
   // A reconnect clears the view while awaiting its snapshot; keep the draft's run namespace.
   const lastSession = useRef({ workspace: props.workspacePath, runId: props.view.runId });
   if (lastSession.current.workspace !== props.workspacePath || props.view.runId || !props.disconnected) {
@@ -34,10 +28,6 @@ export function ChatPane(props: ChatPaneProps) {
   }
   const effectiveRunId = props.view.runId || lastSession.current.runId;
   const session = props.mode === 'demo' ? 'demo' : [props.workspacePath, effectiveRunId];
-  const scopeStr = JSON.stringify(session);
-  if (lastSeenRef.current.scope !== scopeStr) {
-    lastSeenRef.current = { scope: scopeStr, byRoom: new Map() };
-  }
   const key = JSON.stringify([session, props.room]);
   if (!rooms.has(key)) rooms.set(key, {});
   return (
@@ -45,7 +35,6 @@ export function ChatPane(props: ChatPaneProps) {
       key={key}
       {...props}
       effectiveRunId={effectiveRunId}
-      seenByRoom={lastSeenRef.current.byRoom}
       drafts={drafts}
       draftKey={key}
       saved={rooms.get(key)!}
@@ -56,7 +45,6 @@ export function ChatPane(props: ChatPaneProps) {
 function ChatRoom(
   props: ChatPaneProps & {
     effectiveRunId?: string;
-    seenByRoom: Map<string, number>;
     drafts: Map<string, Draft>;
     draftKey: string;
     saved: RoomHistory;
@@ -67,7 +55,7 @@ function ChatRoom(
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     profiles = [], recentRuns = [], limits = {}, resources = null, pluginCommands = [], touchedFiles = [],
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
-    onStopLiveRun, effectiveRunId, seenByRoom, drafts, draftKey, saved,
+    onStopLiveRun, effectiveRunId, seenSeq, onRead, drafts, draftKey, saved,
   } = props;
 
   const routing = useMemo(
@@ -115,24 +103,8 @@ function ChatRoom(
   const inbox = activeRoom === 'dm';
   const group = activeRoom === 'team';
 
-  // Capture static unread baseline upon entering this room, then keep seenByRoom updated while inside it
-  const [unreadBaseline] = useState(() => {
-    const priorSeen = seenByRoom.get(activeRoom);
-    const currentLastSeq = view.items.at(-1)?.seq ?? -1;
-    if (priorSeen === undefined) {
-      seenByRoom.set(activeRoom, currentLastSeq);
-      return -1;
-    }
-    return priorSeen < currentLastSeq ? priorSeen : -1;
-  });
-
-  useEffect(() => {
-    const currentLastSeq = view.items.at(-1)?.seq ?? -1;
-    const prev = seenByRoom.get(activeRoom) ?? -1;
-    if (currentLastSeq > prev) {
-      seenByRoom.set(activeRoom, currentLastSeq);
-    }
-  }, [activeRoom, seenByRoom, view.items.length, revision]);
+  // Freeze the divider on entry; the badge and jump button share the live watermark.
+  const [unreadBaseline] = useState(() => seenSeq < baseline ? seenSeq : -1);
 
   const showTraces = tracesEnabled || typeFilter === 'trace';
   const showSystem = systemEnabled || typeFilter === 'system' || Boolean(searchQuery.trim());
@@ -185,6 +157,7 @@ function ChatRoom(
         label: actorLabel(view, m.id),
         ...resolveMemberVisual(view, m, isLeader),
         desc: memberStatusText(view, m),
+        waitingForPeers: Boolean(m.waitState?.waitingFor.length),
         isLeader,
         canDirectReply: canDirect,
         roleBadgeLabel: isLeader ? leaderTerm : canDirect ? '直连' : '内部邮箱',
@@ -256,6 +229,7 @@ function ChatRoom(
             .map((m) => ({ id: m.id, name: actorLabel(view, m.id), status: m.status, retryable: m.retryable })),
         }}
         recipients={inbox || group ? allMentionOptions : undefined}
+        fixedRecipient={!inbox && !group ? allMentionOptions.find((m) => m.id === defaultTarget) : undefined}
         touchedFiles={touchedFiles}
         targetModelName={targetRoomModelName}
         defaultTarget={defaultTarget}
@@ -329,6 +303,16 @@ function ChatRoom(
   }
   const filterKey = `${teamMemberFilter}:${tracesEnabled}:${typeFilter}:${pairFilter ? `${pairFilter[0]}-${pairFilter[1]}` : ''}`;
   const history = useRoomHistory(saved, conversation.keys, searchQuery.trim(), filterKey, revision);
+  const latestSeq = view.items.at(-1)?.seq ?? -1;
+  const canMarkRead = mode === 'live' && room === activeRoom && !disconnected && !switchingSession &&
+    !history.away && !searchQuery.trim() && !teamMemberFilter && !typeFilter && !pairFilter;
+  useEffect(() => {
+    if (!canMarkRead || latestSeq <= seenSeq) return;
+    const markVisible = () => { if (!document.hidden) onRead(activeRoom, latestSeq); };
+    markVisible();
+    document.addEventListener('visibilitychange', markVisible);
+    return () => document.removeEventListener('visibilitychange', markVisible);
+  }, [activeRoom, canMarkRead, latestSeq, seenSeq, onRead]);
   scroll.current = history.scrollToBottom;
   jumpRef.current = history.jumpTo;
 
@@ -402,7 +386,7 @@ function ChatRoom(
     disconnected && bridgeError
       ? '后台服务异常 · 草稿可继续编辑'
       : hasActivity
-        ? `${workers.map((m) => m.name).join('、')} 正在工作`
+        ? conversation.statusDetail ? '查看协作过程' : `${workers.map((m) => m.name).join('、')} 正在工作`
         : conversation.subtitle;
 
   const pairFilterLabel = pairFilter
@@ -440,7 +424,7 @@ function ChatRoom(
       onScroll={history.handleScroll}
       scrollToBottom={scrollToBottom}
       away={history.away}
-      unread={history.unread}
+      unread={mode === 'live' && history.away ? countRoomUnread(view, activeRoom, seenSeq) : history.unread}
       start={history.start}
       end={history.end}
       onLoadOlder={history.loadOlder}

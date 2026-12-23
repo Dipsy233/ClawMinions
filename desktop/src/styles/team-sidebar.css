@@ -45,6 +45,27 @@
 .directory-summary { flex-wrap: wrap; row-gap: 2px; padding-block: 12px; border-bottom: 1px solid var(--line); }
 .directory-summary strong { color: var(--fg); }
 .directory-summary[role="status"] { color: var(--o); }
+.directory-failure-count, .directory-failures button {
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--r) 12%, transparent);
+  color: var(--r);
+}
+.directory-failure-count { min-width: 18px; padding-inline: 5px; font: 650 11px/18px var(--sans); }
+.directory-failures {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-height: 20vh;
+  overflow: auto;
+  padding: 10px clamp(14px, 2vw, 24px);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-xs);
+}
+.directory-failures strong { margin-right: 4px; color: var(--r); }
+.directory-failures button { display: flex; align-items: center; gap: 4px; padding: 5px 10px; max-width: 100%; }
+.directory-failures button:hover { background: color-mix(in srgb, var(--r) 22%, transparent); }
 .directory-footer { border-top: 1px solid var(--line); padding-block: 14px; justify-content: center; }
 .directory-footer button { width: 100%; height: 38px; border-radius: var(--radius-md); background: var(--accent); color: var(--accent-ink); font-size: var(--text-base); }
 .directory-footer button:hover { background: var(--accent-hover); }
@@ -92,13 +113,20 @@
 }
 .org-card[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .org-card:hover, .org-card:focus-visible { background: color-mix(in srgb, var(--accent) 8%, var(--paper)); border-color: var(--accent); }
-.org-card strong, .directory-switch button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.org-card small { color: var(--mute); font-size: 11px; }
+.org-card strong, .org-card small, .directory-failures button span, .directory-switch button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .org-card strong { margin-top: 3px; font-size: var(--text-sm); }
 .directory-status { display: inline-flex; gap: 5px; align-items: center; color: var(--mute); font-size: var(--text-xs); white-space: nowrap; }
-.directory-status::before { content: ''; width: 6px; height: 6px; background: var(--dim); border-radius: 50%; }
-.directory-status.running::before, .directory-status.done::before { background: var(--g); }
-.directory-status.waiting::before, .directory-status.retry::before, .directory-status.queued::before { background: var(--o); }
-.directory-status.failed::before { background: var(--r); }
+.directory-status::before { content: ''; flex: none; width: 6px; height: 6px; background: var(--dim); border-radius: 50%; }
+.org-card .directory-status { max-width: 100%; white-space: normal; overflow-wrap: anywhere; justify-content: center; }
+.directory-status.running::before { background: var(--g); }
+.directory-status.done::before { background: var(--b2); }
+.directory-status.peer-wait::before { background: var(--p); }
+.directory-status.queued::before { background: var(--c); }
+.directory-status.retry::before { background: var(--o); }
+.directory-status.failed { color: var(--r); }
+.directory-status.asking { color: var(--y); }
+.directory-status:is(.asking, .failed)::before { background: currentColor; }
 
 .directory-switch { gap: 6px; overflow-x: auto; padding-block: 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
 .directory-switch button { flex: none; max-width: 148px; padding: 4px 10px 4px 4px; font-size: var(--text-xs); border-radius: 12px; border: 1px solid transparent; }

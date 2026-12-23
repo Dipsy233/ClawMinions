@@ -12,9 +12,11 @@ export function handleToolStart(ctx: ReduceContext): void {
   m.liveThink = undefined;
   m.liveText = undefined;
   m.liveTool = undefined;
-  m.activity = friendlyActivity(toolName, summary);
-  if (m.status !== 'running') m.status = 'running';
-  if (callId && !findCallItem('act', callId)) {
+  if (callId && findCallItem('act', callId)?.status === 'running') return;
+  (m.activeTools ??= []).push({ callId, name: toolName });
+  m.activity = friendlyActivity(toolName);
+  m.status = 'running';
+  if (callId) {
     push('act', `${toolName}${summary ? ' ' + summary : ''}`, {
       from: id,
       callId,
@@ -49,6 +51,13 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
   m.spans.push({ kind: 'tool', startMs, endMs: relEnd, label: toolName, failed });
 
   const existingAct = findCallItem('act', callId);
+  if (m.activeTools) {
+    m.activeTools = m.activeTools.filter(call => call.callId !== callId);
+    const last = m.activeTools.at(-1);
+    if (!last) m.activeTools = undefined;
+    // A wait or user question may already have replaced the tool's activity.
+    if (m.status === 'running') m.activity = last ? friendlyActivity(last.name) : undefined;
+  }
   if (failed) {
     m.toolErrors++;
     const errMsg = str(d.error);
@@ -75,7 +84,6 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
       say('warn', phrase('evt.toolFail', { tool: toolLabel, msg: errMsg.slice(0, 180) }), { from: id });
     }
   } else {
-    m.activity = friendlyActivity(toolName, summary);
     const explicitFile = typeof d.artifactPath === 'string' && d.artifactPath.trim()
       ? d.artifactPath.trim()
       : undefined;

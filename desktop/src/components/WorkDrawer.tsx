@@ -19,7 +19,7 @@ import { Icon } from './Icons';
 import { MarkdownText } from './MarkdownText';
 import { CodeBlock } from './CodeBlock';
 import { DiffViewer } from './DiffViewer';
-import { FileChanges } from './FileChanges';
+import { FileChanges, fileMemberIds } from './FileChanges';
 import { LedgerView } from './LedgerView';
 import { resolveMemberVisual } from '../lib/avatars';
 import {
@@ -27,7 +27,7 @@ import {
   fmtCost,
   fmtRelTime,
   fmtTokens,
-  memberStatusText,
+  memberActivity,
   renderPhrase,
   uiTerm,
   type TouchedFileEntry,
@@ -622,11 +622,9 @@ export function WorkDrawer(props: WorkDrawerProps) {
       );
     }
 
-    const activeEntry = touchedFiles.find((f) => f.path === selectedFilePath) ?? touchedFiles[0];
-    const ownerMember = activeEntry?.ownerId ? view.members[activeEntry.ownerId] : undefined;
-    const ownerVis = ownerMember
-      ? resolveMemberVisual(view, ownerMember, ownerMember.id === rId)
-      : null;
+    const activePath = selectedFilePath || touchedFiles[0]?.path;
+    const activeEntry = touchedFiles.find((f) => f.path === activePath);
+    const operators = activeEntry ? fileMemberIds(activeEntry) : [];
     const runAttachments = (() => {
       const seen = new Set<string>();
       const list: AttachmentView[] = [];
@@ -659,7 +657,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
             <DesktopAttachmentCards attachments={runAttachments} routing={attachmentRouting} />
           </div>
         )}
-        {touchedFiles.length === 0 ? (
+        {!activePath ? (
           <div className="d mono" style={{ fontSize: 12 }}>
             当前工作区尚无文件变更记录。
           </div>
@@ -668,80 +666,75 @@ export function WorkDrawer(props: WorkDrawerProps) {
             <FileChanges
               view={view}
               files={touchedFiles}
-              selected={activeEntry?.path ?? ''}
+              selected={activePath}
               onSelect={onSelectLiveFile}
             />
-            {activeEntry && (
-              <div
-                className="diff-file-toolbar"
-                style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}
+            <div
+              className="diff-file-toolbar"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}
+            >
+              {operators.length > 0 && (
+                <b className="d">操作记录：{operators.map((id) => actorLabel(view, id)).join('、')}</b>
+              )}
+              <span className="mono d" style={{ overflowWrap: 'anywhere' }}>
+                {activePath}
+              </span>
+              <button
+                type="button"
+                className="pill-btn"
+                data-tip="复制文件相对路径"
+                onClick={() => void handleCopyPath(activePath)}
               >
-                {ownerVis && ownerMember && (
-                  <>
-                    <Avatar face={ownerVis.face} cls={ownerVis.cls} sm />
-                    <b style={{ color: ownerVis.color }}>{actorLabel(view, ownerMember.id)} · 操作记录</b>
-                  </>
-                )}
-                <span className="mono d" style={{ overflowWrap: 'anywhere' }}>
-                  {activeEntry.path}
-                </span>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  data-tip="复制文件相对路径"
-                  onClick={() => void handleCopyPath(activeEntry.path)}
-                >
-                  <Icon name="copy" className="ico-xs" />
-                  <span>{copyStatus}</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  data-tip="在群聊中检索涉及该文件的消息与工具记录"
-                  onClick={() => onFindMessages(activeEntry.path)}
-                >
-                  <Icon name="search" className="ico-xs" />
-                  <span>定位关联消息</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  data-tip="在预览画布中打开该文件"
-                  onClick={() => {
-                    onLoadPreviewFile(activeEntry.path);
-                    onSelectTab('preview');
-                  }}
-                >
-                  <Icon name="eye" className="ico-xs" />
-                  <span>预览文件</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  disabled={!tauriAvailable}
-                  data-tip={
-                    tauriAvailable
-                      ? '在系统外部编辑器或文件关联程序中打开'
-                      : '仅在桌面端 Tauri 运行时支持外部打开'
-                  }
-                  onClick={() => void handleOpenExternalFile(activeEntry.path)}
-                >
-                  <Icon name="external" className="ico-xs" />
-                  <span>外部打开</span>
-                </button>
-                <button
-                  type="button"
-                  className="pill-btn"
-                  style={{ marginLeft: 'auto' }}
-                  onClick={onRefreshLiveDiff}
-                  data-tip="重新拉取 Git 变更差异"
-                  title="重新拉取 Git 变更差异"
-                >
-                  <Icon name="refresh" />
-                  <span>刷新</span>
-                </button>
-              </div>
-            )}
+                <Icon name="copy" className="ico-xs" />
+                <span>{copyStatus}</span>
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                data-tip="在群聊中检索涉及该文件的消息与工具记录"
+                onClick={() => onFindMessages(activePath)}
+              >
+                <Icon name="search" className="ico-xs" />
+                <span>定位关联消息</span>
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                data-tip="在预览画布中打开该文件"
+                onClick={() => {
+                  onLoadPreviewFile(activePath);
+                  onSelectTab('preview');
+                }}
+              >
+                <Icon name="eye" className="ico-xs" />
+                <span>预览文件</span>
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                disabled={!tauriAvailable}
+                data-tip={
+                  tauriAvailable
+                    ? '在系统外部编辑器或文件关联程序中打开'
+                    : '仅在桌面端 Tauri 运行时支持外部打开'
+                }
+                onClick={() => void handleOpenExternalFile(activePath)}
+              >
+                <Icon name="external" className="ico-xs" />
+                <span>外部打开</span>
+              </button>
+              <button
+                type="button"
+                className="pill-btn"
+                style={{ marginLeft: 'auto' }}
+                onClick={onRefreshLiveDiff}
+                data-tip="重新拉取 Git 变更差异"
+                title="重新拉取 Git 变更差异"
+              >
+                <Icon name="refresh" />
+                <span>刷新</span>
+              </button>
+            </div>
             {openExtError && (
               <p className="r mono" style={{ fontSize: 11.5, margin: '4px 0 8px' }}>
                 外部打开失败：{openExtError}
@@ -779,7 +772,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   path={fileDiff?.path}
                   lines={fileDiff?.lines ?? ['(请选择文件查看差异)']}
                 />
-                {fileDiff?.truncated && onLoadMoreDiff && <button className="pill-btn" disabled={diffMoreLoading} onClick={onLoadMoreDiff}>
+                {fileDiff?.truncated && fileDiff.nextOffset !== undefined && onLoadMoreDiff && <button className="pill-btn" disabled={diffMoreLoading} onClick={onLoadMoreDiff}>
                   {diffMoreLoading ? '正在加载…' : '加载剩余 Hunk（下一批）'}
                 </button>}
               </>
@@ -833,8 +826,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   </span>
                 )}
                 {isSteppedBack && (
-                  <span className="tagv y mono" data-tip="stepBack: true · 让出槽位在 0 Token 下休眠统筹">
-                    0 tok 休眠统筹
+                  <span className="tagv y mono" data-tip="stepBack: true · 建队后让出本次执行，不计为正常休眠">
+                    已让出执行
                   </span>
                 )}
                 {isRoot && (
@@ -848,7 +841,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
               </div>
               {isWaitingPeer && (
                 <div className="topo-wait-pill mono" style={{ fontSize: 11.5, color: 'var(--p)' }}>
-                  ⏳ 等待 theme ← nav [all]
+                  等待全部：theme、nav
                 </div>
               )}
               {isAsking && (
@@ -912,7 +905,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           const waitInfo = m.waitState?.waitingFor.length ? traceWaitChain(view, m.id) : null;
           const hasCycle = Boolean(waitInfo?.hasCycle);
           const flags = memberAuthorityFlags(m);
-          const directUserContact = m.contacts.includes('user') || flags.canDeliver || flags.canAskUser;
+          const directUserContact = m.contacts.includes('user');
           const delegableCaps = m.capabilities.filter((c) => !c.deferred && c.delegable);
           const activeCaps = m.capabilities.filter((c) => !c.deferred);
           const writable = m.writablePaths;
@@ -926,7 +919,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
 
           const spawnerId = m.spawnedBy || m.parentId;
           const spawnerLabel = spawnerId ? actorLabel(view, spawnerId) : null;
-          const statusLabel = memberStatusText(view, m);
+          const activity = memberActivity(view, m);
 
           const nodeClasses = [
             'topo-node',
@@ -1014,15 +1007,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   </span>
                 )}
 
-                {m.stepBack && (
-                  <span
-                    className="tagv y mono"
-                    data-tip="stepBack: true · 已让出并发槽位，在 0 Token 下休眠统筹等待子团队唤醒"
-                  >
-                    0 tok 休眠统筹
-                  </span>
-                )}
-
                 <span
                   className={`tagv mono ${
                     m.status === 'running'
@@ -1035,10 +1019,9 @@ export function WorkDrawer(props: WorkDrawerProps) {
                             ? 'y'
                             : ''
                   }`}
-                  data-tip={statusLabel}
+                  data-tip={activity.text}
                 >
-                  {m.status}
-                  {m.pendingMail > 0 ? ` · ✉${m.pendingMail}` : ''}
+                  {activity.badge}
                 </span>
 
                 <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
@@ -1047,10 +1030,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 </span>
               </div>
 
-              {/* Row 2: Live activity / status line */}
-              <div className="d" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
-                {statusLabel}
-              </div>
+              {(activity.pending || (activity.detail && !waitInfo)) && (
+                <div className="d" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                  {[!waitInfo && activity.detail, activity.pending].filter(Boolean).join(' · ')}
+                </div>
+              )}
 
               {/* Row 3: Real-time wait dependency chain & cycle detection */}
               {waitInfo && waitInfo.chain.length > 0 && (
@@ -1074,8 +1058,11 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   }}
                 >
                   <span>
-                    ⏳ 等待 {waitInfo.chain.map((tid) => actorLabel(view, tid)).join(' ← ')}{' '}
-                    <span className="d">[{m.waitState?.mode ?? 'all'}]</span>
+                    {m.waitState?.mode === 'any' ? '等待任一' : '等待全部'}：
+                    {m.waitState?.waitingFor.map((id) => actorLabel(view, id)).join('、')}
+                    {m.waitState?.mode === 'all' && m.waitState.waitTargets.length > 1 && (
+                      <span className="d"> ({m.waitState.waitReported.length}/{m.waitState.waitTargets.length})</span>
+                    )}
                   </span>
                   {hasCycle && (
                     <strong
@@ -1150,7 +1137,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {directUserContact && (
                   <span
                     className="tagv mono y"
-                    data-tip='持有 "user" 联系端点，可直接向用户发起澄清或交付结果'
+                    data-tip='持有 "user" 联系端点，可直接向你发消息'
                   >
                     ✉ &quot;user&quot; 直连
                   </span>

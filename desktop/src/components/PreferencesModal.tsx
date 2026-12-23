@@ -253,7 +253,7 @@ export function PreferencesModal({
           <div className="grow">
             「我的消息」默认 @ 跟随最近发言成员{source('autoFollowDmTarget')}
             <div className="sub">
-              开启后，在「我的消息」输入框回复时默认 @ 最近一位向你发消息的存活成员；若无或已离开则回退到领队。
+              开启后，默认回复最近给你发过消息、且仍在团队里的成员。没有合适的成员时，默认发给领队。
             </div>
           </div>
           <input
@@ -269,7 +269,7 @@ export function PreferencesModal({
           <div className="grow">
             手动定向 @ 发送后自动归位默认对象{source('resetDirectedTargetAfterSend')}
             <div className="sub">
-              开启后，手动选择其他成员发送单条消息后自动恢复默认对象，防止后续追问误唤醒其他成员；关闭则持续保持上次手动选择。
+              开启后，发送成功即恢复默认收件人；关闭后，继续发给上次手选的成员。
             </div>
           </div>
           <input
@@ -286,7 +286,7 @@ export function PreferencesModal({
         <label className="modal-row">
           <div className="grow">
             私聊与请示提示音{source('dmSoundEnabled')}
-            <div className="sub">收到成员发给你的私聊、请示或交付消息时播放轻柔双音提示。</div>
+            <div className="sub">收到成员发给你的消息或提问时播放提示音。</div>
           </div>
           <input
             type="checkbox"

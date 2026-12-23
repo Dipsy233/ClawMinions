@@ -1,6 +1,6 @@
 import { useRef, type CSSProperties, type RefObject } from 'react';
 import type { Member, RunView } from '@claw-view';
-import { getAskerLabel, type ReplyQuoteRef } from '@claw-web/lib/chatModel';
+import { getAskerIds, getAskerLabel, type ReplyQuoteRef } from '@claw-web/lib/chatModel';
 import { actorLabel, extractQuestionChoices, memberStatusText } from '@claw-web/lib/format';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import {
@@ -24,6 +24,10 @@ export interface ChatComposerProps {
   workingMembers: Member[];
   showTraces: boolean;
   pendingQuestion?: RunView['question'];
+  answering: boolean;
+  eligible: boolean;
+  deliveryHint: string;
+  onToggleAnswer: () => void;
   choices: QuestionChoice[];
   selectedChoice: string;
   replyQuote?: ReplyQuoteRef | null;
@@ -59,6 +63,10 @@ export function ChatComposer({
   workingMembers,
   showTraces,
   pendingQuestion,
+  answering,
+  eligible,
+  deliveryHint,
+  onToggleAnswer,
   choices,
   selectedChoice,
   replyQuote = null,
@@ -98,7 +106,7 @@ export function ChatComposer({
 
   return (
     <>
-      {!pendingQuestion && workingMembers.length > 0 && !showTraces && (
+      {view.status === 'running' && (room === 'team' || room === 'dm') && workingMembers.length > 0 && (room === 'dm' || !showTraces) && (
         <div className="live-pulse-bar" role="status">
           <span className="trace-spinner" aria-hidden="true" />
           <span className="live-pulse-text">
@@ -112,13 +120,21 @@ export function ChatComposer({
         </div>
       )}
 
-      {pendingQuestion && (
+      {pendingQuestion && !answering && (
+        <button type="button" className="ask-strip" disabled={sending} onClick={onToggleAnswer}>
+          <span className="ask-strip-badge">待回复</span>
+          <span className="ask-strip-text">{getAskerLabel(view) || actorLabel(view, rootMemberId)}：{pendingQuestion.text}</span>
+          <strong>{eligible ? '切换到回答' : '去回答'}</strong>
+          <Icon name="right" className="ico-xs" />
+        </button>
+      )}
+
+      {pendingQuestion && answering && (
         <div className="answer-box">
           <div className="answer-box-head">
-            <span className="ask-strip-badge">等待回复</span>
-            <strong>{pendingQuestion.actorIds && pendingQuestion.actorIds.length > 1
-              ? `同时回复：${getAskerLabel(view)}`
-              : `${actorLabel(view, pendingQuestion.actorId ?? rootMemberId)} 正在等你确认`}</strong>
+            <span className="ask-strip-badge">回答</span>
+            <strong>{getAskerIds(view).length > 1 ? '同时回复：' : '回复：'}{getAskerLabel(view) || actorLabel(view, rootMemberId)}</strong>
+            <button type="button" className="btn-ghost-sm" disabled={sending} onClick={onToggleAnswer}>暂存</button>
           </div>
           <p className="answer-box-q">{pendingQuestion.text}</p>
           {choices.length > 0 && (
@@ -127,6 +143,8 @@ export function ChatComposer({
                 <button
                   key={c.key}
                   type="button"
+                  disabled={sending}
+                  aria-pressed={selectedChoice === c.key}
                   className={`choice-pill ${selectedChoice === c.key ? 'is-selected' : ''}`}
                   onClick={() => onSelectChoice(selectedChoice === c.key ? '' : c.key)}
                 >
@@ -152,6 +170,11 @@ export function ChatComposer({
           onSubmit();
         }}
       >
+        {!answering && (pendingQuestion || deliveryHint) && (
+          <div className="delivery-hint" role="status">
+            {pendingQuestion ? '普通消息暂存为草稿，回答后可发送' : deliveryHint}
+          </div>
+        )}
         {replyQuote && (
           <div className="mobile-reply-preview" role="status" aria-label="引用回复预览">
             <Icon name="reply" className="ico-xs reply-preview-ico" />
@@ -168,6 +191,7 @@ export function ChatComposer({
             {onClearReplyQuote && (
               <button
                 type="button"
+                disabled={sending}
                 className="mobile-reply-preview-close"
                 aria-label="取消引用回复"
                 onClick={onClearReplyQuote}
@@ -178,10 +202,12 @@ export function ChatComposer({
           </div>
         )}
 
-        {!pendingQuestion && (room === 'dm' || room === 'team') && allMembers.length > 1 && (
+        {view.status !== 'waiting' && (room === 'dm' || room === 'team') && (allMembers.length > 1 || directedTarget) && (
           <div className="mobile-mention-bar" aria-label="选择定向发送成员">
             <button
               type="button"
+              disabled={sending}
+              aria-pressed={!directedTarget || directedTarget === defaultDmTargetId}
               className={`mobile-mention-chip ${!directedTarget || directedTarget === defaultDmTargetId ? 'is-on' : ''}`}
               style={{ '--id-color': defaultIdentity?.color ?? 'var(--accent)' } as CSSProperties}
               onClick={() => onChangeDirectedTarget('')}
@@ -203,6 +229,8 @@ export function ChatComposer({
                 <button
                   key={m.id}
                   type="button"
+                  disabled={sending}
+                  aria-pressed={directedTarget === m.id}
                   className={`mobile-mention-chip ${directedTarget === m.id ? 'is-on' : ''}`}
                   style={{ '--id-color': identity?.color ?? 'var(--mute)' } as CSSProperties}
                   onClick={() => onChangeDirectedTarget(directedTarget === m.id ? '' : m.id)}
@@ -281,7 +309,7 @@ export function ChatComposer({
             readOnly={sending}
             placeholder={
               !canSend
-                ? '离线 · 重连中…'
+                ? '暂不可发送，可编辑草稿…'
                 : preparingImages
                   ? '正在压缩并准备图片…'
                   : directedTarget
@@ -297,15 +325,15 @@ export function ChatComposer({
                 onSubmit();
               }
             }}
-            aria-label={pendingQuestion ? '输入回答' : '输入消息'}
+            aria-label={answering ? '输入回答' : '输入消息'}
           />
           <button
             type="submit"
             className="im-send-btn"
             disabled={!canSubmitNow}
-            aria-label={pendingQuestion ? '提交回答' : '发送消息'}
+            aria-label={answering ? '提交回答' : '发送消息'}
           >
-            <Icon name="send" className="ico-xs" />
+            {sending ? <span className="trace-spinner" /> : <Icon name={answering ? 'check' : 'send'} className="ico-xs" />}
           </button>
         </div>
       </form>

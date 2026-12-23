@@ -350,6 +350,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         copy('trigger', 'beforeTokens', 'afterTokens', 'removedMessages', 'summary');
         break;
       case 'model.delta':
+        if (d.purpose === 'compact') data.purpose = 'compact';
         copy('requestId', 'delta', 'kind', 'channel');
         break;
       case 'model.queued':
@@ -358,6 +359,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
       case 'model.retry':
       case 'model.complete':
       case 'model.error':
+        if (event.type === 'model.start' && d.purpose === 'compact') data.purpose = 'compact';
         copy('requestId', 'position', 'active', 'limit', 'attempt', 'maxRetries', 'delayMs', 'error', 'status', 'kind', 'reasoning', 'contextTokens', 'contextWindowTokens', 'requestBytes', 'ttftMs', 'attempts');
         break;
       case 'model.message':

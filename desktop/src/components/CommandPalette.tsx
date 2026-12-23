@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TouchedFileEntry } from '../lib/format';
 import { DESKTOP_SLASH_COMMANDS } from '../lib/slashCommands';
 import type { WorkspaceRunGroup } from '../types/bridge';
@@ -7,10 +7,7 @@ import { Dialog } from './Dialog';
 const keys: Record<string, string> = {
   new: 'Ctrl+N',
   crew: 'Ctrl+B',
-  files: 'Ctrl+J',
-  preview: 'Ctrl+J',
   budget: 'Ctrl+,',
-  sessions: 'Ctrl+Shift+F',
 };
 
 export type CommandPaletteCategory = 'commands' | 'members' | 'files' | 'sessions';
@@ -60,6 +57,8 @@ export function CommandPalette({
   const [tab, setTab] = useState<CommandPaletteCategory>(() => (sessions ? 'sessions' : 'commands'));
   const [index, setIndex] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const listId = useId();
 
   const trimmed = query.trim();
   const hasSlashPrefix = trimmed.startsWith('/');
@@ -72,7 +71,7 @@ export function CommandPalette({
       ? 'members'
       : hasHashPrefix
         ? 'files'
-        : trimmed && tab === 'commands' && !sessions
+        : trimmed && tab === 'commands'
           ? 'all'
           : tab;
 
@@ -169,7 +168,7 @@ export function CommandPalette({
 
   useLayoutEffect(() => {
     list.current?.children[active]?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
+  }, [active, effectiveScope, needle]);
 
   function select(i: number) {
     if (!results[i]) return;
@@ -177,7 +176,6 @@ export function CommandPalette({
     results[i].run();
   }
 
-  // E2E invariant: when `sessions === false`, Dialog title and input aria-label MUST remain '命令面板'
   const title = sessions ? '搜索工作区会话' : '命令面板';
 
   const activeTabHighlight: CommandPaletteCategory =
@@ -193,14 +191,14 @@ export function CommandPalette({
           : '输入命令、@成员、#变更文件 或关键词检索…';
 
   const emptyMessage = (() => {
-    if (sessions || activeTabHighlight === 'sessions') return '没有匹配的会话';
+    if (activeTabHighlight === 'sessions') return '没有匹配的会话';
     if (activeTabHighlight === 'members') return '没有匹配的成员房间';
     if (activeTabHighlight === 'files') return '没有匹配的变更文件';
-    // E2E invariant: command tab / default search empty state must contain '没有匹配的命令'
     return '没有匹配的命令';
   })();
 
   const handleSwitchTab = (nextTab: CommandPaletteCategory) => {
+    input.current?.focus({ preventScroll: true });
     setTab(nextTab);
     setIndex(0);
     // Strip leading trigger prefix if user clicks a category pill manually
@@ -213,20 +211,12 @@ export function CommandPalette({
     <Dialog title={title} onClose={onClose} className="command-palette">
       <div className="modal-head">
         <strong>{title}</strong>
+        <small role="status">{results.length} 项</small>
         <span className="grow" />
         <small>↑ ↓ 选择　Enter 打开　Esc 关闭</small>
       </div>
 
-      <div
-        className="cp-tabs"
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '8px 12px 0',
-          flexWrap: 'wrap',
-        }}
-      >
+      <div className="cp-tabs" role="group" aria-label="搜索范围">
         {(
           [
             ['commands', '全部/命令 /', commandRows.length],
@@ -238,7 +228,8 @@ export function CommandPalette({
           <button
             key={cat}
             type="button"
-            className={`cp-tab pill-btn ${activeTabHighlight === cat ? 'on active' : ''}`}
+            className="cp-tab pill-btn"
+            aria-pressed={activeTabHighlight === cat}
             onClick={() => handleSwitchTab(cat)}
           >
             <span>{label}</span>
@@ -253,6 +244,10 @@ export function CommandPalette({
 
       <input
         data-initial-focus
+        ref={input}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={results.length ? `${listId}-${active}` : undefined}
         value={query}
         aria-label={title}
         placeholder={placeholder}
@@ -261,7 +256,7 @@ export function CommandPalette({
           setIndex(0);
         }}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || !results.length) return;
+          if (e.nativeEvent.isComposing || e.keyCode === 229 || !results.length) return;
           if (e.key === 'Enter') {
             e.preventDefault();
             select(active);
@@ -273,15 +268,19 @@ export function CommandPalette({
         }}
       />
 
-      <div className="scroll" ref={list}>
+      <div className="scroll" id={listId} role="listbox" aria-label="搜索结果" ref={list}>
         {results.map((row, i) => (
           <button
             type="button"
             key={row.key}
-            className={i === active ? 'on' : ''}
+            id={`${listId}-${i}`}
+            role="option"
+            aria-selected={i === active}
+            tabIndex={-1}
+            onMouseDown={e => e.preventDefault()}
             onClick={() => select(i)}
           >
-            <strong style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
+            <strong>
               <span
                 className={`cp-badge tagv mono ${
                   row.kind === 'members'
@@ -295,16 +294,14 @@ export function CommandPalette({
               >
                 {row.badge}
               </span>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {row.title}
-              </span>
+              <span>{row.title}</span>
             </strong>
             <span>{row.detail}</span>
             {row.shortcut ? <kbd>{row.shortcut}</kbd> : null}
           </button>
         ))}
-        {!results.length && <p>{emptyMessage}</p>}
       </div>
+      {!results.length && <p>{emptyMessage}</p>}
     </Dialog>
   );
 }

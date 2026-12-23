@@ -71,3 +71,27 @@ test('successful send trace with mailbox evidence is omitted while unmatched and
   await page.locator('[data-entry] .trace-card').last().locator('.trace-head').click();
   await expect(page.locator('[data-entry] .trace-card').last()).toContainText('QA发送失败');
 });
+
+test('non-asker rooms guide to the inbox; answer drafts follow the exact pending question, not the room', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const state = {
+    runId: 'qa-original-run', rootId: 'root', status: 'waiting', askingActor: 'alice', askingActors: ['alice'],
+    question: '确认第一项', minions: [
+      { id: 'root', name: '验收领队', status: 'idle', parentId: null },
+      { id: 'alice', name: '成员甲', status: 'waiting', parentId: 'root' },
+    ],
+  };
+  await emitFrame(page, { type: 'state', state });
+  const answer = page.getByRole('textbox', { name: '回复 成员甲' });
+  await answer.fill('第一项回复');
+  await page.keyboard.press('Alt+3');
+  await expect(answer).toHaveCount(0);
+  await page.getByRole('button', { name: /前往回答/ }).click();
+  await expect(page.locator('[data-room="dm"]')).toHaveAttribute('aria-current', 'page');
+  await expect(answer).toHaveValue('第一项回复');
+  await page.locator('[data-room="member:alice"]').click();
+  await expect(answer).toHaveValue('第一项回复');
+  await emitFrame(page, { type: 'state', state: { ...state, question: '确认第二项' } });
+  await expect(answer).toHaveValue('');
+  expect((await calls(page)).some(call => call.method === 'replyQuestion')).toBe(false);
+});

@@ -18,13 +18,13 @@ interface TeamSidebarProps {
 
 type Panel = 'team' | 'profile';
 const labels: Record<string, string> = {
-  running: '执行中', retry: '重试', waiting: '等待', queued: '排队', idle: '休眠',
-  done: '完成', failed: '失败', retired: '已离开',
+  running: '执行中', retry: '重试中', waiting: '等待中', queued: '排队中', idle: '空闲',
+  asking: '提问者', 'peer-wait': '等待协同', done: '已完成', failed: '执行失败', retired: '已离开',
 };
 
 function MemberStatus({ member }: { member: RoomMember }) {
-  return <span className={`directory-status ${member.state}`}>
-    {member.zeroTokSleeping ? '0 tok 休眠' : labels[member.state] ?? member.state}
+  return <span className={`directory-status ${member.activityTone ?? member.state}`}>
+    {member.activityBadge ?? (member.zeroTokSleeping ? '休眠待命' : labels[member.state] ?? member.state)}
   </span>;
 }
 
@@ -51,6 +51,7 @@ function TeamTree({ members, selected, onProfile }: {
           <Avatar {...member.avatar()} dim={member.retired} />
           <strong>{member.name}</strong>
           <MemberStatus member={member} />
+          {member.activityDetail && <small>{member.activityDetail}</small>}
         </button>
         {children.length > 0 && <ul>{children.map(renderBranch)}</ul>}
       </li>
@@ -82,7 +83,7 @@ function MemberProfile({ member, parent, onClose }: {
         <MemberStatus member={member} />
       </div>
       <div className="directory-activity">
-        {member.activity}
+        {member.activityDetail ?? member.activity}
         {!!member.lastAt && <time title={new Date(member.lastAt).toLocaleString()}>最近活动 {new Date(member.lastAt).toLocaleTimeString('zh-CN', { hour12: false })}</time>}
       </div>
       {profile.brief && <div className="directory-brief">{profile.brief}</div>}
@@ -139,15 +140,28 @@ export function TeamSidebar({ members, activeRoom, disconnected, onSelectRoom }:
     }
   }, [open, panel, selected.id]);
 
+  const failed = members.filter((m) => m.state === 'failed');
+  const enter = (m: RoomMember) => { close(); onSelectRoom(m.room); };
   const buttons = (
     <>
-      {members.length > 1 && <button type="button" className="pane-tool-btn" title="团队概览" aria-label="团队" aria-haspopup="dialog" aria-expanded={open && panel === 'team'} onClick={() => show('team')}><Icon name="group" /><span>团队</span></button>}
+      {(members.length > 1 || failed.length > 0) && (
+        <button type="button" className="pane-tool-btn" title="团队概览"
+          aria-label={failed.length ? `团队，${failed.length} 位成员执行失败` : '团队'}
+          aria-haspopup="dialog" aria-expanded={open && panel === 'team'} onClick={() => show('team')}>
+          <Icon name="group" /><span>团队</span>
+          {failed.length > 0 && <b className="directory-failure-count">{failed.length}</b>}
+        </button>
+      )}
       <button type="button" className="pane-tool-btn" title="成员资料" aria-label="资料" aria-haspopup="dialog" aria-expanded={open && panel === 'profile'} onClick={() => show('profile')}><Icon name="user" /><span>资料</span></button>
     </>
   );
   const counts = new Map<string, number>();
   if (mounted && panel === 'team') {
-    for (const m of members) counts.set(m.state, (counts.get(m.state) ?? 0) + 1);
+    for (const m of members) {
+      if (m.state === 'failed') continue;
+      const tone = m.activityTone ?? m.state;
+      counts.set(tone, (counts.get(tone) ?? 0) + 1);
+    }
   }
   return <>{buttons}{mounted && createPortal(
     <Dialog title={panel === 'team' ? '团队概览' : '成员资料'} className="team-sidebar" state={state} onClose={close}>
@@ -163,6 +177,16 @@ export function TeamSidebar({ members, activeRoom, disconnected, onSelectRoom }:
             <strong>{members.length} 位成员</strong>
             {Array.from(counts, ([status, count]) => <span key={status}>{count} {labels[status] ?? status}</span>)}
           </div>
+          {failed.length > 0 && (
+            <nav className="directory-failures" aria-label="进入失败成员的聊天">
+              <strong>{failed.length} 位执行失败</strong>
+              {failed.map((m) => (
+                <button key={m.id} title={`${m.name} · ${m.activity}`} onClick={() => enter(m)}>
+                  <span>{m.name}</span><Icon name="right" className="ico-xs" />
+                </button>
+              ))}
+            </nav>
+          )}
           <TeamTree members={members} selected={selected} onProfile={(m) => { setSelectedId(m.id); show('profile'); }} />
           <footer className="directory-footer">选择成员查看资料</footer>
         </>
@@ -179,7 +203,7 @@ export function TeamSidebar({ members, activeRoom, disconnected, onSelectRoom }:
           )}
           <MemberProfile key={selected.id} member={selected} parent={members.find((m) => m.id === selected.parentId && m !== selected)} onClose={close} />
           <footer className="directory-footer">
-            <button onClick={() => { close(); onSelectRoom(selected.room); }}><Icon name="chat" />进入聊天</button>
+            <button onClick={() => enter(selected)}><Icon name="chat" />进入聊天</button>
           </footer>
         </>
       )}

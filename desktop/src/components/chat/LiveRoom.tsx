@@ -10,7 +10,8 @@ import { IdentityTag } from '../Mentions';
 import {
   getAskerIds,
   getAskerLabel,
-  getAskerMemberRoomId,
+  canAnswerInRoom,
+  questionKey,
   isIncomingChatItem,
   isPeerMessageInMemberRoom,
   memberToRoomId,
@@ -22,7 +23,7 @@ import {
 import {
   actorLabel,
   extractQuestionChoices,
-  formatWaitProgress,
+  memberActivity,
   memberStatusText,
   renderPhrase,
   uiTerm,
@@ -55,7 +56,6 @@ export interface LiveRoomInput {
   inbox: boolean;
   group: boolean;
   searchQuery: string;
-  teamMemberFilter: string;
   pairFilter?: [string, string] | null;
   onTogglePairFilter?: (a: string, b: string) => void;
   onJumpToEntry?: (key: string) => void;
@@ -90,13 +90,13 @@ const fullDateTimeFmt = new Intl.DateTimeFormat('zh-CN', {
 function resolveMemberRoleBadge(member: Member | undefined, isRoot: boolean): RoleMicroBadge | undefined {
   if (isRoot) {
     const label = uiTerm('root');
-    return { label, tone: 'leader', title: `${label} · 统筹协调与交付` };
+    return { label, tone: 'leader', title: `${label} · 负责本次团队协调` };
   }
   if (!member) return undefined;
   if (member.contacts?.includes('user')) {
     return { label: '直连', tone: 'direct', title: '持有 "user" 联系端点，可直接向你发消息' };
   }
-  return { label: '内部邮箱', tone: 'internal', title: '纯内部协作成员，通过异步邮箱与队友点对点协同' };
+  return { label: '内部邮箱', tone: 'internal', title: '当前未直连，发消息后对方可直接回复你' };
 }
 
 function summarizeForQuote(rawText: string, hasAttachments: boolean): string {
@@ -108,7 +108,7 @@ function summarizeForQuote(rawText: string, hasAttachments: boolean): string {
 
 export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const {
-    props, safeLiveRoom, inbox, group, searchQuery, teamMemberFilter,
+    props, safeLiveRoom, inbox, group, searchQuery,
     pairFilter = null, onTogglePairFilter, onJumpToEntry,
     tracesEnabled, expandedTraces, toggleTrace, scrollToBottom, messageComposer,
   } = input;
@@ -216,14 +216,16 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
     if (item.kind === 'think') {
       const status = item.status ?? 'done';
-      const summary =
-        status === 'running'
-          ? extractLatestLine(item.text) || '正在思考…'
-          : extractFirstLine(item.text) || '思考过程';
+      const summary = status === 'running' ? extractLatestLine(item.text) : extractFirstLine(item.text);
+      // model.start creates an empty trace before any reasoning has arrived.
+      const modelPhase = status === 'running' && !summary
+        ? sender?.activity?.k.startsWith('act.model.') ? renderPhrase(view, sender.activity) : '运行中'
+        : undefined;
       return (
         <CollapsibleTrace
           key={keyStr}
           kind="think"
+          modelPhase={modelPhase}
           status={status}
           agentName={opts.showAgent ? actorLabel(view, senderId) : undefined}
           agentColor={opts.showAgent ? senderVis.color : undefined}
@@ -250,7 +252,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       (rawTool && item.text.startsWith(rawTool)
         ? item.text.slice(rawTool.length).trim()
         : item.text);
-    const diffPath = extractEditedFilePath(item);
+    const diffPath = extractEditedFilePath(item)?.replace(/\\/g, '/');
 
     return (
       <CollapsibleTrace
@@ -537,15 +539,17 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
   const members: RoomMember[] = allMembers.map((m) => {
     const isRoot = m.id === rId;
-    const waitProgress = formatWaitProgress(view, m);
-    const zeroTokSleeping = m.status === 'idle' && !m.retryable;
+    const activity = memberActivity(view, m);
     const rb = resolveMemberRoleBadge(m, isRoot);
     return {
       id: m.id,
       name: actorLabel(view, m.id),
       room: memberRoomOf(m.id)!,
-      working: m.status === 'running' || m.status === 'retry',
-      activity: waitProgress ?? memberStatusText(view, m),
+      working: activity.tone === 'running' || activity.tone === 'retry',
+      activity: activity.text,
+      activityBadge: activity.badge,
+      activityDetail: [activity.detail, activity.pending].filter(Boolean).join(' · '),
+      activityTone: activity.tone,
       state: m.status,
       lastAt: m.lastAt,
       retired: m.status === 'retired',
@@ -565,7 +569,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         onOpenFile: onOpenLiveFile,
         lookup: view.runId && tauriAvailable && !disconnected ? { ...attachmentRouting, runId: view.runId } : undefined,
       }),
-      zeroTokSleeping,
       roleBadge: rb?.label,
     };
   });
@@ -574,9 +577,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const pending = view.status === 'waiting' ? view.question : undefined;
   const askerIds = getAskerIds(view);
   const asker = pending && (getAskerLabel(view) || actorLabel(view, rId));
-  const answering = !!pending && (inbox || group || (askerIds.length
-    ? !!currentMemberObj && askerIds.includes(currentMemberObj.id)
-    : safeLiveRoom === getAskerMemberRoomId(view)));
+  const answering = canAnswerInRoom(view, safeLiveRoom);
   const member = currentMemberObj;
   const visual = member ? resolveMemberVisual(view, member, member.id === rId) : rootVis;
 
@@ -614,7 +615,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     liveFeedEntries,
   });
   const retryTargetId = focus?.retryMemberId;
-  const focusAction = retryTargetId && onRetryMinion && tauriAvailable && !disconnected ? (
+  const retryByComposer = inbox && view.status === 'stopped' && retryTargetId && onRetryMinion && tauriAvailable && !disconnected;
+  const focusAction = !retryByComposer && retryTargetId && retryTargetId !== member?.id && onRetryMinion && tauriAvailable && !disconnected ? (
     <button
       type="button"
       className="mini-btn"
@@ -625,101 +627,25 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     </button>
   ) : undefined;
 
-  const groupTraceWorkers = group && tracesEnabled && !searchQuery.trim()
-    ? workers.filter((worker) =>
-        (!teamMemberFilter || teamMemberFilter === worker.id) &&
-        (!pairFilter || pairFilter[0] === worker.id || pairFilter[1] === worker.id) &&
-        !liveFeedEntries.some((e) => e.kind === 'item' && e.item.from === worker.id &&
-          (e.item.kind === 'think' || e.item.kind === 'act') && e.item.status === 'running'))
-    : [];
-
-  // Ephemeral Presence Row in `dm` room when team members are actively running / retrying / waiting on peers
-  const dmPresenceMembers = inbox && !disconnected && !searchQuery.trim() && !pending
-    ? allMembers.filter((m) =>
-        m.status === 'running' ||
-        m.status === 'retry' ||
-        (m.status === 'waiting' && Boolean(m.waitState?.waitingFor.length)))
-    : [];
-
-  const streamingMembers = tracesEnabled && isMemberRoom && member && !disconnected && !searchQuery.trim()
-    && member.status === 'running' && member.liveDraft?.trim() ? [member] : [];
-
-  const feedbackNode: React.ReactNode = (() => {
-    const parts: React.ReactNode[] = [];
-
-    if (dmPresenceMembers.length > 0) {
-      const topThree = dmPresenceMembers.slice(0, 3);
-      const summaryText = dmPresenceMembers
-        .slice(0, 2)
-        .map((m) => `${actorLabel(view, m.id)} ${memberStatusText(view, m)}`)
-        .join(' · ');
-      const jumpTarget = allMembers.length > 1 ? 'team' : (memberRoomOf(topThree[0]?.id) ?? 'root');
-      parts.push(
-        <button
-          key="ephemeral_presence"
-          type="button"
-          className="ephemeral-presence-row"
-          onClick={() => onSelectRoom(jumpTarget)}
-          title="点击跳转到活跃协作现场"
-        >
-          <span className="presence-avatar-stack" aria-hidden="true">
-            {topThree.map((m) => {
-              const mv = resolveMemberVisual(view, m, m.id === rId);
-              return <Avatar key={m.id} face={mv.face} cls={mv.cls} sm />;
-            })}
-          </span>
-          <span className="presence-summary">{summaryText}</span>
-          <Icon name="right" className="ico-xs" />
-        </button>,
-      );
-    }
-
-    for (const draftingMember of streamingMembers) {
-      const member = draftingMember;
-      const visual = resolveMemberVisual(view, member, member.id === rId);
-      const isRootMember = member.id === rId;
-      parts.push(
-        <ChatBubble
-          key={`streaming_draft_${member.id}`}
-          role="agent"
-          senderName={actorLabel(view, member.id)}
-          senderColor={visual.color}
-          avatarFace={visual.face}
-          avatarCls={visual.cls}
-          mentions={identities}
-          time={clock.format(member.lastAt || Date.now())}
-          variant="private"
-          badge="私有草稿 · 未发送"
-          roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, isRootMember) : undefined}
-          text={member.liveDraft!}
-          streamingDraft
-        />,
-      );
-    }
-
-    for (const worker of groupTraceWorkers) {
-      const m = view.members[worker.id]!;
-      const key = `live_${worker.id}`;
-      parts.push(
-        <CollapsibleTrace
-          key={key}
-          kind="think"
-          status="running"
-          agentName={worker.name}
-          agentColor={resolveMemberVisual(view, m, worker.id === rId).color}
-          summary={memberStatusText(view, m)}
-          detailText={m.liveThink || memberStatusText(view, m)}
-          startedAt={m.lastAt}
-          onJumpAgent={() => onSelectRoom(worker.room)}
-          open={Boolean(expandedTraces[key])}
-          onToggleOpen={() => toggleTrace(key)}
-          indented={false}
-        />,
-      );
-    }
-
-    return parts.length > 0 ? parts : null;
-  })();
+  // Group traces come from real feed entries, never from a running/retrying badge.
+  const feedbackNode = tracesEnabled && isMemberRoom && member && !disconnected && !searchQuery.trim()
+    && member.status === 'running' && member.liveDraft?.trim() ? (
+      <ChatBubble
+        key={`streaming_draft_${member.id}`}
+        role="agent"
+        senderName={actorLabel(view, member.id)}
+        senderColor={visual.color}
+        avatarFace={visual.face}
+        avatarCls={visual.cls}
+        mentions={identities}
+        time={clock.format(member.lastAt || Date.now())}
+        variant="private"
+        badge="私有草稿 · 未发送"
+        roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, member.id === rId) : undefined}
+        text={member.liveDraft}
+        streamingDraft
+      />
+    ) : null;
 
   const showStandby = !searchQuery && (inbox || safeLiveRoom === 'root') && view.items.length === 0;
   const bridgeLoading = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';
@@ -841,7 +767,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       );
     }
     if (answering && pending) {
-      const key = JSON.stringify([workspacePath, view.runId, askerIds, pending.at, pending.text]);
+      if (props.switchingSession) return <div className="inbar-ro">正在切换会话，暂不能回答</div>;
+      const key = JSON.stringify([workspacePath, questionKey(view)]);
       const choices = extractQuestionChoices(pending.text);
       return (
         <LiveAnswer
@@ -868,11 +795,14 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           <span>
             <strong>{asker}</strong> 正在等待你的回答（当前房间仅浏览上下文）
           </span>
-          <button type="button" onClick={() => onSelectRoom(getAskerMemberRoomId(view) ?? 'dm')}>
+          <button type="button" onClick={() => onSelectRoom('dm')}>
             前往回答 →
           </button>
         </div>
       );
+    }
+    if (view.status === 'waiting') {
+      return <div className="inbar-ro">正在等待问题详情，暂不能发送</div>;
     }
     if (activeRoom.startsWith('member:') && (activeMember?.status === 'retired' || !tauriAvailable)) {
       return (
@@ -882,15 +812,11 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         </div>
       );
     }
-    const defaultTargetLabel = defaultInboxTarget && defaultInboxTarget !== '__root__'
-      ? actorLabel(view, defaultInboxTarget)
-      : undefined;
     const placeholder = !tauriAvailable ? '输入 / 使用命令，或切换至演示'
       : view.status === 'idle' ? '输入任务目标，或输入 / 使用命令'
         : member ? `发消息给 ${actorLabel(view, member.id)}`
-          : inbox && defaultTargetLabel ? `回复 @${defaultTargetLabel}，或输入 @ 切换对象`
-            : undefined;
-    const pauseNotice = inbox && view.status === 'stopped' && retryTargetId && onRetryMinion && tauriAvailable && !disconnected ? (
+          : undefined;
+    const pauseNotice = retryByComposer && retryTargetId && onRetryMinion ? (
       <div className="composer-pause-notice" role="status">
         <span><strong>{actorLabel(view, retryTargetId)} {focus?.badge}</strong>{focus?.detail ? ` · ${focus.detail}` : ''}</span>
         <button type="button" onClick={() => void onRetryMinion(retryTargetId)}>
@@ -960,7 +886,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
       : group ? `${members.length} 名成员 · ${workers.length} 人工作中`
         : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
-    statusDetail: focus?.detail,
+    statusDetail: retryByComposer ? undefined : focus?.detail,
     statusTone: focus?.tone,
     statusBadge: focus?.badge,
     statusAction: focusAction,
@@ -984,7 +910,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       const completedTrace = (entry: FeedEntry | undefined) =>
         entry?.kind === 'item' &&
         (entry.item.kind === 'think' || entry.item.kind === 'act') &&
-        entry.item.status === 'done';
+        entry.item.status === 'done' && !entry.item.exitCode;
 
       for (let i = start; i < Math.min(end, liveFeedEntries.length); i++) {
         const turnDividerLabel = shouldRenderTurnDivider(i);

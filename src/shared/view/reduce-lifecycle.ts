@@ -183,6 +183,7 @@ export function handleMinionRetire(ctx: ReduceContext): void {
     m.status = 'retired';
     m.retryable = false;
     m.pendingMail = 0;
+    m.activeTools = undefined;
     m.standby = false;
     m.activity = undefined;
     m.queuePosition = undefined;
@@ -215,6 +216,7 @@ export function handleMinionWake(ctx: ReduceContext): void {
     m.status = 'running';
     m.retryable = false;
     m.pendingMail = 0;
+    m.activeTools = undefined;
     m.standby = false;
     m.stepBack = false;
     m.waitState = undefined;
@@ -243,6 +245,7 @@ export function handleMinionSleep(ctx: ReduceContext): void {
   if (m) {
     const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - (e.durationMs ?? 0));
     delete v.activeWakes[m.id];
+    m.activeTools = undefined;
     m.queuePosition = undefined;
     m.liveThink = undefined;
     m.liveText = undefined;
@@ -261,6 +264,7 @@ export function handleMinionStopped(ctx: ReduceContext): void {
   const reason = typeof d.reason === 'string' && d.reason.trim() ? d.reason.trim() : '';
   if (m) {
     m.status = 'idle';
+    m.activeTools = undefined;
     m.queuePosition = undefined;
     m.liveThink = undefined;
     m.liveText = undefined;
@@ -295,6 +299,7 @@ export function handleMinionWakeEnd(ctx: ReduceContext): void {
   const reason = typeof d.reason === 'string' ? d.reason : 'ended';
   const startMs = v.activeWakes[m.id] ?? Math.max(0, relEnd - durationMs);
   delete v.activeWakes[m.id];
+  m.activeTools = undefined;
   m.queuePosition = undefined;
   m.liveThink = undefined;
   m.liveText = undefined;
@@ -316,6 +321,7 @@ export function handleMinionError(ctx: ReduceContext): void {
   const { v, d, id, m, push } = ctx;
   if (m) {
     m.status = 'failed';
+    m.activeTools = undefined;
     m.queuePosition = undefined;
     m.liveThink = undefined;
     m.liveText = undefined;
@@ -396,6 +402,7 @@ export function handleRuntimeComplete({ v }: ReduceContext): void {
   for (const member of Object.values(v.members)) {
     if (member.status === 'running' || member.status === 'queued') {
       member.status = 'idle';
+      member.activeTools = undefined;
       member.activity = undefined;
     }
   }
@@ -427,6 +434,7 @@ export function handleRuntimeStop(ctx: ReduceContext): void {
   v.activeRequests = {};
   for (const mm of Object.values(v.members)) {
     if (mm.status === 'running' || mm.status === 'queued' || mm.status === 'retry') {
+      mm.activeTools = undefined;
       mm.queuePosition = undefined;
       mm.liveThink = undefined;
       mm.liveText = undefined;

@@ -60,7 +60,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     if (!callId) return undefined;
     for (let i = v.items.length - 1; i >= 0; i--) {
       const it = v.items[i]!;
-      if (it.kind === kind && it.callId === callId) return it;
+      if (it.kind === kind && it.from === id && it.callId === callId) return it;
     }
     return undefined;
   };

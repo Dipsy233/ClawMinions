@@ -54,6 +54,43 @@ test('search counts navigates highlights and restores full conversation', async 
   await expect(page.locator('.chat-filter-tags')).toHaveCount(0);
 });
 
+test('the compact rail opens over chat, restores keyboard focus and leaves the wide layout preference alone', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto('/');
+  const rail = page.getByRole('complementary', { name: '会话与成员' });
+  const search = rail.getByRole('searchbox');
+  const expand = rail.getByRole('button', { name: '展开完整成员栏' });
+  await expect(search).toBeVisible();
+  await page.setViewportSize({ width: 820, height: 560 });
+  await expect(expand).toBeVisible();
+  const feed = page.locator('#feed');
+  const before = await feed.boundingBox();
+  const collapsed = await rail.boundingBox();
+  expect(before!.x).toBeGreaterThanOrEqual(collapsed!.x + collapsed!.width);
+  await expand.click();
+  await expect(search).toBeFocused();
+  expect(await feed.boundingBox()).toEqual(before);
+  await search.fill('nav');
+  await search.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(search).toBeFocused();
+  await search.press('Escape');
+  await expect(search).toHaveValue('');
+  await search.press('Escape');
+  await expect(expand).toBeFocused();
+  await expand.click();
+  await search.fill('NAV');
+  await search.press('Enter');
+  await expect(page.locator('#chat .chat-title .name')).toHaveText('nav');
+  await expect(expand).toBeVisible();
+  await expand.click();
+  await expect(search).toHaveValue('');
+  await page.getByRole('button', { name: '收起面板' }).click({ position: { x: 600, y: 80 } });
+  await expect(expand).toBeFocused();
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(search).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('clawminions.desktop.miniRail.v1'))).toBeNull();
+});
+
 for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
   test(`workspace fits ${width}x${height} and artifact tabs remain reachable`, async ({ page }) => {
     await page.setViewportSize({ width, height });

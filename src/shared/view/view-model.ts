@@ -95,6 +95,8 @@ export interface Member {
   createdAt: number;
   lastAt: number;
   activity?: Phrase;
+  /** In-flight tool identities only. Parallel calls may settle out of order. */
+  activeTools?: { callId?: string; name: string }[];
   /** 1-based FIFO position while waiting for a global LLM request concurrency slot. */
   queuePosition?: number;
   /** Latest rolling single-line preview while the model is streaming thinking/reasoning tokens. */

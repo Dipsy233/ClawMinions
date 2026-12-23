@@ -9,6 +9,7 @@ export interface MobileRoomDraft {
   attachments?: MobileDraftAttachment[];
   replyTo?: ReplyQuoteRef;
   targetId?: string;
+  choice?: string;
   preparing?: boolean;
 }
 
@@ -38,6 +39,11 @@ export function buildMobileDraftKey(runId: string | undefined, room: string, sco
   return JSON.stringify([scope, runId || 'blank', room]);
 }
 
+// The key can contain a question and asker IDs. Never persist answer drafts or their keys.
+export function answerDraftKey(scope: string, question: string): string {
+  return `answer:${JSON.stringify([scope, question])}`;
+}
+
 export function getMobileRoomDraft(runId: string | undefined, room: string, scope = ''): string {
   return currentDrafts[buildMobileDraftKey(runId, room, scope)]?.text ?? '';
 }
@@ -53,12 +59,12 @@ export function updateMobileDraft(
     if (!retained.has(item.previewUrl)) releaseMobileAttachment(item);
   }
   currentDrafts = { ...currentDrafts, [key]: next };
-  if (!next.text && !next.attachments?.length && !next.replyTo && !next.targetId && !next.preparing) {
+  if (!next.text && !next.attachments?.length && !next.replyTo && !next.targetId && !next.choice && !next.preparing) {
     delete currentDrafts[key];
   }
   try {
     const texts = Object.fromEntries(Object.entries(currentDrafts)
-      .filter(([, draft]) => draft.text)
+      .filter(([draftKey, draft]) => !draftKey.startsWith('answer:') && draft.text)
       .map(([draftKey, draft]) => [draftKey, { text: draft.text }]));
     globalThis.localStorage?.setItem(DRAFT_STORAGE_KEY, JSON.stringify(texts));
   } catch {

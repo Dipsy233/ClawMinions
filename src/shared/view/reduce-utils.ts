@@ -22,7 +22,11 @@ export function applyMemberState(m: Member, data: Record<string, unknown>): void
   else if (data.status === 'standby' && m.requests === 0) m.standby = true;
   if (status !== 'waiting') m.waitState = undefined;
   if (status === 'running' && m.status === 'retry') return;
-  if (status !== m.status) m.activity = undefined;
+  if (status !== m.status) {
+    m.activity = undefined;
+    m.activeTools = undefined;
+    m.queuePosition = undefined;
+  }
   m.status = status;
   if (status === 'queued') m.activity = phrase('act.queued');
   if (status === 'failed') m.activity = phrase('act.failed');
@@ -141,18 +145,24 @@ export function summarizeToolArgs(toolName: string, data: Record<string, unknown
   return trimmed.replace(/\s+/g, ' ').slice(0, 64);
 }
 
-const raw = (text: string): Phrase => phrase('act.raw', { text });
-
-export function friendlyActivity(toolName: string, summary: string): Phrase {
-  if (toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit') {
-    return summary ? phrase('act.edit', { s: summary }) : phrase('act.editFile');
+/** Activity is public status, not the trace: never interpolate a command, path or message. */
+export function friendlyActivity(toolName: string): Phrase {
+  switch (toolName.replace(/^(?:workspace|org)\./, '')) {
+    case 'read': return phrase('act.tool.read');
+    case 'search': return phrase('act.tool.search');
+    case 'ls': case 'list': return phrase('act.tool.list');
+    case 'write': return phrase('act.tool.write');
+    case 'edit': return phrase('act.tool.edit');
+    case 'shell': return phrase('act.tool.shell');
+    case 'send': return phrase('act.tool.send');
+    case 'spawn': case 'spawn_team': return phrase('act.tool.spawn');
+    case 'members': return phrase('act.tool.members');
+    case 'configure': return phrase('act.tool.configure');
+    case 'connect': return phrase('act.tool.connect');
+    case 'wait': return phrase('act.tool.wait');
+    case 'sleep': return phrase('act.tool.sleep');
+    default: return phrase('act.tool.other');
   }
-  if (toolName === 'read' || toolName === 'ls' || toolName === 'search' || toolName === 'workspace.read' || toolName === 'workspace.list' || toolName === 'workspace.search') {
-    return raw(`⌕ ${summary || toolName.replace('workspace.', '')}`);
-  }
-  if (toolName === 'shell' || toolName === 'workspace.shell') return raw(`⚙ ${summary || 'shell'}`);
-  if (toolName === 'spawn_team' || toolName === 'spawn' || toolName === 'org.spawn_team' || toolName === 'org.spawn') return phrase('act.spawn', { s: summary });
-  return raw(summary ? `${toolName} ${summary}` : toolName);
 }
 
 /** Display label for a model error; the original kind / HTTP status always goes into `{raw}` untranslated. */

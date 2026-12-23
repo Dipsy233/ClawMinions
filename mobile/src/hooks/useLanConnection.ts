@@ -19,7 +19,7 @@ export function useLanConnection() {
       connection.disconnect();
     };
   }, [connection]);
-  return { ...state, pair: connection.pair, connect: connection.connect, disconnect: connection.disconnect, forget: connection.forget,
+  return { ...state, getSnapshot: connection.getSnapshot, pair: connection.pair, connect: connection.connect, disconnect: connection.disconnect, forget: connection.forget,
     refreshSessions: connection.refreshSessions, selectSession: connection.selectSession, enterStandby: connection.enterStandby,
     deleteRun: connection.deleteRun, startNewSession: connection.startNewSession, startGoal: connection.startGoal,
     send: connection.send, reply: connection.reply, stop: connection.stop,

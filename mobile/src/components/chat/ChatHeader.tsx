@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { type MemberStatus, type RunView, rootId } from '@claw-view';
 import { resolveMemberVisual, type MemberVisual } from '@claw-web/lib/avatars';
-import { uiTerm } from '@claw-web/lib/format';
+import { actorLabel, resolveMemberTone, uiTerm } from '@claw-web/lib/format';
+import { memberToRoomId } from '@claw-web/lib/chatModel';
+import { ConnectionNotice } from '../ConnectionNotice';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
 import { SessionTelemetryBar } from '../SessionTelemetryBar';
@@ -23,7 +25,7 @@ export interface ChatHeaderProps {
   canSend: boolean;
   stopping: boolean;
   activeRun: boolean;
-  confirmStop: boolean;
+  confirmStop: 'member' | 'run' | null;
   connectionStatus: ConnectionStatus;
   onBack: () => void;
   onSwitchRoom?: (nextRoom: ChatRoomId) => void;
@@ -70,9 +72,23 @@ export function ChatHeader({
   onRetryConnect,
 }: ChatHeaderProps) {
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  useEffect(() => {
+    if (!switcherOpen && !actionsOpen) return;
+    const dismiss = (event: Event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      setActionsOpen(false);
+      setSwitcherOpen(false);
+    };
+    window.addEventListener('android-back', dismiss, true);
+    return () => window.removeEventListener('android-back', dismiss, true);
+  }, [switcherOpen, actionsOpen]);
 
   const rId = rootId(view);
   const roomMember = memberId ? view.members[memberId] : undefined;
+  const tone = resolveMemberTone(view, roomMember);
+  const waitingFor = tone === 'peer-wait' ? roomMember?.waitState?.waitingFor : undefined;
   const canRetryMember = Boolean(
     memberId
     && roomMember?.retryable === true
@@ -81,6 +97,7 @@ export function ChatHeader({
   const canStopMember = Boolean(
     memberId
     && roomMember
+    && view.status === 'running'
     && (roomMember.status === 'running' || roomMember.status === 'retry' || roomMember.status === 'queued')
     && onStopMinion,
   );
@@ -115,9 +132,9 @@ export function ChatHeader({
           <button
             type="button"
             className={`chat-head-id is-switchable ${switcherOpen ? 'is-open' : ''}`}
-            onClick={() => setSwitcherOpen(v => !v)}
+            onClick={() => { setActionsOpen(false); setSwitcherOpen(v => !v); }}
             aria-expanded={switcherOpen}
-            aria-label={`快速切换房间（当前：${roomTitle}）`}
+            aria-label={`快速切换房间（当前：${roomTitle}，${roomSub}）`}
           >
             {room === 'dm' ? (
               <Avatar kind="dm" size="sm" />
@@ -129,6 +146,7 @@ export function ChatHeader({
                 cls={visual?.cls}
                 dim={visual?.dimmed}
                 status={roomStatus}
+                tone={tone}
                 pulse={roomStatus === 'running' || roomStatus === 'retry'}
                 size="sm"
               />
@@ -153,6 +171,7 @@ export function ChatHeader({
                 cls={visual?.cls}
                 dim={visual?.dimmed}
                 status={roomStatus}
+                tone={tone}
                 pulse={roomStatus === 'running' || roomStatus === 'retry'}
                 size="sm"
               />
@@ -165,69 +184,62 @@ export function ChatHeader({
         )}
 
         <div className="nav-actions">
-          {onOpenArtifacts && touchedFileCount > 0 && (
-            <button
-              type="button"
-              className="nav-icon-btn has-badge"
-              onClick={onOpenArtifacts}
-              aria-label="查看变更产物"
-            >
-              <Icon name="folder" className="ico-xs" />
-              <span className="icon-count">{touchedFileCount}</span>
+          <button type="button" className={`nav-icon-btn ${searchOpen ? 'is-on' : ''}`}
+            aria-label="搜索消息" aria-expanded={searchOpen}
+            onClick={() => { setActionsOpen(false); setSwitcherOpen(false); onToggleSearch(); }}>
+            <Icon name="search" className="ico-xs" />
+          </button>
+          <button type="button" className={`nav-icon-btn ${actionsOpen ? 'is-on' : ''}`}
+            aria-label="更多会话操作" aria-expanded={actionsOpen}
+            onClick={() => { setSwitcherOpen(false); setActionsOpen(v => !v); }}>
+            <Icon name="more" />
+          </button>
+        </div>
+      </header>
+
+      {actionsOpen && (
+        <div className="chat-actions" role="group" aria-label="会话操作">
+          {onOpenArtifacts && (
+            <button type="button" onClick={onOpenArtifacts}>
+              <Icon name="folder" className="ico-xs" />工作区文件{touchedFileCount > 0 && ` · ${touchedFileCount} 个变更`}
             </button>
           )}
           {room !== 'dm' && (
-            <button
-              type="button"
-              className={`nav-icon-btn ${showTraces ? 'is-on' : ''}`}
-              onClick={onToggleTraces}
-              aria-label={showTraces ? '隐藏执行过程' : '显示执行过程'}
-            >
-              <Icon name={showTraces ? 'eye' : 'eyeOff'} className="ico-xs" />
+            <button type="button" aria-pressed={showTraces} onClick={() => { setActionsOpen(false); onToggleTraces(); }}>
+              <Icon name={showTraces ? 'eye' : 'eyeOff'} className="ico-xs" />{showTraces ? '隐藏执行过程' : '显示执行过程'}
             </button>
           )}
-          <button
-            type="button"
-            className={`nav-icon-btn ${searchOpen ? 'is-on' : ''}`}
-            onClick={onToggleSearch}
-            aria-label="搜索消息"
-          >
-            <Icon name="search" className="ico-xs" />
-          </button>
           {canRetryMember && (
-            <button
-              type="button"
-              className="nav-icon-btn"
-              disabled={!canSend || stopping}
-              onClick={onRetryMinion}
-              aria-label={`原地重试 ${roomTitle}`}
-            >
-              <Icon name="refresh" className="ico-xs" />
+            <button type="button" disabled={!canSend || stopping} onClick={() => { setActionsOpen(false); onRetryMinion?.(); }}>
+              <Icon name="refresh" className="ico-xs" />原地重试 {roomTitle}
             </button>
           )}
-          {canStopMember ? (
-            <button
-              type="button"
-              className="nav-stop-btn"
-              disabled={!canSend || stopping}
-              onClick={onStopMinion}
-              aria-label={`仅停止 ${roomTitle}`}
-            >
-              <Icon name="stop" className="ico-xs" />
+          {canStopMember && (
+            <button type="button" className="danger" disabled={!canSend || stopping} onClick={() => { setActionsOpen(false); onStopMinion?.(); }}>
+              <Icon name="pause" className="ico-xs" />仅停止 {roomTitle}
             </button>
-          ) : activeRun && !confirmStop && (
-            <button
-              type="button"
-              className="nav-stop-btn"
-              disabled={!canSend || stopping}
-              onClick={onRequestStopRun}
-              aria-label="停止运行"
-            >
-              <Icon name="stop" className="ico-xs" />
+          )}
+          {activeRun && (
+            <button type="button" className="danger" disabled={!canSend || stopping} onClick={() => { setActionsOpen(false); onRequestStopRun(); }}>
+              <Icon name="stop" className="ico-xs" />停止整个会话
             </button>
           )}
         </div>
-      </header>
+      )}
+
+      {waitingFor && !switcherOpen && !actionsOpen && onSwitchRoom && (
+        <div className="room-quick-strip wait-links" role="navigation" aria-label="正在等候的成员">
+          <span>{roomMember?.waitState?.mode === 'any' ? '等任一' : '等待'}</span>
+          {waitingFor.map(id => {
+            const target = memberToRoomId(id, rId);
+            return target && view.members[id] && (
+              <button key={id} type="button" className="room-quick-pill" onClick={() => onSwitchRoom(target as ChatRoomId)}>
+                {actorLabel(view, id)} <Icon name="right" className="ico-xs" />
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {switcherOpen && onSwitchRoom && (
         <div className="room-quick-strip" role="navigation" aria-label="房间快切条">
@@ -251,20 +263,14 @@ export function ChatHeader({
 
       <SessionTelemetryBar view={view} variant="slim" />
 
-      {connectionStatus !== 'connected' && (
-        <div className="offline-strip" role="status">
-          <span>{connectionStatus === 'reconnecting' ? '离线 · 重连中…' : '离线 · 正在恢复连接'}</span>
-          {onRetryConnect && (
-            <button type="button" onClick={onRetryConnect}>重试</button>
-          )}
-        </div>
-      )}
+      <ConnectionNotice status={connectionStatus} onRetry={onRetryConnect} />
 
       {confirmStop && activeRun && (
         <div className="confirm-strip" role="alert">
-          <span>停止当前会话运行？</span>
+          <span>{confirmStop === 'member' ? `仅停止 ${roomTitle}？` : '确认停止整个会话？'}</span>
           <div className="confirm-strip-actions">
-            <button type="button" className="btn-danger-sm" disabled={stopping} onClick={onConfirmStopRun}>
+            <button type="button" className="btn-danger-sm"
+              disabled={stopping || !canSend || (confirmStop === 'member' && !canStopMember)} onClick={onConfirmStopRun}>
               {stopping ? '停止中…' : '确认停止'}
             </button>
             <button type="button" className="btn-ghost-sm" onClick={onCancelStopRun}>

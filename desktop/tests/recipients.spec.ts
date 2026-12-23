@@ -142,3 +142,41 @@ test('@ completion can add a recipient and quoting a sender switches back to sin
   await expect(picker).not.toContainText('成员乙');
   await expect(input).toHaveValue('检查 ');
 });
+
+test('leading mentions visibly address the draft; the checkbox adds or removes without replacing others', async ({ page }) => {
+  const { menu, member, picker, input, send } = await openRoom(page);
+  await input.fill('@alice 审核本次修改');
+  await expect(picker).toContainText('成员甲');
+  await expect(input).toHaveValue('审核本次修改');
+  await expect(page.locator('.composer-route-note')).toContainText('发送后，对方可直接回复你');
+  await picker.click();
+  await member('成员乙').locator('.recipient-check').click();
+  await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
+  await member('成员甲').locator('.recipient-check').click();
+  await expect(member('成员乙')).toHaveAttribute('aria-selected', 'true');
+  await input.press('Escape');
+  await send.click();
+  await expect(input).toHaveValue('');
+  expect((await sends(page))[0].params).toMatchObject({ targetId: 'bob', followUp: '审核本次修改' });
+});
+
+test('waiting peers receive ordinary mail, with a warning for both direct and multi-select drafts', async ({ page }) => {
+  const { member, picker, input } = await openRoom(page);
+  await emitFrame(page, { type: 'state', state: {
+    ...state,
+    minions: state.minions.map(m => m.id === 'alice' ? { ...m, status: 'waiting' } : m),
+    waitStates: { alice: { waitingFor: ['bob'], waitTargets: ['bob'], waitMode: 'all' } },
+  } });
+  await picker.click();
+  await member('成员甲').locator('.recipient-check').click();
+  await input.press('Escape');
+  const note = page.locator('.composer-route-note');
+  await expect(note).toContainText('1 位收件人正在等待队友');
+  await page.locator('[data-room="member:alice"]').click();
+  await expect(note).toContainText('消息只入邮箱，不解除等待');
+  await expect(picker).toHaveCount(0);
+  await input.fill('@bob 只是消息内容');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect((await sends(page))[0].params).toMatchObject({ targetId: 'alice', followUp: '@bob 只是消息内容' });
+});

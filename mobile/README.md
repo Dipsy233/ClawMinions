@@ -11,7 +11,7 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 | 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx)、[`hooks/useLanConnection.ts`](src/hooks/useLanConnection.ts) | React 挂载、底部页签与会话/连接状态接线 |
 | 协议与连接 | [`types/lan.ts`](src/types/lan.ts)、[`lib/transport.ts`](src/lib/transport.ts)、[`lib/connection.ts`](src/lib/connection.ts)、[`lib/stream-consumer.ts`](src/lib/stream-consumer.ts)、[`lib/connection-rpc.ts`](src/lib/connection-rpc.ts) | LAN 配对/快照/RPC 客户端、SSE 断线重连与游标回放、多工作区 `sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
 | 视图投影与偏好 | [`lib/projectEvent.ts`](src/lib/projectEvent.ts)、[`lib/runtimeSnapshot.ts`](src/lib/runtimeSnapshot.ts)、[`lib/settings.ts`](src/lib/settings.ts) | `@claw-view` 事件归约适配、快照水合与本地偏好存储 |
-| 草稿 | [`lib/mobileDrafts.ts`](src/lib/mobileDrafts.ts) | 电脑地址、工作区/会话、运行与房间隔离的外部 Store；文字持久化，附件、引用、收件人和准备状态跨页面导航保留 |
+| 草稿与投递 | [`lib/mobileDrafts.ts`](src/lib/mobileDrafts.ts)、[`lib/chatControls.ts`](src/lib/chatControls.ts) | 电脑地址、工作区/会话、运行与房间隔离的外部 Store；文字持久化，附件、引用、收件人和准备状态跨页面导航保留 |
 | 聊天界面 | [`components/ChatScreen.tsx`](src/components/ChatScreen.tsx) + [`components/chat/`](src/components/chat/)（`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`） | 房间顶栏、消息与思考/工具流、消息发送与定向回复输入 |
 | 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、多工作区筛选与历史会话列表、按 `sessionKey`/`runId` 隔离的产物预览与吞吐统计 |
 | 配对与通用原子 | [`components/ConnectScreen.tsx`](src/components/ConnectScreen.tsx)、[`components/ConnectionScreen.tsx`](src/components/ConnectionScreen.tsx)、[`components/Avatar.tsx`](src/components/Avatar.tsx)、[`components/Icons.tsx`](src/components/Icons.tsx)、[`components/MarkdownText.tsx`](src/components/MarkdownText.tsx) | 局域网扫码/配对码连接、连接状态页、头像与 Markdown 渲染 |
@@ -24,7 +24,9 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 
 收件箱只展示真实通信。成员普通模型文本仅在其自己的房间开启「展开过程」后可见，标记为私有草稿，不参与未读、引用或完成判断。成员发信不等于休眠，单个成员休眠也不表示整个运行完成。
 
-LAN 使用同一份瘦快照恢复成员状态、未处理消息数、等待进度及可重试标志，不传递邮箱正文或模型历史。成员等待队友期间，普通来信排队但不解除等待。只有运行时确认可重试时才显示重试按钮。多人同时提问时，输入区显示全部收件人，提交一次会答复所有提问者。
+LAN 使用同一份瘦快照恢复成员状态、未处理消息数、等待进度及可重试标志，不传递邮箱正文或模型历史。成员等待队友期间，普通来信排队但不解除等待。只有运行时确认可重试时才显示重试按钮。成员列表的“待取”是该成员邮箱中的消息数，未读角标则是你在该房间还没看的通信；页面可见、已同步且停在未筛选的消息底部时才推进房间已读。聊天顶栏可点选正在等待的成员；“更多”中区分仅停当前成员和停止整个会话，两者均需确认。
+
+群聊不是广播，输入区标明实际收件人。只有收件箱、群聊或提问者房间可以回答。多人同时提问时，输入区显示全部收件人，提交一次会答复所有提问者。答题稿按当前问题隔离，仅保存在内存；问题抵达不会将正在输入的普通消息、附件或引用转为回答。上传过程中若问题、提问者或会话变化，停止提交并提示重新核对。
 
 桌面 LAN 二维码指向网关托管的移动网页 `http://<电脑地址>:<端口>/?pair=<配对码>`，浏览器打开后预填配对信息，确认连接后访问会话。已配对手机在同一浏览器、同一地址（含端口）可复用本地授权；重启、停用与撤销的区别见 [LAN 连接契约](../desktop/bridge/lan/README.md)。开发时先运行 `npm --prefix mobile run build`；桌面发行资源准备步骤会自动构建和复制网页。此路径无需 Android 深链接，但仍需在真实手机及实际局域网、防火墙条件下验收。
 

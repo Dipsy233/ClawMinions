@@ -28,6 +28,17 @@ test('LAN preserves wake and wait protocol fields only', () => {
   }
 });
 
+test('LAN only allows the compact activity marker on model start and streaming deltas', () => {
+  for (const type of ['model.start', 'model.delta', 'model.complete']) {
+    const fields = type === 'model.delta' ? { requestId: 'r', kind: 'text', delta: 'partial' } : { requestId: 'r' };
+    for (const purpose of ['compact', 'private', { hidden: 'private' }]) {
+      const event = safeEvent({ type, data: { ...fields, purpose } });
+      const allowed = purpose === 'compact' && type !== 'model.complete';
+      assert.deepEqual(event.data, allowed ? { ...fields, purpose } : fields);
+    }
+  }
+});
+
 test('LAN preserves persistence errors without credential literals', () => {
   const { data } = safeEvent({ type: 'runtime.persistence_error', data: { error: 'failed: Bearer abcdefghijklmnop', apiKey: 'hidden' } });
   assert.deepEqual(data, { error: 'failed: [redacted]' });

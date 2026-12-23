@@ -377,6 +377,23 @@ export function isPeerMessageInMemberRoom(item: ConvItem, memberId: string): boo
 
 export { getAskerIds };
 
+/** Shared answer destinations. A normal conversation with another member stays a separate draft. */
+export function canAnswerInRoom(view: RunView, room: string): boolean {
+  if (view.status !== 'waiting' || !view.question) return false;
+  if (room === 'dm' || room === 'team') return true;
+  const ids = getAskerIds(view);
+  if (!ids.length) return room === 'root';
+  const id = resolveRoomMemberId(room, rootId(view));
+  return !!id && ids.includes(id);
+}
+
+/** In-memory identity for draft/submit guards, including changes to a merged question's recipients. */
+export function questionKey(view: RunView): string {
+  const q = view.question;
+  return view.status === 'waiting' && q
+    ? JSON.stringify([view.runId, q.at, q.text, getAskerIds(view)]) : '';
+}
+
 export function getAskerLabel(view: RunView): string {
   const separator = getActiveWordConfig().language === 'en' ? ', ' : '、';
   return getAskerIds(view).map(id => actorLabel(view, id)).join(separator);
@@ -384,7 +401,7 @@ export function getAskerLabel(view: RunView): string {
 
 export function getAskerMemberRoomId(view: RunView): string {
   const rId = rootId(view);
-  const askerId = view.question?.actorId;
+  const askerId = getAskerIds(view)[0];
   if (!askerId || askerId === rId) return 'root';
   return `member:${askerId}`;
 }

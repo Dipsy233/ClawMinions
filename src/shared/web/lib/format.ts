@@ -1,5 +1,6 @@
 import { buildWords, tr, type Language, type WordStyle } from '../../ui-copy/index';
 import {
+  getAskerIds,
   isMemberCostKnown,
   isRunCostKnown,
   rootId,
@@ -148,6 +149,7 @@ export type SemanticMemberTone =
   | 'running'
   | 'asking'
   | 'peer-wait'
+  | 'waiting'
   | 'queued'
   | 'retry'
   | 'failed'
@@ -155,30 +157,17 @@ export type SemanticMemberTone =
   | 'idle'
   | 'retired';
 
-export function resolveMemberTone(view: RunView, m: Member | undefined, asking = false): SemanticMemberTone {
-  if (asking) return 'asking';
+export function resolveMemberTone(view: RunView, m: Member | undefined): SemanticMemberTone {
   if (!m) return 'idle';
-  switch (m.status) {
-    case 'running':
-      return 'running';
-    case 'retry':
-      return 'retry';
-    case 'queued':
-      return 'queued';
-    case 'waiting':
-      return m.waitState?.waitingFor.length ? 'peer-wait' : 'asking';
-    case 'failed':
-      return 'failed';
-    case 'done':
-      return 'done';
-    case 'retired':
-      return 'retired';
-    default:
-      return m.id === rootId(view) && view.status === 'completed' ? 'done' : 'idle';
+  if (view.status === 'waiting' && view.question) {
+    const ids = getAskerIds(view);
+    if (ids.length ? ids.includes(m.id) : rootId(view) === m.id) return 'asking';
   }
+  if (m.status === 'waiting' && m.waitState?.waitingFor.length) return 'peer-wait';
+  return m.status;
 }
 
-export function formatWaitProgress(view: RunView, m: Member): string | undefined {
+function waitTargetsLabel(view: RunView, m: Member): string | undefined {
   const ws = m.waitState;
   if (!ws || !ws.waitingFor.length) return undefined;
   const { language } = getActiveWordConfig();
@@ -190,66 +179,75 @@ export function formatWaitProgress(view: RunView, m: Member): string | undefined
     ? (language === 'en' ? ` +${ws.waitingFor.length - 2}` : ` 等 ${ws.waitingFor.length} 人`)
     : '';
   if (ws.mode === 'any' && total > 1) {
-    return language === 'en' ? `Waiting on any of ${names}${suffix}` : `等待 ${names}${suffix} 中任一成员`;
+    return language === 'en' ? `any of ${names}${suffix}` : `${names}${suffix} 中任一成员`;
   }
   const ratio = total > 1 ? ` (${done}/${total})` : '';
-  return language === 'en'
-    ? `Waiting on ${names}${suffix}${ratio}`
-    : `等待 ${names}${suffix}${ratio}`;
+  return `${names}${suffix}${ratio}`;
+}
+
+export function formatWaitProgress(view: RunView, m: Member): string | undefined {
+  const targets = waitTargetsLabel(view, m);
+  if (!targets) return undefined;
+  return getActiveWordConfig().language === 'en' ? `Waiting on ${targets}` : `等待 ${targets}`;
+}
+
+export interface MemberActivity {
+  tone: SemanticMemberTone;
+  badge: string;
+  detail: string;
+  /** Pending input in the member's mailbox, not this viewer's unread count. */
+  pending: string;
+  text: string;
+}
+
+/** Public presence only. Never copy a trace, model delta, tool arguments, note or error into a badge. */
+export function memberActivity(view: RunView, m: Member): MemberActivity {
+  const { language, wordStyle } = getActiveWordConfig();
+  const en = language === 'en';
+  const tone = resolveMemberTone(view, m);
+  const pending = m.pendingMail > 0 ? (en ? `${m.pendingMail} in mailbox` : `待取 ${m.pendingMail} 条`) : '';
+  const label = (badge: string, detail = ''): MemberActivity => ({
+    tone, badge, detail, pending, text: [badge, detail, pending].filter(Boolean).join(' · '),
+  });
+  switch (tone) {
+    case 'running': {
+      const key = m.activity?.k;
+      const badge = key?.startsWith('act.tool.') || key?.startsWith('act.model.')
+        ? tr(getActiveWords(), key) : (en ? 'Working' : '工作中');
+      const n = m.activeTools?.length ?? 0;
+      return label(badge, n > 1 ? (en ? `${n} tools in parallel` : `${n} 项并行`) : '');
+    }
+    case 'asking':
+      return label(en ? 'Awaiting you' : '待你回复');
+    case 'peer-wait':
+      return label(en ? 'Waiting on' : '等待协同', waitTargetsLabel(view, m));
+    case 'waiting':
+      return label(en ? 'Waiting' : '等待中');
+    case 'queued': {
+      // Mail queued for a wake is not necessarily queued for a model request slot.
+      const pos = m.queuePosition;
+      return pos ? label(en ? 'Model queue' : '模型排队', en ? `#${pos} at entry` : `入队时第 ${pos} 位`)
+        : label(en ? 'Queued' : '排队中');
+    }
+    case 'retry':
+      return label(en ? 'Retrying' : '重试中');
+    case 'failed':
+      return label(en ? 'Failed' : '执行失败', m.retryable ? (en ? 'Retry available' : '可重试') : '');
+    case 'done':
+      return label(en ? 'Completed' : '已完成');
+    case 'retired':
+      if (wordStyle === 'ship') return label(en ? 'Ashore' : '已离舰');
+      return label(en ? 'Retired' : '已离开');
+    case 'idle':
+      if (m.retryable) return label(en ? 'Retry available' : '可重试');
+      if (m.stepBack) return label(en ? 'Stepped back' : '已让出执行');
+      if (m.standby && m.requests === 0) return label(en ? 'Standby' : '待命', en ? 'Not yet woken' : '尚未唤醒');
+      return label(en ? 'Idle' : '休眠待命');
+  }
 }
 
 export function memberStatusText(view: RunView, m: Member): string {
-  const { language, wordStyle } = getActiveWordConfig();
-  const en = language === 'en';
-  const ship = wordStyle === 'ship';
-  if (m.status === 'running') {
-    if (m.liveText) return en ? 'Writing' : '输出中';
-    if (m.liveTool) return en ? `Calling: ${m.liveTool}` : `准备调用：${m.liveTool}`;
-    if (m.liveThink) return en ? `Thinking: ${m.liveThink}` : `思考中：${m.liveThink}`;
-  }
-  if (m.status === 'waiting') {
-    const waitLabel = formatWaitProgress(view, m);
-    if (waitLabel) return waitLabel;
-    return en ? (ship ? 'Awaiting Captain' : 'Waiting for you') : (ship ? '请示船长中' : '等你回复');
-  }
-  if (m.status === 'queued') {
-    const cap = view.limits?.maxConcurrent;
-    const pos = 'queuePosition' in m && typeof (m as { queuePosition?: unknown }).queuePosition === 'number'
-      ? (m as { queuePosition: number }).queuePosition
-      : undefined;
-    const details = [
-      pos && pos > 0 ? (en ? `#${pos}` : `第 ${pos} 位`) : '',
-      cap ? (en ? `max ${cap}` : `上限 ${cap}`) : '',
-    ].filter(Boolean).join(' · ');
-    return en
-      ? (details ? `Queued (${details})` : 'Queued for slot')
-      : (details ? `排队等待模型请求槽位 (${details})` : '排队等待模型请求槽位');
-  }
-  if (m.activity) return renderPhrase(view, m.activity);
-  const rId = rootId(view);
-  if (m.id === rId && m.stepBack && m.status === 'idle') {
-    return en
-      ? (ship ? 'On bridge · 0 tok standby' : 'Stepped back · 0 tok')
-      : (ship ? '舰桥统筹 · 0 tok 休眠' : '幕后统筹 · 团队推进中');
-  }
-  switch (m.status) {
-    case 'running':
-      return en ? 'Thinking…' : '思考中…';
-    case 'retry':
-      return en ? 'Retrying with backoff…' : '异常退避重试中…';
-    case 'done':
-      return en ? 'Completed' : '已完成';
-    case 'failed':
-      return m.lastError
-        ? (en ? `Failed: ${m.lastError.slice(0, 44)}` : `失败：${m.lastError.slice(0, 44)}`)
-        : (en ? 'Execution failed' : '执行失败');
-    case 'retired':
-      return en ? (ship ? 'Ashore' : 'Retired') : (ship ? '已离舰' : '已结束离开');
-    default:
-      if (m.standby && m.requests === 0) return en ? 'Standby · 0 tok' : '待命 · 尚未唤醒';
-      if (m.note) return en ? `Idle · ${m.note.slice(0, 36)}` : `休眠 · ${m.note.slice(0, 36)}`;
-      return en ? 'Sleeping (0 tok)' : '休眠待命';
-  }
+  return memberActivity(view, m).text;
 }
 
 export function totalViewTokens(view: RunView): number {

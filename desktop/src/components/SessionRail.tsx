@@ -92,9 +92,11 @@ const DEMO_GROUP: WorkspaceRunGroup = {
 
 const STATUS_LABELS: Record<string, string> = {
   demo: '演示中',
-  running: '运行中',
-  waiting: '待回复',
-  completed: '已完成',
+  idle: '待命',
+  running: '执行中',
+  waiting: '等待中',
+  completed: '本轮已结束',
+  failed: '执行失败',
   stopped: '已停止',
 };
 
@@ -109,6 +111,7 @@ export function SessionRail({
   const [query, setQuery] = useState('');
   const demo = mode === 'demo';
   const canManage = !demo && tauriAvailable;
+  const currentStatus = view.status === 'waiting' && view.question ? '待回复' : STATUS_LABELS[view.status];
   const runningSet = new Set(runningRunIds);
   const runningSessionSet = new Set(runningSessionKeys);
   const needle = query.trim().toLowerCase();
@@ -257,7 +260,7 @@ export function SessionRail({
                           <span className={`ws-dot ${view.status}`} />
                           <span className="ws-run-title">{view.goal || '当前会话'}</span>
                         </span>
-                        <span className="ws-run-meta">{STATUS_LABELS[view.status]} · {view.order.length} 成员</span>
+                        <span className="ws-run-meta">{currentStatus} · {view.order.length} 成员</span>
                       </button>
                     </div>
                   )}
@@ -278,7 +281,7 @@ export function SessionRail({
                     const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                     const confirming = confirmDeleteKey === key;
                     const meta = [
-                      background ? '后台运行中' : STATUS_LABELS[status],
+                      background ? '后台运行中' : active && !demo ? currentStatus : STATUS_LABELS[status],
                       formatRelativeDate(r.updatedAt),
                       r.minions && `${r.minions} 成员`,
                       r.totalTokens && `${fmtTokens(r.totalTokens)} tok`,

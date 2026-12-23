@@ -13,7 +13,7 @@ import type {
   RecentRunSummary,
   ResourceStatusSummary,
 } from '../../types/bridge';
-import type { TouchedFileEntry } from '../../lib/format';
+import type { SemanticMemberTone, TouchedFileEntry } from '../../lib/format';
 
 /** One scripted demo follow-up message shown in the offline demo rooms. */
 export interface DemoFollowUp {
@@ -30,6 +30,8 @@ export interface ChatPaneProps {
   room: string;
   touchedFiles: TouchedFileEntry[];
   revision: number;
+  seenSeq: number;
+  onRead: (room: string, seq: number) => void;
   disconnected: boolean;
   bridgePhase?: import('../../lib/bridgeSession').BridgePhase;
   bridgeError?: string | null;
@@ -85,6 +87,9 @@ export interface RoomMember {
   working: boolean;
   retired?: boolean;
   activity: string;
+  activityBadge?: string;
+  activityDetail?: string;
+  activityTone?: SemanticMemberTone;
   state: string;
   lastAt?: number;
   parentId?: string | null;

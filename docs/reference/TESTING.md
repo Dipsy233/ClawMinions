@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **378 项**根单测（51 个文件）+ **76 项**桌面桥接与组件回归（18 个文件）+ **42 项**移动端单测（10 个文件）+ **46 项**Playwright E2E 回归（15 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **378 项**根单测（51 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **59 项**Playwright E2E 回归（16 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -68,7 +68,7 @@
 | [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
 | [`desktop/bridge/group-send-identity.test.mjs`](../../desktop/bridge/group-send-identity.test.mjs) | 5 | 连续多收件人群发合并（用户/成员、批次窗口、成员筛选收敛）、`@` 别名分词（含全角/@邮箱/@词内截断防护）、身份目录稳定性与团队聊天气泡身份胶囊 SSR |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
-| [`desktop/bridge/lan-projector.test.mjs`](../../desktop/bridge/lan-projector.test.mjs) | 5 | LAN 保留 wake、等待、失败与邮箱字段 |
+| [`desktop/bridge/lan-projector.test.mjs`](../../desktop/bridge/lan-projector.test.mjs) | 6 | LAN 仅保留压缩标记，保留 wake、等待、失败与邮箱字段 |
 | [`desktop/bridge/lan-server.test.mjs`](../../desktop/bridge/lan-server.test.mjs) | 10 | 持久化偏好、异常地址与端口冲突、LAN 认证/CORS/配对/幂等/产物边界、per-run `bridge_error`/`run_deleted`、跳 `model.delta` 入环与游标溢出 `resync_required` |
 | [`desktop/bridge/member-profile.test.mjs`](../../desktop/bridge/member-profile.test.mjs) | 2 | 历史原文、预览与当前提示词回退；限制 LAN 可见字段 |
 | [`desktop/bridge/model-profile-add.test.mjs`](../../desktop/bridge/model-profile-add.test.mjs) | 3 | 已保存配置列表添加按钮位置、空列表入口与 DESKTOP 文档一致性 |
@@ -77,7 +77,8 @@
 | [`desktop/bridge/reconnect.test.mjs`](../../desktop/bridge/reconnect.test.mjs) | 6 | 重连恢复门禁、严格 `runId` 隔离防空画布强切、`autoFollowDmTarget`、桌面偏好持久化与 `ScrollFollowState` 流式不劫持上滚脱离 |
 | [`desktop/bridge/settings-scope-ui.test.mjs`](../../desktop/bridge/settings-scope-ui.test.mjs) | 3 | 全局/项目作用域默认值与切换 |
 | [`desktop/bridge/settings-scope.test.mjs`](../../desktop/bridge/settings-scope.test.mjs) | 1 | 多工作区真实 SDK：预算、压缩、模型、资源分层写入与继承 |
-| [`desktop/bridge/web-finalization.test.mjs`](../../desktop/bridge/web-finalization.test.mjs) | 8 | 增量投影和快照缓存失效、桌面/移动共用安全 GFM、完整流式草稿、桌面二进制媒体通道、完整 Diff 分页、多端问题回答 claim 并发门禁及模型配置合并 |
+| [`desktop/bridge/web-finalization.test.mjs`](../../desktop/bridge/web-finalization.test.mjs) | 10 | 活动与等待、合并问题、增量投影和快照缓存失效、桌面/移动共用安全 GFM、完整流式草稿、桌面二进制媒体通道、完整 Diff 分页、多端问题回答 claim 并发门禁及模型配置合并 |
+| [`mobile/src/lib/chatControls.test.ts`](../../mobile/src/lib/chatControls.test.ts) | 4 | 收件人、上传期间问题身份校验、草稿隔离及已读位置 |
 | [`mobile/src/lib/connection-ui.test.ts`](../../mobile/src/lib/connection-ui.test.ts) | 1 | 移动连接状态与提示 |
 | [`mobile/src/lib/connection.test.ts`](../../mobile/src/lib/connection.test.ts) | 12 | 重开复用已保存授权与撤销后停止重试、SSE 断档重同步、过期回调隔离、授权失败、切换失败与恢复订阅 |
 | [`mobile/src/lib/finalization.test.ts`](../../mobile/src/lib/finalization.test.ts) | 3 | 真实 LAN 配置投影→表单→保存合并的高级参数保真；共享/TUI 等待链 DAG 与真环；跨电脑/工作区的完整草稿隔离与 Blob URL 释放 |
@@ -88,21 +89,22 @@
 | [`mobile/src/lib/runtimeSnapshot.test.ts`](../../mobile/src/lib/runtimeSnapshot.test.ts) | 6 | 运行状态快照与消息投影 |
 | [`mobile/src/lib/settings.test.ts`](../../mobile/src/lib/settings.test.ts) | 1 | 移动设置读写 |
 | [`mobile/src/lib/transport.test.ts`](../../mobile/src/lib/transport.test.ts) | 8 | 局域网传输与连接错误处理 |
-| [`desktop/tests/delivery.spec.ts`](../../desktop/tests/delivery.spec.ts) | 2 | 窄/宽屏显式用户消息可读，不根据工具记录推断交付或附件 |
+| [`desktop/tests/delivery.spec.ts`](../../desktop/tests/delivery.spec.ts) | 3 | 私有草稿与消息边界、窄/宽屏显式用户消息可读，不根据工具记录推断交付或附件 |
 | [`desktop/tests/dialogs.spec.ts`](../../desktop/tests/dialogs.spec.ts) | 2 | 嵌套弹窗焦点、模型草稿和版本入口 |
-| [`desktop/tests/diff-layout.spec.ts`](../../desktop/tests/diff-layout.spec.ts) | 2 | 深浅主题下消息内和抽屉内 Diff 行高、高亮及长行横滚 |
+| [`desktop/tests/diff-layout.spec.ts`](../../desktop/tests/diff-layout.spec.ts) | 4 | 单次操作预览与 Git 差异隔离、失败编辑与清单外文件、深浅主题下消息内和抽屉内 Diff 行高、高亮及长行横滚 |
 | [`desktop/tests/finalization.spec.ts`](../../desktop/tests/finalization.spec.ts) | 3 | Chromium 桌面 GFM/引用/图片预览；大横图/竖图在聊天容器带 transform/contain 时仍覆盖窗口，调整窗口后等比完整显示、缩放复位；真实 LAN 网页配对、移动房间草稿保持、图片上传/内容引用发送/鉴权拉取；切房前后和发送后均断言图片解码成功，发送后草稿 Blob URL 释放；移动横竖屏及四边安全区下的多图预览适配。生成截图交由人工视觉确认，不以 DOM 通过替代观感验收 |
-| [`desktop/tests/history.spec.ts`](../../desktop/tests/history.spec.ts) | 1 | 旧页定位与返回原滚动位置 |
+| [`desktop/tests/history.spec.ts`](../../desktop/tests/history.spec.ts) | 2 | 旧页定位与返回原滚动位置、搜索期间未读保持 |
 | [`desktop/tests/lan-access.spec.ts`](../../desktop/tests/lan-access.spec.ts) | 1 | 临时端口提示、停用后保留入口、离线撤销 |
 | [`desktop/tests/layout.spec.ts`](../../desktop/tests/layout.spec.ts) | 2 | 界面排版与尺寸回归 |
-| [`desktop/tests/process.spec.ts`](../../desktop/tests/process.spec.ts) | 2 | 多成员工具分组、搜索与消息边界 |
-| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 4 | 单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
+| [`desktop/tests/palette.spec.ts`](../../desktop/tests/palette.spec.ts) | 2 | 命令面板选中项、输入法与焦点，切换文件时差异续页竞态 |
+| [`desktop/tests/process.spec.ts`](../../desktop/tests/process.spec.ts) | 3 | 非零退出码、多成员工具分组、搜索与消息边界 |
+| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 6 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
 | [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 9 | 恢复会话、重连与新建会话的发送状态 |
 | [`desktop/tests/replay.spec.ts`](../../desktop/tests/replay.spec.ts) | 1 | 交错工具调用和成员生命周期事件回放 |
-| [`desktop/tests/send.spec.ts`](../../desktop/tests/send.spec.ts) | 3 | 用户消息发送流程 |
+| [`desktop/tests/send.spec.ts`](../../desktop/tests/send.spec.ts) | 4 | 用户消息发送流程、按问题隔离回答草稿 |
 | [`desktop/tests/settings-scope.spec.ts`](../../desktop/tests/settings-scope.spec.ts) | 5 | 偏好重载、预算与压缩继承、模型同名覆盖、插件密钥与资源开关分层 |
-| [`desktop/tests/team-sidebar.spec.ts`](../../desktop/tests/team-sidebar.spec.ts) | 3 | 团队树布局、资料切换、授权与最初指令、窄屏和异常层级 |
-| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 6 | 工作区搜索与筛选、多尺寸布局和产物面板 |
+| [`desktop/tests/team-sidebar.spec.ts`](../../desktop/tests/team-sidebar.spec.ts) | 5 | 活动与失败、联合提问、团队树布局、资料切换、授权与最初指令、窄屏和异常层级 |
+| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 7 | 紧凑成员栏与焦点恢复、工作区搜索与筛选、多尺寸布局和产物面板 |
 
 ---
 

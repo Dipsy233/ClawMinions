@@ -32,3 +32,25 @@ test('attention jump loads the old page, confirms visibility, and returns to the
   await expect(page.getByRole('button',{name:'返回刚才位置'})).toHaveCount(0);
   await expect.poll(()=>page.locator('#feed').evaluate(el=>el.scrollHeight-el.scrollTop-el.clientHeight)).toBeLessThan(3);
 });
+
+test('a message hidden by chat search stays unread across room changes until returning to the feed', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const dm = page.locator('[data-room="dm"]');
+  const leader = page.locator('[data-room="root"]');
+  await expect(dm).toHaveAttribute('aria-current', 'page');
+  await page.keyboard.press('Control+f');
+  const search = page.getByRole('searchbox', { name: '搜索聊天记录' });
+  await search.fill('只搜索旧记录');
+  await emitFrame(page, { type: 'event', event: {
+    type: 'user.notify', runId: 'qa-original-run', minionId: 'root', data: { message: '新来的验收消息' },
+  } });
+  await expect(leader.locator('.unread')).toHaveText('1');
+  await leader.click();
+  await expect(dm.locator('.unread')).toHaveText('1');
+  await dm.click();
+  await expect(search).toHaveValue('只搜索旧记录');
+  await search.press('Escape');
+  await expect(page.locator('#feed')).toContainText('新来的验收消息');
+  await leader.click();
+  await expect(dm.locator('.unread')).toHaveCount(0);
+});

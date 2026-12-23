@@ -43,7 +43,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`view/reduce-utils.ts`](../../src/shared/view/reduce-utils.ts) | 成员创建、授权解析、工具参数摘要、错误分类等共享归约工具 |
 | [`view/reduce-lifecycle.ts`](../../src/shared/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约；显式 `minion.sleep` 仅表现为正常 wake 结束，`minion.wake.end` 保留非正常结束原因，不据普通 assistant 文本推断成员完成 |
 | [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步；assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
-| [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新 |
+| [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新；`Member.activeTools` 仅保留并行调用中的名称和调用 ID，完成或失败撤下对应项；`activity` 存语言无关的动作，不带参数、命令或消息内容 |
 | [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 邮箱、联系人及授权事件归约；`mailbox.drain` 在忙时更新待处理数，不会开启新 wake |
 | [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 保留深度优先顺序，按 `all` / `any` 传播可达出口，仅剩封闭等待环时 `hasCycle` 为真（汇聚 DAG、有出口的 `any` 环不告警），TUI 仅重导出共享实现 |
 | [`view/throughput.ts`](../../src/shared/view/throughput.ts) | 团队 10 秒滑窗输出估算、运行计时与累计平均 TPS 的统一计算 |
@@ -72,6 +72,11 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 - `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时只能按来源、文本和出现次数兼容。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
 - `Member.waitState` 仅投影当前有效等待。`waitReported` 是 `waitTargets` 减 `waitingFor` 的已结算集合，不是发过信的人；`wait.failed` 有剩余活边时继续等待，`suspended` 的故障恢复边不阻塞管理者。`runtime.deadlock` 的 `unresolved` 与 `no_delivery` 分别表示工作未决和未向用户发信。
 - `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
+
+**桌面与移动共用展示规则**：
+
+- [`memberActivity(view, member)`](../../src/shared/web/lib/format.ts) 返回 `tone`、短标签 `badge`、补充 `detail`、独立邮箱计数 `pending` 与合并 `text`；`memberStatusText` 取同一 `text`。依据进行中的工具、模型请求/压缩、最新流式片段**类型**展示动作，不展示片段正文、命令参数、错误或备注。不用运行结束推断某个成员已交付；无明确对象的 `waiting` 不表示待用户回复。模型队列位置仅指入队时的位置，不等同于普通待调度。
+- [`canAnswerInRoom(view, room)`](../../src/shared/web/lib/chatModel.ts) 仅在有待答问题时允许从收件箱、群聊或实际提问成员的房间答复；旧快照缺提问人时回退主成员房间。`questionKey(view)` 结合会话、问题时间、正文与全部提问者作内存中的草稿/提交校验，无待答问题时为空串。
 
 **验证边界是否被破坏**：
 

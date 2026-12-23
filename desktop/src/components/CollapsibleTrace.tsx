@@ -12,6 +12,8 @@ export interface CollapsibleTraceProps {
   agentColor?: string;
   /** For tool traces: raw tool name (e.g. 'shell', 'workspace.read', 'edit', 'spawn_team') */
   toolName?: string;
+  /** Public model phase while no reasoning text is available to expand. */
+  modelPhase?: string;
   /** Short 1-line summary (command, file path, or latest thinking snippet) */
   summary: string;
   /** Full text content (thinking body or formatted tool arguments) */
@@ -134,6 +136,7 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
   agentName,
   agentColor,
   toolName,
+  modelPhase,
   summary,
   detailText,
   resultText,
@@ -152,7 +155,7 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
   const [internalOpen, setInternalOpen] = useState(false);
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const isOpen = controlledOpen !== undefined ? controlledOpen : internalOpen;
+  const isOpen = !modelPhase && (controlledOpen ?? internalOpen);
   const toggleOpen = () => {
     if (onToggleOpen) onToggleOpen();
     else setInternalOpen((v) => !v);
@@ -181,14 +184,14 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
 
   const kindLabel = isThink
     ? status === 'running'
-      ? '思考中'
+      ? modelPhase ?? '思考中'
       : status === 'error'
         ? '思考中断'
         : '思考过程'
     : toolPres!.label;
 
   const linePreview = isThink
-    ? summary || (status === 'running' ? '正在组织思路…' : '展开查看思考过程')
+    ? summary || (status === 'running' ? '' : '展开查看思考过程')
     : summary || toolName || '';
 
   const copyPayload = !isOpen ? '' : isThink
@@ -196,10 +199,11 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
     : inlineDiffLines
       ? [inlineDiffLines.join('\n'), resultText].filter(Boolean).join('\n\n').trim()
       : [readableArgs || summary, resultText].filter(Boolean).join('\n\n').trim();
-  const stateCls = status === 'running' ? 'is-running' : status === 'error' ? 'is-error' : 'is-done';
+  const nonZeroExit = status === 'done' && exitCode != null && exitCode !== 0;
+  const stateCls = status === 'running' ? 'is-running' : status === 'error' ? 'is-error' : nonZeroExit ? 'is-nonzero' : 'is-done';
   const statusLabel = status === 'running' ? '运行中' : status === 'error' ? '失败' : '成功';
   const exitLabel = exitCode == null ? statusLabel : `exit ${exitCode}`;
-  const meta = status === 'error' ? [exitLabel, durLabel].filter(Boolean).join(' · ') : durLabel;
+  const meta = status === 'error' || nonZeroExit ? [exitLabel, durLabel].filter(Boolean).join(' · ') : durLabel;
 
   return (
     <div className={`trace-row ${indented ? 'is-indented' : ''} ${animatePop ? 'is-pop' : ''}`}>
@@ -218,7 +222,7 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
           ) : (
             <span className="trace-agent" style={{ color: agentColor }}>{agentName}</span>
           ))}
-          <button type="button" className="trace-head" onClick={toggleOpen} aria-expanded={isOpen}>
+          <button type="button" className="trace-head" disabled={!!modelPhase} onClick={toggleOpen} aria-expanded={modelPhase ? undefined : isOpen}>
             {status === 'running' ? (
               <span className="trace-spinner" aria-hidden="true" />
             ) : (
@@ -227,16 +231,16 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
             <span className="trace-kind">{kindLabel}</span>
             <span className="trace-preview">{linePreview}</span>
             {meta && <span className="trace-meta">{meta}</span>}
-            <Icon name="right" className="trace-chev" />
+            {!modelPhase && <Icon name="right" className="trace-chev" />}
           </button>
           {resolvedDiffPath && onOpenDiff && (
             <button
               type="button"
               className="trace-diff-chip"
-              title={`查看 ${resolvedDiffPath} 差异`}
+              title={`查看 ${resolvedDiffPath} 当前工作区差异`}
               onClick={() => onOpenDiff(resolvedDiffPath)}
             >
-              查看差异
+              工作区差异
             </button>
           )}
         </div>
@@ -250,24 +254,10 @@ const CollapsibleTraceImpl = function CollapsibleTrace({
             ) : inlineDiffLines ? (
               <>
                 <div className="trace-inline-diff">
-                  <DiffViewer
-                    path={resolvedDiffPath}
-                    lines={inlineDiffLines}
-                    maxLines={MAX_INLINE_DIFF_LINES}
-                    compact
-                    onExpandAll={resolvedDiffPath && onOpenDiff ? () => onOpenDiff(resolvedDiffPath) : undefined}
-                  />
-                  {resolvedDiffPath && onOpenDiff && (
-                    <div className="trace-inline-diff-foot" style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 4 }}>
-                      <button
-                        type="button"
-                        className="trace-diff-chip"
-                        onClick={() => onOpenDiff(resolvedDiffPath)}
-                      >
-                        在侧栏查看完整差异 →
-                      </button>
-                    </div>
-                  )}
+                  <div className="trace-diff-source">
+                    {status === 'done' ? '本次操作参数预览' : status === 'error' ? '拟议修改 · 操作失败' : '拟议修改 · 执行中'}
+                  </div>
+                  <DiffViewer path={resolvedDiffPath} lines={inlineDiffLines} maxLines={MAX_INLINE_DIFF_LINES} compact />
                 </div>
                 {resultText && status === 'error' && (
                   <div className="trace-cmd-out" ref={bodyScrollRef}>
@@ -307,6 +297,7 @@ export const CollapsibleTrace = React.memo(CollapsibleTraceImpl, (prev, next) =>
   prev.agentName === next.agentName &&
   prev.agentColor === next.agentColor &&
   prev.toolName === next.toolName &&
+  prev.modelPhase === next.modelPhase &&
   prev.summary === next.summary &&
   prev.detailText === next.detailText &&
   prev.resultText === next.resultText &&

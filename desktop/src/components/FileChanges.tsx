@@ -3,6 +3,10 @@ import type { RunView } from '@claw-view';
 import { actorLabel, type TouchedFileEntry } from '../lib/format';
 import { useUserPreferences } from '../lib/preferences';
 
+export function fileMemberIds(file: TouchedFileEntry) {
+  return file.ownerIds ?? (file.ownerId ? [file.ownerId] : []);
+}
+
 /** Git status and runtime touches are independent evidence; a touch doesn't prove authorship of every changed line. */
 export function FileChanges({
   view,
@@ -20,10 +24,9 @@ export function FileChanges({
   const [query, setQuery] = useState('');
   const [directory, setDirectory] = useState('');
   const [scope, setScope] = useState('');
-  const memberIds = (file: TouchedFileEntry) => file.ownerIds ?? (file.ownerId ? [file.ownerId] : []);
   const filtered = files.filter(
     (f) =>
-      (!owner || (owner === '__workspace__' ? !memberIds(f).length : memberIds(f).includes(owner))) &&
+      (!owner || (owner === '__workspace__' ? !fileMemberIds(f).length : fileMemberIds(f).includes(owner))) &&
       (!directory || f.dir === directory) &&
       (!scope || (scope === 'git' ? f.gitChanged !== false : f.currentInputTouched)) &&
       f.path.toLowerCase().includes(query.toLowerCase()),
@@ -33,7 +36,7 @@ export function FileChanges({
     const dir = file.dir || './';
     groups.set(dir, [...(groups.get(dir) ?? []), file]);
   }
-  const owners = [...new Set(files.flatMap(memberIds))];
+  const owners = [...new Set(files.flatMap(fileMemberIds))];
   const changed = files.filter((f) => f.gitChanged !== false);
   return (
     <div className="file-changes">
@@ -102,7 +105,7 @@ export function FileChanges({
                 </span>
                 <span>{f.name}</span>
                 <small>
-                  {memberIds(f).length ? memberIds(f).map((id) => actorLabel(view, id)).join('、') : '工作区'}
+                  {fileMemberIds(f).length ? fileMemberIds(f).map((id) => actorLabel(view, id)).join('、') : '工作区'}
                   {f.gitChanged === false ? ' · 无 Git 变更' : ''}
                 </small>
               </button>

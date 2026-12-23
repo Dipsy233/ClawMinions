@@ -162,23 +162,26 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     v.status = 'waiting';
     const sameQuestion = v.question?.text === state.question;
     const actorIds = strList(state.askingActors ?? (sameQuestion ? v.question?.actorIds : undefined));
-    const asker = typeof state.askingActor === 'string' ? state.askingActor : actorIds[0] ?? v.question?.actorId;
+    const asker = typeof state.askingActor === 'string' ? state.askingActor : actorIds[0] ?? (sameQuestion ? v.question?.actorId : undefined);
     if (asker && !actorIds.includes(asker)) actorIds.unshift(asker);
     v.question = {
       actorId: asker,
       actorIds,
       text: state.question,
-      at: v.question?.at ?? v.lastAt,
+      at: sameQuestion && v.question ? v.question.at : v.lastAt,
       interrupted: strList(state.interrupted ?? (sameQuestion ? v.question?.interrupted : undefined)),
     };
     // A multi-asker snapshot merges questions already shown as separate chat items.
     if (!sameQuestion && !v.items.some(it => it.kind === 'ask' && it.text === state.question)) {
       v.items.push({ seq: v.seq++, at: v.lastAt, kind: 'ask', text: state.question, from: asker });
     }
-  } else if (state.status === 'waiting' && v.question && Array.isArray(state.askingActors)) {
-    // LAN snapshots omit the text; retain the event-projected prompt.
-    v.question.actorIds = strList(state.askingActors);
-    v.question.actorId = v.question.actorIds[0] ?? v.question.actorId;
+  } else if (state.status === 'waiting') {
+    // LAN snapshots omit the text. Block normal sends even before the question event arrives.
+    v.status = 'waiting';
+    if (v.question && Array.isArray(state.askingActors)) {
+      v.question.actorIds = strList(state.askingActors);
+      v.question.actorId = v.question.actorIds[0] ?? v.question.actorId;
+    }
   } else if (state.status === 'running' || state.status === 'completed' || state.status === 'stopped') {
     v.status = state.status;
     v.question = undefined;

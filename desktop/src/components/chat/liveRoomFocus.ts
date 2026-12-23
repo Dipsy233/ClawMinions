@@ -82,13 +82,12 @@ export function computeLiveRoomFocusAndAttention(params: {
         })
         .join(' · ');
       const extras: string[] = [];
-      if (workers.length > 2) extras.push(`共 ${workers.length} 人执行中`);
       if (peerWait && waitProgress) extras.push(`${peerWait.name} ${waitProgress}`);
-      if (queuedCount > 0) extras.push(`${queuedCount} 人排队等槽位`);
+      if (queuedCount > 0) extras.push(`${queuedCount} 人排队中`);
       if (failedMember) extras.push(`⚠ ${actorLabel(view, failedMember.id)} 执行异常`);
       return {
         tone: 'working',
-        badge: `${workers.length} 人并行中`,
+        badge: workers.length === 1 ? '运行中' : `${workers.length} 人工作中`,
         detail: [activity, ...extras].join(' · '),
       };
     }
@@ -96,18 +95,15 @@ export function computeLiveRoomFocusAndAttention(params: {
       return {
         tone: 'peer-wait',
         badge: '协同等待',
-        detail: `${peerWait.name} ${waitProgress} · 本轮正常结束后继续`,
+        detail: `${peerWait.name} ${waitProgress} · 普通来信不会解除等待`,
       };
     }
     if (queuedCount > 0) {
       return {
         tone: 'peer-wait',
         badge: '排队调度',
-        detail: `${queuedCount} 位成员正在排队等待模型请求槽位${view.limits?.maxConcurrent ? `（请求并发上限 ${view.limits.maxConcurrent}）` : ''}`,
+        detail: `${queuedCount} 位成员排队中`,
       };
-    }
-    if (member && view.status !== 'idle') {
-      return { tone: 'idle', badge: '休眠待命', detail: memberStatusText(view, member) };
     }
     return undefined;
   })();

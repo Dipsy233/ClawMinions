@@ -16,7 +16,7 @@ import {
   type FeedEntry,
   type ReplyQuoteRef,
 } from '@claw-web/lib/chatModel';
-import { actorLabel, renderPhrase } from '@claw-web/lib/format';
+import { actorLabel, memberActivity, renderPhrase } from '@claw-web/lib/format';
 import { formatAttachmentBytes } from '@claw-web/lib/imageResize';
 import { Avatar } from '../Avatar';
 import { Icon } from '../Icons';
@@ -175,24 +175,36 @@ function TraceRow({ view, item, identities }: { view: RunView; item: ConvItem; i
   const [open, setOpen] = useState(false);
   const content = item.phrase ? renderPhrase(view, item.phrase) : item.text;
   const status = item.status ?? 'done';
-  const label = item.kind === 'think' ? '思考' : item.toolName || '工具';
+  const hasDetails = Boolean(content.trim() || item.toolArgs?.trim() || item.toolResult?.trim());
+  const member = item.kind === 'think' && status === 'running' && !hasDetails && item.from
+    ? view.members[item.from] : undefined;
+  const label = member?.activity?.k.startsWith('act.model.')
+    ? memberActivity(view, member).badge
+    : item.kind === 'think' ? '思考' : item.toolName || '工具';
   const preview = (item.toolTarget || content).replace(/\s+/g, ' ').trim();
   const actorIdentity = findIdentityById(identities, item.from)
     ?? makeIdentity(item.from ?? '', actorLabel(view, item.from));
+  const summary = (
+    <>
+      {status === 'running' ? (
+        <span className="trace-spinner" aria-hidden="true" />
+      ) : (
+        <Icon name={item.kind === 'think' ? 'sparkles' : 'terminal'} className="ico-xs" />
+      )}
+      <IdentityTag identity={actorIdentity} className="trace-actor-chip" />
+      <span className="trace-kind">{label}</span>
+      {preview && <span className="trace-preview">{preview}</span>}
+    </>
+  );
   return (
-    <div className={`trace-item is-${status} ${open ? 'is-open' : ''}`}>
-      <button type="button" className="trace-trigger" onClick={() => setOpen(v => !v)} aria-expanded={open}>
-        {status === 'running' ? (
-          <span className="trace-spinner" aria-hidden="true" />
-        ) : (
-          <Icon name={item.kind === 'think' ? 'sparkles' : 'terminal'} className="ico-xs" />
-        )}
-        <IdentityTag identity={actorIdentity} className="trace-actor-chip" />
-        <span className="trace-kind">{label}</span>
-        {preview && <span className="trace-preview">{preview}</span>}
-        <Icon name={open ? 'down' : 'right'} className="ico-xs trace-chev" />
-      </button>
-      {open && (
+    <div className={`trace-item is-${status} ${hasDetails && open ? 'is-open' : ''}`}>
+      {hasDetails ? (
+        <button type="button" className="trace-trigger" onClick={() => setOpen(v => !v)} aria-expanded={open}>
+          {summary}
+          <Icon name={open ? 'down' : 'right'} className="ico-xs trace-chev" />
+        </button>
+      ) : <div className="trace-trigger">{summary}</div>}
+      {hasDetails && open && (
         <div className="trace-detail">
           {content && <pre>{content}</pre>}
           {item.toolArgs && <pre>{item.toolArgs}</pre>}
@@ -421,7 +433,6 @@ export interface ChatFeedProps {
   expandedGroups: Record<string, boolean>;
   atBottom: boolean;
   unreadBelowCount?: number;
-  pendingAlertLabel?: string;
   feedRef: RefObject<HTMLDivElement | null>;
   fetchAttachmentBlob?: (idOrUri: string, signal?: AbortSignal) => Promise<Blob>;
   onScroll: () => void;
@@ -442,7 +453,6 @@ export function ChatFeed({
   expandedGroups,
   atBottom,
   unreadBelowCount = 0,
-  pendingAlertLabel,
   feedRef,
   fetchAttachmentBlob,
   onScroll,
@@ -597,7 +607,7 @@ export function ChatFeed({
         className="chat-feed"
         aria-live="polite"
         onScroll={onScroll}
-        onTouchStart={onUserDetach}
+        onTouchMove={onUserDetach}
         onWheel={e => {
           if (e.deltaY < 0) onUserDetach?.();
         }}
@@ -623,18 +633,8 @@ export function ChatFeed({
         )}
       </div>
 
-      {!atBottom && entries.length > 0 && (
+      {!atBottom && !query.trim() && entries.length > 0 && (
         <div className="chat-float-stack">
-          {pendingAlertLabel && (
-            <button
-              type="button"
-              className="scroll-alert-pill"
-              onClick={onScrollToBottom}
-            >
-              <span>{pendingAlertLabel}</span>
-              <Icon name="down" className="ico-xs" />
-            </button>
-          )}
           <button
             type="button"
             className={`scroll-down-fab ${unreadBelowCount > 0 ? 'has-unread' : ''}`}

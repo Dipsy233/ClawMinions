@@ -191,13 +191,12 @@ export function RoomShell(props: RoomShellProps) {
           <strong className="focus-badge">{focusTitle}</strong>
           <span className="focus-detail" title={data.statusDetail}>{data.statusDetail}</span>
           {(data.touchedFileCount ?? 0) > 0 && data.onOpenFirstFile && (
-            <button type="button" className="focus-file-chip" onClick={data.onOpenFirstFile} title="打开最新变更文件差异">
+            <button type="button" className="focus-file-chip" onClick={data.onOpenFirstFile} title="查看工作区文件差异">
               <Icon name="file" className="ico-xs" />
               <span>{data.touchedFileCount} 个变更文件</span>
             </button>
           )}
           {data.statusAction}
-          {data.statusTone === 'waiting' && pending && !answering && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>回答 {pending}</button>}
           {data.statusTone === 'peer-wait' && !group && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看群聊</button>}
           {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看收件箱</button>}
         </div>
@@ -220,7 +219,7 @@ export function RoomShell(props: RoomShellProps) {
               key={m.id}
               aria-pressed={filtered === m}
               className={`team-chip ${filtered === m ? 'on' : ''} ${m.retired ? 'gone' : ''}`}
-              title={`筛选 ${m.name} 的消息`}
+              title={`筛选 ${m.name} 的消息${disconnected ? '' : ` · ${m.activity}`}`}
               onClick={() => onTeamMemberFilter(filtered === m ? '' : m.id)}
             >
               <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />{m.name}
@@ -295,7 +294,7 @@ export function RoomShell(props: RoomShellProps) {
         </div>
       )}
 
-      {pending && !answering && (
+      {pending && !answering && !data.statusDetail && (
         <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}>
           <Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" />
         </button>

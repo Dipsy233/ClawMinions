@@ -50,3 +50,41 @@ for (const width of [820, 1600]) test(`team alternates members in compact comple
   await expect(running).toBeVisible(); expect((await running.boundingBox())!.height).toBeLessThanOrEqual(88);
   await page.screenshot({path:`test-results/team-boundaries-${width}.png`,fullPage:true});
 });
+
+test('a nonzero command exit remains visible outside the completed group without becoming a tool error', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await page.keyboard.press('Alt+3');
+  for (const [index, exitCode] of [0, 0, 2, 0, 0].entries()) {
+    const data = {
+      name: 'workspace.shell', toolCallId: `qa-${index}`, arguments: JSON.stringify({ command: `check-${index}` }),
+      resultPreview: '命令输出', exitCode,
+    };
+    await emitFrame(page, { type: 'event', event: { type: 'tool.complete', runId: 'qa-original-run', minionId: 'root', data } });
+  }
+  await expect(page.locator('.process-group')).toHaveCount(2);
+  await expect(page.locator('.trace-card.is-error')).toHaveCount(0);
+  const command = page.locator('.trace-card.is-nonzero');
+  await expect(command.locator('.trace-head')).toContainText('exit 2');
+  await command.locator('.trace-head').click();
+  await expect(command).toContainText('命令输出');
+
+  const model = (type: string, data: object) => emitFrame(page, { type: 'event', event: {
+    type, runId: 'qa-original-run', minionId: 'root', data,
+  } });
+  const phase = page.locator('.trace-card.is-think.is-running .trace-head');
+  await model('model.start', { requestId: 'compact', purpose: 'compact' });
+  await expect(phase).toContainText('压缩上下文');
+  await expect(phase.locator('.trace-preview')).toBeEmpty();
+  await model('model.complete', { requestId: 'compact', purpose: 'compact' });
+  const requestId = 'qa-request';
+  await model('model.start', { requestId });
+  await expect(phase).toContainText('请求模型');
+  for (const [kind, label] of [['text', '生成文本'], ['tool', '准备调用工具']]) {
+    await model('model.delta', { requestId, kind, delta: 'QA' });
+    await expect(phase).toContainText(label);
+    await expect(phase).not.toContainText('思考');
+  }
+  await model('model.delta', { requestId, kind: 'thinking', delta: 'QA思考正文' });
+  await expect(phase).toBeEnabled();
+  await expect(phase.locator('.trace-preview')).toHaveText('QA思考正文');
+});

@@ -87,7 +87,15 @@ aside.left-rail {
   color: var(--fg);
 }
 
-/* Compact 64px Mini Avatar Rail mode */
+/* At intermediate widths the rail is absolutely positioned. Keep its 64px track
+   reserved even while the full list is open over the feed. */
+main.workspace-grid.with-avatar-track { padding-inline-start: 64px; }
+.workbench aside.left-rail.is-mini { box-shadow: none; }
+@media (prefers-reduced-motion: no-preference) {
+  aside.left-rail.is-rail-overlay { animation: rail-reveal var(--t-ui) var(--ease-out); }
+  @keyframes rail-reveal { from { opacity: .65; transform: translateX(-12px); } }
+}
+
 aside.left-rail.is-mini {
   width: 64px !important;
   flex: 0 0 64px !important;
@@ -110,7 +118,7 @@ aside.left-rail.is-mini .rail-head {
 
 aside.left-rail.is-mini .rail-list {
   padding: 4px 6px 8px;
-  overflow-x: visible;
+  overflow-x: hidden;
 }
 
 aside.left-rail.is-mini .rail-list .li {
@@ -256,9 +264,8 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
   background: var(--y);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--y) 30%, transparent);
 }
-.li .status-ring.tone-peer-wait {
-  background: var(--p);
-}
+.li .status-ring.tone-peer-wait { background: var(--p); box-shadow: none; }
+.li .status-ring.tone-waiting { background: var(--dim); box-shadow: none; }
 .li .status-ring.queued,
 .li .status-ring.tone-queued {
   background: var(--c);
@@ -316,12 +323,13 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
   color: var(--dim);
 }
 
-.rail-line .ctx-ring + .tm,
-.rail-line .rail-quick-act + .tm {
-  margin-left: 0;
-}
-
-.rail-line .rail-quick-act {
+.rail-line .ctx-ring + .tm { margin-left: 0; }
+.rail-entry { position: relative; }
+.rail-line.with-action { padding-right: 28px; }
+.rail-quick-act {
+  position: absolute;
+  top: 9px;
+  right: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -337,37 +345,35 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
   transition: opacity 140ms ease, background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.rail-list .li:hover .rail-quick-act,
-.rail-list .li:focus-within .rail-quick-act,
-.rail-list .li.on .rail-quick-act {
+.rail-entry:hover .rail-quick-act,
+.rail-entry:focus-within .rail-quick-act,
+.rail-entry .li.on + .rail-quick-act {
   opacity: 1;
 }
 
-.rail-line .rail-quick-act:hover {
+.rail-quick-act:hover {
   opacity: 1;
   background: color-mix(in srgb, var(--accent) 22%, var(--bar));
   border-color: var(--accent);
 }
 
-.rail-line .rail-quick-act.danger {
+.rail-quick-act.danger {
   border-color: color-mix(in srgb, var(--r) 44%, var(--line2));
   background: color-mix(in srgb, var(--r) 11%, var(--bar));
   color: var(--r);
 }
 
-.rail-line .rail-quick-act.danger:hover {
+.rail-quick-act.danger:hover {
   background: color-mix(in srgb, var(--r) 22%, var(--bar));
   border-color: var(--r);
 }
 
-.rail-line .rail-quick-act .ico-xs {
+.rail-quick-act .ico-xs {
   width: 12px;
   height: 12px;
 }
 
-.rail-line .nm + .rail-quick-act {
-  margin-left: auto;
-}
+@media (max-height: 720px) { .rail-quick-act { top: 6px; } }
 
 .ctx-ring-svg {
   width: 13px;
@@ -417,6 +423,10 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
   line-height: 17px;
   background: color-mix(in srgb, var(--y) 18%, transparent);
   color: var(--y);
+}
+.rail-line .pv strong:is(.tone-idle, .tone-waiting, .tone-retired, .tone-done) {
+  color: var(--mute);
+  background: var(--sel);
 }
 .rail-line .pv strong.tone-running {
   background: color-mix(in srgb, var(--g) 18%, transparent);

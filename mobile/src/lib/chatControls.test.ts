@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { initialView } from '@claw-view';
+import { canAnswerInRoom, questionKey } from '@claw-web/lib/chatModel';
+import { memberActivity } from '@claw-web/lib/format';
+import { canReadRoom, mobileDelivery, submissionKey } from './chatControls';
+import { answerDraftKey, buildMobileDraftKey, getMobileRoomDraft, updateMobileDraft } from './mobileDrafts';
+import { hydrateRuntimeSnapshot } from './runtimeSnapshot';
+
+function collaboration() {
+  const view = initialView();
+  hydrateRuntimeSnapshot(view, {
+    type: 'session_snapshot', runId: 'run', status: 'running',
+    members: [
+      { id: 'root', name: 'Coordinator', status: 'running' },
+      { id: 'a', name: 'A', status: 'waiting' },
+      { id: 'b', name: 'B', status: 'idle' },
+    ],
+    waitStates: { a: { waitingFor: ['b'], waitTargets: ['b'] } }, pendingMessages: { a: 2 },
+  });
+  return view;
+}
+
+test('target and mailbox hint match in team, DM and member rooms; stale directed recipients never reroute', () => {
+  const view = collaboration();
+  const member = view.members.a!;
+  assert.equal(memberActivity(view, member).tone, 'peer-wait');
+  assert.match(memberActivity(view, member).pending, /2/);
+  for (const room of ['member:a', 'dm', 'team']) {
+    const delivery = mobileDelivery(view, room, 'a', true);
+    assert.equal(delivery.targetId, 'a');
+    assert.match(delivery.hint, /不解除等待/);
+    assert.equal(delivery.blocked, false);
+  }
+  member.waitState = undefined;
+  assert.equal(memberActivity(view, member).tone, 'waiting');
+  assert.doesNotMatch(mobileDelivery(view, 'member:a', '', true).hint, /不解除等待/);
+  member.status = 'retired';
+  assert.equal(mobileDelivery(view, 'team', 'a', false).blocked, true);
+  assert.equal(mobileDelivery(view, 'member:a', '', false).blocked, true);
+  assert.equal(mobileDelivery(view, 'team', 'b', false).targetId, 'b');
+});
+
+test('answer destinations and pre-upload submission identity track merged senders and session, not only text', () => {
+  const view = collaboration();
+  const normal = submissionKey(view, 'pc');
+  view.status = 'waiting';
+  assert.equal(mobileDelivery(view, 'team', '', false).blocked, true);
+  view.question = { text: 'Proceed?', at: 42, actorId: 'b', actorIds: ['b'], interrupted: [] };
+  const pending = submissionKey(view, 'pc');
+  assert.notEqual(normal, pending);
+  assert.equal(canAnswerInRoom(view, 'member:a'), false);
+  assert.equal(canAnswerInRoom(view, 'member:b'), true);
+  assert.equal(canAnswerInRoom(view, 'team'), true);
+  view.question.actorIds = ['b', 'a'];
+  assert.equal(canAnswerInRoom(view, 'member:a'), true);
+  assert.notEqual(submissionKey(view, 'pc'), pending);
+  const merged = submissionKey(view, 'pc');
+  assert.notEqual(submissionKey(view, 'another pc'), merged);
+  view.question.at++;
+  assert.notEqual(submissionKey(view, 'pc'), merged);
+});
+
+test('question draft and identity stay in memory, sending it does not clear the normal room draft', t => {
+  let stored = '';
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (_key: string, value: string) => { stored = value; },
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else Reflect.deleteProperty(globalThis, 'localStorage');
+  });
+  const view = collaboration();
+  view.status = 'waiting';
+  view.question = { text: 'private-question', at: 42, actorId: 'b', interrupted: [] };
+  const ordinary = buildMobileDraftKey('run', 'dm', 'pc');
+  const answer = answerDraftKey('pc', questionKey(view));
+  updateMobileDraft(ordinary, { text: 'ordinary', targetId: 'a' });
+  updateMobileDraft(answer, { text: 'private-answer', choice: 'A' });
+  assert.match(stored, /ordinary/);
+  assert.doesNotMatch(stored, /private-|choice|targetId/);
+  updateMobileDraft(answer, { text: '', choice: undefined });
+  assert.equal(getMobileRoomDraft('run', 'dm', 'pc'), 'ordinary');
+  updateMobileDraft(ordinary, { text: '', targetId: '' });
+});
+
+test('only the visible, synchronized and unfiltered tail advances unread position', () => {
+  assert.equal(canReadRoom(true, true, true, ''), true);
+  assert.equal(canReadRoom(false, true, true, ''), false);
+  assert.equal(canReadRoom(true, false, true, ''), false);
+  assert.equal(canReadRoom(true, true, false, ''), false);
+  assert.equal(canReadRoom(true, true, true, 'query'), false);
+});

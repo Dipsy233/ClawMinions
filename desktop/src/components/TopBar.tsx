@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import type { RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { getAskerLabel } from '../lib/chatModel';
+import { uiTerm } from '../lib/format';
 import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode } from '../types/bridge';
 
@@ -117,14 +118,12 @@ export function TopBar({
       .catch(() => {});
   };
 
-  const askerName = getAskerLabel(view) || '领队';
-
   let statusCls = 'idle';
   let statusLabel = '待命';
 
   if (mode === 'demo') {
     statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? '领队在等你回复' : demoStep === 5 ? '已结束' : '执行中';
+    statusLabel = demoStep === 3 ? `待回复 · ${uiTerm('root')}` : demoStep === 5 ? '已结束' : '执行中';
   } else if (tauriAvailable && (bridgePhase.kind === 'error' || bridgeError)) {
     statusCls = 'stop';
     statusLabel = '后台服务异常';
@@ -144,8 +143,8 @@ export function TopBar({
         statusLabel = '执行中';
         break;
       case 'waiting':
-        statusCls = 'ask';
-        statusLabel = `${askerName}在等你回复`;
+        statusCls = view.question ? 'ask' : 'idle';
+        statusLabel = view.question ? `待回复 · ${getAskerLabel(view) || uiTerm('root')}` : '等待中';
         break;
       case 'completed':
         statusCls = 'done';
@@ -207,7 +206,7 @@ export function TopBar({
           type="button"
           className={`stat-pill ${statusCls} clickable`}
           onClick={onJumpToAsker}
-          title={`${statusLabel}，点击跳转到我的消息`}
+          title={`${statusLabel}，前往${uiTerm('inbox')}回复`}
         >
           <Icon name="reply" />
           <span>{statusLabel}</span>

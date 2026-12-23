@@ -17,8 +17,8 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 21px;
+  height: 21px;
   border: 1px solid var(--dim);
   border-radius: 5px;
 }
@@ -112,3 +112,9 @@ button.id-chip:hover,
 .mention-item .mention-pick-chip .av.xs { --avatar-size: 16px; }
 .reply-bar-main .reply-bar-chip { flex: none; align-self: flex-start; padding: 0 6px 0 2px; font-size: 11.5px; }
 .reply-bar-main .reply-bar-chip .av.xs { --avatar-size: 16px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .recipient-check { transition: box-shadow var(--t-fast) var(--ease-snap); }
+}
+.mention-item .recipient-check:hover { box-shadow: 0 0 0 3px var(--accent-line); }
+.composer-route-note { color: var(--mute); font-size: var(--text-xs); line-height: 1.5; }

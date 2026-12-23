@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { questionKey } from '@claw-web/lib/chatModel';
+import { submissionKey } from './lib/chatControls';
 import { useLanConnection } from './hooks/useLanConnection';
 import { triggerHaptic, useMobileSettings } from './lib/settings';
 import { ConnectScreen } from './components/ConnectScreen';
@@ -28,39 +30,31 @@ export default function App() {
 
   const prevRunStatusRef = useRef<string>(conn.view.status);
   const prevQuestionKeyRef = useRef<string>('');
-  const latestSeq = conn.view.items.at(-1)?.seq ?? -1;
+  const currentQuestion = questionKey(conn.view);
 
   const navigate = useCallback((next: Screen, dir: NavDirection) => {
     setNavDir(dir);
     setScreen(next);
   }, []);
 
-  // Mark active chat room as read whenever messages arrive while viewing it.
-  useEffect(() => {
-    if (screen !== 'chat') return;
-    if (latestSeq < 0) return;
-    setSeenSeqByRoom(prev => ((prev[room] ?? -1) >= latestSeq ? prev : { ...prev, [room]: latestSeq }));
-  }, [screen, room, latestSeq]);
+  const markRead = useCallback((seq: number) => {
+    setSeenSeqByRoom(prev => ((prev[room] ?? -1) >= seq ? prev : { ...prev, [room]: seq }));
+  }, [room]);
 
   // Baseline read watermark when switching to a run so historical replayed messages don't show false unread pills.
   useEffect(() => {
     setSeenSeqByRoom({});
     setReplayFloorSeq(conn.view.items.at(-1)?.seq ?? -1);
     prevRunStatusRef.current = conn.view.status;
-    prevQuestionKeyRef.current = conn.view.question
-      ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
-      : '';
+    prevQuestionKeyRef.current = currentQuestion;
   }, [conn.activeSessionKey || conn.view.runId]);
   // Haptic alerts when the team asks for user input or finishes the run.
   useEffect(() => {
     const prevStatus = prevRunStatusRef.current;
     const nextStatus = conn.view.status;
-    const questionKey = conn.view.question
-      ? `${conn.view.question.actorId ?? ''}:${conn.view.question.at}:${conn.view.question.text}`
-      : '';
 
     if (conn.status === 'connected') {
-      if (nextStatus === 'waiting' && questionKey && questionKey !== prevQuestionKeyRef.current) {
+      if (nextStatus === 'waiting' && currentQuestion && currentQuestion !== prevQuestionKeyRef.current) {
         triggerHaptic([24, 55, 24], settings.hapticAlerts);
       } else if (prevStatus === 'running' && nextStatus === 'completed') {
         triggerHaptic([18, 40, 28], settings.hapticAlerts);
@@ -68,8 +62,8 @@ export default function App() {
     }
 
     prevRunStatusRef.current = nextStatus;
-    prevQuestionKeyRef.current = questionKey;
-  }, [conn.status, conn.view.status, conn.view.question, settings.hapticAlerts]);
+    prevQuestionKeyRef.current = currentQuestion;
+  }, [conn.status, conn.view.status, currentQuestion, settings.hapticAlerts]);
 
   // After pairing succeeds, enter session history automatically.
   useEffect(() => {
@@ -138,9 +132,6 @@ export default function App() {
   }
   function handleOpenRoom(nextRoom: ChatRoomId) {
     setRoom(nextRoom);
-    if (latestSeq >= 0) {
-      setSeenSeqByRoom(prev => ({ ...prev, [nextRoom]: Math.max(prev[nextRoom] ?? -1, latestSeq) }));
-    }
     navigate('chat', 'forward');
   }
 
@@ -231,6 +222,12 @@ export default function App() {
             view={conn.view}
             draftScope={draftScope}
             room={room}
+            onRead={markRead}
+            isCurrentSubmission={key => {
+              const state = conn.getSnapshot();
+              const scope = JSON.stringify([state.address, state.activeSessionKey || state.activeWorkspaceKey]);
+              return state.canSend && key === submissionKey(state.view, scope);
+            }}
             canSend={conn.canSend}
             connectionStatus={conn.status}
             defaultShowTraces={settings.defaultShowTraces}

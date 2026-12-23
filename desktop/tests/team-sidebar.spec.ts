@@ -88,3 +88,77 @@ test('narrow directory scrolls in two axes and retains nested, orphaned and cycl
   await page.mouse.click(10, 160);
   await expect(tree).toHaveCount(0);
 });
+
+test('room rows and the directory distinguish actions, peer waits, unknown waits and failures', async ({ page }) => {
+  await mockBridge(page);
+  await page.setViewportSize({ width: 1320, height: 840 });
+  await page.goto('/');
+  await activateMockRun(page);
+  const runId = 'qa-original-run';
+  const state = {
+    runId, rootId: 'root', status: 'running',
+    minions: [
+      { id: 'root', name: '验收领队', status: 'waiting', parentId: null },
+      { id: 'unknown', name: '未知', status: 'waiting', parentId: 'root' },
+      { id: 'a', name: '甲', status: 'running', parentId: 'root' },
+      { id: 'b', name: '乙', status: 'failed', parentId: 'root', retryable: false },
+      { id: 'c', name: '丙', status: 'failed', parentId: 'b', retryable: true },
+    ],
+    waitStates: { root: { waitingFor: ['a'], waitTargets: ['a'] } },
+    pendingMessages: { root: 3 },
+  };
+  await emitFrame(page, { type: 'state', state });
+  await emitFrame(page, { type: 'event', event: { type: 'tool.start', runId, minionId: 'a', data: {
+    name: 'workspace.read', toolCallId: 'read-1', arguments: '{"path":"private-argument"}',
+  } } });
+  const rail = page.locator('.left-rail');
+  await expect(rail.locator('[data-room="root"] .pv')).toContainText(/等待协同.*甲.*待取 3 条/);
+  await expect(rail.locator('[data-room="root"] .unread')).toHaveCount(0);
+  await expect(rail.locator('[data-room="member:unknown"] .pv')).toHaveText('等待中');
+  await expect(rail.locator('[data-room="member:a"] .pv')).toHaveText('读文件');
+  await expect(rail).not.toContainText('private-argument');
+  await expect(rail.getByRole('button', { name: '原地重试 乙' })).toHaveCount(0);
+  await expect(rail.getByRole('button', { name: '原地重试 丙' })).toBeVisible();
+  await rail.getByRole('searchbox').fill('读文件');
+  await expect(rail.locator('[data-room]')).toHaveCount(1);
+  await rail.getByRole('searchbox').press('Escape');
+  await page.getByRole('button', { name: '团队，2 位成员执行失败' }).click();
+  const tree = page.getByRole('region', { name: '团队成员树' });
+  await expect(tree).toContainText('读文件');
+  await expect(tree).toContainText('等待协同');
+  const failed = page.getByRole('navigation', { name: '进入失败成员的聊天' });
+  await expect(failed.getByRole('button')).toHaveCount(2);
+  await failed.getByRole('button', { name: '丙' }).click();
+  await expect(rail.locator('[data-room="member:c"]')).toHaveAttribute('aria-current', 'page');
+  expect((await calls(page)).some(c => c.method === 'retryMinion')).toBe(false);
+  await emitFrame(page, { type: 'state', state: { ...state, minions: state.minions.map(m => ({ ...m, status: 'idle', retryable: false })), waitStates: {} } });
+  await expect(page.locator('.directory-failure-count')).toHaveCount(0);
+  await expect(rail.getByRole('button', { name: /原地重试/ })).toHaveCount(0);
+});
+
+test('joint askers share one inbox action and are not counted as failed members', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await activateMockRun(page);
+  const state = {
+    runId: 'qa-original-run', rootId: 'root', status: 'waiting',
+    minions: [
+      { id: 'root', name: '验收领队', parentId: null, status: 'waiting' },
+      { id: 'b', name: '成员乙', parentId: 'root', status: 'waiting' },
+      { id: 'c', name: '成员丙', parentId: 'root', status: 'idle' },
+    ],
+  };
+  const header = page.getByRole('banner');
+  await emitFrame(page, { type: 'state', state });
+  await expect(header.locator('.stat-pill')).toHaveText('等待中');
+  await page.locator('[data-room="member:c"]').click();
+  await emitFrame(page, { type: 'state', state: { ...state, askingActors: ['root', 'b'], question: '确定上线吗？' } });
+  await expect(page.locator('.left-rail strong.tone-asking')).toHaveCount(3); // inbox and both askers
+  await expect(page.locator('.directory-failure-count')).toHaveCount(0);
+  await page.getByTitle('团队概览', { exact: true }).click();
+  await expect(page.locator('.directory-summary')).toContainText('2 提问者');
+  await expect(page.locator('.directory-status.asking')).toHaveCount(2);
+  await page.getByRole('button', { name: '关闭侧栏' }).click();
+  await header.getByRole('button', { name: '待回复 · 领队、成员乙' }).click();
+  await expect(page.locator('[data-room="dm"]')).toHaveAttribute('aria-current', 'page');
+});

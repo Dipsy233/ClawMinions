@@ -6,7 +6,6 @@ export interface DiffViewerProps {
   lines: string[];
   maxLines?: number;
   compact?: boolean;
-  onExpandAll?: () => void;
 }
 
 interface ParsedDiffRow {
@@ -390,7 +389,7 @@ const SIGN_STYLE: React.CSSProperties = {
   opacity: 0.75,
 };
 
-export function DiffViewer({ lines, path, maxLines, compact = false, onExpandAll }: DiffViewerProps) {
+export function DiffViewer({ lines, path, maxLines, compact = false }: DiffViewerProps) {
   const file = path ?? lines.find(line => line.startsWith('+++ '))?.slice(4) ?? '';
   const extension = file.split('.').pop() ?? '';
   const language = ({ ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', py: 'python', sh: 'bash', json: 'json', css: 'css', html: 'markup' } as Record<string, string>)[extension] ?? 'plain';
@@ -496,12 +495,9 @@ export function DiffViewer({ lines, path, maxLines, compact = false, onExpandAll
         <button
           type="button"
           className="diff-fold-btn diff-context pill-btn"
-          onClick={() => {
-            if (onExpandAll) onExpandAll();
-            else setShowAllLines(true);
-          }}
+          onClick={() => setShowAllLines(true)}
         >
-          展开剩余 {parsedRows.length - (maxLines ?? 0)} 行差异
+          展开剩余 {parsedRows.length - (maxLines ?? 0)} 行预览
         </button>
       )}
     </div>

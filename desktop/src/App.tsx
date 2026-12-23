@@ -38,7 +38,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { playDmChime } from './lib/sound';
 import { selectPreferenceProject, useUserPreferences } from './lib/preferences';
 import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
-import { actorLabel, collectTouchedFiles, memberStatusText, uiTerm } from './lib/format';
+import { actorLabel, collectTouchedFiles, memberActivity, uiTerm } from './lib/format';
 import { DEMO_CREW } from './lib/demoData';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import type {
@@ -73,7 +73,7 @@ export function App() {
   // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
   const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
 
-  const { narrow, miniRail, railVisible, railOpen, setRailOpen, panelOpen, setPanelOpen,
+  const { narrow, miniRail, railVisible, railOverlay, expandRail, panelOpen, setPanelOpen,
     sessionsOpen, setSessionsOpen, drawerTab, setDrawerTab, palette, setPalette,
     paneTrigger, rememberPaneTrigger, closePanes, toggleRail } = useWorkbenchLayout();
   const [onboarding, setOnboarding] = useState(() => {
@@ -471,12 +471,9 @@ export function App() {
     return viewRef.current;
   }, [viewTick]);
 
-  // Mark currently viewed room as read whenever room changes or new items arrive
-  const latestLiveSeq = view.items.length > 0 ? view.items[view.items.length - 1]!.seq : -1;
-  useEffect(() => {
-    if (mode !== 'live' || room === 'ledger' || latestLiveSeq < 0) return;
-    setSeenSeqByRoom((prev) => ((prev[room] ?? -1) >= latestLiveSeq ? prev : { ...prev, [room]: latestLiveSeq }));
-  }, [mode, room, latestLiveSeq]);
+  const markRoomRead = useCallback((id: string, seq: number) => {
+    setSeenSeqByRoom(prev => (prev[id] ?? -1) >= seq ? prev : { ...prev, [id]: seq });
+  }, []);
   const unreadByRoom = useMemo<Record<string, number>>(() => {
     if (mode === 'demo') return computeDemoUnread();
 
@@ -499,6 +496,7 @@ export function App() {
   }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, computeDemoUnread]);
 
   const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
+  const canControlMembers = mode === 'live' && tauriAvailable && !disconnected && !switchingSession;
   const active = !disconnected && mode === 'live' && view.status === 'running';
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
 
@@ -531,13 +529,19 @@ export function App() {
         id: m.id,
         label: actorLabel(view, m.id),
         room: targetRoom,
-        detail: memberStatusText(view, m),
+        detail: memberActivity(view, m).text,
       });
     }
     return items;
   }, [mode, demoStep, view, viewTick, preferences.wordStyle, preferences.language]);
 
+  function selectWorkbenchRoom(id: string) {
+    if (railOverlay || (narrow && panelOpen)) closePanes();
+    setRoom(id);
+  }
+
   useKeyboardShortcuts((e) => {
+      if (e.defaultPrevented || e.isComposing) return;
       if (modal || palette || document.querySelector('[role="dialog"]')) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = e.key.toLowerCase();
@@ -564,26 +568,26 @@ export function App() {
         const num = Number(e.key);
         if (num === 1) {
           e.preventDefault();
-          setRoom('dm');
+          selectWorkbenchRoom('dm');
           return;
         }
         if (num === 2) {
           if (mode === 'demo' ? demoStep >= 1 : viewRef.current.order.length > 1) {
             e.preventDefault();
-            setRoom('team');
+            selectWorkbenchRoom('team');
           }
           return;
         }
         if (num === 3) {
           e.preventDefault();
-          setRoom('root');
+          selectWorkbenchRoom('root');
           return;
         }
         const peerIdx = num - 4;
         if (mode === 'demo') {
           if (demoStep >= 1 && peerIdx >= 0 && peerIdx < 3) {
             e.preventDefault();
-            setRoom(String(peerIdx + 1));
+            selectWorkbenchRoom(String(peerIdx + 1));
           }
           return;
         }
@@ -592,7 +596,7 @@ export function App() {
         const targetId = peers[peerIdx];
         if (targetId) {
           e.preventDefault();
-          setRoom(`member:${targetId}`);
+          selectWorkbenchRoom(`member:${targetId}`);
         }
         return;
       }
@@ -602,11 +606,12 @@ export function App() {
       const isInput = target && (target.matches('input, textarea, select') || target.isContentEditable);
 
       if (e.key === 'Escape') {
+        if (railOverlay) { closePanes(); return; }
         if (isInput) {
           target.blur();
           return;
         }
-        if (panelOpen || (narrow && railVisible)) closePanes();
+        if (panelOpen) closePanes();
         else if (room !== 'dm') setRoom('dm');
         return;
       }
@@ -797,7 +802,7 @@ export function App() {
         onOpenLan={() => { setLanStatus(null); setLanDialogOpen(true); void runLanRpc('getLanStatus').catch(() => {}); }}
         onJumpToAsker={() => {
           setSessionsOpen(false);
-          setRoom('dm');
+          selectWorkbenchRoom('dm');
         }}
         onMaximizedChange={setWindowMaximized}
       />
@@ -815,8 +820,8 @@ export function App() {
         {tauriAvailable && <button onClick={() => void handlePickWorkspace()}>选择工作区</button>}
         <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
       </div>}
-      <main className="workspace-grid">
-        {narrow && !miniRail && (railVisible || panelOpen) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
+      <main className={`workspace-grid ${miniRail && railVisible ? 'with-avatar-track' : ''}`}>
+        {(railOverlay || (narrow && panelOpen)) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
         <SessionRail
           mode={mode}
           view={view}
@@ -845,6 +850,8 @@ export function App() {
 
         <LeftRail
           compact={miniRail}
+          overlay={railOverlay}
+          onToggleOverlay={railOverlay ? closePanes : expandRail}
           key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
           demoFollowUps={demoFollowUps}
           mode={mode}
@@ -862,11 +869,11 @@ export function App() {
           demoOpted={demoOpted}
           demoFileIdx={demoFileIdx}
           active={active}
-          onSelectRoom={id => { setRoom(id); if (narrow && !miniRail) setRailOpen(false); }}
+          onSelectRoom={selectWorkbenchRoom}
           onSelectLiveFile={handleOpenLiveFile}
           onSelectDemoFile={handleOpenDemoFile}
-          onStopMinion={tauriAvailable && !disconnected ? handleStopMinion : undefined}
-          onRetryMinion={tauriAvailable && !disconnected ? handleRetryMinion : undefined}
+          onStopMinion={canControlMembers ? handleStopMinion : undefined}
+          onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
         />
 
         {railVisible && !narrow && <PaneGrip side="rail" />}
@@ -876,6 +883,8 @@ export function App() {
           view={view}
           revision={viewTick}
           room={room}
+          seenSeq={Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1)}
+          onRead={markRoomRead}
           touchedFiles={touchedFiles}
           disconnected={disconnected}
           bridgePhase={bridgePhase}
@@ -923,9 +932,9 @@ export function App() {
           onRunSlashCommand={handleRunSlashCommand}
           onReplyLiveQuestion={handleReplyLiveQuestion}
           onStopLiveRun={handleStopLiveRun}
-          onStopMinion={handleStopMinion}
-          onRetryMinion={handleRetryMinion}
-          onCompactMinion={handleCompactMinion}
+          onStopMinion={canControlMembers ? handleStopMinion : undefined}
+          onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
+          onCompactMinion={canControlMembers ? handleCompactMinion : undefined}
           onResumeRun={handleResumeRun}
           onOpenModal={(k) => setModal(k)}
           onSwitchMode={handleSwitchMode}
@@ -1122,7 +1131,7 @@ export function App() {
         files={touchedFiles}
         onClose={() => setPalette(null)}
         onCommand={handleRunSlashCommand}
-        onSelectRoom={(targetRoom) => setRoom(targetRoom)}
+        onSelectRoom={selectWorkbenchRoom}
         onSelectFile={(filePath) => handleOpenLiveFile(filePath)}
         onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}

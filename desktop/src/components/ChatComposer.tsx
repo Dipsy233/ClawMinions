@@ -23,6 +23,7 @@ export interface Recipient extends MentionCandidate {
   color: string;
   desc: string;
   canDirectReply?: boolean;
+  waitingForPeers?: boolean;
   isLeader?: boolean;
   roleBadgeLabel?: string;
   modelName?: string;
@@ -62,6 +63,7 @@ interface ChatComposerProps {
   onDraft: (draft: Draft) => void;
   context: SlashSuggestionContext;
   recipients?: Recipient[];
+  fixedRecipient?: Recipient;
   touchedFiles?: TouchedFileEntry[];
   targetModelName?: string;
   defaultTarget: string;
@@ -208,7 +210,7 @@ export function ComposerAttachmentStrip({
 }
 
 export function ChatComposer({
-  ref, draft: initialDraft, onDraft: saveDraft, context, recipients, touchedFiles, targetModelName, defaultTarget, placeholder,
+  ref, draft: initialDraft, onDraft: saveDraft, context, recipients, fixedRecipient, touchedFiles, targetModelName, defaultTarget, placeholder,
   commandsOnly, disconnected, busy = false, resetDirectedTargetAfterSend = true, routing, workspacePath, onError, onCommand, onSend, onStop,
 }: ChatComposerProps) {
   const [draft, setDraft] = useState(initialDraft);
@@ -230,7 +232,7 @@ export function ChatComposer({
   const attachments = draft?.attachments ?? [];
   const replyTo = draft?.replyTo;
   const targets = draft?.targetIds ?? [defaultTarget];
-  const selectedRecipients = targets.map((id) => recipients?.find((m) => m.id === id));
+  const selectedRecipients = targets.map((id) => fixedRecipient ?? recipients?.find((m) => m.id === id));
   const recipient = selectedRecipients[0];
   const multi = targets.length > 1;
   const missingTarget = Boolean(recipients && selectedRecipients.includes(undefined));
@@ -556,11 +558,9 @@ export function ChatComposer({
   async function send() {
     if (!canSend) return;
     const trimmed = text.trim();
-    // A pasted @prefix must not silently replace an explicit recipient list.
-    const parsed = recipients && draft?.autoTarget ? parseLeadingMention(trimmed, recipients) : { cleanText: trimmed };
     const outgoingText = draft?.replyTo && !trimmed.startsWith('/')
-      ? formatOutgoingReplyQuote(draft.replyTo, parsed.cleanText)
-      : parsed.cleanText;
+      ? formatOutgoingReplyQuote(draft.replyTo, trimmed)
+      : trimmed;
     setSending(true);
     setPicker(null);
     input.current?.focus();
@@ -569,7 +569,7 @@ export function ChatComposer({
         onDraft({ ...draft, text: '' });
         setLongPasteNotice(null);
         await onCommand(trimmed);
-      } else if (await onSend(outgoingText, parsed.targetId ? [parsed.targetId] : targets, stripPreviewFields(attachments))) {
+      } else if (await onSend(outgoingText, targets, stripPreviewFields(attachments))) {
         setLongPasteNotice(null);
         for (const att of attachments) if (att.previewUrl?.startsWith('blob:')) URL.revokeObjectURL(att.previewUrl);
         onDraft({
@@ -622,13 +622,13 @@ export function ChatComposer({
     if (dragOver) return '松开以添加图片附件';
     if (targetWarning) return targetWarning;
     if (!isDirectedNonDefault) return 'Enter 发送 · Shift+Enter 换行 · 支持 @成员 / #文件 / 粘贴图片';
-    const afterSend = resetDirectedTargetAfterSend ? '发后归位默认' : '保持当前对象';
-    if (multi) return `同时发给 ${targets.length} 人 · ${afterSend}`;
-    if (recipient?.canDirectReply === false) {
-      return `定向唤醒 @${recipient.label}（结论经上级汇总${resetDirectedTargetAfterSend ? ' · 发后归位' : ''}）`;
-    }
-    return `定向发给 @${recipient?.label}（${afterSend}）`;
+    return resetDirectedTargetAfterSend ? '发送后恢复默认对象' : '发送后保留收件人';
   }
+
+  const waiting = selectedRecipients.filter((m) => m?.waitingForPeers);
+  const routingNote = waiting.length
+    ? `${multi ? `${waiting.length} 位收件人` : '对方'}正在等待队友，消息只入邮箱，不解除等待`
+    : recipient?.canDirectReply === false && !multi ? '发送后，对方可直接回复你' : '';
 
   const popupAriaLabel = commands.length
     ? '斜杠命令候选'
@@ -678,10 +678,10 @@ export function ChatComposer({
                   type="button" role="option" tabIndex={-1} aria-selected={targets.includes(m.id)} id={`suggestion-${i}`}
                   key={m.id} className={`mention-item ${i === selected ? 'on' : ''}`}
                   onMouseMove={() => setHighlight(i)} onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => selectMember(m.id)}
+                  onClick={(e) => selectMember(m.id, Boolean((e.target as Element).closest('.recipient-check')))}
                   onContextMenu={(e) => { e.preventDefault(); selectMember(m.id, true); }}
                 >
-                  <span className="recipient-check" aria-hidden="true">{targets.includes(m.id) && <Icon name="check" className="ico-xs" />}</span>
+                  <span className="recipient-check" title="勾选或取消，不影响其他收件人" aria-hidden="true">{targets.includes(m.id) && <Icon name="check" className="ico-xs" />}</span>
                   <Avatar face={m.face} cls={m.cls} sm />
                   <IdentityTag
                     identity={recipientIdentity(m)}
@@ -717,7 +717,7 @@ export function ChatComposer({
           {members.length ? (
             <div className="cmd-popup-foot recipient-help" id="recipient-help">
               <strong>左键单选 · 右键多选</strong>
-              ↑↓ 移动 · Enter 单选 · {mentionTrigger ? 'Ctrl+空格' : '空格'} 多选 · Esc 关闭
+              点击方框增减 · ↑↓ 移动 · Enter 单选 · {mentionTrigger ? 'Ctrl+空格' : '空格'} 多选 · Esc 关闭
             </div>
           ) : (
             <div className="cmd-popup-foot">
@@ -794,9 +794,12 @@ export function ChatComposer({
             <Icon name="x" className="ico-xs" />
           </button>}
           <span className="composer-target-lock" aria-live="polite">
-            {targetWarning ? '左键重选' : multi ? `已选 ${targets.length} 位收件人` : hasPayload ? '收件人已锁定' : '右键可多选'}
+            {targetWarning ? '左键重选' : hasPayload ? '收件人已锁定' : '勾选可多选'}
           </span>
         </div>
+      )}
+      {routingNote && !isSlash && !targetWarning && !disconnected && (
+        <div className="composer-route-note" role="note">{routingNote}</div>
       )}
       <ComposerAttachmentStrip
         attachments={attachments}
@@ -870,6 +873,17 @@ export function ChatComposer({
         onKeyUp={(e) => setCursorIdx(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
         onChange={(e) => {
           const val = e.target.value;
+          // Commit a typed or pasted @prefix to the visible draft, never reroute at send time.
+          if (recipients && (!draft?.targetIds || draft.autoTarget) && /^\s*@\S+\s/.test(val)) {
+            const { targetId } = parseLeadingMention(val, recipients);
+            const body = val.replace(/^\s*@\S+\s+/, '');
+            if (targetId && !body.startsWith('/')) {
+              onDraft({ ...draft, text: body, targetIds: [targetId], autoTarget: false });
+              setCursorIdx(body.length);
+              setPicker('dismissed');
+              return;
+            }
+          }
           setCursorIdx(e.target.selectionStart ?? val.length);
           onDraft({ ...draft, text: val });
           setPicker(null);

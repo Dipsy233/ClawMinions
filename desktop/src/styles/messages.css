@@ -479,6 +479,10 @@ button.chat-reply-quote:hover,
 }
 .trace-card.is-running { --trace-tone: var(--accent); }
 .trace-card.is-error { --trace-tone: var(--r); }
+.trace-card.is-nonzero { --trace-tone: var(--o); }
+.trace-card.is-nonzero .trace-meta,
+.trace-card.is-nonzero .trace-status { color: var(--trace-tone); opacity: 1; }
+.trace-diff-source { padding: 5px 9px; font-size: var(--text-xs); color: var(--mute); border-bottom: 1px solid var(--line2); }
 
 .trace-title,
 .trace-head,
@@ -550,9 +554,13 @@ button.trace-agent:hover,
 .trace-chev {
   width: 14px;
   height: 14px;
-  transition: transform .15s ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trace-chev { transition: transform var(--t-ui) var(--ease-snap); }
 }
 
+.process-count { display: inline-flex; align-items: center; gap: 5px; }
+.process-summary[aria-expanded="true"] .trace-chev,
 .trace-card.is-open .trace-chev { transform: rotate(90deg); }
 
 .trace-body {
