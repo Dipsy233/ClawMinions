@@ -34,8 +34,10 @@ for (const [appearance, width] of [['light', 820], ['dark', 1600]] as const) {
     await mockBridge(page);
     await page.goto('/');
     if (appearance === 'light') {
-      await page.getByRole('button', { name: '切换配色主题' }).click();
-      await page.getByRole('menuitemradio', { name: '浅色', exact: true }).click();
+      await page.getByRole('button', { name: '偏好与提示音' }).click();
+      await page.getByRole('radio', { name: '浅色', exact: true }).click();
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('dialog')).toHaveCount(0);
     }
     await expect(page.locator('html')).toHaveAttribute('data-appearance', appearance);
     await activateMockRun(page);
@@ -54,7 +56,41 @@ for (const [appearance, width] of [['light', 820], ['dark', 1600]] as const) {
     await page.locator('.trace-head').click();
     await checkDiff(page.locator('.trace-inline-diff .diff-viewer-pre'));
     await page.locator('.trace-title .trace-diff-chip').click();
-    await checkDiff(page.locator('.sheet .diff-viewer-pre'));
+    const work = page.locator('#work');
+    const code = work.locator('.sheet .diff-viewer-pre');
+    await checkDiff(code);
+    await code.evaluate(el => { el.scrollLeft = 100; });
+    await work.getByRole('button', { name: '专注阅读' }).click();
+    await expect(work.getByRole('button', { name: '还原侧栏' })).toBeVisible();
+    const list = work.locator('.file-browser');
+    await expect(list.getByTitle(path)).toHaveAttribute('aria-current', 'true');
+    if (width === 1600) {
+      const files = (await list.boundingBox())!;
+      const diff = (await code.boundingBox())!;
+      expect(files.x + files.width).toBeLessThanOrEqual(diff.x + 1);
+    }
+    await page.screenshot({ path: `test-results/reading-diff-${width}.png` });
+    await work.getByRole('button', { name: '收起文件列表' }).click();
+    await expect(list).toBeHidden();
+    await work.getByRole('button', { name: '还原侧栏' }).click();
+    expect(await code.evaluate(el => el.scrollLeft)).toBe(100);
+    await work.getByRole('button', { name: '展开文件列表' }).click();
+    await expect(list).toBeVisible();
+
+    await page.evaluate(file => { (window as any).__qa.rpcResults.readWorkspaceFile = file; }, {
+      path, mime: 'text/plain', content: Array.from({ length: 90 }, (_, i) => `export const actor${i} = { actorId: '${i}' };`).join('\n'),
+    });
+    await work.getByRole('button', { name: '预览文件', exact: true }).click();
+    const source = work.locator('.source-preview pre');
+    await expect(source).toContainText('actor89');
+    await source.evaluate(el => { el.scrollTop = 350; });
+    await work.getByRole('button', { name: '专注阅读' }).click();
+    await expect(work.getByRole('combobox', { name: '选择预览文件' })).toHaveValue(path);
+    expect(await source.evaluate(el => el.scrollTop)).toBe(350);
+    await page.screenshot({ path: `test-results/reading-preview-${width}.png` });
+    await page.keyboard.press('Escape');
+    await expect(work.getByRole('button', { name: '专注阅读' })).toBeFocused();
+    expect(await source.evaluate(el => el.scrollTop)).toBe(350);
   });
 }
 

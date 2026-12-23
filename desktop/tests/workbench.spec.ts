@@ -108,6 +108,47 @@ for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
   });
 }
 
+test('reading expands in place; palette, restore, and closing the drawer each have separate shortcuts', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 820 });
+  await page.goto('/');
+  const trigger = page.getByRole('button', { name: '产物', exact: true });
+  const work = page.locator('#work');
+  const expand = work.getByRole('button', { name: '专注阅读' });
+  const restore = work.getByRole('button', { name: '还原侧栏' });
+  await trigger.click();
+  await work.getByRole('button', { name: '变更', exact: true }).click();
+  const file = work.getByRole('combobox', { name: '选择变更文件' });
+  await file.selectOption('1');
+  const sideWidth = await work.evaluate(el => el.clientWidth);
+  await expand.click();
+  await expect(page.locator('#chat')).toBeHidden();
+  await page.keyboard.press('Control+f');
+  await expect(page.locator('.chat-search-bar')).toHaveCount(0);
+  expect(await work.evaluate(el => el.clientWidth)).toBeGreaterThan(sideWidth);
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  await expect(palette).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
+  await expect(restore).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(expand).toBeFocused();
+  await expect(file).toHaveValue('1');
+  expect(await work.evaluate(el => el.clientWidth)).toEqual(sideWidth);
+  await expand.click();
+  await page.setViewportSize({ width: 820, height: 560 });
+  await expect(restore).toBeVisible();
+  await expect(file).toHaveValue('1');
+  await page.keyboard.press('Control+j');
+  await expect(work).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(page.locator('#chat')).toBeVisible();
+  await page.keyboard.press('Control+j');
+  await expect(expand).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(work).toHaveCount(0);
+});
+
 test('native boundary mock: task error stays connected and reconnect restores original run', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');

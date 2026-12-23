@@ -14,6 +14,36 @@ async function open(page: Page, title: string, initial: 'global' | 'project' = '
 }
 const params = async (page: Page, method: string) => (await calls(page)).filter(call => call.method === method).at(-1)?.params;
 
+test('preferences keep appearance and conversation separate, support keyboard choices and disclose the active path', async ({ page }, info) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await expect(page.getByTitle('切换工作区 (C:/qa-workspace)')).toBeVisible();
+  const prefs = page.getByRole('dialog', { name: '偏好设置' });
+  await button(page, '偏好与提示音').click();
+  await expect(prefs.getByRole('radio', { name: '深色' })).toBeChecked();
+  await expect(prefs.getByRole('switch')).toHaveCount(0);
+  await prefs.screenshot({ path: info.outputPath('appearance.png') });
+  await prefs.getByRole('radio', { name: '深色' }).press('ArrowRight');
+  await expect(prefs.getByRole('radio', { name: '浅色' })).toBeFocused();
+  await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
+  await button(page, '当前项目').click();
+  await expect(prefs.locator('.scope-target')).toBeHidden();
+  await prefs.locator('.scope-source').click();
+  await expect(prefs.locator('.scope-target')).toHaveText(/qa-workspace/);
+  await expect(prefs.locator('.scope-target')).toBeVisible();
+  await prefs.getByRole('radio', { name: '翡翠绿' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'green');
+  await button(page, '对话与通知').click();
+  await expect(prefs.getByRole('switch')).toHaveCount(3);
+  await prefs.getByRole('switch', { name: '消息提示音' }).click();
+  await expect(prefs.getByRole('switch', { name: '消息提示音' })).not.toBeChecked();
+  await prefs.screenshot({ path: info.outputPath('conversation-light.png') });
+  await page.setViewportSize({ width: 820, height: 560 });
+  await expect(button(page, '完成')).toBeInViewport();
+  await button(page, '完成').click();
+  await expect(button(page, '偏好与提示音')).toBeFocused();
+});
+
 test('project preferences stay sparse across reload and resetting follows subsequent global edits', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');
@@ -34,7 +64,7 @@ test('project preferences stay sparse across reload and resetting follows subseq
   await expect(font.getByText('紧凑 12px')).toHaveAttribute('aria-checked', 'true');
 });
 
-test('limits edit only the chosen layer and confirm destructive project reset', async ({ page }) => {
+test('limits edit only the chosen layer and confirm destructive project reset', async ({ page }, info) => {
   await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
     getLimitsSettings: { ...files, global: { maxRetries: 3 }, project: { maxRetries: 1 } },
   } });
@@ -42,6 +72,10 @@ test('limits edit only the chosen layer and confirm destructive project reset', 
   await open(page, '运行与重试设置');
   const retries = page.getByLabel('最大重试次数');
   await expect(retries).toHaveValue('1');
+  await page.getByRole('dialog').screenshot({ path: info.outputPath('limits.png') });
+  await expect(page.getByLabel('单次唤醒最大步数')).toBeHidden();
+  await page.getByText('高级运行限制').click();
+  await expect(page.getByLabel('单次唤醒最大步数')).toBeVisible();
   await button(page, '全局默认').click();
   await expect(retries).toHaveValue('3');
   await retries.fill('4');
@@ -55,7 +89,7 @@ test('limits edit only the chosen layer and confirm destructive project reset', 
   await expect.poll(() => params(page, 'updateLimitsConfig')).toMatchObject({ workspaceKey, scope: 'project', persist: true, reset: true });
 });
 
-test('compact inherit saves an empty project override, not a copy of global defaults', async ({ page }) => {
+test('compact inherit saves an empty project override, not a copy of global defaults', async ({ page }, info) => {
   await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
     getCompactConfig: { ...files, global: { enabled: true, thresholdPercent: 70 }, project: { thresholdPercent: 85 } },
   } });
@@ -63,6 +97,7 @@ test('compact inherit saves an empty project override, not a copy of global defa
   await open(page, '上下文压缩');
   const threshold = page.getByLabel('窗口占用阈值');
   await expect(threshold).toHaveValue('85');
+  await page.getByRole('dialog').screenshot({ path: info.outputPath('compact.png') });
   await button(page, '全部继承全局').click();
   await expect(threshold).toHaveValue('70');
   await button(page, '保存项目设置').click();

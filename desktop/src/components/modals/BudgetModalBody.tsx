@@ -14,8 +14,8 @@ const fields = [
   { key: 'maxTokens', id: 'max-tokens', label: 'Token 上限（0=不限）', min: 0, fallback: 0, unit: '' },
   { key: 'maxConcurrent', id: 'max-conc', label: '最大并发请求', min: 1, fallback: 5, unit: '' },
   { key: 'maxMinions', id: 'max-minions', label: '成员上限（0=不限）', min: 0, fallback: 0, unit: '' },
-  { key: 'maxSteps', id: 'max-steps', label: '单次唤醒最大步数（maxSteps）', min: 0, fallback: 0, unit: '' },
-  { key: 'maxTurns', id: 'max-turns', label: '全局最大唤醒轮次（maxTurns）', min: 0, fallback: 0, unit: '' },
+  { key: 'maxSteps', id: 'max-steps', label: '单次唤醒最大步数', min: 0, fallback: 0, unit: '' },
+  { key: 'maxTurns', id: 'max-turns', label: '全局最大唤醒轮次', min: 0, fallback: 0, unit: '' },
 ] as const;
 
 type Field = typeof fields[number];
@@ -110,7 +110,7 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
   const renderField = (field: Field) => {
     const { id, key, label, min, unit } = field;
     return <div key={id} className="ffield">
-      <label htmlFor={`set-${id}`}>{label}</label>
+      <label htmlFor={`set-${id}`} title={key}>{label}</label>
       <div className="finput-suffix">
         <input id={`set-${id}`} className="finput mono" type="number" min={min} max={key === 'maxRetries' ? 20 : undefined}
           step={unit === '秒' ? 0.001 : 1} disabled={busy}
@@ -119,16 +119,18 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
           onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
         {unit && <span className="d">{unit}</span>}
       </div>
-      {settings && <span className="compact-note">{project[key] !== undefined ? '项目覆盖' : '继承全局'}</span>}
+      {scope === 'global' && project[key] !== undefined && <span className="compact-note">项目另有设置</span>}
     </div>;
   };
   const changeScope = (next: SettingsScopeId) => { setScope(next); setDraft({}); setError(''); };
   if (!ready) return null;
   return <>
+    <div className="modal-body">
     {settings && <SettingsScope scope={scope} globalFile={settings.globalFile} projectFile={settings.projectFile}
       busy={busy} overridden={Object.keys(settings.project).length > 0} onChange={next => dirty ? setPending(next) : changeScope(next)}>
       {scope === 'project' && <button className="play-btn" disabled={busy || !Object.keys(settings.project).length} onClick={() => setPending('inherit')}>全部继承全局</button>}
     </SettingsScope>}
+    {settings && scope === 'project' && <div className="compact-note budget-inherit">留空即继承全局，灰字为继承值。</div>}
     <div className="fsec">
       <div className="fsec-head"><strong>请求超时与自动重试</strong><span style={{ flex: 1 }} />
         <button className="play-btn" disabled={busy} onClick={() => setDraft({ ...draft, ...Object.fromEntries(fields.slice(0, 5).map(f => [f.key, String(f.fallback)])) })}>恢复默认</button>
@@ -140,16 +142,19 @@ export function BudgetModalBody({ limits, busy, setBusy, setError, onDirtyChange
     <div className="fsec">
       <div className="fsec-head"><strong>预算与并发上限</strong></div>
       <div className="fgrid-3">{fields.slice(5, 8).map(renderField)}</div>
-      <div className="compact-note">所有成员共享并发上限，超出时自动排队等待模型请求槽位。</div>
+      <div className="compact-note">并发上限由所有成员共享，超出时自动排队。</div>
     </div>
-    <div className="fsec">
-      <div className="fsec-head"><strong>高级运行限制（0 = 不限）</strong><span style={{ flex: 1 }} />
+    <details className="budget-advanced" key={scope} open={Boolean(baseline.maxSteps || baseline.maxTurns)}>
+      <summary>高级运行限制</summary>
+      <div className="fgrid-2">{fields.slice(8).map(renderField)}</div>
+      <div className="fsec-head">
+        <span className="compact-note" style={{ flex: 1 }}>填 0 表示不限。</span>
         <button className="play-btn" disabled={busy} onClick={() => setDraft({ ...draft, maxSteps: '0', maxTurns: '0' })}>恢复不限</button>
       </div>
-      <div className="fgrid-2">{fields.slice(8).map(renderField)}</div>
+    </details>
     </div>
-    <div className="compact-actions">
-      <span className="compact-note" style={{ flex: 1 }}>仅更新已修改的选项</span>
+    <div className="compact-actions settings-footer">
+      <span className="compact-note" style={{ flex: 1 }}>{dirty ? `已修改 ${changed.length} 项` : '仅更新已修改的选项'}</span>
       <button className="play-btn" disabled={busy || !dirty} onClick={() => void save(false)}>仅本次生效</button>
       {settings && <button className="send-pill" disabled={busy || !dirty} onClick={() => void save(true)}>
         {scope === 'project' ? '保存项目设置' : '保存全局设置'}

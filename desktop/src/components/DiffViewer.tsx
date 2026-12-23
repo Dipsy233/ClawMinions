@@ -488,7 +488,7 @@ export function DiffViewer({ lines, path, maxLines, compact = false }: DiffViewe
 
   return (
     <div className={`diff-viewer ${compact ? 'is-compact' : ''}`}>
-      <pre className="diff-viewer-pre" style={compact ? { margin: '6px 0', padding: '8px 0', fontSize: 12 } : undefined}>
+      <pre className="diff-viewer-pre" tabIndex={0} style={compact ? { margin: '6px 0', padding: '8px 0', fontSize: 12 } : undefined}>
         {chunks}
       </pre>
       {truncatedByMax && (

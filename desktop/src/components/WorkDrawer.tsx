@@ -15,7 +15,7 @@ import {
 } from '@claw-view';
 import { DesktopAttachmentCards } from './AttachmentCards';
 import { Avatar } from './Avatar';
-import { Icon } from './Icons';
+import { Icon, type IconName } from './Icons';
 import { MarkdownText } from './MarkdownText';
 import { CodeBlock } from './CodeBlock';
 import { DiffViewer } from './DiffViewer';
@@ -49,6 +49,8 @@ export interface WorkDrawerProps {
   /** Changes whenever the mutable RunView receives an event. */
   revision?: number;
   tab: DrawerTab;
+  reading: boolean;
+  onToggleReading: () => void;
   touchedFiles: TouchedFileEntry[];
   activeSessionKey?: string;
   activeWorkspaceKey?: string;
@@ -58,6 +60,7 @@ export interface WorkDrawerProps {
   fileDiffLoading: boolean;
   diffMoreLoading?: boolean;
   onLoadMoreDiff?: () => void;
+  previewableFiles: TouchedFileEntry[];
   previewFile: WorkspaceFilePayload | null;
   previewLoading: boolean;
   previewError?: string;
@@ -126,12 +129,23 @@ function hasWriteCapability(m: Member): boolean {
   );
 }
 
+function FileAction({ icon, label, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
+  icon: IconName;
+  label: string;
+}) {
+  return <button type="button" className="icon-btn" title={label} aria-label={label} {...props}>
+    <Icon name={icon} />
+  </button>;
+}
+
 export function WorkDrawer(props: WorkDrawerProps) {
   const {
     mode,
     view,
     revision,
     tab,
+    reading,
+    onToggleReading,
     touchedFiles,
     activeSessionKey,
     activeWorkspaceKey,
@@ -141,6 +155,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
     fileDiffLoading,
     diffMoreLoading,
     onLoadMoreDiff,
+    previewableFiles,
     previewFile,
     previewLoading,
     previewError,
@@ -173,6 +188,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const tauriAvailable = useMemo(() => isTauriRuntime(), []);
 
   const [source, setSource] = useState(false);
+  const [showUrl, setShowUrl] = useState(false);
+  const [filesOpen, setFilesOpen] = useState(true);
   const [copyStatus, setCopyStatus] = useState('复制路径');
   const [openExtError, setOpenExtError] = useState('');
   const [liveWide, setLiveWide] = useState(true);
@@ -251,13 +268,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
     return out;
   }, [view, revision]);
 
-  const previewableFiles = useMemo(
-    () =>
-      touchedFiles.filter((f) =>
-        /\.(html?|svg|md|markdown|json|css|tsx?|jsx?|txt)$/i.test(f.path),
-      ),
-    [touchedFiles],
-  );
 
   const topologyRows = useMemo(() => {
     const roots = buildForest(view);
@@ -424,167 +434,102 @@ export function WorkDrawer(props: WorkDrawerProps) {
     return '';
   };
 
-  const renderLivePreview = () => {
-    const isHtml = previewFile?.mime === 'text/html';
-    const isSvg = previewFile?.mime === 'image/svg+xml';
-    const isMarkdown = previewFile?.mime === 'text/markdown';
+  const fileActions = (path: string) => (
+    <>
+      <FileAction label={copyStatus} icon={copyStatus === '已复制' ? 'check' : 'copy'} onClick={() => void handleCopyPath(path)} />
+      {tauriAvailable && <FileAction label="外部打开" icon="external" onClick={() => void handleOpenExternalFile(path)} />}
+    </>
+  );
 
+  const renderLivePreview = () => {
+    const isPage = previewFile?.mime === 'text/html' || previewFile?.mime === 'image/svg+xml';
+    const isMarkdown = previewFile?.mime === 'text/markdown';
+    const canRender = isPage || isMarkdown;
+    const canPick = Boolean(previewFile || previewableFiles.length || previewError || previewLoading);
+    const urlMode = showUrl || !canPick;
+    const normalized = normalizePreviewUrl(liveUrl);
+    const switchSource = () => {
+      setShowUrl(!urlMode);
+      setActiveIframeUrl('');
+      setOpenExtError('');
+    };
     const submitUrl = () => {
-      const normalized = normalizePreviewUrl(liveUrl);
-      if (normalized) {
-        setLiveUrl(normalized);
-        setActiveIframeUrl(normalized);
-      }
+      if (!normalized) return;
+      setLiveUrl(normalized);
+      setShowUrl(true);
+      setActiveIframeUrl(normalized);
     };
 
     return (
       <>
-        <div className="tools">
-          <button
-            className={`pill-btn ${!liveWide ? 'on' : ''}`}
-            onClick={() => setLiveWide(false)}
-            title="320px 窄屏"
-          >
-            <Icon name="phone" />
-          </button>
-          <button
-            className={`pill-btn ${liveWide ? 'on' : ''}`}
-            onClick={() => setLiveWide(true)}
-            title="自适应宽屏"
-          >
-            <Icon name="desktop" />
-          </button>
-          <input
-            className="preview-url-input"
-            value={liveUrl}
-            onChange={(e) => setLiveUrl(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') submitUrl();
-            }}
-            placeholder="localhost:3000（预览本地服务）"
-          />
-          <button className="pill-btn on" onClick={submitUrl} disabled={!normalizePreviewUrl(liveUrl)}>
-            加载
-          </button>
-          {activeIframeUrl && (
-            <button className="pill-btn" onClick={() => setActiveIframeUrl('')}>
-              清除
-            </button>
+        <div className="file-tools">
+          {canPick && <button className="pill-btn" onClick={switchSource}>
+            {urlMode ? '文件' : '网址'}
+          </button>}
+          {urlMode ? (
+            <>
+              <input className="preview-url-input" aria-label="预览地址" value={liveUrl}
+                onChange={e => setLiveUrl(e.target.value)}
+                onKeyDown={e => { if (!e.nativeEvent.isComposing && e.key === 'Enter') submitUrl(); }}
+                placeholder="localhost:3000" />
+              <button className="pill-btn" onClick={submitUrl} disabled={!normalized}>加载</button>
+              {activeIframeUrl && <FileAction icon="x" label="清除地址" onClick={() => {
+                setActiveIframeUrl(''); setLiveUrl(''); setShowUrl(false);
+              }} />}
+            </>
+          ) : (
+            <>
+              <select className="file-select" aria-label="选择预览文件" title={previewFile?.path}
+                value={previewFile?.path ?? ''} onChange={e => {
+                  setOpenExtError('');
+                  onLoadPreviewFile(e.target.value);
+                }}>
+                {!previewFile && <option value="" disabled>选择预览文件</option>}
+                {previewFile && !previewableFiles.some(f => f.path === previewFile.path) && (
+                  <option value={previewFile.path}>{previewFile.path}</option>
+                )}
+                {previewableFiles.map(f => <option key={f.path} value={f.path}>{f.path}</option>)}
+              </select>
+              {previewFile && <>
+                {canRender && <FileAction icon={source ? 'eye' : 'code'} label={source ? '查看预览' : '查看源码'}
+                  onClick={() => setSource(v => !v)} />}
+                <FileAction icon="refresh" label="刷新文件" onClick={() => onLoadPreviewFile(previewFile.path, true)} />
+                {fileActions(previewFile.path)}
+              </>}
+            </>
           )}
+          {(urlMode || (canRender && !source)) && <FileAction icon={liveWide ? 'phone' : 'desktop'}
+            label={liveWide ? '320px 窄屏' : '自适应宽屏'} onClick={() => setLiveWide(v => !v)} />}
         </div>
-
-        {previewableFiles.length > 0 && !activeIframeUrl && (
-          <div className="tools" style={{ paddingTop: 6, paddingBottom: 6 }}>
-            {previewableFiles.slice(0, 8).map((f) => (
-              <button
-                key={f.path}
-                className={`pill-btn mono ${previewFile?.path === f.path ? 'on' : ''}`}
-                onClick={() => onLoadPreviewFile(f.path)}
-              >
-                {f.name}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {!activeIframeUrl && previewFile && (
-          <div className="tools">
-            <button className="pill-btn" onClick={() => onLoadPreviewFile(previewFile.path, true)}>
-              刷新文件
-            </button>
-            <button
-              className={`pill-btn ${source ? 'on' : ''}`}
-              aria-pressed={source}
-              onClick={() => setSource((v) => !v)}
-            >
-              {source ? '查看预览' : '查看源码'}
-            </button>
-            <button className="pill-btn" onClick={() => void handleCopyPath(previewFile.path)}>
-              {copyStatus}
-            </button>
-            {tauriAvailable && (
-              <button
-                className="pill-btn"
-                onClick={() => void handleOpenExternalFile(previewFile.path)}
-                data-tip="使用系统默认程序或编辑器打开文件"
-              >
-                <Icon name="external" />
-                <span>外部打开</span>
-              </button>
-            )}
-          </div>
-        )}
+        {openExtError && <div role="alert" className="file-notice r">外部打开失败：{openExtError}</div>}
         <div className="canvas">
           {activeIframeUrl ? (
             <div className={`surface ${liveWide ? 'wide' : ''}`}>
-              <iframe
-                src={activeIframeUrl}
-                title="本地服务预览"
-                sandbox="allow-scripts allow-same-origin allow-forms"
-              />
+              <iframe src={activeIframeUrl} title="本地服务预览" sandbox="allow-scripts allow-same-origin allow-forms" />
             </div>
+          ) : urlMode ? (
+            <div className="file-notice">输入本地服务地址，按 Enter 加载预览。</div>
           ) : previewLoading ? (
-            <div className="d mono">读取预览文件中…</div>
+            <div role="status" className="file-notice">读取预览文件中…</div>
           ) : previewError ? (
-            <div role="alert" className="r" style={{ padding: 16 }}>
-              {previewError}
-            </div>
-          ) : previewFile ? (
-            source ? (
+            <div role="alert" className="file-notice r">{previewError}</div>
+          ) : previewFile && (
+            source || !canRender ? (
               <div className="source-preview">
-                <CodeBlock
-                  key={previewFile.path}
-                  text={previewFile.content}
-                  language={previewFile.path.split('.').pop()}
-                  numbered
-                />
-              </div>
-            ) : isHtml || isSvg ? (
-              <div className={`surface ${liveWide ? 'wide' : ''}`}>
-                <iframe srcDoc={previewFile.content} title={previewFile.path} sandbox="allow-scripts" />
-              </div>
-            ) : isMarkdown ? (
-              <div className={`surface ${liveWide ? 'wide' : ''}`} style={{ padding: 16 }}>
-                <div className="mono d" style={{ fontSize: 11.5, marginBottom: 10 }}>
-                  {previewFile.path}
-                </div>
-                <MarkdownText text={previewFile.content} />
+                <CodeBlock key={previewFile.path} text={previewFile.content} language={previewFile.path.split('.').pop()} numbered />
               </div>
             ) : (
-              <div className={`surface ${liveWide ? 'wide' : ''}`} style={{ padding: 14 }}>
-                <div className="mono d" style={{ fontSize: 11.5, marginBottom: 8 }}>
-                  {previewFile.path} · {previewFile.size} bytes
-                </div>
-                <CodeBlock
-                  key={previewFile.path}
-                  text={previewFile.content}
-                  language={previewFile.path.split('.').pop()}
-                  numbered
-                />
+              <div key={previewFile.path} className={`surface ${liveWide ? 'wide' : ''}`}>
+                {isPage ? <iframe srcDoc={previewFile.content} title={previewFile.path} sandbox="allow-scripts" /> : (
+                  <div className="preview-article"><MarkdownText text={previewFile.content} /></div>
+                )}
               </div>
             )
-          ) : (
-            <div className="d mono" style={{ textAlign: 'center', fontSize: 12, padding: 24 }}>
-              输入本地开发服务地址（如 localhost:3000），或点击上方工作区改动文件进行实时预览。
-            </div>
           )}
-        </div>
-
-        <div className="caption">
-          <span>
-            {activeIframeUrl
-              ? `实时地址 · ${activeIframeUrl}`
-              : previewFile
-                ? `${previewFile.path} (${previewFile.mime})`
-                : liveWide
-                  ? '自适应画布'
-                  : '320px 窄屏画布'}
-          </span>
         </div>
       </>
     );
   };
-
   const renderDiff = () => {
     if (mode === 'demo') {
       const f = DEMO_FILES[demoFileIdx] ?? DEMO_FILES[0]!;
@@ -592,30 +537,16 @@ export function WorkDrawer(props: WorkDrawerProps) {
       const lines = getDemoPatch(demoFileIdx, demoStep, demoOpted);
       const demoPath = f.dir + f.name;
       return (
-        <div className="scroll sheet">
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 14 }}>
-            {DEMO_FILES.map((x, i) => (
-              <button
-                key={x.name}
-                className={`pill-btn mono ${demoFileIdx === i ? 'on' : ''}`}
-                onClick={() => onSelectDemoFile(i)}
-              >
-                {x.name}
-              </button>
-            ))}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        <div className="sheet diff-reader">
+          <div className="file-tools diff-file-toolbar">
+            <select className="file-select" aria-label="选择变更文件" title={demoPath}
+              value={demoFileIdx} onChange={e => onSelectDemoFile(Number(e.target.value))}>
+              {DEMO_FILES.map((x, i) => <option value={i} key={x.name}>{x.dir}{x.name}</option>)}
+            </select>
             <Avatar face={owner.face} cls={owner.cls} sm />
             <b style={{ color: owner.color }}>{owner.name}</b>
-            <span className="mono d">{demoPath}</span>
-            <button className="pill-btn" onClick={() => void handleCopyPath(demoPath)}>
-              <Icon name="copy" className="ico-xs" />
-              <span>{copyStatus}</span>
-            </button>
-            <button className="pill-btn" onClick={() => onFindMessages(demoPath)}>
-              <Icon name="search" className="ico-xs" />
-              <span>定位关联消息</span>
-            </button>
+            <FileAction label={copyStatus} icon="copy" onClick={() => void handleCopyPath(demoPath)} />
+            <FileAction label="定位关联消息" icon="search" onClick={() => onFindMessages(demoPath)} />
           </div>
           <DiffViewer key={`${demoPath}-${demoStep}-${demoOpted}`} path={demoPath} lines={lines} />
         </div>
@@ -647,99 +578,47 @@ export function WorkDrawer(props: WorkDrawerProps) {
           }
         : undefined;
 
+    const hasBrowser = touchedFiles.length > 0 || runAttachments.length > 0;
     return (
-      <div className="scroll sheet">
-        {runAttachments.length > 0 && (
-          <div className="drawer-att-section">
-            <div className="d mono" style={{ fontSize: 11.5, marginBottom: 6 }}>
-              会话图片附件 ({runAttachments.length})
-            </div>
-            <DesktopAttachmentCards attachments={runAttachments} routing={attachmentRouting} />
-          </div>
+      <div className="sheet diff-layout">
+        {hasBrowser && (
+          <aside className="file-browser" id="file-browser" aria-label="文件与附件" hidden={!!activePath && !filesOpen}>
+            {runAttachments.length > 0 && (
+              <details className="file-attachments" open={!activePath}>
+                <summary>会话图片附件 ({runAttachments.length})</summary>
+                <DesktopAttachmentCards attachments={runAttachments} routing={attachmentRouting} />
+              </details>
+            )}
+            {touchedFiles.length > 0 && activePath && <FileChanges view={view} files={touchedFiles}
+              selected={activePath} onSelect={path => {
+                setOpenExtError('');
+                onSelectLiveFile(path);
+              }} />}
+          </aside>
         )}
         {!activePath ? (
-          <div className="d mono" style={{ fontSize: 12 }}>
-            当前工作区尚无文件变更记录。
-          </div>
+          <div className="file-notice">当前工作区尚无文件变更记录。</div>
         ) : (
-          <>
-            <FileChanges
-              view={view}
-              files={touchedFiles}
-              selected={activePath}
-              onSelect={onSelectLiveFile}
-            />
-            <div
-              className="diff-file-toolbar"
-              style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}
-            >
-              {operators.length > 0 && (
-                <b className="d">操作记录：{operators.map((id) => actorLabel(view, id)).join('、')}</b>
-              )}
-              <span className="mono d" style={{ overflowWrap: 'anywhere' }}>
-                {activePath}
-              </span>
-              <button
-                type="button"
-                className="pill-btn"
-                data-tip="复制文件相对路径"
-                onClick={() => void handleCopyPath(activePath)}
-              >
-                <Icon name="copy" className="ico-xs" />
-                <span>{copyStatus}</span>
-              </button>
-              <button
-                type="button"
-                className="pill-btn"
-                data-tip="在群聊中检索涉及该文件的消息与工具记录"
-                onClick={() => onFindMessages(activePath)}
-              >
-                <Icon name="search" className="ico-xs" />
-                <span>定位关联消息</span>
-              </button>
-              <button
-                type="button"
-                className="pill-btn"
-                data-tip="在预览画布中打开该文件"
-                onClick={() => {
-                  onLoadPreviewFile(activePath);
-                  onSelectTab('preview');
-                }}
-              >
-                <Icon name="eye" className="ico-xs" />
-                <span>预览文件</span>
-              </button>
-              <button
-                type="button"
-                className="pill-btn"
-                disabled={!tauriAvailable}
-                data-tip={
-                  tauriAvailable
-                    ? '在系统外部编辑器或文件关联程序中打开'
-                    : '仅在桌面端 Tauri 运行时支持外部打开'
-                }
-                onClick={() => void handleOpenExternalFile(activePath)}
-              >
-                <Icon name="external" className="ico-xs" />
-                <span>外部打开</span>
-              </button>
-              <button
-                type="button"
-                className="pill-btn"
-                style={{ marginLeft: 'auto' }}
-                onClick={onRefreshLiveDiff}
-                data-tip="重新拉取 Git 变更差异"
-                title="重新拉取 Git 变更差异"
-              >
-                <Icon name="refresh" />
-                <span>刷新</span>
-              </button>
+          <div className="diff-reader">
+            <div className="file-tools diff-file-toolbar">
+              {hasBrowser && <FileAction icon="rail" label={filesOpen ? '收起文件列表' : '展开文件列表'}
+                aria-controls="file-browser" aria-expanded={filesOpen} onClick={() => setFilesOpen(open => !open)} />}
+              <div className="diff-file-info">
+                <div className="mono" title={activePath}><bdi>{activePath}</bdi></div>
+                {operators.length > 0 && <div className="d">操作记录：{operators.map(id => actorLabel(view, id)).join('、')}</div>}
+              </div>
+              <FileAction label="预览文件" icon="eye" onClick={() => {
+                setShowUrl(false);
+                setActiveIframeUrl('');
+                setOpenExtError('');
+                setSource(false);
+                onLoadPreviewFile(activePath);
+              }} />
+              <FileAction label="定位关联消息" icon="search" onClick={() => onFindMessages(activePath)} />
+              {fileActions(activePath)}
+              <FileAction label="刷新变更" icon="refresh" onClick={onRefreshLiveDiff} />
             </div>
-            {openExtError && (
-              <p className="r mono" style={{ fontSize: 11.5, margin: '4px 0 8px' }}>
-                外部打开失败：{openExtError}
-              </p>
-            )}
+            {openExtError && <div role="alert" className="file-notice r">外部打开失败：{openExtError}</div>}
             {fileDiffLoading ? (
               <div className="d mono" style={{ marginTop: 14 }}>
                 正在加载变更差异…
@@ -777,7 +656,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 </button>}
               </>
             )}
-          </>
+          </div>
         )}
       </div>
     );
@@ -1328,7 +1207,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
   };
 
   return (
-    <section id="work">
+    <section id="work" aria-label="产物">
       <div className="bar">
         {(
           [
@@ -1340,6 +1219,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           <button
             key={k}
             className={`tab ${tab === k ? 'on' : ''}`}
+            aria-pressed={tab === k}
             onClick={() => onSelectTab(k)}
           >
             <Icon name={ic} />
@@ -1347,9 +1227,14 @@ export function WorkDrawer(props: WorkDrawerProps) {
           </button>
         ))}
         <span style={{ flex: 1 }} />
-        <button className="icon-btn" onClick={onClose} title="关闭产物面板">
-          <Icon name="x" />
+        <button type="button" className="icon-btn reading-toggle" onClick={onToggleReading}
+          title={reading ? '还原侧栏 (Esc)' : '专注阅读'} aria-label={reading ? '还原侧栏' : '专注阅读'}>
+          <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+            <path d={reading ? 'M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6' : 'M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6'} />
+          </svg>
+          <span>{reading ? '还原侧栏' : '专注阅读'}</span>
         </button>
+        <FileAction icon="x" label="关闭产物面板" onClick={onClose} />
       </div>
 
       {tab === 'preview' ? (mode === 'demo' ? renderDemoPreview() : renderLivePreview()) : null}

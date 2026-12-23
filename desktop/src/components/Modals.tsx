@@ -64,7 +64,7 @@ export function Modals({
     open === 'runs'
       ? '历史运行 (/resume)'
       : open === 'budget'
-        ? '运行与请求重试设置 (/budget)'
+        ? '运行与重试设置'
         : '斜杠命令清单 (/help)';
 
   return (
@@ -78,7 +78,17 @@ export function Modals({
           </button>
         </div>
 
-        <div className="modal-body">
+        {open === 'budget' ? (
+          <BudgetModalBody
+            limits={limits}
+            busy={busy}
+            setBusy={setBusy}
+            setError={setError}
+            onDirtyChange={setBudgetDirty}
+            onUpdateLimits={onUpdateLimits}
+            onSaved={onClose}
+          />
+        ) : <div className="modal-body">
           {open === 'runs' && (
             <RunsModalBody
               recentRuns={recentRuns}
@@ -89,17 +99,6 @@ export function Modals({
               onDeleteRun={onDeleteRun}
             />
           )}
-          {open === 'budget' && (
-            <BudgetModalBody
-              limits={limits}
-              busy={busy}
-              setBusy={setBusy}
-              setError={setError}
-              onDirtyChange={setBudgetDirty}
-              onUpdateLimits={onUpdateLimits}
-              onSaved={onClose}
-            />
-          )}
           {open === 'help' && (
             <HelpModalBody
               pluginCommands={pluginCommands}
@@ -107,8 +106,8 @@ export function Modals({
               onRunSlashCommand={onRunSlashCommand}
             />
           )}
-          {error && <div className="form-err" role="alert">{error}</div>}
-        </div>
+        </div>}
+        {error && <div className="form-err" role="alert">{error}</div>}
       </Dialog>
       {discard && (
         <Dialog nested title="放弃未保存的运行设置" onClose={() => setDiscard(false)}>

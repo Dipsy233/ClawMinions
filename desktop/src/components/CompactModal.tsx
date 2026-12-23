@@ -97,25 +97,20 @@ export function CompactModal({
   return (
     <><Dialog title="上下文压缩" className="compact-settings" onClose={() => requestLeave('close')}>
         <div className="modal-head">
-          <strong id="compact-title">上下文压缩</strong><code className="d">/compact config</code>
+          <strong id="compact-title">上下文压缩</strong>
           <span style={{ flex: 1 }} />
           <button className="icon-btn" aria-label="关闭" disabled={busy || compacting} onClick={() => requestLeave('close')}><Icon name="x" /></button>
         </div>
         <div className="modal-body">
           {onCompactNow && liveMembers.length > 0 && (
-            <div className="fsec" style={{ marginBottom: 4 }}>
-              <div className="fsec-head">
-                <strong>立即压缩当前会话成员</strong>
-                <span className="d mono" style={{ fontSize: 11 }}>/compact [@成员]</span>
-              </div>
-              <div className="compact-actions" style={{ marginTop: 6 }}>
+            <div className="compact-manual">
+              <div className="compact-actions">
                 <select
                   className="play-btn"
                   aria-label="选择要压缩上下文的成员"
                   value={selectedMemberId}
                   disabled={compacting}
                   onChange={(e) => setSelectedMemberId(e.target.value)}
-                  style={{ flex: 1, minWidth: 160 }}
                 >
                   {liveMembers.map((m) => (
                     <option key={m.id} value={m.id}>
@@ -125,7 +120,7 @@ export function CompactModal({
                 </select>
                 <button
                   type="button"
-                  className="send-pill"
+                  className="play-btn"
                   disabled={compacting || !selectedMemberId}
                   onClick={async () => {
                     if (!selectedMemberId) return;
@@ -141,7 +136,7 @@ export function CompactModal({
                 </button>
               </div>
               <div className="compact-note">
-                空闲成员会原地执行一次上下文总结；运行中成员将在当前步结束后自动压缩。
+                运行中的成员会在当前步骤结束后压缩。
               </div>
             </div>
           )}
@@ -155,7 +150,7 @@ export function CompactModal({
             </SettingsScope>
             <label className="modal-row">
               <div className="grow">自动压缩{project && draft.enabled === undefined && <small>继承</small>}
-                <div className="sub">达到任一条件时，成员会尝试用一次模型请求总结早期历史。</div>
+                <div className="sub">满足任一条件时，调用模型总结较早的对话。</div>
               </div>
               <input type="checkbox" role="switch" aria-label="自动压缩" checked={value.enabled} disabled={busy}
                 onChange={e => setDraft({ ...draft, enabled: e.target.checked })} />
@@ -165,7 +160,7 @@ export function CompactModal({
               const title = percent ? '窗口占用阈值' : '累计请求次数';
               return <label className="modal-row" key={key}>
                 <div className="grow">{title}{project && draft[key] === undefined && <small>继承</small>}
-                  <div className="sub">{percent ? '按估算用量触发。需在模型配置中填写上下文窗口。' : '每个成员独立计数，成功压缩后清零。填 0 关闭次数触发。'}</div>
+                  <div className="sub">{percent ? '按估算用量触发，需先设置模型上下文窗口。' : '每位成员独立计数，压缩后清零。填 0 关闭。'}</div>
                 </div>
                 <input type="number" className="preview-url-input" aria-label={title} min={percent ? 1 : 0} max={percent ? 100 : undefined} step={1}
                   disabled={busy || !value.enabled} value={Number.isFinite(value[key]) ? value[key] : ''}
@@ -174,14 +169,14 @@ export function CompactModal({
               </label>;
             })}
             {!valid && <div role="alert" className="r">窗口阈值须为 1 到 100 的整数，请求次数须为非负整数。</div>}
-            <div className="compact-actions">
-              <span className="compact-note" style={{ flex: 1 }}>成员下次唤醒时生效</span>
-              <button className="play-btn" disabled={busy} onClick={() => requestLeave('close')}>取消</button>
-              <button className="send-pill" disabled={!dirty || !valid || busy} onClick={() => void save()}>{busy ? '保存中…' : project ? '保存项目设置' : '保存全局设置'}</button>
-            </div>
           </>}
-          {error && <div className="r" role="alert">{error}</div>}
         </div>
+        {error && <div className="form-err" role="alert">{error}</div>}
+        {settings && <div className="compact-actions settings-footer">
+          <span className="compact-note" style={{ flex: 1 }}>成员下次唤醒时生效</span>
+          <button className="play-btn" disabled={busy} onClick={() => requestLeave('close')}>取消</button>
+          <button className="send-pill" disabled={!dirty || !valid || busy} onClick={() => void save()}>{busy ? '保存中…' : project ? '保存项目设置' : '保存全局设置'}</button>
+        </div>}
     </Dialog>
     {pending && <Dialog nested title="放弃未保存的压缩设置" onClose={() => setPending(null)}>
       <div className="modal-head"><strong>压缩设置尚未保存</strong></div>

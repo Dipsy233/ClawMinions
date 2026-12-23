@@ -97,20 +97,86 @@ kbd { font: 10px var(--mono); color: var(--dim); }
 .gone { opacity: .55; }
 .onboarding { display: flex; flex-direction: column; padding: 14px; gap: 8px; border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: var(--radius-md); font-size: 12px; }
 .onboarding button { color: var(--accent); }
-.file-changes { margin-bottom: 16px; }
-.change-summary { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; }
-.change-summary span, .change-note { color: var(--dim); }
-.change-note { font-size: 11px; line-height: 1.6; }
-.file-filters { display: flex; gap: 8px; margin-bottom: 8px; }
+/* Expand the existing drawer in place. Keep its iframe and code scroll containers mounted. */
+#work { container: drawer / inline-size; }
+.workspace-grid.is-reading > :not(#work, .session-rail) { visibility: hidden; }
+.workspace-grid.is-reading #work {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  width: 100%;
+  max-width: none;
+  box-shadow: none;
+  border: 0;
+}
+#work .bar { height: 44px; padding-inline: 8px; }
+#work .bar .icon-btn { padding-inline: 7px; }
+#work .reading-toggle { color: var(--fg); }
+@container drawer (max-width: 390px) {
+  #work .bar { gap: 1px; }
+  #work .tab { padding-inline: 7px; }
+  #work .tab .ico { display: none; }
+}
+@container drawer (max-width: 295px) {
+  #work .reading-toggle span { display: none; }
+}
+.file-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+.file-tools .icon-btn { width: 28px; padding: 0; justify-content: center; }
+.file-select {
+  flex: 1;
+  min-width: 68px;
+  max-width: 100%;
+  font: 12px var(--mono);
+  padding: 4px;
+  color: var(--fg);
+  border: none;
+  background: var(--bg);
+  text-overflow: ellipsis;
+}
+.file-select:hover { background: var(--sel); }
+.file-notice { padding: 12px 16px; overflow-wrap: anywhere; font-size: 12px; color: var(--mute); }
+.file-notice.r { color: var(--r); }
+.preview-article { max-width: 82ch; padding: clamp(16px, 4cqw, 36px); margin: auto; overflow-wrap: anywhere; }
+.source-preview { width: 100%; height: 100%; background: var(--paper); }
+.source-preview .code-block { display: flex; flex-direction: column; height: 100%; border-radius: 0; border: 0; }
+/* This reader always uses the available height; suppress the inline code expansion action. */
+.source-preview .code-block pre { flex: 1; max-height: none !important; }
+.source-preview .code-toolbar-actions button[aria-pressed] { display: none; }
+
+.sheet.diff-layout, .sheet.diff-reader { padding: 0; }
+.diff-layout, .diff-reader { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.file-browser { flex: none; overflow: auto; max-height: 28%; padding: 4px 8px 8px; border-bottom: 1px solid var(--line); }
+.file-browser:has(+ .file-notice) { max-height: 85%; }
+@container drawer (min-width: 760px) {
+  .diff-layout { flex-direction: row; }
+  .file-browser { width: clamp(230px, 24%, 330px); max-height: none; border: 0; border-right: 1px solid var(--line); }
+}
+.file-browser summary { font-size: 12px; cursor: pointer; padding: 5px; }
+.file-options summary span, .change-note { color: var(--dim); }
+.file-options summary b { float: right; font-weight: 500; color: var(--accent); }
+.change-summary { font-size: 12px; }
+.change-note { font-size: 11px; line-height: 1.6; margin-block: 4px; }
+.file-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 4px 0 8px; }
 .file-filters input, .file-filters select { min-width: 0; padding: 5px 7px; background: var(--paper); border: 1px solid var(--line); color: var(--fg); border-radius: var(--radius-sm); font-size: 12px; }
-.file-filters input { flex: 1; width: 80px; }
-.file-tree { max-height: 220px; overflow: auto; }
-.file-tree summary { font: 11px var(--mono); color: var(--dim); padding: 5px; cursor: pointer; }
-.file-tree button { display: flex; gap: 8px; padding: 5px 10px; width: 100%; border-radius: var(--radius-sm); font-size: 12px; }
-.file-tree button span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-tree button small { margin-left: auto; color: var(--dim); white-space: nowrap; }
-.file-tree button.on, .file-tree button:hover { background: var(--accent-soft); }
-.diff-stats { display: flex; gap: 12px; padding-top: 12px; font-family: var(--mono); }
+.file-tree summary { font: 11px var(--mono); color: var(--dim); overflow-wrap: anywhere; }
+.file-tree button { display: flex; align-items: center; gap: 8px; padding: 4px 8px; width: 100%; border-radius: var(--radius-sm); font-size: 12px; }
+.file-tree button span:nth-child(2), .file-tree button small, .diff-file-info > div { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-tree button small { max-width: 42%; margin-left: auto; color: var(--dim); }
+.file-tree button:hover { background: var(--sel); }
+.file-tree button.on { background: var(--accent-soft); }
+.diff-file-info { flex: 1; min-width: 85px; line-height: 1.5; padding-inline: 4px; }
+.diff-file-info .mono { direction: rtl; text-align: left; }
+.diff-file-info .d { font-size: 11px; }
+.diff-reader > .change-note { margin-inline: 12px; }
+.diff-stats { display: flex; gap: 12px; padding: 3px 12px; font: 12px/1.6 var(--mono); }
 .diff-stats small { color: var(--dim); }
 .code-block { border: 1px solid var(--line); border-radius: var(--radius-sm); overflow: hidden; min-width: 0; }
 .code-toolbar { display: flex; justify-content: space-between; padding: 4px 10px; color: var(--dim); background: var(--bar); font: 11px var(--mono); }
@@ -120,7 +186,6 @@ kbd { font: 10px var(--mono); color: var(--dim); }
 .code-block.numbered pre { padding-left: 54px !important; }
 .code-numbers { position: absolute; top: 12px; left: 0; width: 42px; color: var(--dim); text-align: right; user-select: none; }
 .code-numbers > span { display: block; line-height: 1.65; }
-.source-preview { width: 100%; align-self: stretch; }
 .token.comment, .token.prolog { color: var(--dim); }
 .token.keyword, .token.boolean { color: var(--p); }
 .token.string, .token.attr-value { color: var(--g); }
@@ -168,7 +233,6 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .command-palette .scroll { min-height: 0; overflow-y: auto; }
 .modal-head { flex-shrink: 0; }
 .modal-card, .modal-body { min-height: 0; }
-.dock-pop { max-height: calc(100dvh - 24px); overflow-y: auto; }
 aside.session-rail { max-width: calc(100% - 24px); }
 @media (max-height: 660px) {
   .nav-dock { gap: 4px; padding-block: 4px; }
@@ -201,9 +265,6 @@ aside.session-rail { max-width: calc(100% - 24px); }
 :root[data-appearance="light"] .pcard-pill.ok { background: #e8f4ec; border-color: #aacdb5; }
 :root[data-appearance="light"] .pcard-pill.warn { background: #fff0dd; border-color: #d7bd99; }
 :root[data-appearance="light"] .form-err { background: #fff0ee; color: #a12d28; border-color: #dfaaa5; }
-.file-filters { flex-wrap: wrap; }
-.file-filters input { flex-basis: 140px; }
-.file-filters select { flex: 1 1 100px; max-width: 100%; }
 .code-toolbar { align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .code-toolbar input[type="number"] { width: 72px; min-width: 0; padding: 2px 5px; border: 1px solid var(--line2); border-radius: var(--radius-sm); background: var(--paper); color: var(--fg); font: inherit; }
 .diff-context { display: block; margin: 6px 12px; white-space: normal; }
@@ -361,12 +422,21 @@ aside.session-rail { max-width: calc(100% - 24px); }
   color: var(--accent);
 }
 
-.diff-file-toolbar {
-  padding: 7px 10px;
-  border-radius: 8px;
-  background: var(--bar);
-  border: 1px solid var(--line);
+.diff-reader .diff-viewer {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
+.diff-reader .diff-viewer-pre {
+  flex: 1;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  align-content: start;
+  overflow: auto;
+}
+.diff-reader .diff-viewer-pre:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 
 /* Autonomous Team Topology & Wait-Dependency Tree inside WorkDrawer */
 .topology-tree {

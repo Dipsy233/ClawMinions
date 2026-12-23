@@ -23,13 +23,11 @@ import {
   totalViewTokens,
   uiTerm,
   type SemanticMemberTone,
-  type TouchedFileEntry,
 } from '../lib/format';
 import { useUserPreferences } from '../lib/preferences';
 import {
   DEMO_CREW,
   DEMO_CONTEXT_PCT,
-  DEMO_FILES,
   DEMO_GOAL,
   DEMO_LONG_DELIVERY,
   DEMO_PLAN,
@@ -41,7 +39,7 @@ import {
   getDemoMessages,
   isDemoWorking,
 } from '../lib/demoData';
-import type { AppMode, DrawerTab, ModelProfileInfo } from '../types/bridge';
+import type { AppMode, ModelProfileInfo } from '../types/bridge';
 
 export interface LeftRailProps {
   compact: boolean;
@@ -50,22 +48,15 @@ export interface LeftRailProps {
   mode: AppMode;
   view: RunView;
   profiles: ModelProfileInfo[];
-  touchedFiles: TouchedFileEntry[];
   room: string;
   unreadByRoom: Record<string, number>;
-  panelOpen: boolean;
-  drawerTab: DrawerTab;
-  selectedFilePath: string;
   workspacePath?: string;
   demoStep: number;
   demoAnswerText: string;
   demoOpted: number;
   demoFollowUps: DemoFollowUp[];
-  demoFileIdx: number;
   active: boolean;
   onSelectRoom: (room: string) => void;
-  onSelectLiveFile: (path: string) => void;
-  onSelectDemoFile: (idx: number) => void;
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
 }
@@ -371,9 +362,9 @@ export function RailSearch({ label, query, onChange, onEnter, autoFocus }: {
 
 export function LeftRail({
   compact, overlay, onToggleOverlay,
-  mode, view, profiles, touchedFiles, room, unreadByRoom, panelOpen, drawerTab, selectedFilePath, workspacePath,
-  demoStep, demoAnswerText, demoOpted, demoFollowUps, demoFileIdx, active: running,
-  onSelectRoom, onSelectLiveFile, onSelectDemoFile, onStopMinion, onRetryMinion,
+  mode, view, profiles, room, unreadByRoom, workspacePath,
+  demoStep, demoAnswerText, demoOpted, demoFollowUps, active: running,
+  onSelectRoom, onStopMinion, onRetryMinion,
 }: LeftRailProps) {
   // Subscribe to user preferences so switching wordStyle / language / avatarPreset redraws the rail immediately.
   const { preferences } = useUserPreferences();
@@ -381,7 +372,6 @@ export function LeftRail({
   const crewLabel = uiTerm('crew');
 
   const [query, setQuery] = useState('');
-  const [filesOpen, setFilesOpen] = useState(false);
   const [manualMini, setIsMini] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(MINI_RAIL_STORAGE_KEY) === 'true';
@@ -467,7 +457,6 @@ export function LeftRail({
   const chats = matches.filter((row) => !row.status);
   const members = matches.filter((row) => row.status);
   const workingCount = members.filter((row) => row.status === 'running' || row.status === 'retry').length;
-  const files = demo ? (demoStep >= 2 ? DEMO_FILES : []) : touchedFiles;
   const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
     (running ? Date.now() : view.lastAt) - view.startedAt);
   const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
@@ -590,35 +579,6 @@ export function LeftRail({
         {!matches.length && !isMini && <div className="rail-empty" role="status">没有匹配的会话或成员</div>}
       </nav>
       <div className="rail-foot">
-        {!isMini && files.length > 0 && (
-          <>
-            <button type="button" className="grp grp-btn" aria-expanded={filesOpen} onClick={() => setFilesOpen(!filesOpen)}>
-              <Icon name="folder" /> {isEn ? 'Changed Files' : '文件变更'} <span>{files.length}</span>
-              <Icon name={filesOpen ? 'down' : 'right'} className="ico-xs" />
-            </button>
-            {filesOpen && (
-              <div className="rail-files">
-                {files.map((file, index) => {
-                  const path = 'path' in file ? file.path : `${file.dir}${file.name}`;
-                  const active = panelOpen && drawerTab === 'diff' && (demo ? demoFileIdx === index : selectedFilePath === path);
-                  return (
-                    <button
-                      key={path}
-                      type="button"
-                      className={`f-row ${active ? 'on' : ''}`}
-                      title={path}
-                      onClick={() => demo ? onSelectDemoFile(index) : onSelectLiveFile(path)}
-                    >
-                      <Icon name="file" className="ico-xs" />
-                      <span>{file.name}</span>
-                      <span className={`op ${file.op === 'A' ? 'g' : file.op === 'D' ? 'r' : 'y'}`}>{file.op}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
         <button
           type="button"
           className={`li ledger-link ${room === 'ledger' ? 'on' : ''}`}

@@ -33,10 +33,44 @@ function TeamTree({ members, selected, onProfile }: {
   selected: RoomMember;
   onProfile: (member: RoomMember) => void;
 }) {
+  const canvas = useRef<HTMLDivElement>(null);
   const cursor = useRef<HTMLButtonElement>(null);
+  const pan = useRef<{ pointer: number; x: number; y: number } | null>(null);
+  const dragged = useRef(false);
+  const [panning, setPanning] = useState(false);
+
   useLayoutEffect(() => {
-    cursor.current?.scrollIntoView({ block: 'center', inline: 'center' });
-  }, [selected.id, members.length]);
+    const region = canvas.current!;
+    const card = cursor.current!;
+    const tree = card.closest('.org-forest > li')!;
+    // Center a compact team as a unit. For larger trees, start on the current member.
+    const anchor = tree.clientWidth <= region.clientWidth && tree.clientHeight <= region.clientHeight ? tree : card;
+    anchor.scrollIntoView({ block: 'center', inline: 'center' });
+  }, [selected.id]);
+
+  function beginPan(e: React.PointerEvent<HTMLDivElement>) {
+    dragged.current = false;
+    // Leave touch scrolling and native scrollbar presses to the browser.
+    if (e.pointerType !== 'mouse' || e.button !== 0 || e.target === e.currentTarget) return;
+    const card = (e.target as Element).closest('button');
+    (card ?? e.currentTarget).setPointerCapture(e.pointerId);
+    pan.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY };
+  }
+
+  function movePan(e: React.PointerEvent<HTMLDivElement>) {
+    const last = pan.current;
+    if (last?.pointer !== e.pointerId) return;
+    const dx = last.x - e.clientX;
+    const dy = last.y - e.clientY;
+    if (!dragged.current) {
+      if (Math.hypot(dx, dy) < 4) return;
+      dragged.current = true;
+      setPanning(true);
+    }
+    e.currentTarget.scrollBy(dx, dy);
+    last.x = e.clientX;
+    last.y = e.clientY;
+  }
 
   function renderBranch({ m: member, children }: TreeNode<RoomMember>): React.ReactNode {
     return (
@@ -46,7 +80,7 @@ function TeamTree({ members, selected, onProfile }: {
           ref={member === selected ? cursor : undefined}
           aria-current={member === selected}
           title={`${member.name} · ${member.activity}`}
-          onClick={() => onProfile(member)}
+          onClick={(e) => { if (!dragged.current || e.detail === 0) onProfile(member); }}
         >
           <Avatar {...member.avatar()} dim={member.retired} />
           <strong>{member.name}</strong>
@@ -58,7 +92,17 @@ function TeamTree({ members, selected, onProfile }: {
     );
   }
   return (
-    <div className="org-canvas" tabIndex={0} role="region" aria-label="团队成员树">
+    <div
+      ref={canvas} className={`org-canvas${panning ? ' is-panning' : ''}`}
+      tabIndex={0} role="region" aria-label="团队成员树"
+      onPointerDown={beginPan}
+      onPointerMove={movePan}
+      onLostPointerCapture={(e) => {
+        if (pan.current?.pointer !== e.pointerId) return;
+        pan.current = null;
+        setPanning(false);
+      }}
+    >
       <ul className="org-forest">{buildForest(members).map(renderBranch)}</ul>
     </div>
   );
@@ -188,7 +232,7 @@ export function TeamSidebar({ members, activeRoom, disconnected, onSelectRoom }:
             </nav>
           )}
           <TeamTree members={members} selected={selected} onProfile={(m) => { setSelectedId(m.id); show('profile'); }} />
-          <footer className="directory-footer">选择成员查看资料</footer>
+          <footer className="directory-footer">拖动画布 · 点击成员查看资料</footer>
         </>
       ) : (
         <>

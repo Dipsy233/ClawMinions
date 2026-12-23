@@ -73,16 +73,30 @@
 /* A sibling row reserves exactly the width of its subtrees. Each edge has two stems
    meeting a horizontal bar that ends at the first and last child centers. */
 .org-canvas {
-  --stem: 22px;
-  --wire: color-mix(in srgb, var(--dim) 55%, var(--line2));
+  --stem: 18px;
+  --wire: color-mix(in srgb, var(--dim) 42%, var(--line2));
   flex: 1;
   overflow: auto;
   overscroll-behavior: contain;
-  background: radial-gradient(color-mix(in srgb, var(--dim) 18%, transparent) 1px, transparent 1px) 0 0 / 16px 16px, var(--bar);
+  overflow-anchor: none;
+  cursor: grab;
+  user-select: none;
+  background: var(--bar);
 }
 .org-canvas:focus-visible { outline: 1px solid var(--accent-line); outline-offset: -1px; }
 .org-canvas ul { margin: 0; padding: 0; position: relative; display: flex; list-style: none; }
-.org-canvas .org-forest { width: max-content; min-width: 100%; min-height: 100%; padding: 32px 12px; align-items: center; justify-content: center; }
+/* Give small teams bounded room to pan, just like overflowing trees. */
+.org-canvas .org-forest {
+  --gutter: 88px;
+  width: max-content;
+  min-width: calc(100% + 2 * var(--gutter));
+  min-height: calc(100% + 2 * var(--gutter));
+  padding: var(--gutter);
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(color-mix(in srgb, var(--dim) 15%, transparent) 1px, transparent 1px) 0 0 / 20px 20px;
+}
+.org-canvas.is-panning, .org-canvas.is-panning * { cursor: grabbing; }
 .org-forest li { position: relative; display: flex; flex-direction: column; align-items: center; }
 .org-forest ul, .org-forest ul > li { padding-top: var(--stem); }
 .org-forest ul::before, .org-forest ul > li::before, .org-forest ul > li:not(:only-child)::after {
@@ -103,16 +117,15 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
-  padding: 13px 8px 10px;
+  gap: 3px;
+  padding: 11px 8px 9px;
   border: 1px solid var(--line2);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   background: var(--paper);
-  box-shadow: 0 3px 8px #0000000b;
   transition: border-color var(--t-fast), background var(--t-fast);
 }
 .org-card[aria-current="true"] { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
-.org-card:hover, .org-card:focus-visible { background: color-mix(in srgb, var(--accent) 8%, var(--paper)); border-color: var(--accent); }
+.org-canvas:not(.is-panning) .org-card:hover, .org-card:focus-visible { background: color-mix(in srgb, var(--accent) 8%, var(--paper)); border-color: var(--accent); }
 .org-card small { color: var(--mute); font-size: 11px; }
 .org-card strong, .org-card small, .directory-failures button span, .directory-switch button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .org-card strong { margin-top: 3px; font-size: var(--text-sm); }

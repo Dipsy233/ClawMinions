@@ -321,10 +321,10 @@ export function ExtensionsModal({
             type="button"
             className="icon-btn"
             disabled={busy || configDirty}
+            title="热重载扩展"
             onClick={() => void handleReload()}
           >
             <Icon name="refresh" />
-            <span>热重载</span>
           </button>
           <button
             type="button"
@@ -372,12 +372,11 @@ export function ExtensionsModal({
                 onSourceFilterChange={setSourceFilter}
                 onStatusFilterChange={setStatusFilter}
                 onSelect={(id) => requestAction({ kind: 'select', id })}
-                onTogglePlugin={(id) => handleToggle('plugin', id)}
-                onOpenCreate={() => setScaffoldOpen(true)}
               />
               <PluginDetailPane
+                key={selectedPluginId}
                 plugin={selectedPlugin}
-                config={configPayload}
+                config={configPayload?.pluginId === selectedPluginId ? configPayload : null}
                 configLoading={configLoading}
                 configError={configError}
                 busy={busy}
@@ -403,6 +402,7 @@ export function ExtensionsModal({
             </div>
           ) : (
             <McpSkillsTabs
+              key={tab}
               tab={tab}
               resources={resources}
               busy={busy}

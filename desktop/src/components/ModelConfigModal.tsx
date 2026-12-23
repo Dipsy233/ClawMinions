@@ -20,6 +20,11 @@ import { ProfileListView } from './model-form/ProfileListView';
 import { ProfileFormView } from './model-form/ProfileFormView';
 import { DEFAULT_SETTINGS_SCOPE } from './SettingsScope';
 
+// Disclosure state and the filename edit flag aren't changes to the configuration.
+function draftSnapshot({ showAdvanced, idTouched, aliases, ...profile }: ProfileFormDraft) {
+  return JSON.stringify({ ...profile, aliases: aliases.map(({ showAdvanced, ...row }) => row) });
+}
+
 /**
  * Model profile manager modal.
  *
@@ -82,7 +87,7 @@ export function ModelConfigModal({
   const [sourceScope, setSourceScope] = useState<SettingsScopeId>();
   const [confirmSave, setConfirmSave] = useState<{ activate: boolean; overwrite: boolean; id: string }>();
   const [discard, setDiscard] = useState<'close' | 'back' | null>(null);
-  const dirty = subView === 'form' && JSON.stringify(draft) !== baseline;
+  const dirty = subView === 'form' && draftSnapshot(draft) !== baseline;
   const requestLeave = (action: 'close' | 'back') => {
     if (busy || fetchingModels) return;
     if (dirty) setDiscard(action);
@@ -115,9 +120,9 @@ export function ModelConfigModal({
   useEffect(() => {
     setFetchedModels([]);
     setFetchedEndpoint('');
-    setFetchError('');
     setConnectionResult('');
-  }, [draft.protocol, draft.baseUrl, draft.apiKey, draft.apiKeyEnv, draft.keyMode, draft.headersJson]);
+    setFetchError('');
+  }, [subView, draft.protocol, draft.baseUrl, draft.keyMode, draft.apiKey, draft.apiKeyEnv, draft.headersJson]);
 
   if (!open) return null;
 
@@ -125,11 +130,7 @@ export function ModelConfigModal({
     const blank = { ...makeBlankForm(), scope };
     setSourceScope(undefined);
     setDraft(blank);
-    setBaseline(JSON.stringify(blank));
-    setFetchedModels([]);
-    setFetchedEndpoint('');
-    setConnectionResult('');
-    setFetchError('');
+    setBaseline(draftSnapshot(blank));
     setShowKey(false);
     setFormError('');
     setSubView('form');
@@ -149,9 +150,7 @@ export function ModelConfigModal({
       const next = rawToFormDraft(res.id, scope, res.raw, asCopy);
       setSourceScope(scope);
       setDraft(next);
-      setBaseline(JSON.stringify(next));
-      setFetchedModels([]);
-      setFetchedEndpoint('');
+      setBaseline(draftSnapshot(next));
       setShowKey(false);
       setSubView('form');
     } catch (err) {
@@ -187,13 +186,7 @@ export function ModelConfigModal({
       });
       setFetchedModels(res.models);
       setFetchedEndpoint(res.endpointUsed);
-      setConnectionResult(`连接成功：${res.endpointUsed} · 返回 ${res.models.length} 个模型。此测试仅验证模型列表接口，不会发起模型推理。`);
-      if (res.models.length === 0) {
-        onNotify(`连接成功（${res.endpointUsed}），但上游未返回模型条目`);
-      } else {
-        onNotify(`已拉取 ${res.models.length} 个模型，可在下拉框直接选择`);
-        if (openDialogAfter) setPickerOpen(true);
-      }
+      setConnectionResult(`连接成功 · 返回 ${res.models.length} 个模型，未发起推理`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setFetchError(`连接 / 模型列表请求失败：${msg}`);
@@ -355,10 +348,6 @@ export function ModelConfigModal({
         baseUrl: shouldSwapUrl ? defaultBaseUrl(proto) : prev.baseUrl,
       };
     });
-    setFetchedModels([]);
-    setFetchedEndpoint('');
-    setConnectionResult('');
-    setFetchError('');
   };
 
   return (
@@ -376,12 +365,7 @@ export function ModelConfigModal({
               <Icon name="back" />
             </button>
           )}
-          <span className="name">{subView === 'list' ? '模型配置' : draft.mode === 'edit' ? '编辑模型组' : '新建模型组'}</span>
-          <span className="meta">
-            {subView === 'list'
-              ? `${profiles.length} 个配置 · 保存至本机目录`
-              : '修改后需保存才生效'}
-          </span>
+          <strong>{subView === 'list' ? '模型配置' : draft.mode === 'edit' ? '编辑模型组' : '新建模型组'}</strong>
           <div className="grow" />
           <button type="button" className="icon-btn" onClick={() => requestLeave('close')} title="关闭" disabled={busy || fetchingModels}>
             <Icon name="x" />
@@ -435,7 +419,6 @@ export function ModelConfigModal({
             onFetchModels={() => void handleFetchModels(true)}
             onOpenPicker={() => setPickerOpen(true)}
             onSave={(activate) => void handleSaveForm(activate)}
-            onCancel={() => requestLeave('back')}
             onUpdateAlias={updateAlias}
             onRemoveAlias={removeAlias}
             onProtocolChange={handleProtocolChange}

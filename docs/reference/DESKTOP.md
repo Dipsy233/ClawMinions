@@ -76,7 +76,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **未读**：实时房间只在窗口可见、连接就绪、未筛选且跟随底部时推进已读位置。上翻或查找历史期间收到的消息，切换房间后仍保留未读；跳到底部与成员栏使用同一来信计数。
 
-**团队与资料**：[`TeamSidebar`](../../desktop/src/components/chat/TeamSidebar.tsx) 从 `parentId` 构建自上而下的组织树。团队和成员资料共用右侧滑出面板，不改变消息流高度；点击卡片看头像、名称、最初提示词、工具授权与写入边界，再切到成员聊天。`MemberPrompt` 优先读取 `Member.initialInstructions`，缺失时才经本机 `getMemberProfile` 按工作区、会话和成员查找首条 `minion.spawn`。[`member-profile.mjs`](../../desktop/bridge/member-profile.mjs) 区分原文、旧版预览、仅存当前值和未记录；LAN 不开放该 RPC，也不投影新增的完整初始指令。
+**团队与资料**：[`TeamSidebar`](../../desktop/src/components/chat/TeamSidebar.tsx) 从 `parentId` 构建自上而下的组织树。团队和成员资料共用右侧滑出面板，不改变消息流高度。团队树用原生双轴滚动区，支持从空白处或卡片拖动平移，拖动结束不会误入资料；点击卡片看头像、名称、最初提示词、工具授权与写入边界，再切到成员聊天。`MemberPrompt` 优先读取 `Member.initialInstructions`，缺失时才经本机 `getMemberProfile` 按工作区、会话和成员查找首条 `minion.spawn`。[`member-profile.mjs`](../../desktop/bridge/member-profile.mjs) 区分原文、旧版预览、仅存当前值和未记录；LAN 不开放该 RPC，也不投影新增的完整初始指令。
 
 **上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
@@ -92,11 +92,11 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
-- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。
+- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
 
 ### 产物与真实证据
 
-文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。`DiffViewer` 保留每行缩进及 Prism 内联标记，超长行在差异容器内横滚。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。工具结果与文件变更保留各自来源，不按消息内容或时序拼接交付卡。非零退出码独立展示，工具参数预览在原处展开，与工作区 Git 差异入口分开。模型普通文本只在对应成员房间的过程跟踪中显示，不作为聊天消息。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
+`WorkDrawer` 集中提供文件清单，不在成员栏重复展示。预览和变更分别保留文件选择，可从变更工具栏直接预览当前文件。专注阅读在原组件上展开，Esc 或「还原侧栏」返回；聊天被遮挡期间不自动推进已读。文件目录、成员筛选和 Git 状态与当前会话触及证据分开显示；成员归属保留多个真实参与者，不把 Git 改动默认算给某个成员。“本次输入后操作”只依据保留的成功 write/edit 结构化参数，不覆盖无法归属的 shell 写入。桥接差异同时覆盖暂存与未暂存内容，干净文件不会伪造成新增；`FileDiffPayload` 提供统计与截断说明，并支持续页读取完整 Git diff；原文回退仍受 1 MiB 上限约束。`DiffViewer` 保留每行缩进及 Prism 内联标记，超长行在差异容器内横滚。预览支持双侧行号、行内变化标记、语言高亮、复制、长文件展开/跳行、Markdown 与沙箱页面；文件入口可反向定位聊天记录。工具结果与文件变更保留各自来源，不按消息内容或时序拼接交付卡。非零退出码独立展示，工具参数预览在原处展开，与工作区 Git 差异入口分开。模型普通文本只在对应成员房间的过程跟踪中显示，不作为聊天消息。模型“测试连接”只调用模型列表接口，不表示推理请求已通过。
 
 ### 媒体传输与问题回答并发门禁
 
@@ -104,21 +104,21 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 
 ### 设置作用域
 
-- [`SettingsScope`](../../desktop/src/components/SettingsScope.tsx) 统一「当前项目 / 全局默认」和生效来源。项目仅存显式覆盖，继承全局即清除相应覆盖，不把当前全局值复制成项目配置。偏好设置即时保存于本机 `localStorage`，按工作区路径隔离；没有工作区时只修改全局。
+- [`SettingsScope`](../../desktop/src/components/SettingsScope.tsx) 统一「当前项目 / 全局默认」和生效来源，点击来源可展开保存位置。偏好设置按「外观与排版」「对话与通知」分组，配色入口集中在前者。项目仅存显式覆盖，继承全局即清除相应覆盖，不把当前全局值复制成项目配置。偏好设置即时保存于本机 `localStorage`，按工作区路径隔离；没有工作区时只修改全局。
 - 模型、预算、压缩、插件配置和资源开关通过 `workspaceKey` 路由。Host 串行化设置写入，全局修改后其他已启动工作区在下次使用时刷新。`getModelSettings`、`getLimitsSettings`、`getResourceSettings` 分别读取选择项、预算和资源两层设置；`switchModelProfile` 与 `toggleResource` 支持 `scope: 'inherit'` 删除项目选择。模型配置文件的保存位置与默认激活选择分开：跨层另存保留源文件，项目同名文件优先。文件规则见 [CLI 配置](CLI_CONFIG.md)。
 
 ### 模型配置模块（`components/model-form/`）
 
 `ModelConfigModal.tsx` 曾是 1640 行单体，现已按职责拆为 4 个模块：
 
-| 文件 | 行数 | 职责 |
-| :--- | ---: | :--- |
-| [`ModelConfigModal.tsx`](../../desktop/src/components/ModelConfigModal.tsx) | 410 | **编排层**：子视图切换、草稿、busy/确认状态、拉取模型缓存 |
-| [`model-form/draft.ts`](../../desktop/src/components/model-form/draft.ts) | 479 | 协议目录、选项表、草稿类型、JSON 文档 ↔ 表单的纯转换 |
-| [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 234 | 已保存配置列表与切换/编辑/复制/删除入口 |
-| [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 697 | 新建/编辑表单（基础连接、别名覆盖、全局高级选项） |
+| 文件 | 职责 |
+| :--- | :--- |
+| [`ModelConfigModal.tsx`](../../desktop/src/components/ModelConfigModal.tsx) | **编排层**：子视图切换、草稿、busy/确认状态、拉取模型缓存 |
+| [`model-form/draft.ts`](../../desktop/src/components/model-form/draft.ts) | 协议目录、选项表、草稿类型、JSON 文档 ↔ 表单的纯转换 |
+| [`model-form/ProfileListView.tsx`](../../desktop/src/components/model-form/ProfileListView.tsx) | 默认模型摘要、可展开的别名、切换/编辑/复制/删除入口 |
+| [`model-form/ProfileFormView.tsx`](../../desktop/src/components/model-form/ProfileFormView.tsx) | 新建/编辑表单（连接测试、获取与选择模型、别名覆盖、按需展开高级选项） |
 
-**可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。`ProfileListView` 在已有配置和空列表状态都提供添加入口（已有配置时按钮位于目录信息首行右侧）；`node --test desktop/bridge/model-profile-add.test.mjs` 通过 SSR 验证入口。
+**可测性**：`draft.ts` 无 React 依赖，`rawToFormDraft` / `formDraftToPayload` 是纯函数，可直接单测往返不丢失字段，无需渲染组件。两个视图组件均为受控组件，草稿始终由编排层持有。`ProfileListView` 在已有配置和空列表状态都提供添加入口（已有配置时按钮位于目录摘要右侧，路径按需展开）；`node --test desktop/bridge/model-profile-add.test.mjs` 通过 SSR 验证入口。
 
 ### 插件与扩展中心模块（`components/extensions/`）
 

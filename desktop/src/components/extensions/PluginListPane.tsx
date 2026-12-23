@@ -16,8 +16,6 @@ export interface PluginListPaneProps {
   onSourceFilterChange: (next: PluginSourceFilter) => void;
   onStatusFilterChange: (next: PluginStatusFilter) => void;
   onSelect: (id: string) => void;
-  onTogglePlugin: (id: string) => Promise<void>;
-  onOpenCreate: () => void;
 }
 
 export function resolvePluginStatus(pl: PluginDescriptor): 'active' | 'disabled' | 'error' {
@@ -54,8 +52,6 @@ export function PluginListPane({
   onSourceFilterChange,
   onStatusFilterChange,
   onSelect,
-  onTogglePlugin,
-  onOpenCreate,
 }: PluginListPaneProps) {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -139,16 +135,12 @@ export function PluginListPane({
         </div>
       </div>
 
-      <div className="ext-list-scroll" role="listbox" aria-label="插件列表">
+      <div className="ext-list-scroll" role="group" aria-label="插件列表">
         {plugins.length === 0 ? (
           <div className="ext-empty-card">
             <Icon name="extensions" className="ext-empty-ico" />
             <strong>尚未发现插件</strong>
-            <p>可将插件放入全局或项目 `.clawminions/plugins/` 目录，或直接生成模板骨架。</p>
-            <button type="button" className="send-pill" onClick={onOpenCreate}>
-              <Icon name="plus" className="ico-xs" />
-              <span>新建自定义插件</span>
-            </button>
+            <p>将插件放入全局或项目的 <code>.clawminions/plugins/</code> 目录。</p>
           </div>
         ) : filtered.length === 0 ? (
           <div className="ext-empty-hint">未找到匹配当前筛选条件的插件。</div>
@@ -156,56 +148,29 @@ export function PluginListPane({
           filtered.map((pl) => {
             const status = resolvePluginStatus(pl);
             const selected = pl.id === selectedId;
-            const toolCount = pl.capabilities?.length ?? pl.tools?.length ?? 0;
-            const cmdCount = pl.commands?.length ?? 0;
-            const canToggle = pl.source === 'global' || pl.source === 'project';
-
-            const summaryParts: string[] = [formatPluginSourceLabel(pl.source)];
-            if (toolCount > 0) summaryParts.push(`${toolCount} 工具`);
-            if (cmdCount > 0) summaryParts.push(`${cmdCount} 命令`);
-            if (pl.hasConfigSchema) summaryParts.push('可配置');
-
             return (
-              <div
+              <button
                 key={pl.id}
-                role="option"
-                aria-selected={selected}
-                tabIndex={0}
+                type="button"
+                aria-pressed={selected}
+                disabled={busy}
                 className={`ext-plugin-item ${selected ? 'is-selected' : ''} is-${status}`}
                 onClick={() => onSelect(pl.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelect(pl.id);
-                  }
-                }}
               >
-                <div className="ext-plugin-item-head">
+                <span className="ext-plugin-item-head">
                   <span className={`ext-status-dot is-${status}`} aria-hidden="true" />
                   <strong className="ext-plugin-name">{pl.name}</strong>
-                  {pl.version && <span className="ext-ver mono">v{pl.version}</span>}
-                  <span style={{ flex: 1 }} />
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    className="ext-switch"
-                    aria-label={`${pl.enabled ? '禁用' : '启用'}插件 ${pl.name}`}
-                    checked={pl.enabled}
-                    disabled={busy || !canToggle}
-                    onClick={(e) => e.stopPropagation()}
-                    onChange={() => void onTogglePlugin(pl.id)}
-                  />
-                </div>
+                  <span className="ext-plugin-source">{formatPluginSourceLabel(pl.source)}</span>
+                </span>
                 {pl.error ? (
-                  <div className="ext-plugin-err">{pl.error}</div>
-                ) : pl.description ? (
-                  <div className="ext-plugin-desc">{pl.description}</div>
-                ) : null}
-                <div className="ext-plugin-meta">
-                  <span className="mono ext-plugin-id">{pl.id}</span>
-                  <span className="ext-plugin-summary">{summaryParts.join(' · ')}</span>
-                </div>
-              </div>
+                  <span className="ext-plugin-err">{pl.error}</span>
+                ) : (
+                  <span className="ext-plugin-desc">
+                    {status === 'disabled' ? '已禁用 · ' : status === 'error' ? '加载异常 · ' : ''}
+                    {pl.description || pl.id}
+                  </span>
+                )}
+              </button>
             );
           })
         )}

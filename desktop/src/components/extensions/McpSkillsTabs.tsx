@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Icon } from '../Icons';
+import { formatPluginSourceLabel } from './PluginListPane';
 import type { ResourceStatusSummary } from '../../types/bridge';
 
 export interface McpSkillsTabsProps {
@@ -75,11 +76,10 @@ export function McpSkillsTabs({
                   <div className="ext-simple-title">
                     <span className={`ext-status-dot is-${m.error ? 'error' : m.enabled && m.connected ? 'active' : 'disabled'}`} />
                     <strong>{m.name}</strong>
-                    <span className="tagv">{m.source}</span>
-                    {m.connected && <span className="ext-pill">{m.toolCount} 工具</span>}
+                    <span className="mu">{formatPluginSourceLabel(m.source)}</span>
                   </div>
                   <div className="ext-simple-sub">
-                    {m.error ? m.error : `${m.connected ? '已连接' : '未连接'} · ${m.toolCount} tools`}
+                    {m.error ? m.error : !m.enabled ? '已禁用' : m.connected ? `已连接 · ${m.toolCount} 个工具` : '未连接'}
                   </div>
                 </div>
                 <input
@@ -107,7 +107,7 @@ export function McpSkillsTabs({
                 <div className="ext-simple-title">
                   <span className={`ext-status-dot is-${s.enabled ? 'active' : 'disabled'}`} />
                   <strong>{s.name}</strong>
-                  <span className="tagv">{s.source}</span>
+                  <span className="mu">{formatPluginSourceLabel(s.source)}</span>
                   <code className="d">/skill:{s.name}</code>
                   {s.disableModelInvocation && <span className="tagv">仅手动</span>}
                 </div>

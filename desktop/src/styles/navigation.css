@@ -171,7 +171,6 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
 }
 
 .rail-list,
-.rail-files,
 .sr-body {
   min-height: 0;
   overflow-y: auto;
@@ -289,7 +288,6 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
 
 .rail-line .nm,
 .rail-line .pv,
-.f-row > span:first-of-type,
 .ws-group-name,
 .ws-group-path,
 .ws-run-title,
@@ -518,14 +516,7 @@ aside.left-rail.is-mini .rail-foot .ledger-link {
 }
 
 .rail-foot button:hover { color: var(--fg); }
-.rail-foot .grp-btn .ico-xs,
-.rail-foot .ledger-link span,
-.rail-foot .f-row .op { margin-left: auto; }
-.rail-foot button span:last-child,
-.rail-foot .grp-btn span { font-size: 12px; }
-.rail-files { max-height: min(24vh, 220px); }
-.rail-files .f-row { min-height: 30px; padding-left: 24px; font-size: 12px; }
-.rail-files .op { font-family: var(--mono); }
+.rail-foot .ledger-link span { margin-left: auto; font-size: 12px; }
 
 /* Workspace history. The shell owns positioning and dismissal. */
 .sr-head {

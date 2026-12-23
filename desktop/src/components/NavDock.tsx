@@ -1,8 +1,5 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { usePresence } from '../hooks/usePresence';
 import { BrandLogo } from './BrandLogo';
 import { Icon, type IconName } from './Icons';
-import { THEMES, APPEARANCES, type ThemeId, type Appearance } from '../lib/theme';
 import type { AppMode, ModalKind } from '../types/bridge';
 
 export interface NavDockProps {
@@ -12,17 +9,11 @@ export interface NavDockProps {
   sessionsOpen: boolean;
   unreadTotal: number;
   hasPendingAsk: boolean;
-  soundEnabled: boolean;
-  theme: ThemeId;
-  appearance: Appearance;
   preferencesOpen?: boolean;
   appVersion: string;
   hasUpdate: boolean;
   latestVersion?: string;
   aboutOpen?: boolean;
-  onSelectTheme: (theme: ThemeId) => void;
-  onSelectAppearance: (appearance: Appearance) => void;
-  onToggleSound: () => void;
   onToggleRail: () => void;
   onToggleSessions: () => void;
   onOpenModal: (kind: Exclude<ModalKind, null>) => void;
@@ -71,7 +62,7 @@ function DockButton({
   );
 }
 
-/** Far-left vertical navigation dock (IM app rail): room list, workspace history, settings, sound, and theme picker. */
+/** Far-left vertical navigation dock (IM app rail): room list, workspace history and settings. */
 export function NavDock({
   mode,
   tauriAvailable,
@@ -79,50 +70,17 @@ export function NavDock({
   sessionsOpen,
   unreadTotal,
   hasPendingAsk,
-  soundEnabled,
-  theme,
-  appearance,
   preferencesOpen = false,
   appVersion,
   hasUpdate,
   latestVersion,
   aboutOpen = false,
-  onSelectTheme,
-  onSelectAppearance,
-  onToggleSound,
   onToggleRail,
   onToggleSessions,
   onOpenModal,
   onSwitchMode,
 }: NavDockProps) {
-  const [themeOpen, setThemeOpen] = useState(false);
-  const themePresence = usePresence(themeOpen, 140);
-  const themeRef = useRef<HTMLDivElement>(null);
   const live = mode === 'live';
-
-  useEffect(() => {
-    if (!themeOpen) return;
-    const onPointer = (event: PointerEvent) => {
-      if (!themeRef.current?.contains(event.target as Node)) setThemeOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setThemeOpen(false);
-        themeRef.current?.querySelector<HTMLButtonElement>('.dock-btn')?.focus();
-      }
-    };
-    themeRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"][aria-checked="true"]')?.focus();
-    window.addEventListener('pointerdown', onPointer);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('pointerdown', onPointer);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [themeOpen]);
-
-  function pickTheme(next: ThemeId) {
-    onSelectTheme(next);
-  }
   return (
     <nav className="nav-dock" aria-label="主导航" data-tauri-drag-region>
       <div className="dock-logo" data-tauri-drag-region aria-hidden="true">
@@ -162,49 +120,6 @@ export function NavDock({
 
         <div className="dock-sep" aria-hidden="true" />
 
-        <div className="dock-theme" ref={themeRef}>
-          <DockButton
-            icon="palette"
-            label="切换配色主题"
-            active={themeOpen}
-            expanded={themeOpen}
-            onClick={() => setThemeOpen(!themeOpen)}
-          />
-          {themePresence.mounted && (
-            <div className="dock-pop" data-state={themePresence.state} inert={!themeOpen} role="menu" aria-label="配色主题" onKeyDown={event => {
-              if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-              event.preventDefault();
-              const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
-              const current = items.indexOf(document.activeElement as HTMLButtonElement);
-              const index = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
-                : (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-              items[index]?.focus();
-            }}>
-              <div className="dock-pop-title">外观</div>
-              {APPEARANCES.map(item => <button key={item.id} type="button" role="menuitemradio"
-                aria-checked={appearance === item.id} className={`theme-opt ${appearance === item.id ? 'on' : ''}`}
-                onClick={() => onSelectAppearance(item.id)}>
-                <span>{item.label}</span>{appearance === item.id && <Icon name="check" className="ico-xs" />}
-              </button>)}
-              <div className="dock-pop-title">配色主题</div>
-              {THEMES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={theme === item.id}
-                  className={`theme-opt ${theme === item.id ? 'on' : ''}`}
-                  style={{ '--swatch': item.swatch } as CSSProperties}
-                  onClick={() => pickTheme(item.id)}
-                >
-                  <i className="theme-swatch" />
-                  <span>{item.label}</span>
-                  {theme === item.id && <Icon name="check" className="ico-xs" />}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
         <DockButton
           icon="settings"
           label="偏好与提示音"

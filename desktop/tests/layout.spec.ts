@@ -2,11 +2,17 @@ import { test, expect } from '@playwright/test';
 
 test('appearance persists and system appearance follows media changes', async ({ page }) => {
   await page.goto('/');
-  const trigger = page.getByRole('button', { name: '切换配色主题' });
-  await trigger.click(); await page.getByRole('menuitemradio', { name: '浅色', exact: true }).click();
+  const dock = page.getByRole('navigation', { name: '主导航' });
+  await expect(dock.getByRole('button', { name: '切换配色主题' })).toHaveCount(0);
+  const trigger = dock.getByRole('button', { name: '偏好与提示音' });
+  await trigger.click();
+  await page.getByRole('radio', { name: '翡翠绿', exact: true }).click();
+  await page.getByRole('radio', { name: '浅色', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
   await page.reload(); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
-  await trigger.click(); await page.getByRole('menuitemradio', { name: '跟随系统', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'green');
+  await trigger.click();
+  await page.getByRole('radio', { name: '跟随系统', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' }); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'dark');
   await page.emulateMedia({ colorScheme: 'light' }); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
 });

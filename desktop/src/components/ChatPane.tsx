@@ -351,7 +351,7 @@ function ChatRoom(
         !e.defaultPrevented &&
         (e.ctrlKey || e.metaKey) &&
         e.key.toLowerCase() === 'f' &&
-        !document.querySelector('.modal-backdrop')
+        !document.querySelector('.modal-backdrop, .workspace-grid.is-reading')
       ) {
         e.preventDefault();
         openSearch();

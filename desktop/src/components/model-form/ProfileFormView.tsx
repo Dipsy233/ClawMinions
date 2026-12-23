@@ -44,7 +44,6 @@ export interface ProfileFormViewProps {
   onFetchModels: () => void;
   onOpenPicker: () => void;
   onSave: (activate: boolean) => void;
-  onCancel: () => void;
   onUpdateAlias: (uid: string, patch: Partial<AliasDraft>) => void;
   onRemoveAlias: (uid: string) => void;
   onProtocolChange: (next: string) => void;
@@ -55,7 +54,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
     draft, setDraft, formError, busy, showKey, onToggleKey,
     fetchedModels, fetchingModels, onFetchModels, onOpenPicker,
     connectionResult, fetchError, onTestConnection,
-    onSave, onCancel, onUpdateAlias, onRemoveAlias, onProtocolChange,
+    onSave, onUpdateAlias, onRemoveAlias, onProtocolChange,
   } = props;
 
   const modelOptions: ReadonlyArray<import('../FormSelects').SelectOption<FetchedRemoteModel>> =
@@ -80,32 +79,25 @@ export function ProfileFormView(props: ProfileFormViewProps) {
     <>
       <div className="modal-body model-form-body" aria-busy={busy}>
         <fieldset disabled={busy} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-        {formError && <div className="form-err" role="alert">{formError}</div>}
-        {fetchError && <div className="form-err" role="alert">{fetchError}</div>}
-        {connectionResult && <div className="compact-note" role="status">{connectionResult}</div>}
-
         <SettingsScope scope={draft.scope} globalFile={props.globalModelsDir} projectFile={props.projectModelsDir}
           busy={busy} onChange={scope => setDraft(prev => ({ ...prev, scope }))} overridden={props.projectOverride}
-          detail={`${props.projectOverride ? '当前项目文件优先' : '未发现同名项目文件'}。保存并启用时，模型选择也写入此作用域。`} />
+          detail={props.projectOverride ? '同名项目文件优先' : '文件与启用选择保存在同一位置'} />
         {draft.previousScope && draft.previousScope !== draft.scope && <div className="compact-note">跨作用域将另存新文件，保留原文件及其凭证。</div>}
         {draft.scope === 'project' && <div className="compact-note">项目文件可能随仓库共享，请优先使用环境变量，避免提交密钥。</div>}
         {/* Section 1: Basic Connection */}
         <div className="fsec">
           <div className="fsec-head">
             <strong>基础连接</strong>
-            <button type="button" className="fetch-btn" disabled={busy || fetchingModels || !draft.baseUrl.trim()} onClick={onTestConnection} title="测试模型列表接口，不发送推理请求">{fetchingModels ? '测试中…' : '测试连接'}</button>
-            <span className="d mono" style={{ fontSize: 11.5 }}>
-              所有模型别名默认继承此处的接口与凭证
-            </span>
           </div>
 
           <div className="fgrid-2">
             <div className="ffield">
-              <label>
+              <label htmlFor="model-profile-name">
                 配置名称 <span className="r">*</span>
               </label>
               <input
                 className="finput"
+                id="model-profile-name"
                 value={draft.name}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -120,10 +112,11 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             </div>
 
             <div className="ffield">
-              <label>配置文件名 (ID)</label>
+              <label htmlFor="model-profile-id">文件名</label>
               <div className="finput-suffix">
                 <input
                   className="finput mono"
+                  id="model-profile-id"
                   value={draft.id}
                   onChange={(e) => setDraft((p) => ({ ...p, id: e.target.value, idTouched: true }))}
                   placeholder="自动随名称生成"
@@ -135,7 +128,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
           <div className="fgrid-2">
             <div className="ffield">
-              <label>接口格式 (Protocol)</label>
+              <label>接口协议</label>
               <DropdownSelect
                 value={draft.protocol}
                 options={PROTOCOL_OPTIONS}
@@ -144,11 +137,12 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             </div>
 
             <div className="ffield">
-              <label>
-                接口地址 (Base URL) <span className="r">*</span>
+              <label htmlFor="model-url">
+                接口地址 <span className="r">*</span>
               </label>
               <input
                 className="finput mono"
+                id="model-url"
                 value={draft.baseUrl}
                 onChange={(e) => setDraft((p) => ({ ...p, baseUrl: e.target.value }))}
                 placeholder={defaultBaseUrl(draft.protocol)}
@@ -158,110 +152,81 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
           <div className="ffield">
             <div className="flabel-row">
-              <label>API Key 凭证</label>
+              <label htmlFor="model-key">API Key</label>
               <div className="mini-tabs">
                 <button
                   type="button"
+                  aria-pressed={draft.keyMode === 'key'}
                   className={`mini-tab ${draft.keyMode === 'key' ? 'on' : ''}`}
                   onClick={() => setDraft((p) => ({ ...p, keyMode: 'key' }))}
                 >
-                  直接填写 Key
+                  直接填写
                 </button>
                 <button
                   type="button"
+                  aria-pressed={draft.keyMode === 'env'}
                   className={`mini-tab ${draft.keyMode === 'env' ? 'on' : ''}`}
                   onClick={() => setDraft((p) => ({ ...p, keyMode: 'env' }))}
                 >
-                  引用环境变量
+                  环境变量
                 </button>
               </div>
             </div>
 
             {draft.keyMode === 'key' ? (
-              <div className="key-row">
-                <div className="key-box">
-                  <input
-                    className="finput mono"
-                    type={showKey ? 'text' : 'password'}
-                    value={draft.apiKey}
-                    onChange={(e) => setDraft((p) => ({ ...p, apiKey: e.target.value }))}
-                    placeholder="sk-...（仅保存于本机目录，不会上传）"
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                  {draft.apiKey && (
-                    <button
-                      type="button"
-                      className="key-icon"
-                      onClick={onToggleKey}
-                      title={showKey ? '隐藏 Key' : '显示明文'}
-                    >
-                      <Icon name={showKey ? 'eyeOff' : 'eye'} />
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="fetch-btn"
-                  disabled={fetchingModels || !draft.baseUrl.trim()}
-                  onClick={() => onFetchModels()}
-                  title="请求上游 /models 获取可用模型下拉列表"
-                >
-                  <Icon name={fetchingModels ? 'refresh' : 'download'} />
-                  <span>
-                    {fetchingModels
-                      ? '获取中…'
-                      : fetchedModels.length > 0
-                        ? `模型列表 (${fetchedModels.length})`
-                        : '获取模型列表'}
-                  </span>
-                </button>
-              </div>
-            ) : (
-              <div className="key-row">
+              <div className="key-box">
                 <input
                   className="finput mono"
-                  value={draft.apiKeyEnv}
-                  onChange={(e) => setDraft((p) => ({ ...p, apiKeyEnv: e.target.value }))}
-                  placeholder="例如：OPENAI_API_KEY / ANTHROPIC_API_KEY"
+                  type={showKey ? 'text' : 'password'}
+                  id="model-key"
+                  value={draft.apiKey}
+                  onChange={(e) => setDraft((p) => ({ ...p, apiKey: e.target.value }))}
+                  placeholder="sk-…"
+                  autoComplete="off"
+                  spellCheck={false}
                 />
-                <button
-                  type="button"
-                  className="fetch-btn"
-                  disabled={fetchingModels || !draft.baseUrl.trim()}
-                  onClick={() => onFetchModels()}
-                >
-                  <Icon name={fetchingModels ? 'refresh' : 'download'} />
-                  <span>
-                    {fetchingModels
-                      ? '获取中…'
-                      : fetchedModels.length > 0
-                        ? `模型列表 (${fetchedModels.length})`
-                        : '获取模型列表'}
-                  </span>
-                </button>
+                {draft.apiKey && (
+                  <button
+                    type="button"
+                    className="key-icon"
+                    onClick={onToggleKey}
+                    title={showKey ? '隐藏 Key' : '显示明文'}
+                  >
+                    <Icon name={showKey ? 'eyeOff' : 'eye'} />
+                  </button>
+                )}
               </div>
+            ) : (
+              <input
+                id="model-key"
+                className="finput mono"
+                value={draft.apiKeyEnv}
+                onChange={(e) => setDraft((p) => ({ ...p, apiKeyEnv: e.target.value }))}
+                placeholder="例如：OPENAI_API_KEY"
+              />
             )}
           </div>
+          <div className="model-connection-actions">
+            <button type="button" className="play-btn" disabled={!draft.baseUrl.trim()} onClick={onTestConnection}
+              title="测试模型列表接口，不发送推理请求">{fetchingModels ? '连接中…' : '测试连接'}</button>
+            {connectionResult && <span className="model-form-hint" role="status">{connectionResult}</span>}
+          </div>
+          {fetchError && <div className="form-err" role="alert">{fetchError}</div>}
         </div>
 
         {/* Section 2: Model Aliases */}
         <div className="fsec">
           <div className="fsec-head">
-            <strong>模型别名配置 · {draft.aliases.length}</strong>
+            <strong>模型与别名</strong>
             <span style={{ flex: 1 }} />
-            {fetchedModels.length > 0 && (
-              <button
-                type="button"
-                className="pill-btn on"
-                onClick={() => onOpenPicker()}
-              >
-                批量勾选 ({fetchedModels.length})
-              </button>
-            )}
+            <button type="button" className="play-btn" disabled={!draft.baseUrl.trim()}
+              onClick={fetchedModels.length ? onOpenPicker : onFetchModels}>
+              <Icon name="download" />
+              {fetchedModels.length ? `选择模型 (${fetchedModels.length})` : '获取模型列表'}
+            </button>
             <button
               type="button"
-              className="pill-btn on"
+              className="play-btn"
               onClick={() =>
                 setDraft((p) => ({
                   ...p,
@@ -278,9 +243,9 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             {draft.aliases.map((row, idx) => {
               const isDef = row.alias.trim() && row.alias.trim() === draft.defaultModel;
               return (
-                <div key={row.uid} className={`acard ${isDef ? 'def' : ''}`}>
+                <div key={row.uid} className="acard">
                   <div className="acard-head">
-                    <span className="mono d" style={{ fontSize: 11.5 }}>
+                    <span className="model-form-hint">
                       #{idx + 1}
                     </span>
                     <button
@@ -299,11 +264,12 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                     <span style={{ flex: 1 }} />
                     <button
                       type="button"
-                      className="pill-btn"
+                      className="play-btn"
+                      aria-expanded={row.showAdvanced}
                       onClick={() => onUpdateAlias(row.uid, { showAdvanced: !row.showAdvanced })}
                     >
                       <Icon name={row.showAdvanced ? 'up' : 'down'} />
-                      <span>高级覆盖</span>
+                      <span>独立设置</span>
                     </button>
                     {draft.aliases.length > 1 && (
                       <button
@@ -331,15 +297,8 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                       />
                     </div>
 
-                    <div className="ffield" style={{ gridColumn: 'span 2' }}>
-                      <div className="flabel-row">
-                        <label>
-                          模型 (Model ID) <span className="r">*</span>
-                        </label>
-                        <span className="d mono" style={{ fontSize: 11 }}>
-                          {fetchedModels.length > 0 ? '已加载上游下拉候选' : '可下拉选择或直接输入'}
-                        </span>
-                      </div>
+                    <div className="ffield model-id-field">
+                      <label>模型 ID <span className="r">*</span></label>
                       <ComboboxInput
                         value={row.model}
                         options={modelOptions}
@@ -396,7 +355,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                   </div>
 
                   <div className="ffield">
-                    <label>描述（供模型路由与展示参考）</label>
+                    <label>描述（用于模型路由）</label>
                     <input
                       className="finput"
                       value={row.description}
@@ -408,8 +367,8 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                   {/* Collapsible Per-Alias Advanced Overrides */}
                   {row.showAdvanced && (
                     <div className="adv-box">
-                      <div className="d mono" style={{ fontSize: 11.5 }}>
-                        独立覆盖项（留空即继承顶部全局设置，可用于同配置混搭多厂商模型）
+                      <div className="model-form-hint">
+                        只对当前别名生效，留空沿用模型组设置。
                       </div>
                       <div className="fgrid-2">
                         <div className="ffield">
@@ -563,19 +522,20 @@ export function ProfileFormView(props: ProfileFormViewProps) {
           <button
             type="button"
             className="adv-toggle"
+            aria-expanded={draft.showAdvanced}
             onClick={() => setDraft((p) => ({ ...p, showAdvanced: !p.showAdvanced }))}
           >
             <Icon name={draft.showAdvanced ? 'up' : 'down'} />
-            <span>高级选项</span>
-            <span className="d mono" style={{ fontSize: 11.5 }}>
-              配置简介 · 流式 · 计价默认 · 全局 Headers / requestOptions
+            <span>模型组高级选项</span>
+            <span className="model-form-hint">
+              简介、流式输出、计价和请求参数
             </span>
           </button>
 
           {draft.showAdvanced && (
-            <div className="adv-box" style={{ marginTop: 8 }}>
+            <div className="adv-box">
               <div className="ffield">
-                <label>配置简介 (description)</label>
+                <label>配置简介</label>
                 <input
                   className="finput"
                   value={draft.description}
@@ -586,7 +546,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
               <div className="fgrid-2">
                 <div className="ffield">
-                  <label>全局流式开关 (stream)</label>
+                  <label>流式输出 (stream)</label>
                   <DropdownSelect
                     value={draft.stream}
                     options={[
@@ -598,7 +558,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
                   />
                 </div>
                 <div className="ffield">
-                  <label>全局思考字段名 (thinkingField)</label>
+                  <label>思考字段名 (thinkingField)</label>
                   <input
                     className="finput mono"
                     value={draft.thinkingField}
@@ -649,7 +609,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
 
               <div className="fgrid-2">
                 <div className="ffield">
-                  <label>全局 Headers (JSON)</label>
+                  <label>请求头 (JSON)</label>
                   <textarea
                     className="ftextarea mono"
                     rows={2}
@@ -676,18 +636,18 @@ export function ProfileFormView(props: ProfileFormViewProps) {
       </div>
 
       <div className="model-form-foot">
-        <span className="d mono" style={{ fontSize: 11.5 }}>
-          将写入{draft.scope === 'global' ? '全局' : '项目'}模型目录 /
-          {draft.id.trim() || slugifyId(draft.name) || '<id>'}.json
+        {formError && <div className="form-err" role="alert">{formError}</div>}
+        <span className="model-form-hint">
+          {draft.scope === 'global' ? '全局' : '项目'} / {draft.id.trim() || slugifyId(draft.name) || '<id>'}.json
         </span>
-        <div style={{ display: 'flex', gap: 8 }}>
+        <div className="model-save-actions">
           <button
             type="button"
             className="play-btn"
             disabled={busy}
             onClick={() => onSave(false)}
           >
-            {busy ? '处理中…' : '仅保存'}
+            仅保存
           </button>
           <button
             type="button"
@@ -695,7 +655,7 @@ export function ProfileFormView(props: ProfileFormViewProps) {
             disabled={busy}
             onClick={() => onSave(true)}
           >
-            {busy ? '保存中…' : '保存并启用'}
+            {busy && !fetchingModels ? '保存中…' : '保存并启用'}
           </button>
         </div>
       </div>

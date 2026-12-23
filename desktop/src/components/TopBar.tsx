@@ -236,6 +236,7 @@ export function TopBar({
           onClick={onTogglePanel}
           title="展开/收起右侧产物预览 (Ctrl+J)"
           aria-label="产物"
+          aria-controls={panelOpen ? 'work' : undefined}
           aria-expanded={panelOpen}
         >
           <Icon name="pane" />

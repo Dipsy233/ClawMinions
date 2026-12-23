@@ -27,7 +27,6 @@
 .tab,
 .sr-action,
 .sr-new-btn,
-.theme-opt,
 .rail-list .li,
 .rail-foot button,
 .ws-run-row,
@@ -98,7 +97,7 @@
   transform: scale(0.97);
 }
 
-:is(.rail-list .li, .choice, .standby-tile, .theme-opt):active:not(:disabled) {
+:is(.rail-list .li, .choice, .standby-tile):active:not(:disabled) {
   transform: scale(0.988);
 }
 
@@ -206,13 +205,6 @@ body.resizing * {
   }
 }
 
-@keyframes popRight {
-  from {
-    opacity: 0;
-    transform: translateX(-6px) scale(0.96);
-  }
-}
-
 @keyframes popUp {
   from {
     opacity: 0;
@@ -303,11 +295,6 @@ body.resizing * {
 
 .app-shell.with-panel #work {
   animation: drawerIn 180ms var(--ease-out);
-}
-
-.dock-pop {
-  transform-origin: left bottom;
-  animation: popRight 140ms var(--ease-out);
 }
 
 .cmd-popup,

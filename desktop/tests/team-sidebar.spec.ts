@@ -3,6 +3,9 @@ import { activateMockRun, calls, emitFrame, mockBridge } from './mockBridge';
 
 test('demo tree branches down without pushing the feed; profiles switch and open the correct chat', async ({ page }) => {
   await page.goto('/');
+  const rail = page.locator('.left-rail');
+  await expect(rail.locator('.ledger-link')).toBeVisible();
+  await expect(rail).not.toContainText(/文件变更|Changed Files/);
   const feed = page.locator('#feed');
   const before = await feed.boundingBox();
   await page.getByTitle('团队概览', { exact: true }).click();
@@ -34,6 +37,41 @@ test('demo tree branches down without pushing the feed; profiles switch and open
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
+});
+
+test('a small team pans from the canvas and cards without opening profiles by mistake', async ({ page }) => {
+  await page.goto('/');
+  await page.getByTitle('团队概览', { exact: true }).click();
+  const tree = page.getByRole('region', { name: '团队成员树' });
+  const card = tree.getByRole('button', { name: /theme/ });
+  // Wait out the sheet animation without hover() scrolling the card into view.
+  await page.getByRole('dialog', { name: '团队概览' }).evaluate(async (sheet) => {
+    await Promise.all(sheet.getAnimations().map((animation) => animation.finished));
+  });
+  const position = () => tree.evaluate((el) => ({ x: el.scrollLeft, y: el.scrollTop }));
+  const initial = await position();
+  const center = await tree.evaluate((el) => ({ x: (el.scrollWidth - el.clientWidth) / 2, y: (el.scrollHeight - el.clientHeight) / 2 }));
+  expect(Math.abs(initial.x - center.x)).toBeLessThan(2);
+  expect(Math.abs(initial.y - center.y)).toBeLessThan(2);
+  const rect = (await card.boundingBox())!;
+  await page.mouse.move(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + rect.width / 2 - 32, rect.y + rect.height / 2 - 26, { steps: 4 });
+  await page.mouse.up();
+  await expect(tree).toBeVisible();
+  const moved = await position();
+  expect(moved.x).toBeGreaterThan(initial.x + 20);
+  expect(moved.y).toBeGreaterThan(initial.y + 15);
+
+  const area = (await tree.boundingBox())!;
+  await page.mouse.move(area.x + 24, area.y + 24);
+  await page.mouse.down();
+  await page.mouse.move(area.x + 68, area.y + 63, { steps: 4 });
+  await page.mouse.up();
+  expect((await position()).x).toBeLessThan(moved.x);
+  expect((await position()).y).toBeLessThan(moved.y);
+  await card.press('Enter');
+  await expect(page.getByRole('dialog', { name: '成员资料' })).toContainText('在 tokens.css 定义亮/暗主题变量');
 });
 
 test('live profiles resolve original prompts lazily, preserve newlines and show grant boundaries', async ({ page }) => {

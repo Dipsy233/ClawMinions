@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
+import { Icon } from './Icons';
 import type { SettingsScopeId } from '../types/bridge';
 
 export const DEFAULT_SETTINGS_SCOPE: SettingsScopeId = 'global';
@@ -14,24 +15,30 @@ export function SettingsScope({ scope, onChange, globalFile, projectFile, overri
   children?: ReactNode;
   detail?: ReactNode;
 }) {
+  const [showPath, setShowPath] = useState(false);
   const projectAvailable = Boolean(projectFile && projectFile !== globalFile);
   const target = scope === 'project' ? projectFile : globalFile;
   return (
     <section className="settings-scope" aria-label="设置作用域">
       <div className="scope-controls" role="group" aria-label="保存位置">
-        <strong>保存位置</strong>
-        {(['project', 'global'] as const).map(key => (
-          <button type="button" className={`play-btn ${scope === key ? 'active' : ''}`} key={key}
-            aria-pressed={scope === key} disabled={busy || (key === 'project' ? !projectAvailable : !globalFile)}
-            onClick={() => { if (scope !== key) onChange(key); }}>
-            {key === 'project' ? '当前项目' : '全局默认'}
-          </button>
-        ))}
+        <div className="settings-choices">
+          {(['project', 'global'] as const).map(key => (
+            <button type="button" key={key}
+              aria-pressed={scope === key} disabled={busy || (key === 'project' ? !projectAvailable : !globalFile)}
+              onClick={() => { if (scope !== key) onChange(key); }}>
+              {key === 'project' ? '当前项目' : '全局默认'}
+            </button>
+          ))}
+        </div>
         <span className="grow" />{children}
       </div>
-      <code className="scope-target" title={target}>{target ?? '位置不可用'}</code>
-      <div className="scope-source">生效来源：{detail ?? (!projectAvailable ? '全局默认' : overridden
-        ? '项目覆盖优先，其他选项继承全局' : '当前项目继承全局')}</div>
+      <button type="button" className="scope-source" aria-expanded={showPath} title="查看保存位置"
+        onClick={() => setShowPath(show => !show)}>
+        {detail ?? (!projectAvailable ? '适用于所有项目' : overridden
+          ? '项目设置优先，其他选项继承全局' : '当前项目继承全局')}
+        <Icon name={showPath ? 'down' : 'right'} />
+      </button>
+      <code className="scope-target" hidden={!showPath}>{target ?? '位置不可用'}</code>
     </section>
   );
 }

@@ -384,10 +384,7 @@ export function PluginConfigForm({
 
       {groups.map((grp) => (
         <div key={grp.group} className="ext-cfg-group">
-          <div className="ext-cfg-group-head">
-            <strong>{grp.group}</strong>
-            <span className="ext-count">{grp.fields.length} 项</span>
-          </div>
+          {(groups.length > 1 || grp.fields.some(field => field.group?.trim())) && <strong>{grp.group}</strong>}
           <div className="ext-fields-grid">
             {grp.fields.map((field) => {
               const errMsg = fieldErrors[field.key];
@@ -404,7 +401,6 @@ export function PluginConfigForm({
                     <label htmlFor={`plugin-cfg-${pluginId}-${field.key}`}>
                       {field.label}
                       {field.required && <span className="ext-req">*</span>}
-                      {field.secret && <span className="tagv" style={{ marginLeft: 6 }}>secret</span>}
                     </label>
                     {scope === 'project' && overridden ? (
                       <button type="button" className="scope-field" disabled={busy}
@@ -415,9 +411,9 @@ export function PluginConfigForm({
                           setFieldErrors({});
                           setSubmitError('');
                         }}>改为继承全局</button>
-                    ) : <span className="ext-field-meta mono">
-                      {scope === 'project' ? '继承全局' : Object.hasOwn(config.project, field.key) ? '项目覆盖' : overridden ? '已配置' : '默认'}
-                    </span>}
+                    ) : (scope === 'project' || (!sameConfigFile && Object.hasOwn(config.project, field.key))) && (
+                      <span className="ext-field-meta">{scope === 'project' ? '继承全局' : '项目覆盖'}</span>
+                    )}
                   </div>
                   {renderFieldInput(field)}
                   {field.description && <div className="ext-field-desc">{field.description}</div>}
