@@ -8,28 +8,21 @@ test('headless prints each new envelope in order, independent of completion, pau
   t.mock.method(process.stderr, 'write', (s: string) => { stderr += s; return true; });
   for (const status of ['completed', 'waiting', 'stopped']) {
     stdout = ''; stderr = '';
-    const old = [{ id: '1', content: 'historical' }];
-    let messages = old;
-    const session = {
-      runtime: {
-        getUserMessages: () => messages,
-        list: () => [],
-        continueRun: async () => {
-          const sent = [
-            { id: '2', content: 'repeat' },
-            { id: '3', content: 'repeat', attachments: [{ uri: 'result.png' }] },
-            { id: '4', content: 'last' },
-          ];
-          messages = status === 'completed' ? sent : [...old, ...sent];
-          return { status, output: 'last', reason: 'turn-limit', question: 'Which branch?' };
-        },
-      },
-      telemetry: { finish: async () => ({ usage: { totalTokens: 0 }, estimatedCost: null, elapsedMs: 2 }) },
-      stateDirectory: 'run-dir', runLogPath: 'run.log',
-    };
+    const messages = [
+      { id: '2', content: 'repeat' },
+      { id: '3', content: 'repeat', attachments: [{ uri: 'result.png' }] },
+      { id: '4', content: 'last' },
+    ];
     const code = await runHeadlessCli({
-      goal: 'next', isInteractive: false, verbose: false, hydratedState: { status: 'completed' },
-      initRunSession: async () => session, resources: { activeLimitsConfig: {} },
+      goal: 'next', isInteractive: false,
+      run: {
+        status: 'completed', stop: () => {},
+        submit: async () => ({ completion: Promise.resolve({ status, output: 'last', reason: 'turn-limit', question: 'Which branch?', messages }) }),
+        summary: () => ({
+          summary: { usage: { totalTokens: 0 }, estimatedCost: null, elapsedMs: 2 },
+          stateDirectory: 'run-dir', logPath: 'run.log', minionsCount: 0,
+        }),
+      },
     } as unknown as RunHeadlessOptions);
     assert.equal(code, status === 'completed' ? 0 : 2);
     const beforeSummary = stdout.split('Summary:')[0]!.trim().split(/\n+/);

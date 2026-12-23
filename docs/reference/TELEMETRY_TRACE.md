@@ -1,6 +1,6 @@
 # 事件流、账本与轨迹诊断参考
 
-实现：[`src/adapters/telemetry/index.ts`](../../src/adapters/telemetry/index.ts)、[`src/cli/trace.ts`](../../src/cli/trace.ts)。
+实现：[`src/adapters/telemetry/index.ts`](../../src/adapters/telemetry/index.ts)、[`src/backend/trace.ts`](../../src/backend/trace.ts)。
 
 ---
 

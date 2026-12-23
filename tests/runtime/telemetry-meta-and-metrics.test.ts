@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { FileTelemetry, type RunMetaFile } from '../../src/adapters/telemetry/index.js';
-import { analyzeRun } from '../../src/cli/trace.js';
+import { analyzeRun } from '../../src/backend/index.js';
 import { formatAcceptanceGate } from '../../src/runners/llm-loop/prompt.js';
 
 test('FileTelemetry writes compact state.json, atomic meta.json, and flushes buffered JSONL events cleanly', async t => {

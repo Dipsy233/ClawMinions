@@ -3,7 +3,6 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseEnv } from 'node:util';
 import type { ModelConfig } from '../core/types/index.js';
-import type { ClawPlugin, CliTuiHost } from '../host/index.js';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
 export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. First get a brief overview of the goal and workspace structure—do not read all project details yourself. Then either handle simple work directly, or design and launch a team to do it.
@@ -12,17 +11,6 @@ When you organize a team, build a team that can run and contact "user" on its ow
 
 Limit changes to the requested scope. If essential information is missing, ask \`"user"\` via \`send\`. On follow-ups, reuse or adjust existing teammates via \`configure\` and \`send\`. Ordinary assistant text is private to your history; only \`send\` delivers a message, and only explicit \`sleep\` signals normal completion of the current wake. Never treat prose as a message, wait receipt, or delivery evidence.
 `;
-
-export interface MainOptions {
-  /** Optional interactive TUI presentation host used when interactive TTY and !--plain && !--verbose. */
-  tui?: CliTuiHost;
-  /** Optional programmatic plugins applied alongside discovered plugins, config.plugins, and --plugin flags. */
-  plugins?: ClawPlugin[];
-  /** Optional TTY override for programmatic hosts or automated bridge tests (defaults to stdin.isTTY && stdout.isTTY). */
-  isTTY?: boolean;
-  /** Defer MCP server connections to the background in interactive directory mode so startup emits ready immediately. */
-  deferMcp?: boolean;
-}
 
 /** Load local .env if present without overriding variables already set in targetEnv. */
 export async function loadDotEnvFile(envPath = resolve('.env'), targetEnv: NodeJS.ProcessEnv = process.env): Promise<void> {

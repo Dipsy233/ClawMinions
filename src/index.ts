@@ -210,12 +210,11 @@ export {
   analyzeRun,
   buildModelHints,
   loadDotEnvFile,
-  main,
   renderTraceHtml,
   renderTraceText,
   resolveRunDirectory,
-  type MainOptions,
-} from './cli/index.js';
+} from './backend/index.js';
+export { main, type MainOptions } from './cli/index.js';
 export {
   APP_VERSION,
   GITHUB_LATEST_RELEASE_API,

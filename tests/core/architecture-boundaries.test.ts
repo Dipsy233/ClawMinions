@@ -64,6 +64,11 @@ function violation(file: string, specifier: string): string | undefined {
   if (from.startsWith('core/') && !to?.startsWith('core/')) return 'core may depend only on core';
   if (from === 'shared/view' && to !== from) return 'shared/view must be self-contained';
   if (from === 'shared/ui-copy' && to !== from && to !== 'shared/view') return 'ui-copy may depend only on view';
+  if ((from === 'backend' || from === 'debug') && (to === 'cli' || to === 'tui' || to === 'root')) {
+    return 'Backend and debug must not depend on CLI/TUI or the aggregate SDK';
+  }
+  if (from === 'backend' && to === 'debug') return 'Debug is a client of the backend';
+  if (from === 'debug' && /^(node:)?child_process$/.test(specifier)) return 'Debug must run in process';
   const webClient = from === 'desktop/src' || from === 'mobile/src';
   const browser = webClient || from === 'shared/web';
   if (browser && isBuiltin(specifier)) return 'Web code cannot depend on Node builtins';
@@ -110,7 +115,12 @@ test('boundary checks distinguish actual dependencies from quoted imports and re
   const edges = imports(file, source);
   assert.deepEqual(edges.map(edge => edge.line), [3, 4, 5, 6]);
   assert.deepEqual(edges.filter(edge => violation(file, edge.specifier)).map(edge => edge.line), [4, 5, 6]);
-  assert.ok(violation('src/index.ts', './cli/trace.js'));
+  assert.ok(violation('src/index.ts', './backend/trace.js'));
+  assert.ok(violation('src/backend/index.ts', '../tui/index.js'));
+  assert.ok(violation('src/backend/index.ts', '../debug/index.js'));
+  assert.ok(violation('src/debug/index.ts', '../cli/index.js'));
+  assert.ok(violation('src/debug/index.ts', 'node:child_process'));
+  assert.equal(violation('src/debug/index.ts', '../backend/index.js'), undefined);
   assert.ok(violation('src/core/runtime/index.ts', 'node:fs'));
   assert.ok(violation('src/shared/view/index.ts', '@claw-web/lib/format'));
   assert.ok(violation(file, 'node:path'));

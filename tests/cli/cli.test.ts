@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, writeFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rm, access } from 'node:fs/promises';
+import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -12,98 +13,34 @@ before(() => {
   execFileSync(process.execPath, ['scripts/build/copy-assets.mjs'], { cwd: process.cwd() });
 });
 
-test('built CLI uses real local HTTP adapter through file tool and final delivery with transparent per-run ledger', { timeout: 30000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'claw-cli-')); t.after(() => rm(dir, { recursive: true, force: true }));
-  const requests: any[] = [];
-  const server = createServer(async (req, res) => {
-    let raw = ''; for await (const chunk of req) raw += chunk;
-    const request = JSON.parse(raw); requests.push(request);
-    // First request of a run writes; the request after the tool result delivers.
-    const write = request.messages.at(-1).role !== 'tool';
-    const toolName = write ? 'write' : 'send';
-    const tool = request.tools.find((candidate: any) => candidate.function.name === toolName);
-    if (!tool) { res.statusCode = 400; res.end(JSON.stringify({ error: `Fixture could not identify tool ${toolName}` })); return; }
-    const args = write ? { path: 'delivery.txt', content: 'offline HTTP artifact' } : { to: 'user', content: 'Offline CLI delivered.' };
-    const toolCalls = [{ id: `e2e-${requests.length}`, type: 'function', function: { name: tool.function.name, arguments: JSON.stringify(args) } }];
-    if (!write) toolCalls.push({ id: `sleep-${requests.length}`, type: 'function', function: { name: 'sleep', arguments: '{}' } });
-    res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: null, tool_calls: toolCalls } }], usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } }));
+test('built CLI formats delivery, summary, resume --log and trace reports', { timeout: 30000 }, async t => {
+  const { workspace: dir, configPath: config } = await chatEndpoint(t, (res, n) => {
+    reply(res, tool(`send-${n}`, 'send', { to: 'user', content: `Offline CLI delivered ${n}.` }), tool(`sleep-${n}`, 'sleep'));
   });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => { server.closeAllConnections(); server.close(); });
-  const address = server.address(); assert.ok(address && typeof address !== 'string');
-  const config = join(dir, 'fixture-config.json');
-  await writeFile(config, JSON.stringify({ defaultModel: 'arbitrary-alias', models: { 'arbitrary-alias': { model: 'provider-fixture', baseUrl: `http://127.0.0.1:${address.port}/v1` } }, snapshot: 'noop' }));
-  const runCli = async (): Promise<{ code: number; stdout: string; stderr: string }> => {
-    const child = spawn(process.execPath, [resolve('dist/cli/index.js'), '--config', config, '--workspace', dir, 'Create an artifact and deliver'], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = ''; child.stdout.on('data', data => stdout += data); child.stderr.on('data', data => stderr += data);
+  const runSub = async (args: string[]) => {
+    const child = spawn(process.execPath, [resolve('dist/cli/index.js'), ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '';
+    child.stdout.on('data', chunk => stdout += chunk);
+    child.stderr.on('data', chunk => stderr += chunk);
     t.after(() => { if (child.exitCode === null) child.kill(); });
-    const [code] = await once(child, 'exit');
+    const [code] = await once(child, 'close');
     return { code, stdout, stderr };
   };
-  const first = await runCli();
-  const firstLatest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
-  const { code, stdout, stderr } = await runCli();
-  assert.equal(first.code, 0, `stdout=${first.stdout}\nstderr=${first.stderr}`);
+  const { code, stdout, stderr } = await runSub(['--config', config, '--workspace', dir, 'Deliver']);
   assert.equal(code, 0, `stdout=${stdout}\nstderr=${stderr}`);
-  assert.match(stdout, /Offline CLI delivered/);
+  assert.match(stdout, /Offline CLI delivered 1/);
   assert.match(stdout, /Summary: completed \|/);
   assert.match(stdout, /Log: .*run\.log/);
-  assert.doesNotMatch(stdout, /"toolDescriptionCharacters"/, 'CLI should write full ledger to summary.json rather than dumping JSON to stdout');
+  assert.doesNotMatch(stdout, /"toolDescriptionCharacters"/, 'CLI should not dump the ledger to stdout');
   assert.equal(stderr, '');
-  assert.equal(await readFile(join(dir, 'delivery.txt'), 'utf8'), 'offline HTTP artifact');
-  assert.equal(requests.length, 4); assert.ok(requests.every(r => r.model === 'provider-fixture'));
-  assert.ok(requests[1].messages.some((message: any) => message.role === 'tool' && message.tool_call_id === 'e2e-1'));
-  assert.deepEqual((await readdir(join(dir, '.clawminions', 'runs'))).sort(), [firstLatest.runId, JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8')).runId].sort());
-  const latest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
-  assert.match(latest.runId, /^\d{4}-/); assert.equal(latest.directory, join(dir, '.clawminions', 'runs', latest.runId));
-  const runLog = await readFile(join(latest.directory, 'run.log'), 'utf8');
-  assert.match(runLog, /\[model\.complete\] minion-0/);
-  assert.match(runLog, /\[tool\.complete\] minion-0 write/);
-  assert.match(runLog, /\[user\.message\] minion-0 Offline CLI delivered\./);
-  assert.match(runLog, /\[runtime\.complete\]$/m);
-  const state = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
-  const summary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
-  assert.equal(state.status, 'completed'); assert.equal(state.minions.length, 1); assert.equal(state.runId, latest.runId);
-  assert.equal(summary.completed, true); assert.equal(summary.usage.totalTokens, 26); assert.equal(summary.toolCalls, 3);
-  assert.equal(summary.byModel['arbitrary-alias'].totalTokens, 26);
-  assert.equal(summary.modelRequests, 2); assert.equal(summary.requestsByMinion['minion-0'], 2); assert.ok(summary.requestBytes > 0);
-  // noop snapshot mode offers no snapshot tools: 6 workspace + 9 org capabilities per request.
-  assert.equal(requests[0].tools.length, 15);
-  const events = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
-  assert.ok(events.some((event: any) => event.type === 'runtime.complete'));
-  assert.ok(events.every((event: any) => event.runId === latest.runId));
 
-  // CLI resume continues a completed run with a follow-up instruction and preserves prior history.
-  const runSub = async (cliArgs: string[]): Promise<{ code: number; stdout: string; stderr: string }> => {
-    const child = spawn(process.execPath, [resolve('dist/cli/index.js'), ...cliArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', err = ''; child.stdout.on('data', d => out += d); child.stderr.on('data', d => err += d);
-    t.after(() => { if (child.exitCode === null) child.kill(); });
-    const [exitCode] = await once(child, 'exit');
-    return { code: exitCode, stdout: out, stderr: err };
-  };
   const customLog = join(dir, 'logs', 'custom.log');
   const resumed = await runSub(['resume', 'latest', '--config', config, '--workspace', dir, '--log', customLog, 'Refine the artifact']);
   assert.equal(resumed.code, 0, `stdout=${resumed.stdout}\nstderr=${resumed.stderr}`);
-  assert.match(resumed.stdout, /Offline CLI delivered/);
+  assert.match(resumed.stdout, /Offline CLI delivered 2/);
+  assert.doesNotMatch(resumed.stdout, /Offline CLI delivered 1/);
   assert.equal(resumed.stderr, '');
   assert.match(await readFile(customLog, 'utf8'), /\[runtime\.complete\]$/m);
-  const resumedReq = requests.at(-2);
-  assert.ok(resumedReq.messages.some((m: any) => /Create an artifact and deliver/.test(m.content ?? '')), 'resumed run must keep prior history');
-  assert.ok(resumedReq.messages.some((m: any) => /Refine the artifact/.test(m.content ?? '')), 'resumed run must deliver follow-up instruction');
-  // Resume continues the same logical run directory instead of spawning another timestamped folder.
-  assert.deepEqual((await readdir(join(dir, '.clawminions', 'runs'))).sort(), [firstLatest.runId, latest.runId].sort());
-  const latestAfterResume = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
-  assert.equal(latestAfterResume.runId, latest.runId);
-  assert.equal(latestAfterResume.directory, latest.directory);
-  const resumedState = JSON.parse(await readFile(join(latest.directory, 'state.json'), 'utf8'));
-  const resumedSummary = JSON.parse(await readFile(join(latest.directory, 'summary.json'), 'utf8'));
-  assert.equal(resumedState.runId, latest.runId);
-  assert.equal(resumedSummary.runId, latest.runId);
-  assert.equal(resumedSummary.modelRequests, 4, 'resumed ledger accumulates prior model requests');
-  assert.equal(resumedSummary.usage.totalTokens, 52, 'resumed ledger accumulates prior usage');
-  const resumedEvents = (await readFile(join(latest.directory, 'events.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
-  assert.ok(resumedEvents.length > events.length, 'resumed events append to the same events.jsonl');
-  assert.ok(resumedEvents.every((event: any) => event.runId === latest.runId));
 
   // CLI trace outputs terminal swimlane report and generates self-contained HTML.
   const htmlOut = join(dir, 'trace.html');

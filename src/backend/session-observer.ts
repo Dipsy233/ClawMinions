@@ -1,5 +1,4 @@
 import { appendFileSync } from 'node:fs';
-import { stderr } from 'node:process';
 import type { RuntimeEvent } from '../core/types/index.js';
 import { formatEventLine } from './event-log.js';
 
@@ -16,7 +15,7 @@ export interface SessionObserverOptions<T extends ObservableSession> {
   runId?: string;
   sessionLogPath: string;
   logPathOverride?: string;
-  verbose: boolean;
+  onLogLine?(body: string): void;
   pluginEventListeners?: Iterable<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>;
   emitPluginEvent?(event: RuntimeEvent & { runId?: string; seq?: number }): void;
   emitUiEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void;
@@ -24,11 +23,11 @@ export interface SessionObserverOptions<T extends ObservableSession> {
   isActiveSession(session: T): boolean;
   notifyActiveRuns(): void;
 }
-/** Per-session telemetry observer: plugins, event buffer, UI focus routing, run.log, and verbose mirror. */
+/** Per-session telemetry observer: plugins, event buffer, UI focus routing, run.log, and optional log mirror. */
 export function createSessionObserver<T extends ObservableSession>(
   options: SessionObserverOptions<T>,
 ): (event: RuntimeEvent & { runId?: string; seq?: number }) => void {
-  const { sessionRef, runId, sessionLogPath, logPathOverride, verbose, pluginEventListeners, emitPluginEvent, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
+  const { sessionRef, runId, sessionLogPath, logPathOverride, onLogLine, pluginEventListeners, emitPluginEvent, emitUiEvent, emitAnyRunEvent, isActiveSession, notifyActiveRuns } = options;
   return (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
     const session = sessionRef.current;
     const effectiveRunId = event.runId ?? session?.runId ?? runId;
@@ -79,6 +78,6 @@ export function createSessionObserver<T extends ObservableSession>(
     const stamped = `${stampedEvent.timestamp ?? new Date().toISOString()} ${body}`;
     if (sessionLogPath) appendFileSync(sessionLogPath, stamped, 'utf8');
     if (logPathOverride && logPathOverride !== sessionLogPath) appendFileSync(logPathOverride, stamped, 'utf8');
-    if (verbose) stderr.write(body);
+    onLogLine?.(body);
   };
 }

@@ -27,15 +27,16 @@
 | [`src/capabilities/skills/index.ts`](../src/capabilities/skills/index.ts) | `discoverSkills`, `createSkillCapability` | `SKILL.md` 扫描、按需 `skill` 工具与 `/skill:<name>` 展开 |
 | [`src/host/index.ts`](../src/host/index.ts) | `PluginRegistry`, `CliRuntimeBridge`, `CliTuiHost`, `createPluginScaffold` 等 | 扩展宿主 barrel；拆分 `host/plugin-types.ts`（插件契约）、`host/types.ts`（宿主接口）、`host/plugins.ts`（归属追踪/事务回滚/UI 槽位/隔离派发）、`host/plugin-config.ts`（双层 Schema 校验与持久化）、`host/plugin-scaffold.ts`（脚手架生成） |
 | [`src/config/`](../src/config/index.ts) | `loadConfig`, `loadClawEnvironment`, `listRecentRuns`, `exportRunArchive`, `importRunArchive` 等 | 配置域模块：`types`/`schema` 校验、`paths`、`limits`、`profiles`、`scaffold`、`settings`、`agents-md`、`extensions`（插件/MCP 发现）、`environment`、`runs-index`、`run-archive`、`workspace-state` |
-| [`src/cli/trace.ts`](../src/cli/trace.ts) | `analyzeRun`, `renderTraceText`, `renderTraceHtml` | `analyzeRun` 指标分析；`trace-types.ts` 报告类型、`trace-render.ts` 文本/HTML 渲染 |
-| [`src/cli/index.ts`](../src/cli/index.ts) | `main`, `DEFAULT_PRIME_PROMPT` | 极薄 CLI 入口与组合根（`run`/`resume`/`watch`/`trace`/`update`/待命）；内聚子模块：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（交互式 `CliRuntimeBridge`）、`headless-runner.ts`（`--plain`/`--verbose` 非交互执行）、`session-manager.ts`/`session-factory.ts`/`session-observer.ts`/`session-types.ts`（多会话生命周期）、`args.ts`/`prompt.ts`/`help.ts`/`event-log.ts`/`summary.ts`/`profiles-view.ts`/`resource-status.ts`/`resume.ts`/`update.ts` |
+| [`src/backend/index.ts`](../src/backend/index.ts) | `openBackend`, `DEFAULT_PRIME_PROMPT`, `analyzeRun` 等 | 共享后端：`resource-coordinator.ts`（插件/MCP/技能/配置与热重载）、`runtime-bridge.ts`（`CliRuntimeBridge`）、`session-*.ts`（多会话生命周期）、`prompt.ts`、`event-log.ts`、`profiles-view.ts`、`resource-status.ts`、`resume.ts` 与 `trace*.ts`（轨迹分析与报告） |
+| [`src/cli/index.ts`](../src/cli/index.ts) | `main` | CLI 入口（`run`/`resume`/`watch`/`trace`/`update`/待命）、参数与终端交互；`headless-runner.ts` 负责非交互执行与展示 |
+| [`src/debug/index.ts`](../src/debug/index.ts) | `openDebugSession` | [后端黑盒调试](reference/TESTING.md#debug)：进程内启动、续跑与事件观察，不经 CLI |
 | [`src/prompts/prime.txt`](../src/prompts/prime.txt) | 初始编排提示词 | 极简领域中性的 `orchestrator` 启动指引 |
 | [`src/shared/`](../src/shared/view/index.ts) | `parseJsonc`, `workspace*Dir`, `resolveLatestRunDir`, `APP_VERSION`, `RunView`, `reduce`, `Store` | 跨模块公共工具、前端无关视图 `view/`、展示词包 `ui-copy/` 与 Web 组件 `web/`；见 [SHARED.md](reference/SHARED.md) |
 | [`src/tui/`](../src/tui/index.ts) | `launchCliTui`, `watchRunTui`, `createTuiPlugin` | `inline` / `dashboard` 终端前端、皮肤、多语言文案包与数据源 |
 
 配套工程目录：
-- `tests/`：按 `src/` 分层组织（含 `core/`、`capabilities/`、`runtime/`、`runners/`、`frontend/`、`cli/`、`config/`），覆盖清单见 [TESTING.md](reference/TESTING.md)。
-- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`、`test.mjs`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
+- `tests/`：按 `src/` 分层组织（含 `core/`、`capabilities/`、`runtime/`、`runners/`、`frontend/`、`cli/`、`debug/`、`config/`），覆盖清单见 [TESTING.md](reference/TESTING.md)。
+- `scripts/`：按用途分组 —— `build/`（`copy-assets.mjs`、`build-bundle.mjs`）、`package/`（`pack.mjs` 统一入口、`dist.mjs`、`build-release.mjs`、`set-version.mjs`、`build.ps1`）、`install/`（`install.ps1`/`install.sh`）、`dev/`（`bench-scale.mjs`、`test.mjs`、`debug.ts`）。统一入口：`npm run pack -- --target=cli|release|desktop|all`。
 - `desktop/`：独立 **Tauri v2 + React 19** 桌面端（通过 [`desktop/bridge/server.mjs`](../desktop/bridge/server.mjs) NDJSON 桥接 `CliTuiHost`）；代码结构见 [DESKTOP.md](reference/DESKTOP.md)，使用与打包见 [desktop/README.md](../desktop/README.md)。
 - `mobile/`：独立 **Capacitor 7 + React 19** 局域网移动端（对接桌面端 LAN 网关）；结构与构建见 [mobile/README.md](../mobile/README.md)。
 - `experiments/`：离线确定性机制验证 [`offline-demo.ts`](../experiments/offline-demo.ts)（`npm run demo`）。
@@ -44,9 +45,9 @@
 
 ## 2. 端到端运行链路
 
-1. **CLI 解析与环境装配**（`src/cli/index.ts`）：解析 `run`/`resume`/`watch`/`trace`；先将旧 `<workspace>/.claw` 运行数据一次性无损迁移至 `.clawminions/`。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
+1. **入口与共享后端**：CLI 解析参数后在 `run`/`resume` 调用 `openBackend`；Debug 直接调用它，跳过 CLI、TTY 与展示层。后端先将旧 `<workspace>/.claw` 运行数据一次性无损迁移至 `.clawminions/`。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
 2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.clawminions/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
-3. **宿主挂载与启动**：TTY 且无 `--plain`/`--verbose` 时构建 `CliRuntimeBridge` 并挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）；以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
+3. **宿主挂载与启动**：共享后端构建 `CliRuntimeBridge`。CLI 在 TTY 且无 `--plain`/`--verbose` 时挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）。无论从哪个入口提交，后端均以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
 4. **邮箱调度与工具循环**（`Runtime` + `LlmRunner`）：同一成员绝不重入，工具批次结束后、下一模型请求前收取新消息。普通文本留在成员自身历史，显式 `sleep` 才正常结束本轮。`LlmRunner` 保持 `messages[0]` 静态前缀保活云端 KV 缓存，尾部按需注入增量状态，流式发出 `ephemeral` `model.start`/`model.delta`，连续只读工具并发执行，写/组织工具作为顺序屏障。
 5. **协作与自然收敛**：成员通过 `spawn`/`spawn_team` 动态组队、`writablePaths` 隔离写域、`WorkspaceTracker` CAS 防踩踏、`wait`/`waitFor` 等待目标正常结束本轮。用 `send` 显式向成员或 `"user"` 发送内容，发送不代表完成。调度器独立判断运行是否[自然收敛](reference/CORE.md)，不从最后一条消息推断交付人。后续追问由 `continueRun` 默认投递给根成员，也可指定 `targetId` 或 `targetIds`。
 

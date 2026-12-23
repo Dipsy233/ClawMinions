@@ -37,6 +37,10 @@
       "types": "./dist/cli/index.d.ts",
       "default": "./dist/cli/index.js"
     },
+    "./debug": {
+      "types": "./dist/debug/index.d.ts",
+      "default": "./dist/debug/index.js"
+    },
     "./tui": {
       "types": "./dist/tui/index.d.ts",
       "default": "./dist/tui/index.js"
@@ -67,6 +71,7 @@
     "test": "node --import tsx scripts/dev/test.mjs",
     "check": "npm run typecheck && npm test",
     "start": "tsx src/cli/index.ts",
+    "debug": "node --import tsx scripts/dev/debug.ts",
     "demo": "tsx experiments/offline-demo.ts",
     "prepublishOnly": "npm run check && npm run build"
   },

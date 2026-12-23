@@ -1,7 +1,47 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **391 项**根单测（51 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
-测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
+当前自动化测试共 **396 项**根单测（53 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
+
+---
+
+## Debug
+
+**只验证后端逻辑**：安装依赖后运行 `npm test -- tests/debug`。用临时工作区和本地 HTTP 服务给出可重复的模型响应；配置、模型适配器、`LlmRunner`、工具授权、调度、持久化与恢复均走生产实现。不需要先编译 CLI，也不用抓取终端文本。
+
+**手动调试**：准备独立工作区和[模型配置](CLI_CONFIG.md#3-配置体系与默认值)。下列命令使用配置中的真实端点，可能产生费用；工具会实际改文件或执行命令，Debug 不是沙箱。
+
+```powershell
+npm run -s debug -- --workspace ./scratch --config ./model.json "你的目标"
+npm run -s debug -- --workspace ./scratch --config ./model.json --resume latest --events "补充输入"
+```
+
+第二条恢复最近一次运行，也可用首轮返回的 `runId` 替代 `latest`。`--config` 相对进程当前目录；省略时使用全局与工作区配置，可用 `--model` 选择模型组。用 `--max-tokens` 覆盖预算（`0` 不限）。`-s` 关闭 npm 横幅；[调试脚本](../../scripts/dev/debug.ts) 向 stdout 写一行 JSON 结果，`--events` 另在结果前逐行写事件元数据（跳过 `ephemeral`，不输出原始 `data`）。退出码 `0` 表示 `completed`，`2` 表示 `waiting` 或 `stopped`，启动或参数错误返回 `1` 并写 stderr。
+
+**编写回归**：直接调用 [Debug API](../../src/debug/index.ts)，不要 `spawn` CLI、伪造 TTY 或解析 stdout。离线用例可参考[会话测试](../../tests/debug/session.test.ts)，复用[本地模型端点](../../tests/helpers/chat-endpoint.ts)。以下为构建后在项目根目录执行的 ESM 示例（仓内测试从 `../../src/debug/index.js` 导入）。
+
+```js
+import { openDebugSession } from 'clawminions/debug';
+
+const session = await openDebugSession({ workspace: './scratch', configPath: './model.json' });
+const off = session.onEvent(event => console.log(event.type));
+try {
+  const first = await session.run('你的目标');
+  console.log(first.status, first.messages, first.runDir);
+  if (first.status === 'completed') {
+    const next = await session.resume(first.runId, '补充输入');
+    console.log(next.status, next.messages);
+  }
+} finally {
+  off();
+  await session.close();
+}
+```
+
+- 同一会话串行调用 `run` / `resume`。用 `status` 判断结算；用 `messages` 断言**本轮新增**的用户收件，不把模型草稿或最后一条文本当成交付。用 `runDir` 核对[事件与累计账本](TELEMETRY_TRACE.md)。
+- 续跑时 `completed` 须提供追问，`waiting` 须回答问题，`stopped` 可不传输入直接重试。测试冷恢复时先关闭，再用相同工作区新开会话并传原 `runId`。
+- 运行中用 `send(content, target?)` 注入消息或 `stop(reason?)` 中止。`onEvent` 提供含实时流的完整事件副本，可能有敏感数据；同步回调异常会被隔离，建议收集后再断言。`close()` 可重复调用，关闭前会中止活跃轮次并等待清理。
+- 参数、退出码、`--plain` 文案、TTY 选择和 bundle 仍由 `tests/cli/` 验证。`npm run demo` 则使用确定性 Runner 验证调度机制，不测试模型协议。
 
 ---
 
@@ -35,7 +75,7 @@
 | [`tests/frontend/stall-reasons.test.ts`](../../tests/frontend/stall-reasons.test.ts) | 8 | 中断/卡死原因诊断映射与 i18n 文案输出 |
 | [`tests/frontend/throughput.test.ts`](../../tests/frontend/throughput.test.ts) | 5 | 团队错峰并发同窗、启动时长与衰减、长请求无完成尖峰、等待/停止/续跑计时、最终失败用量与回放去重、分片无关估算 |
 | [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 16 | 跨块按键、粘贴与 ESC 派发、4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
-| [`tests/core/architecture-boundaries.test.ts`](../../tests/core/architecture-boundaries.test.ts) | 2 | 静态源码扫描与 SDK、前端别名、TSX 负例：`src/core/` 零外部与跨层依赖、`src/shared/view/` 零跨层与零内置包依赖、全仓跨模块严格经由公开 `index.ts` barrel 或 `src/shared/*` 导入 |
+| [`tests/core/architecture-boundaries.test.ts`](../../tests/core/architecture-boundaries.test.ts) | 2 | 静态源码扫描与 SDK、前端别名、TSX 负例：`src/backend/` 与 `src/debug/` 不依赖 CLI/TUI，`src/core/` 零外部与跨层依赖、`src/shared/view/` 零跨层与零内置包依赖、全仓跨模块严格经由公开 `index.ts` barrel 或 `src/shared/*` 导入 |
 | [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 12 | 场景 B：wait 期间队友与用户消息仅排队，正常 sleep 后 FIFO 处理；运行阶段、收敛、发送原子性与等待拓扑保护、内部 ID 保留名与增量转授 |
 | [`tests/core/failure-control.test.ts`](../../tests/core/failure-control.test.ts) | 9 | 异常或停止后仅交还未持久化的消息、重试不绕过等待、软预算提示不重复触发回复 |
 | [`tests/core/hydrate.test.ts`](../../tests/core/hydrate.test.ts) | 9 | 重启后恢复排队重试、定向续跑隔离、部分等待进度、旧快照迁移、死信去重 |
@@ -45,7 +85,9 @@
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/core/wake-invariants.test.ts`](../../tests/core/wake-invariants.test.ts) | 11 | 场景 C/D：wake 凭证、紧接下一轮、失败挂起与恢复、下游等待、send/wait/sleep 双层授权 |
 | [`tests/config/settings.test.ts`](../../tests/config/settings.test.ts) | 1 | 设置增量合并与原子写入清理 |
-| [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 本地 HTTP 端到端、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions`、`resume` 复用运行目录并累计账本 |
+| [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 4 | 文件交付、冷恢复与账本累积，模型失败后重试与消息增量，授权委派与用户实时消息，停止与关闭资源回收 |
+| [`tests/debug/entry.test.ts`](../../tests/debug/entry.test.ts) | 1 | Debug 脚本 JSONL 事件、结果与错误出口 |
+| [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 输出、`resume`、`--log`、`trace`、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions` |
 | [`tests/cli/headless-runner.test.ts`](../../tests/cli/headless-runner.test.ts) | 1 | 非交互续跑仅输出本轮新增的用户信件，保留多条消息和停止原因 |
 | [`tests/cli/concurrency-and-cursor.test.ts`](../../tests/cli/concurrency-and-cursor.test.ts) | 3 | 插件自定义适配器经 `ConcurrencyModelAdapter` 全局限流热更新、`getRunSnapshot.lastSeq` 与 `getRunEventsSince` 零盘增量、长日志有界恢复 |
 | [`tests/cli/member-controls-bridge.test.ts`](../../tests/cli/member-controls-bridge.test.ts) | 10 | `CliRuntimeBridge` 单成员停止/重试/手动压缩与 `onlyTarget` 定向续跑、批量目标去重与拒绝无效目标、退出状态保真 |
@@ -114,8 +156,8 @@
 由一名验证者串行运行各套件。`npm test` 默认递归收集 `tests/` 中的 `*.test.ts` 和 `*.test.mjs`；指定目录或文件可定向验证，例如 `npm test -- tests/capabilities/org`。由 [测试入口](../../scripts/dev/test.mjs) 枚举文件，不依赖 Shell 展开 `**`。Node 测试的并发与超时见 [CLI 配置](CLI_CONFIG.md)；浏览器测试按可用逻辑核数的四分之一向下取整，限 1–4 个 worker，整套超时 180 秒。
 
 ```powershell
-npm run check                                           # tsc 类型检查（src/）+ 单测（含 core wait/wake、runner sleep 与 frontend event projection）
-npm run build                                           # 编译 dist/、复制提示词、打单文件 bundle
+npm run build                                           # 先构建 dist/、复制提示词、打单文件 bundle，供 CLI 和桌面桥接测试使用
+npm run check                                           # tsc 类型检查（src/）+ 单测（含 Debug 黑盒回归）
 npm run pack -- --target=cli                            # CLI 打包
 npm run demo                                            # 离线确定性机制演示（single / dynamic / recursive）
 node scripts/dev/bench-scale.mjs                        # build 后运行离线微基准（含 3000 人链式 wait、重复搜索结果的 wire 折叠与显式 sleep）

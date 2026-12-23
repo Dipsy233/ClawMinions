@@ -42,7 +42,6 @@ import {
   PluginRegistry,
   savePluginConfigLayer,
   type ClawPlugin,
-  type CliTuiHost,
   type CreatePluginScaffoldOptions,
   type CreatePluginScaffoldResult,
   type ModelProfileInfo,
@@ -64,15 +63,14 @@ export interface ResourceCoordinatorOptions {
   config: ClawConfig;
   activeLimitsConfig: ClawLimitsConfig;
   snapshotMode?: string;
-  cliPluginPaths: string[];
+  pluginPaths: string[];
   inlinePlugins: ClawPlugin[];
-  tuiOverride?: CliTuiHost;
   sessionManager: SessionManager;
 }
 
 /**
  * Owns configuration, plugins, MCP connections, skills, limits, and the global
- * `ConcurrencyModelAdapter` chain for a CLI/bridge process.
+ * `ConcurrencyModelAdapter` chain for a backend instance.
  */
 export class ResourceCoordinator {
   private plugins = new PluginRegistry();
@@ -93,9 +91,8 @@ export class ResourceCoordinator {
   private readonly workspace: string;
   private readonly explicitConfigPath?: string;
   private readonly snapshotMode?: string;
-  private readonly cliPluginPaths: string[];
+  private readonly pluginPaths: string[];
   private readonly inlinePlugins: ClawPlugin[];
-  private readonly tuiOverride?: CliTuiHost;
   private readonly sessionManager: SessionManager;
   private readonly resourceChangeListeners = new Set<(resources: ResourceStatusSummary) => void>();
   private readonly modelsChangeListeners = new Set<(models: Record<string, ModelConfig>) => void>();
@@ -109,9 +106,8 @@ export class ResourceCoordinator {
     this.config = options.config;
     this.activeLimitsConfig = options.activeLimitsConfig;
     this.snapshotMode = options.snapshotMode;
-    this.cliPluginPaths = options.cliPluginPaths;
+    this.pluginPaths = options.pluginPaths;
     this.inlinePlugins = options.inlinePlugins;
-    this.tuiOverride = options.tuiOverride;
     this.sessionManager = options.sessionManager;
     this.modelConfigs = options.config.models;
     this.currentSkills = options.discoveredEnv?.skills ?? [];
@@ -335,7 +331,7 @@ export class ResourceCoordinator {
 
     const explicitSpecs: Array<{ spec: string; source: 'config' | 'cli'; baseDir: string }> = [
       ...(this.config.plugins ?? []).map(spec => ({ spec, source: 'config' as const, baseDir: this.workspace })),
-      ...this.cliPluginPaths.map(spec => ({ spec, source: 'cli' as const, baseDir: process.cwd() })),
+      ...this.pluginPaths.map(spec => ({ spec, source: 'cli' as const, baseDir: process.cwd() })),
     ];
     for (const { spec, source, baseDir } of explicitSpecs) {
       const mod = await loadPluginModule(spec, baseDir, { cacheBust });
@@ -391,8 +387,6 @@ export class ResourceCoordinator {
         } : {}),
       });
     }
-
-    if (this.tuiOverride) registry.tuiHost = this.tuiOverride;
   }
   async notifyActiveProfileToPlugins(): Promise<void> {
     const profile = this.discoveredEnv?.activeProfile;

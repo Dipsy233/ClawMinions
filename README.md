@@ -92,10 +92,13 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # Run TypeScript typecheck + unit tests
 npm run build    # Compile dist/ and single-file bundle
+npm run check    # Run TypeScript typecheck + unit tests
+npm test -- tests/debug    # Offline black-box tests: production backend, local model endpoint
 npm run demo     # Run offline deterministic demo (no API key required; writes to .clawminions/experiments/)
 ```
+
+For [backend debugging](docs/reference/TESTING.md#debug), use `npm run -s debug -- --workspace ./scratch "Your goal"` or call `openDebugSession` in-process. Both use your configured model and real tools, without the terminal UI.
 
 ### Option D: Unified Packaging (`npm run pack`)
 

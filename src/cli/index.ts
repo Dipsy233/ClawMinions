@@ -1,41 +1,32 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stderr, stdin, stdout } from 'node:process';
-import type { AttachmentRef, JsonObject } from '../core/types/index.js';
-import {
-  flushRunsIndex,
-  getGlobalClawDir,
-  getProjectClawDir,
-  loadClawEnvironment,
-  loadConfig,
-  mergeLimitsConfigs,
-  migrateLegacyWorkspaceState,
-  type ClawConfig,
-  type ClawLimitsConfig,
-  type DiscoveredEnvironment,
-} from '../config/index.js';
-import { type CliTuiHost } from '../host/index.js';
+import type { AttachmentRef } from '../core/types/index.js';
+import type { ClawPlugin, CliTuiHost } from '../host/index.js';
+import { analyzeRun, openBackend, renderTraceHtml, renderTraceText, resolveRunDirectory } from '../backend/index.js';
 import { APP_VERSION } from '../shared/update.js';
 import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
 import { hasHelpOrVersion, parseCliArgs } from './args.js';
 import { help } from './help.js';
 import { runHeadlessCli } from './headless-runner.js';
-import { loadDotEnvFile, loadPrimeInstructions, type MainOptions } from './prompt.js';
-import { ResourceCoordinator } from './resource-coordinator.js';
-import { loadHydratedState } from './resume.js';
-import { RuntimeBridgeController } from './runtime-bridge.js';
-import { createRunSession } from './session-factory.js';
-import { SessionManager } from './session-manager.js';
-import { createSessionObserver } from './session-observer.js';
-import type { LiveSession } from './session-types.js';
-import { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory } from './trace.js';
 import { runCliUpdate } from './update.js';
 
-export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile, type MainOptions } from './prompt.js';
+export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile } from '../backend/index.js';
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory };
+
+export interface MainOptions {
+  /** Optional interactive presentation host. */
+  tui?: CliTuiHost;
+  /** Programmatic plugins applied alongside discovered and explicit plugins. */
+  plugins?: ClawPlugin[];
+  /** TTY override for programmatic presentation hosts. */
+  isTTY?: boolean;
+  /** Connect MCP in the background so interactive directory mode can emit ready immediately. */
+  deferMcp?: boolean;
+}
 
 const CLI_VERSION = APP_VERSION;
 
@@ -72,11 +63,6 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
 
   if (mode === 'update') {
     return runCliUpdate({ checkOnly, force });
-  }
-
-  // Merge legacy `<workspace>/.claw` runtime data into `<workspace>/.clawminions` on mutating CLI entries.
-  if (mode === 'run' || mode === 'resume') {
-    await migrateLegacyWorkspaceState(workspace).catch(() => {});
   }
 
   if (mode === 'watch') {
@@ -121,114 +107,38 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     throw new Error('resume requires a run directory, state.json path, or "latest"');
   }
 
-  await loadDotEnvFile(resolve(workspace, '.env'));
-  await loadDotEnvFile(resolve('.env'));
-  if (!explicitConfigPath) {
-    await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
-  }
-
-  let resources: ResourceCoordinator | undefined;
-  const sessionManager = new SessionManager();
-
+  const standby = useTui && mode === 'run' && !goal && !cliAttachPaths.length;
+  const backend = await openBackend({
+    workspace,
+    configPath: explicitConfigPath,
+    model: requestedModelProfile,
+    maxTokens: maxTokensOverride,
+    snapshot: snapshotMode,
+    pluginPaths: cliPluginPaths,
+    plugins: mainOptions.plugins,
+    logPath: logPathOverride,
+    onLogLine: verbose ? line => { stderr.write(line); } : undefined,
+    deferPreflight: standby,
+    deferMcp: useTui && mainOptions.deferMcp,
+    bufferInitialEvents: useTui,
+  });
   try {
-    let config: ClawConfig;
-    let discoveredEnv: DiscoveredEnvironment | undefined;
-    let activeLimitsConfig: ClawLimitsConfig;
-
-    if (explicitConfigPath) {
-      config = await loadConfig(explicitConfigPath);
-      activeLimitsConfig = mergeLimitsConfigs([{
-        limits: config.limits,
-        maxSteps: config.maxSteps,
-        maxStalledSteps: config.maxStalledSteps,
-        maxOutputChars: config.maxOutputChars,
-        commandTimeoutMs: config.commandTimeoutMs,
-        requestTimeoutMs: config.requestTimeoutMs,
-        streamIdleTimeoutMs: config.streamIdleTimeoutMs,
-        maxRetries: config.maxRetries,
-        retryBaseDelayMs: config.retryBaseDelayMs,
-        maxRetryDelayMs: config.maxRetryDelayMs,
-        snapshot: config.snapshot,
-        snapshotMaxCount: config.snapshotMaxCount,
-        runsMaxCount: config.runsMaxCount,
-        snapshotExclude: config.snapshotExclude,
-      }]);
-    } else {
-      discoveredEnv = await loadClawEnvironment({
-        workspace,
-        requestedProfileId: requestedModelProfile,
-      });
-      activeLimitsConfig = discoveredEnv.limitsConfig;
-      if (!discoveredEnv.activeProfile) {
-        const defaultModelsDir = join(discoveredEnv.globalDir, 'models');
-        throw new Error(
-          `No model profile found in ${defaultModelsDir} or ${join(discoveredEnv.projectDir, 'models')}. `
-          + 'Create a JSON file there (or pass --config <file>).',
-        );
-      }
-      config = {
-        compact: discoveredEnv.compact,
-        defaultModel: discoveredEnv.activeProfile.defaultModel,
-        models: structuredClone(discoveredEnv.activeProfile.models),
-        ...activeLimitsConfig,
-        ...(discoveredEnv.settings.promptFile ? { promptFile: discoveredEnv.settings.promptFile } : {}),
-      };
-    }
-
-    if (maxTokensOverride !== undefined) {
-      activeLimitsConfig = mergeLimitsConfigs([
-        activeLimitsConfig,
-        { limits: { maxTokens: maxTokensOverride, warnTokens: maxTokensOverride > 0 ? Math.floor(maxTokensOverride * 0.8) : 0 } },
-      ]);
-      config.limits = activeLimitsConfig.limits;
-    }
-
-    resources = new ResourceCoordinator({
-      workspace,
-      explicitConfigPath,
-      discoveredEnv,
-      config,
-      activeLimitsConfig,
-      snapshotMode,
-      cliPluginPaths,
-      inlinePlugins: mainOptions.plugins ?? [],
-      sessionManager,
-    });
-    await resources.initialize();
-    resources.validateInitialSnapshot();
-
+    const { bridge } = backend;
     const initialAttachments: AttachmentRef[] = [];
-    for (const rawAttachPath of cliAttachPaths) {
-      const resolvedInput = isAbsolutePathOrUri(rawAttachPath) ? rawAttachPath : resolve(process.cwd(), rawAttachPath);
-      initialAttachments.push(await resources.attachmentStore.resolveInput(resolvedInput));
+    for (const raw of cliAttachPaths) {
+      const path = isAbsolutePathOrUri(raw) ? raw : resolve(raw);
+      initialAttachments.push(await bridge.stageAttachment!({ path }));
     }
-
-    // Strict preflight upfront unless entering zero-arg interactive standby (where user can run /model or /reload first).
-    const isStandbyEntry = useTui && mode === 'run' && !goal && initialAttachments.length === 0;
-    if (!resources.hasCustomModelAdapter && !isStandbyEntry) {
-      const problems = resources.defaultAdapter.preflight();
-      if (problems.length) {
-        throw new Error(
-          `Model configuration check failed:\n  - ${problems.join('\n  - ')}\n`
-          + 'Set the required API key(s) in your environment or .env, or edit your model profile JSON.',
-        );
-      }
-    }
-
-    let hydratedState: JsonObject | undefined;
-    let resumedFromRunId: string | undefined;
-    let resumedDirectory: string | undefined;
-    if (resumeTarget) {
-      const loaded = await loadHydratedState(resumeTarget, workspace);
-      hydratedState = loaded.state;
-      resumedFromRunId = loaded.fromRunId;
-      resumedDirectory = loaded.directory;
-    }
-
-    await resources.connectMcpAtStartup(Boolean(mainOptions.deferMcp && useTui));
-
-    const clawDirectory = getProjectClawDir(workspace);
     if (logPathOverride) mkdirSync(dirname(logPathOverride), { recursive: true });
+    if (!useTui) {
+      const run = await backend.prepareInitialRun(resumeTarget);
+      let effectiveGoal = goal;
+      const skill = !resumeTarget && /^\/([a-zA-Z0-9._-]+)(?:\s+([\s\S]*))?$/.exec(goal);
+      if (skill && bridge.getResourceStatus!().skills.some(s => s.enabled && s.name.toLowerCase() === skill[1]!.toLowerCase())) {
+        effectiveGoal = await bridge.expandSkillCommand!(skill[1]!, skill[2]);
+      }
+      return await runHeadlessCli({ run, goal: effectiveGoal, initialAttachments, isInteractive, logPathOverride });
+    }
 
     const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell || dashboard)
       ? await loadUserSkinConfig({
@@ -242,142 +152,23 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       : undefined;
 
     const activeTuiHost: CliTuiHost = mainOptions.tui
-      ?? resources.pluginRegistry.tuiHost
+      ?? backend.pluginHost
       ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
 
-    let bridgeController: RuntimeBridgeController | undefined;
-    const initRunSession = (
-      hydrateFrom?: JsonObject,
-      resumedFrom?: string,
-      resumeTargetInfo?: { directory: string; runId: string },
-    ): Promise<LiveSession> => {
-      const res = resources!;
-      const extensions = res.acquireExtensions();
-      return createRunSession({
-        clawDirectory,
-        workspace,
-        config: res.config,
-        activeLimitsConfig: res.activeLimitsConfig,
-        modelConfigs: res.modelConfigs,
-        liveAdapter: res.liveAdapter,
-        pluginRegistry: extensions.pluginRegistry,
-        attachments: res.attachmentStore,
-        ...(resumedFrom ? { resumedFromRunId: resumedFrom } : {}),
-        ...(res.discoveredEnv?.agentsInstructions ? { agentsInstructions: res.discoveredEnv.agentsInstructions } : {}),
-        ...(res.activeLimitsConfig.runsMaxCount !== undefined ? { runsMaxCount: res.activeLimitsConfig.runsMaxCount } : {}),
-        getProtectedRunDirectories: () => sessionManager.getProtectedRunDirectories(bridgeController?.activeSession?.runId),
-        createWorkspaceTracker: targetRunId => sessionManager.createTrackerForRun(targetRunId),
-        buildTools: extensions.buildTools,
-        getPromptSkillCatalog: () => res.getPromptSkillCatalog(),
-        createObserver: (sessionRef, logPath, observerRunId) => createSessionObserver({
-          sessionRef,
-          sessionLogPath: logPath,
-          logPathOverride,
-          runId: observerRunId,
-          verbose,
-          emitPluginEvent: event => { res.pluginRegistry.emitEvent(event); },
-          emitUiEvent: event => { bridgeController?.emitUiEvent(event); },
-          emitAnyRunEvent: event => { bridgeController?.emitAnyRunEvent(event); },
-          isActiveSession: session => session === bridgeController?.activeSession,
-          notifyActiveRuns: () => { bridgeController?.notifyActiveRuns(); },
-        }),
-        onPersistState: (sessionRef, state) => {
-          res.pluginRegistry.emitState(state as JsonObject);
-          bridgeController?.handlePersistState(sessionRef, state);
-        },
-        releaseExtensions: extensions.release,
-      }, hydrateFrom, resumedFrom, resumeTargetInfo).catch(error => {
-        extensions.release();
-        throw error;
-      });
-    };
-
-    if (useTui) {
-      bridgeController = new RuntimeBridgeController({
-        workspace,
-        clawDirectory,
-        useTui,
-        resources,
-        sessionManager,
-        initialState: hydratedState,
-        initRunSession,
-      });
-
-      if (!isStandbyEntry) {
-        const resumePointer = hydratedState && resumedDirectory && resumedFromRunId
-          ? { directory: resumedDirectory, runId: resumedFromRunId }
-          : undefined;
-        bridgeController.handleSessionCreated(await initRunSession(hydratedState, resumedFromRunId, resumePointer), false);
-      }
-
-      const bridge = bridgeController.bridge;
-      // Start TUI before runtime.start() so subscribers catch frame-0 runtime.start & root minion.spawn events.
-      const tuiPromise = activeTuiHost(bridge);
-      const initial = bridgeController.activeSession;
-      if (!isStandbyEntry && initial) {
-        const { activeLimitsConfig, config } = resources;
-        const controller = bridgeController;
-        await sessionManager.withReservation(initial, async () => {
-          if (hydratedState) {
-            const needsUserTextFirst = !goal && initialAttachments.length === 0
-              && (hydratedState.status === 'waiting' || hydratedState.status === 'completed');
-            if (!needsUserTextFirst) {
-              const { completion } = await initial.runtime.beginContinuation(goal || undefined, {
-                ...(maxTokensOverride === undefined ? {} : { maxTokens: maxTokensOverride }),
-                ...(activeLimitsConfig.limits?.maxTurns !== undefined
-                  ? { maxTurns: activeLimitsConfig.limits.maxTurns }
-                  : {}),
-                resumedFrom: resumedFromRunId,
-                ...(initialAttachments.length ? { attachments: initialAttachments } : {}),
-              });
-              void controller.trackTurn(initial, completion).catch(() => {});
-            }
-          } else {
-            const instructions = await loadPrimeInstructions(config.promptFile);
-            const { initialGrants } = initial;
-            await initial.runtime.start({
-              name: 'orchestrator',
-              instructions,
-              model: config.defaultModel,
-              capabilities: initialGrants,
-              initialMessage: goal || (initialAttachments.length ? '[Attached image]' : ''),
-            }, initialAttachments.length ? { attachments: initialAttachments } : undefined);
-            void controller.trackTurn(initial, initial.runtime.run()).catch(() => {});
-          }
-        });
-      }
-
-      await tuiPromise;
-      await sessionManager.stopAll('Interrupted by user');
-      const focused = bridgeController.activeSession;
-      const finalStatus = focused?.finalStatus ?? bridgeController.finalStatus;
-      return finalStatus === 'completed' ? 0 : finalStatus === 'waiting' || finalStatus === 'stopped' ? 2 : 1;
+    const initial = standby ? undefined : await backend.prepareInitialRun(resumeTarget);
+    // Subscribe before submitting so the host receives frame zero, even during asynchronous initialization.
+    const tuiPromise = activeTuiHost(bridge);
+    if (initial) {
+      const awaitingInput = !goal && !initialAttachments.length
+        && (initial.status === 'waiting' || initial.status === 'completed');
+      if (!awaitingInput) await initial.submit(goal, initialAttachments);
     }
-
-    const exitCode = await runHeadlessCli({
-      goal,
-      ...(initialAttachments.length ? { initialAttachments } : {}),
-      hydratedState,
-      resumedFromRunId,
-      resumedDirectory,
-      maxTokensOverride,
-      logPathOverride,
-      isInteractive,
-      verbose,
-      resources,
-      initRunSession: async (state, from, target) => {
-        const session = await initRunSession(state, from, target);
-        sessionManager.register(session);
-        return session;
-      },
-    });
-    return exitCode;
+    await tuiPromise;
+    await backend.close('Interrupted by user');
+    const status = backend.status;
+    return status === 'completed' ? 0 : status === 'waiting' || status === 'stopped' ? 2 : 1;
   } finally {
-    if (sessionManager.size && [...sessionManager.values()].some(s => s.activeTurn)) {
-      await sessionManager.stopAll('CLI shutdown');
-    }
-    await flushRunsIndex(workspace).catch(() => {});
-    await resources?.shutdown();
+    await backend.close('CLI shutdown');
   }
 }
 

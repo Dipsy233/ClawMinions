@@ -17,8 +17,8 @@ import {
   upsertRunIndexEntry,
   workspaceRunsIndexFile,
 } from '../../src/config/index.js';
-import { SessionManager } from '../../src/cli/session-manager.js';
-import type { LiveSession } from '../../src/cli/session-types.js';
+import { SessionManager } from '../../src/backend/session-manager.js';
+import type { LiveSession } from '../../src/backend/session-types.js';
 import { initialView, reduce } from '../../src/shared/view/index.js';
 
 test('run index and archive preserve cumulative tokens and never reuse an earlier continuation preview', async t => {

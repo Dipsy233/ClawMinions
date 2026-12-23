@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../src/cli/index.js';
-import { readEventsFromDisk } from '../../src/cli/runtime-bridge.js';
+import { readEventsFromDisk } from '../../src/backend/runtime-bridge.js';
 import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
 
 function deferred<T>() {

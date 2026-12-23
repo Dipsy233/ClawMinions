@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 const dist = resolve(process.argv[2] ?? 'dist');
 const load = file => import(pathToFileURL(join(dist, file)).href);
 const { BoundedText, createWorkspaceCapabilities, readWorkspaceSlice } = await load('capabilities/workspace/index.js');
-const { analyzeRun } = await load('cli/trace.js');
+const { analyzeRun } = await load('backend/index.js');
 const workspace = await mkdtemp(join(tmpdir(), 'claw-scale-'));
 const signal = new AbortController().signal;
 async function measure(label, run) {

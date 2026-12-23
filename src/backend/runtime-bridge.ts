@@ -18,16 +18,17 @@ import { loadPrimeInstructions } from './prompt.js';
 import { loadHydratedState, readEventsFromDisk } from './resume.js';
 import type { ResourceCoordinator } from './resource-coordinator.js';
 import type { SessionManager } from './session-manager.js';
-import type { DeferredSession, LiveSession } from './session-types.js';
+import type { BackendTurn, DeferredSession, LiveSession, PreparedRun } from './session-types.js';
 import { analyzeRun, renderTraceHtml, resolveRunDirectory } from './trace.js';
+
+type FollowUpOptions = Parameters<CliRuntimeBridge['continueRun']>[1];
 
 export interface RuntimeBridgeControllerOptions {
   workspace: string;
   clawDirectory: string;
-  useTui: boolean;
+  bufferInitialEvents: boolean;
   resources: ResourceCoordinator;
   sessionManager: SessionManager;
-  initialState?: Record<string, unknown>;
   initRunSession: (
     hydrateFrom?: JsonObject,
     resumedFrom?: string,
@@ -51,7 +52,8 @@ export class RuntimeBridgeController {
 
   private readonly workspace: string;
   private readonly clawDirectory: string;
-  private readonly useTui: boolean;
+  private readonly submissions = new Set<Promise<unknown>>();
+  private closed = false;
   private readonly resources: ResourceCoordinator;
   private readonly sessionManager: SessionManager;
   private readonly initRunSession: RuntimeBridgeControllerOptions['initRunSession'];
@@ -64,7 +66,7 @@ export class RuntimeBridgeController {
   private readonly runStateListeners = new Set<(runId: string, state: Record<string, unknown>) => void>();
   private readonly activeRunsListeners = new Set<(runIds: string[]) => void>();
   private readonly earlyTuiEvents: Array<RuntimeEvent & { runId?: string; seq?: number }> = [];
-  private tuiEventSubscribed = false;
+  private tuiEventSubscribed: boolean;
   private readonly bridgeModels: Record<string, {
     inputCostPerMillion?: number;
     outputCostPerMillion?: number;
@@ -76,11 +78,10 @@ export class RuntimeBridgeController {
   constructor(options: RuntimeBridgeControllerOptions) {
     this.workspace = options.workspace;
     this.clawDirectory = options.clawDirectory;
-    this.useTui = options.useTui;
+    this.tuiEventSubscribed = !options.bufferInitialEvents;
     this.resources = options.resources;
     this.sessionManager = options.sessionManager;
     this.initRunSession = options.initRunSession;
-    this.latestPersistedState = options.initialState;
 
     this.syncBridgeModels(this.resources.modelConfigs);
     this.resources.onModelsChange(models => this.syncBridgeModels(models));
@@ -110,7 +111,6 @@ export class RuntimeBridgeController {
   }
 
   emitUiEvent = (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
-    if (!this.useTui) return;
     if (!this.tuiEventSubscribed) {
       this.earlyTuiEvents.push(event);
     } else {
@@ -239,7 +239,16 @@ export class RuntimeBridgeController {
   }
 
   /** Run IDs, directory aliases and deferred focus must share one runtime and one ledger writer. */
-  private async withSession<T>(
+  private withSession<T>(
+    targetRunId: string | undefined,
+    detached: boolean,
+    action: string,
+    submit: (session: LiveSession) => Promise<T>,
+  ): Promise<T> {
+    return this.accept(() => this.resolveAndSubmit(targetRunId, detached, action, submit));
+  }
+
+  private async resolveAndSubmit<T>(
     targetRunId: string | undefined,
     detached: boolean,
     action: string,
@@ -277,25 +286,124 @@ export class RuntimeBridgeController {
     });
   }
 
-  private async launchFreshGoal(
-    goalText: string,
-    options?: { detached?: boolean; attachments?: AttachmentRef[] },
-  ): Promise<{ runId: string; completion: Promise<RuntimeResult> }> {
-    const detached = options?.detached === true;
-    this.preflightModelCheck(detached);
-    const session = await this.initRunSession();
-    this.handleSessionCreated(session, detached);
-    return this.sessionManager.withReservation(session, async () => {
-      const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
-      const effectiveGoal = goalText.trim() || (options?.attachments?.length ? '[Attached image]' : '');
-      await session.runtime.start({
-        name: 'orchestrator',
-        instructions,
-        model: this.resources.config.defaultModel,
-        capabilities: session.initialGrants,
-        initialMessage: effectiveGoal,
-      }, options?.attachments?.length ? { attachments: options.attachments } : undefined);
-      return { runId: session.runId, completion: this.trackTurn(session, session.runtime.run()) };
+  /** Track acceptance separately from execution: opening/hydrating can race shutdown. */
+  private async accept<T>(operation: () => Promise<T>): Promise<T> {
+    if (this.closed) throw new Error('Backend is closed');
+    const pending = operation();
+    this.submissions.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.submissions.delete(pending);
+    }
+  }
+
+  async shutdown(reason: string): Promise<void> {
+    this.closed = true;
+    // Interrupt current drives first (a queued continuation may itself await one).
+    await this.sessionManager.stopAll(reason);
+    if (this.submissions.size) await Promise.allSettled(this.submissions);
+    if (this.sessionManager.listRunningRunIds().length) await this.sessionManager.stopAll(reason);
+  }
+
+  private acceptedTurn(session: LiveSession, drive: Promise<RuntimeResult>, previous?: Set<string>): BackendTurn {
+    const completion = this.trackTurn(session, drive).then(result => ({
+      ...result,
+      messages: session.runtime.getUserMessages().filter(message => !previous?.has(message.id)),
+    }));
+    // A UI may only need the ACK. Awaiting completion still observes any ledger failure.
+    void completion.catch(() => {});
+    return { runId: session.runId, runDir: session.stateDirectory, completion };
+  }
+
+  private async start(session: LiveSession, goal: string, attachments?: AttachmentRef[]): Promise<BackendTurn> {
+    const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
+    await session.runtime.start({
+      name: 'orchestrator',
+      instructions,
+      model: this.resources.config.defaultModel,
+      capabilities: session.initialGrants,
+      initialMessage: goal.trim() || (attachments?.length ? '[Attached image]' : ''),
+    }, attachments?.length ? { attachments } : undefined);
+    return this.acceptedTurn(session, session.runtime.run());
+  }
+
+  submitGoal(goal: string, options?: { detached?: boolean; attachments?: AttachmentRef[] }): Promise<BackendTurn> {
+    return this.accept(async () => {
+      const detached = options?.detached === true;
+      this.preflightModelCheck(detached);
+      const session = await this.initRunSession();
+      this.handleSessionCreated(session, detached);
+      return this.sessionManager.withReservation(session, () => this.start(session, goal, options?.attachments));
+    });
+  }
+
+  submitContinuation(input: string, overrides?: FollowUpOptions): Promise<BackendTurn> {
+    const targeted = overrides?.targetId !== undefined || overrides?.targetIds !== undefined;
+    const explicitRunId = overrides?.runId?.trim();
+    const detached = overrides?.detached ?? Boolean(explicitRunId);
+    if (!explicitRunId && !this.activeSession && !this.deferredSession) {
+      if (targeted) return Promise.reject(new Error('Cannot target a minion before a run has started'));
+      return this.submitGoal(input, { detached, attachments: overrides?.attachments });
+    }
+    return this.withSession(explicitRunId, detached, 'continue a run', async session => {
+      if (session.running && targeted) {
+        throw new Error('Run is already active; send a live note instead of continuing it');
+      }
+      this.preflightModelCheck(detached || targeted);
+      const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
+      if (this.resources.activeLimitsConfig.limits) {
+        session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
+      }
+      // Continuation can keep or reset the inbox; neither length nor text identifies new mail.
+      const previous = new Set(session.runtime.getUserMessages().map(message => message.id));
+      const { completion } = await session.runtime.beginContinuation(input, {
+        ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
+        ...runtimeOverrides,
+        onlyTarget: runtimeOverrides.onlyTarget ?? targeted,
+      });
+      session.pendingHydratedWaiting = false;
+      return this.acceptedTurn(session, completion, previous);
+    });
+  }
+
+  private submitAnswer(answer: string, targetRunId?: string, attachments?: AttachmentRef[]): Promise<BackendTurn> {
+    return this.withSession(targetRunId, Boolean(targetRunId), 'answer a question', async session => {
+      this.preflightModelCheck(Boolean(targetRunId));
+      if (this.resources.activeLimitsConfig.limits) {
+        session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
+      }
+      const previous = new Set(session.runtime.getUserMessages().map(message => message.id));
+      const { completion } = await session.runtime.beginResume(
+        answer, attachments, session.pendingHydratedWaiting ? session.resumedFromRunId : undefined,
+      );
+      session.pendingHydratedWaiting = false;
+      return this.acceptedTurn(session, completion, previous);
+    });
+  }
+
+  /** Bind the initial run before a host subscribes, but do not dispatch its first event yet. */
+  prepareInitialRun(resumeTarget?: string): Promise<PreparedRun> {
+    return this.accept(async () => {
+      const loaded = resumeTarget ? await loadHydratedState(resumeTarget, this.workspace) : undefined;
+      const session = await this.initRunSession(loaded?.state, loaded?.fromRunId,
+        loaded && { directory: loaded.directory, runId: loaded.fromRunId });
+      this.handleSessionCreated(session, false);
+      const { runId, runtime, telemetry, stateDirectory, runLogPath } = session;
+      return {
+        status: loaded ? session.finalStatus : undefined,
+        get hasUserMessages() { return runtime.getUserMessages().length > 0; },
+        question: typeof loaded?.state.question === 'string' ? loaded.state.question : undefined,
+        submit: (input = '', attachments?: AttachmentRef[]) => loaded
+          ? this.submitContinuation(input, { runId, detached: false, attachments })
+          : this.accept(() => this.sessionManager.withReservation(session, () => this.start(session, input, attachments))),
+        answer: (input: string) => this.submitAnswer(input, runId),
+        stop: (reason: string) => runtime.stop(reason),
+        settle: () => this.acceptedTurn(session, runtime.run()),
+        summary: () => ({
+          summary: telemetry.summary(), logPath: runLogPath, stateDirectory, minionsCount: runtime.list().length,
+        }),
+      };
     });
   }
 
@@ -386,11 +494,11 @@ export class RuntimeBridgeController {
         if (sinceSeq + 1 < firstBufferedSeq) return undefined;
         return live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
       },
-      startGoal: async (nextGoal, options) => (await this.launchFreshGoal(nextGoal, options)).runId,
+      startGoal: async (nextGoal, options) => (await this.submitGoal(nextGoal, options)).runId,
       startNewSession: async (nextGoal, options) => {
         this.syncFocusedPointers(undefined, undefined);
         if (nextGoal?.trim() || options?.attachments?.length) {
-          await this.launchFreshGoal(nextGoal?.trim() ?? '', options);
+          await this.submitGoal(nextGoal?.trim() ?? '', options);
         }
       },
       listRecentRuns: () => listRecentRuns(this.workspace),
@@ -540,50 +648,13 @@ export class RuntimeBridgeController {
         const { completion } = await this.bridge.submitAnswer!(answer, targetRunId, attachments);
         await completion;
       },
-      submitAnswer: (answer, targetRunId, attachments) => this.withSession(
-        targetRunId, Boolean(targetRunId), 'answer a question', async session => {
-          this.preflightModelCheck(Boolean(targetRunId));
-          if (this.resources.activeLimitsConfig.limits) {
-            session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
-          }
-          const { completion } = await session.runtime.beginResume(
-            answer, attachments, session.pendingHydratedWaiting ? session.resumedFromRunId : undefined,
-          );
-          session.pendingHydratedWaiting = false;
-          return { runId: session.runId, completion: this.trackTurn(session, completion) };
-        },
-      ),
+      submitAnswer: (answer, targetRunId, attachments) => this.submitAnswer(answer, targetRunId, attachments),
       continueRun: async (followUp, overrides) => {
         const { runId, completion } = await this.bridge.submitContinuation!(followUp, overrides);
         await completion;
         return runId;
       },
-      submitContinuation: async (followUp, overrides) => {
-        const targeted = overrides?.targetId !== undefined || overrides?.targetIds !== undefined;
-        const explicitRunId = overrides?.runId?.trim();
-        const detached = overrides?.detached ?? Boolean(explicitRunId);
-        if (!explicitRunId && !this.activeSession && !this.deferredSession) {
-          if (targeted) throw new Error('Cannot target a minion before a run has started');
-          return this.launchFreshGoal(followUp, { detached, attachments: overrides?.attachments });
-        }
-        return this.withSession(explicitRunId, detached, 'continue a run', async session => {
-          if (session.running && targeted) {
-            throw new Error('Run is already active; send a live note instead of continuing it');
-          }
-          this.preflightModelCheck(detached || targeted);
-          const { runId: _ignoredRunId, detached: _ignoredDetached, ...runtimeOverrides } = overrides ?? {};
-          if (this.resources.activeLimitsConfig.limits) {
-            session.runtime.updateConfig({ limits: this.resources.activeLimitsConfig.limits });
-          }
-          const { completion } = await session.runtime.beginContinuation(followUp, {
-            ...(session.resumedFromRunId ? { resumedFrom: session.resumedFromRunId } : {}),
-            ...runtimeOverrides,
-            onlyTarget: runtimeOverrides.onlyTarget ?? targeted,
-          });
-          session.pendingHydratedWaiting = false;
-          return { runId: session.runId, completion: this.trackTurn(session, completion) };
-        });
-      },
+      submitContinuation: (followUp, overrides) => this.submitContinuation(followUp, overrides),
       sendFromUser: (content, recipients, targetRunId, attachments) => {
         const target = targetRunId ? this.sessionManager.find(targetRunId) : this.activeSession;
         if (!target) {

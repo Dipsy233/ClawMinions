@@ -92,10 +92,13 @@ npm install -g .
 
 ```powershell
 npm install
-npm run check    # 运行类型检查与单元测试
 npm run build    # 构建 dist/ 与单文件 bundle
+npm run check    # 运行类型检查与单元测试
+npm test -- tests/debug    # 离线黑盒回归：真实后端 + 本地模型协议服务
 npm run demo     # 运行无需 API Key 的离线机制演示（产物写入 .clawminions/experiments/）
 ```
+
+[后端调试](docs/reference/TESTING.md#debug)：`npm run -s debug -- --workspace ./scratch "你的目标"`，或在进程内调用 `openDebugSession`。两者均使用已配置的模型与真实工具，不启动终端界面。
 
 ### 方式 D：统一打包入口（`npm run pack`）
 

@@ -1,6 +1,6 @@
 # CLI、构建分发与配置参考
 
-实现：[`src/cli/index.ts`](../../src/cli/index.ts)（极薄组合根，拆出 [`resource-coordinator.ts`](../../src/cli/resource-coordinator.ts) / [`runtime-bridge.ts`](../../src/cli/runtime-bridge.ts) / [`headless-runner.ts`](../../src/cli/headless-runner.ts) / [`session-manager.ts`](../../src/cli/session-manager.ts) 等内聚子模块）、[`src/config/`](../../src/config/index.ts)（配置与环境发现）。
+实现：[`src/cli/index.ts`](../../src/cli/index.ts)（CLI 与 TUI 入口）、[`headless-runner.ts`](../../src/cli/headless-runner.ts)（非交互输出）、[`src/backend/index.ts`](../../src/backend/index.ts)（CLI 和 Debug 共用的后端装配与生命周期）、[`src/config/`](../../src/config/index.ts)（配置与环境发现）。
 
 ---
 
@@ -21,6 +21,7 @@
 | `npm run version:set -- <ver>` / `version:check` | 同步或校验 CLI / Desktop / Tauri（`package.json`、`src/shared/update.ts`、`tauri.conf.json`、`Cargo.toml` 等）版本号 |
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |
 | `npm start -- ...` | `tsx src/cli/index.ts` 开发直跑 |
+| `npm run -s debug -- ...` | [Debug 模式](TESTING.md#debug)：源码直跑后端，输出结构化结果；不是 `clawminions` 子命令 |
 | `npm run demo -- [dir]` | 运行 `experiments/offline-demo.ts` 离线机制演示 |
 | `node scripts/dev/bench-scale.mjs` | build 后离线微基准 |
 
@@ -68,6 +69,6 @@
 | `runsMaxCount` | `0`（不限） | `.clawminions/runs` 最多保留运行目录数（`0` 关闭自动淘汰；当前/受保护运行永不删除） |
 | `promptFile` | 内置 `prompts/prime.txt`（缺失回退 `DEFAULT_PRIME_PROMPT`） | `--config` 模式相对进程 cwd 解析；目录模式 `settings.json` 相对对应配置目录解析 |
 
-多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；工作区搬迁后按当前运行目录修正旧路径；同一进程内按工作区串行协调索引修复与更新）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。`src/cli/resource-coordinator.ts` 负责插件/MCP/技能/配置/适配器链与 limits 热重载协调。`maxSteps`、`maxStalledSteps` 对已驻留的会话同步生效。会话持有创建时的插件和 MCP 工具实例；重载供新会话使用，旧实例在最后一个引用它的会话移除或进程退出时释放。`src/cli/runtime-bridge.ts` 承载交互式 `CliRuntimeBridge` 构造，`src/cli/headless-runner.ts` 承载 `--plain`/`--verbose` 非交互执行，`src/cli/session-manager.ts` 管理多会话温缓存 LRU/TTL 回收（受理、执行、手动压缩和等待输入期间不驱逐会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`），运行归档导入导出收口在 `src/config/run-archive.ts`。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
+多模型别名混编、`protocol` 归一化与单价规则见 [MODELS.md](MODELS.md)；`listRecentRuns(workspace, options?)` 通过 `.clawminions/runs-index.json`（缺失/损坏时从 `meta.json` 或旧 `state.json` 自动重建；工作区搬迁后按当前运行目录修正旧路径；同一进程内按工作区串行协调索引修复与更新）按 `updatedAt` 倒序毫秒级返回并支持分页与过滤。`src/backend/resource-coordinator.ts` 负责插件/MCP/技能/配置/适配器链与 limits 热重载协调。`maxSteps`、`maxStalledSteps` 对已驻留的会话同步生效。会话持有创建时的插件和 MCP 工具实例；重载供新会话使用，旧实例在最后一个引用它的会话移除或进程退出时释放。`src/backend/runtime-bridge.ts` 构造共享的 `CliRuntimeBridge`，`src/cli/headless-runner.ts` 承载 `--plain`/`--verbose` 非交互执行，`src/backend/session-manager.ts` 管理多会话温缓存 LRU/TTL 回收（受理、执行、手动压缩和等待输入期间不驱逐会话）与工作区共享 `WorkspaceTracker` CAS；模型配置 CRUD 统一收口在 `src/config/profiles.ts`（`saveModelProfileFile` / `deleteModelProfileFile` / `readModelProfileRaw`），运行归档导入导出收口在 `src/config/run-archive.ts`。`resume`/追问复用原 `runs/<runId>/` 目录并累计账本，不再为每次续跑新建时间戳目录。桥接 `sendFromUser` 要求存在活动会话；待命或仅加载历史快照时明确报错，由调用方通过 `continueRun` 恢复会话后再发送，避免把未投递输入确认成成功。
 
 同一桥接实例并发冷恢复同一 `runId` 时共享 Runtime。活跃 turn 的定向消息用 `sendFromUser`，不接受 `targetId` / `targetIds` 追问。`submitContinuation`（含启动）、`submitAnswer` 和 `retryMinion` 受理后才 ACK，预检失败直接拒绝；提交成功不代表完成。前两者是可选接口，返回的 `completion` 才是结算结果；`continueRun` 和 `replyQuestion` 仍等待整个 turn。运行列表在账本结算后才通知空闲。`compact` 的 `resumed` 由 Runtime 判断。

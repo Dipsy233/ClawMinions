@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveRunDirectory } from '../../src/shared/run-locator.js';
-import { loadHydratedState } from '../../src/cli/resume.js';
+import { loadHydratedState } from '../../src/backend/resume.js';
 
 test('resolveRunDirectory and loadHydratedState resolve bare runId under workspace regardless of process cwd', async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-run-locator-'));
