@@ -260,11 +260,15 @@ test('automatic compact does not consume business maxSteps quota across multi-st
 test('unknown window recovers once from overflow and never repeats unchanged input on summary failure', async () => {
   for (const success of [true, false]) {
     const requests: ModelRequest[] = [];
+    const events: RuntimeEvent[] = [];
+    const ctx = context();
+    ctx.emit = event => { events.push(event); };
     const result = await new LlmRunner({ complete: async request => {
       requests.push(request);
       if (requests.length === 1) throw new Error('context_length_exceeded');
       return reply(request.summaryTokens ? (success ? 'summary' : '') : 'recovered');
-    } }, { maxSteps: 2 }).run(context());
+    } }, { maxSteps: 2 }).run(ctx);
+    assert.equal(events.find(event => event.type === 'context.compact')?.data?.reason, 'overflow');
     assert.equal(requests.length, success ? 3 : 2);
     if (success) assert.equal(result.text, 'recovered');
     else assert.match(result.error!, /context_length/);

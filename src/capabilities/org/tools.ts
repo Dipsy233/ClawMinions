@@ -357,15 +357,16 @@ export function createOrgCapabilities(
     tool('sleep', 'sleep', 'Normally finish your current wake. This does not end the team run; you can be woken again by a later message.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
     tool('wait', 'wait', 'Wait for members (default: direct children) to normally finish a wake ("all" or "any"). Ordinary messages do not complete a wait.', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
-      const rawTargets = args.members !== undefined && args.members !== null ? args.members : args.minionIds;
-      const targetLabel = args.members !== undefined && args.members !== null ? 'members' : 'minionIds';
+      const hasMembers = args.members != null && !(Array.isArray(args.members) && !args.members.length);
+      const targetLabel = hasMembers ? 'members' : 'minionIds';
+      const rawTargets = args[targetLabel];
       if (typeof rawTargets === 'string' && rawTargets.trim()) {
         ids = [rawTargets.trim()];
       } else if (rawTargets !== undefined && rawTargets !== null) {
         if (!Array.isArray(rawTargets) || rawTargets.some(id => typeof id !== 'string' || !id.trim())) {
           throw new Error(`${targetLabel} must be an array of nonempty strings`);
         }
-        if (rawTargets.length > 0) ids = rawTargets as string[];
+        if (rawTargets.length > 0) ids = rawTargets.map(id => id.trim());
       }
       const rawMode = args.mode === null || args.mode === '' ? undefined : args.mode;
       const mode: WaitMode = rawMode === 'any' ? 'any' : (rawMode === undefined || rawMode === 'all' ? 'all' : (() => { throw new Error('mode must be "all" or "any"'); })());

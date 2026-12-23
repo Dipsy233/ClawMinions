@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import type { JsonObject, RuntimeEvent } from '../core/types/index.js';
 import { resolveRunDirectory } from '../shared/run-locator.js';
@@ -11,10 +11,16 @@ export async function readEventsFromDisk(
   fallbackRunId: string,
   maxEvents?: number,
 ): Promise<{ events: RecordedEvent[]; lastSeq: number }> {
-  const raw = await readFile(join(dir, 'events.jsonl'), 'utf8').catch(() => '');
+  const file = await open(join(dir, 'events.jsonl'), 'r').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
+  if (!file) return { events: [], lastSeq: 0 };
+  const limit = maxEvents === undefined ? Infinity : Math.max(0, Math.floor(maxEvents));
   const events: RecordedEvent[] = [];
   let lastSeq = 0;
-  for (const line of raw.split('\n')) {
+  let oldest = 0;
+  for await (const line of file.readLines()) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let item: RecordedEvent;
@@ -23,16 +29,20 @@ export async function readEventsFromDisk(
     } catch {
       continue; // A partial line must not prevent recovery of other events.
     }
-    if (!item || typeof item !== 'object' || typeof item.type !== 'string') continue;
+    if (!item || typeof item !== 'object' || typeof item.type !== 'string' || item.ephemeral === true) continue;
     lastSeq = typeof item.seq === 'number' && Number.isSafeInteger(item.seq) && item.seq > lastSeq
       ? item.seq
       : lastSeq + 1;
-    events.push({ ...item, runId: item.runId || fallbackRunId, seq: lastSeq });
+    if (!limit) continue;
+    const event = { ...item, runId: item.runId || fallbackRunId, seq: lastSeq };
+    if (events.length < limit) events.push(event);
+    else {
+      // Overwrite the oldest entry without shifting the entire live buffer per event.
+      events[oldest] = event;
+      oldest = (oldest + 1) % limit;
+    }
   }
-  const buffered = maxEvents !== undefined && events.length > maxEvents
-    ? events.slice(events.length - maxEvents)
-    : events;
-  return { events: buffered, lastSeq };
+  return { events: oldest ? events.slice(oldest).concat(events.slice(0, oldest)) : events, lastSeq };
 }
 
 export async function loadHydratedState(

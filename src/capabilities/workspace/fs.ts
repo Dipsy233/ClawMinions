@@ -2,18 +2,16 @@ import { execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { lstat, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { checkAbort, localPath } from '../../shared/fs-safe.js';
+import { checkAbort } from '../../shared/fs-safe.js';
 
-export { localPath };
+export { localPath, resolveLocalPath } from '../../shared/fs-safe.js';
 let atomicWriteSeq = 0;
 /** Write via a sibling temp file + rename so concurrent readers never observe half-written files; preserves symlinks and Windows locks. */
 export async function atomicWriteUtf8(filePath: string, content: string, signal: AbortSignal): Promise<void> {
   checkAbort(signal);
   const existing = await lstat(filePath).catch(() => null);
-  if (existing?.isSymbolicLink()) {
-    await writeFile(filePath, content, { encoding: 'utf8', signal });
-    return;
-  }
+  // Internal links have already been resolved. A remaining link is dangling or changed since resolution.
+  if (existing?.isSymbolicLink()) throw new Error('Cannot write an unresolved symlink; check its target first.');
   const mode = existing?.isFile() ? (existing.mode & 0o777) : undefined;
   const tmp = path.join(path.dirname(filePath), `.claw-tmp-${process.pid}-${Date.now()}-${++atomicWriteSeq}`);
   try {

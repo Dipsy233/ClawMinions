@@ -7,6 +7,8 @@ import { git, oidPattern, writeGitBlobToFile } from './git.js';
 import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 
+const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+
 /** Local path checks are accident prevention, not isolation from a hostile host process. */
 export class LocalSnapshot implements SnapshotAdapter {
   private serial: Promise<unknown> = Promise.resolve();
@@ -66,7 +68,7 @@ export class LocalSnapshot implements SnapshotAdapter {
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Snapshot must be a real directory');
     const manifestFile = path.join(directory, 'manifest.json');
     const manifestInfo = await lstat(manifestFile);
-    if (!manifestInfo.isFile() || manifestInfo.isSymbolicLink() || manifestInfo.size > 16 * 1024 * 1024) throw new Error('Invalid snapshot manifest file');
+    if (!manifestInfo.isFile() || manifestInfo.isSymbolicLink() || manifestInfo.size > MAX_MANIFEST_BYTES) throw new Error('Invalid snapshot manifest file');
     const manifest = JSON.parse(await readFile(manifestFile, 'utf8')) as Manifest;
     if (manifest.version !== 1 || manifest.id !== id || !Array.isArray(manifest.entries) || (manifest.kind !== 'git-shadow' && manifest.kind !== 'backup')) {
       throw new Error('Invalid snapshot manifest');
@@ -169,7 +171,9 @@ export class LocalSnapshot implements SnapshotAdapter {
         }
       }
       const manifestPath = path.join(directory, 'manifest.json');
-      await writeFile(`${manifestPath}.tmp`, JSON.stringify(manifest, null, 2), 'utf8');
+      const json = JSON.stringify(manifest);
+      if (Buffer.byteLength(json) > MAX_MANIFEST_BYTES) throw new Error('Snapshot manifest exceeds 16 MiB; exclude more files.');
+      await writeFile(`${manifestPath}.tmp`, json, { encoding: 'utf8', signal });
       await rename(`${manifestPath}.tmp`, manifestPath);
       await this.pruneOldSnapshots(storage, id);
       return id;

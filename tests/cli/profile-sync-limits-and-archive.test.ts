@@ -438,6 +438,16 @@ test('exportRunArchive and importRunArchive round-trip with collision handling, 
   assert.equal(targetRecent.length, 1);
   assert.equal(targetRecent[0]?.runId, runId);
 
+  // Simultaneous imports of different histories must never share a target directory.
+  const batch = await Promise.all(['a', 'b', 'c'].map(output => importRunArchive({
+    workspace: targetWorkspace,
+    archive: { ...archive, runId: 'batch', state: { ...archive.state, output } },
+  })));
+  assert.equal(new Set(batch.map(item => item.runId)).size, batch.length);
+  assert.ok(batch.some(item => item.runId === 'batch'));
+  const outputs = await Promise.all(batch.map(async item => JSON.parse(await readFile(join(item.directory, 'state.json'), 'utf8')).output));
+  assert.deepEqual(outputs, ['a', 'b', 'c']);
+
   // 4. Reject path traversal and malformed archives.
   const traversalArchive: ClawRunArchiveV1 = { ...archive, runId: '../../etc/passwd' };
   await assert.rejects(

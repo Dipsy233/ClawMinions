@@ -699,11 +699,17 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
   ].join('\n'), 'utf8');
 
   let seenSessionHeader = '';
+  const deletes: unknown[] = [];
   const httpServer = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
+    if (req.method === 'DELETE') {
+      deletes.push([req.url, req.headers['mcp-session-id'], req.headers.authorization, raw]);
+      res.writeHead(405).end('Not supported');
+      return;
+    }
     const msg = JSON.parse(raw);
     if (msg.method === 'initialize') {
-      res.setHeader('mcp-session-id', 'sess-42');
+      if (req.url === '/mcp') res.setHeader('mcp-session-id', 'sess-42');
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05' } }));
       return;
@@ -728,7 +734,7 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
 
   const mcp = await connectMcpCapabilities({
     docs: { command: process.execPath, args: [stdioScript] },
-    math: { url: `http://127.0.0.1:${httpAddr.port}/mcp` },
+    math: { url: `http://127.0.0.1:${httpAddr.port}/mcp`, headers: { Authorization: 'Bearer test' } },
   }, { workspace: dir });
   mcpHandle = mcp;
 
@@ -778,6 +784,10 @@ test('cachedInputCostPerMillion discounts KV-cached tokens in ledger, loadConfig
   assert.equal(runRes.output, 'stdio:claw');
   assert.deepEqual(schemaCounts, [0, 1, 1], 'MCP tool schemas stay omitted until activated');
   assert.equal(await mathTool.execute({ a: 19, b: 23 }, { minionId: 'm0', workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} }), 'sum=42');
+  await Promise.all([mcp.close(), mcp.close()]);
+  const stateless = await connectMcpCapabilities({ math: { url: `http://127.0.0.1:${httpAddr.port}/stateless` } });
+  await stateless.close();
+  assert.deepEqual(deletes, [['/mcp', 'sess-42', 'Bearer test', '']]);
 });
 
 test('workspace.denied & workspace.conflict emit structured events, FileTelemetry streams onPersistState, and ClawPlugin composes capabilities/snapshots/runners', async t => {

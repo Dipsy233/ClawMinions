@@ -161,6 +161,13 @@ test('runs-index.json: creates, bumps resumed run to top by updatedAt, rebuilds 
   assert.equal(searchByGoal.length, 1);
   assert.equal(searchByGoal[0]?.runId, '2026-01-03T00-00-00-000Z-ccc333');
 
+  // A moved workspace or legacy migration leaves old absolute directories in a valid index.
+  const stale = { ...afterResume[0]!, directory: join(workspace, '.claw', 'runs', afterResume[0]!.runId) };
+  await upsertRunIndexEntry(workspace, stale);
+  assert.equal((await listRecentRuns(workspace))[0]?.directory, dirA);
+  const repaired = JSON.parse(await readFile(workspaceRunsIndexFile(workspace), 'utf8'));
+  assert.equal(repaired.runs[0].directory, dirA);
+
   // Corrupt runs-index.json -> listRecentRuns automatically rebuilds from meta.json & state.json
   await writeFile(workspaceRunsIndexFile(workspace), '{corrupt json!!!', 'utf8');
   const recovered = await listRecentRuns(workspace, 5);
@@ -175,6 +182,25 @@ test('runs-index.json: creates, bumps resumed run to top by updatedAt, rebuilds 
   await rm(dirC, { recursive: true, force: true });
   const afterDelete = await rebuildRunsIndex(workspace);
   assert.equal(afterDelete.length, 2);
+});
+
+test('runs-index reconciliation never overwrites a simultaneous status update', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-index-race-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const runsRoot = join(workspace, '.clawminions', 'runs');
+  const directory = join(runsRoot, 'live');
+  await mkdir(directory, { recursive: true });
+  const live = buildRunSummaryFromState({ runId: 'live', directory });
+  await upsertRunIndexEntry(workspace, live);
+  await mkdir(join(runsRoot, 'new'));
+  await writeFile(join(runsRoot, 'new', 'meta.json'), JSON.stringify({ runId: 'new' }));
+  await Promise.all([
+    listRecentRuns(workspace),
+    upsertRunIndexEntry(workspace, { ...live, status: 'completed' }),
+  ]);
+  const all = await listRecentRuns(workspace);
+  assert.equal(all.length, 2);
+  assert.equal(all.find(item => item.runId === 'live')?.status, 'completed');
 });
 
 test('SessionManager: evicts oldest completed warm sessions via LRU while protecting running/waiting sessions and sharing CAS tracker', async t => {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import type { Capability, MinionSpec, Runner, RuntimeEvent, RuntimePort } from '../../src/core/types/index.js';
+import type { Capability, JsonObject, MinionSpec, Runner, RuntimeEvent, RuntimePort } from '../../src/core/types/index.js';
 
 const capabilities = createOrgCapabilities();
 const grants = capabilities.map(({ name }) => ({ name, delegable: true }));
@@ -261,6 +261,44 @@ test('spawn cannot inject runtime-only state or pass on a nondelegable sleep gra
   await runtime.start(spec('root', { capabilities: grants.map(g => ({ ...g, delegable: g.name !== 'sleep' })) }));
   assert.equal((await runtime.run()).status, 'completed');
   assert.equal(runtime.list().length, 3);
+});
+
+test('member handles cannot shadow current or future internal IDs', async () => {
+  const runtime = makeRuntime({ run: async () => ({}) });
+  const root = await runtime.start(spec('root'));
+  await assert.rejects(runtime.spawn(root.id, spec(root.id)), /reserved/);
+  await assert.rejects(runtime.spawnTeam(root.id, [spec('worker'), spec('minion-27')]), /reserved/);
+  await assert.rejects(runtime.configure(root.id, root.id, { name: 'minion-1' }), /reserved/);
+  assert.deepEqual(runtime.list(), [root]);
+});
+
+test('a manager can add grants without re-delegating unchanged tools and user contact', async () => {
+  const runtime = makeRuntime({ async run(ctx) {
+    if (ctx.minion.name === 'manager') {
+      const configure = (member: string, patch: JsonObject) => ctx.invoke('configure', { member, patch });
+      await configure('worker', { addCapabilities: ['org.list'], addContacts: ['peer'] });
+      await assert.rejects(configure('worker', { addCapabilities: [{ name: 'org.send', delegable: true }] }), /not delegable/);
+      await assert.rejects(configure('worker', { capabilities: [{ name: 'send', deferred: true }] }), /not delegable/);
+      await assert.rejects(configure('worker', { addCapabilities: ['wait'] }), /not delegable/);
+      await assert.rejects(configure('peer', { addContacts: ['user'] }), /cannot delegate/);
+    } else await ctx.invoke('send', { to: 'user', content: 'done' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } }, { maxDeadlockWakeups: 0 });
+  const root = await runtime.start(spec('root'));
+  const standby = { manager: 'manager', start: 'standby' as const, initialMessage: undefined };
+  await runtime.spawnTeam(root.id, [
+    spec('manager', { capabilities: [
+      { name: 'configure', delegable: false }, { name: 'members', delegable: true }, { name: 'sleep', delegable: false },
+    ] }),
+    spec('worker', { ...standby, contacts: ['user'], capabilities: [{ name: 'send', delegable: false }] }),
+    spec('peer', { ...standby, capabilities: [] }),
+  ], { linkPeers: false });
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed', runtime.get('manager').lastError);
+  assert.deepEqual(runtime.get('worker').capabilities, [{ name: 'send', delegable: false }, { name: 'members', delegable: false }]);
+  assert.deepEqual(new Set(runtime.get('worker').contacts), new Set([runtime.get('manager').id, 'user', runtime.get('peer').id]));
+  assert.ok(!runtime.get('peer').contacts?.includes('user'));
 });
 
 test('switching all to any honors an earlier sleep even if that peer is queued again', async () => {

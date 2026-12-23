@@ -271,26 +271,24 @@ export async function queryRunsIndex(
     : 0;
   const query = typeof opts.query === 'string' ? opts.query.trim().toLowerCase() : '';
 
-  const [indexed, dirs] = await Promise.all([
-    readIndexFile(workspace),
-    listRunDirectories(workspace),
-  ]);
-
-  let runs: RecentRunSummary[];
-  if (!indexed) {
-    if (dirs.length === 0) return [];
-    runs = await rebuildRunsIndex(workspace);
-  } else {
+  // Reconciliation is a read-modify-write: enqueueing only its write can undo a newer upsert.
+  const runs = await enqueueWorkspaceWrite(workspace, async () => {
+    const [indexed, dirs] = await Promise.all([
+      readIndexFile(workspace),
+      listRunDirectories(workspace),
+    ]);
     const dirByKey = new Map<string, { name: string; dir: string }>();
     for (const d of dirs) {
       dirByKey.set(workspaceKey(d.dir), d);
       dirByKey.set(d.name, d);
     }
     const byId = new Map<string, RecentRunSummary>();
-    let dirty = false;
-    for (const item of indexed) {
-      if (dirByKey.has(workspaceKey(item.directory)) || dirByKey.has(item.runId)) {
-        byId.set(item.runId, item);
+    let dirty = !indexed && dirs.length > 0;
+    for (const item of indexed ?? []) {
+      const actual = dirByKey.get(workspaceKey(item.directory)) ?? dirByKey.get(item.runId);
+      if (actual) {
+        if (item.directory !== actual.dir) dirty = true;
+        byId.set(item.runId, { ...item, directory: actual.dir });
       } else {
         dirty = true;
       }
@@ -305,11 +303,10 @@ export async function queryRunsIndex(
         dirty = true;
       }
     }
-    runs = sortSummaries([...byId.values()]);
-    if (dirty) {
-      await enqueueWorkspaceWrite(workspace, () => writeIndexFile(workspace, runs)).catch(() => {});
-    }
-  }
+    const summaries = sortSummaries([...byId.values()]);
+    if (dirty) await writeIndexFile(workspace, summaries).catch(() => {});
+    return summaries;
+  });
 
   const filtered = query
     ? runs.filter(item =>

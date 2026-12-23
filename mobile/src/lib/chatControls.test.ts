@@ -4,7 +4,7 @@ import { initialView } from '@claw-view';
 import { canAnswerInRoom, questionKey } from '@claw-web/lib/chatModel';
 import { memberActivity } from '@claw-web/lib/format';
 import { canReadRoom, mobileDelivery, submissionKey } from './chatControls';
-import { answerDraftKey, buildMobileDraftKey, getMobileRoomDraft, updateMobileDraft } from './mobileDrafts';
+import { answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, getMobileRoomDraft, updateMobileDraft } from './mobileDrafts';
 import { hydrateRuntimeSnapshot } from './runtimeSnapshot';
 
 function collaboration() {
@@ -80,9 +80,29 @@ test('question draft and identity stay in memory, sending it does not clear the 
   updateMobileDraft(answer, { text: 'private-answer', choice: 'A' });
   assert.match(stored, /ordinary/);
   assert.doesNotMatch(stored, /private-|choice|targetId/);
-  updateMobileDraft(answer, { text: '', choice: undefined });
+  const finishAnswer = beginMobileDraftSend(answer, true);
+  assert.ok(finishAnswer);
+  assert.equal(beginMobileDraftSend(answer, true), undefined, 'same answer cannot be submitted again in another room');
+  finishAnswer(false);
+  const retry = beginMobileDraftSend(answer, true);
+  assert.ok(retry);
+  retry(true);
+  assert.equal(beginMobileDraftSend(answer, true), undefined, 'acknowledged answer was cleared');
   assert.equal(getMobileRoomDraft('run', 'dm', 'pc'), 'ordinary');
-  updateMobileDraft(ordinary, { text: '', targetId: '' });
+
+  const finish = beginMobileDraftSend(ordinary, false);
+  assert.ok(finish);
+  updateMobileDraft(ordinary, { text: 'new input' });
+  finish(true);
+  assert.equal(getMobileRoomDraft('run', 'dm', 'pc'), 'new input');
+  const next = beginMobileDraftSend(ordinary, false);
+  assert.ok(next);
+  next(true);
+  updateMobileDraft(ordinary, previous => {
+    assert.equal(previous.targetId, 'a');
+    assert.equal(previous.text, '');
+    return { text: '' };
+  });
 });
 
 test('only the visible, synchronized and unfiltered tail advances unread position', () => {

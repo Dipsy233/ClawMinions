@@ -186,6 +186,7 @@ export class StdioMcpClient implements McpClient {
 export class HttpMcpClient implements McpClient {
   private nextId = 1;
   private sessionId?: string;
+  private closed = false;
   private readonly url: URL;
   private readonly baseHeaders: Record<string, string>;
   private readonly timeoutMs: number;
@@ -200,6 +201,7 @@ export class HttpMcpClient implements McpClient {
   }
 
   private buildHeaders(): Headers {
+    if (this.closed) throw new Error(`MCP server "${this.name}" is closed`);
     const headers = new Headers(this.baseHeaders);
     headers.set('content-type', 'application/json');
     headers.set('accept', 'application/json, text/event-stream');
@@ -257,6 +259,20 @@ export class HttpMcpClient implements McpClient {
     return msg.result;
   }
 
-  async close(): Promise<void> { /* stateless HTTP */ }
+  async close(): Promise<void> {
+    if (this.closed) return;
+    const headers = this.sessionId ? this.buildHeaders() : undefined;
+    this.closed = true;
+    this.sessionId = undefined;
+    if (!headers) return;
+    try {
+      const res = await fetch(this.url, {
+        method: 'DELETE', headers, redirect: 'error',
+        signal: AbortSignal.timeout(Math.min(this.timeoutMs, 1_000)),
+      });
+      // Servers may decline session termination (405); no response payload is needed.
+      await res.body?.cancel();
+    } catch { /* best effort during reload or shutdown */ }
+  }
 }
 

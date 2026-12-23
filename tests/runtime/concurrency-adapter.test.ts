@@ -86,6 +86,21 @@ test('ConcurrencyModelAdapter enforces global FIFO queue, hot-reloads limit, and
   assert.equal(adapter.getQueue().getPending(), 0);
 });
 
+test('a failing queue notification cannot claim a slot after the request has rejected', async () => {
+  const adapter = new ConcurrencyModelAdapter({ complete: async () => okResponse() }, { maxConcurrent: 1 });
+  const queue = adapter.getQueue();
+  const release = await queue.acquire();
+  const failure = new Error('queue listener failed');
+  await assert.rejects(adapter.complete(req('m', {
+    signal: new AbortController().signal,
+    onQueued: () => { throw failure; },
+  })), error => error === failure);
+  assert.equal(queue.getPending(), 0);
+  release();
+  assert.equal(queue.getActive(), 0);
+  assert.equal((await adapter.complete(req('m'))).message.content, 'ok');
+});
+
 test('ConcurrencyModelAdapter shares per-provider 429 cooldown across aliases on the same provider without blocking other providers', async () => {
   const providerStartTimes: Record<string, number[]> = { shared: [], other: [] };
   let firstRateLimited = false;

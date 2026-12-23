@@ -5,7 +5,7 @@ import type { ProtocolSseAccumulator } from './shared.js';
 export { normalizeModelProtocol, SUPPORTED_MODEL_PROTOCOLS } from '../model-protocol.js';
 export {
   ModelRequestError, NON_RETRYABLE_BODY, applyProtocolHeaders, assertNoProviderError, buildWireMaps,
-  classifyHttpErrorKind, isObject, redactSecrets, resolveProtocolEndpoint, retryableStatus,
+  classifyHttpErrorKind, emptyResponseError, isObject, redactSecrets, resolveProtocolEndpoint, retryableStatus,
   type ProtocolSseAccumulator,
 } from './shared.js';
 import { buildOpenAIResponsesBody, createResponsesSseAccumulator, parseOpenAIResponsesPayload } from './responses.js';

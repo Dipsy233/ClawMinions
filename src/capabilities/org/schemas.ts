@@ -47,7 +47,7 @@ export const specProperties = {
   writablePaths: {
     type: 'array',
     items: text,
-    description: 'Relative path/glob write boundary; prefix "!" to exclude (e.g. ["src/", "!*.test.ts"]).',
+    description: 'Paths/globs relative to the workspace root, including project subdirectories. Prefix "!" to exclude (e.g. ["app/src/", "!*.test.ts"]).',
   },
   capabilities: grants,
   contacts: {
@@ -66,7 +66,7 @@ export const configurePatchProperties = {
   addWritablePaths: {
     type: 'array',
     items: text,
-    description: 'Additive relative paths/globs appended to existing writablePaths without removing current scope.',
+    description: 'Append workspace-root-relative paths/globs to writablePaths; existing exclusions still apply.',
   },
   addContacts: {
     type: 'array',

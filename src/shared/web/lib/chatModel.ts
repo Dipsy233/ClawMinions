@@ -68,6 +68,7 @@ export interface ReplyQuoteRef {
   seq: number;
   entryKey?: string;
   senderId?: string;
+  senderHandle?: string;
   senderName: string;
   senderColor?: string;
   excerpt: string;
@@ -79,7 +80,10 @@ const QUOTE_HEADER_RE = /^>\s*\[@([^\]]+?)(?:\s+#(\d+))?\]:\s*(.+?)(?:\r?\n\r?\n
 export function formatOutgoingReplyQuote(reply: ReplyQuoteRef, bodyText: string): string {
   const cleanExcerpt = reply.excerpt.replace(/\s+/g, ' ').trim().slice(0, 110);
   const seqTag = reply.seq >= 0 ? ` #${reply.seq}` : '';
-  const header = `> [@${reply.senderName}${seqTag}]: ${cleanExcerpt || '[图片]'}`;
+  // The header enters the model context and ledger. Display names may be localized skin labels.
+  const handle = reply.senderHandle?.trim();
+  const author = handle && !/[\]\r\n]/.test(handle) ? handle : reply.senderId || 'unknown';
+  const header = `> [@${author}${seqTag}]: ${cleanExcerpt || '[图片]'}`;
   return bodyText.trim() ? `${header}\n\n${bodyText}` : header;
 }
 

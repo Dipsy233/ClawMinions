@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import { type RunView, rootId } from '@claw-view';
 import { transport } from '../lib/transport';
 import type { BridgeSession } from '../lib/bridgeSession';
-import { resolveDefaultDmTarget, resolveRoomMemberId } from '../lib/chatModel';
+import { questionKey, resolveDefaultDmTarget, resolveRoomMemberId } from '../lib/chatModel';
 import { actorLabel, type TouchedFileEntry } from '../lib/format';
 import { findBuiltinCommand, parseBudgetCommandArg } from '../lib/slashCommands';
 import type {
@@ -218,14 +218,19 @@ export function useChatActions(opts: UseChatActionsOptions) {
   );
 
   const handleReplyLiveQuestion = useCallback(
-    async (answer: string, attachments?: AttachmentRef[]) => {
+    async (answer: string, renderedQuestion: string, attachments?: AttachmentRef[]) => {
       try {
         bridgeSession.current.assertReady();
-        const targetRunId = activeRunIdRef.current || viewRef.current.runId || undefined;
+        // A bridge frame can update the live view before the old answer form unmounts.
+        const current = viewRef.current;
+        const targetRunId = activeRunIdRef.current || current.runId || undefined;
+        if (!current.question || renderedQuestion !== questionKey(current) || targetRunId !== current.runId) {
+          throw new Error('会话或问题已变更，未发送。请核对后重试。');
+        }
         const cleanAttachments = attachments && attachments.length > 0 ? attachments : undefined;
         const effectiveAnswer = answer.trim() || (cleanAttachments ? '请查看附件图片。' : '');
         await transport.replyQuestion(effectiveAnswer, targetRunId, {
-          expectedQuestion: viewRef.current.question ? { text: viewRef.current.question.text, at: viewRef.current.question.at } : undefined,
+          expectedQuestion: { text: current.question.text, at: current.question.at },
           sessionKey: activeSessionKeyRef.current || undefined,
           workspaceKey: activeWorkspaceKeyRef.current || undefined,
           ...(cleanAttachments ? { attachments: cleanAttachments } : {}),

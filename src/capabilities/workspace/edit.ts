@@ -155,7 +155,13 @@ export function applyTextEdit(
   prefix: string,
 ): { next: string; replacements: number; indentAdjusted?: boolean } {
   if (!old) throw new Error(`${prefix}oldText must not be empty`);
-  // Fast path: exact match on original bytes.
+  // Match and insert whole line endings even when the caller quotes LF from a CRLF read.
+  const usesCrlf = current.includes('\r\n');
+  if (usesCrlf) {
+    // A leading LF would otherwise match only half of a CRLF. Prefer literal matches elsewhere.
+    if (old.startsWith('\n')) old = old.replace(/\r?\n/g, '\r\n');
+    replacement = replacement.replace(/\r?\n/g, '\r\n');
+  }
   const first = current.indexOf(old);
   if (first >= 0) {
     if (!replaceAll && current.indexOf(old, first + old.length) >= 0) {
@@ -163,12 +169,11 @@ export function applyTextEdit(
       const lineHint = info.lines.length ? ` at lines ${info.lines.join(', ')}${info.count > info.lines.length ? ', ...' : ''}` : '';
       throw new Error(`${prefix}oldText is ambiguous (${info.count} matches${lineHint}); include more context or set replaceAll`);
     }
+    if (!replaceAll) return { next: current.slice(0, first) + replacement + current.slice(first + old.length), replacements: 1 };
     const parts = current.split(old);
-    const next = replaceAll ? parts.join(replacement) : current.slice(0, first) + replacement + current.slice(first + old.length);
-    return { next, replacements: replaceAll ? parts.length - 1 : 1 };
+    return { next: parts.join(replacement), replacements: parts.length - 1 };
   }
-  // LF-normalized exact match (preserves original CRLF).
-  const usesCrlf = current.includes('\r\n');
+  // LF-normalized fallback for mixed line endings.
   const normContent = usesCrlf ? current.replace(/\r\n/g, '\n') : current;
   const normOld = old.replace(/\r\n/g, '\n');
   const normNew = replacement.replace(/\r\n/g, '\n');
@@ -202,32 +207,20 @@ export function applyTextEdit(
     }
     const origSpans = lineSpans(normContent);
     const fuzzySpans = lineSpans(fuzzyContent);
-    const groups: Array<{ sIdx: number; eIdx: number; hits: Array<{ start: number; end: number }> }> = [];
+    // Quote/dash normalization preserves UTF-16 offsets within each line. Only trimEnd changes length.
+    // Copy unmatched text from the original, never from the fuzzy search string.
+    let edited = '';
+    let cursor = 0;
     for (const hit of matches) {
-      const sIdx = findSpanIndex(fuzzySpans, hit.start);
-      const eIdx = findSpanIndex(fuzzySpans, hit.end);
-      const prev = groups[groups.length - 1];
-      if (prev && sIdx <= prev.eIdx) {
-        prev.eIdx = Math.max(prev.eIdx, eIdx);
-        prev.hits.push(hit);
-      } else {
-        groups.push({ sIdx, eIdx, hits: [hit] });
-      }
+      const s = findSpanIndex(fuzzySpans, hit.start);
+      const e = findSpanIndex(fuzzySpans, hit.end);
+      const start = origSpans[s]!.start + (hit.start - fuzzySpans[s]!.start);
+      edited += normContent.slice(cursor, start) + normNew;
+      cursor = hit.end === fuzzySpans[e]!.end && hit.end > fuzzySpans[e]!.start
+        ? origSpans[e]!.end
+        : origSpans[e]!.start + (hit.end - fuzzySpans[e]!.start);
     }
-    let edited = normContent;
-    for (let g = groups.length - 1; g >= 0; g--) {
-      const group = groups[g]!;
-      const fStart = fuzzySpans[group.sIdx]!.start;
-      const fEnd = fuzzySpans[group.eIdx]!.end;
-      let block = fuzzyContent.slice(fStart, fEnd);
-      for (let h = group.hits.length - 1; h >= 0; h--) {
-        const hit = group.hits[h]!;
-        block = block.slice(0, hit.start - fStart) + normNew + block.slice(hit.end - fStart);
-      }
-      const oStart = origSpans[group.sIdx]!.start;
-      const oEnd = origSpans[group.eIdx]!.end;
-      edited = edited.slice(0, oStart) + block + edited.slice(oEnd);
-    }
+    edited += normContent.slice(cursor);
     return { next: usesCrlf ? edited.replace(/\n/g, '\r\n') : edited, replacements: matches.length };
   }
   // Strictly unique indentation-tolerant fallback for multi-line blocks (at least 2 non-empty lines).

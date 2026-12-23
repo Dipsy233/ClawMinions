@@ -96,20 +96,49 @@ test('assistant text stays private while explicit sleep and abnormal wake end pr
   assert.equal(view.members['worker-a']?.spans.at(-1)?.failed, true);
 });
 
-test('conversation history trimming amortizes array shifts and preserves the newest bounded items', () => {
+test('conversation history stays bounded and snapshot hydration preserves the latest reply after trimming or partial replay', () => {
   const view = initialView();
+  const tail = initialView();
   const count = 20_000;
+  const reply = (i: number) => ({
+    id: `id-${i}`, from: 'worker-a', content: `message-${i}`, timestamp: new Date(Date.UTC(2026, 0, 1) + i).toISOString(),
+  });
   for (let i = 0; i < count; i++) {
-    reduce(view, {
-      type: 'mailbox.send',
-      minionId: 'worker-a',
-      timestamp: new Date(Date.UTC(2026, 0, 1) + i).toISOString(),
-      data: { to: 'worker-b', content: `message-${i}` },
-    });
+    const { id, from, content, timestamp } = reply(i);
+    const event: RawEvent = {
+      type: 'mailbox.send', minionId: from, timestamp,
+      data: i === 0 || i >= count - 2 ? { to: 'user', content, messageId: id } : { to: 'worker-b', content },
+    };
+    reduce(view, event);
+    if (i >= count - 4000) reduce(tail, event);
   }
 
   assert.ok(view.items.length >= 4000 && view.items.length <= 4256);
   assert.equal(view.items[0]?.text, `message-${count - view.items.length}`);
   assert.equal(view.items.at(-1)?.text, 'message-19999');
   assert.equal(view.items.at(-1)?.seq, count - 1);
+
+  const attachments = [{ id: 'report', uri: 'report.png', mime: 'image/png' }];
+  const userMessages = [reply(0), { ...reply(count - 2), attachments }, reply(count - 1)];
+  for (const history of [view, tail]) {
+    const seq = history.seq;
+    hydrateFromState(history, { userMessages });
+    assert.equal(history.seq, seq, 'omitted prefix is not replayed as new messages');
+    assert.equal(history.items.at(-1)?.messageId, 'id-19999');
+    assert.equal(history.items.at(-2)?.attachments?.[0]?.id, 'report');
+    const state = { userMessages: [...userMessages, reply(count)] };
+    hydrateFromState(history, state);
+    hydrateFromState(history, state);
+    assert.equal(history.seq, seq + 1);
+    assert.equal(history.items.at(-1)?.messageId, 'id-20000');
+    assert.equal(history.items.at(-1)?.at, Date.parse(reply(count).timestamp));
+  }
+
+  const restored = initialView();
+  const snapshot = { userMessages: Array.from({ length: 5000 }, (_, i) => reply(i)) };
+  hydrateFromState(restored, snapshot);
+  hydrateFromState(restored, snapshot);
+  assert.ok(restored.items.length >= 4000 && restored.items.length <= 4256);
+  assert.equal(restored.items[0]?.messageId, `id-${5000 - restored.items.length}`);
+  assert.equal(restored.items.at(-1)?.messageId, 'id-4999');
 });

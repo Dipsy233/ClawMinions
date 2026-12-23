@@ -112,10 +112,13 @@ export class CapabilityRegistry {
     }
   }
 
-  assertDelegable(actor: CapabilityGrant[], requested: CapabilityGrant[]): void {
+  assertDelegable(actor: CapabilityGrant[], requested: CapabilityGrant[], existing?: CapabilityGrant[]): void {
     this.validate(requested);
+    const retained = existing && new Map(existing.map(g => [this.resolveName(g.name), g]));
     for (const grant of requested) {
       const canonical = this.resolveName(grant.name);
+      const prev = retained?.get(canonical);
+      if (prev && prev.delegable === grant.delegable && !!prev.deferred === !!grant.deferred) continue;
       if (!actor.some(held => this.resolveName(held.name) === canonical && held.delegable)) {
         const delegable = actor.filter(h => h.delegable && h.deferred !== true).map(h => this.resolveName(h.name)).sort(asciiCompare);
         throw new Error(`Capability is not delegable by actor: ${grant.name}${delegable.length ? `. Delegable: ${delegable.join(', ')}` : ''}`);

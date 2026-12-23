@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { BoundedText, buildWorkspaceOverview, cleanShellOutput, createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import { CleanShellBuffer } from '../../src/capabilities/workspace/text.js';
 import { createAttachmentStore } from '../../src/adapters/attachments/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createSnapshotAdapter } from '../../src/adapters/snapshot/index.js';
@@ -123,7 +124,8 @@ test('ranged reads normalize split CRLF and count an unterminated last line', as
   // Place CR at the end of the default 64 KiB file stream chunk.
   await writeFile(join(dir, file), 'x'.repeat(65535) + '\r\nlast');
   const first = await read.execute({ path: file, endLine: 1 }, ctx(dir)) as { content: string };
-  assert.doesNotMatch(first.content, /\r/);
+  assert.doesNotMatch(first.content, /\r|narrower range/);
+  assert.match(first.content, /Line 1 exceeds the 100-character output limit.*alone cannot show it in full/);
   const past = await read.execute({ path: file, startLine: 3 }, ctx(dir)) as { content: string; endLine: number };
   assert.equal(past.content, '');
   assert.equal(past.endLine, 2);
@@ -131,6 +133,7 @@ test('ranged reads normalize split CRLF and count an unterminated last line', as
   const split = await read.execute({ path: file }, ctx(dir)) as { content: string };
   assert.match(split.content, /船🌊\n2\| last\n\[Output truncated/);
   assert.doesNotMatch(split.content, /�/);
+  assert.match(split.content, /Use startLine\/endLine for a narrower range/);
 });
 
 test('shell truncates stdout/stderr, enforces timeout and accepts abort', async t => {
@@ -203,7 +206,10 @@ test('snapshots support unborn Git, non-Git fallback and explicit noop', async t
   const id = await adapter.capture(); await writeFile(join(dir, 'a.txt'), 'after'); await adapter.restore(id);
   assert.equal(await readFile(join(dir, 'a.txt'), 'utf8'), 'before'); assert.deepEqual(await readFile(join(dir, '.git', 'index')), index);
   const plain = await fixture(t); await writeFile(join(plain, 'plain.txt'), 'original');
-  const fallback = createSnapshotAdapter(plain, 'git-shadow'); const fid = await fallback.capture();
+  const fallback = createSnapshotAdapter(plain, 'git-shadow', { maxSnapshots: 1 }); const fid = await fallback.capture();
+  // Capture must not publish a manifest load() cannot read, or prune the last valid snapshot.
+  await assert.rejects(fallback.capture('中'.repeat(6 * 1024 * 1024)), /manifest.*16 MiB/);
+  assert.deepEqual(await readdir(join(plain, '.clawminions', 'snapshots')), [fid]);
   await writeFile(join(plain, 'plain.txt'), 'changed'); await fallback.restore(fid); assert.equal(await readFile(join(plain, 'plain.txt'), 'utf8'), 'original');
   const noop = createSnapshotAdapter(plain, 'noop'); const nid = await noop.capture(); await writeFile(join(plain, 'plain.txt'), 'kept'); await noop.restore(nid);
   assert.equal(await readFile(join(plain, 'plain.txt'), 'utf8'), 'kept'); assert.equal(typeof await noop.diff(nid), 'string');
@@ -250,6 +256,61 @@ test('scoped restore validates all parent directories before changing files', as
   await assert.rejects(adapter.restore(id, undefined, ['new.txt', 'src/file.txt']), /parent/i);
   assert.equal(await readFile(join(other, 'file.txt'), 'utf8'), 'other');
   assert.equal(await readFile(join(dir, 'new.txt'), 'utf8'), 'local');
+});
+
+test('write/edit enforce logical and resolved scope; aliases share CAS and touched files', async t => {
+  const dir = await fixture(t);
+  await mkdir(join(dir, 'src'));
+  await writeFile(join(dir, 'src', 'app.ts'), 'original');
+  await symlink(join(dir, 'src'), join(dir, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  const tracker = new WorkspaceTracker();
+  const tools = createWorkspaceCapabilities({ tracker });
+  const owner = ctx(dir);
+  const peer = { ...ctx(dir), minionId: 'peer' };
+  const writablePaths = ['alias/'];
+  owner.runtime = { get: () => ({ writablePaths }), getGate: () => ({ protectedPaths: ['src/locked.ts'] }) } as any;
+  const call = (name: string, args: Record<string, unknown>, context = owner) => tools.find(c => c.name === name)!.execute(args, context);
+
+  await assert.rejects(call('write', { path: 'alias/new/file.ts', content: 'no' }), /Write scope violation: "src\/new\/file.ts"/);
+  await assert.rejects(call('edit', { path: 'alias/app.ts', oldText: 'original', newText: 'no' }), /Write scope violation/);
+  writablePaths.push('src/', '!*.test.ts', '!alias/private');
+  await assert.rejects(call('write', { path: 'alias/locked.ts', content: 'no' }), /Protected path violation/);
+  await assert.rejects(call('write', { path: 'alias/private/x.ts', content: 'no' }), /Write scope violation/);
+  await assert.rejects(call('write', { path: 'src/sub/app.test.ts', content: 'no' }), /Write scope violation/);
+  await call('write', { path: 'alias/new/file.ts', content: 'ok' });
+  await assert.rejects(call('write', { path: 'src/new/file.ts', content: 'clobber' }, peer), /Conflict/);
+  await call('read', { path: 'alias/new/file.ts' }, peer);
+  await call('edit', { path: 'src/new/file.ts', oldText: 'ok', newText: 'updated' }, peer);
+  assert.deepEqual(tracker.touchedFiles(owner.minionId), ['src/new/file.ts']);
+  assert.equal(await readFile(join(dir, 'alias', 'new', 'file.ts'), 'utf8'), 'updated');
+});
+
+test('text edits preserve CRLF and punctuation outside fuzzy matches, including repeated hits', async t => {
+  const dir = await fixture(t);
+  const edit = createWorkspaceCapabilities().find(c => c.name === 'edit')!;
+  const file = join(dir, 'note.md');
+  await writeFile(file, '“intro” — “old” then “old”   \r\nend\r\n');
+  await edit.execute({ path: 'note.md', oldText: '"old"', newText: 'new', replaceAll: true }, ctx(dir));
+  await edit.execute({ path: 'note.md', oldText: 'end', newText: 'line\nend' }, ctx(dir));
+  assert.equal(await readFile(file, 'utf8'), '“intro” — new then new\r\nline\r\nend\r\n');
+});
+
+test('shell handles CRLF and progress frames split across stream chunks', () => {
+  const raw = 'first\r\n\x1b[32msecond\x1b[0m\r\nprogress\rdone\r\nreset\r\r\nlast';
+  for (let i = 1; i < raw.length; i++) {
+    const output = new CleanShellBuffer(100);
+    output.add(raw.slice(0, i));
+    output.add(raw.slice(i));
+    assert.equal(output.text(), cleanShellOutput(raw), `chunk split at ${i}`);
+  }
+  for (const suffix of ['\r\nend', '\rreset\nend', 'end']) {
+    const line = 'abcdefghij'.repeat(1024);
+    const output = new CleanShellBuffer(15);
+    const expected = new BoundedText(15);
+    for (const chunk of ['a\n', line, line, suffix]) output.add(chunk);
+    expected.add(cleanShellOutput(`a\n${line}${line}${suffix}`));
+    assert.equal(output.text(), expected.text());
+  }
 });
 
 test('WorkspaceTracker enforces optimistic conflict detection (CAS) across minions and tracks touched files', async t => {

@@ -191,7 +191,7 @@ export function createOpenAIChatSseAccumulator(
       return false;
     },
     finalize(): JsonObject {
-      if (chunks === 0) throw new Error('Model stream ended without data');
+      if (chunks === 0) throw emptyResponseError(1);
       if (!ended && !finishReason) throw new ModelRequestError('Model stream ended before completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       const calls = [...toolCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, tc]) => tc);
       const message: JsonObject = {

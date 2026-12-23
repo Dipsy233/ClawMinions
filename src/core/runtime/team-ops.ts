@@ -265,7 +265,7 @@ export async function configureMember(
     ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
     ...(patch.capabilities ? { capabilities: rt.registry.expandGrants(patch.capabilities) } : {}),
   };
-  if (expandedPatch.capabilities) rt.registry.assertDelegable(actor.minion.capabilities, expandedPatch.capabilities);
+  if (expandedPatch.capabilities) rt.registry.assertDelegable(actor.minion.capabilities, expandedPatch.capabilities, target.minion.capabilities);
   if (expandedPatch.waitFor !== undefined) {
     if (!Array.isArray(expandedPatch.waitFor) || expandedPatch.waitFor.some(ref => typeof ref !== 'string' || !ref.trim())) {
       throw new Error('waitFor must be an array of nonempty strings');
@@ -306,7 +306,11 @@ export async function configureMember(
     for (const id of waitActors?.map(peer => peer.minion.id) ?? target.waitingFor ?? []) {
       if (rt.actors.get(id)?.minion.status !== 'retired') contacts.add(id);
     }
-    for (const ref of expandedPatch.contacts) contacts.add(rt.resolveContactEndpoint(actorId, ref));
+    for (const ref of expandedPatch.contacts) {
+      // Keeping a target's user link is not a new delegation by its manager.
+      if (ref === USER_CONTACT_ID && rt.mail.connected(resolvedId, ref)) contacts.add(ref);
+      else contacts.add(rt.resolveContactEndpoint(actorId, ref));
+    }
     // Links are symmetric: the opposite endpoint may still require this connection.
     for (const id of rt.mail.contacts(resolvedId)) {
       if (id === USER_CONTACT_ID) continue;

@@ -8,6 +8,7 @@ import {
   buildProtocolRequestBody,
   buildWireMaps,
   classifyHttpErrorKind,
+  emptyResponseError,
   isObject,
   ModelRequestError,
   NON_RETRYABLE_BODY,
@@ -363,6 +364,7 @@ export class OpenAIAdapter implements ModelAdapter {
         return transport(error);
       }
       const trimmedStart = text.trimStart();
+      if (!trimmedStart) throw emptyResponseError(1);
       if (trimmedStart.startsWith('data:') || trimmedStart.startsWith('event:')) {
         return { payload: assembleSseText(text, protocol, secret), ttftMs };
       }

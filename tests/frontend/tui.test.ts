@@ -25,7 +25,7 @@ import {
   renderInlineItem,
   type AvatarProvider,
 } from '../../src/tui/index.js';
-import { KeyParser, type KeyEvent } from '../../src/tui/term/keys.js';
+import { KeyParser, LineEditor, type KeyEvent } from '../../src/tui/term/keys.js';
 import { renderInlineTranscript, runInlineApp } from '../../src/tui/ui/inline.js';
 import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
 import { MockSource } from '../../src/tui/source/mock-source.js';
@@ -170,6 +170,14 @@ test('KeyParser keeps split CSI and bracketed paste sequences lossless across ch
     { kind: 'text', text: 'pasted', pasted: true },
     { kind: 'text', text: 'after' },
   ]);
+
+  const editor = new LineEditor();
+  editor.recordHistory('older');
+  for (const event of mixed.feed('before\x1b[200~   ↵line\r\n  \x1b[201~after')) editor.handle(event);
+  assert.equal(editor.value, 'before   ↵line↵  after');
+  assert.ok(editor.historyPrev());
+  assert.ok(editor.historyNext());
+  assert.equal(editor.submitValue(), 'before   ↵line\n  after');
 });
 
 test('KeyParser dispatch delays trailing ESC but never fires during a paste or after exit', t => {
@@ -407,6 +415,17 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   const joined = joinColumns(['左侧标题'], 10, '│', ['右侧详情正文'], 14, 2);
   assert.equal(joined.length, 2);
   assert.ok(visWidth(joined[0]!) <= 25);
+
+  const editor = new LineEditor();
+  const cursor = (ch: string) => `\x1b[7m${ch}\x1b[0m`;
+  editor.set('长句'.repeat(50) + 'tail👩‍💻');
+  const end = editor.renderWithCursor(cursor, 8);
+  assert.equal(end, `…tail👩‍💻${cursor(' ')}`);
+  editor.handle({ kind: 'left' });
+  assert.equal(editor.renderWithCursor(cursor, 7), `…tail${cursor('👩‍💻')}`);
+  editor.handle({ kind: 'home' });
+  const start = editor.renderWithCursor(cursor, 8);
+  assert.ok(start.startsWith(cursor('长')) && visWidth(start) <= 8);
 });
 
 test('watch handles split UTF-8, partial lines and truncation; mock dumps work with all themes without API keys', { timeout: 30000 }, async t => {

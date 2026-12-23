@@ -4,10 +4,10 @@ import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } fr
 import { compilePathPattern } from './path-scope.js';
 import { WorkspaceTracker, computeFileDigest, digestAfterWrite, fingerprint, type WorkspaceTrackerPort } from './tracker.js';
 import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE_BYTES, RESERVED_DIRS, checkAbort, countLines, integer, isTempArtifact, notFound, textArg } from './text.js';
-import { atomicWriteUtf8, localPath, resolveShell, withFileMutationQueue } from './fs.js';
+import { atomicWriteUtf8, localPath, resolveLocalPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { attributeShellChanges, snapshotShellFiles } from './snapshot.js';
 import { isAttachmentUri, readImageAttachment } from './image.js';
-import { assertWriteAllowed, prepareTrackedRead } from './read.js';
+import { assertWriteAllowed, prepareResolvedRead } from './read.js';
 import { applyTextEdit } from './edit.js';
 import { runShell } from './shell.js';
 
@@ -48,8 +48,13 @@ export function createWorkspaceCapabilities(options: {
     }
   };
   const positive = { type: 'integer', minimum: 1 };
-  const relPosix = async (workspace: string, file: string): Promise<string> =>
-    path.relative(await realpath(workspace), file).split(path.sep).join('/');
+  const writableFile = async (ctx: CapabilityContext, rawPath: string) => {
+    const { root, target, resolved } = await resolveLocalPath(ctx.workspace, rawPath);
+    const rel = path.relative(root, resolved).split(path.sep).join('/');
+    if (target !== resolved) assertWriteAllowed(ctx, path.relative(root, target).split(path.sep).join('/'));
+    assertWriteAllowed(ctx, rel);
+    return { file: resolved, rel };
+  };
   return [
     make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
@@ -79,7 +84,7 @@ export function createWorkspaceCapabilities(options: {
         tracker.recordRead(trackKey, ctx.minionId, image.digest);
         return image.result;
       }
-      const file = await localPath(ctx.workspace, rawPath);
+      const { resolved: file } = await resolveLocalPath(ctx.workspace, rawPath);
       const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
       if (image) {
         if (hasLineRange) {
@@ -99,7 +104,7 @@ export function createWorkspaceCapabilities(options: {
       const rangeSwapped = rawEnd < rawStart;
       const start = rangeSwapped ? rawEnd : rawStart;
       const end = rangeSwapped ? rawStart : rawEnd;
-      const prepared = await prepareTrackedRead(ctx.workspace, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
+      const prepared = await prepareResolvedRead(file, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
       const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
       if (args.force !== true) {
         const cached = tracker.findUnchangedSlice(resolvedFile, ctx.minionId, start, end, currentDigest);
@@ -126,10 +131,8 @@ export function createWorkspaceCapabilities(options: {
     make('write', 'write', 'Write UTF-8 file at a relative workspace path (creates parent dirs, replaces content).', { path: string, content: string }, ['path', 'content'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
-      const file = await localPath(ctx.workspace, rawPath);
       const content = textArg(args, 'content');
-      const rel = await relPosix(ctx.workspace, file);
-      assertWriteAllowed(ctx, rel);
+      const { file, rel } = await writableFile(ctx, rawPath);
       return withFileMutationQueue(file, async () => {
         const currentDigest = await computeFileDigest(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {
@@ -168,7 +171,6 @@ export function createWorkspaceCapabilities(options: {
     }, ['path'], async (args, ctx) => {
       checkAbort(ctx.signal);
       const rawPath = textArg(args, 'path');
-      const file = await localPath(ctx.workspace, rawPath);
       type EditOp =
         | { kind: 'text'; oldText: string; newText: string; replaceAll: boolean }
         | { kind: 'lines'; startLine: number; endLine: number; newText: string };
@@ -222,8 +224,7 @@ export function createWorkspaceCapabilities(options: {
       } else {
         ops.push(parseOp(args, ''));
       }
-      const rel = await relPosix(ctx.workspace, file);
-      assertWriteAllowed(ctx, rel);
+      const { file, rel } = await writableFile(ctx, rawPath);
       return withFileMutationQueue(file, async () => {
         const { digest, bytes } = await fingerprint(file, ctx.signal);
         tracker.assertFreshForWrite(file, rawPath, ctx.minionId, info => {

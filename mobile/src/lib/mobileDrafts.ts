@@ -11,6 +11,7 @@ export interface MobileRoomDraft {
   targetId?: string;
   choice?: string;
   preparing?: boolean;
+  sending?: boolean;
 }
 
 type DraftMap = Record<string, MobileRoomDraft>;
@@ -59,9 +60,14 @@ export function updateMobileDraft(
     if (!retained.has(item.previewUrl)) releaseMobileAttachment(item);
   }
   currentDrafts = { ...currentDrafts, [key]: next };
-  if (!next.text && !next.attachments?.length && !next.replyTo && !next.targetId && !next.choice && !next.preparing) {
+  if (!next.text && !next.attachments?.length && !next.replyTo && !next.targetId && !next.choice && !next.preparing && !next.sending) {
     delete currentDrafts[key];
   }
+  if (next.text !== previous.text && !key.startsWith('answer:')) persistDraftTexts();
+  for (const listener of listeners) listener();
+}
+
+function persistDraftTexts(): void {
   try {
     const texts = Object.fromEntries(Object.entries(currentDrafts)
       .filter(([draftKey, draft]) => !draftKey.startsWith('answer:') && draft.text)
@@ -70,7 +76,21 @@ export function updateMobileDraft(
   } catch {
     /* Storage quotas must not prevent editing. */
   }
-  for (const listener of listeners) listener();
+}
+
+// A room can remount, or another room can display the same answer during an upload.
+export function beginMobileDraftSend(key: string, resetTarget: boolean) {
+  const draft = currentDrafts[key];
+  if (!draft || draft.preparing || draft.sending) return;
+  updateMobileDraft(key, { sending: true });
+  const submitted = currentDrafts[key];
+  return (sent: boolean) => {
+    if (sent && currentDrafts[key] === submitted) {
+      updateMobileDraft(key, () => ({ text: '', targetId: resetTarget ? '' : draft.targetId }));
+    } else {
+      updateMobileDraft(key, { sending: false });
+    }
+  };
 }
 
 export function releaseMobileAttachment(item: MobileDraftAttachment): void {

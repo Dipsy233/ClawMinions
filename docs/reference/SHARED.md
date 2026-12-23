@@ -70,6 +70,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 **事件与快照合并规则**：
 
 - `ConvItem.messageId` 对齐 `mailbox.send` / `user.message` 与 `userMessages[].id`，保持跨轮回放幂等，同文异 ID 分别保留。旧日志缺 ID 时只能按来源、文本和出现次数兼容。`ActiveQuestion.actorIds` 记录全部提问者，`actorId` 仍指首位，三端通过 `getAskerIds(view)` 读取。`runtime.persistence_error` 即使是临时事件或到达时已收到 `runtime.complete`，也会将视图切为停止并显示原因。
+- 事件与快照共用会话窗口（超过 4256 条时裁掉最早 256 条）。只回放事件尾部或已裁剪时，`userMessages` 以最后一个命中窗口的 ID 为界：已知回复原位补附件，只追加其后缺失的回复，不把旧回复当作最新消息。没有重叠 ID 时按快照顺序恢复最近的回复。
 - `Member.waitState` 仅投影当前有效等待。`waitReported` 是 `waitTargets` 减 `waitingFor` 的已结算集合，不是发过信的人；`wait.failed` 有剩余活边时继续等待，`suspended` 的故障恢复边不阻塞管理者。`runtime.deadlock` 的 `unresolved` 与 `no_delivery` 分别表示工作未决和未向用户发信。
 - `Member.pendingMail` 可在运行、等待或手动暂停时非零，不据此改写运行时状态。`minion.sleep` / `minion.wake.end` 与 `minions[]` 提供 `status`、`retryable`，重试入口只在 `retryable === true` 时开放。瘦快照省略 `pendingMessages` 或 `waitStates` 时，不清除事件流中仍有效的计数或等待边。
 

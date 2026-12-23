@@ -12,6 +12,26 @@ const runtimeFor = (run: Runner['run'], events: RuntimeEvent[] = [], limits?: Ru
   limits: { maxDeadlockWakeups: 0, maxConcurrent: 1, ...limits },
 });
 
+test('queued wakes in the same millisecond follow numeric delivery order, not actor creation order', async () => {
+  const order: string[] = [];
+  const rootId = 'minion-0', childId = 'minion-1';
+  const timestamp = '2026-01-01T00:00:00.000Z';
+  const rt = Runtime.hydrate({ rootId, status: 'stopped', minions: [
+    { ...spec('root'), id: rootId, status: 'queued', history: [] },
+    { ...spec('child'), id: childId, parentId: rootId, status: 'queued', history: [] },
+  ], mailboxes: {
+    [rootId]: [{ id: 'message-10', from: 'user', to: rootId, timestamp, content: 'later' }],
+    [childId]: [{ id: 'message-9', from: rootId, to: childId, timestamp, content: 'first' }],
+  } }, { workspace: '.', capabilities, limits: { maxConcurrent: 1 }, runner: { async run(ctx) {
+    order.push(ctx.minion.name);
+    if (ctx.minion.id === rootId) await ctx.invoke('send', { to: 'user', content: 'done' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  assert.equal((await rt.continueRun()).status, 'completed');
+  assert.deepEqual(order, ['child', 'root']);
+});
+
 test('budget reached during sleep does not mask wait completion on resume', async () => {
   const events: RuntimeEvent[] = [];
   let rootTurns = 0;

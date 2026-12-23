@@ -351,7 +351,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       await sessionManager.stopAll('Interrupted by user');
       const focused = bridgeController.activeSession;
       const finalStatus = focused?.finalStatus ?? bridgeController.finalStatus;
-      return finalStatus === 'completed' ? 0 : finalStatus === 'waiting' ? 2 : 1;
+      return finalStatus === 'completed' ? 0 : finalStatus === 'waiting' || finalStatus === 'stopped' ? 2 : 1;
     }
 
     const exitCode = await runHeadlessCli({

@@ -1,5 +1,5 @@
 import type { JsonObject, ModelProtocol, ModelStreamDelta } from '../../core/types/index.js';
-import { createProtocolSseAccumulator, redactSecrets } from './protocols/index.js';
+import { createProtocolSseAccumulator, emptyResponseError, redactSecrets } from './protocols/index.js';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -94,7 +94,7 @@ export async function readSseResponse(
   onFirstToken?: () => void,
   onDelta?: (delta: ModelStreamDelta) => void,
 ): Promise<JsonObject> {
-  if (!response.body) throw new Error('Model stream ended without data');
+  if (!response.body) throw emptyResponseError(1);
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   const acc = createProtocolSseAccumulator(protocol, secret, onFirstToken, onDelta);

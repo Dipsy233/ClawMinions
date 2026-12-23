@@ -97,4 +97,5 @@ export default {
 ## 6. MCP 与 `SKILL.md` 发现规则
 
 - **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。默认按服务名归入 `bundle` 且 `deferred: true`。
+- **HTTP MCP 会话释放**：仅当服务端返回过 `Mcp-Session-Id` 时，关闭连接才向原端点发送一次携带会话 ID 和配置请求头的 `DELETE`。超时取 `timeoutMs` 与 1 秒的较小值；服务端不支持（405）、超时或网络错误均不阻断清理。
 - **Skills**：扫描 `<dir>/skills/<name>/SKILL.md` 或 `<dir>/skills/<name>.md`（跳过根目录 `README.md`），仅解析 frontmatter 的 `name` 与 `description`。存在启用技能时注册只读工具 `skill`（兼容 `skill.load`），仅在持有 `skill` 的成员提示词末尾附索引，支持 `/skill:<name> <task>`。

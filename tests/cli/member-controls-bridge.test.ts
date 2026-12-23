@@ -141,6 +141,12 @@ test('cold question accepts a single answer before completion and never converts
   const statePath = join(runDir, 'state.json');
   const state = JSON.parse(await readFile(statePath, 'utf8'));
   await writeFile(statePath, JSON.stringify({ ...state, status: 'waiting', question: 'Which?', askingActor: state.rootId }));
+  const eventsPath = join(runDir, 'events.jsonl');
+  const before = await readFile(eventsPath, 'utf8');
+  assert.equal(await main(['resume', runId, '--workspace', workspace], {
+    isTTY: true, plugins: [plugin], tui: async () => {},
+  }), 2);
+  assert.equal(await readFile(eventsPath, 'utf8'), before, 'leaving a pending question must not append a false runtime.stop');
   const resumed = await main(['--workspace', workspace], {
     isTTY: true, plugins: [plugin],
     tui: async bridge => {
@@ -164,6 +170,21 @@ test('cold question accepts a single answer before completion and never converts
     },
   });
   assert.equal(resumed, 0);
+});
+
+test('exiting TUI during an active foreground turn reports a stopped run, not a startup error', { timeout: 10000 }, async t => {
+  const { workspace } = await createTempEnv(t);
+  const exitCode = await main(['--workspace', workspace], {
+    isTTY: true,
+    plugins: [api => api.setRunner(() => ({
+      async run(ctx) {
+        if (!ctx.signal.aborted) await new Promise(resolve => ctx.signal.addEventListener('abort', resolve, { once: true }));
+        return {};
+      },
+    }))],
+    tui: async bridge => { await bridge.startGoal!('interrupt me'); },
+  });
+  assert.equal(exitCode, 2);
 });
 
 test('bridge.stopMinion stops only the target minion while teammates finish normally', async t => {

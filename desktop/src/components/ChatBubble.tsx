@@ -214,14 +214,17 @@ const ChatBubbleImpl = function ChatBubble({
 
   const recipientList = recipients ?? [];
   const singleRecipient = recipientList.length === 1 ? recipientList[0] : undefined;
-  const quoteIdentity = quote ? findIdentityByName(mentions, quote.senderName) : undefined;
+  const quoteIdentity = quote
+    ? findIdentityById(mentions, quote.senderName) ?? findIdentityByName(mentions, quote.senderName)
+    : undefined;
+  const quoteLabel = quoteIdentity?.label ?? quote?.senderName;
   const quoteAuthor = quote ? (
     quoteIdentity ? (
       <IdentityTag
         identity={quoteIdentity}
         showAt
         className="reply-quote-chip"
-        title={`@${quote.senderName}`}
+        title={`@${quoteLabel}`}
       />
     ) : (
       <span className="reply-quote-author">@{quote.senderName}</span>
@@ -335,8 +338,8 @@ const ChatBubbleImpl = function ChatBubble({
                       e.stopPropagation();
                       onJumpToQuote(quote.seq);
                     }}
-                    title={`点击回跳到 @${quote.senderName} 的原消息`}
-                    aria-label={`跳转到 @${quote.senderName} 的被引用消息`}
+                    title={`点击回跳到 @${quoteLabel} 的原消息`}
+                    aria-label={`跳转到 @${quoteLabel} 的被引用消息`}
                   >
                     {quoteAuthor}
                     <span className="reply-quote-text">{quote.excerpt}</span>

@@ -414,7 +414,7 @@ export function createGeminiSseAccumulator(
       return false;
     },
     finalize(): JsonObject {
-      if (chunks === 0) throw new Error('Model stream ended without data');
+      if (chunks === 0) throw emptyResponseError(1);
       if (!finishReason && !(isObject(promptFeedback) && typeof promptFeedback.blockReason === 'string' && promptFeedback.blockReason)) {
         throw new ModelRequestError('Model stream ended before finishReason', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       }

@@ -426,7 +426,7 @@ export function createAnthropicSseAccumulator(
       return false;
     },
     finalize(): JsonObject {
-      if (chunks === 0) throw new Error('Model stream ended without data');
+      if (chunks === 0) throw emptyResponseError(1);
       if (!ended) throw new ModelRequestError('Model stream ended before message_stop', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       const content: JsonObject[] = [];
       for (const [, b] of [...blocks.entries()].sort((a, b) => a[0] - b[0])) {

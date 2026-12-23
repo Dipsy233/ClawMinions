@@ -1,6 +1,6 @@
 import { type Prices, type RawEvent } from './raw-event.js';
 import { type ConvItem, type ItemKind, type Phrase, type RunView } from './view-model.js';
-import type { ReduceContext } from './reduce-context.js';
+import { appendItem, type ReduceContext } from './reduce-context.js';
 import { ensureMember } from './reduce-utils.js';
 import { lifecycleHandlers } from './reduce-lifecycle.js';
 import { modelHandlers, syncPricingView } from './reduce-model.js';
@@ -17,10 +17,6 @@ const handlers: Record<string, (ctx: ReduceContext) => void> = {
   ...toolHandlers,
   ...orgHandlers,
 };
-
-const MAX_CONVERSATION_ITEMS = 4000;
-// Trim in chunks once over the cap to avoid shifting the entire history on every subsequent event.
-const CONVERSATION_TRIM_CHUNK = 256;
 
 export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
   syncPricingView(v, prices);
@@ -50,10 +46,7 @@ export function reduce(v: RunView, e: RawEvent, prices: Prices = {}): void {
     extra: Partial<Omit<ConvItem, 'seq' | 'at' | 'kind' | 'text'>> = {},
   ): ConvItem => {
     const item: ConvItem = { seq: v.seq++, at, kind, text, ...extra };
-    v.items.push(item);
-    if (v.items.length > MAX_CONVERSATION_ITEMS + CONVERSATION_TRIM_CHUNK) {
-      v.items.splice(0, CONVERSATION_TRIM_CHUNK);
-    }
+    appendItem(v, item);
     return item;
   };
   const findCallItem = (kind: ItemKind, callId: string | undefined): ConvItem | undefined => {

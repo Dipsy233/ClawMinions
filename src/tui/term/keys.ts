@@ -1,4 +1,4 @@
-import { graphemeWidth, splitGraphemes } from './width.js';
+import { graphemeWidth, splitGraphemes, truncateAnsi, visWidth } from './width.js';
 
 export type KeyEvent =
   | { kind: 'up' | 'down' | 'left' | 'right' | 'pageUp' | 'pageDown' | 'home' | 'end' | 'tab' | 'shiftTab' | 'enter' | 'newline' | 'backspace' | 'delete' | 'escape' }
@@ -49,7 +49,7 @@ export class KeyParser {
         }
         this.pasteBuf += rest.slice(0, endIdx);
         this.pasting = false;
-        const clean = this.pasteBuf.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+        const clean = this.pasteBuf.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
         this.pasteBuf = '';
         if (clean) events.push({ kind: 'text', text: clean, pasted: true });
         rest = rest.slice(endIdx + PASTE_END.length);
@@ -139,6 +139,11 @@ export class KeyParser {
   }
 }
 
+// Newline markers are presentation only: a literal ↵ in a code sample is not a line break.
+function visual(text: string): string {
+  return text.replace(/\n/g, '↵');
+}
+
 export class LineEditor {
   private clusters: string[] = [];
   private cursor = 0;
@@ -151,12 +156,12 @@ export class LineEditor {
 
   /** Raw visual text in the input bar (large pastes folded as `[paste #N +M lines]`, newlines shown as `↵`). */
   get value(): string {
-    return this.clusters.join('');
+    return visual(this.clusters.join(''));
   }
 
-  /** Expanded text to send on Enter (restores folded pastes and converts `↵` markers to real `\n`). */
+  /** Expanded text to send on Enter, including folded pastes. */
   submitValue(): string {
-    let text = this.value.replace(/↵/g, '\n');
+    let text = this.clusters.join('');
     for (const [token, content] of this.pastes.entries()) {
       text = text.split(token).join(content);
     }
@@ -168,7 +173,7 @@ export class LineEditor {
   }
 
   get beforeCursor(): string {
-    return this.clusters.slice(0, this.cursor).join('');
+    return visual(this.clusters.slice(0, this.cursor).join(''));
   }
 
   /** Walk backwards by display cells, never slicing a grapheme or rescanning the hidden prefix. */
@@ -177,22 +182,22 @@ export class LineEditor {
     let start = this.cursor;
     let used = 0;
     while (start > 0) {
-      const width = graphemeWidth(this.clusters[start - 1]!);
+      const width = graphemeWidth(visual(this.clusters[start - 1]!));
       if (used + width > columns) break;
       used += width;
       start--;
     }
     if (!start) return this.beforeCursor;
-    while (used >= columns) used -= graphemeWidth(this.clusters[start++]!);
-    return '…' + this.clusters.slice(start, this.cursor).join('');
+    while (used >= columns) used -= graphemeWidth(visual(this.clusters[start++]!));
+    return '…' + visual(this.clusters.slice(start, this.cursor).join(''));
   }
 
   get afterCursor(): string {
-    return this.clusters.slice(this.cursor).join('');
+    return visual(this.clusters.slice(this.cursor).join(''));
   }
 
   set(text: string): void {
-    this.clusters = splitGraphemes(text.replace(/\r?\n/g, '↵'));
+    this.clusters = splitGraphemes(text.replace(/\r\n?/g, '\n'));
     this.cursor = this.clusters.length;
   }
 
@@ -222,8 +227,7 @@ export class LineEditor {
       this.cursor += parts.length;
       return;
     }
-    const visual = normalized.replace(/\n/g, '↵');
-    const parts = splitGraphemes(visual);
+    const parts = splitGraphemes(normalized);
     this.clusters.splice(this.cursor, 0, ...parts);
     this.cursor += parts.length;
   }
@@ -242,7 +246,7 @@ export class LineEditor {
   historyPrev(): boolean {
     if (!this.history.length) return false;
     if (this.historyIdx < 0) {
-      this.draft = this.value;
+      this.draft = this.clusters.join('');
       this.draftPastes = this.pastes;
       this.historyIdx = this.history.length - 1;
     } else if (this.historyIdx > 0) {
@@ -333,10 +337,11 @@ export class LineEditor {
     }
   }
 
-  renderWithCursor(cursorWrap: (ch: string) => string): string {
-    const before = this.clusters.slice(0, this.cursor).join('');
-    const under = this.clusters[this.cursor] ?? ' ';
-    const after = this.clusters.slice(this.cursor + 1).join('');
-    return `${before}${cursorWrap(under)}${after}`;
+  renderWithCursor(cursorWrap: (ch: string) => string, columns = Infinity): string {
+    const under = visual(this.clusters[this.cursor] ?? ' ');
+    const available = columns - graphemeWidth(under);
+    const before = this.visibleBeforeCursor(available);
+    const after = visual(this.clusters.slice(this.cursor + 1).join(''));
+    return before + cursorWrap(under) + truncateAnsi(after, available - visWidth(before));
   }
 }

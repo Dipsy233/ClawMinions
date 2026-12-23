@@ -347,6 +347,7 @@ export class LlmRunner implements Runner {
             compactBlocked = true;
             autoCompactions++;
           }
+          const compactReason = manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold';
           const started = performance.now();
           const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage, context.yieldRequested);
           if (context.signal.aborted) return result();
@@ -369,7 +370,6 @@ export class LlmRunner implements Runner {
               context.checkpoint?.(history, text, compact);
             }
           }
-          const compactReason = manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold';
           emit({ type: 'context.compact', model, durationMs: performance.now() - started,
             data: { before, after, end: plan.end, applied, reason: compactReason } });
           // Compaction does not consume the member's business maxSteps quota; recheck cancellation, budget, mail and live configuration.

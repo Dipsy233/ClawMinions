@@ -25,7 +25,7 @@
 
 - **凭据与头**：优先 `apiKey`，为空或省略时读 `process.env[apiKeyEnv]`（不默认读 `OPENAI_API_KEY`）；自定义 `headers` 按 key 优先覆盖默认鉴权头（`Bearer` / `x-api-key` / `x-goog-api-key`）。`redactSecrets` 自动脱敏错误信息中的密钥。
 - **流式与重试**：默认 `stream: true`，文本/推理/工具名与参数增量通过 `onDelta({ kind: 'text' | 'thinking' | 'tool', text })` 回调；每次尝试受 `AbortSignal.any([caller, requestTimeoutMs=300000, streamIdleTimeoutMs=90000])` 约束。HTTP `408/409/425/429/500-599`、网络错误、超时/流假死、空响应触发指数退避重试（默认 `maxRetries: 2`，`retryBaseDelayMs: 1000`，`maxRetryDelayMs: 30000`，遵循 `Retry-After` 且封顶 `maxRetryDelayMs`；含 HTML 错页摘要）。配额不足、4xx、截断（`length`/`max_output_tokens`/`max_tokens`/`MAX_TOKENS`）不重试；截断抛出 `ModelRequestError(kind='length')` 并保留已解析 `usage`。
-- **流结束校验**：SSE 提前 EOF（已有增量但没有协议完成状态）按可重试连接错误处理，不返回半截响应。Chat 接受 `finish_reason` 或 `[DONE]`；Anthropic 要求 `message_stop`；Responses 要求 `response.completed` / `response.done` / `response.incomplete`；Gemini 接受 `finishReason` 或 prompt 拦截反馈，不要求 `[DONE]`。流读取结束或解析失败会取消响应 reader。流结束并不表示工具可执行：JSON 与 SSE 均拒绝显式非成功终态（包括 Responses 的取消、未完成、输出项状态异常，以及仅有 `output_item.added`、无已完成调用的回退结果），不向 Runner 返回任何部分工具批次。限长和安全拦截按各协议单独报错；兼容未提供状态字段的网关。
+- **流结束校验**：SSE 提前 EOF（已有增量但没有协议完成状态）按可重试连接错误处理，不返回半截响应。Chat 接受 `finish_reason` 或 `[DONE]`；Anthropic 要求 `message_stop`；Responses 要求 `response.completed` / `response.done` / `response.incomplete`，扁平或嵌套 `error` 帧立即终止读取，不接受后续完成帧；Gemini 接受 `finishReason` 或 prompt 拦截反馈，不要求 `[DONE]`。流读取结束或解析失败会取消响应 reader。流结束并不表示工具可执行：JSON 与 SSE 均拒绝显式非成功终态（包括 Responses 的取消、未完成、输出项状态异常，以及仅有 `output_item.added`、无已完成调用的回退结果），不向 Runner 返回任何部分工具批次。限长和安全拦截按各协议单独报错；兼容未提供状态字段的网关。
 - **Wire 工具名与云端用量**：满足 `/^[a-zA-Z0-9_-]{1,64}$/` 原样发送；含 `.` 等字符先转为 `__` 短名，碰撞或超长回退 `claw_<sha256前56位>`。用量按云端返回严格归一化（`Anthropic` 自动合入缓存读写 token 到 `inputTokens`；未返回缓存字段则 `cachedInputTokens` 保持 `undefined`）。
 
 ---

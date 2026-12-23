@@ -342,10 +342,10 @@ export class SessionManager {
     return live;
   }
 
-  /** Stop and flush all live sessions (used on CLI/bridge shutdown). */
+  /** Interrupt active turns only; a pending question must remain resumable on disk. */
   async stopAll(reason = 'Interrupted by user'): Promise<void> {
     for (const s of this.sessions.values()) {
-      s.runtime.stop(reason);
+      if (!s.settling && (s.running || s.activeTurn)) s.runtime.stop(reason);
     }
     await Promise.all([...this.sessions.values()].map(async s => {
       await s.activeTurn?.catch(() => {});

@@ -27,6 +27,13 @@ export class BoundedText {
       if (this.tail.length >= 2 * tailSize) this.tail = this.tail.slice(-tailSize);
     }
   }
+  /** Append an equally bounded fragment without counting omission markers as output. */
+  append(fragment: BoundedText): void {
+    const total = this.totalChars + fragment.totalChars;
+    this.add(fragment.head);
+    this.add(fragment.tail);
+    this.totalChars = total;
+  }
   get truncated(): boolean { return this.totalChars > this.limit; }
   text(guidance = 'Narrow the requested range, filter output, or redirect to a file and read selected lines.'): string {
     if (!this.truncated) return this.head + this.tail;
@@ -57,10 +64,12 @@ export const isTempArtifact = (name: string): boolean => (process.platform === '
 export function cleanShellOutput(text: string): string {
   if (!text.includes('\x1b') && !text.includes('\r')) return text;
   const noAnsi = text.replace(ANSI_ESCAPE, '');
-  if (!noAnsi.includes('\r')) return noAnsi;
-  return noAnsi
-    .replace(/\r\n/g, '\n')
-    .split('\n')
+  return collapseProgress(noAnsi.replace(/\r\n/g, '\n'));
+}
+
+function collapseProgress(text: string): string {
+  if (!text.includes('\r')) return text;
+  return text.split('\n')
     .map(line => {
       const lastCr = line.lastIndexOf('\r');
       return lastCr >= 0 ? line.slice(lastCr + 1) : line;
@@ -71,10 +80,18 @@ export function cleanShellOutput(text: string): string {
 /** Stream-safe line/chunk wrapper that strips ANSI codes and collapses progress-bar \r frames before BoundedText. */
 export class CleanShellBuffer {
   private readonly bounded: BoundedText;
-  private pendingLine = '';
+  private pendingLine: BoundedText;
+  private pendingCr = false;
   private pendingAnsi = '';
   constructor(limit: number) {
     this.bounded = new BoundedText(limit);
+    this.pendingLine = new BoundedText(limit);
+  }
+  // Only the unfinished line can be overwritten by a progress frame. Bound that line too.
+  private addLine(text: string): void {
+    const cr = text.lastIndexOf('\r');
+    if (cr >= 0) this.pendingLine = new BoundedText(this.bounded.limit);
+    this.pendingLine.add(text.slice(cr + 1));
   }
   add(chunk: string): void {
     const raw = this.pendingAnsi + chunk;
@@ -92,37 +109,26 @@ export class CleanShellBuffer {
     }
     const stripped = safe.includes('\x1b') ? safe.replace(ANSI_ESCAPE, '') : safe;
     if (!stripped) return;
-    const combined = this.pendingLine + stripped.replace(/\r\n/g, '\n');
-    const nlIdx = combined.lastIndexOf('\n');
-    if (nlIdx < 0) {
-      // No newline yet: collapse bare \r frames in-place so a long progress bar never fills RAM/buffer.
-      const lastCr = combined.lastIndexOf('\r');
-      this.pendingLine = lastCr >= 0 ? combined.slice(lastCr + 1) : combined;
-      return;
-    }
-    const completed = combined.slice(0, nlIdx + 1);
-    this.pendingLine = combined.slice(nlIdx + 1);
-    if (!completed.includes('\r')) {
-      this.bounded.add(completed);
-      return;
-    }
-    const cleaned = completed
-      .split('\n')
-      .map(line => {
-        const lastCr = line.lastIndexOf('\r');
-        return lastCr >= 0 ? line.slice(lastCr + 1) : line;
-      })
-      .join('\n');
-    this.bounded.add(cleaned);
+    // A trailing CR can be either a progress reset or the first byte of CRLF.
+    let text = this.pendingCr ? '\r' + stripped : stripped;
+    this.pendingCr = text.endsWith('\r');
+    if (this.pendingCr) text = text.slice(0, -1);
+    text = text.replace(/\r\n/g, '\n');
+    const first = text.indexOf('\n');
+    if (first < 0) return this.addLine(text);
+    this.addLine(text.slice(0, first + 1));
+    this.bounded.append(this.pendingLine);
+    this.pendingLine = new BoundedText(this.bounded.limit);
+    const last = text.lastIndexOf('\n');
+    if (last > first) this.bounded.add(collapseProgress(text.slice(first + 1, last + 1)));
+    this.addLine(text.slice(last + 1));
   }
   flush(): void {
-    const tail = this.pendingLine + (this.pendingAnsi ? this.pendingAnsi.replace(ANSI_ESCAPE, '') : '');
-    this.pendingLine = '';
+    this.addLine((this.pendingCr ? '\r' : '') + this.pendingAnsi.replace(ANSI_ESCAPE, ''));
+    this.bounded.append(this.pendingLine);
+    this.pendingCr = false;
+    this.pendingLine = new BoundedText(this.bounded.limit);
     this.pendingAnsi = '';
-    if (tail) {
-      const lastCr = tail.lastIndexOf('\r');
-      this.bounded.add(lastCr >= 0 ? tail.slice(lastCr + 1) : tail);
-    }
   }
   get truncated(): boolean { return this.bounded.truncated; }
   text(guidance?: string): string {

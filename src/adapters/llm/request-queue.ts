@@ -66,23 +66,25 @@ export class RequestConcurrencyQueue {
         reject,
         settled: false,
       };
+      const cancel = (reason: unknown): void => {
+        if (waiter.settled) return;
+        waiter.settled = true;
+        if (waiter.onAbort) signal?.removeEventListener('abort', waiter.onAbort);
+        const idx = this.waiters.indexOf(waiter);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(reason);
+      };
       if (signal) {
-        const onAbort = (): void => {
-          if (waiter.settled) return;
-          waiter.settled = true;
-          const idx = this.waiters.indexOf(waiter);
-          if (idx >= 0) this.waiters.splice(idx, 1);
-          reject(signal.reason);
-        };
-        waiter.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
+        waiter.onAbort = () => cancel(signal.reason);
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
       }
       this.waiters.push(waiter);
-      onQueued?.({
-        position: this.waiters.length,
-        active: this.active,
-        limit: this.limit,
-      });
+      try {
+        onQueued?.({ position: this.waiters.length, active: this.active, limit: this.limit });
+      } catch (error) {
+        // A rejected acquire must never receive a release handle during a later drain.
+        cancel(error);
+      }
     });
   }
 

@@ -58,6 +58,43 @@ test('Responses accepts native completed/done/incomplete terminal events without
   await assert.rejects(readSseResponse(streamResponse(frame({ type: 'response.failed', response: { error: { message: 'fixture failed' } } })), 'openai-responses'), /fixture failed/);
 });
 
+test('Responses flat error events stop the stream before any subsequent completion can authorize tools', async () => {
+  const error = { code: 'context_length_exceeded', message: 'fixture context too long' };
+  const terminal = frame({ type: 'response.completed', response: { status: 'completed', output: [
+    { type: 'function_call', call_id: 's', name: 'sleep', arguments: '{}' },
+  ] } });
+  for (const event of [
+    frame({ type: 'error', ...error }),
+    frame({ type: 'error', error }),
+    `event: error\n${frame(error)}`,
+    `event: error\n${frame({ type: 'invalid_request_error', ...error })}`,
+  ]) {
+    const wire = responsesDelta + event + terminal;
+    const failed = (err: unknown) => err instanceof ModelRequestError && err.kind === 'context_length' && !err.retryable;
+    await assert.rejects(readSseResponse(streamResponse(wire), 'openai-responses'), failed);
+    assert.throws(() => assembleSseText(wire, 'openai-responses'), failed);
+  }
+});
+
+test('empty successful HTTP bodies and heartbeat-only streams are transient, not malformed completions', async () => {
+  const empty = (err: unknown) => err instanceof ModelRequestError && err.code === 'empty_response' && err.retryable;
+  for (const protocol of ['openai-chat', 'openai-responses', 'anthropic-messages', 'google-gemini'] as const) {
+    await assert.rejects(readSseResponse(streamResponse(': ping\n\n'), protocol), empty);
+    assert.throws(() => assembleSseText('', protocol), empty);
+  }
+  const noBody = new Response(null, { headers: { 'content-type': 'text/event-stream' } });
+  for (const first of [new Response(null, { status: 204 }), new Response('  '), noBody, streamResponse(': ping\n\n')]) {
+    let attempts = 0;
+    const adapter = new OpenAIAdapter({ m: { model: 'fixture' } }, {
+      maxRetries: 1, retryBaseDelayMs: 1,
+      fetch: async () => ++attempts === 1 ? first : streamResponse(chatDelta + 'data: [DONE]\n\n'),
+    });
+    const result = await adapter.complete({ model: 'm', messages: [], capabilities: [] });
+    assert.equal(result.attempts, 2);
+    assert.equal(result.message.content, 'partial');
+  }
+});
+
 test('Responses never promotes provisional, incomplete or cancelled streamed calls to completed output', async () => {
   const call = { type: 'function_call', call_id: 's', name: 'sleep', arguments: '{}' };
   const added = frame({ type: 'response.output_item.added', output_index: 0, item: call });

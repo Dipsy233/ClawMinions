@@ -3,7 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 import type { CapabilityContext } from '../../core/types/index.js';
 import { isPathAllowedByScope, matchesPathPattern } from './path-scope.js';
 import { BoundedText, WAIT_HINT, checkAbort, integer, lineChunks, notFound } from './text.js';
-import { localPath } from './fs.js';
+import { localPath, resolveLocalPath } from './fs.js';
 import { fingerprint, type WorkspaceSliceRef } from './tracker.js';
 
 export function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string): void {
@@ -54,7 +54,11 @@ async function* decodeChunks(bytes: Buffer, signal: AbortSignal): AsyncGenerator
 /** Resolve and fingerprint once. Callers can skip decoding altogether on an unchanged slice. */
 export async function prepareTrackedRead(workspace: string, ref: WorkspaceSliceRef, signal: AbortSignal) {
   checkAbort(signal);
-  const resolvedPath = await localPath(workspace, ref.path);
+  const { resolved } = await resolveLocalPath(workspace, ref.path);
+  return prepareResolvedRead(resolved, ref, signal);
+}
+
+export async function prepareResolvedRead(resolvedPath: string, ref: WorkspaceSliceRef, signal: AbortSignal) {
   const { digest, bytes } = await fingerprint(resolvedPath, signal);
   checkAbort(signal);
   return {
@@ -99,7 +103,9 @@ export async function renderSlice(file: string, ref: WorkspaceSliceRef, options:
     resolvedPath: file,
     startLine: start,
     endLine: lastEmitted || Math.min(seenLines, end),
-    content: output.text('Use startLine/endLine for a narrower range.'),
+    content: output.text(lastEmitted === start
+      ? `Line ${start} exceeds the ${limit}-character output limit. Reading this line alone cannot show it in full.`
+      : 'Use startLine/endLine for a narrower range.'),
     truncated: output.truncated,
   };
 }

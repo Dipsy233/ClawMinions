@@ -224,24 +224,19 @@ function parseArchiveInput(archive: unknown, maxBytes: number): Record<string, u
   return archive;
 }
 
-function chooseAvailableRunId(runsRoot: string, baseRunId: string): { finalRunId: string; targetDir: string } {
-  const initialDir = assertInsideDirectory(runsRoot, join(runsRoot, baseRunId));
-  if (!existsSync(initialDir)) {
-    return { finalRunId: baseRunId, targetDir: initialDir };
-  }
-  for (let attempt = 0; attempt < 32; attempt++) {
-    const suffix = randomBytes(2).toString('hex');
-    const candidateId = `${baseRunId}-import-${suffix}`;
-    const candidateDir = assertInsideDirectory(runsRoot, join(runsRoot, candidateId));
-    if (!existsSync(candidateDir)) {
-      return { finalRunId: candidateId, targetDir: candidateDir };
+async function reserveRunDirectory(runsRoot: string, baseRunId: string): Promise<{ finalRunId: string; targetDir: string }> {
+  for (let attempt = 0; attempt <= 32; attempt++) {
+    const finalRunId = attempt === 0 ? baseRunId : `${baseRunId}-import-${randomBytes(3).toString('hex')}`;
+    const targetDir = assertInsideDirectory(runsRoot, join(runsRoot, finalRunId));
+    try {
+      // Non-recursive mkdir reserves this ID even across simultaneous importers.
+      await mkdir(targetDir);
+      return { finalRunId, targetDir };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
-  const fallbackId = `${baseRunId}-import-${Date.now().toString(36)}`;
-  return {
-    finalRunId: fallbackId,
-    targetDir: assertInsideDirectory(runsRoot, join(runsRoot, fallbackId)),
-  };
+  throw new Error(`Unable to reserve a unique directory for run "${baseRunId}"`);
 }
 
 /**
@@ -283,7 +278,7 @@ export async function importRunArchive(options: ImportRunArchiveOptions): Promis
   const baseRunId = assertSafeRunId(parsed.runId);
   const runsRoot = workspaceRunsDir(options.workspace);
   await mkdir(runsRoot, { recursive: true });
-  const { finalRunId, targetDir } = chooseAvailableRunId(runsRoot, baseRunId);
+  const { finalRunId, targetDir } = await reserveRunDirectory(runsRoot, baseRunId);
 
   const nowIso = new Date().toISOString();
   const nextState: JsonObject = structuredClone(parsed.state) as JsonObject;
@@ -317,7 +312,6 @@ export async function importRunArchive(options: ImportRunArchiveOptions): Promis
     ? `${nextEvents.map(ev => JSON.stringify(ev)).join('\n')}\n`
     : '';
 
-  await mkdir(targetDir, { recursive: true });
   await Promise.all([
     writeFileAtomic(join(targetDir, 'state.json'), `${JSON.stringify(nextState)}\n`),
     writeFileAtomic(join(targetDir, 'meta.json'), `${JSON.stringify(nextMeta)}\n`),

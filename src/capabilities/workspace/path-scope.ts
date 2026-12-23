@@ -37,7 +37,8 @@ export function isPathAllowedByScope(relPosixPath: string, writablePaths: string
     if (!trimmed) continue;
     if (trimmed.startsWith('!')) {
       const neg = trimmed.slice(1).trim();
-      if (neg) excludes.push(neg);
+      // A bare exclusion glob (e.g. !*.test.ts) applies within every included directory.
+      if (neg) excludes.push(/[?*]/.test(neg) && !/[\\/]/.test(neg) ? `**/${neg}` : neg);
     } else {
       includes.push(trimmed);
     }

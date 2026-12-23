@@ -95,3 +95,55 @@ test('non-asker rooms guide to the inbox; answer drafts follow the exact pending
   await expect(answer).toHaveValue('');
   expect((await calls(page)).some(call => call.method === 'replyQuestion')).toBe(false);
 });
+
+test('a pending answer cannot be sent to a changed question before the next paint', async ({ page }) => {
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const state = {
+    runId: 'qa-original-run', rootId: 'root', status: 'waiting', askingActor: 'root', question: '确认第一项',
+    minions: [{ id: 'root', name: '验收领队', status: 'waiting', parentId: null }],
+  };
+  await emitFrame(page, { type: 'state', state });
+  const input = page.getByRole('textbox', { name: '回复 领队' });
+  await input.fill('只同意第一项');
+  await page.locator('.answer-send').evaluate((button, next) => {
+    // The bridge mutates the view immediately; the displayed composer still belongs to the old question.
+    (window as any).__qa.frame({ type: 'state', state: next });
+    (button as HTMLButtonElement).click();
+  }, { ...state, question: '确认第二项' });
+  await expect(input).toHaveValue('');
+  expect((await calls(page)).filter(c => c.method === 'replyQuestion')).toHaveLength(0);
+  await input.fill('第二项稍后');
+  await input.press('Enter');
+  await expect(input).toHaveValue('');
+  expect((await calls(page)).find(c => c.method === 'replyQuestion')?.params).toMatchObject({
+    answer: '第二项稍后', expectedQuestion: { text: '确认第二项' },
+  });
+});
+
+test('ship quote labels stay in the UI while the original author and reply target remain distinct', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({ wordStyle: 'ship' })));
+  await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  const runId = 'qa-original-run';
+  const input = page.getByRole('textbox', { name: '输入消息', exact: true });
+  for (const [sender, to, handle, label, content] of [
+    ['root', 'user', '验收领队', '大副', '首条报告'], ['user', 'root', 'user', '船长', '我的备注'],
+  ] as const) {
+    await emitFrame(page, { type: 'event', event: {
+      type: 'mailbox.send', runId, minionId: sender, data: { to, content },
+    } });
+    const bubble = page.locator('.chat-msg').filter({ hasText: content });
+    await bubble.hover();
+    await bubble.getByRole('button', { name: /引用回复/ }).click();
+    await expect(page.locator('.composer-reply-bar')).toContainText(label);
+    await input.fill('继续');
+    await input.press('Enter');
+    await expect(input).toHaveValue('');
+    const sent = (await calls(page)).filter(c => c.method === 'continueRun').at(-1)!;
+    expect(sent.params.targetId).toBe('root');
+    expect(sent.params.followUp).toMatch(new RegExp(`^> \\[@${handle} #\\d+\\]: ${content}\\n\\n继续$`));
+    await emitFrame(page, { type: 'event', event: {
+      type: 'mailbox.send', runId, minionId: 'user', data: { to: 'root', content: sent.params.followUp },
+    } });
+    await expect(page.locator('.chat-reply-quote').filter({ hasText: content })).toContainText(label);
+  }
+});

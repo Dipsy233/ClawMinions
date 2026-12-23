@@ -1,6 +1,15 @@
 import type { RawEvent, Prices } from './raw-event.js';
 import type { ConvItem, ItemKind, Member, Phrase, RunView } from './view-model.js';
 
+// Trim event and snapshot history in chunks to amortize array shifts.
+const CONVERSATION_TRIM_CHUNK = 256;
+export const CONVERSATION_WINDOW = 4000 + CONVERSATION_TRIM_CHUNK;
+
+export function appendItem(v: RunView, item: ConvItem): void {
+  v.items.push(item);
+  if (v.items.length > CONVERSATION_WINDOW) v.items.splice(0, CONVERSATION_TRIM_CHUNK);
+}
+
 export interface ReduceContext {
   v: RunView;
   e: RawEvent;

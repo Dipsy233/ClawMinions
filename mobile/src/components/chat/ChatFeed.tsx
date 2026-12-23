@@ -258,7 +258,7 @@ function MessageItem({
     ? mergedTo
     : item.to && item.to !== 'user' ? [item.to] : [];
   const quoteIdentity = parsedQuote.quote
-    ? findIdentityByName(identities, parsedQuote.quote.senderName)
+    ? findIdentityById(identities, parsedQuote.quote.senderName) ?? findIdentityByName(identities, parsedQuote.quote.senderName)
     : undefined;
   const badge = BADGE_LABEL[item.kind];
 
@@ -289,6 +289,7 @@ function MessageItem({
     onQuoteReply({
       seq: item.seq,
       senderId: isUser ? 'user' : item.from,
+      senderHandle: isUser ? undefined : senderMember?.name,
       senderName,
       senderColor: senderVisual?.color,
       excerpt,

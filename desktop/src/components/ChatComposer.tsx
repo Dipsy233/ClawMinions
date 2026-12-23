@@ -54,7 +54,7 @@ export interface Draft {
 
 export interface ComposerHandle {
   mention: (id: string) => void;
-  quoteReply: (ref: ReplyQuoteRef) => void;
+  quoteReply: (ref: ReplyQuoteRef, targetId: string | undefined) => void;
 }
 
 interface ChatComposerProps {
@@ -238,7 +238,7 @@ export function ChatComposer({
   const missingTarget = Boolean(recipients && selectedRecipients.includes(undefined));
   const targetNames = selectedRecipients.map((m, i) => m?.label ?? `${targets[i]}（已离开）`).join('、');
   const replyIdentityRecipient = replyTo
-    ? recipients?.find((m) => m.id === replyTo.senderId || m.label === replyTo.senderName)
+    ? recipients?.find((m) => m.id === replyTo.senderId)
     : undefined;
   const [picker, setPicker] = useState<'members' | 'commands' | 'dismissed' | null>(null);
   const [cursorIdx, setCursorIdx] = useState<number>(() => text.length);
@@ -521,14 +521,14 @@ export function ChatComposer({
     });
   }
 
-  function quoteReply(replyRef: ReplyQuoteRef) {
+  function quoteReply(replyRef: ReplyQuoteRef, targetId: string | undefined) {
     if (sending) return;
     const cur = draftRef.current ?? { text: '' };
     setPicker('dismissed');
     onDraft({
       ...cur,
       replyTo: replyRef,
-      ...(recipients && replyRef.senderId ? { targetIds: [replyRef.senderId], autoTarget: false } : {}),
+      ...(recipients && targetId ? { targetIds: [targetId], autoTarget: false } : {}),
     });
     requestAnimationFrame(() => input.current?.focus());
   }

@@ -349,7 +349,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       const userQuoteRef: ReplyQuoteRef = {
         seq: item.seq,
         entryKey: keyStr,
-        senderId: item.to ?? rId,
+        senderId: 'user',
         senderName: uiTerm('you'),
         senderColor: 'var(--y)',
         excerpt: summarizeForQuote(bodyText, Boolean(item.attachments?.length)),
@@ -370,7 +370,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           }
           onQuoteReply={
             canUseQuoteInRoom
-              ? () => composerRef.current?.quoteReply(userQuoteRef)
+              ? () => composerRef.current?.quoteReply(userQuoteRef, item.to ?? rId)
               : undefined
           }
           onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
@@ -483,6 +483,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       seq: item.seq,
       entryKey: keyStr,
       senderId: fromId,
+      senderHandle: sender?.name,
       senderName: senderDisplayName,
       senderColor: vis.color,
       excerpt: summarizeForQuote(bodyText, Boolean(item.attachments?.length)),
@@ -517,7 +518,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         }
         onClickSender={canClickSender ? () => onSelectRoom(senderRoom!) : undefined}
         onMentionSender={canMention ? () => composerRef.current?.mention(fromId!) : undefined}
-        onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef) : undefined}
+        onQuoteReply={canQuote ? () => composerRef.current?.quoteReply(agentQuoteRef, fromId) : undefined}
         onJumpToQuote={onJumpToEntry ? handleJumpToQuote : undefined}
         onRetrySender={
           isErr && fromId && sender?.retryable && onRetryMinion && tauriAvailable && !disconnected
@@ -768,7 +769,8 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     }
     if (answering && pending) {
       if (props.switchingSession) return <div className="inbar-ro">正在切换会话，暂不能回答</div>;
-      const key = JSON.stringify([workspacePath, questionKey(view)]);
+      const renderedQuestion = questionKey(view);
+      const key = JSON.stringify([workspacePath, renderedQuestion]);
       const choices = extractQuestionChoices(pending.text);
       return (
         <LiveAnswer
@@ -782,7 +784,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           save={(draft) => drafts.set(key, draft)}
           send={async (text, attachments) => {
             scrollToBottom();
-            const sent = await onReplyLiveQuestion(text, attachments);
+            const sent = await onReplyLiveQuestion(text, renderedQuestion, attachments);
             if (sent) drafts.delete(key);
             return sent;
           }}

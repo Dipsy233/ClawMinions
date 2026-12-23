@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main } from '../../src/cli/index.js';
+import { readEventsFromDisk } from '../../src/cli/runtime-bridge.js';
 import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
 
 function deferred<T>() {
@@ -133,6 +134,25 @@ test('plugin custom ModelAdapter is wrapped by ConcurrencyModelAdapter and hot-u
 
   assert.equal(exitCode, 0);
   assert.equal(totalCalls, 2);
+});
+
+test('resuming a long event log retains only the requested tail and counts durable events before truncation', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-event-tail-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.deepEqual(await readEventsFromDisk(dir, 'run', 3), { events: [], lastSeq: 0 });
+  const rows = Array.from({ length: 5000 }, (_, i) => JSON.stringify({ type: 'user.message', data: { content: `消息${i}` } }));
+  rows.unshift('{"type":"runtime.start","seq":100}');
+  rows.push('{"type":"model.delta","ephemeral":true}', '{"type":"runtime.complete","seq":3}', '{"partial":');
+  await writeFile(join(dir, 'events.jsonl'), rows.join('\r\n'));
+  const tail = await readEventsFromDisk(dir, 'run', 3);
+  assert.equal(tail.lastSeq, 5101);
+  assert.deepEqual(tail.events.map(e => [e.runId, e.seq, e.data?.content]), [
+    ['run', 5099, '消息4998'], ['run', 5100, '消息4999'], ['run', 5101, undefined],
+  ]);
+  assert.deepEqual(await readEventsFromDisk(dir, 'run', 0), { events: [], lastSeq: 5101 });
+  const all = await readEventsFromDisk(dir, 'run');
+  assert.equal(all.events.length, 5002);
+  assert.deepEqual(all.events.slice(-3), tail.events);
 });
 
 test('getRunSnapshot returns monotonic lastSeq and getRunEventsSince streams zero-IO deltas', { timeout: 15000 }, async t => {

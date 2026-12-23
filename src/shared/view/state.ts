@@ -1,5 +1,6 @@
 import { phrase, type ConvItem, type RunView } from './view-model.js';
 import { applyMemberState, ensureMember, parseAttachments, parseCapabilityGrants, strList, waitProgress } from './reduce.js';
+import { appendItem, CONVERSATION_WINDOW } from './reduce-context.js';
 import { updateThroughputClock } from './throughput.js';
 
 const isObj = (x: unknown): x is Record<string, unknown> =>
@@ -138,7 +139,11 @@ export function hydrateFromState(v: RunView, state: unknown): void {
         legacy.set(key, matches);
       }
     }
-    for (const message of state.userMessages) {
+    // Either the event log or the view may start mid-round. Only missing replies
+    // after the last overlap are new; earlier matches can still gain attachments.
+    const messages: unknown[] = state.userMessages.slice(-CONVERSATION_WINDOW);
+    const lastKnown = messages.findLastIndex(msg => isObj(msg) && typeof msg.id === 'string' && byId.has(msg.id));
+    for (const [index, message] of messages.entries()) {
       if (!isObj(message)) continue;
       const from = typeof message.from === 'string' ? message.from : undefined;
       const text = typeof message.content === 'string' ? message.content : '';
@@ -148,8 +153,10 @@ export function hydrateFromState(v: RunView, state: unknown): void {
       let item = messageId ? byId.get(messageId) : undefined;
       item ??= legacy.get(JSON.stringify([from, text]))?.shift();
       if (!item) {
-        item = { seq: v.seq++, at: v.lastAt, kind: 'msg', to: 'user', from, text };
-        v.items.push(item);
+        if (index <= lastKnown) continue;
+        const time = typeof message.timestamp === 'string' ? Date.parse(message.timestamp) : NaN;
+        item = { seq: v.seq++, at: Number.isFinite(time) ? time : v.lastAt, kind: 'msg', to: 'user', from, text };
+        appendItem(v, item);
       }
       if (messageId) {
         item.messageId = messageId;
@@ -173,7 +180,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
     };
     // A multi-asker snapshot merges questions already shown as separate chat items.
     if (!sameQuestion && !v.items.some(it => it.kind === 'ask' && it.text === state.question)) {
-      v.items.push({ seq: v.seq++, at: v.lastAt, kind: 'ask', text: state.question, from: asker });
+      appendItem(v, { seq: v.seq++, at: v.lastAt, kind: 'ask', text: state.question, from: asker });
     }
   } else if (state.status === 'waiting') {
     // LAN snapshots omit the text. Block normal sends even before the question event arrives.

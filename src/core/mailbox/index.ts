@@ -1,5 +1,7 @@
 import type { Message } from '../types/index.js';
 
+const deliverySequence = (id: string): number => /^message-\d+$/.test(id) ? Number(id.slice('message-'.length)) : Number.MAX_SAFE_INTEGER;
+
 /** Synchronous enqueue/drain is atomic between JavaScript turns; no polling loop. */
 export class Mailboxes {
   private readonly queues = new Map<string, Message[]>();
@@ -29,8 +31,13 @@ export class Mailboxes {
     queue.push(structuredClone(message));
   }
   pending(id: string): number { return this.queues.get(id)?.length ?? 0; }
-  /** Earliest queued message timestamp (or undefined if empty), used for fair FIFO scheduling. */
-  oldestTimestamp(id: string): string | undefined { return this.queues.get(id)?.[0]?.timestamp; }
+  /** Empty forced wakes keep priority; same-millisecond deliveries use their numeric sequence. */
+  compareOldest(left: string, right: string): number {
+    const a = this.queues.get(left)?.[0], b = this.queues.get(right)?.[0];
+    if (!a || !b) return a ? 1 : b ? -1 : 0;
+    if (a.timestamp !== b.timestamp) return a.timestamp < b.timestamp ? -1 : 1;
+    return deliverySequence(a.id) - deliverySequence(b.id);
+  }
   drain(id: string): Message[] { return this.queues.get(id)?.splice(0) ?? []; }
   /** Hand messages back ahead of anything that arrived meanwhile, preserving original order. */
   requeue(id: string, messages: Message[]): void {

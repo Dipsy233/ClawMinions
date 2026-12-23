@@ -303,9 +303,9 @@ export function createResponsesSseAccumulator(
       try { chunk = JSON.parse(trimmed); } catch { throw new Error('Model stream returned invalid JSON'); }
       if (!isObject(chunk)) throw new Error('Model stream chunk must be an object');
       const type = typeof chunk.type === 'string' ? chunk.type : (eventName ?? '');
-      if (type === 'error' || chunk.error !== undefined) {
-        assertNoProviderError(chunk, secret);
-      }
+      // Native Responses errors carry code/message directly; gateways may nest them under error.
+      const errorFrame = type === 'error' || eventName === 'error';
+      assertNoProviderError(errorFrame ? { error: chunk.error ?? chunk } : chunk, secret);
       state.chunks++;
       if (type === 'response.failed' || type === 'response.cancelled' || type === 'response.canceled') {
         const response = isObject(chunk.response) ? chunk.response : {};
@@ -381,7 +381,7 @@ export function createResponsesSseAccumulator(
       return false;
     },
     finalize(): JsonObject {
-      if (state.chunks === 0) throw new Error('Model stream ended without data');
+      if (state.chunks === 0) throw emptyResponseError(1);
       if (!state.completedResponse) throw new ModelRequestError('Model stream ended before response completion', undefined, true, 1, undefined, undefined, undefined, undefined, 'connection');
       // Let response-level incomplete_details (especially max_output_tokens) take precedence.
       if (state.completedResponse.status !== undefined && state.completedResponse.status !== 'completed') {

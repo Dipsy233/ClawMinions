@@ -9,7 +9,7 @@ import {
 import { createStyler, type Styler } from '../term/ansi.js';
 import { KeyParser, type KeyEvent } from '../term/keys.js';
 import { DifferentialScreen } from '../term/screen.js';
-import { truncateAnsi } from '../term/width.js';
+import { truncateAnsi, visWidth } from '../term/width.js';
 import { buildForest, flattenForest, type TreeFilter } from '../model/tree.js';
 import { actorName, askerNames, renderSquadStrip, t } from './format.js';
 import { PANELS, renderTopBar, type PanelId } from './top-bar.js';
@@ -227,26 +227,31 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
       outLines.push(truncateAnsi(` ${styler.fg('brand', chipsText)} ${styler.dim('(/attach clear)')}`, cols));
     }
     const liveNoteTarget = noteRecipientId();
-    const cursor = (c: string) => styler.inverse(c);
+    const renderInput = (prompt: string, hint = '') => {
+      const prefix = truncateAnsi(prompt, cols - 8);
+      const available = cols - visWidth(prefix);
+      const input = editor.renderWithCursor(c => styler.inverse(c), available);
+      return prefix + input + (hint && visWidth(input) + 1 + visWidth(hint) <= available ? ` ${styler.dim(hint)}` : '');
+    };
     let inputLine: string;
     if (canAnswerQuestion()) {
       const who = truncateAnsi(askerNames(v, skin), Math.floor(cols / 3));
-      inputLine = `${styler.bold(` ${t(skin, 'in.reply', { who })} ${skin.glyphs.prompt} `, 'waiting')}${editor.renderWithCursor(cursor)}`;
+      inputLine = renderInput(styler.bold(` ${t(skin, 'in.reply', { who })} ${skin.glyphs.prompt} `, 'waiting'));
     } else if (v.status === 'waiting' && !source.reply) {
       inputLine = styler.fg('waiting', ` ${t(skin, 'in.readonlyWait', { dir: source.runDir ?? 'latest', ph: t(skin, 'rc.answerPh') })}`);
     } else if (canStartInitial()) {
       inputLine = !composerFocused && editor.isEmpty
         ? ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted(t(skin, 'inl.phReady'))}`
-        : ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.cancel'))}`;
+        : renderInput(` ${styler.bold(skin.glyphs.prompt, 'brand')} `, t(skin, 'in.cancel'));
     } else if (canSendFollowUp()) {
       inputLine = !composerFocused && editor.isEmpty
         ? ` ${styler.bold(skin.glyphs.prompt, 'brand')} ${styler.muted(t(skin, 'in.followIdle'))}`
-        : ` ${styler.bold(`${t(skin, 'in.follow', { n: v.round + 1 })} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.cancel'))}`;
+        : renderInput(` ${styler.bold(`${t(skin, 'in.follow', { n: v.round + 1 })} ${skin.glyphs.prompt}`, 'brand')} `, t(skin, 'in.cancel'));
     } else if (liveNoteTarget) {
       const who = actorName(v, liveNoteTarget, skin);
       inputLine = !composerFocused && editor.isEmpty
         ? ` ${styler.dim(t(skin, 'in.noteIdle', { who }))}`
-        : ` ${styler.bold(`${t(skin, 'in.note', { who })} ${skin.glyphs.prompt}`, 'brand')} ${editor.renderWithCursor(cursor)} ${styler.dim(t(skin, 'in.noteKeys'))}`;
+        : renderInput(` ${styler.bold(`${t(skin, 'in.note', { who })} ${skin.glyphs.prompt}`, 'brand')} `, t(skin, 'in.noteKeys'));
     } else if (v.status === 'completed' || v.status === 'stopped') {
       inputLine = styler.muted(` ${t(skin, 'in.ended')}`);
     } else if (panel === 'chat' && conv === 'group') {

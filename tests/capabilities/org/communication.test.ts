@@ -36,6 +36,16 @@ test('wait describes normal wake completion, not assistant reply collection', ()
   assert.doesNotMatch(wait.description, /reply/i);
 });
 
+test('wait ignores empty members placeholders without discarding legacy targets', async () => {
+  const wait = createOrgCapabilities().find(cap => cap.name === 'wait')!;
+  const runtime = { wait: (_actor: string, targets?: string[]) => targets } as unknown as RuntimePort;
+  const ctx = { minionId: 'caller', runtime } as CapabilityContext;
+  assert.deepEqual(await wait.execute({ members: [], minionIds: [' peer '] }, ctx), ['peer']);
+  assert.deepEqual(await wait.execute({ members: ['current'], minionIds: ['legacy'] }, ctx), ['current']);
+  assert.equal(await wait.execute({ members: [], minionIds: [] }, ctx), undefined);
+  await assert.rejects(wait.execute({ members: [''], minionIds: ['legacy'] }, ctx), /members/);
+});
+
 test('restore rejects empty paths and retired targets before touching files and preserves path spelling', async () => {
   const restores: Array<string[] | undefined> = [];
   let resets = 0;

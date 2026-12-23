@@ -14,7 +14,7 @@ import { actorLabel, extractQuestionChoices, memberStatusText, uiTerm } from '@c
 import { prepareImageForUpload } from '@claw-web/lib/imageResize';
 import { ScrollFollowState } from '@claw-web/lib/scrollFollow';
 import { canReadRoom, mobileDelivery, submissionKey } from '../lib/chatControls';
-import { answerDraftKey, buildMobileDraftKey, releaseMobileAttachment, updateMobileDraft, useMobileDrafts } from '../lib/mobileDrafts';
+import { answerDraftKey, beginMobileDraftSend, buildMobileDraftKey, releaseMobileAttachment, updateMobileDraft, useMobileDrafts } from '../lib/mobileDrafts';
 import { useMobileSettings } from '../lib/settings';
 import type { AttachmentRef, ConnectionStatus, MobileDraftAttachment } from '../types/lan';
 import type { ChatRoomId } from './MemberListScreen';
@@ -85,7 +85,6 @@ export function ChatScreen({
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [limit, setLimit] = useState(120);
-  const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [confirmStop, setConfirmStop] = useState<'run' | 'member' | null>(null);
   const [error, setError] = useState('');
@@ -121,6 +120,7 @@ export function ChatScreen({
   const currentAttachments = roomDraft?.attachments ?? [];
   const currentReplyQuote = roomDraft?.replyTo;
   const preparingImages = Boolean(roomDraft?.preparing);
+  const sending = Boolean(roomDraft?.sending);
   const directedTarget = roomDraft?.targetId ?? '';
   const delivery = mobileDelivery(view, room, directedTarget, autoFollowDmTarget);
   const setDirectedTarget = (targetId: string) => updateMobileDraft(draftKey, { targetId });
@@ -286,7 +286,8 @@ export function ChatScreen({
       : baseComposed;
     if (!composed && currentAttachments.length === 0) return;
 
-    setSending(true);
+    const finish = beginMobileDraftSend(draftKey, resetDirectedTargetAfterSend);
+    if (!finish) return;
     setError('');
     try {
       const verify = () => {
@@ -308,16 +309,13 @@ export function ChatScreen({
       verify();
       if (answering) await onAnswer(effectiveText, uploadedRefs);
       else await onSend(effectiveText, delivery.targetId, uploadedRefs);
-      updateMobileDraft(draftKey, {
-        text: '', attachments: undefined, replyTo: undefined, choice: undefined,
-        targetId: resetDirectedTargetAfterSend ? '' : directedTarget,
-      });
-      scrollToBottom();
     } catch (reason) {
+      finish(false);
       setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      setSending(false);
+      return;
     }
+    finish(true);
+    scrollToBottom();
   }
 
   async function handleStop() {

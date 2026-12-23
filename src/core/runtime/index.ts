@@ -644,11 +644,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       if (!this.tokensExhausted) {
         const ready = [...this.actors.values()]
           .filter(actor => this.schedulable(actor) && !this.active.has(actor.minion.id))
-          .sort((a, b) => {
-            const ta = this.mail.oldestTimestamp(a.minion.id) ?? '';
-            const tb = this.mail.oldestTimestamp(b.minion.id) ?? '';
-            return ta < tb ? -1 : ta > tb ? 1 : 0;
-          });
+          .sort((a, b) => this.mail.compareOldest(a.minion.id, b.minion.id));
         for (const actor of ready) {
           if (this.concurrencyScope === 'wake' && this.limits.maxConcurrent > 0 && this.active.size >= this.limits.maxConcurrent) break;
           if (this.limits.maxTurns > 0 && this.turns >= this.limits.maxTurns) break;
@@ -821,6 +817,8 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
   assertUniqueLiveName(name: string, excludeId?: string): void {
     const trimmed = name.trim();
+    // References resolve IDs before names, including IDs allocated later.
+    if (/^minion-\d+$/i.test(trimmed)) throw new Error(`Minion name "${trimmed}" is reserved for internal member IDs`);
     for (const actor of this.actors.values()) {
       if (actor.minion.status === 'retired' || actor.minion.id === excludeId) continue;
       if (actor.minion.name.trim() === trimmed) {

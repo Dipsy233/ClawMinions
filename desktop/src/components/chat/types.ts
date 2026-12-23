@@ -69,7 +69,7 @@ export interface ChatPaneProps {
   // Live handlers
   onSubmitLiveInput: (text: string, targetIds?: string[], attachments?: AttachmentRef[]) => Promise<boolean>;
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
-  onReplyLiveQuestion: (answer: string, attachments?: AttachmentRef[]) => Promise<boolean>;
+  onReplyLiveQuestion: (answer: string, renderedQuestion: string, attachments?: AttachmentRef[]) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
