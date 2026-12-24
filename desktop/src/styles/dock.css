@@ -8,10 +8,9 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 6px 0 10px;
+  padding: 6px 0 8px;
   gap: 8px;
   background: var(--bg);
-  border-right: 1px solid var(--line);
   user-select: none;
 }
 
@@ -21,7 +20,7 @@
   margin-bottom: 4px;
   display: grid;
   place-items: center;
-  color: var(--accent);
+  color: var(--strong);
   flex: none;
 }
 
@@ -55,67 +54,39 @@
 
 .dock-bottom {
   padding-top: 8px;
-  border-top: 1px solid var(--line);
   width: 38px;
 }
 
 .dock-sep {
-  width: 22px;
+  width: 18px;
   height: 1px;
-  margin: 3px 0;
-  background: var(--line);
-  opacity: 0.75;
+  margin: 4px 0;
+  background: var(--line2);
 }
 
 .dock-btn {
   position: relative;
-  width: 40px;
-  height: 40px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
   display: grid;
   place-items: center;
   color: var(--dim);
-  border: 1px solid transparent;
 }
 
 .dock-btn .ico {
-  width: 19px;
-  height: 19px;
+  width: 18px;
+  height: 18px;
 }
 
 .dock-btn:hover {
-  background: var(--elev);
+  background: var(--sel);
   color: var(--fg);
 }
 
 .dock-btn.on {
-  background: var(--accent-soft);
-  color: var(--accent);
-  border-color: var(--accent-line);
-}
-
-.dock-btn.is-muted-off {
-  color: var(--mute);
-}
-
-/* Signature IM vertical indicator pill on the left edge of the dock. */
-.dock-btn::before {
-  content: '';
-  position: absolute;
-  left: -10px;
-  top: 50%;
-  width: 3px;
-  height: 20px;
-  border-radius: 0 3px 3px 0;
-  background: var(--accent);
-  transform: translateY(-50%) scaleY(0);
-  opacity: 0;
-  pointer-events: none;
-}
-
-.dock-btn.on::before {
-  transform: translateY(-50%) scaleY(1);
-  opacity: 1;
+  background: var(--pick);
+  color: var(--fg);
 }
 
 /* Global 4-directional fast-response floating tooltip ([data-tip] + optional [data-kbd], never blocks clicks). */
@@ -129,17 +100,16 @@
   bottom: calc(100% + 8px);
   left: 50%;
   transform: translate(-50%, 4px);
-  padding: 5px 10px;
-  border-radius: 7px;
-  background: var(--elev);
-  border: 1px solid var(--line2);
-  color: var(--fg);
+  padding: 5px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--strong);
+  color: var(--strong-ink);
   font: 500 12px/1.35 var(--sans);
   white-space: nowrap;
   max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
-  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.36);
+  box-shadow: var(--shadow-2);
   opacity: 0;
   pointer-events: none;
   z-index: 85;
@@ -147,13 +117,6 @@
 
 [data-tip][data-kbd]::after {
   content: attr(data-tip) "  " attr(data-kbd);
-}
-
-:root[data-appearance="light"] [data-tip]::after {
-  background: #1f232b;
-  border-color: #2f3542;
-  color: #f8f9fb;
-  box-shadow: 0 8px 22px rgba(16, 24, 40, 0.22);
 }
 
 /* Explicit & contextual 4-direction placement */
@@ -210,8 +173,8 @@
   height: 16px;
   padding: 0 4px;
   border-radius: 999px;
-  background: var(--unread);
-  color: #fff;
+  background: var(--strong);
+  color: var(--strong-ink);
   font-size: 10px;
   font-weight: 700;
   line-height: 16px;
@@ -221,24 +184,11 @@
 
 .dock-dot {
   position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 8px;
-  height: 8px;
+  top: 5px;
+  right: 5px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  background: var(--y);
+  background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
-}
-
-@media (max-width: 760px) {
-  :root {
-    --dock: 50px;
-  }
-  .dock-btn {
-    width: 36px;
-    height: 36px;
-  }
-  .dock-btn::before {
-    left: -7px;
-  }
 }

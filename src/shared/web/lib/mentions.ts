@@ -42,7 +42,7 @@ export function buildMemberIdentities(view: RunView): MemberIdentity[] {
     aliases: uniqueAliases(['user', 'you', userLabel, '你']),
     face: '',
     cls: 'ayou',
-    color: 'var(--y)',
+    color: 'var(--m-you)',
     isUser: true,
   }];
   for (const id of view.order) {
@@ -107,7 +107,7 @@ export function makeIdentity(
       aliases: ['user', 'you', label || uiTerm('you')],
       face: '',
       cls: 'ayou',
-      color: color ?? 'var(--y)',
+      color: color ?? 'var(--m-you)',
       isUser: true,
     };
   }

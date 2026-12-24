@@ -146,7 +146,7 @@ test('desktop team chat merges group sends and renders recipient / @mention / qu
   // Raw member IDs and role aliases resolve to the display label in the chip.
   assert.equal((html.match(/@领队<\/span>/g) ?? []).length, 1);
   assert.match(html, /@你<\/span>/);
-  assert.match(html, /style="--id-color:var\(--b2\)"/);
+  assert.match(html, /style="--id-color:var\(--m-1\)"/);
   // Directed-send composer row renders the selected recipient as an avatar + color chip.
   assert.match(html, /class="id-chip[^"]*composer-recipient-chip/);
   assert.match(html, /发给/);

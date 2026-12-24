@@ -1,0 +1,407 @@
+/* Track stage: one lane per member over a shared ruler. Positions are fractions of the canvas;
+   --head (where you are looking) and --edge (end of the recording) are written every frame. */
+.track-stage {
+  --lane: 30px;
+  --names: 136px;
+  --clip: 20px;
+  position: relative;
+  min-width: 0;
+  background: var(--paper);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+  container: tracks / inline-size;
+}
+
+.track-body {
+  display: grid;
+  grid-template: 36px calc(var(--rows) * var(--lane) + 6px) / var(--names) minmax(0, 1fr) auto;
+  padding-inline: 14px 10px;
+}
+
+.track-corner,
+.track-actions {
+  display: flex;
+  align-items: center;
+}
+
+.track-corner { gap: 9px; }
+
+.track-play {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--strong);
+  color: var(--strong-ink);
+}
+
+.track-play:hover { background: var(--strong-hover); }
+.track-play .ico { width: 12px; height: 12px; }
+
+.track-time {
+  display: flex;
+  gap: 5px;
+  font-size: 13px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.track-time small {
+  font-size: inherit;
+  font-weight: 400;
+  color: var(--dim);
+}
+
+.track-time small::before { content: '/ '; }
+
+/* Names double as the shortest way into a member's room. */
+.track-heads { grid-area: 2 / 1; min-width: 0; }
+
+.track-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--lane);
+  width: calc(100% - 10px);
+  font-size: 13px;
+  color: var(--mute);
+}
+
+.track-head > span:nth-child(2) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.track-head > i {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+button.track-head:hover > span:nth-child(2) { text-decoration: underline; text-underline-offset: 3px; }
+.track-head:is([data-state="working"], [data-state="asking"]) { color: var(--fg); font-weight: 550; }
+.track-head[data-state="working"] > i { background: var(--strong); }
+.track-head[data-state="asking"] > i { width: 8px; height: 8px; background: var(--accent); }
+.track-head[data-state="failed"] > i { background: var(--r); }
+
+.track-canvas {
+  grid-area: 1 / 2 / 3 / 3;
+  display: grid;
+  grid-template-rows: subgrid;
+  position: relative;
+  min-width: 0;
+  cursor: text;
+  touch-action: pan-y;
+}
+
+.track-ruler { position: relative; }
+
+.track-tick {
+  position: absolute;
+  bottom: 0;
+  height: 5px;
+  border-left: 1px solid var(--line2);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.track-tick:not(:empty) { height: 17px; padding-left: 5px; }
+
+/* A long pause was cut out here. */
+.track-break {
+  position: absolute;
+  z-index: 1;
+  bottom: -4px;
+  width: 7px;
+  height: 11px;
+  margin-left: -3px;
+  background: linear-gradient(105deg, var(--paper) 30%, var(--ghost) 30% 42%, var(--paper) 42% 58%, var(--ghost) 58% 70%, var(--paper) 70%);
+}
+
+.track-chapter {
+  position: absolute;
+  z-index: 2;
+  bottom: 9px;
+  padding: 1px 6px 1px 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.track-chapter::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: -9px;
+  height: 9px;
+  border-left: 1px solid var(--ghost);
+}
+
+.track-chapter:hover { color: var(--fg); }
+.track-chapter[aria-pressed="true"] { color: var(--fg); font-weight: 600; }
+.track-chapter[data-last] { transform: translateX(-100%); padding: 1px 0 1px 6px; }
+.track-chapter[data-last]::before { left: auto; right: 0; }
+.track-chapter[data-tight]:not([aria-pressed="true"]) { font-size: 0; min-width: 8px; min-height: 17px; }
+
+/* The whole canvas scrubs with a pointer; this range carries the same position for the keyboard. */
+.track-slider {
+  position: absolute;
+  inset: auto 0 0;
+  width: 100%;
+  height: 8px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.track-canvas:has(.track-slider:focus-visible) {
+  outline: 2px solid var(--strong);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.track-rows,
+.track-recorded { position: relative; height: calc(var(--rows) * var(--lane)); }
+
+/* What lies after the playhead has been recorded but not reached yet. */
+.track-recorded {
+  mask-image: linear-gradient(to right, #000 calc(var(--head) * 100%), rgb(0 0 0 / .24) calc(var(--head) * 100%));
+}
+
+.is-scrubbing .track-canvas { cursor: ew-resize; }
+
+.track-row { position: relative; height: var(--lane); }
+
+.track-row::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--lane) / 2);
+  left: calc(var(--since, 0) * 100%);
+  width: calc((var(--edge) - var(--since, 0)) * 100%);
+  height: 1px;
+  background: var(--line2);
+}
+
+.track-clip {
+  position: absolute;
+  top: calc((var(--lane) - var(--clip)) / 2);
+  height: var(--clip);
+  min-width: 3px;
+  overflow: hidden;
+  border-radius: 4px;
+  container-type: inline-size;
+  background: color-mix(in oklab, var(--c) 78%, #fff);
+  box-shadow: 0 0 0 1px var(--paper);
+  color: #101216;
+  font-size: 11.5px;
+  line-height: var(--clip);
+  white-space: nowrap;
+}
+
+.track-clip > span { display: block; padding-inline: 10px 4px; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 40px) { .track-clip > span { display: none; } }
+
+.track-clip[data-kind="think"] { background: color-mix(in oklab, var(--c) 22%, var(--paper)); color: var(--fg); }
+/* An edit changes files, so it is the strongest mark on the track. */
+.track-clip[data-kind="edit"] { background: color-mix(in oklab, var(--c), #000 var(--clip-shade)); color: var(--clip-ink); font-weight: 550; }
+.track-clip[data-running] { border-radius: 4px 0 0 4px; }
+.track-clip[data-failed] { background: var(--del-bg); color: var(--del-fg); box-shadow: inset 0 0 0 1.5px var(--r); }
+.track-canvas:not(:active) .track-clip:hover { filter: brightness(1.06); }
+
+.track-link {
+  position: absolute;
+  z-index: 1;
+  top: calc((var(--row) + .5) * var(--lane));
+  height: calc(var(--span) * var(--lane));
+  width: 11px;
+  margin-left: -5px;
+}
+
+.track-link::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 5px;
+  border-left: 1.5px solid var(--c);
+}
+
+/* Sender end is a ring, receiver end a solid dot. */
+.track-link::after {
+  content: '';
+  position: absolute;
+  left: 2px;
+  bottom: -4px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 0 1.5px var(--paper);
+}
+
+.track-link:not([data-down])::after { bottom: auto; top: -4px; }
+.track-link[data-kind="ask"]::after { width: 10px; height: 10px; left: 1px; background: var(--accent); }
+.track-link:hover::before { border-left-width: 3px; margin-left: -1px; }
+
+.track-playhead {
+  position: absolute;
+  z-index: 2;
+  top: -9px;
+  bottom: 0;
+  left: calc(var(--head) * 100%);
+  border-left: 1.5px solid var(--strong);
+  margin-left: -.75px;
+  pointer-events: none;
+}
+
+.track-playhead::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: -5.75px;
+  width: 10px;
+  height: 10px;
+  background: var(--strong);
+  clip-path: polygon(0 0, 100% 0, 100% 45%, 50% 100%, 0 45%);
+}
+
+/* Time does not go past a question until it is answered. */
+.track-hold {
+  position: absolute;
+  z-index: 3;
+  top: 36px;
+  height: calc(var(--rows) * var(--lane));
+  right: 0;
+  max-width: 136px;
+  margin-left: 9px;
+  display: grid;
+  place-items: center;
+  padding-inline: 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.track-hold > span { max-width: 6em; text-align: center; line-height: 1.45; text-wrap: balance; }
+.track-hold:hover { background: var(--accent-hover); }
+
+.track-actions { grid-area: 1 / 3; gap: 2px; padding-left: 10px; }
+
+.track-btn {
+  display: grid;
+  place-items: center;
+  min-width: 28px;
+  height: 26px;
+  padding-inline: 5px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  color: var(--mute);
+}
+
+.track-btn:hover { background: var(--sel); color: var(--fg); }
+.track-btn.is-text { padding-inline: 10px; background: var(--strong); color: var(--strong-ink); }
+
+/* Latest message, read out like a subtitle. */
+.track-caption {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 30px;
+  margin: 0;
+  padding-inline: calc(var(--names) + 14px) 16px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.track-caption > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.track-caption b { font-weight: 600; }
+.track-caption b:first-child::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 2px;
+  background: var(--c);
+}
+
+.track-caption .ico-xs { color: var(--dim); }
+.track-caption > span > span { margin-left: 6px; overflow: hidden; text-overflow: ellipsis; }
+.track-caption small { margin-left: auto; flex: none; font-size: 12px; color: var(--dim); }
+
+.track-tip {
+  position: absolute;
+  z-index: 20;
+  left: clamp(8px, calc(var(--x) - 24px), calc(100% - 328px));
+  display: grid;
+  gap: 2px;
+  max-width: 320px;
+  margin-top: 4px;
+  padding: 8px 11px;
+  border-radius: var(--radius-md);
+  background: var(--strong);
+  color: var(--strong-ink);
+  box-shadow: var(--shadow-2);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.track-tip b { font-weight: 600; }
+.track-tip span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; }
+.track-tip small { font-size: 11.5px; opacity: .72; font-variant-numeric: tabular-nums; }
+
+/* Room to spare goes to the tracks. */
+@media (min-height: 860px) {
+  .track-stage { --lane: 36px; --clip: 24px; }
+  .track-stage .track-clip { font-size: 12px; }
+}
+
+/* More members get slimmer lanes, so that the conversation keeps most of the window. */
+.track-stage[data-density="dense"] { --lane: 24px; --clip: 16px; }
+.track-stage[data-density="packed"] { --lane: 18px; --clip: 12px; }
+.track-stage[data-density="packed"] .track-body { max-height: 268px; overflow-y: auto; }
+.track-stage[data-density="packed"] :is(.track-head, .track-clip) { font-size: 11px; }
+
+/* Collapsed: the shape of the run without names or labels. */
+.track-stage.is-collapsed { --lane: 7px; --clip: 5px; }
+.is-collapsed .track-heads { visibility: hidden; }
+.is-collapsed .track-clip { border-radius: 1.5px; }
+.is-collapsed .track-clip > span,
+.is-collapsed .track-link { display: none; }
+.is-collapsed .track-hold { padding: 0; font-size: 12px; }
+.is-collapsed .track-hold > span { max-width: none; white-space: nowrap; }
+
+@container tracks (max-width: 640px) {
+  .track-body { --names: 108px; padding-inline: 10px 6px; }
+  .track-time small { display: none; }
+  .track-caption { padding-inline: 10px; }
+  .track-caption small { display: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .track-caption > span { animation: caption-in .18s var(--ease-out); }
+  @keyframes caption-in { from { opacity: 0; transform: translateY(4px); } }
+}
+
+@media (forced-colors: active) {
+  .track-clip { forced-color-adjust: none; }
+  .track-playhead { border-color: Highlight; }
+}

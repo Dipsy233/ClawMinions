@@ -4,6 +4,7 @@ import type { SessionRoutingOptions } from '../../lib/transport';
 import type { FeedEntry } from '../../lib/chatModel';
 import type { BubbleGroupPos } from '../ChatBubble';
 import type { Draft } from '../ChatComposer';
+import type { DemoChoice, DemoMoment } from '../../lib/demoData';
 import type {
   AppMode,
   AttachmentRef,
@@ -38,6 +39,8 @@ export interface ChatPaneProps {
   switchingSession?: boolean;
   autoFollowDmTarget?: boolean;
   resetDirectedTargetAfterSend?: boolean;
+  /** Scroll to what was happening at this instant; a new object repeats the jump, `null` follows the end. */
+  lookAt?: { at: number } | null;
   fileSearch: { path: string } | null;
   onFileSearchHandled: () => void;
   workspacePath: string;
@@ -51,18 +54,16 @@ export interface ChatPaneProps {
   pluginCommands: PluginCommandInfo[];
   tauriAvailable: boolean;
   // Demo state
-  demoStep: number;
-  demoOption: number;
-  demoOpted: number;
+  demoMoment: DemoMoment;
+  demoOption: DemoChoice;
   demoDraft: string;
-  demoAnswerText: string;
   demoFollowUps: DemoFollowUp[];
   // Handlers
   onSelectRoom: (room: string) => void;
   onOpenLiveFile: (path: string) => void;
   onOpenDemoFile: (idx: number) => void;
   onOpenPreview: () => void;
-  onSelectDemoOption: (idx: number) => void;
+  onSelectDemoOption: (choice: DemoChoice) => void;
   onChangeDemoDraft: (v: string) => void;
   onSubmitDemoAnswer: () => void;
   onSubmitDemoFollowUp: (text: string, targetRoom: string, toIdx?: number) => void;
@@ -93,7 +94,7 @@ export interface RoomMember {
   state: string;
   lastAt?: number;
   parentId?: string | null;
-  avatar: () => { face: string; cls: string };
+  avatar: () => { face: string; cls: string; color: string };
   profile: () => RoomMemberProfile;
   zeroTokSleeping?: boolean;
   roleBadge?: string;

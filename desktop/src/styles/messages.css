@@ -1,62 +1,40 @@
 /* Shared by the room list, composer, message stream and ledger. */
 .av {
-  --avatar-size: 36px;
+  --avatar-size: 30px;
   display: inline-grid;
   place-items: center;
   flex: none;
   vertical-align: middle;
   width: var(--avatar-size);
   height: var(--avatar-size);
-  border-radius: 32%;
-  color: var(--bg);
+  border-radius: 28%;
+  color: #fff;
   font: 600 calc(var(--avatar-size) * .36)/1 var(--mono);
   white-space: nowrap;
   user-select: none;
 }
 
 .av.sm { --avatar-size: 26px; }
-.av.dim { opacity: .68; }
-.av.aroot { background: var(--y); color: #15120a; }
-.av.a0 { background: var(--p); color: #120b1f; }
-.av.a1 { background: var(--b2); color: #071726; }
-.av.a2 { background: var(--g); color: #061c10; }
-.av.a3 { background: var(--o); color: #1e0f04; }
-.av.a4 { background: var(--c); color: #051c1e; }
-.av.a5 { background: var(--r); color: #20060a; }
-.av.adm {
-  background: var(--accent);
-  color: var(--accent-ink);
-}
-.av.agrp { background: #14b885; color: #051812; }
-.av.aled {
-  background: color-mix(in srgb, var(--p) 18%, var(--elev));
-  color: var(--p);
-  border: 1px solid color-mix(in srgb, var(--p) 38%, transparent);
-}
-.av.ayou {
-  background: var(--elev);
-  color: var(--accent);
-  border: 1.5px solid var(--accent-line);
-}
-.av.aerr {
-  background: #cf3b4d;
-  color: #fff5f6;
-  border: 1px solid #e86272;
-}
+.av.aroot { background: var(--m-root); }
+.av.a0 { background: var(--m-0); }
+.av.a1 { background: var(--m-1); }
+.av.a2 { background: var(--m-2); }
+.av.a3 { background: var(--m-3); }
+.av.a4 { background: var(--m-4); }
+.av.a5 { background: var(--m-5); }
+.av:is(.ayou, .adm) { background: var(--strong); color: var(--strong-ink); }
+.av:is(.agrp, .aled) { background: var(--sel); color: var(--fg); }
+.av.aerr { background: var(--r); color: var(--paper); }
 .av-icon { width: 57%; height: 57%; }
 .av-err-face { width: 72%; height: 72%; }
 
 /* Quiet, centered system events between messages. */
 .sys-pill-row {
-  margin: 4px auto;
-  padding: 3px 12px;
+  margin: 2px auto;
   max-width: 90%;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--elev) 72%, transparent);
-  border: 1px solid var(--line);
-  color: var(--mute);
+  color: var(--dim);
   text-align: center;
-  font-size: 11.5px;
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 
@@ -77,13 +55,13 @@
 .chat-msg-av {
   display: grid;
   place-items: center;
-  flex: 0 0 36px;
+  flex: 0 0 30px;
   min-width: 0;
 }
 
 .chat-av-btn {
   display: flex;
-  border-radius: 32%;
+  border-radius: 28%;
 }
 
 .chat-av-btn:hover { filter: brightness(1.1); }
@@ -119,6 +97,7 @@
 .chat-msg-name {
   font-weight: 600;
   font-size: 13px;
+  color: var(--fg);
   max-width: 100%;
   overflow-wrap: anywhere;
 }
@@ -137,42 +116,16 @@ button.chat-msg-name:hover { text-decoration: underline; }
 .chat-msg-route-btn:hover,
 .chat-msg-route-btn.on,
 .chat-msg-to.is-spotlight .chat-msg-arrow {
-  color: var(--accent);
-  background: var(--accent-soft);
+  color: var(--strong);
+  background: var(--pick);
 }
 
 /* Group-chat autonomy identity micro-badges */
 .chat-role-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  height: 17px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--mute);
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
-  border: 1px solid var(--line2);
-  white-space: nowrap;
-}
-
-.chat-role-badge.is-leader {
-  color: var(--y);
-  background: color-mix(in srgb, var(--y) 14%, transparent);
-  border-color: color-mix(in srgb, var(--y) 34%, transparent);
-}
-
-.chat-role-badge.is-direct {
-  color: var(--g);
-  background: color-mix(in srgb, var(--g) 13%, transparent);
-  border-color: color-mix(in srgb, var(--g) 32%, transparent);
-}
-
-.chat-role-badge.is-internal {
+  font-size: 12px;
+  line-height: 18px;
   color: var(--dim);
-  background: color-mix(in srgb, var(--fg) 5%, transparent);
-  border-color: var(--line);
+  white-space: nowrap;
 }
 
 .chat-msg-time {
@@ -186,23 +139,18 @@ button.chat-msg-name:hover { text-decoration: underline; }
 .is-grouped .chat-msg-time { margin-top: 8px; opacity: 0; }
 .is-grouped:is(:hover, :focus-within) .chat-msg-time { opacity: 1; }
 
-.chat-msg.ask { --message-tone: var(--y); }
-.chat-msg.deliver { --message-tone: var(--g); }
-.chat-msg.notify { --message-tone: var(--c); }
-.chat-msg.peer { --message-tone: var(--p); }
-.chat-msg.private { --message-tone: var(--dim); }
-.chat-msg.warn { --message-tone: var(--o); }
-.chat-msg.err { --message-tone: var(--r); }
-
 .chat-msg-badge {
   padding: 0 6px;
   border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--message-tone, var(--mute));
-  background: color-mix(in srgb, currentColor 14%, transparent);
-  border: 1px solid color-mix(in srgb, currentColor 28%, transparent);
+  font-size: 11.5px;
+  font-weight: 550;
+  color: var(--mute);
+  background: var(--sel);
 }
+
+.chat-msg.ask .chat-msg-badge { background: var(--accent); color: var(--accent-ink); }
+.chat-msg.deliver .chat-msg-badge { background: var(--strong); color: var(--strong-ink); }
+.chat-msg:is(.warn, .err) .chat-msg-badge { background: var(--del-bg); color: var(--del-fg); }
 
 .chat-msg-body {
   display: flex;
@@ -211,27 +159,27 @@ button.chat-msg-name:hover { text-decoration: underline; }
   max-width: 100%;
 }
 
+/* A light wash of the sender's colour ties the message to their track. */
+:root { --tint: 14%; }
+:root[data-appearance="light"] { --tint: 7%; }
+
 .chat-bubble {
   position: relative;
   min-width: 0;
-  padding: 10px 15px;
-  background: var(--elev);
-  border: 1px solid var(--line2);
-  border-radius: 4px 14px 14px 14px;
+  padding: 9px 14px;
+  background: color-mix(in oklab, var(--who, var(--fg)) var(--tint), var(--paper));
+  border: 1px solid transparent;
+  border-radius: 4px 12px 12px 12px;
   color: var(--fg);
   font-size: var(--text-base);
   line-height: 1.65;
   overflow-wrap: anywhere;
-  box-shadow: 0 2px 10px #00000038;
 }
 
 .is-user .chat-bubble {
-  background: var(--accent);
-  border: 1px solid transparent;
-  border-radius: 14px 4px 14px 14px;
-  color: var(--accent-ink);
-  font-weight: 500;
-  box-shadow: none;
+  background: var(--strong);
+  border-radius: 12px 4px 12px 12px;
+  color: var(--strong-ink);
 }
 
 /* Consecutive grouped bubble stack: seamlessly connected corner radii */
@@ -263,9 +211,8 @@ button.chat-msg-name:hover { text-decoration: underline; }
 
 /* Streaming draft bubble */
 .chat-bubble.is-streaming-draft {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line2));
-  background: color-mix(in srgb, var(--elev) 88%, var(--paper));
+  border: 1px dashed var(--line2);
+  background: var(--paper);
 }
 
 /* In-bubble reply quote card */
@@ -275,13 +222,11 @@ button.chat-msg-name:hover { text-decoration: underline; }
   gap: 2px;
   width: 100%;
   margin-bottom: 8px;
-  padding: 6px 10px;
-  border-radius: 7px;
-  border-left: 3px solid var(--accent);
-  background: color-mix(in srgb, var(--bg) 52%, transparent);
+  padding-left: 10px;
+  border-left: 2px solid var(--ghost);
   color: var(--mute);
   font-size: var(--text-xs);
-  line-height: 1.45;
+  line-height: 1.5;
   text-align: left;
 }
 
@@ -292,13 +237,13 @@ button.chat-reply-quote,
 
 button.chat-reply-quote:hover,
 .chat-reply-quote.is-clickable:hover {
-  background: color-mix(in srgb, var(--accent) 14%, var(--bg));
+  border-color: var(--strong);
   color: var(--fg);
 }
 
 .chat-reply-quote .reply-quote-author {
   font-weight: 650;
-  color: var(--accent);
+  color: var(--strong);
 }
 
 .chat-reply-quote .reply-quote-text {
@@ -310,49 +255,45 @@ button.chat-reply-quote:hover,
 }
 
 .is-user .chat-reply-quote {
-  border-left-color: color-mix(in srgb, var(--accent-ink) 65%, transparent);
-  background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
-  color: color-mix(in srgb, var(--accent-ink) 84%, transparent);
+  border-left-color: color-mix(in oklab, var(--strong-ink) 55%, transparent);
+  color: color-mix(in oklab, var(--strong-ink) 80%, transparent);
 }
 
 .is-user .chat-reply-quote .reply-quote-author {
-  color: var(--accent-ink);
+  color: var(--strong-ink);
 }
 
 .is-user button.chat-reply-quote:hover,
 .is-user .chat-reply-quote.is-clickable:hover {
-  background: color-mix(in srgb, var(--accent-ink) 19%, transparent);
-  color: var(--accent-ink);
+  border-color: currentColor;
+  color: var(--strong-ink);
 }
 
 .is-user .chat-bubble-corner-hint {
-  color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-ink) 26%, transparent);
+  color: var(--strong-ink);
+  background: color-mix(in srgb, var(--strong-ink) 12%, transparent);
+  border-color: color-mix(in srgb, var(--strong-ink) 26%, transparent);
 }
 
 .is-user .chat-bubble-corner-hint:hover {
-  color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent-ink) 20%, transparent);
-  border-color: color-mix(in srgb, var(--accent-ink) 40%, transparent);
+  color: var(--strong-ink);
+  background: color-mix(in srgb, var(--strong-ink) 20%, transparent);
+  border-color: color-mix(in srgb, var(--strong-ink) 40%, transparent);
 }
 
 .is-user .md blockquote {
   color: inherit;
-  border-color: color-mix(in srgb, var(--accent-ink) 45%, transparent);
+  border-color: color-mix(in srgb, var(--strong-ink) 45%, transparent);
 }
 
 .is-user .md code {
-  background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
-  border-color: color-mix(in srgb, var(--accent-ink) 22%, transparent);
-  color: var(--accent-ink);
+  background: color-mix(in oklab, var(--strong-ink) 16%, transparent);
+  color: inherit;
 }
 
-.chat-msg:is(.ask, .deliver, .warn, .err) .chat-bubble {
-  background: color-mix(in srgb, var(--message-tone) 8%, var(--elev));
-  border-color: color-mix(in srgb, var(--message-tone) 26%, var(--line2));
-  border-left: 3px solid var(--message-tone);
-}
+.chat-msg.ask .chat-bubble { background: var(--accent-soft); border-color: var(--accent-line); }
+.chat-msg.deliver .chat-bubble { background: var(--paper); border-color: var(--line2); padding: 13px 16px; }
+.chat-msg:is(.warn, .err) .chat-bubble { background: var(--del-bg); }
 
 .is-compact .chat-bubble { padding: 7px 12px; font-size: 13px; }
 .chat-plain { white-space: pre-wrap; }
@@ -385,8 +326,8 @@ button.chat-reply-quote:hover,
 }
 
 .chat-bubble-corner-hint:hover {
-  color: var(--accent);
-  border-color: var(--accent-line);
+  color: var(--strong);
+  border-color: var(--pick-line);
   background: var(--elev);
 }
 
@@ -457,27 +398,27 @@ button.chat-reply-quote:hover,
 }
 
 .trace-row.is-indented {
-  margin-left: 46px;
-  max-width: min(730px, calc(100% - 46px));
+  margin-left: 40px;
+  max-width: min(730px, calc(100% - 40px));
 }
 
 .trace-row + .trace-row { margin-top: -11px; }
 
 .trace-card {
-  --trace-tone: var(--dim);
+  --trace-tone: var(--mute);
   color: var(--dim);
-  font-size: 11.5px;
-  border-radius: 8px;
+  font-size: 12px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
 }
 
 .trace-card.is-open {
   background: var(--bar);
-  border-color: var(--line2);
+  border-color: var(--line);
   color: var(--mute);
   margin: 3px 0;
 }
-.trace-card.is-running { --trace-tone: var(--accent); }
+.trace-card.is-running { --trace-tone: var(--fg); }
 .trace-card.is-error { --trace-tone: var(--r); }
 .trace-card.is-nonzero { --trace-tone: var(--o); }
 .trace-card.is-nonzero .trace-meta,
@@ -499,7 +440,7 @@ button.chat-reply-quote:hover,
 }
 
 .trace-title:hover {
-  background: color-mix(in srgb, var(--elev) 72%, transparent);
+  background: var(--elev);
   color: var(--mute);
 }
 
@@ -526,9 +467,31 @@ button.chat-reply-quote:hover,
 }
 
 .trace-kind { font-weight: 500; }
-.trace-agent { max-width: 18%; font-weight: 600; opacity: 0.9; }
-.trace-preview { flex: 1; color: var(--dim); opacity: 0.85; }
-.trace-meta { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: 11px; opacity: 0.8; }
+.trace-agent {
+  max-width: 18%;
+  font-weight: 600;
+  color: var(--fg);
+}
+.trace-agent::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 2.5px;
+  background: var(--who);
+}
+
+.trace-preview {
+  flex: 1;
+  color: var(--dim);
+}
+.trace-meta {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--dim);
+}
 
 .trace-spinner {
   width: 13px;
@@ -542,7 +505,7 @@ button.chat-reply-quote:hover,
 }
 
 .trace-diff-chip {
-  color: var(--accent);
+  color: var(--fg);
   white-space: nowrap;
   padding: 3px;
   font-weight: 550;
@@ -591,7 +554,7 @@ button.trace-agent:hover,
   height: 1em;
   vertical-align: middle;
   margin-left: 3px;
-  background: var(--accent);
+  background: var(--strong);
   animation: pulseDot .9s infinite;
 }
 
@@ -604,7 +567,7 @@ button.trace-agent:hover,
   font-size: var(--code-font-size);
 }
 
-.trace-cmd-prompt { color: var(--accent); font-weight: 600; }
+.trace-cmd-prompt { color: var(--strong); font-weight: 600; }
 .trace-cmd-args { font: inherit; margin: 0; max-height: 180px; }
 
 .trace-cmd-out {
@@ -632,7 +595,7 @@ button.trace-agent:hover,
 }
 
 .trace-foot { justify-content: space-between; }
-.trace-status { color: var(--g); }
+.trace-status { color: var(--mute); }
 .is-running .trace-status,
 .is-error .trace-status,
 .is-error .trace-cmd-out { color: var(--trace-tone); }
@@ -681,7 +644,7 @@ button.trace-agent:hover,
 }
 
 .msg-att-card:hover {
-  border-color: var(--accent-line);
+  border-color: var(--pick-line);
   transform: translateY(-1px);
 }
 
@@ -743,8 +706,7 @@ button.trace-agent:hover,
   display: grid;
   place-items: center;
   padding: 0;
-  background: rgba(8, 10, 14, 0.82);
-  backdrop-filter: blur(6px);
+  background: var(--shade);
 }
 
 .att-lightbox-panel {

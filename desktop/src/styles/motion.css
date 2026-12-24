@@ -19,9 +19,7 @@
 .team-chip,
 .team-chip-dm,
 .slash-btn,
-.mention-pill,
 .preview-btn,
-.step-pill,
 .play-btn,
 .pill-btn,
 .tab,
@@ -53,9 +51,7 @@
 .picker-row,
 .cmd-item,
 .mention-item,
-.fetch-btn,
 .star-btn,
-.scope-btn,
 .mini-tab,
 .pcard,
 .rail-search,
@@ -76,8 +72,6 @@
   .back-btn,
   .team-chip,
   .slash-btn,
-  .mention-pill,
-  .step-pill,
   .play-btn,
   .pill-btn,
   .sr-action,
@@ -91,7 +85,6 @@
   .focus-file-chip,
   .mention-reset-btn,
   .command-trigger,
-  .fetch-btn,
   .chat-bubble-act
 ):active:not(:disabled) {
   transform: scale(0.97);
@@ -99,18 +92,6 @@
 
 :is(.rail-list .li, .choice, .standby-tile):active:not(:disabled) {
   transform: scale(0.988);
-}
-
-.standby-tile:hover {
-  transform: translateY(-1px);
-}
-
-/* Active edge indicator pills (NavDock + LeftRail). */
-.dock-btn::before,
-.rail-list .li::before {
-  transition:
-    transform var(--t-ui) var(--ease-out),
-    opacity var(--t-fast) ease;
 }
 
 /* Global [data-tip] tooltips: tiny hover-in intent delay, instant exit so sweeping feels razor-sharp. */
@@ -251,27 +232,6 @@ body.resizing * {
   }
 }
 
-@keyframes livePulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 58%, transparent);
-  }
-  70% {
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--g) 0%, transparent);
-  }
-  100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--g) 0%, transparent);
-  }
-}
-
-@keyframes askBeacon {
-  0%, 100% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--y) 36%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--y) 0%, transparent);
-  }
-}
-
 /* Apply entrances. */
 .feed-col {
   animation: roomIn 160ms var(--ease-out);
@@ -366,16 +326,7 @@ body.resizing * {
   pointer-events: none;
 }
 
-/* ThoughtLine thinking shimmer & tool completion icon settle micro-interactions */
-@keyframes thoughtShimmer {
-  0% {
-    background-position: 180% 50%;
-  }
-  100% {
-    background-position: -80% 50%;
-  }
-}
-
+/* A finished tool settles its icon. */
 @keyframes toolDoneSettle {
   0% {
     opacity: 0.4;
@@ -391,21 +342,6 @@ body.resizing * {
   }
 }
 
-.trace-card.is-think.is-running .trace-kind {
-  background: linear-gradient(
-    105deg,
-    var(--accent) 15%,
-    color-mix(in srgb, #ffffff 78%, var(--accent)) 48%,
-    var(--accent) 82%
-  );
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-  animation: thoughtShimmer 2.1s linear infinite;
-}
-
 .trace-card.is-done .trace-head > .ico:first-child {
   animation: toolDoneSettle 200ms var(--ease-out);
 }
@@ -414,35 +350,12 @@ body.resizing * {
   .modal-backdrop[data-state="closed"],
   .modal-card[data-state="closed"],
   .dd-menu[data-state="closed"],
-  .trace-card.is-think.is-running .trace-kind,
   .trace-card.is-done .trace-head > .ico:first-child {
     animation: none !important;
-  }
-  .trace-card.is-think.is-running .trace-kind {
-    background: none;
-    -webkit-text-fill-color: currentColor;
-    color: var(--accent);
   }
 }
 
 .rail-line .unread,
 .dock-badge {
   animation: badgePop 180ms var(--ease-out);
-}
-
-/* Calm, high-signal live status pulses. */
-.stat-pill.run::before,
-.li .status-ring.running,
-.li .status-ring.tone-running,
-.focus-strip.working .focus-dot,
-.team-chip-dot.working,
-.ws-dot.running {
-  animation: livePulse 2s ease-out infinite;
-}
-
-.stat-pill.ask,
-.li .status-ring.tone-asking,
-.focus-strip.waiting .focus-dot,
-.dock-dot {
-  animation: askBeacon 2.4s ease-in-out infinite;
 }

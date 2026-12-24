@@ -29,7 +29,7 @@ export function HelpModalBody({
         >
           <div className="grow">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <code className="y">/{c.name}</code>
+              <code>/{c.name}</code>
               {c.argHint && <span className="d mono" style={{ fontSize: 11.5 }}>{c.argHint}</span>}
               {c.aliases?.length ? (
                 <span className="tagv">{c.aliases.map((a) => `/${a}`).join(', ')}</span>
@@ -55,7 +55,7 @@ export function HelpModalBody({
             >
               <div className="grow">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <code className="b2">/{pc.name}</code>
+                  <code>/{pc.name}</code>
                   {pc.argHint && <span className="d mono" style={{ fontSize: 11.5 }}>{pc.argHint}</span>}
                   {pc.group && <span className="tagv">{pc.group}</span>}
                   <span className="tagv">{pc.pluginId ? `plugin:${pc.pluginId}` : 'plugin'}</span>
