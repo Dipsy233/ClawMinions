@@ -17,7 +17,7 @@ test('inbox locks the live recipient when new messages arrive',async({page})=>{
   await input.fill('回复 Alice 的草稿');
   await direct('bob','Bob 的新消息');
   await expect(page.locator('.composer-recipient-row')).toContainText('成员甲');
-  await page.locator('#reply').getByRole('button',{name:/发送/}).click();
+  await page.locator('#reply').getByRole('button',{name:'发送',exact:true}).click();
   await expect.poll(async()=>(await calls(page)).some(c=>c.method==='continueRun')).toBe(true);
   expect((await calls(page)).find(c=>c.method==='continueRun')?.params.targetId).toBe('alice');
 });

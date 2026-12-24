@@ -171,3 +171,17 @@ test('ScrollFollowState detaches immediately on upward wheel/drag and never trap
   assert.equal(immediateUp.pinned, false);
   assert.equal(immediateUp.repin, false);
 });
+
+test('ScrollFollowState keeps following when only the layout moved before the scroll event arrives', () => {
+  const sf = new ScrollFollowState(true);
+  sf.beginAutoFollow();
+  sf.onScroll({ scrollHeight: 1668, scrollTop: 1388, clientHeight: 280 }, 1000);
+  assert.deepEqual(sf.onScroll({ scrollHeight: 1760, scrollTop: 1388, clientHeight: 280 }, 1010), {
+    pinned: true,
+    repin: true,
+    consumedProgrammatic: false,
+  });
+  // Rows above shrink and the viewport gets shorter: the browser lowers scrollTop on its own.
+  assert.equal(sf.onScroll({ scrollHeight: 1600, scrollTop: 1228, clientHeight: 220 }, 1020).repin, true);
+  assert.equal(sf.onScroll({ scrollHeight: 1600, scrollTop: 1140, clientHeight: 220 }, 1030).pinned, false);
+});

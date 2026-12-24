@@ -16,6 +16,7 @@ export class ScrollFollowState {
   pinned: boolean;
   private programmatic = false;
   private guardUntil = 0;
+  private last: Pick<ScrollMetrics, 'scrollTop' | 'scrollHeight'> = { scrollTop: 0, scrollHeight: 0 };
 
   constructor(initialPinned = true) {
     this.pinned = initialPinned;
@@ -49,11 +50,14 @@ export class ScrollFollowState {
 
   /**
    * Process a scroll event and return whether the caller should force scrollTop back to bottom.
-   * Only returns `repin: true` during an unbroken explicit pin guard; never fights user detach.
+   * Only returns `repin: true` during an explicit pin guard or when only the layout moved; never fights user detach.
    */
   onScroll(metrics: ScrollMetrics, now: number): { pinned: boolean; repin: boolean; consumedProgrammatic: boolean } {
     const distanceFromBottom = metrics.scrollHeight - metrics.scrollTop - metrics.clientHeight;
     const nearBottom = distanceFromBottom < PIN_REATTACH_THRESHOLD_PX;
+    // Rows above that shrink pull scrollTop up as well, so only an upward move over stable content is the user leaving.
+    const movedUp = metrics.scrollTop < this.last.scrollTop && metrics.scrollHeight >= this.last.scrollHeight;
+    this.last = metrics;
 
     if (this.programmatic) {
       this.programmatic = false;
@@ -63,7 +67,8 @@ export class ScrollFollowState {
       // If a user scroll landed in the same tick and moved away from bottom, respect the user.
     }
 
-    if (!nearBottom && this.pinned && now < this.guardUntil) {
+    // Layout changes between a scroll and its event leave a gap too: close it instead of letting go.
+    if (!nearBottom && this.pinned && (!movedUp || now < this.guardUntil)) {
       return { pinned: true, repin: true, consumedProgrammatic: false };
     }
 
