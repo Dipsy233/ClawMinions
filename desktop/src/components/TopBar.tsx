@@ -4,6 +4,7 @@ import { Icon } from './Icons';
 import { getAskerLabel } from '../lib/chatModel';
 import { uiTerm } from '../lib/format';
 import type { BridgePhase } from '../lib/bridgeSession';
+import { isDemoAsking, isDemoDone, type DemoMoment } from '../lib/demoData';
 import type { AppMode } from '../types/bridge';
 
 export interface TopBarProps {
@@ -11,7 +12,7 @@ export interface TopBarProps {
   projectName: string;
   workspacePath: string;
   view: RunView;
-  demoStep: number;
+  demoMoment: DemoMoment;
   panelOpen: boolean;
   hasFiles: boolean;
   tauriAvailable: boolean;
@@ -33,7 +34,7 @@ export function TopBar({
   projectName,
   workspacePath,
   view,
-  demoStep,
+  demoMoment,
   panelOpen,
   hasFiles,
   tauriAvailable,
@@ -122,8 +123,8 @@ export function TopBar({
   let statusLabel = '待命';
 
   if (mode === 'demo') {
-    statusCls = demoStep === 3 ? 'ask' : demoStep === 5 ? 'done' : 'run';
-    statusLabel = demoStep === 3 ? `待回复 · ${uiTerm('root')}` : demoStep === 5 ? '已结束' : '执行中';
+    statusCls = isDemoAsking(demoMoment) ? 'ask' : isDemoDone(demoMoment) ? 'done' : 'run';
+    statusLabel = { ask: `待回复 · ${uiTerm('root')}`, done: '已结束', run: '执行中' }[statusCls]!;
   } else if (tauriAvailable && (bridgePhase.kind === 'error' || bridgeError)) {
     statusCls = 'stop';
     statusLabel = '后台服务异常';

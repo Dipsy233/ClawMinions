@@ -165,7 +165,7 @@ export function RoomShell(props: RoomShellProps) {
         {!inbox && <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}><Icon name="back" /></button>}
         {data.avatar}
         <div className="chat-title">
-          <strong className="name" title={name}>{name}</strong>
+          <strong className="name">{name}</strong>
           {hasActivity ? (
             <button type="button" className="team-activity-bar" title={`${status}，点击查看`} onClick={() => onSelectRoom(members.length > 1 ? 'team' : 'root')}>
               <span className="team-chip-dot working" /><span className="meta">{status}</span><Icon name="right" className="ico-xs" />
@@ -222,7 +222,7 @@ export function RoomShell(props: RoomShellProps) {
               title={`筛选 ${m.name} 的消息${disconnected ? '' : ` · ${m.activity}`}`}
               onClick={() => onTeamMemberFilter(filtered === m ? '' : m.id)}
             >
-              <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />{m.name}
+              <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} style={{ '--who': m.avatar().color } as React.CSSProperties} />{m.name}
             </button>
           ))}
           {filtered && (

@@ -9,12 +9,12 @@ const MINIMAL_CREW_FACE = '●';
 
 const MEMBER_CLASSES = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] as const;
 const MEMBER_COLORS = [
-  'var(--p)',
-  'var(--b2)',
-  'var(--g)',
-  'var(--o)',
-  'var(--c)',
-  'var(--r)',
+  'var(--m-0)',
+  'var(--m-1)',
+  'var(--m-2)',
+  'var(--m-3)',
+  'var(--m-4)',
+  'var(--m-5)',
 ] as const;
 
 function hashSeed(text: string): number {
@@ -83,7 +83,7 @@ export function resolveMemberVisual(
         : preset === 'minimal'
           ? MINIMAL_ROOT_FACE
           : DEFAULT_ROOT_FACE;
-    return { face, cls: 'aroot', color: 'var(--y)', dimmed: false };
+    return { face, cls: 'aroot', color: 'var(--m-root)', dimmed: false };
   }
   const orderIdx = member ? Math.max(0, view.order.indexOf(member.id) - 1) : 0;
   let face: string;

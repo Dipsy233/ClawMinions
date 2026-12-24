@@ -255,7 +255,7 @@ export function DropdownSelect({
                   {opt.hint && <span className="dd-item-hint">{opt.hint}</span>}
                 </div>
                 {opt.badge && <span className="dd-badge">{opt.badge}</span>}
-                {active && <Icon name="check" className="ico y" />}
+                {active && <Icon name="check" className="ico" />}
               </button>
             );
           })}
@@ -435,7 +435,7 @@ export function ComboboxInput<TMeta = unknown>({
                     {opt.hint && <span className="dd-item-hint">{opt.hint}</span>}
                   </div>
                   {opt.badge && <span className="dd-badge">{opt.badge}</span>}
-                  {active && <Icon name="check" className="ico y" />}
+                  {active && <Icon name="check" className="ico" />}
                 </button>
               );
             })

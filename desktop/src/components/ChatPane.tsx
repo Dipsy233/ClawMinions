@@ -7,7 +7,7 @@ import { buildRoomFeed, countRoomUnread, resolveRoomMemberId, type MessageFilter
 import { buildDraftScopeKey, setDraftPreview } from '../lib/draftPreviewStore';
 import { ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import { actorLabel, memberStatusText, uiTerm } from '../lib/format';
-import { DEMO_CREW } from '../lib/demoData';
+import { demoCrew, hasDemoTeam } from '../lib/demoData';
 import { buildDemoConversation } from './chat/DemoRoom';
 import { buildLiveConversation } from './chat/LiveRoom';
 import { RoomShell } from './chat/RoomShell';
@@ -54,7 +54,7 @@ function ChatRoom(
     mode, view, room, revision, disconnected, bridgeError, switchingSession, resetDirectedTargetAfterSend = true,
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     profiles = [], recentRuns = [], limits = {}, resources = null, pluginCommands = [], touchedFiles = [],
-    tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
+    tauriAvailable, demoMoment: demo, lookAt, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
     onStopLiveRun, effectiveRunId, seenSeq, onRead, drafts, draftKey, saved,
   } = props;
 
@@ -96,7 +96,7 @@ function ChatRoom(
       ? room
       : 'dm';
   const safeDemoRoom =
-    room === 'dm' || room === 'root' || (demoStep >= 1 && ['team', '1', '2', '3'].includes(room))
+    room === 'dm' || room === 'root' || (mode === 'demo' && hasDemoTeam(demo) && ['team', '1', '2', '3'].includes(room))
       ? room
       : 'dm';
   const activeRoom = mode === 'demo' ? safeDemoRoom : safeLiveRoom;
@@ -119,7 +119,7 @@ function ChatRoom(
   const allMentionOptions: Recipient[] = useMemo(() => {
     const leaderTerm = uiTerm('root');
     if (mode === 'demo') {
-      return (demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!]).map((m) => ({
+      return demoCrew(demo).map((m) => ({
         id: String(m.id),
         label: m.name,
         color: m.color,
@@ -165,7 +165,7 @@ function ChatRoom(
         aliases: [m.name, m.id, ...(isLeader ? [leaderTerm, '领队', 'root', 'orchestrator'] : [])],
       };
     });
-  }, [mode, demoStep, view, revision, rId, activeProfile]);
+  }, [mode, mode === 'demo' && hasDemoTeam(demo), view, revision, rId, activeProfile]);
 
   const liveFeedEntries = useMemo(
     () =>
@@ -315,6 +315,16 @@ function ChatRoom(
   }, [activeRoom, canMarkRead, latestSeq, seenSeq, onRead]);
   scroll.current = history.scrollToBottom;
   jumpRef.current = history.jumpTo;
+
+  const lookedAt = useRef(lookAt);
+  useEffect(() => {
+    if (lookedAt.current === lookAt || lookAt === undefined) return;
+    lookedAt.current = lookAt;
+    if (!lookAt) { scroll.current(); return; }
+    const index = liveFeedEntries.findLastIndex((entry) => (entry.kind === 'item' ? entry.item.at : entry.at) <= lookAt.at);
+    const key = conversation.keys[Math.max(index, 0)];
+    if (key) jumpRef.current(key);
+  }, [lookAt]);
 
   function changeSearch(value: string) {
     history.beforeSearch();

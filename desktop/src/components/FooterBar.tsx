@@ -3,7 +3,7 @@ import { useClock } from '../hooks/useClock';
 import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
 import { fmtCacheHit, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
-import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
+import { demoTokens, demoTps, type DemoMoment } from '../lib/demoData';
 import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
 
@@ -17,12 +17,7 @@ export interface FooterBarProps {
   pluginSlots?: import('../types/bridge').PluginUiContribution[];
   onRunPluginCommand?: (command: string, args?: string) => Promise<unknown>;
   onNotify?: (msg: string, err?: boolean) => void;
-  // Demo props
-  demoStep: number;
-  demoPlaying: boolean;
-  onSelectDemoStep: (step: number) => void;
-  onToggleDemoPlay: () => void;
-  // Live props
+  demoMoment: DemoMoment;
   onOpenModal: (kind: ModalKind) => void;
   onSwitchMode: (mode: AppMode) => void;
 }
@@ -37,10 +32,7 @@ export function FooterBar({
   pluginSlots = [],
   onRunPluginCommand,
   onNotify,
-  demoStep,
-  demoPlaying,
-  onSelectDemoStep,
-  onToggleDemoPlay,
+  demoMoment,
   onOpenModal,
   onSwitchMode,
 }: FooterBarProps) {
@@ -48,32 +40,15 @@ export function FooterBar({
   if (mode === 'demo') {
     return (
       <footer className="foot-bar">
-        <button className="play-btn demo-play" onClick={onToggleDemoPlay}>
-          <Icon name={demoPlaying ? 'pause' : 'play'} />
-          {demoPlaying ? '暂停演示' : '自动演示'}
-        </button>
-        <div className="ctl-steps" role="group" aria-label="演示阶段" title="← → 切换阶段">
-          {DEMO_PHASES.map((p, i) => (
-            <button
-              key={p}
-              className={`step-pill ${demoStep === i ? 'on' : ''}`}
-              aria-pressed={demoStep === i}
-              onClick={() => onSelectDemoStep(i)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
         {tauriAvailable && (
           <button className="play-btn" onClick={() => onSwitchMode('live')}>
             <Icon name="back" /> 返回工作区
           </button>
         )}
-        <div className="ft-right" title="← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索">
-          <span className={`ft-rate ${demoStep > 0 ? 'on' : ''}`}>{DEMO_TPS[demoStep]}</span>
-          <span className="ft-sep">·</span>
-          <Icon name="clock" className="ico-xs" />
-          {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
+        <span className="ft-hint">← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索</span>
+        <div className="ft-right">
+          {demoTps(demoMoment) && <>{demoTps(demoMoment)}<span className="ft-sep">·</span></>}
+          {demoTokens(demoMoment)} tok
         </div>
       </footer>
     );

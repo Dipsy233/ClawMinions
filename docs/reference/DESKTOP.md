@@ -39,7 +39,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | 类型契约 | [`types/bridge.ts`](../../desktop/src/types/bridge.ts) | 桥接帧与 RPC 参数/返回类型（与 `rpc-handlers.mjs` 对齐） |
 | 传输与媒体 | [`lib/transport.ts`](../../desktop/src/lib/transport.ts)、[`lib/imageResize.ts`](../../desktop/src/lib/imageResize.ts) | Tauri `invoke` 封装、事件订阅与有超时的 RPC（退出/IPC 失败立即拒绝待处理请求），以及基于原生 `createImageBitmap` + `<canvas>` 的超大图暂存前自动缩放压缩（保留 ≤8 MiB 动图 GIF） |
 | 领域模型 | [`lib/chatModel.ts`](../../desktop/src/lib/chatModel.ts)、[`lib/scrollFollow.ts`](../../desktop/src/lib/scrollFollow.ts) | `RunView` → IM 会话/消息列表投影（房间划分、未读数、连续同内容多收件人群发合并与 `mergedTo` 收件人列表），以及分离程序自动贴底与用户主动上滚脱离的滚动跟随状态机 |
-| 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-web/lib/avatars`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示数据 |
+| 轨道模型 | [`lib/tracks.ts`](../../desktop/src/lib/tracks.ts)、[`lib/playhead.ts`](../../desktop/src/lib/playhead.ts)、[`lib/toolPresentation.ts`](../../desktop/src/lib/toolPresentation.ts) | `RunView` → 按成员与时间排布的 `Score`（工作片段、成员间消息、等待用户的停顿）；时间标尺压缩长空闲并可双向换算；播放头位置不经过 React 状态；工具名称与图标分类 |
+| 静态资源与偏好 | [`lib/avatars.ts`](../../desktop/src/lib/avatars.ts)、[`lib/theme.ts`](../../desktop/src/lib/theme.ts)、[`lib/sound.ts`](../../desktop/src/lib/sound.ts)、[`lib/preferences.ts`](../../desktop/src/lib/preferences.ts)、[`lib/demoData.ts`](../../desktop/src/lib/demoData.ts) | 颜文字头像（复用 `@claw-web/lib/avatars`）、配色主题、提示音、用户偏好持久化（含「我的消息」默认 `@` 自动跟随最近发言成员与定向发后自动归位开关）、免 Key 演示剧本（按秒寻址，轨道、对话、成员栏、文件与预览都是同一时刻的投影） |
 | 文案与命令 | [`lib/slashCommands.ts`](../../desktop/src/lib/slashCommands.ts)、[`lib/format.ts`](../../desktop/src/lib/format.ts) | `/` 命令注册表、数值与时间格式化（复用 `@claw-web/lib/format`） |
 | 组件 | [`components/`](../../desktop/src/components/) | 纯展示或局部交互，全部通过 props 接收 `RunView` 切片 |
 
@@ -48,6 +49,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | 分组 | 组件 |
 | :--- | :--- |
 | 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
+| 执行轨道 | `tracks/TrackStage`（只渲染 `Score`，不区分演示与真实运行）、`tracks/LiveTracks`、`tracks/DemoTracks` |
 | 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`，收件人/`@提及`/引用作者用圆角矩形迷你头像 + 成员色身份胶囊，群发合并后并排展示全部收件人；输入区 `@` 定向选择、发给行与引用条同样使用身份胶囊）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
 | 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`ExtensionsModal` + `extensions/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
@@ -92,7 +94,20 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
-- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
+- `styles/tokens.css` 定义设计变量与深浅外观，`styles/workbench.css` 定义响应式布局。常规布局低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
+
+### 执行轨道
+
+轨道位于对话与产物上方，每个成员一条：片段是思考、工具调用或文件编辑，成员间的连线是消息，成员向你提问时时间停在提问处。连续播放的位置逐帧写入 `.track-canvas` 的 `--head` / `--edge`，React 只在事件发生时渲染。
+
+- **真实运行**：点击或拖动轨道只移动查看位置，对话定位到该时刻的记录，已打开的变更面板切换到当时写入的文件；不影响运行本身，「回到现在」恢复跟随。`send` / `wait` / `sleep` 已由连线和空白表示，不重复画片段。
+- **演示**：拖动会把整个工作台还原到该时刻；提问之后的部分在作答前不存在，A / B 两个选项对应不同的后半段。`←` / `→` 切换阶段，空格播放或暂停。系统设置为减少动态效果时不自动播放，直接停在提问处。
+- 成员超过 5 名和 9 名时轨道依次变窄，窗口高度不超过 640px 时默认收起；手动收起或展开会被记住。
+- 指针拖动由画布处理，键盘与读屏通过标尺上的 `<input type="range">` 操作，读出时间和最近一条消息。
+
+### 颜色约定
+
+颜色变量集中在 `styles/tokens.css`：`--m-*` 只表示成员身份（头像、轨道、消息和文件归属同色），`--accent` 只表示「需要你处理」，也是强调色设置唯一改变的颜色；选中、焦点和主按钮使用文字色 `--strong`。安装版默认深色，浏览器打开时默认浅色。
 
 ### 产物与真实证据
 

@@ -15,19 +15,19 @@ Give a goal to the initial entry node (`orchestrator` / Root Minion), and it dec
 ## Screenshots
 
 ### Interactive Crew Triage & Clarification (Built-in Desktop Demo)
-> No API key required: watch a crew spin up, ask a clarifying question with quick-pick options, and track per-member context rings.
+> No API key required: every member has a track, blocks are work and connectors are messages. When the lead needs a decision it asks with quick-pick options, and time stops until you answer.
 
 ![ClawMinions Desktop Demo - Crew Triage & Clarification](docs/show1.png)
 
-### Team Messages & Live Artifacts Preview Drawer
-> View team messages, file changes, and responsive previews (`320px` mobile / desktop) side by side in the Desktop Workbench.
+### Scrub the Tracks to Any Moment
+> Click or drag on the tracks and the team messages, file changes and previews below go back to that moment, without touching the run in progress.
 
-![ClawMinions Desktop - Delivery & Live Artifacts Preview](docs/show2.png)
+![ClawMinions Desktop - Tracks & File Changes](docs/show2.png)
 
-### Multi-Agent Team Chat & Live Trace Topology
-> A 10-member run in Team Group Chat with directed peer mailbox pills, per-member controls, real-time throughput metrics, and the autonomous wait-chain & subtree token topology drawer.
+### Delivery & Run Ledger
+> Elapsed time, speedup, rework and cost of a run, with working time and tokens per member; **团队结构** (team structure) shows hierarchy, waits and write scopes. Light and dark appearances are included.
 
-![ClawMinions Desktop - Multi-Agent Group Chat & Trace Topology](docs/show3.png)
+![ClawMinions Desktop - Delivery & Run Ledger](docs/show3.png)
 
 ---
 

@@ -130,17 +130,16 @@ export function MessageCopyButton({ content, label, iconOnly }: CopyButtonProps)
 
 interface ActorNameProps {
   name: string;
-  color?: string;
   onClick?: () => void;
 }
 
-function ActorName({ name, color, onClick }: ActorNameProps) {
+function ActorName({ name, onClick }: ActorNameProps) {
   return onClick ? (
-    <button type="button" className="chat-msg-name" style={{ color }} onClick={onClick} title={`进入 ${name} 私聊`}>
+    <button type="button" className="chat-msg-name" onClick={onClick} title={`进入 ${name} 私聊`}>
       {name}
     </button>
   ) : (
-    <span className="chat-msg-name" style={{ color }}>{name}</span>
+    <span className="chat-msg-name">{name}</span>
   );
 }
 
@@ -250,6 +249,7 @@ const ChatBubbleImpl = function ChatBubble({
   return (
     <div
       className={`chat-msg is-${role} ${variantCls} ${compact ? 'is-compact' : ''} ${grouped ? 'is-grouped' : ''} ${groupPosCls} ${animatePop ? 'is-pop' : ''}`}
+      style={{ '--who': senderColor } as React.CSSProperties}
     >
       <div className="chat-msg-av">
         {grouped ? timestamp : onClickSender && !isUser ? (
@@ -268,7 +268,7 @@ const ChatBubbleImpl = function ChatBubble({
       <div className="chat-msg-col">
         {!grouped && (
           <div className="chat-msg-meta">
-            <ActorName name={senderName} color={senderColor} onClick={!isUser ? onClickSender : undefined} />
+            <ActorName name={senderName} onClick={!isUser ? onClickSender : undefined} />
             {roleBadge && !isUser && (
               <span
                 className={`chat-role-badge is-${roleBadge.tone}`}

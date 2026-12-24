@@ -266,7 +266,7 @@ export function PluginDetailPane({
                 return (
                   <div key={cmd.name} className="ext-cmd-card">
                     <div className="ext-cmd-head">
-                      <code className="b2">/{cmd.name}</code>
+                      <code>/{cmd.name}</code>
                       {cmd.argHint && <span className="d mono">{cmd.argHint}</span>}
                       {cmd.aliases && cmd.aliases.length > 0 && (
                         <span className="tagv">{cmd.aliases.map((a) => `/${a}`).join(', ')}</span>
@@ -348,7 +348,7 @@ export function PluginDetailPane({
                   {capabilities.map((cap) => (
                     <div key={cap.name} className="ext-cap-row">
                       <div className="ext-cap-head">
-                        <code className="y">{cap.name}</code>
+                        <code>{cap.name}</code>
                         {cap.bundle && <span className="tagv">bundle:{cap.bundle}</span>}
                         {cap.readOnly && <span className="tagv">只读</span>}
                         {cap.immediate && <span className="tagv">常驻</span>}

@@ -17,7 +17,7 @@
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
-  background: color-mix(in srgb, var(--sel) 62%, transparent);
+  background: var(--sel);
 }
 .settings-choices button {
   display: inline-flex;
@@ -33,10 +33,9 @@
 .settings-choices button:hover:not(:disabled) { color: var(--fg); }
 .settings-choices button:is([aria-checked=true], [aria-pressed=true]) {
   color: var(--fg);
-  background: color-mix(in srgb, var(--paper) 88%, var(--fg));
-  box-shadow: 0 1px 4px #0002, inset 0 0 0 1px color-mix(in srgb, var(--fg) 6%, transparent);
+  background: var(--paper);
+  box-shadow: var(--shadow-1);
 }
-:root[data-appearance=light] .settings-choices button:is([aria-checked=true], [aria-pressed=true]) { background: #fff; }
 .settings-choices code { font-size: 11px; }
 .scope-target, .scope-source { overflow-wrap: anywhere; line-height: 1.5; }
 .scope-source { display: inline-flex; align-items: center; gap: 4px; justify-self: start; }
@@ -110,7 +109,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
   position: absolute;
   inset: auto 0 0;
   height: 2px;
-  background: var(--accent);
+  background: var(--strong);
 }
 .pref-appearance { padding: 22px 0 10px; }
 .pref-appearance > small { display: block; margin-bottom: 8px; }
@@ -129,7 +128,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .pref-window.is-light { background: linear-gradient(to right, #e1e3e8 28%, #fafbfc 28%); }
 .pref-window.is-system { background: linear-gradient(119deg, #e1e3e8 30%, #fafbfc 30% 50%, #17181c 50%); }
 .pref-schemes button:hover .pref-window { outline: 1px solid var(--ghost); outline-offset: 2px; }
-.pref-schemes button[aria-checked=true] .pref-window { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pref-schemes button[aria-checked=true] .pref-window { outline: 2px solid var(--strong); outline-offset: 2px; }
 .pref-window i { position: absolute; border-radius: 5px; background: #86899742; }
 .pref-window i:first-child { left: 5%; width: 18%; top: 18%; height: 12%; }
 .pref-window i:nth-child(2) { left: 35%; width: 42%; top: 29%; height: 16%; }

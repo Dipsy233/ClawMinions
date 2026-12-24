@@ -351,7 +351,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         entryKey: keyStr,
         senderId: 'user',
         senderName: uiTerm('you'),
-        senderColor: 'var(--y)',
+        senderColor: 'var(--m-you)',
         excerpt: summarizeForQuote(bodyText, Boolean(item.attachments?.length)),
       };
       return (
@@ -359,7 +359,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
           key={keyStr}
           role="user"
           senderName={uiTerm('you')}
-          senderColor="var(--y)"
+          senderColor="var(--m-you)"
           recipients={recipientChips(rcptList)}
           mentions={identities}
           pairSpotlightActive={pairActive}

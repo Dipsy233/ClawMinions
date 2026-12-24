@@ -17,6 +17,8 @@ import { LeftRail } from './components/LeftRail';
 import { ChatPane } from './components/ChatPane';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
+import { DemoTracks } from './components/tracks/DemoTracks';
+import { LiveTracks } from './components/tracks/LiveTracks';
 import { CompactModal } from './components/CompactModal';
 import { AboutModal } from './components/AboutModal';
 import { LanAccessDialog } from './components/LanAccessDialog';
@@ -38,7 +40,7 @@ import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { selectPreferenceProject, useUserPreferences } from './lib/preferences';
 import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
 import { actorLabel, collectTouchedFiles, memberActivity, uiTerm } from './lib/format';
-import { DEMO_CREW } from './lib/demoData';
+import { demoCrew, hasDemoTeam, isDemoAsking, type DemoChoice } from './lib/demoData';
 import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
 import type {
   AppMode,
@@ -83,7 +85,8 @@ export function App() {
     try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch { /* storage unavailable */ }
   };
   const [fileSearch, setFileSearch] = useState<{ path: string } | null>(null);
-  const [room, setRoomState] = useState<string>('dm');
+  // The demo opens where all of its members are talking.
+  const [room, setRoomState] = useState<string>(tauriAvailable ? 'dm' : 'team');
   const setRoom = useCallback((next: React.SetStateAction<string>) => {
     if (next === 'ledger') { setDrawerTab('trace'); setPanelOpen(true); return; }
     if (typeof next === 'string') revealChat();
@@ -110,7 +113,6 @@ export function App() {
   // Per-room read tracking for authentic IM unread badges
   const [seenSeqByRoom, setSeenSeqByRoom] = useState<Record<string, number>>({});
   const [replayFloorSeq, setReplayFloorSeq] = useState<number>(-1);
-  const [seenDemoStepByRoom, setSeenDemoStepByRoom] = useState<Record<string, number>>({ dm: 3 });
 
   const { preferences, updatePreferences } = useUserPreferences();
   const [bridgePhase, setBridgePhase] = useState<BridgePhase>(() =>
@@ -170,34 +172,19 @@ export function App() {
     loadLivePreviewFile,
   } = useWorkspaceFiles(tauriAvailable, showToast, getActiveRouting);
 
-  const demo = useDemoPlayback({ mode, room, setRoom });
-  const {
-    demoStep,
-    demoOption,
-    demoOpted,
-    demoAnswerText,
-    demoDraft,
-    setDemoDraft,
-    demoFileIdx,
-    setDemoFileIdx,
-    demoOld,
-    setDemoOld,
-    demoWide,
-    setDemoWide,
-    demoDay,
-    setDemoDay,
-    demoMenu,
-    setDemoMenu,
-    demoPlaying,
-    setDemoPlaying,
-    demoFollowUps,
-    goDemoStep,
-    toggleDemoPlay,
-    selectDemoOption,
-    submitDemoAnswer,
-    submitDemoFollowUp,
-    computeDemoUnread,
-  } = demo;
+  const demo = useDemoPlayback({
+    mode,
+    room,
+    // The two options are easiest to compare in the preview, where there is room for it.
+    onReachQuestion: () => {
+      if (panelOpen || !window.matchMedia('(min-width: 1280px)').matches) return;
+      setDrawerTab('preview');
+      setPanelOpen(true);
+    },
+  });
+  const { moment: demoMoment } = demo;
+  /** Instant of the live run picked on the tracks. */
+  const [lookAt, setLookAt] = useState<{ at: number } | null>(null);
   const applyWorkspaceReadyPayload = useCallback(
     (p: BridgeReadyPayload) => {
       setWorkspacePath(p.workspace);
@@ -477,7 +464,7 @@ export function App() {
     setSeenSeqByRoom(prev => (prev[id] ?? -1) >= seq ? prev : { ...prev, [id]: seq });
   }, [chatCovered]);
   const unreadByRoom = useMemo<Record<string, number>>(() => {
-    if (mode === 'demo') return computeDemoUnread();
+    if (mode === 'demo') return demo.unreadByRoom;
 
     const deduped = getDedupedViewItems(view);
     const rId = rootId(view);
@@ -495,7 +482,7 @@ export function App() {
       if (n > 0) out[r] = n;
     }
     return out;
-  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, computeDemoUnread]);
+  }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, demo.unreadByRoom]);
 
   const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
   const canControlMembers = mode === 'live' && tauriAvailable && !disconnected && !switchingSession;
@@ -508,11 +495,10 @@ export function App() {
 
   const paletteMembers = useMemo<CommandPaletteMemberItem[]>(() => {
     if (mode === 'demo') {
-      const crew = demoStep >= 1 ? DEMO_CREW : [DEMO_CREW[0]!];
       return [
         { id: 'dm', label: uiTerm('inbox'), room: 'dm', detail: '与成员直连往来' },
-        ...(demoStep >= 1 ? [{ id: 'team', label: uiTerm('group'), room: 'team', detail: '全队点对点协同流' }] : []),
-        ...crew.map((c) => ({
+        ...(hasDemoTeam(demoMoment) ? [{ id: 'team', label: uiTerm('group'), room: 'team', detail: '全队点对点协同流' }] : []),
+        ...demoCrew(demoMoment).map((c) => ({
           id: String(c.id),
           label: c.name,
           room: c.id === 0 ? 'root' : String(c.id),
@@ -539,7 +525,7 @@ export function App() {
       });
     }
     return items;
-  }, [mode, demoStep, view, viewTick, preferences.wordStyle, preferences.language]);
+  }, [mode, mode === 'demo' && hasDemoTeam(demoMoment), view, viewTick, preferences.wordStyle, preferences.language]);
 
   function selectWorkbenchRoom(id: string) {
     if (railOverlay) closePanes();
@@ -581,7 +567,7 @@ export function App() {
           return;
         }
         if (num === 2) {
-          if (mode === 'demo' ? demoStep >= 1 : viewRef.current.order.length > 1) {
+          if (mode === 'demo' ? hasDemoTeam(demoMoment) : viewRef.current.order.length > 1) {
             e.preventDefault();
             selectWorkbenchRoom('team');
           }
@@ -594,7 +580,7 @@ export function App() {
         }
         const peerIdx = num - 4;
         if (mode === 'demo') {
-          if (demoStep >= 1 && peerIdx >= 0 && peerIdx < 3) {
+          if (hasDemoTeam(demoMoment) && peerIdx >= 0 && peerIdx < 3) {
             e.preventDefault();
             selectWorkbenchRoom(String(peerIdx + 1));
           }
@@ -636,15 +622,18 @@ export function App() {
       if (mode === 'demo') {
         if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
           e.preventDefault();
-          const next = Math.min(5, Math.max(0, demoStep + (e.key === 'ArrowLeft' ? -1 : 1)));
-          goDemoStep(next);
-        } else if (demoStep === 3 && /^[ab]$/i.test(e.key)) {
-          const idx = Number(e.key.toLowerCase() === 'b');
-          selectDemoOption(idx, () => {
-            if (panelOpen) setDrawerTab('preview');
-          });
+          demo.stepPhase(e.key === 'ArrowLeft' ? -1 : 1);
+        } else if (e.key === ' ' && !target?.closest('button, a, summary, [role]')) {
+          e.preventDefault();
+          demo.togglePlay();
+        } else if (isDemoAsking(demoMoment) && /^[ab]$/i.test(e.key)) {
+          selectDemoOption(e.key.toLowerCase() === 'b' ? 1 : 0);
         }
       }
+  });
+
+  const selectDemoOption = (choice: DemoChoice) => demo.selectOption(choice, () => {
+    if (panelOpen) setDrawerTab('preview');
   });
 
   const autoPickLivePreviewFile = useCallback(() => {
@@ -661,11 +650,11 @@ export function App() {
   }, [sessionsOpen, tauriAvailable, refreshWorkspaceGroups]);
 
   const handleSwitchMode = useCallback((nextMode: AppMode) => {
-    if (nextMode !== 'demo') setDemoPlaying(false);
+    if (nextMode !== 'demo') demo.pause();
     setMode(nextMode);
-    setRoom('dm');
+    setRoom(nextMode === 'demo' ? 'team' : 'dm');
     setDrawerTab(nextMode === 'demo' ? 'preview' : 'diff');
-  }, [setDemoPlaying]);
+  }, [demo.pause]);
 
   const chatActions = useChatActions({
     tauriAvailable,
@@ -741,9 +730,23 @@ export function App() {
 
   const handleOpenDemoFile = (idx: number) => {
     if (!panelOpen) rememberPaneTrigger();
-    setDemoFileIdx(idx);
+    demo.setFileIdx(idx);
     setDrawerTab('diff');
     setPanelOpen(true);
+  };
+
+  /** Clicking a track moves everything under it; panes the user closed stay closed when there is no room. */
+  const showFileOnTracks = (open: () => void) => { if (panelOpen || !narrow) open(); };
+  const seekLiveRun = (at: number) => {
+    setLookAt({ at });
+    const written = view.items.findLast((item) => item.kind === 'act' && item.at <= at && item.toolTarget
+      && touchedFiles.some((file) => file.path === item.toolTarget));
+    if (written?.toolTarget && panelOpen && drawerTab === 'diff') void loadLiveFileDiff(written.toolTarget);
+  };
+  const focusAnswer = () => {
+    if (!['dm', 'team', 'root'].includes(room)) selectWorkbenchRoom('dm');
+    else revealChat();
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('#reply .choice, #reply textarea')?.focus());
   };
 
   function togglePanel() {
@@ -755,9 +758,9 @@ export function App() {
     }
     setPanelOpen(true);
   }
-  const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
+  const hasFiles = mode === 'demo' ? demoMoment.clock >= 36 : touchedFiles.length > 0;
   const unreadTotal = Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0);
-  const hasPendingAsk = mode === 'demo' ? demoStep === 3 : view.status === 'waiting' && Boolean(view.question);
+  const hasPendingAsk = mode === 'demo' ? isDemoAsking(demoMoment) : view.status === 'waiting' && Boolean(view.question);
 
   return (
     <WorkspaceSessionContext.Provider value={session}>
@@ -792,7 +795,7 @@ export function App() {
         projectName={projectName}
         workspacePath={workspacePath}
         view={view}
-        demoStep={demoStep}
+        demoMoment={demoMoment}
         panelOpen={panelOpen}
         hasFiles={hasFiles}
         tauriAvailable={tauriAvailable}
@@ -858,16 +861,14 @@ export function App() {
           overlay={railOverlay}
           onToggleOverlay={railOverlay ? closePanes : expandRail}
           key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
-          demoFollowUps={demoFollowUps}
+          demoFollowUps={demo.followUps}
           mode={mode}
           view={view}
           profiles={profiles}
           room={room}
           unreadByRoom={unreadByRoom}
           workspacePath={workspacePath}
-          demoStep={demoStep}
-          demoAnswerText={demoAnswerText}
-          demoOpted={demoOpted}
+          demoMoment={demoMoment}
           active={active}
           onSelectRoom={selectWorkbenchRoom}
           onStopMinion={canControlMembers ? handleStopMinion : undefined}
@@ -875,6 +876,24 @@ export function App() {
         />
 
         {railVisible && !narrow && <PaneGrip side="rail" />}
+        {mode === 'demo' ? (
+          <DemoTracks
+            demo={demo}
+            onOpenMember={selectWorkbenchRoom}
+            onOpenFile={(index) => showFileOnTracks(() => handleOpenDemoFile(index))}
+            onAnswer={focusAnswer}
+          />
+        ) : view.order.length > 0 && (
+          <LiveTracks
+            view={view}
+            revision={viewTick}
+            onSeek={seekLiveRun}
+            onFollow={() => setLookAt(null)}
+            onOpenMember={selectWorkbenchRoom}
+            onOpenFile={(path) => showFileOnTracks(() => handleOpenLiveFile(path))}
+            onAnswer={focusAnswer}
+          />
+        )}
         <ScopedErrorBoundary scope="对话面板">
         <ChatPane
           mode={mode}
@@ -902,12 +921,11 @@ export function App() {
           resources={resources}
           pluginCommands={pluginCommands}
           tauriAvailable={tauriAvailable}
-          demoStep={demoStep}
-          demoOption={demoOption}
-          demoOpted={demoOpted}
-          demoDraft={demoDraft}
-          demoAnswerText={demoAnswerText}
-          demoFollowUps={demoFollowUps}
+          lookAt={lookAt}
+          demoMoment={demoMoment}
+          demoOption={demo.option}
+          demoDraft={demo.draft}
+          demoFollowUps={demo.followUps}
           onSelectRoom={setRoom}
           onOpenLiveFile={handleOpenLiveFile}
           onOpenDemoFile={handleOpenDemoFile}
@@ -915,18 +933,12 @@ export function App() {
             if (!panelOpen) rememberPaneTrigger();
             setDrawerTab('preview');
             setPanelOpen(true);
-            setDemoMenu(demoStep === 3 && Boolean(demoOption));
-            setDemoOld(false);
-            setDemoWide(false);
+            demo.selectOption(demo.option);
           }}
-          onSelectDemoOption={(idx) => {
-            selectDemoOption(idx, () => {
-              if (panelOpen) setDrawerTab('preview');
-            });
-          }}
-          onChangeDemoDraft={setDemoDraft}
-          onSubmitDemoAnswer={submitDemoAnswer}
-          onSubmitDemoFollowUp={submitDemoFollowUp}
+          onSelectDemoOption={selectDemoOption}
+          onChangeDemoDraft={demo.setDraft}
+          onSubmitDemoAnswer={demo.submitAnswer}
+          onSubmitDemoFollowUp={demo.submitFollowUp}
           onSubmitLiveInput={handleSubmitLiveInput}
           onRunSlashCommand={handleRunSlashCommand}
           onReplyLiveQuestion={handleReplyLiveQuestion}
@@ -966,15 +978,13 @@ export function App() {
           previewFile={previewFile}
           previewLoading={previewLoading}
           previewError={previewError}
-          demoStep={demoStep}
-          demoOption={demoOption}
-          demoOpted={demoOpted}
-          demoAnswerText={demoAnswerText}
-          demoFileIdx={demoFileIdx}
-          demoOld={demoOld}
-          demoWide={demoWide}
-          demoDay={demoDay}
-          demoMenu={demoMenu}
+          demoMoment={demoMoment}
+          demoOption={demo.option}
+          demoFileIdx={demo.fileIdx}
+          demoOld={demo.preview.old}
+          demoWide={demo.preview.wide}
+          demoDay={demo.preview.day}
+          demoMenu={demo.preview.menu}
           onSelectTab={(t) => {
             setDrawerTab(t);
             setPanelOpen(true);
@@ -998,15 +1008,15 @@ export function App() {
           onExportTrace={() => void handleExportTrace()}
           onSelectDemoFile={handleOpenDemoFile}
           onToggleDemoOld={(v) => {
-            setDemoOld(v);
-            setDemoMenu(false);
+            demo.setOld(v);
+            demo.setMenu(false);
           }}
           onToggleDemoWide={(v) => {
-            setDemoWide(v);
-            setDemoMenu(false);
+            demo.setWide(v);
+            demo.setMenu(false);
           }}
-          onToggleDemoDay={() => setDemoDay((v) => !v)}
-          onToggleDemoMenu={() => setDemoMenu((v) => !v)}
+          onToggleDemoDay={() => demo.setDay((v) => !v)}
+          onToggleDemoMenu={() => demo.setMenu((v) => !v)}
         /></ScopedErrorBoundary>}
         {panelOpen && !narrow && <PaneGrip side="drawer" />}
       </main>
@@ -1022,10 +1032,7 @@ export function App() {
         pluginSlots={workbenchPluginSlots}
         onRunPluginCommand={handleRunPluginCommand}
         onNotify={showToast}
-        demoStep={demoStep}
-        demoPlaying={demoPlaying}
-        onSelectDemoStep={(s) => goDemoStep(s)}
-        onToggleDemoPlay={toggleDemoPlay}
+        demoMoment={demoMoment}
         onOpenModal={(k) => {
           if (k === 'runs' && tauriAvailable) {
             void transport

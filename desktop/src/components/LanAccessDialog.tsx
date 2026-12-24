@@ -366,7 +366,7 @@ export function LanAccessDialog({
                                 key={address}
                                 style={
                                   isSelected
-                                    ? { border: '1px solid var(--accent-line)', background: 'var(--accent-soft)' }
+                                    ? { border: '1px solid var(--pick-line)', background: 'var(--pick)' }
                                     : undefined
                                 }
                               >

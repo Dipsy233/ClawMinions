@@ -8,8 +8,7 @@
   flex: none;
   padding-inline: 5px;
   border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--sel);
   font-size: var(--text-xs);
 }
 .composer-recipient .recipient-warning { color: var(--o); }
@@ -23,9 +22,9 @@
   border-radius: 5px;
 }
 .mention-item[aria-selected="true"] .recipient-check {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--accent-ink);
+  border-color: var(--strong);
+  background: var(--strong);
+  color: var(--strong-ink);
 }
 .mention-item .mention-label, .mention-item .cmd-desc {
   white-space: nowrap;
@@ -33,10 +32,10 @@
   text-overflow: ellipsis;
 }
 .recipient-help { color: var(--mute); }
-.recipient-help strong { color: var(--accent); margin-right: 10px; }
+.recipient-help strong { color: var(--strong); margin-right: 10px; }
 
 /* Identity chips: mini avatar + member-colored name for recipients, @mentions and quote authors. */
-.av.xs { --avatar-size: 18px; border-radius: 4px; }
+.av.xs { --avatar-size: 18px; border-radius: 5px; }
 .av.xs .av-kaomoji { font-size: 7px; letter-spacing: -0.04em; }
 .av.xs .av-icon { width: 62%; height: 62%; }
 
@@ -44,14 +43,13 @@
   --id-color: var(--mute);
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   max-width: 100%;
   padding: 1px 7px 1px 2px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--id-color) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--id-color) 32%, transparent);
-  color: var(--id-color);
-  font-weight: 600;
+  border-radius: 6px;
+  background: color-mix(in oklab, var(--id-color) 12%, transparent);
+  color: var(--fg);
+  font-weight: 550;
   line-height: 1.45;
   white-space: nowrap;
   vertical-align: middle;
@@ -61,14 +59,7 @@
 button.id-chip { cursor: pointer; }
 button.id-chip:hover,
 .id-chip.is-clickable:hover {
-  background: color-mix(in srgb, var(--id-color) 24%, transparent);
-  filter: brightness(1.06);
-}
-
-.chat-msg-name {
-  padding: 0 6px;
-  border-radius: 5px;
-  background: color-mix(in srgb, currentColor 13%, transparent);
+  background: color-mix(in oklab, var(--id-color) 22%, transparent);
 }
 
 .chat-msg-to { flex-wrap: wrap; row-gap: 4px; min-width: 0; max-width: 100%; }
@@ -88,9 +79,8 @@ button.id-chip:hover,
 
 .chat-msg.is-user .chat-bubble .mention-chip,
 .chat-msg.is-user .chat-reply-quote .reply-quote-chip {
-  background: color-mix(in srgb, var(--accent-ink) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent-ink) 30%, transparent);
-  color: var(--accent-ink);
+  background: color-mix(in oklab, var(--strong-ink) 16%, transparent);
+  color: var(--strong-ink);
 }
 
 /* Composer directed-send targets (@ picker + 发给 row + reply bar): mini avatar + member color. */
@@ -116,5 +106,5 @@ button.id-chip:hover,
 @media (prefers-reduced-motion: no-preference) {
   .recipient-check { transition: box-shadow var(--t-fast) var(--ease-snap); }
 }
-.mention-item .recipient-check:hover { box-shadow: 0 0 0 3px var(--accent-line); }
+.mention-item .recipient-check:hover { box-shadow: 0 0 0 3px var(--pick-line); }
 .composer-route-note { color: var(--mute); font-size: var(--text-xs); line-height: 1.5; }

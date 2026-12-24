@@ -26,18 +26,24 @@ import {
 } from '../lib/format';
 import { useUserPreferences } from '../lib/preferences';
 import {
-  DEMO_CREW,
-  DEMO_CONTEXT_PCT,
+  DEMO_ASK_AT,
   DEMO_GOAL,
-  DEMO_LONG_DELIVERY,
   DEMO_PLAN,
   DEMO_QUESTION,
-  DEMO_STATES,
   DEMO_UPDATES,
-  DEMO_TIMES,
-  DEMO_TOKENS,
-  getDemoMessages,
-  isDemoWorking,
+  currentDemoWork,
+  demoActivity,
+  demoContextPct,
+  demoCrew,
+  demoDelivery,
+  demoEnd,
+  demoMessages,
+  demoNavDoneAt,
+  demoTime,
+  demoTokens,
+  isDemoAsking,
+  isDemoDone,
+  type DemoMoment,
 } from '../lib/demoData';
 import type { AppMode, ModelProfileInfo } from '../types/bridge';
 
@@ -51,9 +57,7 @@ export interface LeftRailProps {
   room: string;
   unreadByRoom: Record<string, number>;
   workspacePath?: string;
-  demoStep: number;
-  demoAnswerText: string;
-  demoOpted: number;
+  demoMoment: DemoMoment;
   demoFollowUps: DemoFollowUp[];
   active: boolean;
   onSelectRoom: (room: string) => void;
@@ -220,87 +224,76 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   return rows;
 }
 
-function demoRooms(step: number, answer: string, opted: number, followUps: DemoFollowUp[]): RoomRow[] {
-  const crew = DEMO_CREW.slice(0, step === 0 ? 1 : DEMO_CREW.length);
-  const messages = getDemoMessages(step, answer);
-  const ask = DEMO_QUESTION;
-  const plan = DEMO_PLAN;
-  const update = DEMO_UPDATES[opted];
-  const delivery = DEMO_LONG_DELIVERY.split('\n', 1)[0]!;
-  const inboxLabel = uiTerm('inbox');
-  const groupLabel = uiTerm('group');
+function demoRooms(moment: DemoMoment, followUps: DemoFollowUp[]): RoomRow[] {
+  const { clock, choice } = moment;
+  const crew = demoCrew(moment);
+  const asking = isDemoAsking(moment);
+  const done = isDemoDone(moment);
+  const peers = demoMessages(moment);
   const rootLabel = uiTerm('root');
   const youLabel = uiTerm('you');
-  const dm = [
-    { preview: `${youLabel}：${DEMO_GOAL}`, time: DEMO_TIMES[0] },
-    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `${rootLabel}：${plan}`, time: DEMO_TIMES[1] },
-    { preview: `${rootLabel}：${ask}`, time: DEMO_TIMES[3] },
-    { preview: `nav：${update}`, time: '01:43' },
-    { preview: `${rootLabel}：${delivery}`, time: DEMO_TIMES[5] },
-  ][step]!;
+  const nameOf = (id: number) => (id === 0 ? rootLabel : crew[id]!.name);
+  const delivery = demoDelivery(choice).split('\n', 1)[0]!;
+  const inbox = [
+    { at: 0, who: youLabel, text: DEMO_GOAL },
+    { at: 14, who: rootLabel, text: DEMO_PLAN },
+    { at: DEMO_ASK_AT, who: rootLabel, text: DEMO_QUESTION },
+    { at: demoNavDoneAt(choice), who: 'nav', text: DEMO_UPDATES[choice] },
+    { at: demoEnd(choice), who: rootLabel, text: delivery },
+  ].findLast((entry) => entry.at <= clock)!;
   const rows: RoomRow[] = [{
     id: 'dm',
-    name: inboxLabel,
+    name: uiTerm('inbox'),
     aliases: '私聊 收件箱 给我 我的消息',
     avatar: { kind: 'dm' },
-    ...dm,
-    asking: step === 3,
+    preview: `${inbox.who}：${inbox.text}`,
+    time: demoTime(inbox.at),
+    asking,
   }];
-  const team = messages.at(-1);
-  if (team) {
+  const latest = peers.at(-1);
+  if (latest) {
+    const toUser = inbox.at >= latest.at;
     rows.push({
       id: 'team',
-      name: groupLabel,
+      name: uiTerm('group'),
       aliases: '团队群聊 甲板群聊',
       avatar: { kind: 'group' },
-      preview: step === 3 || step === 5
-        ? `${rootLabel} → ${youLabel}：${step === 3 ? ask : delivery}`
-        : `${crew[team[1]]!.name} → ${crew[team[2]]!.name}：${team[4]}`,
-      time: step === 3 || step === 5 ? DEMO_TIMES[step] : team[3],
+      preview: toUser ? `${inbox.who} → ${youLabel}：${inbox.text}` : `${nameOf(latest.from)} → ${nameOf(latest.to)}：${latest.text}`,
+      time: demoTime(toUser ? inbox.at : latest.at),
     });
   }
   const dummyDemoView = { runId: 'demo', order: crew.map((c) => String(c.id)) } as unknown as RunView;
   for (const m of crew) {
-    const last = messages.findLast((msg) => msg[1] === m.id || msg[2] === m.id);
-    const working = isDemoWorking(step, m.id);
-    const asking = m.root && step === 3;
-    const waiting = asking || (step === 3 && m.id === 2);
-    const activity = DEMO_STATES[m.id]![step]!;
-    let preview = activity;
-    let time = last?.[3];
-    if (m.root && (asking || step === 5)) {
-      preview = asking ? ask : delivery;
-      time = DEMO_TIMES[step];
-    } else if (last) {
-      preview = last[1] === m.id
-        ? `→ ${crew[last[2]]!.name}：${last[4]}`
-        : `${crew[last[1]]!.name}：${last[4]}`;
-    }
-    const demoPct = DEMO_CONTEXT_PCT[m.id]?.[step] ?? 0;
-    const demoUsed = Math.round((demoPct / 100) * 128_000);
-    const status: MemberStatus = working ? 'running' : waiting ? 'waiting' : step === 5 ? 'done' : 'idle';
+    const last = peers.findLast((msg) => msg.from === m.id || msg.to === m.id);
+    const working = Boolean(currentDemoWork(m.id, moment));
+    const memberAsks = m.root && asking;
+    const activity = demoActivity(m.id, moment);
+    const reporting = m.root && (asking || done);
+    const pct = demoContextPct(m.id, moment);
+    const status: MemberStatus = working ? 'running' : asking && m.root ? 'waiting' : done ? 'done' : 'idle';
     const vis = resolveMemberVisual(
       dummyDemoView,
       { id: String(m.id), status } as unknown as RunView['members'][string],
-      Boolean(m.root),
+      m.root,
     );
     rows.push({
       id: m.root ? 'root' : String(m.id),
-      name: m.root ? rootLabel : m.name,
+      name: nameOf(m.id),
       aliases: m.root ? '领队 大副 orchestrator 总包' : undefined,
       avatar: { face: vis.face, cls: m.cls },
       model: m.model,
       activity,
-      asking,
-      preview,
-      time,
+      asking: memberAsks,
+      preview: reporting ? inbox.text
+        : last ? (last.from === m.id ? `→ ${nameOf(last.to)}：${last.text}` : `${nameOf(last.from)}：${last.text}`)
+          : activity,
+      time: reporting ? demoTime(inbox.at) : last && demoTime(last.at),
       status,
       context: {
-        label: `${demoPct}%`,
-        percent: demoPct,
+        label: `${pct}%`,
+        percent: pct,
         known: true,
-        tooltip: `上下文占用 ${demoPct}%（${fmtTokens(demoUsed)} / 128k）`,
+        tooltip: `上下文占用 ${pct}%（${fmtTokens(Math.round((pct / 100) * 128_000))} / 128k）`,
       },
     });
   }
@@ -363,7 +356,7 @@ export function RailSearch({ label, query, onChange, onEnter, autoFocus }: {
 export function LeftRail({
   compact, overlay, onToggleOverlay,
   mode, view, profiles, room, unreadByRoom, workspacePath,
-  demoStep, demoAnswerText, demoOpted, demoFollowUps, active: running,
+  demoMoment, demoFollowUps, active: running,
   onSelectRoom, onStopMinion, onRetryMinion,
 }: LeftRailProps) {
   // Subscribe to user preferences so switching wordStyle / language / avatarPreset redraws the rail immediately.
@@ -449,7 +442,7 @@ export function LeftRail({
   );
   const demo = mode === 'demo';
   const rows = demo
-    ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps)
+    ? demoRooms(demoMoment, demoFollowUps)
     : liveRooms(view, items, profiles);
   const needle = !isMini ? query.trim().toLowerCase() : '';
   const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases, row.activity]
@@ -461,7 +454,7 @@ export function LeftRail({
     (running ? Date.now() : view.lastAt) - view.startedAt);
   const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
   const stats = demo
-    ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
+    ? `用时 ${demoTime(demoMoment.clock)} · 并行 2.1x · ≈ $0.16`
     : `用时 ${fmtElapsed(elapsedMs)} · 并行 ${speedup.toFixed(1)}x · ${fmtRunCost(view)}`;
 
   useEffect(() => {
@@ -505,9 +498,7 @@ export function LeftRail({
           onClick={() => open(row.id)}
         >
           <span className="avw">
-            <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}>
-              <Avatar {...row.avatar} />
-            </span>
+            <Avatar {...row.avatar} />
             {row.status && <span className={`status-ring ${row.status} ${row.tone ? `tone-${row.tone}` : ''}`} aria-hidden="true" />}
             {isMini && unread > 0 && <span className="mini-unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
           </span>
@@ -593,7 +584,7 @@ export function LeftRail({
           {!isMini && (
             <>
               {' '}{isEn ? 'Stats Ledger' : '统计账本'}
-              <span>{demo ? DEMO_TOKENS[demoStep] : fmtTokens(totalViewTokens(view))} tokens</span>
+              <span>{demo ? demoTokens(demoMoment) : fmtTokens(totalViewTokens(view))} tokens</span>
             </>
           )}
         </button>

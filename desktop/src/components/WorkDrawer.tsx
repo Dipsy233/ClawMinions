@@ -33,11 +33,21 @@ import {
   type TouchedFileEntry,
 } from '../lib/format';
 import {
-  buildRidgelineLandscapeSvg,
+  DEMO_ANSWER_AT,
   DEMO_CREW,
   DEMO_FILES,
   DEMO_GOAL,
+  DEMO_TEAM_AT,
+  buildRidgelineLandscapeSvg,
+  demoCrew,
+  demoNavDoneAt,
+  demoPassAt,
+  demoTestCount,
+  demoTime,
   getDemoPatch,
+  isDemoAsking,
+  type DemoChoice,
+  type DemoMoment,
 } from '../lib/demoData';
 import { useUserPreferences } from '../lib/preferences';
 import { isTauriRuntime, transport } from '../lib/transport';
@@ -67,10 +77,8 @@ export interface WorkDrawerProps {
   onFindMessages: (path: string) => void;
   onSelectMemberRoom?: (memberId: string) => void;
   // Demo state
-  demoStep: number;
-  demoOption: number;
-  demoOpted: number;
-  demoAnswerText: string;
+  demoMoment: DemoMoment;
+  demoOption: DemoChoice;
   demoFileIdx: number;
   demoOld: boolean;
   demoWide: boolean;
@@ -93,26 +101,20 @@ export interface WorkDrawerProps {
 const LANDSCAPE_DARK = buildRidgelineLandscapeSvg(false);
 const LANDSCAPE_LIGHT = buildRidgelineLandscapeSvg(true);
 
-type TraceSubView = 'all' | 'topology' | 'timeline';
+type TraceSubView = 'timeline' | 'topology';
 
 interface FlatTopologyRow {
   node: TreeNode;
   depth: number;
-  guide: string;
 }
 
 function flattenTopologyForest(roots: TreeNode[], collapsed: ReadonlySet<string>): FlatTopologyRow[] {
   const out: FlatTopologyRow[] = [];
-  const walk = (node: TreeNode, depth: number, prefix: string, isLast: boolean) => {
-    const guide = depth === 0 ? '' : `${prefix}${isLast ? '└─ ' : '├─ '}`;
-    out.push({ node, depth, guide });
-    if (collapsed.has(node.m.id)) return;
-    const nextPrefix = depth === 0 ? '' : `${prefix}${isLast ? '   ' : '│  '}`;
-    node.children.forEach((child, idx) => {
-      walk(child, depth + 1, nextPrefix, idx === node.children.length - 1);
-    });
+  const walk = (node: TreeNode, depth: number) => {
+    out.push({ node, depth });
+    if (!collapsed.has(node.m.id)) node.children.forEach((child) => walk(child, depth + 1));
   };
-  roots.forEach((root, idx) => walk(root, 0, '', idx === roots.length - 1));
+  roots.forEach((root) => walk(root, 0));
   return out;
 }
 
@@ -161,10 +163,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
     previewError,
     onFindMessages,
     onSelectMemberRoom,
-    demoStep,
+    demoMoment,
     demoOption,
-    demoOpted,
-    demoAnswerText,
     demoFileIdx,
     demoOld,
     demoWide,
@@ -195,7 +195,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const [liveWide, setLiveWide] = useState(true);
   const [liveUrl, setLiveUrl] = useState('');
   const [activeIframeUrl, setActiveIframeUrl] = useState('');
-  const [traceSubView, setTraceSubView] = useState<TraceSubView>('all');
+  const [traceSubView, setTraceSubView] = useState<TraceSubView>('timeline');
   const [collapsedNodes, setCollapsedNodes] = useState<Set<string>>(new Set());
   const [subtreeTokMode, setSubtreeTokMode] = useState(true);
 
@@ -275,11 +275,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
   }, [view, revision, collapsedNodes]);
 
   const renderDemoPreview = () => {
-    const before = demoOld || demoStep < 2;
+    const { clock, choice } = demoMoment;
+    const asking = isDemoAsking(demoMoment);
+    const written = clock >= DEMO_FILES[1]!.writtenAt;
+    const before = demoOld || !written;
     const light = demoDay || before;
-    const compact = !demoWide && !before && demoStep >= 3;
-    const hide = compact && !demoOpted;
-    const inside = compact && Boolean(demoOpted);
+    // The option being considered, then the one that was built; in between the first version still overflows.
+    const variant = asking ? demoOption : clock >= demoNavDoneAt(choice) ? choice : undefined;
+    const narrowSite = !demoWide && !before;
+    const hide = narrowSite && variant === 0;
+    const inside = narrowSite && variant === 1;
+    const broken = narrowSite && variant === undefined;
 
     return (
       <>
@@ -301,7 +307,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           <span className="mono d" style={{ fontSize: 11.5, flex: 1 }}>
             {demoWide ? '自适应' : '320px'}
           </span>
-          {demoStep >= 2 && (
+          {written && (
             <>
               <button
                 className={`pill-btn ${demoOld ? 'on' : ''}`}
@@ -313,7 +319,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 className={`pill-btn ${!demoOld ? 'on' : ''}`}
                 onClick={() => onToggleDemoOld(false)}
               >
-                {demoStep === 3 ? `方案 ${demoOption ? 'B' : 'A'}` : '当前'}
+                {asking ? `方案 ${demoOption ? 'B' : 'A'}` : '当前'}
               </button>
             </>
           )}
@@ -323,13 +329,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           <div className={`surface ${demoWide ? 'wide' : ''}`}>
             <div className={`site ${light ? 'day' : ''}`}>
               <nav
-                className={
-                  demoStep === 3 && !before && !demoWide
-                    ? 'test'
-                    : demoStep === 2 && !before && !demoWide
-                      ? 'broken'
-                      : ''
-                }
+                className={broken ? 'broken' : narrowSite && asking ? 'test' : ''}
               >
                 <svg className="mount" viewBox="0 0 40 28">
                   <path d="M0 26L16 1L20 8L9 26ZM13 26L26 5L40 26H31L26 18L21 26Z" />
@@ -412,10 +412,10 @@ export function WorkDrawer(props: WorkDrawerProps) {
         <div className="caption">
           {before ? (
             '原版 · 仅亮色'
-          ) : demoStep === 2 && !demoWide ? (
+          ) : broken ? (
             <span className="r">菜单按钮超出右边界 12px</span>
-          ) : demoStep === 3 && !demoWide ? (
-            <span>方案 {demoOption ? 'B：开关进菜单' : 'A：隐藏品牌名'}</span>
+          ) : asking && !demoWide ? (
+            <span>方案 {demoOption ? 'B：开关放进菜单' : 'A：收起品牌文字'}</span>
           ) : (
             <span>当前实现 · {DEMO_FILES[1]!.name}</span>
           )}
@@ -534,7 +534,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
     if (mode === 'demo') {
       const f = DEMO_FILES[demoFileIdx] ?? DEMO_FILES[0]!;
       const owner = DEMO_CREW[f.owner]!;
-      const lines = getDemoPatch(demoFileIdx, demoStep, demoOpted);
+      const lines = getDemoPatch(demoFileIdx, demoMoment);
       const demoPath = f.dir + f.name;
       return (
         <div className="sheet diff-reader">
@@ -544,11 +544,13 @@ export function WorkDrawer(props: WorkDrawerProps) {
               {DEMO_FILES.map((x, i) => <option value={i} key={x.name}>{x.dir}{x.name}</option>)}
             </select>
             <Avatar face={owner.face} cls={owner.cls} sm />
-            <b style={{ color: owner.color }}>{owner.name}</b>
+            <b>{owner.name}</b>
             <FileAction label={copyStatus} icon="copy" onClick={() => void handleCopyPath(demoPath)} />
             <FileAction label="定位关联消息" icon="search" onClick={() => onFindMessages(demoPath)} />
           </div>
-          <DiffViewer key={`${demoPath}-${demoStep}-${demoOpted}`} path={demoPath} lines={lines} />
+          {lines.length
+            ? <DiffViewer key={lines.join('\n')} path={demoPath} lines={lines} />
+            : <div className="file-notice">{demoTime(demoMoment.clock)} 时 {owner.name} 还没有写到这个文件。</div>}
         </div>
       );
     }
@@ -665,83 +667,29 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const renderDemoTopology = () => {
     const rootRole = uiTerm('root');
     return (
-      <div className="topology-tree" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-          <span style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)' }}>
-            自治团队拓扑与等待链
-          </span>
-          <span className="d mono" style={{ fontSize: 11 }}>
-            {demoStep >= 1 ? '4 成员 · 1 统筹 + 3 专职' : '1 成员'}
-          </span>
-        </div>
-        {DEMO_CREW.slice(0, demoStep >= 1 ? 4 : 1).map((m) => {
-          const isRoot = m.root;
-          const isSteppedBack = isRoot && (demoStep === 2 || demoStep === 4);
-          const isWaitingPeer = !isRoot && m.id === 3 && demoStep === 1;
-          const isAsking = isRoot && demoStep === 3;
-          const displayName = isRoot ? rootRole : m.name;
+      <div className="topology-tree">
+        {demoCrew(demoMoment).map((m) => {
+          const isWaitingPeer = m.id === 3 && demoMoment.clock < 62;
+          const isAsking = m.root && isDemoAsking(demoMoment);
+          const exclude = m.paths.startsWith('!');
           return (
-            <div
-              key={m.id}
-              className={`topo-node ${isWaitingPeer || isAsking ? 'is-waiting' : ''}`}
-              style={{
-                marginLeft: isRoot ? 0 : 18,
-                padding: '9px 11px',
-                borderRadius: 8,
-                border: '1px solid var(--line2)',
-                background: 'var(--elev)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
-                {!isRoot && <span className="topo-indent mono d" style={{ fontSize: 11.5 }}>└─</span>}
+            <div key={m.id} className={`topo-node ${isWaitingPeer || isAsking ? 'is-waiting' : ''}`} style={{ marginLeft: m.root ? 0 : 18 }}>
+              <div className="topo-row">
                 <Avatar face={m.face} cls={m.cls} sm />
-                <strong style={{ fontSize: 12.5 }}>{displayName}</strong>
-                {!isRoot && (
-                  <span className="tagv mono" title="父节点 / 拉起者">
-                    spawned by {rootRole}
-                  </span>
-                )}
-                {isSteppedBack && (
-                  <span className="tagv y mono" data-tip="stepBack: true · 建队后让出本次执行，不计为正常休眠">
-                    已让出执行
-                  </span>
-                )}
-                {isRoot && (
-                  <span className="tagv g mono" data-tip='持有 "user" 直连联系权与可转授能力 ⇢'>
-                    ✉ &quot;user&quot; · spawn_team⇢
-                  </span>
-                )}
-                <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
-                  {m.model}
-                </span>
+                <strong>{m.root ? rootRole : m.name}</strong>
+                {m.root
+                  ? <span className="tagv" data-tip="可直接联系你，也可以继续组建团队">可联系你</span>
+                  : <span className="tagv">由{rootRole}创建</span>}
+                <span className="topo-end">{m.model}</span>
               </div>
-              {isWaitingPeer && (
-                <div className="topo-wait-pill mono" style={{ fontSize: 11.5, color: 'var(--p)' }}>
-                  等待全部：theme、nav
+              <p>{m.role}</p>
+              {isWaitingPeer && <div className="topo-wait-pill">等待 theme、nav</div>}
+              {isAsking && <div className="topo-wait-pill">等待{uiTerm('you')}回复</div>}
+              {!m.root && (
+                <div className="topo-row">
+                  <span className="topo-scope-chip tagv mono">{exclude ? `不可写 ${m.paths.slice(1)}` : `可写 ${m.paths}`}</span>
                 </div>
               )}
-              {isAsking && (
-                <div className="topo-wait-pill mono" style={{ fontSize: 11.5, color: 'var(--y)' }}>
-                  ⏳ 等待 {uiTerm('you')} 澄清回复
-                </div>
-              )}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
-                <span
-                  className="topo-scope-chip tagv mono"
-                  style={{
-                    color: m.paths.startsWith('!') ? 'var(--o)' : 'var(--g)',
-                    borderColor: m.paths.startsWith('!')
-                      ? 'color-mix(in srgb, var(--o) 40%, var(--line2))'
-                      : 'color-mix(in srgb, var(--g) 40%, var(--line2))',
-                  }}
-                >
-                  {m.paths.startsWith('!') ? `⚠ ${m.paths}` : `✎ ${m.paths}`}
-                </span>
-                <span className="d" style={{ fontSize: 11.5 }}>{m.role}</span>
-              </div>
             </div>
           );
         })}
@@ -752,24 +700,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
   const renderLiveTopology = () => {
     if (topologyRows.length === 0) {
       return (
-        <div className="topology-tree" style={{ marginBottom: 16 }}>
-          <div className="d mono" style={{ fontSize: 12 }}>
-            尚无活跃成员节点。任务启动后将实时展示自治团队树状拓扑、等待依赖链与写保护边界。
-          </div>
-        </div>
+        <div className="file-notice">还没有成员。任务开始后，这里显示团队结构、等待关系和写入范围。</div>
       );
     }
 
     return (
-      <div className="topology-tree" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)' }}>
-            自治团队拓扑与等待链 ({view.order.length})
-          </span>
+      <div className="topology-tree">
+        <div className="topo-row">
+          <span className="topo-count">{view.order.length} 名成员</span>
           <button
             type="button"
-            className={`pill-btn mono ${subtreeTokMode ? 'on' : ''}`}
-            style={{ marginLeft: 'auto', fontSize: 11 }}
+            className={`pill-btn topo-end ${subtreeTokMode ? 'on' : ''}`}
             onClick={() => setSubtreeTokMode((v) => !v)}
             data-tip="切换显示含子树的累计 Token 或仅成员自身 Token"
           >
@@ -777,7 +718,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
           </button>
         </div>
 
-        {topologyRows.map(({ node, depth, guide }) => {
+        {topologyRows.map(({ node, depth }) => {
           const m = node.m;
           const isRoot = m.id === rId;
           const vis = resolveMemberVisual(view, m, isRoot);
@@ -814,36 +755,14 @@ export function WorkDrawer(props: WorkDrawerProps) {
             <div
               key={m.id}
               className={nodeClasses}
-              style={{
-                marginLeft: Math.min(depth * 16, 64),
-                padding: '9px 11px',
-                borderRadius: 8,
-                border: hasCycle
-                  ? '1px solid var(--r)'
-                  : m.status === 'running'
-                    ? '1px solid color-mix(in srgb, var(--g) 45%, var(--line2))'
-                    : '1px solid var(--line2)',
-                background: hasCycle
-                  ? 'color-mix(in srgb, var(--r) 8%, var(--elev))'
-                  : 'var(--elev)',
-                opacity: m.status === 'retired' ? 0.68 : 1,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 6,
-              }}
+              style={{ marginLeft: Math.min(depth * 16, 64) }}
             >
               {/* Row 1: Tree indent, fold toggle, avatar, name, spawner, status & tokens */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                {guide && (
-                  <span className="topo-indent mono d" style={{ fontSize: 11.5, whiteSpace: 'pre' }}>
-                    {guide}
-                  </span>
-                )}
+              <div className="topo-row">
                 {node.children.length > 0 && (
                   <button
                     type="button"
-                    className="pill-btn mono"
-                    style={{ padding: '0 5px', fontSize: 11 }}
+                    className="pill-btn topo-fold"
                     onClick={() =>
                       setCollapsedNodes((prev) => {
                         const next = new Set(prev);
@@ -861,17 +780,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {onSelectMemberRoom ? (
                   <button
                     type="button"
-                    style={{ fontWeight: 650, fontSize: 12.5, color: vis.color }}
+                    className="topo-name"
                     onClick={() => onSelectMemberRoom(m.id)}
                     data-tip={`点击直达 ${actorLabel(view, m.id)} 对话`}
                   >
                     {actorLabel(view, m.id)}
                   </button>
                 ) : (
-                  <strong style={{ fontSize: 12.5, color: vis.color }}>{actorLabel(view, m.id)}</strong>
+                  <strong>{actorLabel(view, m.id)}</strong>
                 )}
                 {isRoot && m.name && m.name !== actorLabel(view, m.id) && (
-                  <span className="d mono" style={{ fontSize: 11 }}>({m.name})</span>
+                  <span className="d">({m.name})</span>
                 )}
                 {spawnerLabel && (
                   <span
@@ -903,39 +822,21 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   {activity.badge}
                 </span>
 
-                <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
+                <span className="topo-end">
                   {m.model || '—'} · <b>{fmtTokens(tokDisplay)}</b>
                   {costDisplay ? ` (${costDisplay})` : ''}
                 </span>
               </div>
 
               {(activity.pending || (activity.detail && !waitInfo)) && (
-                <div className="d" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                <div className="d">
                   {[!waitInfo && activity.detail, activity.pending].filter(Boolean).join(' · ')}
                 </div>
               )}
 
               {/* Row 3: Real-time wait dependency chain & cycle detection */}
               {waitInfo && waitInfo.chain.length > 0 && (
-                <div
-                  className="topo-wait-pill mono"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: 6,
-                    padding: '4px 8px',
-                    borderRadius: 6,
-                    fontSize: 11.5,
-                    background: hasCycle
-                      ? 'color-mix(in srgb, var(--r) 16%, var(--paper))'
-                      : 'color-mix(in srgb, var(--p) 12%, var(--paper))',
-                    border: hasCycle
-                      ? '1px solid var(--r)'
-                      : '1px solid color-mix(in srgb, var(--p) 35%, var(--line2))',
-                    color: hasCycle ? 'var(--r)' : 'var(--fg)',
-                  }}
-                >
+                <div className={`topo-wait-pill ${hasCycle ? 'is-cycle' : ''}`}>
                   <span>
                     {m.waitState?.mode === 'any' ? '等待任一' : '等待全部'}：
                     {m.waitState?.waitingFor.map((id) => actorLabel(view, id)).join('、')}
@@ -944,24 +845,15 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     )}
                   </span>
                   {hasCycle && (
-                    <strong
-                      className="topo-cycle-alert"
-                      style={{
-                        color: '#fff',
-                        background: 'var(--r)',
-                        padding: '1px 6px',
-                        borderRadius: 4,
-                        fontSize: 11,
-                      }}
-                    >
-                      ! 循环等待告警
+                    <strong className="topo-cycle-alert">
+                      循环等待
                     </strong>
                   )}
                 </div>
               )}
 
               {/* Row 4: writablePaths boundaries + boundary denials / CAS conflicts + user contact & delegable ⇢ */}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+              <div className="topo-row">
                 {writable.length > 0 ? (
                   writable.map((p) => {
                     const isExclude = p.startsWith('!');
@@ -970,34 +862,24 @@ export function WorkDrawer(props: WorkDrawerProps) {
                         key={p}
                         className={`topo-scope-chip tagv mono ${isExclude ? 'is-exclude' : 'is-writable'}`}
                         data-tip={isExclude ? `写保护排除目录：禁止写入 ${p.slice(1)}` : `授权可写路径边界：${p}`}
-                        style={{
-                          color: isExclude ? 'var(--o)' : 'var(--g)',
-                          borderColor: isExclude
-                            ? 'color-mix(in srgb, var(--o) 42%, var(--line2))'
-                            : 'color-mix(in srgb, var(--g) 42%, var(--line2))',
-                          background: isExclude
-                            ? 'color-mix(in srgb, var(--o) 10%, transparent)'
-                            : 'color-mix(in srgb, var(--g) 10%, transparent)',
-                        }}
                       >
-                        {isExclude ? `! ${p}` : `✎ ${p}`}
+                        {isExclude ? `不可写 ${p.slice(1)}` : `可写 ${p}`}
                       </span>
                     );
                   })
                 ) : canWrite ? (
-                  <span className="topo-scope-chip tagv mono" style={{ color: 'var(--g)' }} data-tip="未限制子目录，共享工作区可写">
-                    ✎ 全工作区可写
+                  <span className="topo-scope-chip tagv" data-tip="未限制子目录，共享工作区可写">
+                    全工作区可写
                   </span>
                 ) : (
-                  <span className="topo-scope-chip tagv mono d" data-tip="无写文件与命令执行工具，只读成员">
-                    只读边界
+                  <span className="topo-scope-chip tagv" data-tip="无写文件与命令执行工具，只读成员">
+                    只读
                   </span>
                 )}
 
                 {m.denials > 0 && (
                   <span
-                    className="tagv mono r"
-                    style={{ borderColor: 'var(--r)' }}
+                    className="tagv r"
                     data-tip="越界写入或未授权工具调用被 CapabilityRegistry / 写边界拦截次数"
                   >
                     拦截 ×{m.denials}
@@ -1005,20 +887,19 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 )}
                 {m.conflicts > 0 && (
                   <span
-                    className="tagv mono o"
-                    style={{ borderColor: 'var(--o)' }}
+                    className="tagv o"
                     data-tip="WorkspaceTracker CAS 并发写冲突重试次数"
                   >
-                    CAS 冲突 ×{m.conflicts}
+                    写入冲突 ×{m.conflicts}
                   </span>
                 )}
 
                 {directUserContact && (
                   <span
-                    className="tagv mono y"
+                    className="tagv"
                     data-tip='持有 "user" 联系端点，可直接向你发消息'
                   >
-                    ✉ &quot;user&quot; 直连
+                    可联系你
                   </span>
                 )}
 
@@ -1041,7 +922,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     className="tagv mono d"
                     data-tip={`${flags.deferredCount} 项延迟激活 (deferred) 能力包，激活前 0 Schema Token`}
                   >
-                    +{flags.deferredCount} 延迟包
+                    +{flags.deferredCount} 个待启用能力包
                   </span>
                 )}
                 {activeCaps.length > 0 && delegableCaps.length === 0 && (
@@ -1062,36 +943,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
 
   const renderTrace = () => {
     const subSwitch = (
-      <div
-        className="trace-subview-bar"
-        style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 14, flexWrap: 'wrap' }}
-      >
-        <button
-          type="button"
-          className={`pill-btn ${traceSubView === 'all' ? 'on' : ''}`}
-          onClick={() => setTraceSubView('all')}
-        >
-          全览分栏
-        </button>
-        <button
-          type="button"
-          className={`pill-btn ${traceSubView === 'topology' ? 'on' : ''}`}
-          onClick={() => setTraceSubView('topology')}
-        >
-          团队拓扑与等待链
-        </button>
-        <button
-          type="button"
-          className={`pill-btn ${traceSubView === 'timeline' ? 'on' : ''}`}
-          onClick={() => setTraceSubView('timeline')}
-        >
-          执行时间线与统计
-        </button>
+      <div className="trace-subview-bar">
+        {([['timeline', '统计与里程碑'], ['topology', '团队结构']] as const).map(([key, label]) => (
+          <button key={key} type="button" className={`pill-btn ${traceSubView === key ? 'on' : ''}`}
+            aria-pressed={traceSubView === key} onClick={() => setTraceSubView(key)}>
+            {label}
+          </button>
+        ))}
         {mode === 'live' && (
           <button
             type="button"
-            className="pill-btn"
-            style={{ marginLeft: 'auto' }}
+            className="pill-btn topo-end"
             onClick={onExportTrace}
             data-tip="导出离线 HTML 甘特轨迹报告"
             title="导出离线 HTML 甘特轨迹报告"
@@ -1104,46 +966,38 @@ export function WorkDrawer(props: WorkDrawerProps) {
     );
 
     if (mode === 'demo') {
-      const allNodes: Array<[number, number, string, string, string]> = [
-        [0, -1, '你的需求', DEMO_GOAL, '00:00'],
-        [1, 0, '任务分工', 'theme 做变量与开关，nav 修窄屏，check 验证。', '00:14'],
-        [2, 2, '首次接入', '主题开关与菜单并排。', '01:02'],
-        [3, 3, '窄屏检查', '320px 下菜单按钮溢出 12px。', '01:18'],
-        [4, -1, '你的决定', demoAnswerText, '01:29'],
-        [4, 2, '更新导航', demoOpted ? '将开关移入菜单。' : '窄屏隐藏品牌文字。', '01:43'],
-        [5, 3, '验收完成', '三个宽度通过，12 项测试全绿。', '02:01'],
+      const { choice, answer } = demoMoment;
+      const allNodes: Array<[number, number, string, string]> = [
+        [0, -1, '你的需求', DEMO_GOAL],
+        [DEMO_TEAM_AT, 0, '任务分工', 'theme 做变量与开关，nav 修窄屏，check 验证。'],
+        [62, 2, '首次接入', '主题开关与菜单并排。'],
+        [78, 3, '窄屏检查', '320px 下菜单按钮溢出 12px。'],
+        [DEMO_ANSWER_AT, -1, '你的决定', answer],
+        [demoNavDoneAt(choice), 2, '更新导航', choice ? '将开关移入菜单。' : '窄屏收起品牌文字。'],
+        [demoPassAt(choice), 3, '验收完成', `三个宽度通过，${demoTestCount(choice)} 项测试全绿。`],
       ];
-      const nodes = allNodes.filter(([s]) => s <= demoStep);
+      const nodes = allNodes.filter(([at]) => at <= demoMoment.clock);
 
       return (
         <div className="scroll sheet">
           {subSwitch}
-          {(traceSubView === 'all' || traceSubView === 'topology') && renderDemoTopology()}
-          {(traceSubView === 'all' || traceSubView === 'timeline') && (
+          {traceSubView === 'topology' && renderDemoTopology()}
+          {traceSubView === 'timeline' && (
             <>
-              <div style={{ marginBottom: 16 }}>
-                <LedgerView
-                  mode={mode}
-                  view={view}
-                  touchedFiles={touchedFiles}
-                  demoStep={demoStep}
-                  active={false}
-                  onSelectMemberRoom={onSelectMemberRoom}
-                />
-              </div>
-              <div style={{ fontWeight: 600, marginBottom: 14 }}>决策与变更追溯</div>
-              {nodes.map(([_, w, title, text, t], idx) => (
+              <LedgerView mode={mode} view={view} touchedFiles={touchedFiles} demoMoment={demoMoment} active={false} />
+              <h3 className="trace-heading">关键节点</h3>
+              {nodes.map(([at, w, title, text], idx) => (
                 <div
                   className="trace"
                   key={idx}
-                  style={{ '--tone': w === -1 ? 'var(--y)' : DEMO_CREW[w]!.color } as React.CSSProperties}
+                  style={{ '--tone': w === -1 ? 'var(--m-you)' : DEMO_CREW[w]!.color } as React.CSSProperties}
                 >
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <div className="topo-row">
                     <b>{w === -1 ? uiTerm('you') : w === 0 ? uiTerm('root') : DEMO_CREW[w]!.name}</b>
                     <span className="mu">{title}</span>
-                    <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11 }}>
-                      {t}
-                    </span>
+                    <time className="topo-end">
+                      {demoTime(at)}
+                    </time>
                   </div>
                   <p>{text}</p>
                 </div>
@@ -1158,42 +1012,29 @@ export function WorkDrawer(props: WorkDrawerProps) {
       <div className="scroll sheet">
         {subSwitch}
 
-        {(traceSubView === 'all' || traceSubView === 'topology') && renderLiveTopology()}
+        {traceSubView === 'topology' && renderLiveTopology()}
 
-        {(traceSubView === 'all' || traceSubView === 'timeline') && (
+        {traceSubView === 'timeline' && (
           <>
-            <div style={{ marginBottom: 16 }}>
-              <LedgerView
-                mode={mode}
-                view={view}
-                touchedFiles={touchedFiles}
-                demoStep={demoStep}
-                active={view.status === 'running'}
-                onSelectMemberRoom={onSelectMemberRoom}
-              />
-            </div>
+            <LedgerView mode={mode} view={view} touchedFiles={touchedFiles} demoMoment={demoMoment} active={view.status === 'running'} />
 
-            <div style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)', marginBottom: 10 }}>
-              {en ? 'Key Collaboration Milestones' : '关键协作里程碑'}
-            </div>
+            <h3 className="trace-heading">{en ? 'Milestones' : '关键节点'}</h3>
 
             {liveTraceNodes.length === 0 ? (
-              <div className="d mono" style={{ fontSize: 12 }}>
-                尚无运行轨迹。提交目标后将按时间顺序记录关键决策与交付节点。
-              </div>
+              <div className="file-notice">还没有记录。提交目标后，关键决策和交付会按时间列在这里。</div>
             ) : (
               liveTraceNodes.map((n) => {
                 const member = n.actorId ? view.members[n.actorId] : undefined;
                 const vis = member ? resolveMemberVisual(view, member, member.id === rId) : null;
-                const tone = n.isUser ? 'var(--y)' : vis?.color ?? 'var(--mute)';
+                const tone = n.isUser ? 'var(--m-you)' : vis?.color ?? 'var(--mute)';
                 return (
                   <div className="trace" key={n.key} style={{ '--tone': tone } as React.CSSProperties}>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <div className="topo-row">
                       <b>{n.isUser ? uiTerm('you') : actorLabel(view, n.actorId)}</b>
                       <span className="mu">{n.title}</span>
-                      <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11 }}>
+                      <time className="topo-end">
                         {n.time}
-                      </span>
+                      </time>
                     </div>
                     <p>{n.text}</p>
                   </div>

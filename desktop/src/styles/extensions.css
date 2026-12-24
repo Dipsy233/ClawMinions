@@ -116,7 +116,7 @@
 }
 
 .ext-search-box:focus-within {
-  border-color: var(--accent-line);
+  border-color: var(--pick-line);
   color: var(--fg);
 }
 
@@ -190,7 +190,7 @@
 .ext-select:focus,
 .ext-select-mini:focus {
   outline: none;
-  border-color: var(--accent-line);
+  border-color: var(--pick-line);
 }
 
 .ext-select option,
@@ -299,7 +299,7 @@
 }
 
 .ext-switch:checked {
-  background: var(--accent);
+  background: var(--strong);
 }
 
 .ext-switch:checked::before {
@@ -714,9 +714,9 @@
 }
 
 .ext-theme-pill.active {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--pick-line);
+  background: var(--pick);
+  color: var(--strong);
 }
 
 .ext-badge-pill {
@@ -886,9 +886,9 @@
 }
 
 .ext-chip-opt.on {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
+  border-color: var(--pick-line);
+  background: var(--pick);
+  color: var(--strong);
   font-weight: 600;
 }
 
@@ -1062,8 +1062,8 @@
 }
 
 .ext-template-card.on {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: var(--strong);
+  background: var(--pick);
 }
 
 .ext-template-head {

@@ -1,7 +1,11 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
 import '@claw-web/tokens.css';
+import './styles/tokens.css';
 import './styles/app.css';
+import './styles/tracks.css';
 import './styles/recipients.css';
 import './styles/dock.css';
 import './styles/motion.css';

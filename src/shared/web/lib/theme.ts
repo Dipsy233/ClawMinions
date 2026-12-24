@@ -88,11 +88,14 @@ export const APPEARANCES = [
 export type Appearance = (typeof APPEARANCES)[number]['id'];
 const APPEARANCE_KEY = 'clawminions.desktop.appearance';
 
+/** The installed app keeps its dark default; the page opened in a browser starts light. */
+const defaultAppearance = (): Appearance => ('__TAURI_INTERNALS__' in globalThis ? 'dark' : 'light');
+
 export function readStoredAppearance(): Appearance {
   try {
     const value = localStorage.getItem(APPEARANCE_KEY);
-    return APPEARANCES.some(item => item.id === value) ? value as Appearance : 'dark';
-  } catch { return 'dark'; }
+    return APPEARANCES.some(item => item.id === value) ? value as Appearance : defaultAppearance();
+  } catch { return defaultAppearance(); }
 }
 
 export function applyAppearance(appearance: Appearance): void {
