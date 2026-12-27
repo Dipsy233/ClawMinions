@@ -6,7 +6,7 @@ import type {
   AttachmentRef, AttachmentResolver, ChatContentPart, ChatMessage, CompactRunContext, CompactRunResult, ModelAdapter,
   Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, Usage,
 } from '../../core/types/index.js';
-import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
+import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate, isCoordinationView } from './prompt.js';
 import {
   WIRE_FOLD_THRESHOLD_CHARS, compactWireHistory, copyMessage, messageWireChars, shortCacheKey,
 } from './wire.js';
@@ -29,7 +29,7 @@ export interface LlmRunnerOptions {
   attachments?: AttachmentResolver;
 }
 
-export function formatMessageAttachments(attachments?: readonly AttachmentRef[]): string {
+export function formatMessageAttachments(attachments?: readonly AttachmentRef[], suggestRead = true): string {
   if (!attachments?.length) return '';
   const lines = attachments.map(att => {
     const dims = att.width !== undefined && att.height !== undefined ? `, ${att.width}x${att.height}` : '';
@@ -38,7 +38,8 @@ export function formatMessageAttachments(attachments?: readonly AttachmentRef[])
     if (att.name && att.name !== att.uri && att.name !== att.id) extras.push(att.name);
     if (att.caption) extras.push(`"${att.caption}"`);
     const meta = extras.length ? ` [${extras.join(' — ')}]` : '';
-    return `- ${att.id}: ${att.uri} (${att.mime}${dims}, ${sizeKiB} KiB)${meta} — inspect with read("${att.uri}")`;
+    const hint = suggestRead ? ` — inspect with read("${att.uri}")` : '';
+    return `- ${att.id}: ${att.uri} (${att.mime}${dims}, ${sizeKiB} KiB)${meta}${hint}`;
   });
   return `\n[Attachments]\n${lines.join('\n')}`;
 }
@@ -148,7 +149,8 @@ export class LlmRunner implements Runner {
     const ctxWin = this.adapter.contextWindowTokens?.(model);
     const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
     const start = currentCompact?.end ?? 0;
-    const prefix = currentCompact ? compactPrefix(history, currentCompact) : [];
+    const suggestRead = !isCoordinationView(context.minion);
+    const prefix = currentCompact ? compactPrefix(history, currentCompact, suggestRead) : [];
     const currentWire = [...prefix, ...compactWireHistory(history.slice(start), foldThreshold)];
     const before = messageTokens(currentWire);
     const window = ctxWin ?? Math.max(before, 32_000);
@@ -174,7 +176,7 @@ export class LlmRunner implements Runner {
       });
       return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: 'summary_failed' };
     }
-    const candidatePrefix = compactPrefix(history, candidate);
+    const candidatePrefix = compactPrefix(history, candidate, suggestRead);
     const retained = messageTokens(compactWireHistory(history.slice(plan.end), foldThreshold));
     const after = retained + messageTokens(candidatePrefix);
     const applied = force ? plan.end > start : after < before;
@@ -193,6 +195,7 @@ export class LlmRunner implements Runner {
     const history = context.history.map(copyMessage);
     // The runtime exposes detached views of the full member history. Never re-clone it for each streamed event.
     let minion = context.minion;
+    const leader = isCoordinationView(minion);
     const savedCompact = minion.compact;
     let compact = restoreCompact(history, savedCompact);
     const { enabled, thresholdPercent, maxRequests } = this.compactConfig;
@@ -203,7 +206,7 @@ export class LlmRunner implements Runner {
         if (history[i]!.role === 'assistant') requests++;
       }
     }
-    let prefix = compact ? compactPrefix(history, compact) : [];
+    let prefix = compact ? compactPrefix(history, compact, !leader) : [];
     const compactResult = () => compact ?? (savedCompact ? null : undefined);
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let text: string | undefined;
@@ -234,7 +237,7 @@ export class LlmRunner implements Runner {
         history.push({
           role: 'user',
           source: { id: message.id, from: message.from },
-          content: `[From: ${senderLabel(message.from)}]\n${message.content}${formatMessageAttachments(message.attachments)}`,
+          content: `[From: ${senderLabel(message.from)}]\n${message.content}${formatMessageAttachments(message.attachments, !leader)}`,
         });
       }
     };
@@ -302,13 +305,14 @@ export class LlmRunner implements Runner {
       const model = minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
-      const capabilities = modelTools(context.capabilities);
+      const capabilities = modelTools(context.capabilities, leader);
       const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');
       const system = buildSystemPrompt({
         minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace, managerName: context.managerName,
-        availableModels: context.availableModels, modelHints: context.modelHints, deferredBundles: context.deferredBundles,
+        availableModels: context.availableModels, modelHints: context.modelHints,
+        ...(leader ? { delegableBundles: context.delegableBundles } : { deferredBundles: context.deferredBundles }),
         availableSkills: context.availableSkills, agentsInstructions: context.agentsInstructions,
       });
       const isCoordinator = capabilities.some(c =>
@@ -365,7 +369,7 @@ export class LlmRunner implements Runner {
           let after = before;
           let applied = false;
           if (candidate) {
-            const candidatePrefix = compactPrefix(history, candidate);
+            const candidatePrefix = compactPrefix(history, candidate, !leader);
             after = retained + messageTokens(candidatePrefix);
             const advanced = plan.end > (compact?.end ?? 0);
             if (after < before || ((byCount || manualCompact) && advanced && candidate.summary.trim().length > 0)) {
@@ -519,7 +523,7 @@ export class LlmRunner implements Runner {
         emit({ type: 'model.message', data: { requestId, content: assistant.content } });
       }
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
-        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency,
+        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency, leader,
       );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());

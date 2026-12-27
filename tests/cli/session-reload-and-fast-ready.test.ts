@@ -122,9 +122,11 @@ test('toggleResource(skill), reloadResources, plugin setLimits, and exportTraceR
       await waitForIdle(runIdB);
       assert.ok(runIdA && runIdB && runIdA !== runIdB);
 
-      // 1. Both sessions initially see alpha-skill in their system prompts
-      assert.match(String(requests[0]!.messages[0]!.content), /alpha-skill/);
-      assert.match(String(requests[1]!.messages[0]!.content), /alpha-skill/);
+      // 1. Both default entries see the skill index for delegation only.
+      for (const request of [requests[0]!, requests[1]!]) {
+        assert.match(String(request.messages[0]!.content), /delegate skill to members.*alpha-skill/);
+        assert.doesNotMatch(String(request.messages[0]!.content), /call skill/);
+      }
 
       // Disable alpha-skill via toggleResource -> must propagate to detached liveSessions
       const enabledAfterToggle = await bridge.toggleResource!('skill', 'alpha-skill', false);

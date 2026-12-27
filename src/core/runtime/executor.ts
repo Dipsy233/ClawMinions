@@ -175,6 +175,9 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         const bundles = rt.registry.deferredBundles(actor.minion.capabilities);
         return bundles.length ? bundles : undefined;
       },
+      get delegableBundles() {
+        return rt.registry.delegableBundles(actor.minion.capabilities);
+      },
       get acceptanceGate() {
         return rt.getGate();
       },

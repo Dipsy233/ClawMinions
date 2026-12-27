@@ -78,12 +78,13 @@ function body(message: ChatMessage): string {
   return `${base} ${partsText}`;
 }
 
-export function compactPrefix(history: ChatMessage[], state: CompactState): ChatMessage[] {
+export function compactPrefix(history: ChatMessage[], state: CompactState, suggestRead = true): ChatMessage[] {
   const prefix = history.slice(0, state.end).filter(pinned).map(m => {
     const { contentParts: _droppedParts, bodyLength: _droppedLen, ...rest } = m;
     return { ...rest, content: body(m) };
   });
-  prefix.push({ role: 'user', content: `[Earlier history summary, not a new request. Workspace contents may have changed. Use force:true on read to refresh.]\n${state.summary}` });
+  const hint = suggestRead ? ' Use force:true on read to refresh.' : '';
+  prefix.push({ role: 'user', content: `[Earlier history summary, not a new request. Workspace contents may have changed.${hint}]\n${state.summary}` });
   return prefix;
 }
 

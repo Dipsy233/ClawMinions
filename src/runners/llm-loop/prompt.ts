@@ -1,6 +1,10 @@
 import type { AcceptanceGate, ChatMessage, RunnerContext } from '../../core/types/index.js';
 import { asciiCompare } from './wire.js';
 
+export function isCoordinationView(minion: RunnerContext['minion']): boolean {
+  return !minion.parentId && minion.metadata?.toolView === 'coordination';
+}
+
 export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | undefined {
   if (!gate) return undefined;
   const parts: string[] = [];
@@ -17,9 +21,10 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
  * across the entire conversation history; volatile step status is attached at the wire tail via buildStepContext().
  */
 export function buildSystemPrompt(
-  context: Pick<RunnerContext, 'minion' | 'managerName' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
+  context: Pick<RunnerContext, 'minion' | 'managerName' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'delegableBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
+  const leader = isCoordinationView(context.minion);
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('spawn') || has('spawn_team') || has('configure');
   const grants = new Set(context.minion.capabilities.filter(g => g.delegable).map(g => g.name));
@@ -93,10 +98,13 @@ export function buildSystemPrompt(
   if (canDelegate) {
     const meta: string[] = [];
     const delegable = context.minion.capabilities
-      .filter(g => g.delegable && g.deferred !== true)
+      .filter(g => g.delegable && (leader || g.deferred !== true))
       .map(g => g.name)
       .sort(asciiCompare);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);
+    if (leader && context.delegableBundles?.length) {
+      meta.push(`Delegable bundles: ${context.delegableBundles.map(name => 'bundle:' + name).join(', ')}`);
+    }
     if (context.availableModels?.length) {
       const aliases = context.availableModels.map(alias => {
         const hint = context.modelHints?.[alias]?.trim();
@@ -117,11 +125,11 @@ export function buildSystemPrompt(
     sections.push(`Deferred capability bundles${actions.length ? ` (${actions.join('; ')})` : ''}: ${list}`);
   }
 
-  if (context.availableSkills?.length && has('skill')) {
+  if (context.availableSkills?.length && (has('skill') || (leader && canGrant('skill')))) {
     const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
-    const action = canGrant('skill')
-      ? 'call skill(name) to read full instructions, or delegate skill to members'
-      : 'call skill(name) to read full instructions when relevant';
+    const action = !has('skill') ? 'delegate skill to members'
+      : canGrant('skill') ? 'call skill(name) to read full instructions, or delegate skill to members'
+        : 'call skill(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
 

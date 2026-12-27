@@ -188,11 +188,10 @@ test('buildTeamSummary drops transient queued counts and scopes worker visibilit
 });
 
 test('compactPrefix instructs models to refresh via canonical short tool name "read"', () => {
-  const prefix = compactPrefix(
-    [{ role: 'user', content: 'goal', source: { id: 'm0', from: 'user' } }],
-    { version: 1, end: 1, digest: 'abc', summary: 'Prior work summary.' },
-  );
+  const state = { version: 1, end: 1, digest: 'abc', summary: 'Prior work summary.' } as const;
+  const prefix = compactPrefix([{ role: 'user', content: 'goal', source: { id: 'm0', from: 'user' } }], state);
   const summaryMsg = prefix.at(-1)?.content ?? '';
   assert.match(summaryMsg, /Use force:true on read to refresh\./);
   assert.doesNotMatch(summaryMsg, /workspace\.read/);
+  assert.doesNotMatch(compactPrefix([], state, false).at(-1)!.content!, /on read/);
 });

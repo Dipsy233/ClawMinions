@@ -191,6 +191,8 @@ export interface RunnerContext {
   modelHints?: Record<string, string>;
   /** Summary of deferred capability bundles held by this minion (zero prompt tax until activated or delegated). */
   deferredBundles?: Array<{ bundle: string; count: number; tools: string[] }>;
+  /** Registered bundles the member can delegate in full, irrespective of activation. */
+  readonly delegableBundles?: string[];
   /** Summary of enabled skills whose full instructions can be loaded via skill.load. */
   availableSkills?: Array<{ name: string; description: string }>;
   /** Active objective acceptance criteria, if configured. */

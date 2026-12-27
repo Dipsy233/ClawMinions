@@ -166,6 +166,15 @@ export class CapabilityRegistry {
       .map(([bundle, tools]) => ({ bundle, count: tools.length, tools: tools.sort(asciiCompare) }));
   }
 
+  /** A bundle grant expands to every registered member, including tools already activated. */
+  delegableBundles(grants: CapabilityGrant[]): string[] {
+    const allowed = new Set(grants.filter(g => g.delegable).map(g => this.resolveName(g.name)));
+    return [...this.bundles]
+      .filter(([, tools]) => tools.every(name => allowed.has(name)))
+      .map(([bundle]) => bundle)
+      .sort(asciiCompare);
+  }
+
   bundleOf(name: string): string | undefined {
     return this.entries.get(this.resolveName(name))?.bundle;
   }

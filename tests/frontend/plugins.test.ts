@@ -187,7 +187,10 @@ test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --
   `, 'utf8');
 
   const cfgPath = join(dir, 'claw.json');
+  const promptFile = join(dir, 'entry.txt');
+  await writeFile(promptFile, 'Run the snapshot and stamp tools directly.');
   await writeFile(cfgPath, JSON.stringify({
+    promptFile,
     defaultModel: 'architect',
     models: {
       architect: { model: 'virtual-model' }, // Intentionally no inputCostPerMillion / outputCostPerMillion

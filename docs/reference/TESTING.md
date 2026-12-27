@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **412 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **414 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -52,7 +52,7 @@ try {
 | [`tests/runtime/ai-ergonomics-regressions.test.ts`](../../tests/runtime/ai-ergonomics-regressions.test.ts) | 3 | 验收门稳定前缀、延迟能力激活提示、只读工具并行策略 |
 | [`tests/runtime/batch-a-reliability.test.ts`](../../tests/runtime/batch-a-reliability.test.ts) | 5 | `OpenAIAdapter` 退避封顶与 `Retry-After`、摘要禁用深度思考、软预算下压缩及步数热更新、模型同步和别名迁移、等待结算不泄露长篇私有文本 |
 | [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 12 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、自动压缩不吞噬业务 `maxSteps` 配额、增量摘要、跨进程校验与四协议限额 |
-| [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 21 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活、`writablePaths` 拦截、`seedFiles`、`trace`、`WorkspaceTracker.recordDelete` 与 `scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
+| [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 22 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活与完整转授、`writablePaths` 拦截、`seedFiles`、`trace`、`WorkspaceTracker.recordDelete` 与 `scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
 | [`tests/runtime/concurrency-adapter.test.ts`](../../tests/runtime/concurrency-adapter.test.ts) | 6 | `ConcurrencyModelAdapter` FIFO 并发、`ProviderCooldownGate` 429 共享退避闸、`AbortSignal` 与热更新、排队通知异常回收 |
 | [`tests/runtime/error-routing-and-handles.test.ts`](../../tests/runtime/error-routing-and-handles.test.ts) | 4 | L1/L2/L3 三层错误分流与熔断去重、`rosterText` 防泄露、活成员重名校验与 Handle-First 去 ID 化 |
 | [`tests/runtime/image-tool.test.ts`](../../tests/runtime/image-tool.test.ts) | 3 | `read` 持久化惰性 `image_ref` 与四协议临场水合、用户/队友惰性 `[Attachments]` 信封（事件与 `state.json` 零 base64）及缺失图片降级、`compactWireHistory` 媒体窗口折叠与 `planCompact` 压缩 |
@@ -88,7 +88,7 @@ try {
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/core/wake-invariants.test.ts`](../../tests/core/wake-invariants.test.ts) | 11 | 场景 C/D：wake 凭证、紧接下一轮、失败挂起与恢复、下游等待、send/wait/sleep 双层授权 |
 | [`tests/config/settings.test.ts`](../../tests/config/settings.test.ts) | 1 | 设置增量合并与原子写入清理 |
-| [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 4 | 文件交付、冷恢复与账本累积，模型失败后重试与消息增量，授权委派与用户实时消息，停止与关闭资源回收 |
+| [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 5 | 默认入口拒绝隐藏工具后委派、自定义入口文件交付、冷恢复与账本累积，模型失败后重试与消息增量，授权委派与用户实时消息，停止与关闭资源回收 |
 | [`tests/debug/entry.test.ts`](../../tests/debug/entry.test.ts) | 1 | Debug 脚本 JSONL 事件、结果与错误出口 |
 | [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 输出、`resume`、`--log`、`trace`、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions` |
 | [`tests/cli/headless-runner.test.ts`](../../tests/cli/headless-runner.test.ts) | 1 | 非交互续跑仅输出本轮新增的用户信件，保留多条消息和停止原因 |

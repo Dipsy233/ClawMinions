@@ -12,9 +12,16 @@ const READ_ONLY_CAPS = new Set([
 ]);
 
 const SEND_CAPS = new Set(['send', 'org.send', 'org__send']);
+const LEADER_TOOLS = new Set(['members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'sleep']);
+
+/** Apply the same view to wire schemas and live grants at dispatch, including after configure. */
+function visibleTools(tools: RunnerContext['capabilities'], leader: boolean) {
+  return leader ? tools.filter(t => LEADER_TOOLS.has(t.name)) : tools;
+}
 
 /** Offer the compound call only on a wire copy. The registry's two grants stay independent. */
-export function modelTools(tools: RunnerContext['capabilities']): RunnerContext['capabilities'] {
+export function modelTools(grants: RunnerContext['capabilities'], leader = false): RunnerContext['capabilities'] {
+  const tools = visibleTools(grants, leader);
   if (!tools.some(t => t.name === 'sleep')) return tools;
   return tools.map(t => t.name !== 'send' ? t : {
     ...t, description: 'Deliver to explicitly chosen contacts. Continue this wake by default.',
@@ -192,6 +199,7 @@ export async function executeToolBatch(
   emit: (event: RuntimeEvent) => void,
   state: ToolBatchState,
   maxReadConcurrency: number,
+  leader = false,
 ): Promise<ToolBatchSummary> {
   type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string; structured?: CapabilityContentResult };
   let progressed = false;
@@ -213,13 +221,14 @@ export async function executeToolBatch(
     const toolStarted = performance.now();
     const argPreview = call.arguments.slice(0, 1200);
     try {
-      if (!context.capabilities.some(capability => capability.name === call.name)) {
-        const deferred = context.deferredBundles?.find(bundle => bundle.tools.includes(call.name));
+      const tools = visibleTools(context.capabilities, leader);
+      if (!tools.some(capability => capability.name === call.name)) {
+        const deferred = !leader && context.deferredBundles?.find(bundle => bundle.tools.includes(call.name));
         if (deferred) {
           throw new Error(`Tool "${call.name}" is in deferred bundle "${deferred.bundle}" and is not active yet. Call activate_tools with bundle "${deferred.bundle}" before using it.`);
         }
-        const available = context.capabilities.map(c => c.name).join(', ');
-        throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
+        const available = tools.map(c => c.name).join(', ');
+        throw new Error(`Tool "${call.name}" is not ${leader ? 'active' : 'granted'}. Available tools: ${available || '(none)'}.`);
       }
       let jsonRepaired = false;
       const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });

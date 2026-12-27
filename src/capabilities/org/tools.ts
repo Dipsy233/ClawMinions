@@ -214,7 +214,8 @@ export function createOrgCapabilities(
       const rawPatch = args.patch as Record<string, unknown>;
       const cleanedPatch: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(rawPatch)) {
-        if (v === undefined || v === null) continue;
+        // Host metadata is outside the model-facing patch schema, even for self-configuration.
+        if (!Object.hasOwn(configurePatchProperties, k) || v === undefined || v === null) continue;
         // Blank strings for required identity/execution fields or empty waitMode/initialMessage are strict-schema placeholders, not valid replacements.
         if ((k === 'name' || k === 'model' || k === 'instructions' || k === 'initialMessage' || k === 'waitMode') && typeof v === 'string' && !v.trim()) continue;
         cleanedPatch[k] = v;

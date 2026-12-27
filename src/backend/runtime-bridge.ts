@@ -317,10 +317,13 @@ export class RuntimeBridgeController {
   }
 
   private async start(session: LiveSession, goal: string, attachments?: AttachmentRef[]): Promise<BackendTurn> {
-    const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
+    const { promptFile } = this.resources.config;
+    const instructions = await loadPrimeInstructions(promptFile);
     await session.runtime.start({
       name: 'orchestrator',
       instructions,
+      // Persist the model tool view on new default entries only. Resumes use the saved spec.
+      ...(!promptFile && { metadata: { toolView: 'coordination' } }),
       model: this.resources.config.defaultModel,
       capabilities: session.initialGrants,
       initialMessage: goal.trim() || (attachments?.length ? '[Attached image]' : ''),

@@ -17,7 +17,7 @@ import { analyzeRun, buildModelHints, DEFAULT_PRIME_PROMPT, renderTraceHtml, ren
 import { Runtime } from '../../src/core/runtime/index.js';
 import { fixtureRunner } from './fixture-runner.js';
 import { LlmRunner as ProductionRunner } from '../../src/runners/llm-loop/index.js';
-import type { CapabilityContext, ModelAdapter } from '../../src/core/types/index.js';
+import type { CapabilityContext, ModelAdapter, ModelRequest } from '../../src/core/types/index.js';
 
 test('transparent telemetry counts model usage once, tracks concurrency, timings and prompt tax', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-ledger-')); t.after(() => rm(dir, { recursive: true, force: true }));
@@ -451,6 +451,50 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
   assert.equal(rootToolSnapshots[1]!.includes('github.create_pr'), true, 'activated tools must appear on step 2');
   assert.deepEqual(childToolNames.sort(), ['github.create_pr', 'github.list_issues', 'sleep'], 'bundle:github delegation must activate tools for child');
   assert.deepEqual(ghCalls.sort(), ['list', 'pr']);
+});
+
+test('coordination advertises only fully delegable bundles and delegates without activating them', async () => {
+  const executed: string[] = [];
+  const plugin = (name: string, bundle?: string) => ({
+    name, bundle, description: name, parameters: {},
+    execute: async (_: unknown, ctx: CapabilityContext) => { executed.push(ctx.minionId); return name; },
+  });
+  const capabilities = [
+    ...createOrgCapabilities(), createDiscoveryCapability(), plugin('lookup', 'docs'), plugin('open', 'docs'),
+    plugin('list', 'partial'), plugin('private', 'partial'), plugin('solo'),
+  ];
+  const requests: ModelRequest[] = [];
+  const responses = [
+    [{ id: 'activate', name: 'activate_tools', arguments: '{"bundle":"docs"}' }, { id: 'guess', name: 'open', arguments: '{}' }],
+    [{ id: 'delegate', name: 'spawn', arguments: JSON.stringify({
+      name: 'worker', model: 'm', instructions: 'Use docs.', contacts: ['user'], stepBack: true,
+      capabilities: ['bundle:docs', 'send', 'sleep'],
+    }) }],
+    [{ id: 'use', name: 'open', arguments: '{}' }, { id: 'done', name: 'send', arguments: '{"to":"user","content":"done","sleep":true}' }],
+  ];
+  const runner = fixtureRunner({ async complete(req) {
+    requests.push(req);
+    return { message: { role: 'assistant', content: null, toolCalls: responses[requests.length - 1] },
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  } });
+  const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner });
+  await runtime.start({
+    name: 'root', model: 'm', instructions: 'Coordinate.', metadata: { toolView: 'coordination' },
+    capabilities: capabilities.map(({ name }) => ({ name, delegable: name !== 'private', deferred: ['open', 'list', 'solo'].includes(name) })),
+  });
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.equal(requests.length, 3);
+  const prompt = requests[0]!.messages[0]!.content!;
+  assert.match(prompt, /^Delegable bundles: bundle:docs$/m);
+  assert.match(prompt, /^Delegable capabilities: .*list, lookup, .*open, .*solo,/m);
+  assert.doesNotMatch(prompt, /bundle:partial|bundle:other|Deferred capability bundles|call activate_tools/);
+  assert.ok(!requests[0]!.capabilities.some(c => ['activate_tools', 'lookup', 'open'].includes(c.name)));
+  const errors = requests[1]!.messages.filter(m => m.role === 'tool');
+  assert.equal(errors.length, 2);
+  for (const error of errors) assert.match(error.content!, /is not active\. Available tools:/);
+  assert.equal(runtime.get('root').capabilities.find(c => c.name === 'open')?.deferred, true);
+  assert.deepEqual(requests[2]!.capabilities.map(c => c.name), ['lookup', 'open', 'send', 'sleep']);
+  assert.deepEqual(executed, ['minion-1']);
 });
 
 test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache drops, and renders text/HTML', async t => {

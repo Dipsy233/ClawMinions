@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import type { ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { CapabilityGrant } from '../../src/core/types/index.js';
 import { openDebugSession } from '../../src/debug/index.js';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
+
+const leaderTools = ['configure', 'connect', 'members', 'retire', 'send', 'sleep', 'spawn', 'spawn_team'];
+const allTools = [...leaderTools, 'edit', 'ls', 'read', 'search', 'shell', 'wait', 'write'].sort();
 
 async function readJson(dir: string, file: string) {
   return JSON.parse(await readFile(join(dir, file), 'utf8'));
@@ -16,11 +20,15 @@ async function readEvents(dir: string) {
   return text.trim().split('\n').map(line => JSON.parse(line));
 }
 
-test('real file tools, model history and per-run ledger survive a cold follow-up', async t => {
+test('a custom promptFile keeps real file tools, history and the ledger across a cold follow-up', async t => {
   const { requests, ...options } = await chatEndpoint(t, (res, n) => {
     if (n % 2) reply(res, tool(`write-${n}`, 'write', { path: `delivery-${n}.txt`, content: `artifact ${n}` }));
     else reply(res, tool(`send-${n}`, 'send', { to: 'user', content: `Delivered ${n}.` }), tool(`sleep-${n}`, 'sleep'));
   });
+  const promptFile = join(options.workspace, 'custom.txt');
+  await writeFile(promptFile, 'Custom entry instructions.');
+  const config = await readFile(options.configPath, 'utf8');
+  await writeFile(options.configPath, JSON.stringify({ ...JSON.parse(config), promptFile }));
   const session = await openDebugSession(options);
   const root = join(options.workspace, '.clawminions');
   let first, second;
@@ -38,8 +46,8 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   assert.equal(requests.length, 4);
   assert.ok(requests.every(r => r.model === 'provider-fixture'));
   assert.ok(requests[1]!.messages.some(m => m.role === 'tool' && m.tool_call_id === 'write-1'));
-  assert.equal(requests[0]!.tools.length, 15, 'noop snapshot mode: only workspace and organization tools');
-  assert.ok(requests[0]!.tools.some(t => t.function.name === 'write'));
+  assert.match(requests[0]!.messages.find(m => m.role === 'system')!.content!, /Custom entry instructions/);
+  assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), allTools);
   const { runId, runDir } = second;
   const latest = await readJson(root, 'latest.json');
   assert.match(runId, /^\d{4}-/);
@@ -55,6 +63,8 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   const summary = await readJson(runDir, 'summary.json');
   assert.equal(state.status, 'completed');
   assert.equal(state.minions.length, 1);
+  const grants: CapabilityGrant[] = state.minions[0].capabilities;
+  assert.deepEqual(grants.filter(g => g.delegable).map(g => g.name).sort(), allTools);
   assert.equal(state.runId, runId);
   assert.equal(summary.completed, true);
   assert.equal(summary.usage.totalTokens, 26);
@@ -66,6 +76,8 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   const events = await readEvents(runDir);
   assert.ok(events.some(e => e.type === 'runtime.complete'));
 
+  // Like legacy runs, the saved entry has no tool view. Reloading the default config must preserve that.
+  await writeFile(options.configPath, config);
   const next = await openDebugSession(options);
   const resumed = await next.resume(runId, 'Refine the artifact').finally(() => next.close());
   assert.equal(resumed.status, 'completed');
@@ -73,6 +85,7 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   assert.equal(resumed.runId, runId);
   assert.equal(resumed.runDir, runDir);
   assert.deepEqual(resumed.messages.map(m => m.content), ['Delivered 6.']);
+  assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), allTools);
   const history = requests[4]!.messages.map(m => m.content).join('\n');
   assert.match(history, /Create another artifact/);
   assert.match(history, /Refine the artifact/);
@@ -81,7 +94,9 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   const after = await readJson(root, 'latest.json');
   assert.equal(after.runId, runId);
   assert.equal(after.directory, runDir);
-  assert.equal((await readJson(runDir, 'state.json')).runId, runId);
+  const restored = await readJson(runDir, 'state.json');
+  assert.equal(restored.runId, runId);
+  assert.deepEqual(restored.minions[0].capabilities, grants);
   const ledger = await readJson(runDir, 'summary.json');
   assert.equal(ledger.runId, runId);
   assert.equal(ledger.modelRequests, 4);
@@ -90,6 +105,57 @@ test('real file tools, model history and per-run ledger survive a cold follow-up
   assert.ok(appended.length > events.length);
   assert.deepEqual(appended.slice(0, events.length), events);
   assert.ok(appended.every(e => e.runId === runId));
+});
+
+test('the default leader cannot invoke hidden tools but can delegate them and retain its view on resume', async t => {
+  const { requests, ...options } = await chatEndpoint(t, (res, n) => {
+    if (n === 1) reply(res,
+      tool('hidden-read', 'read', { path: 'input.txt' }),
+      tool('hidden-write', 'write', { path: 'unexpected.txt', content: 'unexpected' }),
+      tool('hidden-wait', 'wait'));
+    else if (n === 2) reply(res,
+      tool('self', 'configure', { member: 'orchestrator', patch: { metadata: {} } }),
+      tool('delegate', 'spawn_team', {
+        stepBack: true, sharedCapabilities: ['sleep'], members: [
+          { name: 'reader', instructions: 'Report the input to the user.', model: 'arbitrary-alias',
+            contacts: ['user'], capabilities: ['read', 'wait', 'send'] },
+          { name: 'peer', instructions: 'Stand by.', model: 'arbitrary-alias', start: 'standby' },
+        ],
+      }));
+    else if (n === 3) reply(res, tool('input', 'read', { path: 'input.txt' }), tool('check', 'wait', { members: ['peer'] }));
+    else if (n === 4) reply(res, tool('deliver', 'send', { to: 'user', content: 'sample value', sleep: true }));
+    else reply(res, tool('follow-up', 'send', { to: 'user', content: 'done', sleep: true }));
+  });
+  await writeFile(join(options.workspace, 'input.txt'), 'sample value');
+  const session = await openDebugSession(options);
+  const result = await session.run('Read the input').finally(() => session.close());
+  assert.equal(result.status, 'completed');
+  assert.deepEqual(result.messages.map(m => [m.from, m.content]), [['minion-1', 'sample value']]);
+  assert.equal(requests.length, 4);
+  assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), leaderTools);
+  const prompt = requests[0]!.messages.find(m => m.role === 'system')!.content!;
+  assert.ok(prompt.includes(`Delegable capabilities: ${allTools.join(', ')}`));
+  assert.match(prompt, /sleep:true/);
+  assert.doesNotMatch(prompt, /Use wait|Use shell/);
+  const denied = requests[1]!.messages.filter(m => m.role === 'tool');
+  assert.deepEqual(denied.map(m => m.tool_call_id), ['hidden-read', 'hidden-write', 'hidden-wait']);
+  for (const response of denied) {
+    assert.ok(response.content!.includes(`is not active. Available tools: ${leaderTools.join(', ')}.`));
+    assert.doesNotMatch(response.content!, /sample value/);
+  }
+  await assert.rejects(readFile(join(options.workspace, 'unexpected.txt')), { code: 'ENOENT' });
+  const events = await readEvents(result.runDir);
+  const starts = events.filter(e => e.minionId === 'minion-0' && e.type === 'tool.start');
+  assert.deepEqual(starts.map(e => e.data.name), ['configure', 'spawn_team']);
+  assert.deepEqual(requests[2]!.tools.map(t => t.function.name).sort(), ['read', 'send', 'sleep', 'wait']);
+  const results = requests[3]!.messages.filter(m => m.role === 'tool');
+  assert.match(results.find(m => m.tool_call_id === 'input')!.content!, /sample value/);
+  assert.match(results.find(m => m.tool_call_id === 'check')!.content!, /"waiting":false/);
+
+  const next = await openDebugSession(options);
+  const resumed = await next.resume(result.runId, 'Confirm').finally(() => next.close());
+  assert.equal(resumed.status, 'completed');
+  assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), leaderTools);
 });
 
 test('a provider failure preserves sent mail; retry excludes prior IDs but retains equal texts', async t => {

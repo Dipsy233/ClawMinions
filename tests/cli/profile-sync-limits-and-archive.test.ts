@@ -171,6 +171,8 @@ test('a warm session adopts new stall limits but retains its plugin tools across
     defaultModel: 'fast', models: { fast: { model: 'mock', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'test' } },
   }));
   await writeFile(join(globalDir, 'limits.json'), JSON.stringify({ maxStalledSteps: 1 }));
+  await writeFile(join(globalDir, 'entry.txt'), 'Call the plugin probe directly.');
+  await writeFile(join(globalDir, 'settings.json'), JSON.stringify({ promptFile: 'entry.txt' }));
   let generation = 0;
   const disposed: number[] = [];
   const invoked: number[] = [];
@@ -238,7 +240,7 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
 
   let callCount = 0;
   const mockAdapter: ModelAdapter = {
-    async complete(): Promise<ModelResponse> {
+    async complete(req): Promise<ModelResponse> {
       callCount++;
       if (callCount === 1) {
         // A progress send does not settle the wake; the first turn hits both limits.
@@ -257,6 +259,7 @@ test('updating maxTurns to 0 and maxSteps hot-unblocks a historical run stopped 
       }
       // Second turn: 2-step sequence (requires maxSteps updated from 1 -> 0 to succeed without hitting step limit).
       if (callCount === 2) {
+        assert.deepEqual(req.capabilities.map(c => c.name), ['ls', 'send', 'sleep'], 'legacy run keeps its saved tools');
         return {
           message: {
             role: 'assistant',
