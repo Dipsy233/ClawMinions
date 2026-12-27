@@ -19,6 +19,7 @@ test('system prompt separates explicit delivery from ending the wake', () => {
   assert.match(prompt, /Sending a message does not end your wake/);
   assert.match(prompt, /Only send delivers a message.*Choose the recipient explicitly/);
   assert.match(prompt, /call send then sleep in one response/);
+  assert.match(prompt, /sleep:true on send to end this wake after successful delivery/);
   assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
 });
 

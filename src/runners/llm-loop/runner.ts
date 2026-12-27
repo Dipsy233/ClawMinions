@@ -11,7 +11,7 @@ import {
   WIRE_FOLD_THRESHOLD_CHARS, compactWireHistory, copyMessage, messageWireChars, shortCacheKey,
 } from './wire.js';
 import {
-  addRunnerUsage, classifyModelError, executeToolBatch, stripDanglingToolCalls,
+  addRunnerUsage, classifyModelError, executeToolBatch, modelTools, stripDanglingToolCalls,
 } from './tool-batch.js';
 
 export interface LlmRunnerOptions {
@@ -302,7 +302,7 @@ export class LlmRunner implements Runner {
       const model = minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
-      const capabilities = context.capabilities;
+      const capabilities = modelTools(context.capabilities);
       const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');

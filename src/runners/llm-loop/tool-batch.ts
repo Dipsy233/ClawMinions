@@ -11,6 +11,41 @@ const READ_ONLY_CAPS = new Set([
   'workspace.read', 'workspace.list', 'workspace.search', 'org.list', 'org.diff',
 ]);
 
+const SEND_CAPS = new Set(['send', 'org.send', 'org__send']);
+
+/** Offer the compound call only on a wire copy. The registry's two grants stay independent. */
+export function modelTools(tools: RunnerContext['capabilities']): RunnerContext['capabilities'] {
+  if (!tools.some(t => t.name === 'sleep')) return tools;
+  return tools.map(t => t.name !== 'send' ? t : {
+    ...t, description: 'Deliver to explicitly chosen contacts. Continue this wake by default.',
+    parameters: { ...t.parameters, properties: {
+      ...(t.parameters.properties as JsonObject),
+      sleep: { type: 'boolean', description: 'If true, end this wake after successful delivery. Defaults to false.' },
+    } },
+  });
+}
+
+/** One model call and one tool result. Both actions still require the caller's live grants. */
+async function invokeSend(context: RunnerContext, name: string, args: JsonObject, sendFailed: boolean): Promise<unknown> {
+  const { sleep, ...message } = args;
+  if (sleep !== undefined && typeof sleep !== 'boolean') throw new Error('send.sleep must be a boolean');
+  const canSleep = () => context.capabilities.some(c => c.name === 'sleep');
+  if (sleep && !canSleep()) throw new Error('send.sleep requires the active sleep capability');
+  const delivery = await context.invoke(name, message) as JsonObject;
+  if (!sleep || context.signal.aborted) return delivery;
+  if (delivery?.queued !== true) throw new Error('Delivery was not confirmed. Sleep was skipped.');
+  // Never turn a committed delivery into a failed send if stopping is blocked.
+  const blocked = (sleepError: string) => ({ ...delivery, sleeping: false, sleepError });
+  if (sendFailed) return blocked('An earlier send failed in this response.');
+  if (!canSleep()) return blocked('The sleep capability is no longer active.');
+  try {
+    const receipt = await context.invoke('sleep', {}) as JsonObject;
+    return { ...delivery, ...receipt };
+  } catch (error) {
+    return blocked(errorText(error));
+  }
+}
+
 function isAttachmentRefShape(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const ref = value as Record<string, unknown>;
@@ -212,7 +247,9 @@ export async function executeToolBatch(
           ...(target ? { target } : {}),
         },
       });
-      const value = await context.invoke(call.name, parsedArgs);
+      const value = SEND_CAPS.has(call.name) && parsedArgs.sleep !== undefined
+        ? await invokeSend(context, call.name, parsedArgs, sendFailed)
+        : await context.invoke(call.name, parsedArgs);
       const structured = isCapabilityContentResult(value) ? value : undefined;
       const content = structured ? structured.content : toolText(value);
       const exitCode = (call.name === 'shell' || call.name === 'workspace.shell') && value && typeof value === 'object' && typeof (value as JsonObject).exitCode === 'number'
@@ -263,7 +300,7 @@ export async function executeToolBatch(
     if (!repeated) progressed = true;
     let note = '';
     if (outcome.failed) {
-      if (['send', 'org.send', 'org__send'].includes(outcome.call.name)) sendFailed = true;
+      if (SEND_CAPS.has(outcome.call.name)) sendFailed = true;
       const streak = (state.toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
       state.toolErrorStreak.set(outcome.call.name, streak);
       if (!repeated && streak >= 2) {

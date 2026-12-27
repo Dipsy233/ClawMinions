@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **403 项**根单测（54 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **412 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -65,6 +65,8 @@ try {
 | [`tests/runtime/runner-wake-control.test.ts`](../../tests/runtime/runner-wake-control.test.ts) | 12 | 一次临时提醒、补救停滞与重置。场景 A：工具执行中来信按 FIFO 进入同一 wake；私有文本、空响应与停滞/步数上限不触发正常 sleep |
 | [`tests/runtime/step-context-hygiene.test.ts`](../../tests/runtime/step-context-hygiene.test.ts) | 4 | `[Runtime status]` 仅附 wire 尾不污染历史、`capacityStatusText` 去调度细节与阈值化、`buildTeamSummary` 按角色裁剪与 `read` 工具名 |
 | [`tests/runtime/telemetry-meta-and-metrics.test.ts`](../../tests/runtime/telemetry-meta-and-metrics.test.ts) | 7 | 紧凑 `state.json` + `runId` 一致性、原子 `meta.json` + 异步缓冲 JSONL 刷盘、`peakActiveMinions`/`peakInflightRequests` 拆分与无 `org.complete` 门禁文案 |
+| [`tests/runtime/send-stop.test.ts`](../../tests/runtime/send-stop.test.ts) | 4 | 组合休眠的收信顺序、再唤醒、等待结算、并发屏障与取消 |
+| [`tests/runners/send-stop.test.ts`](../../tests/runners/send-stop.test.ts) | 5 | `send.sleep` 权限与参数校验、混合目标、失败保护、独立休眠与默认继续 |
 | [`tests/runners/send-sleep.test.ts`](../../tests/runners/send-sleep.test.ts) | 4 | 同批投递后休眠、错误阻止休眠、纠正与并发收信 |
 | [`tests/runners/runner-prompt.test.ts`](../../tests/runners/runner-prompt.test.ts) | 6 | 系统提示与动态上下文隔离、组织工具约束 |
 | [`tests/frontend/attachments-cli-tui.test.ts`](../../tests/frontend/attachments-cli-tui.test.ts) | 3 | CLI 可重复 `--attach` 启动/续跑惰性暂存、`parseAttachments` 剥离 `data:` URI 与 `RunView`/`hydrateFromState` 附件投影、TUI `/attach`、`/paste`、拖入路径识别与芯片渲染 |

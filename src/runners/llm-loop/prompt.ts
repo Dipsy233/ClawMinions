@@ -59,9 +59,9 @@ export function buildSystemPrompt(
   if (has('wait')) {
     protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
   }
-  if (hasSend) protocol.push('Only send delivers a message. Choose the recipient explicitly. Sending a message does not end your wake.');
+  if (hasSend) protocol.push('Only send delivers a message. Choose the recipient explicitly. Sending a message does not end your wake by default.');
   if (has('sleep')) protocol.push('Use sleep to end this wake until new mail arrives.');
-  if (hasSend && has('sleep')) protocol.push('You can call send then sleep in one response.');
+  if (hasSend && has('sleep')) protocol.push('You can call send then sleep in one response, or set sleep:true on send to end this wake after successful delivery.');
 
   if (hasWorkspace) {
     const shellHint = has('shell')

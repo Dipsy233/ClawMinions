@@ -10,7 +10,8 @@
 - [`createDiscoveryCapability()`](../../src/capabilities/org/index.ts)：`activate_tools`（兼容 `cap.activate`），存在 `bundle` 能力包时注册，用于激活 `deferred: true` 工具。
 - [`createNotifyUserCapability()`](../../src/capabilities/org/index.ts)：`notify_user`（兼容 `org.notify_user`），可选非阻塞通知，发出 `user.notify`。
 - [`bindCapabilityPort`](../../src/core/runtime/capability-port.ts) 将能力运行端口绑定到当前成员和 wake；不能代他人操作、注入 `sendFromUser`，也不能在旧 wake 结束后继续使用。`list`/`get` 仅返回成员元数据；错误原文只对本人和直属管理者可见。
-- `sleep` 与其他能力一样须显式授予，子成员可通过 `capabilities` 或 `spawn_team.sharedCapabilities` 获取；调用方须持有且 `delegable: true`。`send`、普通模型回复和 `stepBack` 都不能替代正常 `sleep`。
+- `sleep` 与其他能力一样须显式授予，子成员可通过 `capabilities` 或 `spawn_team.sharedCapabilities` 获取；调用方须持有且 `delegable: true`。普通投递、模型回复和 `stepBack` 都不能替代正常 `sleep`。
+- `send.sleep` 是模型调用的可选布尔参数，默认 `false`。`LlmRunner` 在同一工具调用内依次经 `context.invoke` 授权投递和休眠。未启用 `sleep` 时隐藏该选项，伪造 `true` 则在投递前拒绝。全部投递成功后才申请正常休眠，跳过本响应的剩余动作，后续来信仍可唤醒。若之前有发送失败，同批后续投递保留，组合和独立休眠均被阻止。已投递但休眠受阻时回执保留 `queued:true`，并给出 `sleeping:false` 和 `sleepError`。最终结算以正常 `minion.sleep` 为准。
 - 默认**不注册**旧式 `org.ask_user` / `org.complete` 工具；与用户沟通统一通过 `"user"` 联系端点 + `send` 完成。
 
 ---
@@ -25,7 +26,7 @@
 | `configure` | `member, patch`（兼容 `targetId`） | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（非空增量不可与对应全量字段混传）；保留原有能力与 `"user"` 联系无需重新转授，新增或修改仍须鉴权；`contacts` 保留直属上下级与活跃等待边；单独切换 `waitMode` 沿用原等待进度；切为 `any` 时如已有目标在本次等待中正常 `sleep` 则立即结算，不计入建边时的闲置快照或单纯来信 |
 | `retire` | `member, recursive?`（兼容 `targetId`） | 仅限自己或后代；默认只裁撤指定成员，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |
 | `connect` | `leftId, rightId` | 须管理至少一端（连 `"user"` 须自身已连通 `"user"`）；建立双向信箱连接 |
-| `send` | `to, content, attachments?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`。收件人先整批校验，同一成员的 ID 和名称仅投递一次；发送只入箱，不代表成员 wake 已结束，也不结算 wait。收件人必须明确指定。可在同一响应先 `send` 再 `sleep`，成功后无需额外请求。若发送出错，同批后续 `sleep` 全部跳过，保留已成功的投递，按调用 ID 返回错误供下一步纠正。 |
+| `send` | `to, content, attachments?, sleep?` | `to` 支持 ID、唯一名、数组或 `"user"`；可选 `attachments`（工作区图片相对路径或 `attachment://<sha256>.<ext>` 数组）经 `AttachmentResolver.inspect` 校验 PNG/JPEG/GIF/WebP 后作为惰性 `AttachmentRef[]` 元数据随信投递（零 base64）；自动附带客观 `touchedFiles`。收件人先整批校验，同一成员的 ID 和名称仅投递一次；收件人须明确指定。默认只投递。模型同时持有已启用的 `send` 和 `sleep` 时可用 `sleep:true`，也可在同一响应先 `send` 再 `sleep`。两种写法都无需额外请求。 |
 | `sleep` | — | 正常结束调用者当前 wake；不结束整个团队运行，后续 mailbox 消息可再次唤醒成员。失败、停止等异常 wake 结束不视为正常完成。 |
 | `wait` | `members?, mode?`（兼容 `minionIds`） | `members` 省略或为 `[]` 时使用 `minionIds`；限可管理或已连接的成员，缺省等待直接子成员；`mode:"all"`（默认）或 `"any"`；建边时目标若无未完成工作可立即返回状态；已建等待按目标 wake 的正常 `sleep` 一次性结算，不携带普通文本摘要。等待期间队友和用户来信只入箱；相关依赖失败时，负责该成员的管理者可先处理故障，原等待进度暂存，可重新调用 `wait` 替换等待。 |
 | `activate_tools` | `bundle?, names?` | 激活已持有的 `deferred: true` 能力，使其从下一步进入模型 Schema |
