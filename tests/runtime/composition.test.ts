@@ -999,7 +999,9 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /sample 15–25 lines/i, 'prime prompt must not impose arbitrary line-sampling caps on models');
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /First Mate|helm coordinator|initial minion|headcount|dietary|verifier|liaison/i, 'prime prompt must stay free of UI skin metaphors, domain overfitting, and prescribed role templates');
   assert.match(DEFAULT_PRIME_PROMPT, /^You are the orchestrator\./, 'prime prompt must frame root actor cleanly as orchestrator');
-  assert.match(DEFAULT_PRIME_PROMPT, /not hub-and-spoke subagents.*spawn_team/s, 'prime prompt must guide collaborative crews over hub-and-spoke subagents');
+  assert.match(DEFAULT_PRIME_PROMPT, /form or reuse a team.*delegate the work and direct user communication.*coordinate with each other/i);
+  assert.match(DEFAULT_PRIME_PROMPT, /stepBack: true.*runtime failures.*sleep/s);
+  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /handle simple work directly/i);
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
   const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));
