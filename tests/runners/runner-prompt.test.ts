@@ -5,7 +5,7 @@ import type { RunnerContext } from '../../src/core/types/index.js';
 
 const capability = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
 
-test('system prompt requires explicit messaging and sleep, not prose-based completion', () => {
+test('system prompt separates explicit delivery from ending the wake', () => {
   const prompt = buildSystemPrompt({
     minion: {
       id: 'm1', name: 'worker', instructions: 'Do work', model: 'test', status: 'running', history: [],
@@ -17,6 +17,8 @@ test('system prompt requires explicit messaging and sleep, not prose-based compl
   assert.match(prompt, /ordinary messages and assistant text do not settle a wait/);
   assert.match(prompt, /Ordinary assistant text is private to your history/);
   assert.match(prompt, /Sending a message does not end your wake/);
+  assert.match(prompt, /Only send delivers a message.*Choose the recipient explicitly/);
+  assert.match(prompt, /call send then sleep in one response/);
   assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
 });
 

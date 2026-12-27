@@ -256,6 +256,7 @@ export function parseOpenAIChatPayload(
     : (typeof message.reasoning === 'string' && message.reasoning ? message.reasoning : undefined);
   const usage = parseOpenAIChatUsage(payload.usage);
   if (content === null && !toolCalls.length) throw emptyResponseError(attempts, requestBytes, usage);
+  if (!toolCalls.length) assertCompleted('finish_reason', choice.finish_reason, ['stop'], () => usage);
   return {
     message: {
       role: 'assistant',

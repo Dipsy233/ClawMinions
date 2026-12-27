@@ -80,6 +80,14 @@ async function hydrateWireMessages(
   return out;
 }
 
+function privateTextReminder(capabilities: RunnerContext['capabilities']): string {
+  const canSend = capabilities.some(c => c.name === 'send');
+  const canSleep = capabilities.some(c => c.name === 'sleep');
+  const notice = 'Your last text was not sent.';
+  if (!canSend) return canSleep ? `${notice} Use sleep if done.` : notice;
+  return `${notice} Use send with a recipient and content to share it${canSleep ? ', or sleep if done' : ''}.`;
+}
+
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
 export class LlmRunner implements Runner {
   private compactConfig: Required<CompactConfig>;
@@ -262,6 +270,7 @@ export class LlmRunner implements Runner {
     let lastTeamKey = '';
     let lastCapacity: string | undefined;
     let stalled = 0;
+    let recovery: 'pending' | 'used' | undefined;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
     let forceAggressiveFold = false;
@@ -306,6 +315,7 @@ export class LlmRunner implements Runner {
         c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
         || c.name === 'configure' || c.name === 'org.configure',
       );
+      const reminder = recovery === 'pending' ? privateTextReminder(capabilities) : undefined;
       // A projected status counts as delivered only after a successful business request.
       const readStatus = () => {
         const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) ?? '' : lastGateLine;
@@ -314,7 +324,7 @@ export class LlmRunner implements Runner {
           ? team?.replace(/, \d+ queued/g, '')
           : team?.replace(/\((?:running|queued)(?=[,)])/g, '(active')) ?? '';
         const capacity = context.capacityStatus?.();
-        const text = buildStepContext({
+        let text = buildStepContext({
           capabilities,
           workspaceOverview: overviewSent ? undefined : context.workspaceOverview,
           gateUpdate: hasDelivery && (refreshStatus || gateLine !== lastGateLine)
@@ -323,6 +333,7 @@ export class LlmRunner implements Runner {
           capacityStatus: () => capacity !== lastCapacity ? capacity : undefined,
           budgetStatus: context.budgetStatus,
         });
+        if (reminder) text = text ? `${text}\n${reminder}` : reminder;
         return { text, gateLine, teamKey, capacity };
       };
       const ctxWin = this.adapter.contextWindowTokens?.(model);
@@ -411,6 +422,8 @@ export class LlmRunner implements Runner {
         };
         if (hydrate) updateTail();
         else renderTail();
+        // Compaction and queue refreshes do not spend the single recovery request.
+        if (recovery === 'pending') recovery = 'used';
         response = await this.adapter.complete({
           model,
           messages, capabilities, signal: context.signal, cacheKey,
@@ -518,6 +531,14 @@ export class LlmRunner implements Runner {
       }
       // Empty batches (including private prose) must not bypass the no-progress limit.
       stalled = progressed ? 0 : stalled + 1;
+      if (stepSucceeded) recovery = undefined;
+      if (!response.continuation && !calls.length && assistant.content?.trim()) {
+        if (recovery === 'used') {
+          emit({ type: 'runner.yield', data: { reason: 'stalled', detail: 'unresolved_text', steps: step } });
+          return result(undefined, 'stalled');
+        }
+        recovery = 'pending';
+      }
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step } });
         history.push({ role: 'user', content: `[Runtime: ${stalled} consecutive steps made no tool progress (no calls or repeated calls with unchanged results), so this wake paused. A new message will wake you; then change approach or report what blocks you.]` });

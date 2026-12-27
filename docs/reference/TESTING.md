@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **396 项**根单测（53 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **403 项**根单测（54 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -57,14 +57,15 @@ try {
 | [`tests/runtime/error-routing-and-handles.test.ts`](../../tests/runtime/error-routing-and-handles.test.ts) | 4 | L1/L2/L3 三层错误分流与熔断去重、`rosterText` 防泄露、活成员重名校验与 Handle-First 去 ID 化 |
 | [`tests/runtime/image-tool.test.ts`](../../tests/runtime/image-tool.test.ts) | 3 | `read` 持久化惰性 `image_ref` 与四协议临场水合、用户/队友惰性 `[Attachments]` 信封（事件与 `state.json` 零 base64）及缺失图片降级、`compactWireHistory` 媒体窗口折叠与 `planCompact` 压缩 |
 | [`tests/runtime/member-controls.test.ts`](../../tests/runtime/member-controls.test.ts) | 4 | `stopMinion` 单成员中止、`retryMinion` 零污染原地重试、`continueRun({ onlyTarget })` 与 `compactMinion` 手动压缩/续跑 |
-| [`tests/runtime/model-boundary.test.ts`](../../tests/runtime/model-boundary.test.ts) | 3 | 异常终帧不执行 `sleep`、媒体降级、推理重放不跨 wake、Anthropic 纯文本后续请求 |
+| [`tests/runtime/model-boundary.test.ts`](../../tests/runtime/model-boundary.test.ts) | 4 | 供应商续写与不一致的工具终态、异常终帧不执行 `sleep`、媒体降级、推理重放不跨 wake、Anthropic 纯文本后续请求 |
 | [`tests/runtime/model-message.test.ts`](../../tests/runtime/model-message.test.ts) | 2 | 私有文本与显式用户消息分离；不推断交付成员 |
 | [`tests/runtime/model-sse.test.ts`](../../tests/runtime/model-sse.test.ts) | 14 | 四协议 SSE 完成状态、提前 EOF 拒绝与重试、失败帧、reader 清理、重试耗尽、空响应重试与 Responses 扁平错误帧 |
 | [`tests/runtime/model.test.ts`](../../tests/runtime/model.test.ts) | 34 | 四大协议假 HTTP/SSE 往返、混编团队、跨步推理签名重放、流假死/退避重试、`length` 截断自愈、多模态、云端缓存归一、静态前缀/步长折叠与有界只读并发 |
 | [`tests/runtime/recovery.test.ts`](../../tests/runtime/recovery.test.ts) | 35 | 未确认领取消息与 checkpoint/压缩后的崩溃恢复、worker 续跑及依赖等待、失败交还与 `dead_letter`、`stalled`/`error_loop`/`max_steps` 暂停、`spawn_team` 互通/`brief`/`stepBack`、`waitFor`/`waitMode` 结算、`recursive` 退役、`hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
-| [`tests/runtime/runner-wake-control.test.ts`](../../tests/runtime/runner-wake-control.test.ts) | 10 | 场景 A：工具执行中来信按 FIFO 进入同一 wake；私有文本、空响应与停滞/步数上限不触发正常 sleep |
+| [`tests/runtime/runner-wake-control.test.ts`](../../tests/runtime/runner-wake-control.test.ts) | 12 | 一次临时提醒、补救停滞与重置。场景 A：工具执行中来信按 FIFO 进入同一 wake；私有文本、空响应与停滞/步数上限不触发正常 sleep |
 | [`tests/runtime/step-context-hygiene.test.ts`](../../tests/runtime/step-context-hygiene.test.ts) | 4 | `[Runtime status]` 仅附 wire 尾不污染历史、`capacityStatusText` 去调度细节与阈值化、`buildTeamSummary` 按角色裁剪与 `read` 工具名 |
 | [`tests/runtime/telemetry-meta-and-metrics.test.ts`](../../tests/runtime/telemetry-meta-and-metrics.test.ts) | 7 | 紧凑 `state.json` + `runId` 一致性、原子 `meta.json` + 异步缓冲 JSONL 刷盘、`peakActiveMinions`/`peakInflightRequests` 拆分与无 `org.complete` 门禁文案 |
+| [`tests/runners/send-sleep.test.ts`](../../tests/runners/send-sleep.test.ts) | 4 | 同批投递后休眠、错误阻止休眠、纠正与并发收信 |
 | [`tests/runners/runner-prompt.test.ts`](../../tests/runners/runner-prompt.test.ts) | 6 | 系统提示与动态上下文隔离、组织工具约束 |
 | [`tests/frontend/attachments-cli-tui.test.ts`](../../tests/frontend/attachments-cli-tui.test.ts) | 3 | CLI 可重复 `--attach` 启动/续跑惰性暂存、`parseAttachments` 剥离 `data:` URI 与 `RunView`/`hydrateFromState` 附件投影、TUI `/attach`、`/paste`、拖入路径识别与芯片渲染 |
 | [`tests/frontend/audit-runtime-resume.test.ts`](../../tests/frontend/audit-runtime-resume.test.ts) | 1 | resume 重建运行状态与重试队列，不注入聊天消息 |

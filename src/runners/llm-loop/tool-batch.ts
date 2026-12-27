@@ -162,13 +162,15 @@ export async function executeToolBatch(
   let progressed = false;
   let stepExecuted = 0;
   let stepSucceeded = false;
+  let sendFailed = false;
 
   const executeCall = async (call: ToolCall): Promise<Outcome> => {
-    if (context.signal.aborted) {
-      emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000) } });
+    if (context.signal.aborted || (sendFailed && ['sleep', 'org.sleep', 'org__sleep'].includes(call.name))) {
+      const reason = context.signal.aborted ? 'wake was aborted' : 'an earlier send failed in this response';
+      emit({ type: 'tool.skipped', data: { name: call.name, toolCallId: call.id, arguments: call.arguments.slice(0, 1000), reason } });
       return {
         call,
-        content: toolText({ error: 'Tool skipped: wake was aborted; no action was executed.', tool: call.name }),
+        content: toolText({ error: `Tool skipped: ${reason}. No action was executed.`, tool: call.name }),
         skipped: true,
         failed: false,
       };
@@ -261,6 +263,7 @@ export async function executeToolBatch(
     if (!repeated) progressed = true;
     let note = '';
     if (outcome.failed) {
+      if (['send', 'org.send', 'org__send'].includes(outcome.call.name)) sendFailed = true;
       const streak = (state.toolErrorStreak.get(outcome.call.name) ?? 0) + 1;
       state.toolErrorStreak.set(outcome.call.name, streak);
       if (!repeated && streak >= 2) {

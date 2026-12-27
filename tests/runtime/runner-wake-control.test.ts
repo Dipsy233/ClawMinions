@@ -186,11 +186,12 @@ test('Anthropic thinking continues private prose without assistant prefill or pe
   assert.equal(bodies[1]?.thinking.type, 'enabled');
   assert.deepEqual(bodies[1]?.messages.map(m => m.role), ['user', 'assistant', 'user']);
   assert.match(JSON.stringify(bodies[1]?.messages.at(-1)), /Live teammates: updated/);
+  assert.match(JSON.stringify(bodies[1]?.messages.at(-1)), /Your last text was not sent\. Use sleep if done\./);
   assert.equal(result.history?.filter(m => m.role === 'user').length, 1);
   assert.doesNotMatch(JSON.stringify(result.history), /Runtime status/);
 });
 
-test('prose stays private and requests a second model response until explicit sleep', async () => {
+test('private text allows explicit sleep without synthesizing a tool result', async () => {
   const { context, invoked } = fixture();
   let calls = 0;
   const adapter: ModelAdapter = {
@@ -208,14 +209,52 @@ test('prose stays private and requests a second model response until explicit sl
   assert.equal(result.sleepRequested, true);
 });
 
-test('prose and empty responses hit the default stall limit without normal sleep', async () => {
+test('a wire-only reminder survives incoming mail and rearms after an explicit rewrite', async () => {
   const { context, invoked } = fixture();
-  let calls = 0;
-  const result = await new LlmRunner({ complete: async () => {
-    if (++calls > 3) throw new Error('unbounded prose loop');
-    return { usage, message: { role: 'assistant', content: calls === 2 ? null : 'Private observation' } };
+  context.capabilities.push({ name: 'send', description: 'Send mail', parameters: { type: 'object' } });
+  const deliveries: unknown[] = [];
+  const invoke = context.invoke;
+  context.invoke = async (name, args) => {
+    if (name === 'send') deliveries.push(args);
+    return invoke(name, args);
+  };
+  const inbox: RunnerContext['messages'] = [];
+  context.drainMessages = () => inbox.splice(0);
+  const checkpoints: ChatMessage[][] = [];
+  context.checkpoint = history => checkpoints.push(structuredClone(history));
+  const rewritten = { to: 'peer', content: 'Revised answer' };
+  const replies: ChatMessage[] = [
+    { role: 'assistant', content: 'Original-0027' },
+    { role: 'assistant', content: 'Sending the revision', toolCalls: [{ id: 's', name: 'send', arguments: JSON.stringify(rewritten) }] },
+    { role: 'assistant', content: 'Separate observation' },
+    { role: 'assistant', content: null, toolCalls: [sleepCall] },
+  ];
+  const requests: ChatMessage[][] = [];
+  const result = await new LlmRunner({ async complete(request) {
+    if (requests.length === 1) inbox.push({ id: 'extra', from: 'other', to: 'worker', content: 'New question', timestamp: 'now' });
+    request.beforeDispatch?.();
+    requests.push(request.messages);
+    return { usage, message: replies[requests.length - 1]! };
+  } }, { maxSteps: replies.length }).run(context);
+  assert.equal(result.sleepRequested, true);
+  assert.deepEqual(invoked, ['send', 'sleep']);
+  assert.deepEqual(deliveries, [rewritten]);
+  assert.deepEqual(requests.map(r => JSON.stringify(r).match(/Your last text was not sent\./g)?.length ?? 0), [0, 1, 0, 1]);
+  assert.equal(JSON.stringify(requests[1]).match(/Original-0027/g)?.length, 1);
+  assert.match(requests[1]!.at(-1)!.content!, /New question[\s\S]*Your last text was not sent\. Use send.*or sleep if done\.$/);
+  assert.equal(result.history?.filter(m => m.source?.id === 'extra').length, 1);
+  assert.doesNotMatch(JSON.stringify([checkpoints, result.history]), /Your last text was not sent/);
+});
+
+test('empty and reasoning-only responses do not rearm the reminder or reset the stall counter', async () => {
+  const { context, invoked } = fixture();
+  const reminders: boolean[] = [];
+  const result = await new LlmRunner({ complete: async ({ messages }) => {
+    reminders.push(JSON.stringify(messages).includes('Your last text was not sent.'));
+    if (reminders.length > 3) throw new Error('unbounded prose loop');
+    return { usage, message: { role: 'assistant', content: reminders.length === 1 ? 'Private observation' : null, reasoningContent: 'thinking' } };
   } }).run(context);
-  assert.equal(calls, 3);
+  assert.deepEqual(reminders, [false, true, false]);
   assert.equal(result.yieldReason, 'stalled');
   assert.notEqual(result.sleepRequested, true);
   assert.deepEqual(invoked, []);
@@ -235,15 +274,35 @@ test('updating the stall limit recomputes the derived tool error limit but keeps
   }
 });
 
-test('prose-only responses exhaust max steps without normal sleep', async () => {
+test('a truncated response cannot create or extend a reminder', async () => {
+  for (const first of ['Private observation', '   ']) {
+    const { context, invoked } = fixture();
+    const reminders: boolean[] = [];
+    const result = await new LlmRunner({ async complete({ messages }) {
+      reminders.push(JSON.stringify(messages).includes('Your last text was not sent.'));
+      if (reminders.length === 1) return { usage, message: { role: 'assistant', content: first } };
+      if (reminders.length === 2) throw Object.assign(new Error('truncated'), { kind: 'length' });
+      return { usage, message: { role: 'assistant', content: null, toolCalls: [sleepCall] } };
+    } }, { maxSteps: 3 }).run(context);
+    assert.deepEqual(reminders, [false, Boolean(first.trim()), false]);
+    assert.deepEqual(invoked, ['sleep']);
+    assert.equal(result.sleepRequested, true);
+  }
+});
+
+test('a second private response stalls even with the generic stall limit disabled', async () => {
   const { context, invoked } = fixture();
+  const events: RuntimeEvent[] = [];
+  context.emit = event => { events.push(event); };
   let calls = 0;
   const adapter: ModelAdapter = {
     complete: async () => { calls++; return { usage, message: { role: 'assistant', content: 'Still thinking privately.' } }; },
   };
   const result = await new LlmRunner(adapter, { maxSteps: 3, maxStalledSteps: 0 }).run(context);
-  assert.equal(calls, 3);
+  assert.equal(calls, 2);
   assert.deepEqual(invoked, []);
   assert.notEqual(result.sleepRequested, true);
-  assert.equal(result.yieldReason, 'max_steps');
+  assert.equal(result.yieldReason, 'stalled');
+  assert.equal(events.find(e => e.type === 'runner.yield')?.data?.detail, 'unresolved_text');
+  assert.deepEqual(result.history?.map(m => m.role), ['assistant', 'assistant']);
 });

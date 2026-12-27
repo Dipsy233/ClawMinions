@@ -316,8 +316,10 @@ export function parseAnthropicPayload(
   if (content === null && !toolCalls.length) {
     throw emptyResponseError(attempts, requestBytes, usage);
   }
+  if (!toolCalls.length) assertCompleted('stop_reason', payload.stop_reason, ['end_turn', 'stop_sequence', 'pause_turn'], () => usage);
   const reasoningContent = thinkingTexts.join('') || undefined;
   return {
+    ...(payload.stop_reason === 'pause_turn' ? { continuation: true } : {}),
     message: {
       role: 'assistant',
       content,

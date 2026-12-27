@@ -153,7 +153,7 @@ export function parseOpenAIResponsesPayload(
 ): ModelResponse {
   assertNoProviderError(payload, secret);
   const details = isObject(payload.incomplete_details) ? payload.incomplete_details : undefined;
-  const status = payload.status === undefined && details?.reason ? 'incomplete' : payload.status;
+  const status = details?.reason ? 'incomplete' : payload.status;
   if (status === 'incomplete') {
     const reason = typeof details?.reason === 'string' ? details.reason : 'incomplete';
     if (reason === 'max_output_tokens' || reason === 'length') {

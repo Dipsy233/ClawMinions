@@ -135,7 +135,7 @@ test('LlmRunner allows compaction during soft budget warning, applies valid byCo
         };
       }
       return {
-        message: { role: 'assistant', content: 'done' },
+        message: { role: 'assistant', content: null },
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
       };
     },
@@ -162,7 +162,7 @@ test('LlmRunner allows compaction during soft budget warning, applies valid byCo
   };
 
   const res = await runner.run(ctx);
-  assert.equal(res.text, 'done');
+  assert.equal(res.text, undefined);
   assert.equal(res.yieldReason, 'max_steps');
   assert.equal(seenRequests.filter(r => r.summaryTokens === undefined).length, 2);
   assert.ok(res.compact, 'byCount compaction must still apply during soft budget warning');

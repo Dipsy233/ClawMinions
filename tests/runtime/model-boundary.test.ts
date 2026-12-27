@@ -16,6 +16,9 @@ function context(invoke: RunnerContext['invoke']): RunnerContext {
 test('unsuccessful terminal states never dispatch a sleep call, even when its arguments are valid', async () => {
   const call = { type: 'function_call', call_id: 'c', name: 'sleep', arguments: '{}' };
   for (const [protocol, payload] of [
+    ['openai-chat', { choices: [{ finish_reason: 'tool_calls', message: { role: 'assistant', content: 'partial' } }] }],
+    ['anthropic-messages', { stop_reason: 'tool_use', content: [{ type: 'text', text: 'partial' }] }],
+    ['openai-responses', { status: 'completed', incomplete_details: { reason: 'unknown' }, output: [call] }],
     ['openai-responses', { status: 'cancelled', output: [call] }],
     ['openai-responses', { incomplete_details: { reason: 'unknown' }, output: [call] }],
     ['openai-responses', { status: 'incomplete', incomplete_details: { reason: 'unknown' }, output: [call] }],
@@ -38,6 +41,20 @@ test('unsuccessful terminal states never dispatch a sleep call, even when its ar
     assert.ok(!result.sleepRequested);
     if (protocol === 'openai-responses') assert.equal(result.usage?.totalTokens, 6);
   }
+});
+
+test('provider pause text continues without prompting for delivery or ending the wake', async () => {
+  const requests: string[] = [];
+  const adapter = new OpenAIAdapter({ m: { model: 'fixture', protocol: 'anthropic-messages' } }, {
+    fetch: async (_url, init) => {
+      requests.push(String(init?.body));
+      return Response.json({ stop_reason: 'pause_turn', content: [{ type: 'text', text: 'partial' }] });
+    },
+  });
+  const result = await new LlmRunner(adapter, { maxSteps: 2 }).run(context(async () => ({})));
+  assert.equal(result.yieldReason, 'max_steps');
+  assert.equal(requests.length, 2);
+  assert.doesNotMatch(requests[1]!, /Your last text was not sent/);
 });
 
 test('all wire codecs preserve degraded tool media and restrict reasoning replay to the explicit wake boundary', async () => {

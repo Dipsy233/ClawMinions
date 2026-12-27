@@ -479,6 +479,8 @@ export interface ModelRequest {
   onDelta?(delta: ModelStreamDelta): void;
 }
 export interface ModelResponse {
+  /** A provider pause still needs continuation. Its text cannot end a wake or become a draft. */
+  continuation?: boolean;
   message: ChatMessage;
   usage: Usage;
   /** HTTP attempts used, including retries. */

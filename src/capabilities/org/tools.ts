@@ -286,7 +286,7 @@ export function createOrgCapabilities(
       };
     }),
     tool('connect', 'connect', 'Connect two live members (or a managed member and "user") with a bidirectional mailbox link.', schema({ leftId: text, rightId: text }, ['leftId', 'rightId']), async (args, ctx) => { ctx.runtime.connect(ctx.minionId, string(args, 'leftId'), string(args, 'rightId')); return { connected: true }; }),
-    tool('send', 'send', 'Send a message with optional images to connected peers or "user".', schema({
+    tool('send', 'send', 'Deliver to explicitly chosen contacts and continue this wake.', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
       content: text,
       attachments: {
@@ -354,7 +354,7 @@ export function createOrgCapabilities(
         ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
       };
     }),
-    tool('sleep', 'sleep', 'Normally finish your current wake. This does not end the team run; you can be woken again by a later message.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
+    tool('sleep', 'sleep', 'End this wake without sending a message or declaring the task complete.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
     tool('wait', 'wait', 'Wait for members (default: direct children) to normally finish a wake ("all" or "any"). Ordinary messages do not complete a wait.', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       const hasMembers = args.members != null && !(Array.isArray(args.members) && !args.members.length);

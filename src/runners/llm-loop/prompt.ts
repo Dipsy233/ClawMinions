@@ -38,7 +38,7 @@ export function buildSystemPrompt(
     : '';
 
   const protocol: string[] = [
-    'Runtime: Ordinary assistant text is private to your history: it neither sends a message nor completes a wake. Batch independent tool calls; never poll.',
+    'Ordinary assistant text is private to your history. Batch independent tool calls. Never poll.',
   ];
 
   if (canDelegate) {
@@ -59,9 +59,9 @@ export function buildSystemPrompt(
   if (has('wait')) {
     protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
   }
-  if (has('sleep')) {
-    protocol.push('Use sleep to end the current wake normally when finished or waiting for future work.');
-  }
+  if (hasSend) protocol.push('Only send delivers a message. Choose the recipient explicitly. Sending a message does not end your wake.');
+  if (has('sleep')) protocol.push('Use sleep to end this wake until new mail arrives.');
+  if (hasSend && has('sleep')) protocol.push('You can call send then sleep in one response.');
 
   if (hasWorkspace) {
     const shellHint = has('shell')
@@ -73,10 +73,7 @@ export function buildSystemPrompt(
   }
 
   if (hasUserContact && hasSend) {
-    protocol.push('User contact: "user" is in your contacts. Use send({ to: "user", content }) to ask questions, share updates, or reply to the user. Sending does not end your wake.');
-  }
-  if (hasSend) {
-    protocol.push('Messaging: Coordinate with connected peers via send. Sending a message does not end your wake.');
+    protocol.push('User contact: Use send({ to: "user", content }) to ask questions, share updates, or reply to the user.');
   }
 
   if (has('snapshot')) {
