@@ -1,10 +1,6 @@
 import type { AcceptanceGate, ChatMessage, RunnerContext } from '../../core/types/index.js';
 import { asciiCompare } from './wire.js';
 
-export function isCoordinationView(minion: RunnerContext['minion']): boolean {
-  return !minion.parentId && minion.metadata?.toolView === 'coordination';
-}
-
 export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | undefined {
   if (!gate) return undefined;
   const parts: string[] = [];
@@ -24,7 +20,6 @@ export function buildSystemPrompt(
   context: Pick<RunnerContext, 'minion' | 'managerName' | 'workspace' | 'capabilities' | 'availableModels' | 'modelHints' | 'deferredBundles' | 'delegableBundles' | 'availableSkills' | 'acceptanceGate' | 'agentsInstructions'>,
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
-  const leader = isCoordinationView(context.minion);
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('spawn') || has('spawn_team') || has('configure');
   const builtinSleep = context.capabilities.some(c => c.builtinSleep);
@@ -60,7 +55,7 @@ export function buildSystemPrompt(
     if (builtinSleep && builtinSend) mechanisms.push('Every member already has sleep and send. Omit them from grants.');
     else if (builtinSleep || builtinSend) mechanisms.push(`Every member already has ${builtinSleep ? 'sleep' : 'send'}. Omit it from grants.`);
     const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
-    const userShareHint = hasUserContact && canGrant('send') && shareVia.length
+    const userShareHint = hasUserContact && (builtinSend || canGrant('send')) && shareVia.length
       ? ` You can share "user" via ${shareVia.join(' or ')}${builtinSend ? '' : ', with send for direct messaging'}.` : '';
     const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Only grants you hold with delegable:true can be passed on.${userShareHint}${stepBackHint}`);
@@ -109,11 +104,11 @@ export function buildSystemPrompt(
   if (canDelegate) {
     const meta: string[] = [];
     const delegable = context.minion.capabilities
-      .filter(g => g.delegable && !(builtinSleep && g.name === 'sleep') && !(builtinSend && g.name === 'send') && (leader || g.deferred !== true))
+      .filter(g => g.delegable && !(builtinSleep && g.name === 'sleep') && !(builtinSend && g.name === 'send') && g.deferred !== true)
       .map(g => g.name)
       .sort(asciiCompare);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);
-    if (leader && context.delegableBundles?.length) {
+    if (context.delegableBundles?.length) {
       meta.push(`Delegable bundles: ${context.delegableBundles.map(name => 'bundle:' + name).join(', ')}`);
     }
     if (context.availableModels?.length) {
@@ -130,17 +125,17 @@ export function buildSystemPrompt(
     const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
     const actions: string[] = [];
     if (has('activate_tools')) actions.push('call activate_tools to load when needed');
-    if (context.deferredBundles.some(b => b.tools.every(canGrant))) {
+    if (!context.delegableBundles && context.deferredBundles.some(b => b.tools.every(canGrant))) {
       actions.push('delegate "bundle:<name>" only if all tools in the bundle are delegable');
     }
     sections.push(`Deferred capability bundles${actions.length ? ` (${actions.join('; ')})` : ''}: ${list}`);
   }
 
-  if (context.availableSkills?.length && (has('skill') || (leader && canGrant('skill')))) {
+  if (context.availableSkills?.length && has('skill')) {
     const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
-    const action = !has('skill') ? 'delegate skill to members'
-      : canGrant('skill') ? 'call skill(name) to read full instructions, or delegate skill to members'
-        : 'call skill(name) to read full instructions when relevant';
+    const action = canGrant('skill')
+      ? 'call skill(name) to read full instructions, or delegate skill to members'
+      : 'call skill(name) to read full instructions when relevant';
     sections.push(`Available skills (${action}): ${list}`);
   }
 

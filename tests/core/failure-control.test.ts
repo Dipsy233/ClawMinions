@@ -39,7 +39,13 @@ for (const outcome of ['throw', 'error', 'stop', 'stopMinion']) {
     runtime = new Runtime(options);
     const root = await runtime.start(spec('root'));
     const first = await runtime.run();
-    assert.equal(first.status, 'stopped');
+    // Pausing a single member drains the scheduler without stopping the whole run.
+    assert.equal(first.status, outcome === 'stopMinion' ? 'completed' : 'stopped');
+    if (outcome === 'stopMinion') {
+      assert.deepEqual(saved.pausedMinions, [root.id]);
+      assert.ok(events.some(e => e.type === 'minion.stopped' && e.minionId === root.id));
+      assert.ok(!events.some(e => e.type === 'runtime.deadlock'));
+    }
     assert.deepEqual(runtime.get(root.id).history.map(m => m.content), ['start']);
     assert.deepEqual((saved.mailboxes as Record<string, Message[]> | undefined)?.[root.id]?.map(m => m.content), ['drained', 'later']);
     assert.ok(!events.some(event => event.type === 'minion.sleep' || event.type === 'mailbox.dead_letter'));

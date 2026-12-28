@@ -291,13 +291,19 @@ export function createOrgCapabilities(
     tool('send', 'send', 'Deliver to explicitly chosen contacts and continue this wake.', schema({
       to: { anyOf: [text, { type: 'array', items: text }], description: 'Connected peer ID/name, array of recipients, or "user".' },
       content: text,
+      useDraft: { type: 'boolean', description: 'Set true instead of content to forward your preceding tool-free text once.' },
       attachments: {
         type: 'array',
         items: text,
         description: 'Optional relative workspace image paths or attachment://<sha256>.<ext> URIs to attach by reference.',
       },
-    }, ['to', 'content']), async (args, ctx) => {
-      const content = string(args, 'content');
+    }, ['to']), async (args, ctx) => {
+      const useDraft = args.useDraft === true;
+      if (args.useDraft !== undefined && (!useDraft || args.content !== undefined)) {
+        throw new Error('Provide exactly one of content or useDraft=true.');
+      }
+      const content = useDraft ? ctx.draft : string(args, 'content');
+      if (content === undefined) throw new Error('No draft available. Provide content.');
       const targets: string[] = [];
       const addTarget = (raw: unknown, label: string): void => {
         if (raw === undefined || raw === null) return;
@@ -341,7 +347,8 @@ export function createOrgCapabilities(
           resolvedAttachments = refs;
         }
       }
-      const sendOptions = resolvedAttachments?.length ? { attachments: resolvedAttachments } : undefined;
+      const sendOptions = useDraft ? { preserveContent: true, attachments: resolvedAttachments }
+        : resolvedAttachments?.length ? { attachments: resolvedAttachments } : undefined;
       const statuses = ctx.runtime.sendMany(ctx.minionId, targets, content, undefined, sendOptions);
       if (targets.length === 1) {
         return {

@@ -12,16 +12,14 @@ const READ_ONLY_CAPS = new Set([
 ]);
 
 const SEND_CAPS = new Set(['send', 'org.send', 'org__send']);
-const LEADER_TOOLS = new Set(['members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'sleep']);
 
-/** Apply the same view to wire schemas and live grants at dispatch, including after configure. */
-function visibleTools(tools: RunnerContext['capabilities'], leader: boolean) {
-  return leader ? tools.filter(t => LEADER_TOOLS.has(t.name)) : tools;
+/** A host can supply its own send tool without opting in to draft forwarding. */
+export function acceptsDraft(tool: RunnerContext['capabilities'][number]): boolean {
+  return Object.hasOwn(tool.parameters.properties ?? {}, 'useDraft');
 }
 
 /** Offer the compound call only on a wire copy. The registry's two grants stay independent. */
-export function modelTools(grants: RunnerContext['capabilities'], leader = false): RunnerContext['capabilities'] {
-  const tools = visibleTools(grants, leader);
+export function modelTools(tools: RunnerContext['capabilities']): RunnerContext['capabilities'] {
   if (!tools.some(t => t.name === 'sleep')) return tools;
   return tools.map(t => t.name !== 'send' ? t : {
     ...t, description: 'Deliver to explicitly chosen contacts. Continue this wake by default.',
@@ -33,12 +31,12 @@ export function modelTools(grants: RunnerContext['capabilities'], leader = false
 }
 
 /** One model call and one tool result. Both actions still require the caller's live grants. */
-async function invokeSend(context: RunnerContext, name: string, args: JsonObject, sendFailed: boolean): Promise<unknown> {
+async function invokeSend(context: RunnerContext, name: string, args: JsonObject, sendFailed: boolean, draft?: string): Promise<unknown> {
   const { sleep, ...message } = args;
   if (sleep !== undefined && typeof sleep !== 'boolean') throw new Error('send.sleep must be a boolean');
   const canSleep = () => context.capabilities.some(c => c.name === 'sleep');
   if (sleep && !canSleep()) throw new Error('send.sleep requires the active sleep capability');
-  const delivery = await context.invoke(name, message) as JsonObject;
+  const delivery = await context.invoke(name, message, draft === undefined ? undefined : { draft }) as JsonObject;
   if (!sleep || context.signal.aborted) return delivery;
   if (delivery?.queued !== true) throw new Error('Delivery was not confirmed. Sleep was skipped.');
   // Never turn a committed delivery into a failed send if stopping is blocked.
@@ -199,7 +197,7 @@ export async function executeToolBatch(
   emit: (event: RuntimeEvent) => void,
   state: ToolBatchState,
   maxReadConcurrency: number,
-  leader = false,
+  draft?: string,
 ): Promise<ToolBatchSummary> {
   type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string; structured?: CapabilityContentResult };
   let progressed = false;
@@ -221,17 +219,25 @@ export async function executeToolBatch(
     const toolStarted = performance.now();
     const argPreview = call.arguments.slice(0, 1200);
     try {
-      const tools = visibleTools(context.capabilities, leader);
-      if (!tools.some(capability => capability.name === call.name)) {
-        const deferred = !leader && context.deferredBundles?.find(bundle => bundle.tools.includes(call.name));
+      let jsonRepaired = false;
+      const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
+      // Consume before grant and argument checks. Even a rejected attempt spends the draft.
+      const isSend = SEND_CAPS.has(call.name);
+      const forwarded = isSend && parsedArgs.useDraft === true ? draft : undefined;
+      if (forwarded !== undefined) draft = undefined;
+      const tools = context.capabilities;
+      const tool = tools.find(capability => capability.name === call.name);
+      if (!tool) {
+        const deferred = context.deferredBundles?.find(bundle => bundle.tools.includes(call.name));
         if (deferred) {
           throw new Error(`Tool "${call.name}" is in deferred bundle "${deferred.bundle}" and is not active yet. Call activate_tools with bundle "${deferred.bundle}" before using it.`);
         }
         const available = tools.map(c => c.name).join(', ');
-        throw new Error(`Tool "${call.name}" is not ${leader ? 'active' : 'granted'}. Available tools: ${available || '(none)'}.`);
+        throw new Error(`Tool "${call.name}" is not granted. Available tools: ${available || '(none)'}.`);
       }
-      let jsonRepaired = false;
-      const parsedArgs = argumentsObject(call, () => { jsonRepaired = true; });
+      if (isSend && parsedArgs.useDraft === true && !acceptsDraft(tool)) {
+        throw new Error('This send tool does not support useDraft. Provide content.');
+      }
       let target: string | undefined;
       for (const key of ['path', 'command', 'targetId', 'member', 'to', 'toId', 'pattern', 'name', 'snapshotId'] as const) {
         const val = parsedArgs[key];
@@ -256,8 +262,8 @@ export async function executeToolBatch(
           ...(target ? { target } : {}),
         },
       });
-      const value = SEND_CAPS.has(call.name) && parsedArgs.sleep !== undefined
-        ? await invokeSend(context, call.name, parsedArgs, sendFailed)
+      const value = isSend
+        ? await invokeSend(context, call.name, parsedArgs, sendFailed, forwarded)
         : await context.invoke(call.name, parsedArgs);
       const structured = isCapabilityContentResult(value) ? value : undefined;
       const content = structured ? structured.content : toolText(value);

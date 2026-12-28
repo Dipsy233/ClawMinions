@@ -230,7 +230,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     this.sendMany(fromId, [toId], content, metadata, options);
   }
 
-  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): Record<string, string> {
+  sendMany(fromRef: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[]; preserveContent?: boolean }): Record<string, string> {
     const sender = this.authorize(fromRef, 'send');
     const fromId = sender.minion.id;
     if (!Array.isArray(toIds) || toIds.length === 0) throw new Error('At least one recipient is required');
@@ -251,13 +251,13 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
 
     // Name and ID may denote the same peer. Deliver once; report actual queue state by input reference.
     for (const recipient of new Set(resolvedTargets.values())) {
-      this.sendOne(sender, recipient, content, metadata, options?.attachments);
+      this.sendOne(sender, recipient, content, metadata, options?.attachments, options?.preserveContent);
     }
     this.changed();
     return Object.fromEntries([...resolvedTargets].map(([ref, target]) => [ref, target?.minion.status ?? USER_CONTACT_ID]));
   }
 
-  private sendOne(sender: Actor, recipient: Actor | undefined, content: string, metadata?: JsonObject, refs?: AttachmentRef[]): void {
+  private sendOne(sender: Actor, recipient: Actor | undefined, content: string, metadata?: JsonObject, refs?: AttachmentRef[], preserveContent?: boolean): void {
     if (!recipient) {
       const attachments = refs?.length ? structuredClone(refs) : undefined;
       const messageId = `message-${this.nextMessage++}`;
@@ -298,7 +298,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
 
     const resolvedTo = recipient.minion.id;
-    const touched = this.formatIncrementalTouched(sender.minion.id, resolvedTo);
+    const touched = preserveContent ? undefined : this.formatIncrementalTouched(sender.minion.id, resolvedTo);
     let delivered = content;
     if (touched) {
       const fromHandle = this.handleOf(sender.minion.id);
@@ -519,7 +519,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       if (trimmedInput) {
         this.enqueue('user', id, trimmedInput, undefined, continueAttachments);
       } else if (recipients || !hasPending) {
-        this.enqueue('system', id, 'Resumed from previous checkpoint. Continue from where the run stopped and reply to "user" via send when ready.');
+        this.enqueue('system', id, 'Resumed from previous checkpoint. Continue from where the run stopped.');
       }
     }
     if (overrides.onlyTarget === true && recipients) {
@@ -677,10 +677,12 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
           || actor.suspended || actor.suspendedWait || isWaitingOnPeers(actor) || hasPausedWake(actor)
         ),
       );
-      if (!unresolved && this.userMessages.length > 0) {
-        // Keep the CLI output preview without crediting a sender with team completion.
+      if (!unresolved) {
+        // The scheduler has drained. User messages are optional output, never a completion signal.
         this.phase = 'completed';
-        this.emit({ type: 'runtime.complete', data: { output: this.output, messageCount: this.userMessages.length } });
+        this.emit({ type: 'runtime.complete', data: {
+          ...(this.output !== undefined ? { output: this.output } : {}), messageCount: this.userMessages.length,
+        } });
         this.changed();
         break;
       }
@@ -695,11 +697,8 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         break;
       }
       this.deadlockWakeups++;
-      this.emitStall(unresolved ? 'unresolved' : 'no_delivery', { wakeup: this.deadlockWakeups });
-      const recoveryMessage = unresolved
-        ? `Some minions remain unresolved while no wake is schedulable.${this.roster()}\nCoordinate/reconfigure, retry, or retire blocked members. Reply to "user" only after the remaining work is settled.`
-        : `All minions are idle and no message was sent to "user" (plain assistant text is visible in the transcript but does not count as explicit delivery).${this.roster()}\nCoordinate/reconfigure members, or message "user" via send({ to: "user", content }).`;
-      this.enqueue('system', this.root, recoveryMessage);
+      this.emitStall('unresolved', { wakeup: this.deadlockWakeups });
+      this.enqueue('system', this.root, `Some minions remain unresolved while no wake is schedulable.${this.roster()}\nCoordinate/reconfigure, retry, or retire blocked members.`);
       this.changed();
     }
     await Promise.all([...this.active.values(), ...[...this.actors.values()].flatMap(actor => actor.compactDone ? [actor.compactDone] : [])]);

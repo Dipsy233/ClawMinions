@@ -173,7 +173,7 @@ export interface RunnerContext {
   capabilities: CapabilityDefinition[];
   workspace: string;
   signal: AbortSignal;
-  invoke(name: string, args: JsonObject): Promise<unknown>;
+  invoke(name: string, args: JsonObject, options?: { draft: string }): Promise<unknown>;
   emit(event: RuntimeEvent): void;
   /** Reason to stop starting new model requests in this wake (e.g. token budget), else undefined. */
   yieldRequested?(): string | undefined;
@@ -266,7 +266,7 @@ export interface Runner {
   run(context: RunnerContext): Promise<RunnerResult>;
   compact?(context: CompactRunContext): Promise<CompactRunResult>;
 }
-export type RuntimeStallReason = 'wait_cycle' | 'no_delivery' | 'unresolved' | 'stalled';
+export type RuntimeStallReason = 'wait_cycle' | 'unresolved' | 'stalled';
 export interface RuntimeEvent {
   type: string;
   timestamp?: string;
@@ -288,7 +288,7 @@ export interface RuntimeLimits {
   maxTurns?: number;
   /** KV-weighted token budget cap; 0 (default) means unlimited. */
   maxTokens?: number;
-  /** Extra root recovery wakeups when all minions go idle without completing (default 1; 0 disables). */
+  /** Extra root recovery wakeups for blocked work with no schedulable actor (default 1; 0 disables). */
   maxDeadlockWakeups?: number;
   /** One-time wrap-up notice threshold in tokens; 0 disables. Defaults to 80% of maxTokens when maxTokens > 0, else 0. */
   warnTokens?: number;
@@ -336,7 +336,7 @@ export interface RuntimePort {
   connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
   /** Post-enqueue statuses keyed by caller-provided recipient references. Legacy ports may omit the result. */
-  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): Record<string, string> | void;
+  sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[]; preserveContent?: boolean }): Record<string, string> | void;
   wait(actorId: string, minionIds?: string[], mode?: WaitMode): { waiting: boolean; pending: string[]; settled?: Array<{ id: string; name: string; status: string }> };
   /** Mark the caller's current wake as a normal completion. */
   sleep(actorId: string): { sleeping: true; wakeId: number };
@@ -352,6 +352,8 @@ export interface RuntimePort {
 }
 export interface CapabilityContext {
   minionId: string;
+  /** One-shot text supplied by the runner outside model-controlled arguments. */
+  draft?: string;
   workspace: string;
   signal: AbortSignal;
   runtime: RuntimePort;

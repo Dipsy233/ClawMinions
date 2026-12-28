@@ -184,12 +184,13 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       ...(actor.systemGate !== undefined ? { initialAcceptanceGate: actor.systemGate } : {}),
       ...(id === rt.root && rt.options.workspaceOverview ? { workspaceOverview: rt.options.workspaceOverview } : {}),
       ...(rt.options.agentsInstructions ? { agentsInstructions: rt.options.agentsInstructions } : {}),
-      invoke: async (name: string, args: JsonObject): Promise<unknown> => {
+      invoke: async (name: string, args: JsonObject, options?: { draft: string }): Promise<unknown> => {
         assertActive();
         if (name !== 'org.ask_user' || rt.phase !== 'waiting') rt.assertRunning();
         const capability = rt.registry.require(rt.liveActor(id).minion.capabilities, name);
         return capability.execute(args, {
           minionId: id,
+          draft: options?.draft,
           workspace: rt.options.workspace,
           signal: controller.signal,
           runtime,

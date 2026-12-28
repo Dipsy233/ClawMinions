@@ -6,12 +6,12 @@
 
 ## 1. 核心理念与架构原语
 
-ClawMinions 是一个**动态多智能体协作 Harness**：不预设 `PM / Coder / QA` 固定流水线，也不做“凡事回传主代理”的星型子代理（Hub-and-Spoke）。任务从单一入口 `orchestrator` 启动，由模型根据任务复杂度自主决策——简单任务直出，复杂任务通过 `spawn` / `spawn_team` 动态拉起自治团队并可用 `stepBack: true` 在建队后让出执行（不结算 `sleep`），成员之间点对点协同并通过 `"user"` 联系端点直接向用户回复交付。
+ClawMinions 是一个**动态多智能体协作 Harness**。任务从单一入口 `orchestrator` 启动，默认提示词引导领队组建或复用团队。模型决定分工、联系人和谁向用户交付。领队可以使用全部已授权且已激活的工具，并可在 `spawn` / `spawn_team` 后用 `stepBack: true` 让出执行。成员通过邮箱点对点协作。
 
 四大最小原语：
 1. **统一成员模型**：所有节点使用同一种 `Minion` 数据结构与调度器，无内置特权类。
 2. **能力平权与可转授（Capability-as-Delegation）**：执行工具与组织工具同经 `CapabilityRegistry` 鉴权；节点只能向下转授自己持有且 `delegable: true` 的能力（包括 `spawn_team` 与 `deferred` 能力包）。`"user"` 联系权单独授权，只有已连通者才能转授。
-3. **默认休眠与异步邮箱（Sleep-by-Default）**：空闲与等待不耗 Token；普通来信不解除等待，显式重试可无信唤醒。`send` 只投递，显式 `sleep()` 才正常结束当前 wake；普通模型回复既非通信也非完成，同成员绝不重入，不同成员可并发，`maxConcurrent` 按配置限制 wake 或模型请求数。
+3. **默认休眠与异步邮箱（Sleep-by-Default）**。空闲与等待不耗 Token。普通来信不解除等待，显式重试可无信唤醒。`send` 默认只投递，`sleep()` 或成功投递后的 `send({ ..., sleep:true })` 正常结束当前 wake。自然回复留在成员历史，须显式发送。用户收件与调度结束相互独立。同成员绝不重入，不同成员可并发，`maxConcurrent` 按配置限制 wake 或模型请求数。
 4. **共享工作区与透明账本（Artifact-First）**：成员直读/直写共享工作区（配合 `writablePaths` 写边界与 `WorkspaceTracker` CAS 防踩踏），成员间传路径/行号引用而非复抄大段文本；运行时在 `.clawminions/runs/<runId>/` 落盘事件与账本（`resume`/追问复用同一运行目录）。
 
 ---

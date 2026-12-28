@@ -147,27 +147,36 @@ test('mail during active turn queues without self reentry; other minions run con
   assert.ok(seen.includes('queued-during'));
 });
 
-test('idle sleeps without model polling; bounded deadlock wake then stop', async () => {
-  let calls = 0;
-  const runtime = new Runtime({ ...opts({ run: async () => { calls++; return {}; } }), limits: { maxDeadlockWakeups: 1, maxTurns: 10 } });
-  await runtime.start(spec());
-  const result = await runtime.run();
-  assert.equal(result.status, 'stopped');
-  assert.match(result.reason ?? '', /deadlock|idle|quiescen/i);
-  assert.equal(calls, 2);
-});
-
-test('deadlock diagnostics distinguish missing delivery from stalled recovery', async () => {
+test('normal sleep drains the scheduler without user mail or a recovery wake', async () => {
   const events: RuntimeEvent[] = [];
   const runtime = new Runtime({
     ...opts({ run: async () => ({}) }),
+    telemetry: { emit: event => events.push(event) },
+  });
+  await runtime.start(spec());
+  const result = await runtime.run();
+  assert.equal(result.status, 'completed');
+  assert.equal(result.output, undefined);
+  assert.equal(result.turns, 1);
+  assert.deepEqual(runtime.getUserMessages(), []);
+  assert.deepEqual(events.filter(e => e.type === 'runtime.complete').map(e => e.data), [{ messageCount: 0 }]);
+  assert.ok(!events.some(e => e.type === 'runtime.deadlock' || e.type === 'user.message'));
+});
+
+test('a runner paused at its step limit still gets bounded recovery for unresolved work', async () => {
+  const events: RuntimeEvent[] = [];
+  const runtime = new Runtime({
+    workspace: '.', capabilities,
+    runner: { run: async () => ({ yieldReason: 'max_steps' }) },
     telemetry: { emit: event => events.push(event) },
     limits: { maxDeadlockWakeups: 1, maxTurns: 10 },
   });
   await runtime.start(spec());
   const result = await runtime.run();
   const diagnostics = events.filter(event => event.type === 'runtime.deadlock');
-  assert.deepEqual(diagnostics.map(event => event.data?.reason), ['no_delivery', 'stalled']);
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.turns, 2);
+  assert.deepEqual(diagnostics.map(event => event.data?.reason), ['unresolved', 'stalled']);
   assert.equal(diagnostics[0]?.data?.wakeup, 1);
   assert.equal(diagnostics[1]?.data?.maxWakeups, 1);
   assert.match(result.reason ?? '', /^stalled .*deadlock wakeup/);

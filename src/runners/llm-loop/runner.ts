@@ -6,12 +6,12 @@ import type {
   AttachmentRef, AttachmentResolver, ChatContentPart, ChatMessage, CompactRunContext, CompactRunResult, ModelAdapter,
   Runner, RunnerContext, RunnerErrorKind, RunnerResult, RuntimeEvent, Usage,
 } from '../../core/types/index.js';
-import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate, isCoordinationView } from './prompt.js';
+import { attachStepContext, buildStepContext, buildSystemPrompt, formatAcceptanceGate } from './prompt.js';
 import {
   WIRE_FOLD_THRESHOLD_CHARS, compactWireHistory, copyMessage, messageWireChars, shortCacheKey,
 } from './wire.js';
 import {
-  addRunnerUsage, classifyModelError, executeToolBatch, modelTools, stripDanglingToolCalls,
+  acceptsDraft, addRunnerUsage, classifyModelError, executeToolBatch, modelTools, stripDanglingToolCalls,
 } from './tool-batch.js';
 
 export interface LlmRunnerOptions {
@@ -27,6 +27,10 @@ export interface LlmRunnerOptions {
   maxReadConcurrency?: number;
   /** Optional attachment resolver for hydrating `image_ref` parts on the wire (defaults to `createAttachmentStore(context.workspace)`). */
   attachments?: AttachmentResolver;
+}
+
+function canRead(capabilities: RunnerContext['capabilities']): boolean {
+  return capabilities.some(c => c.name === 'read');
 }
 
 export function formatMessageAttachments(attachments?: readonly AttachmentRef[], suggestRead = true): string {
@@ -82,11 +86,12 @@ async function hydrateWireMessages(
 }
 
 function privateTextReminder(capabilities: RunnerContext['capabilities']): string {
-  const canSend = capabilities.some(c => c.name === 'send');
+  const send = capabilities.find(c => c.name === 'send');
   const canSleep = capabilities.some(c => c.name === 'sleep');
   const notice = 'Your last text was not sent.';
-  if (!canSend) return canSleep ? `${notice} Use sleep if done.` : notice;
-  return `${notice} Use send with a recipient and content to share it${canSleep ? ', or sleep if done' : ''}.`;
+  if (!send) return canSleep ? `${notice} Use sleep if done.` : notice;
+  const body = acceptsDraft(send) ? 'useDraft=true to forward it unchanged' : 'content';
+  return `${notice} Use send with to and ${body}${canSleep ? ', or sleep if done' : ''}.`;
 }
 
 /** One wake = a tool loop; the runtime, not this runner, owns actor histories. */
@@ -149,7 +154,7 @@ export class LlmRunner implements Runner {
     const ctxWin = this.adapter.contextWindowTokens?.(model);
     const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
     const start = currentCompact?.end ?? 0;
-    const suggestRead = !isCoordinationView(context.minion);
+    const suggestRead = canRead(context.capabilities);
     const prefix = currentCompact ? compactPrefix(history, currentCompact, suggestRead) : [];
     const currentWire = [...prefix, ...compactWireHistory(history.slice(start), foldThreshold)];
     const before = messageTokens(currentWire);
@@ -195,7 +200,6 @@ export class LlmRunner implements Runner {
     const history = context.history.map(copyMessage);
     // The runtime exposes detached views of the full member history. Never re-clone it for each streamed event.
     let minion = context.minion;
-    const leader = isCoordinationView(minion);
     const savedCompact = minion.compact;
     let compact = restoreCompact(history, savedCompact);
     const { enabled, thresholdPercent, maxRequests } = this.compactConfig;
@@ -206,7 +210,7 @@ export class LlmRunner implements Runner {
         if (history[i]!.role === 'assistant') requests++;
       }
     }
-    let prefix = compact ? compactPrefix(history, compact, !leader) : [];
+    let prefix = compact ? compactPrefix(history, compact, canRead(context.capabilities)) : [];
     const compactResult = () => compact ?? (savedCompact ? null : undefined);
     const usage: Usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
     let text: string | undefined;
@@ -234,10 +238,11 @@ export class LlmRunner implements Runner {
     };
     const appendMessages = (incoming: typeof context.messages): void => {
       for (const message of incoming) {
+        const attachments = message.attachments?.length ? formatMessageAttachments(message.attachments, canRead(context.capabilities)) : '';
         history.push({
           role: 'user',
           source: { id: message.id, from: message.from },
-          content: `[From: ${senderLabel(message.from)}]\n${message.content}${formatMessageAttachments(message.attachments, !leader)}`,
+          content: `[From: ${senderLabel(message.from)}]\n${message.content}${attachments}`,
         });
       }
     };
@@ -273,7 +278,7 @@ export class LlmRunner implements Runner {
     let lastTeamKey = '';
     let lastCapacity: string | undefined;
     let stalled = 0;
-    let recovery: 'pending' | 'used' | undefined;
+    let recovery: { content: string } | 'used' | undefined;
     let consecutiveErrorSteps = 0;
     let consecutiveTruncations = 0;
     let forceAggressiveFold = false;
@@ -305,21 +310,22 @@ export class LlmRunner implements Runner {
       const model = minion.model;
       // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
       // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
-      const capabilities = modelTools(context.capabilities, leader);
+      const capabilities = modelTools(context.capabilities);
       const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
       const hasDelivery = minion.contacts?.includes('user') && capabilities.some(c => c.name === 'send');
       const system = buildSystemPrompt({
         minion, capabilities, acceptanceGate: pinnedGate, workspace: context.workspace, managerName: context.managerName,
         availableModels: context.availableModels, modelHints: context.modelHints,
-        ...(leader ? { delegableBundles: context.delegableBundles } : { deferredBundles: context.deferredBundles }),
+        deferredBundles: context.deferredBundles, delegableBundles: context.delegableBundles,
         availableSkills: context.availableSkills, agentsInstructions: context.agentsInstructions,
       });
       const isCoordinator = capabilities.some(c =>
         c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
         || c.name === 'configure' || c.name === 'org.configure',
       );
-      const reminder = recovery === 'pending' ? privateTextReminder(capabilities) : undefined;
+      const draft = typeof recovery === 'object' ? recovery.content : undefined;
+      const reminder = draft !== undefined ? privateTextReminder(capabilities) : undefined;
       // A projected status counts as delivered only after a successful business request.
       const readStatus = () => {
         const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) ?? '' : lastGateLine;
@@ -369,7 +375,7 @@ export class LlmRunner implements Runner {
           let after = before;
           let applied = false;
           if (candidate) {
-            const candidatePrefix = compactPrefix(history, candidate, !leader);
+            const candidatePrefix = compactPrefix(history, candidate, canRead(capabilities));
             after = retained + messageTokens(candidatePrefix);
             const advanced = plan.end > (compact?.end ?? 0);
             if (after < before || ((byCount || manualCompact) && advanced && candidate.summary.trim().length > 0)) {
@@ -427,7 +433,7 @@ export class LlmRunner implements Runner {
         if (hydrate) updateTail();
         else renderTail();
         // Compaction and queue refreshes do not spend the single recovery request.
-        if (recovery === 'pending') recovery = 'used';
+        if (draft !== undefined) recovery = 'used';
         response = await this.adapter.complete({
           model,
           messages, capabilities, signal: context.signal, cacheKey,
@@ -523,7 +529,7 @@ export class LlmRunner implements Runner {
         emit({ type: 'model.message', data: { requestId, content: assistant.content } });
       }
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
-        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency, leader,
+        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency, draft,
       );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());
@@ -541,7 +547,7 @@ export class LlmRunner implements Runner {
           emit({ type: 'runner.yield', data: { reason: 'stalled', detail: 'unresolved_text', steps: step } });
           return result(undefined, 'stalled');
         }
-        recovery = 'pending';
+        recovery = { content: assistant.content };
       }
       if (this.maxStalledSteps > 0 && stalled >= this.maxStalledSteps) {
         emit({ type: 'runner.yield', data: { reason: 'stalled', steps: step } });

@@ -49,7 +49,7 @@
 | `maxTurns` | `0` | `> 0` 时限制总 wake 次数 |
 | `maxTokens` | `0` | `> 0` 时全局 KV 加权预算上限（软边界：做完当前步骤后停止） |
 | `warnTokens` | `0`（设 `maxTokens` 时默认 `80%`） | 首次达到时发 `budget.warning`；仍在运行且未耗尽时向活跃或等待中的成员投递预算提醒，不唤醒空闲或暂停成员 |
-| `maxDeadlockWakeups` | `1` | 无可调度工作但尚未自然收敛时，尝试向 `root` 投递恢复提示的次数 |
+| `maxDeadlockWakeups` | `1` | 存在未决工作且无人可调度时，尝试向 `root` 投递恢复提示的次数 |
 
 - **KV 加权**：预算将云端命中 `cachedInputTokens` 按 `0.2x` 折算，未缓存输入与输出按 `1.0x`；账本 `usage.totalTokens` 保持原始精确值。
 - **Handle-First AI 标识与活成员唯一约束**：内部主键（账本、`state.json`、`RunView`）保持不可变 `minion-N`；面向模型的提示词、收件箱消息头（`[From: <handle>]`）、`[Runtime status]` 队友列表、`wait` 结算、`[Files touched by <handle>]` 与 CAS 冲突统一使用唯一句柄 `<handle>`（活成员名在 `spawn`/`spawn_team`/`configure` 强制唯一，禁止 `"user"`/`"system"` 及 `minion-` 加纯数字的内部 ID 格式（大小写不敏感），普通名称在 `retired` 后释放；输入侧向下兼容 `minion-N` 与旧参数名）。
@@ -58,8 +58,8 @@
   - `transient_infra`（`rate_limit`/`timeout`/`stream_idle`/`connection`/`upstream`）：裁剪原始 HTTP/堆栈噪声，按失败成员和 wake 通知，不跨成员合并同模型的故障。
   - `task_blocked`（`stalled`/`error_loop`/`context_length`/4xx）：定向精简上报直属 manager 并附 `Files touched`。`rosterText` 与 `members` 不向无关成员泄露其他暂停成员的原始 `lastError`。
 - **失败与回退**：Runner 返回 `error` 或非根成员 `yieldReason: 'stalled' | 'error_loop'` 时提交部分历史、置 `failed` 并按上述三层分流处理（`root` 失败停止运行）。Runner 抛错或返回 `error` 时，只有已写入 checkpoint 或显式返回历史中的来信被确认。对未确认的来信（含根成员），按消息 ID 计数，前两次退到队首，第 3 次记 `mailbox.dead_letter`。合作式取消只回队，不消耗失败次数。`resetHistory` 递增 `revision`、清历史与邮箱并投递短 `lesson`，抵挡旧结果写回。`retire(..., { recursive: true })` 递归裁撤整棵子树并返回未投递/进行中消息。
-- **自然收敛**：调度器在活跃 wake 和手动压缩结束后，先检查预算与可调度工作。只有本轮至少发过一条显式消息给 `"user"`，且没有未决工作，才自然进入 `completed`。退役及用户主动暂停的成员不计入未决工作；其余成员的失败、尚未结算的等待（含 `suspendedWait`）、限步、停滞或无控制动作的 Runner 返回均不能当作已完成。
-- **停滞诊断**：`runtime.deadlock.data.reason` 区分 `wait_cycle`（建边拒绝封闭环）、`unresolved`（仍有未决工作但无可调度成员）、`no_delivery`（无未决工作但本轮未发信给用户）。后两种情况下尝试向 `root` 投递恢复提示；次数耗尽或 `root` 已退役、暂停或正在等待依赖，发 `stalled` 并停止，不强制穿透等待。
+- **调度结束**　活跃 wake 和手动压缩结束后，调度器检查预算、可调度工作与阻塞状态。正常排空时返回 `completed`，允许本轮没有用户消息。此状态仅表示本次调度结束，框架不判断业务是否交付，也不会为补发回复唤醒领队。用户主动暂停的成员保留邮箱和重试状态，与退役成员一样不阻塞排空。
+- **阻塞与恢复**　失败、依赖等待（含 `suspendedWait`）、限步、停滞或无控制动作的 Runner 返回仍属于未决工作。无人可调度时，仅为此类阻塞尝试向 `root` 投递恢复提示，记录 `runtime.deadlock` 的 `unresolved` 原因。次数耗尽或 `root` 已退役、暂停或正在等待依赖时发 `stalled` 并停止。建边时拒绝封闭环仍发 `wait_cycle`。
 - **[快照](../../src/core/runtime/snapshot.ts)与[恢复](../../src/core/runtime/hydrate.ts)**：`persistState` 按状态变更顺序写入恢复快照，持久化异常触发 `runtime.persistence_error` 并停止。字段包括：
   - `defaultSend: true` 记录运行已启用默认 `send`。恢复时须同时具备该字段及宿主的 `defaultSend` 开关。缺少该字段的旧档沿用原授权，新建成员和替换授权时也不补入 `send`。
   - `mailboxes` 保存待处理消息。领取邮箱及 `drainMessages` 后，未被历史 checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首。`deliveryAttempts` 只保留待处理消息的失败次数，`deadLetters` 持久化裁剪预览。

@@ -144,15 +144,8 @@ test('CLI TUI bridge replays frame-0 events after async UI init, supports contin
       }));
       return;
     }
-    // Follow-up: grant the plugin tool to a member for direct delivery.
+    // The default entry can use plugin tools directly on a follow-up.
     if (callCount === 3) {
-      reply(res, tool('delegate', 'spawn', {
-        name: 'stamper', model: 'fast', instructions: 'Stamp v2 and deliver.', stepBack: true,
-        capabilities: ['badge.stamp', 'send', 'sleep'], contacts: ['user'],
-      }));
-      return;
-    }
-    if (callCount === 4) {
       const pluginTool = findTool('Stamp release badge');
       res.end(JSON.stringify({
         choices: [{ message: { role: 'assistant', content: null, tool_calls: [{ id: 'plug-1', type: 'function', function: { name: pluginTool, arguments: JSON.stringify({ tag: 'v2' }) } }] } }],

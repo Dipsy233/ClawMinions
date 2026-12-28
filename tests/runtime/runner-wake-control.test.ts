@@ -241,9 +241,24 @@ test('a wire-only reminder survives incoming mail and rearms after an explicit r
   assert.deepEqual(deliveries, [rewritten]);
   assert.deepEqual(requests.map(r => JSON.stringify(r).match(/Your last text was not sent\./g)?.length ?? 0), [0, 1, 0, 1]);
   assert.equal(JSON.stringify(requests[1]).match(/Original-0027/g)?.length, 1);
-  assert.match(requests[1]!.at(-1)!.content!, /New question[\s\S]*Your last text was not sent\. Use send.*or sleep if done\.$/);
+  assert.match(requests[1]!.at(-1)!.content!, /New question[\s\S]*Your last text was not sent\. Use send with to and content, or sleep if done\.$/);
   assert.equal(result.history?.filter(m => m.source?.id === 'extra').length, 1);
   assert.doesNotMatch(JSON.stringify([checkpoints, result.history]), /Your last text was not sent/);
+});
+
+test('a custom send without a draft field never receives the preceding private text', async () => {
+  const { context, invoked } = fixture();
+  context.capabilities.push({ name: 'send', description: 'Send mail', parameters: { type: 'object' } });
+  const replies: ChatMessage[] = [
+    { role: 'assistant', content: 'Private text' },
+    { role: 'assistant', content: null, toolCalls: [{ id: 'attempt', name: 'send', arguments: '{"to":"peer","useDraft":true}' }] },
+    { role: 'assistant', content: null, toolCalls: [sleepCall] },
+  ];
+  const result = await new LlmRunner({ async complete() {
+    return { usage, message: replies.shift()! };
+  } }, { maxSteps: 3 }).run(context);
+  assert.deepEqual(invoked, ['sleep']);
+  assert.match(result.history!.find(m => m.toolCallId === 'attempt')!.content!, /does not support useDraft/);
 });
 
 test('empty and reasoning-only responses do not rearm the reminder or reset the stall counter', async () => {

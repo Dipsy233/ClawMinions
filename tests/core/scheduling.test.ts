@@ -84,7 +84,9 @@ test('new input after stop does not inherit old user messages', async () => {
   await assert.rejects(rt.beginContinuation('new input', { maxTokens: 500, maxTurns: -1 }), /maxTurns/);
   await assert.rejects(rt.beginContinuation('new input', { maxTokens: 500, maxTurns: 1 }), /Turn budget/);
   assert.deepEqual(rt.getLimits(), limits);
-  assert.equal((await rt.continueRun('new input')).status, 'stopped');
+  const next = await rt.continueRun('new input');
+  assert.equal(next.status, 'completed');
+  assert.equal(next.output, undefined);
   assert.deepEqual(rt.getUserMessages(), []);
 });
 

@@ -453,7 +453,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
   assert.deepEqual(ghCalls.sort(), ['list', 'pr']);
 });
 
-test('coordination advertises only fully delegable bundles and delegates without activating them', async () => {
+test('a legacy leader can activate and use deferred tools while only fully delegable bundles are advertised for delegation', async () => {
   const executed: string[] = [];
   const plugin = (name: string, bundle?: string) => ({
     name, bundle, description: name, parameters: {},
@@ -465,7 +465,10 @@ test('coordination advertises only fully delegable bundles and delegates without
   ];
   const requests: ModelRequest[] = [];
   const responses = [
-    [{ id: 'activate', name: 'activate_tools', arguments: '{"bundle":"docs"}' }, { id: 'guess', name: 'open', arguments: '{}' }],
+    [
+      { id: 'guess', name: 'open', arguments: '{}' }, { id: 'unknown', name: 'missing', arguments: '{}' },
+      { id: 'activate', name: 'activate_tools', arguments: '{"bundle":"docs"}' }, { id: 'use-now', name: 'open', arguments: '{}' },
+    ],
     [{ id: 'delegate', name: 'spawn', arguments: JSON.stringify({
       name: 'worker', model: 'm', instructions: 'Use docs.', contacts: ['user'], stepBack: true,
       capabilities: ['bundle:docs', 'send', 'sleep'],
@@ -486,15 +489,17 @@ test('coordination advertises only fully delegable bundles and delegates without
   assert.equal(requests.length, 3);
   const prompt = requests[0]!.messages[0]!.content!;
   assert.match(prompt, /^Delegable bundles: bundle:docs$/m);
-  assert.match(prompt, /^Delegable capabilities: .*list, lookup, .*open, .*solo,/m);
-  assert.doesNotMatch(prompt, /bundle:partial|bundle:other|Deferred capability bundles|call activate_tools/);
-  assert.ok(!requests[0]!.capabilities.some(c => ['activate_tools', 'lookup', 'open'].includes(c.name)));
-  const errors = requests[1]!.messages.filter(m => m.role === 'tool');
-  assert.equal(errors.length, 2);
-  for (const error of errors) assert.match(error.content!, /is not active\. Available tools:/);
-  assert.equal(runtime.get('root').capabilities.find(c => c.name === 'open')?.deferred, true);
+  assert.doesNotMatch(prompt, /bundle:partial|bundle:other|^Delegable capabilities: .*private/m);
+  assert.match(prompt, /Deferred capability bundles.*call activate_tools.*docs/);
+  const initial = requests[0]!.capabilities.map(c => c.name);
+  assert.ok(initial.includes('activate_tools') && initial.includes('lookup') && initial.includes('private'));
+  assert.ok(!initial.includes('open'));
+  const results = requests[1]!.messages.filter(m => m.role === 'tool');
+  assert.match(results.find(m => m.toolCallId === 'guess')!.content!, /deferred bundle .*docs.*activate_tools/);
+  assert.match(results.find(m => m.toolCallId === 'unknown')!.content!, /is not granted/);
+  assert.ok(requests[1]!.capabilities.some(c => c.name === 'open'));
   assert.deepEqual(requests[2]!.capabilities.map(c => c.name), ['lookup', 'open', 'send', 'sleep']);
-  assert.deepEqual(executed, ['minion-1']);
+  assert.deepEqual(executed, ['minion-0', 'minion-1']);
 });
 
 test('trace analyzer builds swimlanes, ranks bottleneck steps, detects KV cache drops, and renders text/HTML', async t => {

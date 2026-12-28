@@ -122,10 +122,9 @@ test('toggleResource(skill), reloadResources, plugin setLimits, and exportTraceR
       await waitForIdle(runIdB);
       assert.ok(runIdA && runIdB && runIdA !== runIdB);
 
-      // 1. Both default entries see the skill index for delegation only.
+      // 1. Both default entries can use and delegate the skill.
       for (const request of [requests[0]!, requests[1]!]) {
-        assert.match(String(request.messages[0]!.content), /delegate skill to members.*alpha-skill/);
-        assert.doesNotMatch(String(request.messages[0]!.content), /call skill/);
+        assert.match(String(request.messages[0]!.content), /call skill.*delegate skill to members.*alpha-skill/);
       }
 
       // Disable alpha-skill via toggleResource -> must propagate to detached liveSessions

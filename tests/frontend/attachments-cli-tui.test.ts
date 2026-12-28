@@ -116,7 +116,8 @@ test('parseCliArgs supports repeatable --attach and CLI --attach stages metadata
   assert.match(firstUserContent, /\[Attachments\]/);
   assert.match(firstUserContent, /ui\.png \(image\/png/);
   assert.match(firstUserContent, /attachment:\/\/[0-9a-f]{64}\.png \(image\/png/);
-  assert.doesNotMatch(firstUserContent, /inspect with read/);
+  assert.match(firstUserContent, /inspect with read\("ui\.png"\)/);
+  assert.match(firstUserContent, /inspect with read\("attachment:\/\/[0-9a-f]{64}\.png"\)/);
   assert.doesNotMatch(firstUserContent, /data:image\//, 'initial user message must be lazy metadata, never eager base64');
 
   const latest = JSON.parse(await readFile(join(dir, '.clawminions', 'latest.json'), 'utf8'));
@@ -130,7 +131,7 @@ test('parseCliArgs supports repeatable --attach and CLI --attach stages metadata
   const secondPrompt = JSON.stringify(wireMessages[1]);
   assert.match(secondPrompt, /Follow up/);
   assert.match(secondPrompt, /attachment:\/\/[0-9a-f]{64}\.png/);
-  assert.doesNotMatch(secondPrompt, /inspect with read/);
+  assert.match(secondPrompt, /inspect with read/);
 });
 
 test('shared view parseAttachments rejects data URLs and projects attachments across lifecycle, org send, and state hydration', () => {

@@ -171,8 +171,6 @@ test('a warm session adopts new stall limits but retains its plugin tools across
     defaultModel: 'fast', models: { fast: { model: 'mock', baseUrl: 'http://127.0.0.1:1/v1', apiKey: 'test' } },
   }));
   await writeFile(join(globalDir, 'limits.json'), JSON.stringify({ maxStalledSteps: 1 }));
-  await writeFile(join(globalDir, 'entry.txt'), 'Call the plugin probe directly.');
-  await writeFile(join(globalDir, 'settings.json'), JSON.stringify({ promptFile: 'entry.txt' }));
   let generation = 0;
   const disposed: number[] = [];
   const invoked: number[] = [];

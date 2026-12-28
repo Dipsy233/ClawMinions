@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **420 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **433 项**根单测（58 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -62,13 +62,15 @@ try {
 | [`tests/runtime/model-sse.test.ts`](../../tests/runtime/model-sse.test.ts) | 14 | 四协议 SSE 完成状态、提前 EOF 拒绝与重试、失败帧、reader 清理、重试耗尽、空响应重试与 Responses 扁平错误帧 |
 | [`tests/runtime/model.test.ts`](../../tests/runtime/model.test.ts) | 34 | 四大协议假 HTTP/SSE 往返、混编团队、跨步推理签名重放、流假死/退避重试、`length` 截断自愈、多模态、云端缓存归一、静态前缀/步长折叠与有界只读并发 |
 | [`tests/runtime/recovery.test.ts`](../../tests/runtime/recovery.test.ts) | 35 | 未确认领取消息与 checkpoint/压缩后的崩溃恢复、worker 续跑及依赖等待、失败交还与 `dead_letter`、`stalled`/`error_loop`/`max_steps` 暂停、`spawn_team` 互通/`brief`/`stepBack`、`waitFor`/`waitMode` 结算、`recursive` 退役、`hydrate`/`continueRun` 与 `0.2x` 缓存预算 |
-| [`tests/runtime/runner-wake-control.test.ts`](../../tests/runtime/runner-wake-control.test.ts) | 12 | 一次临时提醒、补救停滞与重置。场景 A：工具执行中来信按 FIFO 进入同一 wake；私有文本、空响应与停滞/步数上限不触发正常 sleep |
+| [`tests/runtime/runner-wake-control.test.ts`](../../tests/runtime/runner-wake-control.test.ts) | 13 | 自定义发送工具隔离、一次临时提醒、补救停滞与重置。场景 A：工具执行中来信按 FIFO 进入同一 wake；私有文本、空响应与停滞/步数上限不触发正常 sleep |
 | [`tests/runtime/step-context-hygiene.test.ts`](../../tests/runtime/step-context-hygiene.test.ts) | 4 | `[Runtime status]` 仅附 wire 尾不污染历史、`capacityStatusText` 去调度细节与阈值化、`buildTeamSummary` 按角色裁剪与 `read` 工具名 |
 | [`tests/runtime/telemetry-meta-and-metrics.test.ts`](../../tests/runtime/telemetry-meta-and-metrics.test.ts) | 7 | 紧凑 `state.json` + `runId` 一致性、原子 `meta.json` + 异步缓冲 JSONL 刷盘、`peakActiveMinions`/`peakInflightRequests` 拆分与无 `org.complete` 门禁文案 |
 | [`tests/runtime/send-stop.test.ts`](../../tests/runtime/send-stop.test.ts) | 4 | 组合休眠的收信顺序、再唤醒、等待结算、并发屏障与取消 |
+| [`tests/runtime/team-draft.test.ts`](../../tests/runtime/team-draft.test.ts) | 1 | 领队让位，成员原文转发后静默收尾，定向追问唤醒收件成员 |
+| [`tests/runners/send-draft.test.ts`](../../tests/runners/send-draft.test.ts) | 9 | 单次草稿、收件与故障交错、原文保真、群发、组合休眠、权限和跨轮隔离 |
 | [`tests/runners/send-stop.test.ts`](../../tests/runners/send-stop.test.ts) | 5 | `send.sleep` 权限与参数校验、混合目标、失败保护、独立休眠与默认继续 |
 | [`tests/runners/send-sleep.test.ts`](../../tests/runners/send-sleep.test.ts) | 4 | 同批投递后休眠、错误阻止休眠、纠正与并发收信 |
-| [`tests/runners/runner-prompt.test.ts`](../../tests/runners/runner-prompt.test.ts) | 6 | 系统提示与动态上下文隔离、组织工具约束 |
+| [`tests/runners/runner-prompt.test.ts`](../../tests/runners/runner-prompt.test.ts) | 7 | 系统提示与动态上下文隔离、组织工具约束 |
 | [`tests/frontend/attachments-cli-tui.test.ts`](../../tests/frontend/attachments-cli-tui.test.ts) | 3 | CLI 可重复 `--attach` 启动/续跑惰性暂存、`parseAttachments` 剥离 `data:` URI 与 `RunView`/`hydrateFromState` 附件投影、TUI `/attach`、`/paste`、拖入路径识别与芯片渲染 |
 | [`tests/frontend/audit-runtime-resume.test.ts`](../../tests/frontend/audit-runtime-resume.test.ts) | 1 | resume 重建运行状态与重试队列，不注入聊天消息 |
 | [`tests/frontend/conversation-history.test.ts`](../../tests/frontend/conversation-history.test.ts) | 6 | mailbox send 与会话历史投影、assistant prose 私有化、正常 sleep / abnormal wake end 状态投影、历史有界裁剪 |
@@ -88,7 +90,7 @@ try {
 | [`tests/core/user-contact.test.ts`](../../tests/core/user-contact.test.ts) | 5 | `"user"` 联系端点分享与自然收敛、`continueRun(targetId)` 定向续写、运行中消息建立回信联系、保留名 `"user"` 与隔离校验 |
 | [`tests/core/wake-invariants.test.ts`](../../tests/core/wake-invariants.test.ts) | 11 | 场景 C/D：wake 凭证、紧接下一轮、失败挂起与恢复、下游等待、send/wait/sleep 双层授权 |
 | [`tests/config/settings.test.ts`](../../tests/config/settings.test.ts) | 1 | 设置增量合并与原子写入清理 |
-| [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 5 | 默认入口拒绝隐藏工具后委派、自定义入口文件交付、冷恢复与账本累积，模型失败后重试与消息增量，默认发信、成员直达与领队中转、用户实时消息，停止与关闭资源回收 |
+| [`tests/debug/session.test.ts`](../../tests/debug/session.test.ts) | 6 | 领队可直接使用和转授工具，兼容旧档、自定义入口和冷恢复，原文交付后的静默追问，模型失败后重试与消息增量，成员直达与领队中转、用户实时消息，停止与关闭资源回收 |
 | [`tests/debug/entry.test.ts`](../../tests/debug/entry.test.ts) | 1 | Debug 脚本 JSONL 事件、结果与错误出口 |
 | [`tests/cli/cli.test.ts`](../../tests/cli/cli.test.ts) | 6 | 编译后 CLI 输出、`resume`、`--log`、`trace`、`--opt=value`/`--`/`.env`、`CliRuntimeBridge` 首帧回放与多会话保活切换、`continueRun(targetId)`、缺凭据不建 `.clawminions` |
 | [`tests/cli/headless-runner.test.ts`](../../tests/cli/headless-runner.test.ts) | 1 | 非交互续跑仅输出本轮新增的用户信件，保留多条消息和停止原因 |

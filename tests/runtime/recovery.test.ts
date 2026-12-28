@@ -202,20 +202,23 @@ test('retiring a minion mid-wake returns the work it was holding', async () => {
   assert.ok(!runtime.list().find(m => m.name === 'slow')!.history.some(m => m.content === 'stale'), 'stale wake result is discarded');
 });
 
-test('deadlock notice lists members without exposing private prose', async () => {
-  let runtime: Runtime;
+test('recovery for a paused member lists the member without leaking prose or prescribing delivery', async () => {
   let notice = '';
-  runtime = make(async ctx => {
-    if (ctx.minion.name === 'waiter') return { text: 'Waiting for data.json from the fetcher' };
-    const deadlock = ctx.messages.find(m => /All minions are idle/.test(m.content));
-    if (deadlock) { notice = deadlock.content; runtime.complete(ctx.minion.id, 'partial'); }
-    else await runtime.spawn(ctx.minion.id, spec('waiter', { capabilities: only('sleep') }));
+  const runtime: Runtime = new Runtime({ workspace: '.', capabilities, runner: { async run(ctx) {
+    if (ctx.minion.name === 'waiter') return { text: 'Waiting for data.json from the fetcher', yieldReason: 'max_steps' };
+    const deadlock = ctx.messages.find(m => m.from === 'system' && m.content.includes('unresolved'));
+    if (deadlock) {
+      notice = deadlock.content;
+      await runtime.retire(ctx.minion.id, 'waiter');
+    } else await runtime.spawn(ctx.minion.id, spec('waiter', { capabilities: only('sleep') }));
+    await ctx.invoke('sleep', {});
     return {};
-  });
+  } } });
   await runtime.start(spec('root'));
   assert.equal((await runtime.run()).status, 'completed');
   assert.match(notice, /Members:\n- waiter \(idle\)/);
-  assert.doesNotMatch(notice, /Waiting for data\.json/);
+  assert.doesNotMatch(notice, /Waiting for data\.json|reply to "user"/i);
+  assert.deepEqual(runtime.getUserMessages(), []);
 });
 
 test('LlmRunner sees budget warning on the next step within the same wake', async () => {

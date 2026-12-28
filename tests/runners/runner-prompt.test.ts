@@ -63,6 +63,18 @@ test('prompt does not equate local messaging, skill or deferred tool access with
   assert.doesNotMatch(prompt(true), / or connect,/);
 });
 
+test('a manager with built-in send can share a user contact without delegating send', () => {
+  const grants = ['spawn', 'connect', 'send'].map(name => ({ name, delegable: false }));
+  const prompt = (contacts: string[]) => buildSystemPrompt({
+    minion: { id: 'm1', parentId: 'm0', name: 'manager', instructions: 'work', model: 'test',
+      status: 'running', history: [], capabilities: grants, contacts },
+    workspace: '.', capabilities: [capability('spawn'), capability('connect'), { ...capability('send'), builtinSend: true }],
+  });
+  assert.match(prompt(['user']), /You can share "user" via contacts: \["user"\] or connect\./);
+  assert.doesNotMatch(prompt(['user']), /Delegable capabilities:.*send/);
+  assert.doesNotMatch(prompt([]), /share "user"|User contact:/);
+});
+
 test('sleep ends a wake after its tool result and skips later calls in the batch', async () => {
   let requests = 0;
   const calls: string[] = [];
