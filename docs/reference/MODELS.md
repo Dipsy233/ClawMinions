@@ -39,6 +39,7 @@
 - [模型工具列表与调用分发](../../src/runners/llm-loop/tool-batch.ts) 都从当前生效的授权中筛出 `members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`sleep`。猜出的 `read`、`write`、`wait`、`activate_tools` 等调用在 `tool.start` 前返回错误和可用工具名。`configure` 工具只接受其 Schema 声明的字段，不能改写宿主元数据。
 - 系统提示列出可转授的具体能力（含延迟工具）及技能索引。C 实验中，具备建队或配置能力的成员会看到[内置 `sleep`](ORG_CAPABILITIES.md) 无需分配的提示，转授清单省略这一项。`RunnerContext.delegableBundles` 仅列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。建队与配置仍支持 `waitFor`，建队的 `seedFiles` 仍可为成员预加载文件。
 - **D 实验**仅调整协作提示。[内置入口](../../src/prompts/prime.txt) 建队或复用团队后放手协作，建队时用 `stepBack: true`，无需索取例行完工确认。自定义 `promptFile` 仍提供自己的入口指令。[系统提示](../../src/runners/llm-loop/prompt.ts) 按可用工具引导成员按需发送、明确指定收件人并履行约定回信。子成员遇到需要处理的阻塞或异常应沟通，未被要求时无需例行向管理者回执。普通发送后可继续工作。收尾时优先在最后一封信上用 `sleep:true`，无信待发则调用 `sleep()`。
+- `leader-choice` 中，领队在现有权限范围内自行决定由谁回复用户、是否中转，以及向哪些成员授予 `"user"` 联系权。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态；`acceptanceGate` 由 `buildSystemPrompt` 格式化并附加在系统提示末尾（见 `src/runners/llm-loop/prompt.ts`）。

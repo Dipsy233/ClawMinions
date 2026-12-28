@@ -58,7 +58,7 @@ export function buildSystemPrompt(
     if (builtinSleep) mechanisms.push('Every member already has sleep. Omit it from grants.');
     const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
     const userShareHint = hasUserContact && canGrant('send') && shareVia.length
-      ? ` Share "user" via ${shareVia.join(' or ')}, with send for direct messaging.` : '';
+      ? ` You can share "user" via ${shareVia.join(' or ')}, with send for direct messaging.` : '';
     const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Only grants you hold with delegable:true can be passed on.${userShareHint}${stepBackHint}`);
   }

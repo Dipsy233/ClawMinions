@@ -45,9 +45,9 @@ test('prompts distinguish built-in sleep from capabilities a manager needs to gr
 });
 
 test('prompt does not equate local messaging, skill or deferred tool access with delegation', () => {
-  const prompt = (delegable: boolean) => buildSystemPrompt({
+  const prompt = (delegable: boolean, contacts = ['user']) => buildSystemPrompt({
     minion: {
-      id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], contacts: ['user'],
+      id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], contacts,
       capabilities: ['spawn', 'skill', 'send', 'remote'].map(name => ({ name, delegable, deferred: name === 'remote' })),
     },
     workspace: '.', capabilities: ['spawn', 'skill', 'send'].map(capability),
@@ -55,8 +55,9 @@ test('prompt does not equate local messaging, skill or deferred tool access with
     deferredBundles: [{ bundle: 'remote', count: 1, tools: ['remote'] }],
   });
   assert.match(prompt(false), /User contact:/);
-  assert.doesNotMatch(prompt(false), /Share "user"|delegate skill|delegate "bundle:|activate_tools/);
-  assert.match(prompt(true), /Share "user" via contacts/);
+  assert.doesNotMatch(prompt(false), /[Ss]hare "user"|delegate skill|delegate "bundle:|activate_tools/);
+  assert.doesNotMatch(prompt(true, []), /[Ss]hare "user"|User contact:/);
+  assert.match(prompt(true), /You can share "user" via contacts/);
   assert.match(prompt(true), /delegate skill/);
   assert.match(prompt(true), /delegate "bundle:/);
   assert.doesNotMatch(prompt(true), / or connect,/);
