@@ -1,4 +1,5 @@
 import { createReadStream } from 'node:fs';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { CapabilityContext } from '../../core/types/index.js';
 import { isPathAllowedByScope, matchesPathPattern } from './path-scope.js';
@@ -31,6 +32,15 @@ export function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string)
   }
 }
 
+/** Use both the requested and resolved names for writes, edits and scoped restores. */
+export async function writableFile(ctx: CapabilityContext, rawPath: string) {
+  const { root, target, resolved } = await resolveLocalPath(ctx.workspace, rawPath);
+  const rel = path.relative(root, resolved).split(path.sep).join('/');
+  if (target !== resolved) assertWriteAllowed(ctx, path.relative(root, target).split(path.sep).join('/'));
+  assertWriteAllowed(ctx, rel);
+  return { file: resolved, target, rel };
+}
+
 /** Read a bounded, 1-based line-numbered slice of a workspace file (used by read and hire seedFiles). */
 export async function readWorkspaceSlice(
   workspace: string,
@@ -59,7 +69,7 @@ export async function prepareTrackedRead(workspace: string, ref: WorkspaceSliceR
 }
 
 export async function prepareResolvedRead(resolvedPath: string, ref: WorkspaceSliceRef, signal: AbortSignal) {
-  const { digest, bytes } = await fingerprint(resolvedPath, signal);
+  const { digest, bytes } = await fingerprint(resolvedPath, signal, ref.path);
   checkAbort(signal);
   return {
     resolvedPath, digest,

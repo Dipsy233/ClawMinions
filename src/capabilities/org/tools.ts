@@ -1,6 +1,6 @@
 import type { AttachmentRef, AttachmentResolver, Capability, CapabilityContext, CapabilityGrant, JsonObject, Message, Minion, MinionSpec, SnapshotAdapter } from '../../core/types/index.js';
 import { createAttachmentStore } from '../../adapters/attachments/index.js';
-import { localPath } from '../workspace/index.js';
+import { writableFile } from '../workspace/index.js';
 import type { WorkspaceTrackerPort } from '../workspace/index.js';
 import { configurePatchProperties, hireSchema, schema, string, text, waitModeEnum } from './schemas.js';
 import { cleanSpawnSpec, clip, mergeTeamGrants, normalizeGrants, normalizeSeedRefs, recordSeeds, seedBatch, type SeedSlice } from './seed.js';
@@ -165,8 +165,11 @@ export function createOrgCapabilities(
         string(entry, 'name'); string(entry, 'instructions'); string(entry, 'model');
         if (entry.brief !== undefined && typeof entry.brief !== 'string') throw new Error('member brief must be a string');
         const dormant = entry.start === 'standby' && !(Array.isArray(entry.waitFor) && entry.waitFor.length);
-        const { spec, slices } = await seed(entry, dormant ? [] : sharedRefs);
+        if (dormant && normalizeSeedRefs(entry.seedFiles).length) {
+          throw new Error('A standby member without waitFor cannot receive seedFiles.');
+        }
         const individual = normalizeGrants(entry.capabilities);
+        const { spec, slices } = await seed(entry, dormant ? [] : sharedRefs);
         specs.push({ ...spec, capabilities: mergeTeamGrants(common, individual) });
         seededByIndex.push(slices);
       }
@@ -207,27 +210,9 @@ export function createOrgCapabilities(
       if (hasNonEmpty(addCapabilities)) {
         if (basePatch.capabilities !== undefined) throw new Error('specify either capabilities or addCapabilities, not both');
         const additions = normalizeGrants(addCapabilities);
-        const merged = new Map<string, CapabilityGrant>();
-        for (const g of existing!.capabilities) merged.set(g.name, { ...g });
-        const bundles: CapabilityGrant[] = [];
-        for (const item of additions) {
-          if (item.name.startsWith('bundle:')) {
-            bundles.push(item);
-            continue;
-          }
-          const prev = merged.get(item.name);
-          if (!prev) {
-            merged.set(item.name, { ...item });
-          } else {
-            const next: CapabilityGrant = {
-              name: item.name,
-              delegable: prev.delegable || item.delegable,
-              ...(prev.deferred && item.deferred === true ? { deferred: true } : {}),
-            };
-            merged.set(item.name, next);
-          }
-        }
-        basePatch.capabilities = [...merged.values(), ...bundles];
+        const bundles = additions.filter(g => g.name.startsWith('bundle:'));
+        const grants = additions.filter(g => !g.name.startsWith('bundle:'));
+        basePatch.capabilities = [...mergeTeamGrants(existing!.capabilities, grants), ...bundles];
       }
       if (hasNonEmpty(addWritablePaths)) {
         if (basePatch.writablePaths !== undefined) throw new Error('specify either writablePaths or addWritablePaths, not both');
@@ -341,7 +326,7 @@ export function createOrgCapabilities(
     ...org,
     tool('snapshot', 'snapshot', 'Capture workspace state without changing the user branch or index.', schema({ label: text }), async (args, ctx) => ({ id: await snapshot.capture(typeof args.label === 'string' && args.label.trim() ? args.label : undefined, ctx.signal) })),
     tool('diff', 'diff', 'Summarize workspace changes since a snapshot.', schema({ snapshotId: text }, ['snapshotId']), async (args, ctx) => ({ diff: await snapshot.diff(string(args, 'snapshotId'), ctx.signal) }), true),
-    tool('restore', 'restore', 'Restore a workspace snapshot (full, or scoped via paths / scope:"target" to avoid clobbering teammates) and reset target history with a short lesson. External shell/network side effects cannot be undone.', schema({
+    tool('restore', 'restore', 'Restore workspace files and reset target history with a lesson. External side effects are not undone.', schema({
       snapshotId: text,
       lesson: text,
       targetId: text,
@@ -357,7 +342,6 @@ export function createOrgCapabilities(
       if (args.paths !== undefined && args.paths !== null) {
         restorePaths = stringList(args.paths, 'paths', false);
         if (!restorePaths.length) throw new Error('paths must be nonempty; omit paths to use scope');
-        for (const p of restorePaths) await localPath(ctx.workspace, p);
       }
       // Validate every argument and the management boundary before changing the workspace.
       const member = ctx.runtime.get(target, metadataOnly);
@@ -371,17 +355,29 @@ export function createOrgCapabilities(
       }
       if (restorePaths !== undefined) {
         if (restorePaths.length > 0) {
-          await snapshot.restore(snapshotId, ctx.signal, restorePaths);
-          if (tracker) {
-            const resolved = await Promise.all(restorePaths.map(p => localPath(ctx.workspace, p)));
-            tracker.resetPaths(resolved);
+          // Resolve before the adapter replaces/deletes links. Use its slash normalization even on POSIX.
+          const identities = new Set<string>();
+          for (const p of restorePaths) {
+            ctx.signal.throwIfAborted();
+            const { file, target } = await writableFile(ctx, p.replace(/\\/g, '/'));
+            identities.add(file);
+            identities.add(target);
           }
+          await snapshot.restore(snapshotId, ctx.signal, restorePaths);
+          tracker?.resetPaths([...identities]);
         }
-        tracker?.clearMinionReads(member.id);
       } else {
+        // A full restore can also delete files not listed in the snapshot.
+        const writablePaths = ctx.runtime.get(ctx.minionId, metadataOnly).writablePaths ?? [];
+        const protectedPaths = ctx.runtime.getGate?.()?.protectedPaths ?? [];
+        if (writablePaths.length || protectedPaths.length) {
+          ctx.emit({ type: 'workspace.denied', minionId: ctx.minionId, data: { path: '.', writablePaths, protectedPaths } });
+          throw new Error('Full restore is unavailable with writablePaths or protectedPaths; specify paths or scope:"target".');
+        }
         await snapshot.restore(snapshotId, ctx.signal);
         tracker?.resetConflicts();
       }
+      tracker?.clearMinionReads(member.id);
       ctx.runtime.resetHistory(ctx.minionId, member.id, lesson);
       ctx.emit({
         type: 'snapshot.restored',

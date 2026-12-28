@@ -16,6 +16,8 @@ interface TrackedFile {
   diskDigest?: string | null;
   seenBy: Map<string, number>;
   seenDigest: Map<string, string | null>;
+  /** A write is a CAS observation but does not deliver image content to the writer. */
+  readBy: Set<string>;
 }
 
 interface ReadSliceRecord {
@@ -26,13 +28,20 @@ interface ReadSliceRecord {
   truncated: boolean;
 }
 
-export async function fingerprint(filePath: string, signal?: AbortSignal): Promise<{ digest: string | null; bytes?: Buffer }> {
-  const info = await stat(filePath).catch(() => null);
-  if (!info || !info.isFile()) return { digest: null };
-  if (info.size > HASH_LIMIT) return { digest: `stat:${info.size}:${info.mtimeMs}` };
-  const bytes = await readFile(filePath, signal ? { signal } : undefined).catch(() => null);
-  if (!bytes) return { digest: null };
-  return { digest: createHash('sha256').update(bytes).digest('hex'), bytes };
+export async function fingerprint(filePath: string, signal?: AbortSignal, displayPath = filePath): Promise<{ digest: string | null; bytes?: Buffer }> {
+  signal?.throwIfAborted();
+  try {
+    const info = await stat(filePath);
+    signal?.throwIfAborted();
+    if (!info.isFile()) throw new Error(`Cannot read ${info.isDirectory() ? 'directory' : 'non-file'} "${displayPath}"; pass a file path.`);
+    if (info.size > HASH_LIMIT) return { digest: `stat:${info.size}:${info.mtimeMs}` };
+    const bytes = await readFile(filePath, { signal });
+    return { digest: createHash('sha256').update(bytes).digest('hex'), bytes };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return { digest: null };
+  }
 }
 
 /** Compute a fast content digest (SHA-256 up to 16 MiB, stat fingerprint above, null when absent). */
@@ -145,7 +154,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
   hasSeenDigest(resolvedPath: string, minionId: string, currentDigest: string | null | undefined): boolean {
     if (!currentDigest) return false;
     const entry = this.files.get(this.key(resolvedPath));
-    return entry?.seenDigest.get(minionId) === currentDigest;
+    return !!entry?.readBy.has(minionId) && entry.seenDigest.get(minionId) === currentDigest;
   }
 
   clearMinionReads(minionId: string): void {
@@ -155,13 +164,26 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
     }
     for (const entry of this.files.values()) {
       entry.seenDigest.delete(minionId);
+      entry.readBy.delete(minionId);
     }
   }
 
-  /** Clear version/conflict and read-slice state only for specific resolved paths (used by scoped org.restore). */
+  // Rollback invalidates writer versions and deduplication, not peers' last observations.
+  // The target's history reset clears its own observations separately via clearMinionReads.
+  private resetVersion(key: string): void {
+    const entry = this.files.get(key);
+    if (!entry) return;
+    entry.version = 0;
+    entry.lastWriter = '';
+    delete entry.diskDigest;
+    entry.seenBy.clear();
+    entry.readBy.clear();
+  }
+
+  /** Clear version and read-slice state only for specific resolved paths (scoped restore). */
   resetPaths(resolvedPaths: string[]): void {
     const keys = new Set(resolvedPaths.map(p => this.key(p)));
-    for (const k of keys) this.files.delete(k);
+    for (const k of keys) this.resetVersion(k);
     for (const sk of this.seenSlices.keys()) {
       const sep = sk.indexOf('\0');
       if (sep >= 0 && keys.has(sk.slice(sep + 1))) this.seenSlices.delete(sk);
@@ -173,6 +195,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
     const entry = this.files.get(k);
     if (entry) {
       entry.seenBy.set(minionId, entry.version);
+      entry.readBy.add(minionId);
       if (diskDigest !== undefined) {
         entry.diskDigest = diskDigest;
         entry.seenDigest.set(minionId, diskDigest);
@@ -184,6 +207,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
         relPath: '',
         diskDigest,
         seenBy: new Map([[minionId, 0]]),
+        readBy: new Set([minionId]),
         seenDigest: new Map([[minionId, diskDigest]]),
       });
     }
@@ -242,6 +266,8 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
     const nextVersion = (prev?.version ?? 0) + 1;
     const seenBy = prev?.seenBy ?? new Map<string, number>();
     const seenDigest = prev?.seenDigest ?? new Map<string, string | null>();
+    const readBy = prev?.readBy ?? new Set<string>();
+    readBy.delete(minionId);
     seenBy.set(minionId, nextVersion);
     if (diskDigest !== undefined) seenDigest.set(minionId, diskDigest);
     this.files.set(k, {
@@ -250,6 +276,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
       relPath: relPath || prev?.relPath || '',
       ...(diskDigest !== undefined ? { diskDigest } : (prev?.diskDigest !== undefined ? { diskDigest: prev.diskDigest } : {})),
       seenBy,
+      readBy,
       seenDigest,
     });
     if (relPath) {
@@ -265,6 +292,8 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
     const nextVersion = (prev?.version ?? 0) + 1;
     const seenBy = prev?.seenBy ?? new Map<string, number>();
     const seenDigest = prev?.seenDigest ?? new Map<string, string | null>();
+    const readBy = prev?.readBy ?? new Set<string>();
+    readBy.delete(minionId);
     seenBy.set(minionId, nextVersion);
     seenDigest.set(minionId, null);
     this.files.set(k, {
@@ -273,6 +302,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
       relPath: relPath || prev?.relPath || '',
       diskDigest: null,
       seenBy,
+      readBy,
       seenDigest,
     });
     if (minionId && relPath) {
@@ -308,7 +338,7 @@ export class WorkspaceTracker implements WorkspaceTrackerPort {
 
   /** Clear version/writer state after a workspace snapshot restore so post-rollback edits do not hit stale conflicts. */
   resetConflicts(): void {
-    this.files.clear();
+    for (const k of this.files.keys()) this.resetVersion(k);
     this.seenSlices.clear();
   }
 }

@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import { mkdir, opendir, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AttachmentResolver, Capability, CapabilityContext, JsonObject } from '../../core/types/index.js';
@@ -7,7 +8,7 @@ import { BoundedText, IGNORED_TREE_DIRS, MAX_SEARCH_CONCURRENCY, MAX_SEARCH_FILE
 import { atomicWriteUtf8, localPath, resolveLocalPath, resolveShell, withFileMutationQueue } from './fs.js';
 import { attributeShellChanges, snapshotShellFiles } from './snapshot.js';
 import { isAttachmentUri, readImageAttachment } from './image.js';
-import { assertWriteAllowed, prepareResolvedRead } from './read.js';
+import { writableFile, prepareResolvedRead } from './read.js';
 import { applyTextEdit } from './edit.js';
 import { runShell } from './shell.js';
 
@@ -48,13 +49,6 @@ export function createWorkspaceCapabilities(options: {
     }
   };
   const positive = { type: 'integer', minimum: 1 };
-  const writableFile = async (ctx: CapabilityContext, rawPath: string) => {
-    const { root, target, resolved } = await resolveLocalPath(ctx.workspace, rawPath);
-    const rel = path.relative(root, resolved).split(path.sep).join('/');
-    if (target !== resolved) assertWriteAllowed(ctx, path.relative(root, target).split(path.sep).join('/'));
-    assertWriteAllowed(ctx, rel);
-    return { file: resolved, rel };
-  };
   return [
     make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
@@ -85,7 +79,13 @@ export function createWorkspaceCapabilities(options: {
         return image.result;
       }
       const { resolved: file } = await resolveLocalPath(ctx.workspace, rawPath);
-      const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
+      const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments).catch(async error => {
+        // Image inspection opens the file before text CAS and may already have wrapped ENOENT.
+        await stat(file).catch(cause => {
+          if (cause.code === 'ENOENT' && !ctx.signal.aborted) tracker.recordRead(file, ctx.minionId, null);
+        });
+        throw error;
+      });
       if (image) {
         if (hasLineRange) {
           throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
@@ -106,6 +106,10 @@ export function createWorkspaceCapabilities(options: {
       const end = rangeSwapped ? rawStart : rawEnd;
       const prepared = await prepareResolvedRead(file, { path: rawPath, startLine: start, endLine: end }, ctx.signal);
       const { resolvedPath: resolvedFile, digest: currentDigest } = prepared;
+      if (currentDigest === null) {
+        tracker.recordRead(file, ctx.minionId, null);
+        notFound({ code: 'ENOENT' }, rawPath);
+      }
       if (args.force !== true) {
         const cached = tracker.findUnchangedSlice(resolvedFile, ctx.minionId, start, end, currentDigest);
         if (cached) {
@@ -233,12 +237,16 @@ export function createWorkspaceCapabilities(options: {
         if (!bytes && digest) {
           throw new Error('File too large for exact edit (16 MiB limit); use a targeted shell script');
         }
-        // Edit the exact bytes checked by CAS. Retry only a failed read for actionable diagnostics.
-        let current = bytes?.toString('utf8') ?? await readFile(file, { encoding: 'utf8', signal: ctx.signal }).catch(error => notFound(error, rawPath));
+        // Only edit the bytes checked by CAS. Lossy decoding would corrupt unrelated bytes on writeback.
+        if (!bytes) notFound({ code: 'ENOENT' }, rawPath);
+        if (!isUtf8(bytes)) throw new Error(`Cannot edit "${rawPath}": invalid UTF-8.`);
+        let current = bytes.toString('utf8');
+        const hadBom = current.startsWith('\uFEFF');
         let totalReplacements = 0;
         let indentAdjusted = false;
         const batch = ops.length > 1;
         const applyLineOp = (src: string, startLine: number, endLine: number, newText: string, prefix: string): string => {
+          if (hadBom && src.startsWith('\uFEFF')) src = src.slice(1);
           const usesCrlf = src.includes('\r\n');
           const norm = usesCrlf ? src.replace(/\r\n/g, '\n') : src;
           const hadTrailingNl = norm.endsWith('\n');
@@ -292,6 +300,7 @@ export function createWorkspaceCapabilities(options: {
             if (applied.indentAdjusted) indentAdjusted = true;
           }
         }
+        if (hadBom && !current.startsWith('\uFEFF')) current = `\uFEFF${current}`;
         await atomicWriteUtf8(file, current, ctx.signal);
         tracker.recordWrite(file, rel, ctx.minionId, await digestAfterWrite(file, current));
         return { edited: true, replacements: totalReplacements, lines: countLines(current), ...(indentAdjusted ? { indentAdjusted: true } : {}) };

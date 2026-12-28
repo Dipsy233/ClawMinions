@@ -93,16 +93,13 @@ export function normalizeGrants(raw: unknown): CapabilityGrant[] {
   }
   if (!Array.isArray(raw)) throw new Error('capabilities must be an array of tool names (e.g. ["read", "write"])');
   return raw.map(item => {
-    if (typeof item === 'string') return { name: item, delegable: false };
-    if (item && typeof item === 'object' && !Array.isArray(item)) {
-      const entry = item as Record<string, unknown>;
-      return {
-        name: entry.name as string,
-        delegable: entry.delegable === undefined || entry.delegable === null ? false : entry.delegable as boolean,
-        ...(entry.deferred === undefined || entry.deferred === null ? {} : { deferred: entry.deferred as boolean }),
-      };
-    }
-    return item as CapabilityGrant;
+    if (typeof item === 'string' && item.trim()) return { name: item.trim(), delegable: false };
+    if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('Invalid capabilities entry');
+    const { name, delegable, deferred } = item as Record<string, unknown>;
+    if (typeof name !== 'string' || !name.trim()) throw new Error('Capability name must be a nonempty string');
+    if (delegable != null && typeof delegable !== 'boolean') throw new Error('delegable must be a boolean');
+    if (deferred != null && typeof deferred !== 'boolean') throw new Error('deferred must be a boolean');
+    return { name: name.trim(), delegable: delegable ?? false, ...(deferred == null ? {} : { deferred }) };
   });
 }
 

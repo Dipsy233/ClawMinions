@@ -19,9 +19,9 @@
 | 工具 | 只读 | 参数与核心行为 |
 | :--- | :---: | :--- |
 | `read` | 是 | `path, startLine?=1, endLine?, force?=false`；文本按 UTF-8 返回 `N\| ` 行号流（支持 ≤16 MiB 单次读+摘要复算、CRLF 归一）；反转行号区间自动交换并标记 `rangeSwapped: true`；同摘要重复读（含文本与图片 SHA-256）返回 `unchanged: true`（`force: true` 强制返回）；支持工作区相对路径图片与 `attachment://<sha256>.<ext>` 暂存图片，按魔数校验 PNG/JPEG/GIF/WebP、解析宽高并在历史中记录轻量 `image_ref`（单图上限 `MAX_WORKSPACE_IMAGE_BYTES = 8 MiB`，零 base64 落盘），图片不支持行范围 |
-| `write` | 否 | `path, content`；同路径串行队列 → 写域/CAS 校验 → 同目录 `.claw-tmp-*` 原子替换 |
+| `write` | 否 | `path, content`；同路径串行队列 → 写域/CAS 校验 → 同目录 `.claw-tmp-*` 临时文件写入 + 有界 `rename` 重试原子替换（Windows 遇 `EPERM`/`EACCES`/`EBUSY` 共享占用时指数退避重试，绝不退化为原位截断，耗尽或取消时清理临时文件并保留原文件；`edit` 写回同此） |
 | `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退（在 CRLF 文件中插入多行仍保留 CRLF；模糊替换不再改写同一行中未匹配的标点）、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
-| `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions`；不递归 `IGNORED_TREE_DIRS`（13 个：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）；返回 `{ entries, count, truncated }` |
+| `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions` 与 `.claw-tmp-*` 临时文件；对 `IGNORED_TREE_DIRS`（13 个构建/缓存目录：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）在顶层保留列出目录项（`<dir>/`），仅在 `recursive: true` 递归遍历时跳过深入其子树；返回 `{ entries, count, truncated }` |
 | `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；最多 16 路并发扫描，跳过上述保留/忽略目录、>2 MiB 文件及二进制文件，命中 `maxMatches` 即停 |
 | `shell` | 否 | `command, timeoutMs?=120000`；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾（包括未换行的超长行，跨块 CRLF 视为一次换行）；`AbortSignal`/超时终止命令树并等待清理（Windows `taskkill /T /F`，POSIX 独立进程组 `SIGKILL`）；主动脱离的进程不在保证范围内，管道占用另设收尾上限 |
 
@@ -35,7 +35,7 @@
 
 - **`noop`**：仅内存生成校验 `noop-<UUID>`，不读写工作区；CLI 在 `noop` 模式下不注册 `snapshot`/`diff`/`restore` 工具。
 - **`git-shadow`**：
-  - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.clawminions/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 命令上限 30s、stdout 16 MiB。
+  - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），并经单次 `git cat-file --batch` 流式读取已入库 blob 计算一致的 SHA-256，**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.clawminions/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 元数据命令上限 30s、文本 stdout 16 MiB（blob 内容走流式读取）。
   - 非 Git 目录或子目录回退文件备份（`kind: 'backup'`）；两种存储的 `manifest.json` 均限制为 16 MiB，超限则捕获失败且不淘汰旧快照；捕获成功后按 `maxSnapshots`（默认 20，`0` 关闭淘汰）自动淘汰最旧快照目录。
   - **排除规则**：固定跳过 `.git`/`.claw`/`.clawminions`、`node_modules`/`dist`/`build`/`coverage`/`.next`/`.turbo`/`.cache`/`.venv`/`venv`/`__pycache__`/`.pytest_cache`/`.mypy_cache`、`.claw-tmp-*`、`.env*`（`.env.example` 除外）、`*.pem`/`*.key`/`*.log`/`*.tsbuildinfo`、`claw.config.local.json` 及 `exclude` 额外项。
-  - **`restore(id, signal?, paths?)`**：校验 `manifest.json` 与 SHA-256 后还原；传 `paths` 时仅局部恢复指定路径（Windows 忽略大小写查找，写回采用快照原名），保留文件名空白（Windows 拒绝尾点或尾空格歧义路径）并预检父目录，拒绝沿符号链接或 junction 进入其他目录，不删除工作区其他新增文件；`diff(id)` 返回最多 14,000 字符的 `A/M/D` 路径摘要。外部 shell/网络副作用不可回滚。
+  - **`restore(id, signal?, paths?)`**：先校验 `manifest.json` 及范围内全部待还原 blob 的 SHA-256 并暂存变更内容，校验通过后再清理与同目录临时文件原子替换（Windows 有界重试 rename，失败保留原文件）；传 `paths` 时仅局部恢复指定路径（Windows 忽略大小写查找，写回采用快照原名），保留文件名空白（Windows 拒绝尾点或尾空格歧义路径）并预检父目录，拒绝沿符号链接或 junction 进入其他目录，不删除工作区其他新增文件；`diff(id)` 返回最多 14,000 字符的 `A/M/D` 路径摘要。外部 shell/网络副作用不可回滚。

@@ -160,7 +160,11 @@ export async function attributeShellChanges(
       continue;
     }
     if (prev && prev.size === cur.size && prev.mtimeMs === cur.mtimeMs) continue;
-    const digest = await computeFileDigest(cur.full, signal);
+    // Attribution is best effort: a locked or replaced output must not hide a completed command's result.
+    const digest = await computeFileDigest(cur.full, signal).catch(() => {
+      signal.throwIfAborted();
+      return null;
+    });
     if (!signal.aborted && digest !== null && tracker.getDiskDigest(cur.full) !== digest) {
       tracker.recordWrite(cur.full, rel, minionId, digest);
     }

@@ -1,31 +1,40 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
-import { lstat, rename, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { lstat, open, rename, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { checkAbort } from '../../shared/fs-safe.js';
 
 export { localPath, resolveLocalPath } from '../../shared/fs-safe.js';
-let atomicWriteSeq = 0;
-/** Write via a sibling temp file + rename so concurrent readers never observe half-written files; preserves symlinks and Windows locks. */
+/** Never fall back to truncating the destination on a sharing violation. */
 export async function atomicWriteUtf8(filePath: string, content: string, signal: AbortSignal): Promise<void> {
   checkAbort(signal);
-  const existing = await lstat(filePath).catch(() => null);
-  // Internal links have already been resolved. A remaining link is dangling or changed since resolution.
+  const existing = await lstat(filePath).catch(error => {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  });
   if (existing?.isSymbolicLink()) throw new Error('Cannot write an unresolved symlink; check its target first.');
   const mode = existing?.isFile() ? (existing.mode & 0o777) : undefined;
-  const tmp = path.join(path.dirname(filePath), `.claw-tmp-${process.pid}-${Date.now()}-${++atomicWriteSeq}`);
+  const tmp = path.join(path.dirname(filePath), `.claw-tmp-${randomUUID()}`);
+  const handle = await open(tmp, 'wx', mode);
   try {
-    await writeFile(tmp, content, { encoding: 'utf8', signal, ...(mode !== undefined ? { mode } : {}) });
     try {
-      await rename(tmp, filePath);
-    } catch (renameError) {
-      const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
-      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-        await rm(tmp, { force: true }).catch(() => {});
-        await writeFile(filePath, content, { encoding: 'utf8', signal });
+      await handle.writeFile(content, { encoding: 'utf8', signal });
+      if (mode !== undefined && process.platform !== 'win32') await handle.chmod(mode);
+    } finally {
+      await handle.close();
+    }
+    for (let attempt = 0; ; attempt++) {
+      checkAbort(signal);
+      try {
+        await rename(tmp, filePath);
         return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 4 || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+        await delay(10 * 2 ** attempt, undefined, { signal });
       }
-      throw renameError;
     }
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {});
