@@ -39,7 +39,7 @@ export interface JsonRpcResponse {
 
 export interface McpClient {
   request(method: string, params?: JsonObject, signal?: AbortSignal): Promise<unknown>;
-  notify(method: string, params?: JsonObject): Promise<void>;
+  notify(method: string, params?: JsonObject, signal?: AbortSignal): Promise<void>;
   close(): Promise<void>;
 }
 

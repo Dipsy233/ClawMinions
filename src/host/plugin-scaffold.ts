@@ -1,5 +1,4 @@
-import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { settingsTargetDir } from '../config/index.js';
 import { assertSafePluginId } from './plugin-config.js';
@@ -44,7 +43,7 @@ function buildTemplateArtifacts(
   version: '0.1.0',
   description: ${JSON.stringify(description)},
   setup(api) {
-    api.log('info', '${name} initialized');
+    api.log('info', ${JSON.stringify(`${name} initialized`)});
     return () => {
       // Optional cleanup on /reload or shutdown
     };
@@ -91,7 +90,7 @@ function buildTemplateArtifacts(
       name: '${safeCapPrefix}.echo',
       bundle: '${safeCapPrefix}',
       readOnly: true,
-      description: 'Return a formatted note using ${name} user settings.',
+      description: ${JSON.stringify(`Return a formatted note using ${name} user settings.`)},
       parameters: {
         type: 'object',
         properties: {
@@ -111,7 +110,7 @@ function buildTemplateArtifacts(
 
     api.addCommand({
       name: '${safeCmd}',
-      description: 'Run ${name} quick check',
+      description: ${JSON.stringify(`Run ${name} quick check`)},
       argHint: '[message]',
       group: '${id}',
       execute(args, ctx) {
@@ -208,7 +207,7 @@ function buildTemplateArtifacts(
         id: '${safeCmd}-theme',
         label: \`\${badge} Accent\`,
         accent,
-        description: 'Custom accent contributed by ${name}',
+        description: ${JSON.stringify(`Custom accent contributed by ${name}`)},
       });
     };
 
@@ -219,11 +218,11 @@ function buildTemplateArtifacts(
 
     api.addCommand({
       name: '${safeCmd}-info',
-      description: 'Show current ${name} personalization settings',
+      description: ${JSON.stringify(`Show current ${name} personalization settings`)},
       group: '${id}',
       execute(_args, ctx) {
         const cfg = ctx.getPluginConfig?.() ?? api.getConfig();
-        return \`${name}: badge="\${String(cfg.badgeText ?? '')}", accent="\${String(cfg.accentColor ?? '')}"\`;
+        return ${JSON.stringify(name)} + \`: badge="\${String(cfg.badgeText ?? '')}", accent="\${String(cfg.accentColor ?? '')}"\`;
       },
     });
 
@@ -314,9 +313,6 @@ export async function createPluginScaffold(
   if (!pluginDir.startsWith(pluginsRoot)) {
     throw new Error(`Refusing to scaffold plugin outside ${pluginsRoot}`);
   }
-  if (existsSync(pluginDir)) {
-    throw new Error(`Plugin "${id}" already exists at ${pluginDir}`);
-  }
 
   const name = options.name?.trim() || displayTitleFromId(id);
   const description = options.description?.trim() || `Custom ClawMinions plugin (${template})`;
@@ -336,12 +332,23 @@ export async function createPluginScaffold(
     },
   };
 
-  await mkdir(pluginDir, { recursive: true });
+  await mkdir(pluginsRoot, { recursive: true });
+  try {
+    await mkdir(pluginDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new Error(`Plugin "${id}" already exists at ${pluginDir}`);
+    }
+    throw error;
+  }
   const entryPath = join(pluginDir, 'index.mjs');
-  await Promise.all([
-    writeFile(join(pluginDir, 'package.json'), `${JSON.stringify(pkgJson, null, 2)}\n`, 'utf8'),
-    writeFile(entryPath, artifacts.entrySource, 'utf8'),
-  ]);
+  try {
+    await writeFile(join(pluginDir, 'package.json'), `${JSON.stringify(pkgJson, null, 2)}\n`, 'utf8');
+    await writeFile(entryPath, artifacts.entrySource, 'utf8');
+  } catch (error) {
+    await rm(pluginDir, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     id,

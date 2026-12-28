@@ -202,6 +202,17 @@ export async function formatSkillUserPrompt(skill: DiscoveredSkill, taskText?: s
   return `[Skill: ${loaded.name} | Base directory: ${loaded.baseDir}]${filesLine}\n\n${loaded.instructions}${tail}`;
 }
 
+export function isModelSkill(skill: DiscoveredSkill): boolean {
+  return skill.enabled && !skill.disableModelInvocation;
+}
+
+export function findSkill(skills: readonly DiscoveredSkill[], name: string): DiscoveredSkill | undefined {
+  const exact = skills.find(skill => skill.name === name);
+  if (exact) return exact;
+  const lower = name.toLowerCase();
+  return skills.find(skill => skill.name.toLowerCase() === lower);
+}
+
 /**
  * Create the read-only `skill.load` capability backed by a live skill lookup callback
  * (so `/reload` or toggling skills updates available skills immediately).
@@ -224,8 +235,8 @@ export function createSkillCapability(getSkills: () => ReadonlyArray<DiscoveredS
       if (context.signal.aborted) throw new Error('Aborted');
       const requested = typeof args.name === 'string' ? args.name.trim() : '';
       if (!requested) throw new Error('name must be a nonempty string');
-      const active = getSkills().filter(s => s.enabled);
-      const found = active.find(s => s.name === requested || s.name.toLowerCase() === requested.toLowerCase());
+      const active = getSkills().filter(isModelSkill);
+      const found = findSkill(active, requested);
       if (!found) {
         const names = active.map(s => s.name);
         throw new Error(names.length ? `Unknown or disabled skill "${requested}". Available: ${names.join(', ')}` : `Skill "${requested}" not found`);

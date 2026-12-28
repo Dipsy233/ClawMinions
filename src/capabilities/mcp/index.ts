@@ -47,9 +47,9 @@ export async function connectMcpCapabilities(
   const capabilities: Capability[] = [];
   const immediateNames = new Set<string>();
   const statuses: McpServerStatus[] = [];
-  const close = async (): Promise<void> => {
-    await Promise.allSettled(clients.map(client => client.close()));
-  };
+  let closing: Promise<void> | undefined;
+  const close = (): Promise<void> =>
+    closing ??= Promise.allSettled(clients.map(client => client.close())).then(() => {});
   interface ServerConnectOutcome {
     client?: McpClient;
     capabilities: Capability[];
@@ -85,6 +85,7 @@ export async function connectMcpCapabilities(
     }
     let client: McpClient | undefined;
     try {
+      options.signal?.throwIfAborted();
       client = hasCommand
         ? new StdioMcpClient(serverName, config, options.workspace)
         : new HttpMcpClient(serverName, config);
@@ -93,7 +94,7 @@ export async function connectMcpCapabilities(
         capabilities: {},
         clientInfo: { name: 'clawminions', version: APP_VERSION },
       }, options.signal);
-      await client.notify('notifications/initialized');
+      await client.notify('notifications/initialized', undefined, options.signal);
       const serverCaps: Capability[] = [];
       const serverImmediate: string[] = [];
       let cursor: string | undefined;

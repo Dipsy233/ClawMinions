@@ -1,7 +1,9 @@
 import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import type { JsonObject } from '../../core/types/index.js';
-import type { JsonRpcResponse, McpClient, McpServerConfig } from './types.js';
+import { killProcessTree } from '../../shared/process-tree.js';
+import { isResponse, readHttpResponse, StdioFramer } from './framing.js';
+import type { McpClient, McpServerConfig } from './types.js';
 
 function quoteWindowsCmdArg(arg: string): string {
   if (!arg.length) return '""';
@@ -45,9 +47,11 @@ export function resolveStdioSpawnTarget(
 export class StdioMcpClient implements McpClient {
   private readonly child: ChildProcessByStdio<Writable, Readable, Readable>;
   private nextId = 1;
-  private buffer = Buffer.alloc(0);
+  private readonly framer = new StdioFramer();
+  private readonly exited: Promise<void>;
   private stderrTail = '';
   private closed = false;
+  private closing?: Promise<void>;
   private readonly timeoutMs: number;
   private readonly pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: NodeJS.Timeout; cleanup: () => void }>();
 
@@ -59,47 +63,47 @@ export class StdioMcpClient implements McpClient {
       cwd: config.cwd ?? defaultCwd,
       env: mergedEnv,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       ...(target.verbatim ? { windowsVerbatimArguments: true } : {}),
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     this.child.stdout.on('data', (chunk: Buffer) => this.onData(chunk));
     this.child.stderr.setEncoding('utf8');
     this.child.stderr.on('data', (chunk: string) => { this.stderrTail = (this.stderrTail + chunk).slice(-2000); });
-    this.child.on('error', (err) => this.failAll(new Error(`MCP server "${this.name}" process error: ${err.message}`)));
-    this.child.on('close', (code) => {
-      this.closed = true;
-      const suffix = this.stderrTail.trim() ? `: ${this.stderrTail.trim()}` : '';
-      this.failAll(new Error(`MCP server "${this.name}" exited (${String(code)})${suffix}`));
+    const onError = (error: Error) => this.failTransport(`process error: ${error.message}`);
+    this.child.on('error', onError);
+    this.child.stdin.on('error', onError);
+    this.child.stdout.on('error', onError);
+    this.child.stderr.on('error', onError);
+    this.exited = new Promise<void>(resolve => {
+      this.child.once('close', code => {
+        this.closed = true;
+        const suffix = this.stderrTail.trim() ? `: ${this.stderrTail.trim()}` : '';
+        this.failAll(new Error(`MCP server "${this.name}" exited (${String(code)})${suffix}`));
+        resolve();
+      });
     });
-    this.child.stdin.on('error', () => { /* handled via close */ });
+  }
+
+  private failTransport(reason: string): void {
+    if (this.closed) return;
+    this.failAll(new Error(`MCP server "${this.name}": ${reason}`));
+    void this.close().catch(() => {});
   }
 
   private onData(chunk: Buffer): void {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    for (;;) {
-      // Support both Content-Length framed JSON-RPC and standard MCP newline-delimited JSON-RPC.
-      const headerMatch = this.buffer.subarray(0, Math.min(this.buffer.length, 128)).toString('latin1').match(/^Content-Length:\s*(\d+)\r?\n\r?\n/i);
-      if (headerMatch) {
-        const headerBytes = Buffer.byteLength(headerMatch[0]!, 'latin1');
-        const bodyBytes = Number(headerMatch[1]);
-        if (this.buffer.length < headerBytes + bodyBytes) return;
-        const raw = this.buffer.subarray(headerBytes, headerBytes + bodyBytes).toString('utf8');
-        this.buffer = this.buffer.subarray(headerBytes + bodyBytes);
-        this.handleLine(raw);
-        continue;
-      }
-      const nl = this.buffer.indexOf(0x0a);
-      if (nl < 0) return;
-      const raw = this.buffer.subarray(0, nl).toString('utf8').trim();
-      this.buffer = this.buffer.subarray(nl + 1);
-      if (raw) this.handleLine(raw);
+    if (this.closed) return;
+    try {
+      this.framer.push(chunk, line => this.handleLine(line));
+    } catch (error) {
+      this.failTransport(String(error));
     }
   }
 
   private handleLine(raw: string): void {
-    let msg: JsonRpcResponse;
-    try { msg = JSON.parse(raw) as JsonRpcResponse; } catch { return; }
-    if (typeof msg.id !== 'number') return;
+    let msg: unknown;
+    try { msg = JSON.parse(raw); } catch { return; }
+    if (!isResponse(msg)) return;
     const entry = this.pending.get(msg.id);
     if (!entry) return;
     this.pending.delete(msg.id);
@@ -119,7 +123,8 @@ export class StdioMcpClient implements McpClient {
     }
   }
 
-  async notify(method: string, params?: JsonObject): Promise<void> {
+  async notify(method: string, params?: JsonObject, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
     if (this.closed) throw new Error(`MCP server "${this.name}" is closed`);
     const payload = JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) });
     this.child.stdin.write(`${payload}\n`, 'utf8');
@@ -130,6 +135,7 @@ export class StdioMcpClient implements McpClient {
     if (this.closed) return Promise.reject(new Error(`MCP server "${this.name}" is closed`));
     const id = this.nextId++;
     const timeoutMs = this.timeoutMs;
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params });
     return new Promise((resolve, reject) => {
       const onAbort = (): void => {
         if (!this.pending.delete(id)) return;
@@ -146,47 +152,41 @@ export class StdioMcpClient implements McpClient {
       const cleanup = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
       signal?.addEventListener('abort', onAbort, { once: true });
       this.pending.set(id, { resolve, reject, timer, cleanup });
-      const payload = JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
       this.child.stdin.write(`${payload}\n`, 'utf8');
     });
   }
 
-  async close(): Promise<void> {
-    if (this.closed) return;
+  close(): Promise<void> {
+    if (this.closing) return this.closing;
+    if (this.closed) return Promise.resolve();
     this.closed = true;
     this.failAll(new Error(`MCP server "${this.name}" closed`));
-    try { this.child.stdin.destroy(); } catch { /* ignore */ }
-    if (this.child.exitCode === null) {
-      await new Promise<void>(resolve => {
-        const forceKill = (): void => {
-          if (process.platform === 'win32' && this.child.pid) {
-            const killer = spawn('taskkill', ['/PID', String(this.child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-            killer.on('error', () => { try { this.child.kill('SIGKILL'); } catch { /* ignore */ } });
-          } else {
-            try { this.child.kill('SIGKILL'); } catch { /* ignore */ }
-          }
-        };
-        const killer = setTimeout(() => {
-          forceKill();
-          resolve();
-        }, 300);
-        killer.unref();
-        this.child.once('close', () => { clearTimeout(killer); resolve(); });
-        if (process.platform === 'win32' && this.child.pid) {
-          forceKill();
-        } else {
-          try { this.child.kill(); } catch { clearTimeout(killer); resolve(); }
-        }
-      });
+    return this.closing = this.terminate();
+  }
+
+  private async terminate(): Promise<void> {
+    // Keep stdin open until taskkill has enumerated children of Windows shims.
+    try {
+      await killProcessTree(this.child);
+    } finally {
+      this.child.stdin.destroy();
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        this.exited,
+        new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); }),
+      ]);
+      clearTimeout(timer);
+      this.child.stdout.destroy();
+      this.child.stderr.destroy();
+      this.child.unref();
     }
-    try { this.child.stdout.destroy(); this.child.stderr.destroy(); this.child.unref(); } catch { /* ignore */ }
   }
 }
 
 export class HttpMcpClient implements McpClient {
   private nextId = 1;
   private sessionId?: string;
-  private closed = false;
+  private readonly lifetime = new AbortController();
   private readonly url: URL;
   private readonly baseHeaders: Record<string, string>;
   private readonly timeoutMs: number;
@@ -201,7 +201,6 @@ export class HttpMcpClient implements McpClient {
   }
 
   private buildHeaders(): Headers {
-    if (this.closed) throw new Error(`MCP server "${this.name}" is closed`);
     const headers = new Headers(this.baseHeaders);
     headers.set('content-type', 'application/json');
     headers.set('accept', 'application/json, text/event-stream');
@@ -209,49 +208,46 @@ export class HttpMcpClient implements McpClient {
     return headers;
   }
 
-  async notify(method: string, params?: JsonObject): Promise<void> {
-    const signal = AbortSignal.timeout(this.timeoutMs);
+  private async post(method: string, params?: JsonObject, callerSignal?: AbortSignal, id?: number): Promise<Response> {
+    const signals = [this.lifetime.signal, AbortSignal.timeout(this.timeoutMs)];
+    if (callerSignal) signals.push(callerSignal);
+    const signal = AbortSignal.any(signals);
+    signal.throwIfAborted();
     const res = await fetch(this.url, {
       method: 'POST',
       headers: this.buildHeaders(),
-      body: JSON.stringify({ jsonrpc: '2.0', method, ...(params ? { params } : {}) }),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       signal,
     });
+    signal.throwIfAborted();
+    if (!res.ok) {
+      const reader = res.body?.getReader();
+      let detail = '';
+      if (reader) {
+        try {
+          const { value } = await reader.read();
+          detail = new TextDecoder().decode(value?.subarray(0, 2048)).slice(0, 500);
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+      }
+      throw new Error(`MCP "${this.name}" ${method} HTTP ${res.status}${detail ? `: ${detail}` : ''}`);
+    }
     const sid = res.headers.get('mcp-session-id');
     if (sid) this.sessionId = sid;
+    return res;
+  }
+
+  async notify(method: string, params?: JsonObject, signal?: AbortSignal): Promise<void> {
+    const res = await this.post(method, params, signal);
     await res.body?.cancel().catch(() => {});
   }
 
   async request(method: string, params?: JsonObject, callerSignal?: AbortSignal): Promise<unknown> {
-    callerSignal?.throwIfAborted();
     const id = this.nextId++;
-    const timeout = AbortSignal.timeout(this.timeoutMs);
-    const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
-    const res = await fetch(this.url, {
-      method: 'POST',
-      headers: this.buildHeaders(),
-      body: JSON.stringify({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }),
-      signal,
-    });
-    const sid = res.headers.get('mcp-session-id');
-    if (sid) this.sessionId = sid;
-    const text = await res.text();
-    if (!res.ok) {
-      throw new Error(`MCP "${this.name}" HTTP ${res.status}: ${text.slice(0, 500)}`);
-    }
-    const contentType = (res.headers.get('content-type') ?? '').toLowerCase();
-    let msg: JsonRpcResponse | undefined;
-    if (contentType.includes('text/event-stream') || text.trimStart().startsWith('data:')) {
-      for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
-        if (!line.startsWith('data:')) continue;
-        const data = line.slice(5).trim();
-        if (!data || data === '[DONE]') continue;
-        const parsed = JSON.parse(data) as JsonRpcResponse;
-        if (parsed.id === id || parsed.error) { msg = parsed; break; }
-      }
-    } else {
-      msg = JSON.parse(text) as JsonRpcResponse;
-    }
+    const res = await this.post(method, params, callerSignal, id);
+    const msg = await readHttpResponse(res, id);
     if (!msg) throw new Error(`MCP "${this.name}" returned no JSON-RPC response for ${method}`);
     if (msg.error) {
       throw new Error(`MCP "${this.name}" error (${String(msg.error.code ?? 'unknown')}): ${msg.error.message ?? JSON.stringify(msg.error)}`);
@@ -260,9 +256,9 @@ export class HttpMcpClient implements McpClient {
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.lifetime.signal.aborted) return;
     const headers = this.sessionId ? this.buildHeaders() : undefined;
-    this.closed = true;
+    this.lifetime.abort(new Error(`MCP server "${this.name}" closed`));
     this.sessionId = undefined;
     if (!headers) return;
     try {
@@ -275,4 +271,3 @@ export class HttpMcpClient implements McpClient {
     } catch { /* best effort during reload or shutdown */ }
   }
 }
-

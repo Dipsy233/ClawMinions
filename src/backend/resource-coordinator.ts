@@ -7,7 +7,7 @@ import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
 import { createDiscoveryCapability, createOrgCapabilities } from '../capabilities/org/index.js';
 import { createWorkspaceCapabilities, type WorkspaceTrackerPort } from '../capabilities/workspace/index.js';
 import { connectMcpCapabilities, type McpServerConfig, type McpServerStatus } from '../capabilities/mcp/index.js';
-import { createSkillCapability, formatSkillUserPrompt, type DiscoveredSkill } from '../capabilities/skills/index.js';
+import { createSkillCapability, findSkill, formatSkillUserPrompt, isModelSkill, type DiscoveredSkill } from '../capabilities/skills/index.js';
 import {
   getGlobalClawDir,
   getProjectClawDir,
@@ -96,8 +96,21 @@ export class ResourceCoordinator {
   private readonly sessionManager: SessionManager;
   private readonly resourceChangeListeners = new Set<(resources: ResourceStatusSummary) => void>();
   private readonly modelsChangeListeners = new Set<(models: Record<string, ModelConfig>) => void>();
-  private mcpConnectSeq = 0;
+  private mcpConnectController?: AbortController;
   private mcpConnectPromise?: Promise<void>;
+  private mutations: Promise<void> = Promise.resolve();
+  private shutdownPromise?: Promise<void>;
+  private disposing = false;
+
+  // Only external entry points enqueue. Within a mutation, call the private implementation directly.
+  private serialize<Args extends unknown[], Result>(operation: (...args: Args) => Promise<Result>) {
+    return (...args: Args): Promise<Result> => {
+      if (this.shutdownPromise) return Promise.reject(new Error('Resource coordinator is closed'));
+      const pending = this.mutations.then(() => operation(...args));
+      this.mutations = pending.then(() => {}, () => {});
+      return pending;
+    };
+  }
 
   constructor(options: ResourceCoordinatorOptions) {
     this.workspace = options.workspace;
@@ -130,11 +143,13 @@ export class ResourceCoordinator {
   }
 
   onResourcesChange(listener: (resources: ResourceStatusSummary) => void): () => void {
+    if (this.shutdownPromise) return () => {};
     this.resourceChangeListeners.add(listener);
     return () => { this.resourceChangeListeners.delete(listener); };
   }
 
   onModelsChange(listener: (models: Record<string, ModelConfig>) => void): () => void {
+    if (this.shutdownPromise) return () => {};
     this.modelsChangeListeners.add(listener);
     return () => { this.modelsChangeListeners.delete(listener); };
   }
@@ -171,7 +186,7 @@ export class ResourceCoordinator {
     return `${normalizeModelProtocol(cfg.protocol)}|${(cfg.baseUrl ?? '').trim().replace(/\/+$/, '')}`;
   }
 
-  syncAdapterChain(): void {
+  private syncAdapterChain(): void {
     this.defaultAdapter.setModels(this.modelConfigs, {
       ...this.resolveInnerAdapterOptions(),
       fetch: this.pluginRegistry.buildModelFetch(globalThis.fetch, this.config),
@@ -184,15 +199,18 @@ export class ResourceCoordinator {
   }
 
   /** Single source of truth for syncing limits across config, adapter queue, and all live sessions. */
-  applyLimitsPatch = (patch: ClawLimitsConfig): void => {
+  private applyLimitsPatch = (patch: ClawLimitsConfig): void => {
+    // Already queued plugin callbacks may still use setLimits while shutdown drains them.
+    if (this.disposing) throw new Error('Resource coordinator is closed');
     this.replaceLimits(mergeLimitsConfigs([this.activeLimitsConfig, patch]));
   };
 
   private replaceLimits(limits: ClawLimitsConfig): void {
+    for (const key of Object.keys(this.activeLimitsConfig)) {
+      if (!Object.hasOwn(limits, key)) Reflect.deleteProperty(this.config, key);
+    }
     this.activeLimitsConfig = limits;
-    delete this.config.snapshotExclude;
-    delete this.config.snapshotMaxCount;
-    Object.assign(this.config, this.activeLimitsConfig);
+    Object.assign(this.config, limits);
     this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
     for (const s of this.sessionManager.values()) {
@@ -226,7 +244,7 @@ export class ResourceCoordinator {
     return fallbackSchema;
   }
 
-  async loadActivePlugins(cacheBust = false): Promise<void> {
+  private async loadActivePlugins(cacheBust = false): Promise<void> {
     const next = new PluginRegistry();
     try {
       await this.populatePlugins(next, cacheBust);
@@ -388,7 +406,7 @@ export class ResourceCoordinator {
       });
     }
   }
-  async notifyActiveProfileToPlugins(): Promise<void> {
+  private async notifyActiveProfileToPlugins(): Promise<void> {
     const profile = this.discoveredEnv?.activeProfile;
     if (!profile) return;
     await this.pluginRegistry.notifyModelSwitch({
@@ -409,22 +427,22 @@ export class ResourceCoordinator {
     });
   }
 
-  async initialize(): Promise<void> {
+  initialize = this.serialize(async (): Promise<void> => {
     await this.loadActivePlugins(false);
     await this.notifyActiveProfileToPlugins();
     this.syncAdapterChain();
-  }
+  });
 
-  async connectMcpAtStartup(deferMcp: boolean): Promise<void> {
+  connectMcpAtStartup = this.serialize(async (deferMcp: boolean): Promise<void> => {
     if (deferMcp && !this.explicitConfigPath) {
       this.seedPendingMcpStatuses();
       this.mcpConnectPromise = this.connectActiveMcp()
-        .then(() => { this.notifyResourcesChange(); })
+        .then(() => { if (!this.shutdownPromise) this.notifyResourcesChange(); })
         .catch(() => {});
     } else {
       await this.connectActiveMcp();
     }
-  }
+  });
 
   private buildInitialGrants(capabilities: Capability[], plugins: PluginRegistry, mcp?: McpSession) {
     return capabilities.map(({ name, bundle }) => ({
@@ -462,13 +480,16 @@ export class ResourceCoordinator {
     }));
   }
 
-  async connectActiveMcp(): Promise<void> {
-    const seq = ++this.mcpConnectSeq;
+  private async connectActiveMcp(): Promise<void> {
+    if (this.shutdownPromise) return;
+    this.mcpConnectController?.abort();
+    this.mcpConnectController = new AbortController();
+    const { signal } = this.mcpConnectController;
     const prevSession = this.mcpSession;
     if (this.explicitConfigPath) {
       if (this.config.mcpServers && Object.keys(this.config.mcpServers).length) {
-        const next = await connectMcpCapabilities(this.config.mcpServers, { workspace: this.workspace });
-        if (seq !== this.mcpConnectSeq) { await next.close().catch(() => {}); return; }
+        const next = await connectMcpCapabilities(this.config.mcpServers, { workspace: this.workspace, signal });
+        if (signal.aborted) { await next.close().catch(() => {}); return; }
         this.mcpSession = next;
         this.mcpStatuses = this.mcpSession.statuses.map(s => ({ ...s, source: 'config' as const, enabled: true }));
       } else {
@@ -480,8 +501,8 @@ export class ResourceCoordinator {
         allServersMap[entry.name] = { ...entry.config, enabled: entry.enabled };
       }
       if (Object.keys(allServersMap).length) {
-        const next = await connectMcpCapabilities(allServersMap, { workspace: this.workspace, tolerant: true });
-        if (seq !== this.mcpConnectSeq) { await next.close().catch(() => {}); return; }
+        const next = await connectMcpCapabilities(allServersMap, { workspace: this.workspace, tolerant: true, signal });
+        if (signal.aborted) { await next.close().catch(() => {}); return; }
         this.mcpSession = next;
         this.mcpStatuses = this.mcpSession.statuses.map(stItem => {
           const meta = this.discoveredEnv!.mcpServers.find(e => e.name === stItem.name);
@@ -503,16 +524,10 @@ export class ResourceCoordinator {
     }
   }
 
-  startDeferredMcp(): void {
-    this.seedPendingMcpStatuses();
-    void this.connectActiveMcp()
-      .then(() => { this.notifyResourcesChange(); })
-      .catch(() => { this.notifyResourcesChange(); });
-  }
-
   // The registry and MCP connection rotate independently. Capture both before
   // the first session-init await, including while a cold resume reads its ledger.
   acquireExtensions() {
+    if (this.shutdownPromise) throw new Error('Resource coordinator is closed');
     const pluginRegistry = this.plugins;
     const mcp = this.mcpSession;
     const held = new Set<PluginRegistry | McpSession>([pluginRegistry]);
@@ -557,7 +572,7 @@ export class ResourceCoordinator {
             maxSnapshots: this.activeLimitsConfig.snapshotMaxCount ?? this.config.snapshotMaxCount,
             exclude: this.activeLimitsConfig.snapshotExclude ?? this.config.snapshotExclude,
           });
-    const enabledSkills = this.currentSkills.filter(s => s.enabled);
+    const hasModelSkills = this.currentSkills.some(isModelSkill);
     const baseCapabilities: Capability[] = [
       ...createWorkspaceCapabilities({
         maxOutputChars: this.activeLimitsConfig.maxOutputChars ?? this.config.maxOutputChars,
@@ -570,7 +585,7 @@ export class ResourceCoordinator {
         commandTimeoutMs: this.activeLimitsConfig.commandTimeoutMs ?? this.config.commandTimeoutMs,
         attachments: this.attachmentStore,
       }),
-      ...(enabledSkills.length ? [createSkillCapability(() => this.currentSkills)] : []),
+      ...(hasModelSkills ? [createSkillCapability(() => this.currentSkills)] : []),
       ...(mcp?.capabilities ?? []),
       ...plugins.capabilities,
     ];
@@ -581,7 +596,7 @@ export class ResourceCoordinator {
 
   getPromptSkillCatalog = (): Array<{ name: string; description: string }> =>
     this.currentSkills
-      .filter(s => s.enabled && !s.disableModelInvocation)
+      .filter(isModelSkill)
       .map(s => ({ name: s.name, description: s.description }));
 
   buildProfileList(): ModelProfileInfo[] {
@@ -611,7 +626,7 @@ export class ResourceCoordinator {
     return { ...files, global: global.activeModelProfile, project: project.activeModelProfile, globalIds: profiles.map(p => p.id) };
   }
 
-  async switchModelProfile(profileId: string, options?: { syncAllModels?: boolean; scope?: PluginScope | 'inherit' }): Promise<ModelProfileInfo> {
+  switchModelProfile = this.serialize(async (profileId: string, options?: { syncAllModels?: boolean; scope?: PluginScope | 'inherit' }): Promise<ModelProfileInfo> => {
     const env = this.discoveredEnv;
     if (!env) throw new Error('Cannot switch model profiles when running with explicit --config');
     const requested = env.profiles.find(p => p.id.toLowerCase() === profileId.toLowerCase());
@@ -654,7 +669,7 @@ export class ResourceCoordinator {
     }
     this.notifyModelsChange();
     return this.buildProfileList().find(p => p.id === target.id)!;
-  }
+  });
 
   async getCompactConfig(): Promise<{ global: Required<CompactConfig>; project: CompactConfig; globalFile: string; projectFile: string }> {
     if (!this.discoveredEnv) throw new Error('Compact settings require directory configuration mode');
@@ -668,7 +683,7 @@ export class ResourceCoordinator {
     };
   }
 
-  async updateCompactConfig(scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>> {
+  updateCompactConfig = this.serialize(async (scope: 'global' | 'project', value: CompactConfig): Promise<Required<CompactConfig>> => {
     if (!this.discoveredEnv || (scope !== 'global' && scope !== 'project')) {
       throw new Error('Invalid compact configuration scope');
     }
@@ -680,14 +695,14 @@ export class ResourceCoordinator {
     this.config.compact = this.discoveredEnv.compact = await loadCompact(globalDir, projectDir);
     for (const s of this.sessionManager.values()) s.runner.setCompactConfig(this.config.compact);
     return structuredClone(this.discoveredEnv.compact);
-  }
+  });
 
   async getLimitsSettings() {
     if (!this.discoveredEnv) throw new Error('Limits settings require directory configuration mode');
     return loadLimitsSettings(this.discoveredEnv);
   }
 
-  async updateLimitsConfig(patch: ClawLimitsConfig, opts?: { persist?: boolean; scope?: PluginScope; reset?: boolean; unset?: string[] }): Promise<ClawLimitsConfig> {
+  updateLimitsConfig = this.serialize(async (patch: ClawLimitsConfig, opts?: { persist?: boolean; scope?: PluginScope; reset?: boolean; unset?: string[] }): Promise<ClawLimitsConfig> => {
     const unset = opts?.unset ?? [];
     if (!Array.isArray(unset) || unset.some(path => typeof path !== 'string' || !LIMITS_UNSET_PATHS.has(path))) {
       throw new Error('Invalid limits unset paths');
@@ -712,7 +727,7 @@ export class ResourceCoordinator {
       }
     }
     return structuredClone(this.activeLimitsConfig);
-  }
+  });
 
   async getResourceSettings() {
     if (!this.discoveredEnv) throw new Error('Resource settings require directory configuration mode');
@@ -720,15 +735,14 @@ export class ResourceCoordinator {
     return { ...files, global: resourceFlags(global), project: resourceFlags(project) };
   }
 
-  async toggleResource(kind: 'plugin' | 'mcp' | 'skill', id: string, explicitEnabled?: boolean, scope?: PluginScope | 'inherit'): Promise<boolean> {
+  toggleResource = this.serialize(async (kind: 'plugin' | 'mcp' | 'skill', id: string, explicitEnabled?: boolean, scope?: PluginScope | 'inherit'): Promise<boolean> => {
     if (!this.discoveredEnv) throw new Error('Resource toggles require directory configuration mode');
-    const { settings, enabled: nextEnabled } = await setResourceFlag(this.discoveredEnv, kind, id, explicitEnabled, scope);
+    const skill = kind === 'skill' ? findSkill(this.currentSkills, id) : undefined;
+    const { settings, enabled: nextEnabled } = await setResourceFlag(this.discoveredEnv, kind, skill?.name ?? id, explicitEnabled, scope);
     this.discoveredEnv.settings = settings;
 
     if (kind === 'skill') {
-      for (const s of this.currentSkills) {
-        if (s.name === id || s.name.toLowerCase() === id.toLowerCase()) s.enabled = nextEnabled;
-      }
+      if (skill) skill.enabled = nextEnabled;
       const nextSkillCatalog = this.getPromptSkillCatalog();
       for (const s of this.sessionManager.values()) {
         s.runtime.updateConfig({ availableSkills: nextSkillCatalog });
@@ -747,7 +761,7 @@ export class ResourceCoordinator {
     }
     this.notifyResourcesChange();
     return nextEnabled;
-  }
+  });
 
   async getPluginConfig(pluginId: string): Promise<PluginConfigPayload> {
     const cleanId = pluginId.trim();
@@ -766,12 +780,12 @@ export class ResourceCoordinator {
     return payload;
   }
 
-  async updatePluginConfig(
+  updatePluginConfig = this.serialize(async (
     pluginId: string,
     scope: PluginScope,
     values: Record<string, unknown>,
     options?: { reset?: boolean },
-  ): Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }> {
+  ): Promise<{ config: PluginConfigPayload; resources: ResourceStatusSummary }> => {
     const cleanId = pluginId.trim();
     if (!cleanId) throw new Error('Plugin id must not be empty');
     const descriptor = this.pluginRegistry.getDescriptor(cleanId);
@@ -811,16 +825,19 @@ export class ResourceCoordinator {
       config: saved.payload,
       resources: this.buildResourceStatus(),
     };
-  }
+  });
 
-  async createPluginScaffold(
+  createPluginScaffold = this.serialize(async (
     options: CreatePluginScaffoldOptions,
-  ): Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }> {
+  ): Promise<{ created: CreatePluginScaffoldResult; resources: ResourceStatusSummary }> => {
     const created = await createPluginScaffold(options, this.getPluginConfigDirs());
-    const resources = await this.reloadResources();
+    const resources = await this.reloadActiveResources();
     return { created, resources };
-  }
-  async reloadResources(options?: { fromSettings?: boolean }): Promise<ResourceStatusSummary> {
+  });
+
+  reloadResources = this.serialize((options?: { fromSettings?: boolean }) => this.reloadActiveResources(options));
+
+  private async reloadActiveResources(options?: { fromSettings?: boolean }): Promise<ResourceStatusSummary> {
     await loadDotEnvFile(resolve(this.workspace, '.env'));
     if (!this.explicitConfigPath) {
       await loadDotEnvFile(join(getGlobalClawDir(), '.env'));
@@ -830,14 +847,12 @@ export class ResourceCoordinator {
         scaffold: false,
       });
       this.currentSkills = this.discoveredEnv.skills;
-      this.activeLimitsConfig = this.discoveredEnv.limitsConfig;
-      Object.assign(this.config, this.activeLimitsConfig);
+      this.replaceLimits(this.discoveredEnv.limitsConfig);
       this.config.compact = this.discoveredEnv.compact;
       if (this.discoveredEnv.activeProfile) {
         this.config.defaultModel = this.discoveredEnv.activeProfile.defaultModel;
         this.modelConfigs = structuredClone(this.discoveredEnv.activeProfile.models);
         this.config.models = this.modelConfigs;
-        this.notifyModelsChange();
       }
       await this.loadActivePlugins(true);
       await this.notifyActiveProfileToPlugins();
@@ -849,15 +864,12 @@ export class ResourceCoordinator {
       const validModels = Object.keys(this.modelConfigs);
       for (const s of this.sessionManager.values()) {
         s.runner.setCompactConfig(this.config.compact);
-        s.runner.setMaxSteps(this.activeLimitsConfig.maxSteps ?? 0);
-        s.runner.setMaxStalledSteps(this.activeLimitsConfig.maxStalledSteps);
         s.telemetry.setPrices(this.modelConfigs);
         s.runtime.updateConfig({
           defaultModel: this.config.defaultModel,
           validModels,
           modelHints: nextModelHints,
           availableSkills: nextSkillCatalog,
-          limits: this.activeLimitsConfig.limits,
         });
       }
     } else {
@@ -869,15 +881,16 @@ export class ResourceCoordinator {
   }
 
   async expandSkillCommand(skillName: string, taskText?: string): Promise<string> {
-    const match = this.currentSkills.find(s => s.enabled && s.name.toLowerCase() === skillName.toLowerCase());
+    const active = this.currentSkills.filter(s => s.enabled);
+    const match = findSkill(active, skillName);
     if (!match) {
-      const names = this.currentSkills.map(s => s.name).join(', ') || '(none)';
+      const names = active.map(s => s.name).join(', ') || '(none)';
       throw new Error(`Unknown skill "${skillName}". Installed skills: ${names}`);
     }
     return formatSkillUserPrompt(match, taskText);
   }
 
-  async runPluginCommand(name: string, cmdArgs: string, notify: (text: string) => void): Promise<string | void> {
+  runPluginCommand = this.serialize(async (name: string, cmdArgs: string, notify: (text: string) => void): Promise<string | void> => {
     const found = this.pluginRegistry.commands.find(
       c => c.name.toLowerCase() === name.toLowerCase() || c.aliases?.some(a => a.toLowerCase() === name.toLowerCase()),
     );
@@ -894,10 +907,21 @@ export class ResourceCoordinator {
       notify,
       ...(ownerId ? { getPluginConfig: () => this.pluginRegistry.getPluginConfigValues(ownerId) } : {}),
     });
+  });
+
+  shutdown(): Promise<void> {
+    if (!this.shutdownPromise) {
+      this.shutdownPromise = this.mutations.then(() => this.disposeResources());
+      this.mcpConnectController?.abort();
+    }
+    return this.shutdownPromise;
   }
-  async shutdown(): Promise<void> {
-    this.mcpConnectSeq++;
-    await this.mcpConnectPromise?.catch(() => {});
+
+  private async disposeResources(): Promise<void> {
+    this.disposing = true;
+    await this.mcpConnectPromise;
+    this.resourceChangeListeners.clear();
+    this.modelsChangeListeners.clear();
     for (const session of this.sessionManager.values()) session.releaseExtensions?.();
     await Promise.all(this.pendingDisposals);
     await this.mcpSession?.close().catch(() => {});
