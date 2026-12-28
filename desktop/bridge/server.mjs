@@ -244,7 +244,11 @@ async function boot() {
         ? projector.projectLanResources(bridge.getResourceStatus())
         : (lanReady?.payload?.resources ?? null);
       const models = projector.projectLanModels(bridge.models);
+      const appVersion = (typeof bridge.appVersion === 'string' && bridge.appVersion.trim())
+        || (typeof claw?.APP_VERSION === 'string' && claw.APP_VERSION.trim())
+        || undefined;
       return {
+        ...(appVersion ? { appVersion } : {}),
         projectName: bridge.workspaceName,
         activeWorkspaceKey: bridge.workspaceKey,
         workspaces,
@@ -328,9 +332,14 @@ async function boot() {
         const wsKey = frame.payload.workspaceKey || bridge.workspaceKey;
         const curRunId = basename(frame.payload.runDir || '') || '';
         const curSk = curRunId ? bridge.sessionKeyFor(wsKey, curRunId) : undefined;
+        const appVersion = (typeof frame.payload.appVersion === 'string' && frame.payload.appVersion.trim())
+          || (typeof bridge.appVersion === 'string' && bridge.appVersion.trim())
+          || (typeof claw?.APP_VERSION === 'string' && claw.APP_VERSION.trim())
+          || undefined;
         safe = {
           type: 'ready',
           payload: {
+            ...(appVersion ? { appVersion } : {}),
             projectName: frame.payload.projectName,
             workspaceKey: wsKey,
             activeWorkspaceKey: wsKey,

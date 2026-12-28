@@ -81,12 +81,13 @@ function isExistingDirectory(dirPath) {
 }
 
 class WorkspaceWorker {
-  constructor({ workspace, workspaceKey, name, cliEntry, workerScript }) {
+  constructor({ workspace, workspaceKey, name, cliEntry, workerScript, stopTimeoutMs = 1500 }) {
     this.workspace = workspace;
     this.workspaceKey = workspaceKey;
     this.name = name;
     this.cliEntry = cliEntry;
     this.workerScript = workerScript;
+    this.stopTimeoutMs = stopTimeoutMs;
     this.child = null;
     this.ready = null;
     this.runningRunIds = [];
@@ -95,12 +96,16 @@ class WorkspaceWorker {
     this.frameListeners = new Set();
     this.exitPromise = null;
     this.startPromise = null;
+    this.stopPromise = null;
+    this.stopping = false;
+    this.closed = false;
+    this.lastExitReason = '';
     this.settingsStale = false;
     this.settingsRefresh = null;
   }
 
   get alive() {
-    return Boolean(this.child && this.child.exitCode === null && !this.child.killed);
+    return Boolean(this.child && !this.closed && this.child.exitCode === null && !this.child.killed);
   }
 
   async start() {
@@ -117,6 +122,9 @@ class WorkspaceWorker {
   async _spawnAndWait() {
     const args = [this.workerScript, '--workspace', this.workspace];
     if (this.cliEntry) args.push('--cli-entry', this.cliEntry);
+    this.stopping = false;
+    this.closed = false;
+    this.lastExitReason = '';
     const child = spawn(process.execPath, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, CLAW_BRIDGE_WORKER: '1' },
@@ -126,7 +134,16 @@ class WorkspaceWorker {
     this.ready = null;
     this.runningRunIds = [];
 
-    const lines = createInterface({ input: child.stdout });
+    if (child.stdin) {
+      child.stdin.on('error', () => {
+        // Handled per-write callback and worker teardown; prevent unhandled 'error' event crash.
+      });
+    }
+    if (child.stderr) {
+      child.stderr.on('error', () => {});
+    }
+
+    const lines = child.stdout ? createInterface({ input: child.stdout }) : null;
     const handleWorkerLine = (line) => {
       const trimmed = line.trim();
       if (!trimmed) return;
@@ -179,51 +196,148 @@ class WorkspaceWorker {
       }
     };
     let lineQueue = Promise.resolve();
-    lines.on('line', (line) => {
-      lineQueue = lineQueue.then(() => handleWorkerLine(line)).catch(() => {});
-    });
+    let resolveLinesClosed;
+    const linesClosedPromise = lines
+      ? new Promise((resolveClose) => { resolveLinesClosed = resolveClose; })
+      : Promise.resolve();
+    if (lines) {
+      lines.on('line', (line) => {
+        lineQueue = lineQueue.then(() => handleWorkerLine(line)).catch(() => {});
+      });
+      lines.once('close', () => {
+        resolveLinesClosed?.();
+      });
+    }
 
-    child.stderr.on('data', (chunk) => {
-      for (const listener of this.frameListeners) {
-        try { listener({ type: 'stderr', line: String(chunk) }, this); } catch { /* isolate host projections */ }
-      }
-    });
+    if (child.stderr) {
+      child.stderr.on('data', (chunk) => {
+        for (const listener of this.frameListeners) {
+          try { listener({ type: 'stderr', line: String(chunk) }, this); } catch { /* isolate host projections */ }
+        }
+      });
+    }
 
     this.exitPromise = new Promise((resolveExit) => {
-      child.once('exit', (code, signal) => {
-        this.child = null;
+      let finalized = false;
+      let spawnError = null;
+      let exitCode = null;
+      let exitSignal = null;
+
+      const finalize = async () => {
+        if (finalized) return;
+        finalized = true;
+
+        // Wait for stdout/readline to finish delivering any buffered tail frames before
+        // rejecting remaining pending requests or clearing running state.
+        if (lines) {
+          await Promise.race([
+            linesClosedPromise,
+            new Promise((resolveTimeout) => setTimeout(resolveTimeout, 250)),
+          ]);
+          try { lines.close(); } catch { /* ignore */ }
+        }
+        await lineQueue.catch(() => {});
+
+        const wasStopping = this.stopping;
+        const hadReady = Boolean(this.ready);
+        const previousRunningRunIds = [...this.runningRunIds];
+        const focusedRunId = basename(this.ready?.runDir || '') || '';
+        const reasonDetail = spawnError
+          ? (spawnError instanceof Error ? spawnError.message : String(spawnError))
+          : `${exitCode ?? exitSignal ?? 'unknown'}`;
+        this.lastExitReason = spawnError
+          ? `Workspace bridge error (${reasonDetail})`
+          : `Workspace bridge exited (${reasonDetail})`;
+
+        this.closed = true;
+        if (this.child === child) this.child = null;
         this.runningRunIds = [];
-        lines.close();
+        if (this.ready) {
+          this.ready = { ...this.ready, runningRunIds: [] };
+        }
+
         for (const waiter of this.pending.values()) {
-          waiter.reject(new Error(`Workspace bridge exited (${code ?? signal ?? 'unknown'})`));
+          waiter.reject(new Error(this.lastExitReason));
         }
         this.pending.clear();
         resolveExit();
+
+        const exitFrame = {
+          type: 'exit',
+          workspace: this.workspace,
+          workspaceKey: this.workspaceKey,
+          intentional: wasStopping,
+          hadReady,
+          code: exitCode,
+          signal: exitSignal,
+          reason: this.lastExitReason,
+          previousRunningRunIds,
+          focusedRunId,
+          ...(spawnError ? { spawnError: reasonDetail } : {}),
+        };
         for (const listener of this.frameListeners) {
-          try { listener({ type: 'exit', workspace: this.workspace, workspaceKey: this.workspaceKey }, this); } catch { /* isolate */ }
+          try { listener(exitFrame, this); } catch { /* isolate */ }
         }
+      };
+
+      // readline forwards input stream failures to the Interface. Losing stdout
+      // makes all future RPC replies impossible, so let normal exit cleanup run.
+      lines?.on('error', (error) => {
+        spawnError = error;
+        try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      });
+      child.once('error', (err) => {
+        spawnError = err;
+        resolveLinesClosed?.();
+        void finalize();
+      });
+      child.once('close', (code, signal) => {
+        if (exitCode === null) exitCode = code;
+        if (exitSignal === null) exitSignal = signal;
+        resolveLinesClosed?.();
+        void finalize();
+      });
+      child.once('exit', (code, signal) => {
+        exitCode = code;
+        exitSignal = signal;
+        // Fallback in case stdio handles are inherited by grandchildren and 'close' lags
+        setTimeout(() => {
+          if (!finalized) {
+            resolveLinesClosed?.();
+            void finalize();
+          }
+        }, 200).unref?.();
       });
     });
 
-    await this.waitForReady();
-    return { payload: this.ready, started: true };
+    try {
+      await this.waitForReady();
+      return { payload: this.ready, started: true };
+    } catch (error) {
+      if (!this.closed) await this.stop();
+      throw error;
+    }
   }
 
   async waitForReady() {
     if (this.ready) return this.ready;
+    if (this.closed) {
+      throw new Error(this.lastExitReason || 'Workspace bridge exited before ready');
+    }
     return new Promise((resolveReady, rejectReady) => {
       const onFrame = (frame) => {
-        if (frame.type === 'ready') {
-          this.frameListeners.delete(onFrame);
-          resolveReady(frame.payload);
-        } else if (frame.type === 'bridge_error' && frame.fatal) {
-          this.frameListeners.delete(onFrame);
-          rejectReady(new Error(frame.error || 'Workspace bridge failed'));
-        } else if (frame.type === 'exit') {
-          this.frameListeners.delete(onFrame);
-          rejectReady(new Error('Workspace bridge exited before ready'));
-        }
+        if (frame.type === 'ready') resolveReady(frame.payload);
+        else if (frame.type === 'bridge_error' && frame.fatal) rejectReady(new Error(frame.error || 'Workspace bridge failed'));
+        else if (frame.type === 'exit') rejectReady(new Error(frame.spawnError ? frame.reason : 'Workspace bridge exited before ready'));
+        else return;
+        clearTimeout(timer);
+        this.frameListeners.delete(onFrame);
       };
+      const timer = setTimeout(() => {
+        this.frameListeners.delete(onFrame);
+        rejectReady(new Error('Workspace bridge did not become ready within 60s'));
+      }, 60_000);
+      timer.unref?.();
       this.frameListeners.add(onFrame);
     });
   }
@@ -234,7 +348,7 @@ class WorkspaceWorker {
   }
 
   request(method, params = {}, remote = false) {
-    if (!this.child?.stdin || !this.alive) {
+    if (!this.child?.stdin || !this.alive || this.child.stdin.destroyed || !this.child.stdin.writable) {
       return Promise.reject(new Error('Workspace bridge is not running'));
     }
     const id = `host-${++this.requestSeq}`;
@@ -242,7 +356,12 @@ class WorkspaceWorker {
     return new Promise((resolveRequest, rejectRequest) => {
       this.pending.set(id, { resolve: resolveRequest, reject: rejectRequest });
       try {
-        this.child.stdin.write(`${JSON.stringify(message)}\n`);
+        this.child.stdin.write(`${JSON.stringify(message)}\n`, (err) => {
+          if (err && this.pending.has(id)) {
+            this.pending.delete(id);
+            rejectRequest(err);
+          }
+        });
       } catch (error) {
         this.pending.delete(id);
         rejectRequest(error);
@@ -251,12 +370,50 @@ class WorkspaceWorker {
   }
 
   async stop() {
-    if (!this.child) return;
-    try { await this.request('shutdown'); } catch { /* worker may already be gone */ }
-    await Promise.race([this.exitPromise, new Promise((resolveExit) => setTimeout(resolveExit, 1000))]);
-    if (this.child) {
-      try { this.child.kill(); } catch { /* ignore */ }
-    }
+    if (this.stopPromise) return this.stopPromise;
+    this.stopping = true;
+    const child = this.child;
+    const exitPromise = this.exitPromise;
+    if (!child && !exitPromise) return;
+    this.stopPromise = (async () => {
+      let killTimer = null;
+      const deadlinePromise = new Promise((resolveDeadline) => {
+        killTimer = setTimeout(() => {
+          if (child && child.exitCode === null && !child.killed) {
+            try { child.kill(); } catch { /* ignore */ }
+          }
+          resolveDeadline('timeout');
+        }, this.stopTimeoutMs);
+        killTimer.unref?.();
+      });
+
+      // Dispatch graceful shutdown without awaiting it unconditionally before starting the timer.
+      if (child?.stdin && this.alive && !child.stdin.destroyed && child.stdin.writable) {
+        void this.request('shutdown').catch(() => {});
+      }
+
+      if (exitPromise) {
+        const outcome = await Promise.race([exitPromise.then(() => 'exited'), deadlinePromise]);
+        if (outcome === 'timeout') {
+          if (child && child.exitCode === null) {
+            try { child.kill('SIGKILL'); } catch {
+              try { child.kill(); } catch { /* ignore */ }
+            }
+          }
+          await Promise.race([
+            exitPromise,
+            new Promise((resolveForce) => {
+              const t = setTimeout(resolveForce, 500);
+              t.unref?.();
+            }),
+          ]);
+        }
+      }
+      if (killTimer) clearTimeout(killTimer);
+    })().finally(() => {
+      this.stopPromise = null;
+    });
+    return this.stopPromise;
   }
 }
 
@@ -265,6 +422,7 @@ export function createWorkspaceHost({
   cliEntry,
   claw = {},
   workerScript = resolve(__dirname, 'workspace-worker.mjs'),
+  stopTimeoutMs = 1500,
 }) {
   // Map<workspaceKey, { workspaceKey, workspace, name, worker: WorkspaceWorker | null }>
   const registry = new Map();
@@ -344,7 +502,65 @@ export function createWorkspaceHost({
       return;
     }
     if (frame.type === 'exit') {
-      if (entry.worker === worker) entry.worker = null;
+      const wasCurrentWorker = entry.worker === worker;
+      if (wasCurrentWorker) entry.worker = null;
+      if (wasCurrentWorker && !frame.intentional && frame.hadReady) {
+        const wsMeta = {
+          workspaceKey: entry.workspaceKey,
+          workspaceName: entry.name,
+          workspace: entry.workspace,
+        };
+        const errorMessage = frame.reason || 'Workspace bridge exited unexpectedly';
+        const affectedRunIds = new Set(Array.isArray(frame.previousRunningRunIds) ? frame.previousRunningRunIds : []);
+        if (affectedRunIds.size === 0 && typeof frame.focusedRunId === 'string' && frame.focusedRunId.trim()) {
+          affectedRunIds.add(frame.focusedRunId.trim());
+        }
+        if (affectedRunIds.size > 0) {
+          for (const rid of affectedRunIds) {
+            const sk = sessionKeyFor(entry.workspaceKey, rid);
+            for (const listener of frameListeners) {
+              try {
+                listener({
+                  type: 'bridge_error',
+                  runId: rid,
+                  workspaceKey: entry.workspaceKey,
+                  ...(sk ? { sessionKey: sk } : {}),
+                  error: errorMessage,
+                }, wsMeta);
+              } catch { /* isolate */ }
+            }
+          }
+        } else {
+          for (const listener of frameListeners) {
+            try {
+              listener({
+                type: 'bridge_error',
+                workspaceKey: entry.workspaceKey,
+                error: errorMessage,
+              }, wsMeta);
+            } catch { /* isolate */ }
+          }
+        }
+        for (const listener of activeRunsListeners) {
+          try {
+            listener({
+              workspaceKey: entry.workspaceKey,
+              workspaceRunningRunIds: [],
+              activeRunningRunIds: collectActiveRunningRunIds(),
+              allRunningRunIds: collectAllRunningRunIds(),
+              runningSessionKeys: collectAllRunningSessionKeys(),
+            });
+          } catch { /* isolate */ }
+        }
+        for (const listener of runsUpdatedListeners) {
+          try {
+            listener({
+              workspaceKey: entry.workspaceKey,
+              runningRunIds: [],
+            });
+          } catch { /* isolate */ }
+        }
+      }
       return;
     }
     const wsMeta = {
@@ -459,13 +675,14 @@ export function createWorkspaceHost({
         name: entry.name,
         cliEntry,
         workerScript,
+        stopTimeoutMs,
       });
       entry.worker = worker;
       created = true;
       worker.onFrame((frame) => forwardFrame(entry, worker, frame));
     }
-    const started = await entry.worker.start();
     const worker = entry.worker;
+    const started = await worker.start();
     if (worker.settingsStale && !worker.settingsRefresh) {
       worker.settingsStale = false;
       worker.settingsRefresh = worker.request('reloadResources', { fromSettings: true })
@@ -753,6 +970,8 @@ export function createWorkspaceHost({
     return pending;
   };
 
+  const hostAppVersion = (typeof claw?.APP_VERSION === 'string' && claw.APP_VERSION.trim()) || undefined;
+
   const decorateReadyPayload = (entry, rawPayload) => {
     const recentRuns = Array.isArray(rawPayload?.recentRuns)
       ? rawPayload.recentRuns.map((r) => tagRunSummary(entry, r))
@@ -760,8 +979,11 @@ export function createWorkspaceHost({
     const runningRunIds = Array.isArray(rawPayload?.runningRunIds)
       ? [...rawPayload.runningRunIds]
       : (entry.worker ? [...entry.worker.runningRunIds] : []);
+    const appVersion = (typeof rawPayload?.appVersion === 'string' && rawPayload.appVersion.trim())
+      || hostAppVersion;
     return {
       ...rawPayload,
+      ...(appVersion ? { appVersion } : {}),
       workspace: entry.workspace,
       workspaceKey: entry.workspaceKey,
       projectName: rawPayload?.projectName || entry.name,
@@ -772,6 +994,9 @@ export function createWorkspaceHost({
   };
 
   const bridge = {
+    get appVersion() {
+      return activeEntry().worker?.ready?.appVersion || hostAppVersion;
+    },
     get workspace() { return activeEntry().workspace; },
     get workspaceKey() { return activeEntry().workspaceKey; },
     get workspaceName() { return activeEntry().name; },

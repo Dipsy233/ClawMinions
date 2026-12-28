@@ -839,3 +839,55 @@ test('failed session switch restores the previous subscription before re-enablin
   streams[2]!.onSynced!({ sequence: 1 });
   assert.equal(connection.getSnapshot().canControl, true);
 });
+
+test('replay skips events already in the active snapshot, keeping ephemeral and unsequenced events', async t => {
+  const streams = captureStreams(t);
+  const message = (content: string, seq?: number) => ({
+    type: 'mailbox.send', minionId: 'root', seq, data: { from: 'root', to: 'user', content },
+  });
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith('/v1/runs')) return json({ sequence: 1, recentRuns: [] });
+    if (url.endsWith('/run-b/snapshot')) return json({ sequence: 8, runId: 'run-b', events: [] });
+    return json({ sequence: 2, runId: 'run-a', lastSeq: 5, events: [message('first', 4), message('second', 5)] });
+  });
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  streams[0]!.onSynced!({ sequence: 1 });
+  await connection.selectSession('run-a');
+  const stream = streams[1]!;
+  assert.equal(stream.since, 2);
+  stream.onFrame({ type: 'event', runId: 'run-a', event: message('first', 4) }, 3);
+  const transient = { ...message('temporary', 4), ephemeral: true };
+  stream.onFrame({ type: 'events_batch', runId: 'run-a', events: [
+    message('first', 4), message('second', 5), transient, message('legacy'), message('live', 6),
+  ] }, 4);
+  assert.deepEqual(connection.getSnapshot().view.items.map(i => i.text), ['first', 'second', 'temporary', 'legacy', 'live']);
+  await connection.selectSession('run-b');
+  streams[2]!.onFrame({ type: 'event', runId: 'run-b', event: message('other', 1) }, 9);
+  assert.deepEqual(connection.getSnapshot().view.items.map(i => i.text), ['other']);
+});
+
+test('disconnect cancels the pending retry and resets the reconnect backoff', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++;
+    return json({ error: 'unavailable' }, 503);
+  });
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(calls, 2);
+  connection.disconnect();
+  t.mock.timers.tick(15000);
+  await setImmediate();
+  assert.equal(calls, 2);
+  await connection.connect();
+  t.mock.timers.tick(1000);
+  await setImmediate();
+  assert.equal(calls, 4);
+});

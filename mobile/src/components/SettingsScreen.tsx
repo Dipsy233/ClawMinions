@@ -28,7 +28,7 @@ export interface SettingsScreenProps {
   /** Active workspace identity; project-scoped panels reload on change. */
   workspaceKey?: string;
   projectName: string;
-  appVersion?: string;
+  appVersion: string;
   profiles: ModelProfileInfo[];
   limits: LimitsConfig;
   resources: ResourceStatusSummary | null;
@@ -80,7 +80,7 @@ export function SettingsScreen({
   address,
   workspaceKey = '',
   projectName,
-  appVersion = '0.2.0',
+  appVersion,
   profiles,
   limits,
   resources,

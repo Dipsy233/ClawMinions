@@ -636,7 +636,7 @@ export function createBridgeRpcHandler({
               workspace: bridge.workspace,
               runId,
               ...(explicitDir ? { directory: explicitDir } : {}),
-              appVersion: bridge.appVersion,
+              appVersion: bridge.appVersion ?? claw?.APP_VERSION,
             });
           } else {
             throw new Error('exportRunArchive unavailable');
@@ -1168,13 +1168,16 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'checkForUpdates': {
+          const fallbackVersion = (typeof bridge.appVersion === 'string' && bridge.appVersion.trim())
+            || (typeof claw?.APP_VERSION === 'string' && claw.APP_VERSION.trim())
+            || undefined;
           const currentVersion = typeof params.currentVersion === 'string' && params.currentVersion.trim()
             ? params.currentVersion.trim()
-            : undefined;
+            : fallbackVersion;
           if (typeof claw.checkForUpdates !== 'function') {
             result = {
               status: 'error',
-              currentVersion: currentVersion ?? '0.2.0',
+              ...(currentVersion ? { currentVersion } : {}),
               updateAvailable: false,
               releaseUrl: 'https://github.com/clawminions/ClawMinions/releases',
               assets: [],

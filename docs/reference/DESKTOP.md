@@ -27,7 +27,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
 - **`server.mjs` 及其内聚子模块**：`desktop/bridge/server.mjs` 负责长期 Host 入口、stdio 帧投影、订阅过滤与持久 LAN 网关；[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 负责 `WorkspaceRegistry` 与懒加载 `WorkspaceWorker` 子进程池；[`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs) 是纯单工作区 `CliTuiHost` Worker；图片魔数/尺寸解析与内容寻址暂存收口在 [`attachments.mjs`](../../desktop/bridge/attachments.mjs)；桌面全量 RPC 路由在 [`rpc-handlers.mjs`](../../desktop/bridge/rpc-handlers.mjs)（`registerWorkspaces`/`unregisterWorkspace`/`selectWorkspace`/`subscribeRun`/`getRunSnapshot`/`startGoal`/`stopMinion`/`retryMinion`/`compactMinion`/`exportRunArchive`/`importRunArchive`/`saveModelProfile`/`getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand`/`getFileDiff`/`exportTraceReport`/`checkForUpdates` 以及仅限本地桌面的 `attachment.stagePath`/`attachment.stageBytes`/`attachment.resolvePath`/`attachment.read`，`startGoal`/`startNewSession`/`continueRun`/`replyQuestion`/`sendFromUser` 均支持转发校验后的惰性 `AttachmentRef[]` 与显式 `sessionKey`/`workspaceKey` 路由）；LAN 受限 RPC 网关在 [`lan-rpc.mjs`](../../desktop/bridge/lan-rpc.mjs)（配套 `lan/index.mjs` HTTP/SSE 服务：保持 `POST /v1/rpc` 64 KiB 上限，禁止 `attachment.*` 本地路径 RPC 及 `getPluginConfig`/`updatePluginConfig`/`createPluginScaffold`/`runPluginCommand` 等敏感插件 RPC 并返回 403；另提供 Bearer 鉴权的二进制图片上传 `POST /v1/attachments`［≤ 8 MiB］与不可变缓存预览 `GET /v1/attachments/:id`［`ETag`/`304`］，确保 LAN SSE/RPC 零多兆 base64 传输，移动端通过 `Authorization` 头拉取 `Blob` 生成本地预览 URL 不在 `<img src>` 泄露 Token）；工作区文件与 Git 操作在 [`workspace-files.mjs`](../../desktop/bridge/workspace-files.mjs)；LAN 脱敏投影与按 `sessionKey` 隔离的 `ArtifactRegistry` 在 [`lan-projector.mjs`](../../desktop/bridge/lan-projector.mjs)（保留净化的 `AttachmentRef[]` 元数据并剥离任何 `data:` URI，插件状态投影严格剥离 `entryPath`、`configSchema`、`uiContributions`、`diagnostics` 与任何 secret）；远端模型拉取在 [`remote-models.mjs`](../../desktop/bridge/remote-models.mjs)；模型配置 CRUD 复用 `src/config/profiles.ts`。新增 RPC 能力必须同时改三处：`rpc-handlers.mjs`（如需对 LAN 开放再同步 `lan-rpc.mjs`）、`desktop/src/lib/transport.ts`、`desktop/src/types/bridge.ts`。
 - **LAN 恢复**：只有长期 Host 向 [`lan/preferences.mjs`](../../desktop/bridge/lan/preferences.mjs) 注入 `~/.clawminions/desktop-lan.json`。保存开关、选定的 IPv4 地址和端口、授权设备元数据及令牌摘要，不保存明文令牌或配对码。首次默认关闭；重启按原地址恢复，不回退到全网卡。退出应用保留开关；桌面停用服务不撤销授权，撤销设备是独立操作。独立创建的网关默认无磁盘状态。详见 [LAN 参考](../../desktop/bridge/lan/README.md)。
-- **扫码网页入口**：[`lan/mobile-web.mjs`](../../desktop/bridge/lan/mobile-web.mjs) 在鉴权前仅提供 `/`、`/index.html`、品牌图与白名单 `assets/` 编译资源，不开放工作区文件。二维码 `http://<LAN 地址>:<端口>/?pair=<配对码>` 可直接进入移动网页；仅放行已配置来源及该 endpoint 的实际 Origin，配对后 API 仍要求 Bearer Token。开发态需先构建 `mobile/dist`，`prepare-resources.mjs` 会构建并将其放入发行资源 `bridge/lan/mobile/`；缺少网页入口时返回 503。模型配置投影保留顶层及别名的 `maxTokens`、思考与流式选项，LAN 保存合并保留未暴露的高级字段。
+- **扫码网页入口**：[`lan/mobile-web.mjs`](../../desktop/bridge/lan/mobile-web.mjs) 在鉴权前仅提供 `/`、`/index.html`、品牌图与白名单 `assets/` 编译资源，不开放工作区文件。二维码 `http://<LAN 地址>:<端口>/?pair=<配对码>` 可直接进入移动网页；仅放行已配置来源及该 endpoint 的实际 Origin，配对后 API 仍要求 Bearer Token。开发态需先完成 `mobile/` 依赖安装并构建 `mobile/dist`（`npm --prefix mobile install && npm --prefix mobile run build`），打包时 `prepare-resources.mjs` 会在已安装依赖的前提下构建并将其放入发行资源 `bridge/lan/mobile/`；缺少网页入口时返回 503。模型配置投影保留顶层及别名的 `maxTokens`、思考与流式选项，LAN 保存合并保留未暴露的高级字段。
+- **进程收尾**：Worker 启动等待 `ready` 上限为 60 秒。退出时先处理已缓冲的回复，再拒绝未完成请求并清理该工作区的运行状态。Host 默认给 Worker 1.5 秒正常退出时间，强制结束后最多再等 0.5 秒；Tauri 给 Host 3 秒退出时间。
 - **两阶段 Fast Ready 与按需流订阅**：工作区 Worker 以 `deferMcp: true` 启动并异步拉取 `git status`，首帧 `ready` 不被外部 MCP/Git 阻塞，就绪后分别经 `models_updated` / `git_updated`（携带 `workspaceKey`）增量推送。前端通过 `subscribeRun({ runId, sessionKey, workspaceKey, sinceSeq })` 声明当前聚焦会话（空画布传 `null`），Host 仅转发匹配 `sessionKey`/`runId` 的 `event`/`state`/`bridge_error`（跨工作区同名 `runId` 严格隔离），并基于 `sinceSeq` 补发采样间隙增量事件。LAN `/v1/stream` 支持 `?sessionKey=`（兼容 `?runId=`），跳过 `ephemeral`/`model.delta` 写入回放 `ring`，游标溢出时显式下发 `event: resync_required`。
 ---
 
@@ -159,6 +160,8 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 
 ## 4. 打包链路
 
+> **前置条件**：执行完整桌面打包或运行 `prepare:resources` 构建局域网扫码移动端网页前，需先完成仓库根目录、`desktop/` 与 `mobile/` 三处依赖安装（`npm install && npm --prefix desktop install && npm --prefix mobile install`）；若仅在开发态使用局域网扫码移动网页，还需先执行 `npm --prefix mobile run build`。
+
 | 命令 | 作用 |
 | :--- | :--- |
 | `npm run pack -- --target=desktop` | 仓库根统一入口，转调下方脚本 |
@@ -167,11 +170,12 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 | `npm run package:installer` | 额外产出 NSIS 安装包 |
 | `npm run prepare:resources` | 只做资源准备（`src-tauri/resources/`） |
 
-资源准备脚本 [`desktop/scripts/build/prepare-resources.mjs`](../../desktop/scripts/build/prepare-resources.mjs) 做三件事：
+资源准备脚本 [`desktop/scripts/build/prepare-resources.mjs`](../../desktop/scripts/build/prepare-resources.mjs) 做四件事：
 
 1. 用 esbuild 把 `src/index.ts` 打成零依赖 `clawminions-sdk.mjs`；
 2. 复制 `desktop/bridge/` 下所有非测试 `.mjs`（`server.mjs`、`workspace-host.mjs`、`workspace-worker.mjs`、`rpc-handlers.mjs`、`member-profile.mjs`、`attachments.mjs`、`lan-rpc.mjs`、`lan-projector.mjs`、`workspace-files.mjs`、`remote-models.mjs`）及 `bridge/lan/`；
-3. 可选内嵌 `node.exe`（`--no-embed-node` 关闭）。
+3. 在 `mobile/` 执行生产构建（`npm run build`）并将 `mobile/dist/` 复制到 `src-tauri/resources/bridge/lan/mobile/` 供 LAN 扫码网页使用；
+4. 可选内嵌 `node.exe`（`--no-embed-node` 关闭）。
 产物统一落在仓库根 `release/`，与 CLI 发行包同级。
 
 ---

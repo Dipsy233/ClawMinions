@@ -50,7 +50,11 @@ const updated = [];
 
 function updateTextFile(relPath, transform) {
   const fullPath = join(rootDir, relPath);
-  if (!existsSync(fullPath)) return;
+  if (!existsSync(fullPath)) {
+    if (!checkOnly) throw new Error(`Missing version file: ${relPath}`);
+    mismatches.push(`${relPath} (missing)`);
+    return;
+  }
   const orig = readFileSync(fullPath, 'utf8');
   const next = transform(orig);
   if (next !== orig) {
@@ -112,6 +116,10 @@ updateTextFile('desktop/src/lib/updateCheck.ts', raw =>
   raw.replace(/export const DESKTOP_APP_VERSION = '[^']+';/, `export const DESKTOP_APP_VERSION = '${targetVersion}';`),
 );
 
+updateTextFile('mobile/src/lib/version.ts', raw =>
+  raw.replace(/export const MOBILE_APP_VERSION = '[^']+';/, `export const MOBILE_APP_VERSION = '${targetVersion}';`),
+);
+
 // 3. Tauri config, Cargo.toml, Cargo.lock
 updateJsonVersion('desktop/src-tauri/tauri.conf.json', 'top');
 updateTextFile('desktop/src-tauri/Cargo.toml', raw =>
@@ -119,13 +127,6 @@ updateTextFile('desktop/src-tauri/Cargo.toml', raw =>
 );
 updateTextFile('desktop/src-tauri/Cargo.lock', raw =>
   raw.replace(/(\[\[package\]\]\r?\nname = "clawminions-desktop"\r?\nversion = )"[^"]+"/, `$1"${targetVersion}"`),
-);
-
-// 4. Desktop bridge fallback version strings
-updateTextFile('desktop/bridge/server.mjs', raw =>
-  raw
-    .replace(/(appVersion:\s*bridge\.appVersion\s*\?\?\s*claw\.APP_VERSION\s*\?\?\s*)'[^']+'/g, `$1'${targetVersion}'`)
-    .replace(/(:\s*\(bridge\.appVersion\s*\?\?\s*claw\.APP_VERSION\s*\?\?\s*)'[^']+'/g, `$1'${targetVersion}'`),
 );
 
 if (checkOnly) {

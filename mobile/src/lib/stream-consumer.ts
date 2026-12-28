@@ -1,4 +1,5 @@
-import { initialView, syncPricingView, type Prices, type RunView } from '@claw-view';
+import { initialView, syncPricingView, type Prices, type RawEvent, type RunView } from '@claw-view';
+import { MOBILE_APP_VERSION } from './version';
 import { projectEvent } from './projectEvent';
 import { hydrateRuntimeSnapshot } from './runtimeSnapshot';
 import type {
@@ -54,6 +55,8 @@ export interface StreamProjectionContext {
   state: ConnectionState;
   prices: Prices;
   sequence: number;
+  /** Per-run event cursor, distinct from the global LAN frame sequence. */
+  snapshotLastSeq?: number;
   onActiveRunDeleted: () => void;
 }
 
@@ -80,7 +83,7 @@ export function createInitialConnectionState(
     runsError: null,
     switchingSession: false,
     projectName: '',
-    appVersion: '0.2.0',
+    appVersion: MOBILE_APP_VERSION,
     profiles: [],
     limits: {},
     resources: null,
@@ -164,6 +167,7 @@ export function applyRunSnapshotToState(ctx: StreamProjectionContext, snap: LanR
   if (typeof snap.sequence === 'number' && Number.isSafeInteger(snap.sequence) && snap.sequence >= 0) {
     ctx.sequence = snap.sequence;
   }
+  ctx.snapshotLastSeq = Number.isSafeInteger(snap.lastSeq) ? snap.lastSeq : undefined;
   const sessionKey = (snap.sessionKey || snap.state?.sessionKey || '').trim();
   const parsed = parseSessionKey(sessionKey);
   const workspaceKey = (snap.workspaceKey || snap.state?.workspaceKey || parsed?.workspaceKey || '').trim();
@@ -200,6 +204,13 @@ function matchesActiveSession(
     return Boolean(activeRunId && activeRunId === incomingRunId);
   }
   return Boolean(activeRunId);
+}
+
+// The LAN cursor is captured before loading the snapshot, so replay may overlap it.
+function projectStreamEvent(ctx: StreamProjectionContext, event: RawEvent & { ephemeral?: boolean }) {
+  if (ctx.snapshotLastSeq !== undefined && event.ephemeral !== true && event.type !== 'model.delta'
+    && typeof event.seq === 'number' && event.seq <= ctx.snapshotLastSeq) return;
+  projectEvent(ctx.state.view, event, ctx.prices);
 }
 
 export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFrame): void {
@@ -261,13 +272,13 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
     case 'event': {
       const evRunId = frame.runId || frame.event?.runId;
       if (!matchesActiveSession(activeRunId, activeSessionKey, evRunId, frame.sessionKey)) return;
-      projectEvent(view, frame.event, ctx.prices);
+      projectStreamEvent(ctx, frame.event);
       break;
     }
     case 'events_batch': {
       const batchRunId = frame.runId || frame.events[0]?.runId;
       if (!matchesActiveSession(activeRunId, activeSessionKey, batchRunId, frame.sessionKey)) return;
-      for (const event of frame.events) projectEvent(view, event, ctx.prices);
+      for (const event of frame.events) projectStreamEvent(ctx, event);
       break;
     }
     case 'run_deleted': {

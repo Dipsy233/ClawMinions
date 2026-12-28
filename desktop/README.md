@@ -6,6 +6,8 @@ ClawMinions 桌面端前端，基于 **Tauri v2 + React 19 + TypeScript + Vite 6
 
 ## 一键打包成独立桌面版（推荐）
 
+> **前置依赖**：首次执行完整桌面打包或构建内嵌的局域网扫码移动端网页前，请先在仓库根目录、`desktop/` 与 `mobile/` 完成依赖安装（`npm install && npm --prefix desktop install && npm --prefix mobile install`）；打包资源脚本会自动触发 `mobile` 网页构建并打入桌面资源目录。
+
 在仓库根目录直接运行：
 
 ```powershell
@@ -74,12 +76,15 @@ npm run package:installer  # 生成 NSIS 安装程序 + 绿色便携版
 ## 开发调试命令
 
 ```powershell
-# 1. 在仓库根目录构建核心产物（仅首次或改动 src/ 后需要）
+# 1. 首次准备：在根目录、desktop/、mobile/ 安装依赖，并构建核心产物与局域网扫码移动网页（改动 src/ 或 mobile/ 后重跑对应 build）
+npm install
+npm --prefix desktop install
+npm --prefix mobile install
 npm run build
+npm --prefix mobile run build
 
 # 2. 启动 Tauri 热重载开发窗口
 cd desktop
-npm install
 npm run tauri:dev
 
 # 3. 仅在浏览器预览 UI（自动进入内置 Demo 模式）

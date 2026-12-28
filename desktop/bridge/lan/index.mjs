@@ -457,8 +457,9 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         if (requestedWsKey !== undefined && !WORKSPACE_KEY_RE.test(requestedWsKey)) {
           throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
         }
+        const safeSequence = sequence;
         const meta = sanitize(await getRunsMeta({ workspaceKey: requestedWsKey }));
-        return json(res, 200, { sequence, ...meta });
+        return json(res, 200, { sequence: safeSequence, ...meta });
       }
       const runSnapshotMatch = req.method === 'GET' ? url.pathname.match(/^\/v1\/runs\/([a-zA-Z0-9._-]+)\/snapshot$/) : null;
       if (runSnapshotMatch) {
@@ -470,8 +471,9 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         if (requestedWsKey !== undefined && !WORKSPACE_KEY_RE.test(requestedWsKey)) {
           throw fail('INVALID_WORKSPACE', 'Invalid workspaceKey');
         }
+        const safeSequence = sequence;
         const snap = await getRunSnapshot(targetId, { workspaceKey: requestedWsKey });
-        return json(res, 200, { sequence, ...sanitize(snap) });
+        return json(res, 200, { sequence: safeSequence, ...sanitize(snap) });
       }
       if (req.method === 'GET' && url.pathname === '/v1/stream') {
         if ([...streams.values()].filter(v => v.clientId === client.id).length >= 4) throw fail('STREAM_LIMIT', 'Too many event streams', 429);
@@ -517,7 +519,7 @@ export function createLanServer({ getSnapshot, getSessionId, dispatch, getRunsMe
         const raw = req.headers['last-event-id'] ?? url.searchParams.get('since');
         const cursor = raw === null || raw === undefined ? NaN : Number(raw);
         const oldestSequence = ring[0]?.sequence ?? (sequence + 1);
-        const hasCursor = Number.isSafeInteger(cursor) && cursor > 0;
+        const hasCursor = Number.isSafeInteger(cursor) && cursor >= 0;
         const cursorExpired = hasCursor && (cursor < oldestSequence - 1 || cursor > sequence);
         const syncPayload = {
           sequence,

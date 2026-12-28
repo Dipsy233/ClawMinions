@@ -170,14 +170,32 @@ fn resolve_bridge_paths(app: &AppHandle) -> Result<(PathBuf, Option<PathBuf>, St
     Ok((bridge_script, cli_entry, node_bin))
 }
 
+fn terminate_bridge_process(mut proc: BridgeProcess) {
+    let _ = writeln!(proc.stdin, r#"{{"id":"_shutdown","method":"shutdown"}}"#);
+    let _ = proc.stdin.flush();
+    drop(proc.stdin);
+
+    // Leave time for LAN shutdown and the host's 1.5s graceful + 0.5s forced worker stop.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        match proc.child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = proc.child.kill();
+    let _ = proc.child.wait();
+}
+
 fn stop_bridge_inner(slot: &mut Option<BridgeProcess>) {
-    if let Some(mut proc) = slot.take() {
-        let _ = writeln!(proc.stdin, r#"{{"id":"_shutdown","method":"shutdown"}}"#);
-        let _ = proc.stdin.flush();
-        drop(proc.stdin);
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        let _ = proc.child.kill();
-        let _ = proc.child.wait();
+    if let Some(proc) = slot.take() {
+        terminate_bridge_process(proc);
     }
 }
 
@@ -248,9 +266,14 @@ fn bridge_status(state: State<'_, BridgeState>) -> BridgeStatus {
 
 #[tauri::command]
 fn bridge_stop(state: State<'_, BridgeState>) -> Result<(), String> {
-    state.active_gen.fetch_add(1, Ordering::SeqCst);
-    let mut guard = state.inner.lock().map_err(|_| "Bridge lock poisoned".to_string())?;
-    stop_bridge_inner(&mut guard);
+    let taken = {
+        let mut guard = state.inner.lock().map_err(|_| "Bridge lock poisoned".to_string())?;
+        state.active_gen.fetch_add(1, Ordering::SeqCst);
+        guard.take()
+    };
+    if let Some(proc) = taken {
+        terminate_bridge_process(proc);
+    }
     Ok(())
 }
 
@@ -360,14 +383,18 @@ fn bridge_start(
                 }
             }
         }
-        if gen_out.load(Ordering::SeqCst) == my_gen {
-            if let Ok(mut slot) = inner_out.lock() {
-                if gen_out.load(Ordering::SeqCst) == my_gen {
-                    if let Some(mut proc) = slot.take() {
-                        let _ = proc.child.wait();
-                    }
-                }
+        let mut owned_exit = None;
+        let mut should_emit_exit = false;
+        if let Ok(mut slot) = inner_out.lock() {
+            if gen_out.load(Ordering::SeqCst) == my_gen {
+                owned_exit = slot.take();
+                should_emit_exit = true;
             }
+        }
+        if let Some(mut proc) = owned_exit {
+            let _ = proc.child.wait();
+        }
+        if should_emit_exit && gen_out.load(Ordering::SeqCst) == my_gen {
             let _ = app_out.emit("claw://exit", serde_json::json!({ "closed": true }));
         }
     });
@@ -430,8 +457,12 @@ pub fn run() {
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
             if let Some(state) = app_handle.try_state::<BridgeState>() {
-                if let Ok(mut guard) = state.inner.lock() {
-                    stop_bridge_inner(&mut guard);
+                let taken = state.inner.lock().ok().and_then(|mut guard| {
+                    state.active_gen.fetch_add(1, Ordering::SeqCst);
+                    guard.take()
+                });
+                if let Some(proc) = taken {
+                    terminate_bridge_process(proc);
                 }
             }
         }
