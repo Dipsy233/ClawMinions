@@ -237,6 +237,8 @@ export interface CompactRunContext {
   capabilities: CapabilityDefinition[];
   signal: AbortSignal;
   emit: (event: RuntimeEvent) => void;
+  /** Recheck the live budget after waiting for a model slot. */
+  yieldRequested?(): string | undefined;
   force?: boolean;
 }
 export interface CompactRunResult {
@@ -282,7 +284,7 @@ export interface Telemetry { emit(event: RuntimeEvent): void }
 export interface RuntimeLimits {
   /** Lifetime minion cap; 0 (default) means unlimited. */
   maxMinions?: number;
-  /** Maximum concurrently executing minion wakes (default 4; must be >= 1). */
+  /** Maximum concurrently executing minion wakes (default 5; must be >= 1). */
   maxConcurrent?: number;
   /** Maximum total wakes across a run; 0 (default) means unlimited. */
   maxTurns?: number;

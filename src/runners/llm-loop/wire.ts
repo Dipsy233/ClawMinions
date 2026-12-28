@@ -225,13 +225,13 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
   if ((call.name === 'write' || call.name === 'workspace.write') && typeof obj.path === 'string' && typeof obj.content === 'string') {
     folded = {
       path: obj.path,
-      content: `[earlier tool argument folded (${obj.content.length} chars written to ${obj.path}); use read if needed]`,
+      content: `[earlier tool argument folded: ${obj.path} (${obj.content.length} chars folded); use read if needed]`,
     };
   } else if ((call.name === 'edit' || call.name === 'workspace.edit') && typeof obj.path === 'string') {
     folded = {
       path: obj.path,
       oldText: '[folded]',
-      newText: `[earlier edit argument folded (${call.arguments.length} chars applied to ${obj.path}); use read if needed]`,
+      newText: `[earlier edit argument folded: ${obj.path} (${call.arguments.length} chars folded); use read if needed]`,
     };
   } else if (/^(?:org\.|org__)?spawn$/.test(call.name) && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
     folded = {

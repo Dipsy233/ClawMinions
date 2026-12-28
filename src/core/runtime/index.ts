@@ -35,6 +35,7 @@ export { USER_CONTACT_ID } from './actor.js';
 export type Runtime = Pick<RuntimeEngine,
   keyof RuntimePort | 'asPort' | 'getLimits' | 'getUserMessages' | 'updateConfig' | 'start' | 'run' | 'stop'
   | 'continueRun' | 'beginContinuation' | 'resume' | 'beginResume' | 'stopMinion' | 'retryMinion' | 'beginRetryMinion' | 'compactMinion'
+  | 'cancelCompactions' | 'flushPersistence'
 >;
 
 /** Thin event-driven scheduler. All effects are supplied through replaceable ports. */
@@ -112,6 +113,10 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     availableSkills?: Array<{ name: string; description: string }>;
     limits?: Partial<RuntimeLimits>;
   }): void {
+    // Validate the entire limits patch before changing aliases, actors or any observable state.
+    const nextLimits = patch.limits && mergeRuntimeLimits(this.limits, patch.limits);
+    const limitsChanged = nextLimits && (Object.keys(nextLimits) as (keyof RuntimeLimits)[])
+      .some(key => nextLimits[key] !== this.limits[key]);
     if (patch.validModels !== undefined) {
       this.validModels = patch.validModels.length ? new Set(patch.validModels) : undefined;
     }
@@ -124,7 +129,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     if (patch.availableSkills !== undefined) {
       this.availableSkills = patch.availableSkills.length ? patch.availableSkills.map(s => ({ ...s })) : undefined;
     }
-    let modelsChanged = false;
+    const modelEvents: RuntimeEvent[] = [];
     if (patch.defaultModel) {
       for (const actor of this.actors.values()) {
         if (actor.minion.status === 'retired') continue;
@@ -145,8 +150,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         }
         if (nextModel && actor.minion.model !== nextModel) {
           actor.minion.model = nextModel;
-          modelsChanged = true;
-          this.emit({
+          modelEvents.push({
             type: 'minion.configured',
             minionId: actor.minion.id,
             model: nextModel,
@@ -155,13 +159,16 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         }
       }
     }
-    if (patch.limits) {
-      Object.assign(this.limits, mergeRuntimeLimits(this.limits, patch.limits));
+    if (limitsChanged) {
+      Object.assign(this.limits, nextLimits);
       const used = this.budgetTokens();
       this.tokensExhausted = this.limits.maxTokens > 0 && used >= this.limits.maxTokens;
       this.tokenWarned = this.limits.warnTokens > 0 && used >= this.limits.warnTokens;
     }
-    if (modelsChanged) this.changed();
+    // Observers see the final models and limits together, even on the first event.
+    for (const event of modelEvents) this.emit(event);
+    if (this.root && (modelEvents.length || limitsChanged)) this.changed();
+    if (limitsChanged) this.wakeup?.();
   }
 
   list(options?: { includeHistory?: boolean }): Minion[] {
@@ -638,7 +645,18 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     return compactSingleMinion(this.ctx(), targetRef, options);
   }
 
+  /** Manual compaction can outlive a drive. Cancel it without changing a pending question or terminal state. */
+  async cancelCompactions(reason: string): Promise<void> {
+    const pending: Promise<void>[] = [];
+    for (const actor of this.actors.values()) {
+      if (actor.compactDone) pending.push(actor.compactDone);
+      actor.compactController?.abort(reason);
+    }
+    await Promise.all(pending);
+  }
+
   private async drive(): Promise<RuntimeResult> {
+    const failures: unknown[] = [];
     while (this.phase === 'running') {
       // After the token budget is reached, running wakes drain (finish their current step) but nothing new starts.
       if (!this.tokensExhausted) {
@@ -651,17 +669,24 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
           this.turns++;
           const id = actor.minion.id;
           // Defer execution until the active slot is registered (self-send remains nonreentrant).
-          const task = Promise.resolve().then(() => this.execute(actor)).finally(() => { this.active.delete(id); });
+          const task = Promise.resolve().then(() => this.execute(actor));
           this.active.set(id, task);
+          const settled = (): void => {
+            this.active.delete(id);
+            this.wakeup?.();
+          };
+          task.then(settled, error => { failures.push(error); settled(); });
         }
       }
-      const compactions = [...this.actors.values()].flatMap(actor => actor.compactDone ? [actor.compactDone] : []);
-      if (this.active.size || compactions.length) {
-        // New mail/spawns can use free slots while another minion is still running.
-        let notify!: () => void;
-        const incoming = new Promise<void>(resolve => { notify = resolve; this.wakeup = resolve; });
-        await Promise.race([incoming, ...this.active.values(), ...compactions]);
-        if (this.wakeup === notify) this.wakeup = undefined;
+      if (this.active.size || [...this.actors.values()].some(actor => actor.compactDone)) {
+        // Mail, limit changes, wake settlement and manual compaction all signal this waiter.
+        // Each task has only one listener, even if many messages arrive before it settles.
+        // Keep the notification turn formerly provided by Promise.race, so a spawn
+        // can finish its immediate follow-up before dispatching the new actors.
+        await new Promise<void>(resolve => { this.wakeup = resolve; }).then(() => {
+          this.wakeup = undefined;
+        });
+        if (failures.length) throw failures[0];
         continue;
       }
       if (this.phase !== 'running') break;
@@ -954,6 +979,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     return message;
   }
   deadLetter(message: Message, reason: string): void {
+    this.deliveryAttempts.delete(message.id);
     this.deadLetters.push({ message, reason });
     this.emit({ type: 'mailbox.dead_letter', minionId: message.to, data: { messageId: message.id, from: message.from, reason } });
   }
@@ -1000,6 +1026,15 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       output: this.output, question: this.question, reason: this.reason,
     });
   }
+  /** Drain coalesced state writes, including any follow-up batch scheduled during the wait. */
+  async flushPersistence(): Promise<void> {
+    let pending: Promise<void>;
+    do {
+      pending = this.persistence;
+      await pending;
+    } while (pending !== this.persistence);
+  }
+
   /** Coalesce bursts of synchronous/in-flight state mutations so only the latest snapshot is serialized & flushed. */
   changed(): void {
     if (!this.options.persistState) return;

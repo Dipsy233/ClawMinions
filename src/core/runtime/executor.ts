@@ -82,7 +82,12 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
   const persistHistory = (history: ChatMessage[]): void => {
     actor.minion.history = structuredClone(history);
     const persisted = new Set(history.map(m => m.source?.id));
-    actor.uncheckpointed = actor.uncheckpointed?.filter(m => !persisted.has(m.id));
+    if (actor.uncheckpointed) {
+      for (const m of actor.uncheckpointed) {
+        if (persisted.has(m.id)) rt.deliveryAttempts.delete(m.id);
+      }
+      actor.uncheckpointed = actor.uncheckpointed.filter(m => !persisted.has(m.id));
+    }
   };
   let failure: { error: string; errorKind?: RunnerErrorKind } | undefined;
   try {
@@ -202,9 +207,12 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       // A history-less successful runner consumes the initial AND mid-wake mail.
       if (result.history) persistHistory(result.history);
       else if (result.error === undefined && !controller.signal.aborted) {
-        actor.minion.history.push(...(actor.uncheckpointed ?? []).map(message => ({
-          role: 'user' as const, content: `[${message.from}] ${message.content}`, source: { id: message.id, from: message.from },
-        })));
+        for (const message of actor.uncheckpointed ?? []) {
+          rt.deliveryAttempts.delete(message.id);
+          actor.minion.history.push({
+            role: 'user' as const, content: `[${message.from}] ${message.content}`, source: { id: message.id, from: message.from },
+          });
+        }
         if (result.text !== undefined) actor.minion.history.push({ role: 'assistant', content: result.text });
         actor.uncheckpointed = [];
       }

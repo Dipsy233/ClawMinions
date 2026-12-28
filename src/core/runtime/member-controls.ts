@@ -1,7 +1,7 @@
 import { clearWait, clip, hasPausedWake, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
 import { sanitizeHistoryForRetry } from './failure-routing.js';
-import type { Minion, RuntimeResult, Usage } from '../types/index.js';
+import type { CompactRunResult, RuntimeResult, Usage } from '../types/index.js';
 
 /** Freeze all other live actors with queued mail or forceWake so a targeted wake does not wake the whole team. */
 export function suspendOtherQueuedActors(rt: RuntimeContext, targetIds: ReadonlySet<string>, preserveWaiters = false): void {
@@ -137,6 +137,9 @@ export async function compactSingleMinion(
   if (!rt.root) throw new Error('Runtime has not started');
   const actor = rt.liveActor(targetRef);
   const id = actor.minion.id;
+  if (!inBudget(rt)) {
+    return { minionId: id, applied: false, reason: 'budget_exhausted', ...(options?.resumeAfter !== undefined ? { resumed: false } : {}) };
+  }
   if (actor.controller || actor.minion.status === 'running' || rt.active.has(id)) {
     actor.compactRequested = true;
     return { minionId: id, applied: false, queued: true, reason: 'queued_for_next_step' };
@@ -154,21 +157,35 @@ export async function compactSingleMinion(
   actor.compactController = controller;
   let finishCompact!: () => void;
   actor.compactDone = new Promise<void>(resolve => { finishCompact = resolve; });
-  let res: { compact: Minion['compact'] | null; usage?: Usage; applied: boolean; before?: number; after?: number; reason?: string };
+  let res: CompactRunResult;
   let interrupted = false;
+  let modelUsageReported = false;
   try {
     res = await rt.options.runner.compact({
       minion: rt.view(actor),
       workspace: rt.options.workspace,
       capabilities: rt.registry.definitions(actor.minion.capabilities),
       signal: controller.signal,
-      emit: event => rt.emit({ model: actor.minion.model, ...event, minionId: id }),
+      yieldRequested: () => inBudget(rt) ? undefined : 'budget_exhausted',
+      emit: event => {
+        // Charge immediately, even if the runner later throws or the revision is invalidated.
+        if ((event.type === 'model.complete' || event.type === 'model.error') && event.usage) {
+          modelUsageReported = true;
+          rt.addUsage(id, event.usage);
+          rt.changed();
+        }
+        rt.emit({ model: actor.minion.model, ...event, minionId: id });
+      },
       force: true,
     });
-    if (res.usage) rt.addUsage(id, res.usage);
+    if (!modelUsageReported && res.usage) rt.addUsage(id, res.usage);
     interrupted = actor.revision !== revision || actor.minion.status === 'retired' || controller.signal.aborted;
     if (interrupted) res = { ...res, applied: false, reason: 'interrupted' };
     if (res.applied && res.compact) actor.minion.compact = structuredClone(res.compact);
+  } catch (error) {
+    const usage = (error as { usage?: Usage } | undefined)?.usage;
+    if (!modelUsageReported && usage) rt.addUsage(id, usage);
+    throw error;
   } finally {
     if (actor.compactController === controller) actor.compactController = undefined;
     actor.compacting = false;
@@ -204,8 +221,9 @@ export function resetMemberHistory(rt: RuntimeContext, actorRef: string, targetI
   target.lastYieldReason = undefined;
   target.systemGate = undefined;
   target.minion.history = [];
-  target.uncheckpointed = undefined;
   delete target.minion.compact;
+  for (const m of target.uncheckpointed ?? []) rt.deliveryAttempts.delete(m.id);
+  target.uncheckpointed = undefined;
   for (const key of rt.lastTouchedByPair.keys()) {
     if (key.startsWith(`${resolvedId}->`)) rt.lastTouchedByPair.delete(key);
   }

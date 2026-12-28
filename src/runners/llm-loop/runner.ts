@@ -11,7 +11,7 @@ import {
   WIRE_FOLD_THRESHOLD_CHARS, compactWireHistory, copyMessage, messageWireChars, shortCacheKey,
 } from './wire.js';
 import {
-  acceptsDraft, addRunnerUsage, classifyModelError, executeToolBatch, modelTools, stripDanglingToolCalls,
+  acceptsDraft, addRunnerUsage, classifyModelError, executeToolBatch, modelTools, stripDanglingToolCalls, type ToolBatchState,
 } from './tool-batch.js';
 
 export interface LlmRunnerOptions {
@@ -170,9 +170,9 @@ export class LlmRunner implements Runner {
       minionId: context.minion.id, model, ...event,
     });
     const started = performance.now();
-    const candidate = await summarize(plan, this.adapter, model, 1, context.signal, emit, accumulateUsage);
-    if (context.signal.aborted) {
-      return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: 'aborted' };
+    const { candidate, yieldReason } = await summarize(plan, this.adapter, model, 1, context.signal, emit, accumulateUsage, context.yieldRequested);
+    if (context.signal.aborted || yieldReason) {
+      return { compact: currentCompact ?? null, usage, applied: false, before, after: before, reason: yieldReason ?? 'aborted' };
     }
     if (!candidate || !candidate.summary.trim()) {
       emit({
@@ -248,19 +248,16 @@ export class LlmRunner implements Runner {
     };
     const wakeStart = history.length;
     const isFreshHistory = wakeStart === 0;
-    const pinnedGate = context.initialAcceptanceGate !== undefined
-      ? (context.initialAcceptanceGate ?? undefined)
-      : (isFreshHistory ? context.acceptanceGate : undefined);
-    let lastGateLine = formatAcceptanceGate(pinnedGate) ?? '';
+    const initialGate = context.initialAcceptanceGate;
+    const pinnedGate = structuredClone(initialGate !== undefined ? initialGate ?? undefined : isFreshHistory ? context.acceptanceGate : undefined);
+    const pinnedGateLine = formatAcceptanceGate(pinnedGate);
     let overviewSent = !isFreshHistory || !context.workspaceOverview?.trim();
     appendMessages(context.messages);
 
     const accumulateUsage = (delta?: Usage): void => addRunnerUsage(usage, delta);
-    const seen = new Map<string, { content: string; index: number }>();
     // Budget-sensitive output projection stays off persisted history so cached prefixes never shift mid-wake.
     const previews = new Map<number, { original?: number; length: number; text: string }>();
-    const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
-      const start = compact?.end ?? 0;
+    const projectTail = (start: number, aggressive: boolean, threshold: number): ChatMessage[] => {
       const tail = start ? history.slice(start) : history;
       const wire = aggressive
         ? compactWireHistory(tail, 0, { keepRecent: 2, aggressive: true })
@@ -272,9 +269,13 @@ export class LlmRunner implements Runner {
         const message = wire[index - start]!;
         projected[index - start] = { ...message, content: text + message.content!.slice(length) };
       }
-      return start ? [...prefix, ...projected] : projected;
+      return projected;
     };
-    const toolErrorStreak = new Map<string, number>();
+    const projectHistory = (aggressive: boolean, threshold: number): ChatMessage[] => {
+      const tail = projectTail(compact?.end ?? 0, aggressive, threshold);
+      return compact ? [...prefix, ...tail] : tail;
+    };
+    const toolState: ToolBatchState = { history, seen: new Map(), previews, toolErrorStreak: new Map() };
     let lastTeamKey = '';
     let lastCapacity: string | undefined;
     let stalled = 0;
@@ -294,7 +295,8 @@ export class LlmRunner implements Runner {
       stalled = 0;
       consecutiveErrorSteps = 0;
       consecutiveTruncations = 0;
-      toolErrorStreak.clear();
+      toolState.previousBatch = undefined;
+      toolState.toolErrorStreak.clear();
     };
     for (let step = 0; this.maxSteps === 0 || step < this.maxSteps; ) {
       if (context.signal.aborted) return result();
@@ -308,8 +310,6 @@ export class LlmRunner implements Runner {
       drainMail();
       minion = context.minion;
       const model = minion.model;
-      // Keep messages[0] acceptanceGate pinned to this wake's initial snapshot so mid-wake gate updates never bust
-      // the system prefix KV cache; any mid-wake gate change is emitted append-only in buildStepContext below.
       const capabilities = modelTools(context.capabilities);
       const scopeKey = minion.brief ?? capabilities.map(c => c.name).join(',');
       const cacheKey = shortCacheKey(`${context.workspace}\0${model}\0${scopeKey}`);
@@ -328,7 +328,8 @@ export class LlmRunner implements Runner {
       const reminder = draft !== undefined ? privateTextReminder(capabilities) : undefined;
       // A projected status counts as delivered only after a successful business request.
       const readStatus = () => {
-        const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) ?? '' : lastGateLine;
+        // The tail is never persisted: every request needs the difference from the pinned system gate.
+        const gateLine = hasDelivery ? formatAcceptanceGate(context.acceptanceGate) : pinnedGateLine;
         const team = context.teamSummary?.();
         const teamKey = (isCoordinator
           ? team?.replace(/, \d+ queued/g, '')
@@ -337,14 +338,13 @@ export class LlmRunner implements Runner {
         let text = buildStepContext({
           capabilities,
           workspaceOverview: overviewSent ? undefined : context.workspaceOverview,
-          gateUpdate: hasDelivery && (refreshStatus || gateLine !== lastGateLine)
-            ? gateLine || 'Acceptance gate cleared.' : undefined,
+          gateUpdate: gateLine !== pinnedGateLine ? gateLine ?? 'Acceptance gate cleared.' : undefined,
           teamSummary: () => teamKey !== lastTeamKey ? team : undefined,
           capacityStatus: () => capacity !== lastCapacity ? capacity : undefined,
           budgetStatus: context.budgetStatus,
         });
         if (reminder) text = text ? `${text}\n${reminder}` : reminder;
-        return { text, gateLine, teamKey, capacity };
+        return { text, teamKey, capacity };
       };
       const ctxWin = this.adapter.contextWindowTokens?.(model);
       const foldThreshold = ctxWin ? Math.max(16_000, Math.floor(ctxWin * 2.2)) : WIRE_FOLD_THRESHOLD_CHARS;
@@ -352,8 +352,7 @@ export class LlmRunner implements Runner {
       let status = readStatus();
       const manualCompact = context.compactRequested?.() === true;
       const byCount = maxRequests > 0 && requests >= maxRequests;
-      const canSummarize = manualCompact
-        || (enabled && !compactBlocked && autoCompactions < MAX_AUTO_COMPACTIONS && context.yieldRequested?.() !== 'maxTokens');
+      const canSummarize = manualCompact || (enabled && !compactBlocked && autoCompactions < MAX_AUTO_COMPACTIONS);
       if (canSummarize && (manualCompact || ctxWin || byCount || forceAggressiveFold)) {
         const fixed = messageTokens([{ role: 'system', content: system }]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(attachStepContext(wireHistory, status.text));
@@ -361,8 +360,9 @@ export class LlmRunner implements Runner {
         const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
         const plan = (manualCompact || forceAggressiveFold || byCount || before >= trigger)
           && planCompact(history, compact, window, manualCompact ? { force: true } : undefined);
-        const tail = plan ? compactWireHistory(history.slice(plan.end), foldThreshold) : [];
-        const retained = fixed + messageTokens(tail);
+        // Compare the same ephemeral status and wire policy, dropping previews of compacted originals.
+        const tail = plan ? projectTail(plan.end, forceAggressiveFold, foldThreshold) : [];
+        const retained = fixed + messageTokens(attachStepContext(tail, status.text));
         if (plan && (manualCompact || forceAggressiveFold || byCount || retained + summary < trigger)) {
           if (!manualCompact) {
             compactBlocked = true;
@@ -370,8 +370,12 @@ export class LlmRunner implements Runner {
           }
           const compactReason = manualCompact ? 'manual' : forceAggressiveFold ? 'overflow' : byCount ? 'requests' : 'threshold';
           const started = performance.now();
-          const candidate = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage, context.yieldRequested);
+          const { candidate, yieldReason } = await summarize(plan, this.adapter, model, step + 1, context.signal, emit, accumulateUsage, context.yieldRequested);
           if (context.signal.aborted) return result();
+          if (yieldReason) {
+            emit({ type: 'runner.yield', data: { reason: yieldReason, steps: step } });
+            return result(undefined, yieldReason);
+          }
           let after = before;
           let applied = false;
           if (candidate) {
@@ -383,7 +387,6 @@ export class LlmRunner implements Runner {
               compact = candidate;
               requests = 0;
               prefix = candidatePrefix;
-              forceAggressiveFold = false;
               refreshStatus = true;
               overflowError = undefined;
               lastTeamKey = '';
@@ -496,7 +499,6 @@ export class LlmRunner implements Runner {
       if (refreshStatus) compactBlocked = false;
       refreshStatus = false;
       overviewSent = true;
-      lastGateLine = status.gateLine;
       lastTeamKey = status.teamKey;
       lastCapacity = status.capacity;
       forceAggressiveFold = false;
@@ -529,7 +531,7 @@ export class LlmRunner implements Runner {
         emit({ type: 'model.message', data: { requestId, content: assistant.content } });
       }
       const { progressed, stepExecuted, stepSucceeded } = await executeToolBatch(
-        calls, context, emit, { history, seen, previews, toolErrorStreak }, this.maxReadConcurrency, draft,
+        calls, context, emit, toolState, this.maxReadConcurrency, draft,
       );
       if (context.signal.aborted) return result();
       context.checkpoint?.(history, text, compactResult());

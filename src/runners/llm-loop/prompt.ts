@@ -119,12 +119,12 @@ export function buildStepContext(
 /** Attach ephemeral step status to the tail message on the wire so all preceding messages keep an identical KV prefix. */
 export function attachStepContext(messages: ChatMessage[], stepContext?: string): ChatMessage[] {
   // An assistant tail would be interpreted as prefill by some providers. Keep this boundary wire-only.
-  if (messages.at(-1)?.role === 'assistant') {
+  const last = messages.at(-1);
+  if (!last || (last.role !== 'user' && last.role !== 'tool')) {
+    if (!stepContext && last?.role !== 'assistant') return messages;
     return [...messages, { role: 'user', content: `[Runtime status]\n${stepContext ?? 'Current wake is still active.'}` }];
   }
-  if (!stepContext || messages.length === 0) return messages;
-  const last = messages[messages.length - 1]!;
-  if (last.role !== 'user' && last.role !== 'tool') return messages;
+  if (!stepContext) return messages;
   const baseLength = last.bodyLength ?? (last.content ?? '').length;
   const prefix = (last.content ?? '').slice(0, baseLength);
   const suffix = `${prefix ? '\n\n' : ''}[Runtime status]\n${stepContext}`;

@@ -63,9 +63,12 @@ export function routeMinionFailure(
   const kept: Message[] = [];
   for (const message of handBack) {
     const attempts = (rt.deliveryAttempts.get(message.id) ?? 0) + 1;
-    rt.deliveryAttempts.set(message.id, attempts);
-    if (attempts >= MAX_DELIVERY_ATTEMPTS) rt.deadLetter(message, `${attempts} failed wakes: ${clip(error, 200)}`);
-    else kept.push(message);
+    if (attempts >= MAX_DELIVERY_ATTEMPTS) {
+      rt.deadLetter(message, `${attempts} failed wakes: ${clip(error, 200)}`);
+    } else {
+      rt.deliveryAttempts.set(message.id, attempts);
+      kept.push(message);
+    }
   }
   if (kept.length) rt.mail.requeue(id, kept);
   actor.suspended = true;

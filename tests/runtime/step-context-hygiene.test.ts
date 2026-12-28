@@ -96,6 +96,42 @@ test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/
   }
 });
 
+test('the live gate difference stays on every wire tail until the pinned gate is restored', async () => {
+  const gate = { command: 'baseline' };
+  let live: typeof gate | undefined = gate;
+  const wires: ChatMessage[][] = [];
+  const ctx: RunnerContext = {
+    minion: { id: 'a', model: 'm', name: 'lead', instructions: '', status: 'running', history: [], contacts: ['user'], capabilities: [] },
+    workspace: '.', signal: new AbortController().signal, history: [], messages: [],
+    capabilities: ['read', 'send'].map(name => ({ name, description: name, parameters: { type: 'object' } })),
+    get acceptanceGate() { return live; },
+    emit() {}, invoke: async () => 'ok',
+    checkpoint(history) { assert.doesNotMatch(JSON.stringify(history), /Acceptance gate|Runtime status/); },
+  };
+  const result = await new LlmRunner({ complete: async request => {
+    // The same object may change during slot acquisition, including on a wake without mail.
+    if (!wires.length) gate.command = 'changed';
+    if (wires.length === 2) live = undefined;
+    if (wires.length === 4) live = { command: 'baseline' };
+    request.beforeDispatch?.();
+    wires.push(request.messages);
+    const id = String(wires.length);
+    return { message: { role: 'assistant', content: null, toolCalls: [{ id, name: 'read', arguments: JSON.stringify({ path: id }) }] },
+      usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+  } }, { maxSteps: 5 }).run(ctx);
+  assert.equal(wires.length, 5);
+  assert.match(wires[0]![0]!.content!, /command="baseline"/);
+  for (const [index, messages] of wires.entries()) {
+    assert.deepEqual(messages[0], wires[0]![0]);
+    assert.doesNotMatch(JSON.stringify(messages.slice(1, -1)), /Acceptance gate|Runtime status/);
+    const tail = messages.at(-1)!.content!;
+    if (index < 2) assert.match(tail, /Acceptance gate: command="changed"/);
+    else if (index < 4) assert.match(tail, /Acceptance gate cleared\./);
+    else assert.doesNotMatch(tail, /Acceptance gate/);
+  }
+  assert.doesNotMatch(JSON.stringify(result.history), /Acceptance gate|Runtime status/);
+});
+
 test('capacityStatusText hides request concurrency internals, suppresses routine token bands, and thresholds hard quotas', () => {
   const base = {
     canHire: true,

@@ -1805,7 +1805,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
   assert.match(tails[0]!, /Workspace layout: src\/, tests\/, package\.json/, 'step 0 tail receives one-shot workspaceOverview');
   assert.doesNotMatch(tails[1]!, /Workspace layout:/, 'workspaceOverview must not repeat on step 1');
   assert.match(tails[1]!, /Acceptance gate: command="npm test"/, 'mid-wake gate change attaches append-only at tail');
-  assert.doesNotMatch(tails[2]!, /Acceptance gate/, 'unchanged gate must not repeat on step 2');
+  assert.match(tails[2]!, /Acceptance gate: command="npm test"/, 'gate changes remain visible until the pinned value is restored');
 
   // 2. Mid-wake user notice immediately after a tool message must NOT strip earlier in-wake reasoning_content.
   const wireBodies: any[] = [];

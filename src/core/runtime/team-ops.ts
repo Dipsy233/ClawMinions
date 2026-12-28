@@ -100,8 +100,6 @@ export async function spawnMemberTeam(
   }
   assertResolvable(batchWaitsByName);
 
-  if (options?.gate !== undefined) rt.applyGate(actorId, options.gate);
-
   // Phase 1: Create all actors and map batch names -> concrete IDs.
   const created: Array<{ actor: Actor; spec: MinionSpec }> = [];
   const byName = new Map<string, Actor>();
@@ -160,7 +158,19 @@ export async function spawnMemberTeam(
   }
 
   // Register all prepared state before enqueueing: a wake may begin before spawnTeam's persistence settles.
-  created.forEach(({ actor }, index) => options?.onCreated?.(actor.minion.id, index));
+  try {
+    created.forEach(({ actor }, index) => options?.onCreated?.(actor.minion.id, index));
+    if (options?.gate !== undefined) rt.applyGate(actorId, options.gate);
+  } catch (error) {
+    // No spawn events, mail or waits have been published. Never reuse IDs exposed to a host hook.
+    for (const { actor } of created) {
+      const id = actor.minion.id;
+      rt.mail.remove(id);
+      rt.actorUsage.delete(id);
+      rt.actors.delete(id);
+    }
+    throw error;
+  }
   // Phase 3: Emit spawn events and activate immediate & waitFor members.
   for (const { actor, spec } of created) {
     const managerId = resolvedManagers.get(actor.minion.id)!;

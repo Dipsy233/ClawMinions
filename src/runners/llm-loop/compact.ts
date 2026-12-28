@@ -92,7 +92,9 @@ const instructions = `Update the earlier summary using the chronological history
 
 export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>>, adapter: ModelAdapter,
   model: string, step: number, signal: AbortSignal, emit: (event: RuntimeEvent) => void, account: (usage: Usage) => void,
-  yieldRequested?: () => string | undefined) {
+  yieldRequested?: () => string | undefined): Promise<{ candidate?: CompactState; yieldReason?: string }> {
+  const initialYield = yieldRequested?.();
+  if (initialYield) return { yieldReason: initialYield };
   const started = performance.now();
   const data = { purpose: 'compact', step, requestId: `compact:${step}:${started}`, toolCount: 0, promptCharacters: plan.messages.reduce((n, m) => n + (m.content?.length ?? 0), 0) };
   const stream = createModelStream(emit, model, data);
@@ -112,20 +114,21 @@ export async function summarize(plan: NonNullable<ReturnType<typeof planCompact>
     });
   } catch (error) {
     stream.flush();
-    if (pendingYield) return;
+    if (pendingYield) return { yieldReason: pendingYield };
     const meta = error as { usage?: Usage; kind?: ModelErrorKind } | undefined;
     if (meta?.usage) account(meta.usage);
     emit({ type: 'model.error', model, durationMs: performance.now() - started, usage: meta?.usage,
       data: { ...data, error: error instanceof Error ? error.message : String(error), kind: meta?.kind ?? 'upstream', aborted: signal.aborted } });
-    return;
+    return {};
   }
   stream.flush();
   account(response.usage);
   emit({ type: 'model.complete', model, durationMs: performance.now() - started, usage: response.usage, data });
   const { message } = response;
-  if (!signal.aborted && message.role === 'assistant' && !message.toolCalls?.length && message.content?.trim()) {
-    return plan.commit(message.content.trim());
+  if (!signal.aborted && !response.continuation && message.role === 'assistant' && !message.toolCalls?.length && message.content?.trim()) {
+    return { candidate: plan.commit(message.content.trim()) };
   }
+  return {};
 }
 /** Select an append-only interval of complete assistant/tool groups. Never cut into unprocessed mail. */
 export function planCompact(

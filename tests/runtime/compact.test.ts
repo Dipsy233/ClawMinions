@@ -12,7 +12,7 @@ import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
 import { fixtureRunner } from './fixture-runner.js';
-import { compactLimits, messageTokens, planCompact, restoreCompact } from '../../src/runners/llm-loop/compact.js';
+import { compactLimits, messageTokens, planCompact, restoreCompact, textTokens } from '../../src/runners/llm-loop/compact.js';
 import type { ChatMessage, JsonObject, ModelRequest, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 const usage = { inputTokens: 10, outputTokens: 2, totalTokens: 12 };
@@ -161,6 +161,29 @@ test('256K tool history compresses once after light folding and keeps the latest
   assert.equal(result.yieldReason, 'max_steps');
 });
 
+test('overflow compaction estimates the same folded tail and runtime status as the next business request', async () => {
+  const raw = history(15);
+  raw.push({ role: 'assistant', content: null, toolCalls: [{ id: 'large', name: 'read', arguments: '{}' }] },
+    { role: 'tool', content: '文'.repeat(5000), toolCallId: 'large' }, ...history(1).slice(1));
+  const ctx = context(raw);
+  ctx.budgetStatus = () => 'remaining token budget: 9000';
+  let compact: RuntimeEvent | undefined;
+  ctx.emit = event => { if (event.type === 'context.compact') compact = event; };
+  const normal: ModelRequest[] = [];
+  await new LlmRunner({ contextWindowTokens: () => 32000, complete: async req => {
+    if (req.summaryTokens) return reply('summary');
+    normal.push(req);
+    if (normal.length === 1) throw new Error('context_length_exceeded');
+    return reply('done');
+  } }, { maxSteps: 2 }).run(ctx);
+  assert.equal(compact?.data?.reason, 'overflow');
+  assert.equal(compact?.data?.applied, true);
+  const next = normal[1]!;
+  assert.match(next.messages.find(m => m.toolCallId === 'large')!.content!, /folded/);
+  assert.match(next.messages.at(-1)!.content!, /remaining token budget/);
+  assert.equal(compact?.data?.after, messageTokens(next.messages) + textTokens(JSON.stringify(next.capabilities)));
+});
+
 test('incremental summaries use only new history, keep complete tool groups and reject changed snapshots', () => {
   const raw = history(22);
   raw.push({ role: 'assistant', content: null, toolCalls: ['x', 'y'].map(id => ({ id, name: 'read', arguments: '{}' })) },
@@ -220,6 +243,82 @@ test('compact waiting for a model slot respects a newly exhausted budget without
   assert.equal(result.usage?.totalTokens, 0);
   assert.equal(result.compact, undefined);
   assert.equal(events.some(e => e.type === 'model.error'), false);
+});
+
+test('manual compact cannot spend exhausted token or turn budgets, including at model dispatch', async () => {
+  const events: RuntimeEvent[] = [];
+  let attempts = 0;
+  let dispatched = 0;
+  const root = { ...context(history(3)).minion, status: 'idle' };
+  const runtime = Runtime.hydrate({ rootId: root.id, minions: [root], status: 'stopped', turns: 1, usage }, {
+    workspace: '.', capabilities: [], limits: { maxTokens: usage.totalTokens },
+    telemetry: { emit: e => { events.push(e); } },
+    runner: new LlmRunner({ complete: async request => {
+      attempts++;
+      // The budget shrinks while this summary waits for a slot.
+      runtime.updateConfig({ limits: { maxTokens: usage.totalTokens } });
+      request.beforeDispatch?.();
+      dispatched++;
+      return reply('must not dispatch');
+    } }),
+  });
+  const compact = () => runtime.compactMinion(root.id, { resumeAfter: true });
+  assert.equal((await compact()).reason, 'budget_exhausted');
+  runtime.updateConfig({ limits: { maxTokens: 100, maxTurns: 1 } });
+  assert.equal((await compact()).reason, 'budget_exhausted');
+  assert.equal(attempts, 0);
+  runtime.updateConfig({ limits: { maxTurns: 2 } });
+  const result = await compact();
+  assert.equal(attempts, 1);
+  assert.equal(dispatched, 0);
+  assert.equal(result.reason, 'budget_exhausted');
+  assert.equal(result.resumed, false);
+  assert.equal(runtime.get(root.id).compact, undefined);
+  assert.equal((await runtime.run()).usage.totalTokens, usage.totalTokens);
+  assert.equal(events.some(e => e.type === 'model.error'), false);
+});
+
+test('manual compact charges reported usage once even on throw or cancellation, falling back to result usage', async () => {
+  for (const mode of ['throw', 'throwOnly', 'stop', 'result', 'complete']) {
+    const root = { ...context(history(3)).minion, status: 'idle' };
+    const runtime = Runtime.hydrate({ rootId: root.id, minions: [root], status: 'stopped' }, {
+      workspace: '.', capabilities: [], limits: { maxTokens: usage.totalTokens },
+      runner: {
+        async run() { throw new Error('unexpected retry'); },
+        async compact(ctx) {
+          if (mode !== 'result' && mode !== 'throwOnly') {
+            ctx.emit({ type: mode === 'throw' ? 'model.error' : 'model.complete', usage });
+            assert.equal(ctx.yieldRequested?.(), 'budget_exhausted');
+          }
+          if (mode.startsWith('throw')) throw Object.assign(new Error('failed after billing'), { usage });
+          if (mode === 'stop') runtime.stopMinion(root.id);
+          return { applied: false, compact: null, usage };
+        },
+      },
+    });
+    const request = runtime.compactMinion(root.id, { resumeAfter: true });
+    if (mode.startsWith('throw')) await assert.rejects(request, /failed after billing/);
+    else assert.equal((await request).resumed, false);
+    assert.equal((await runtime.run()).usage.totalTokens, usage.totalTokens, mode);
+    assert.equal((await runtime.compactMinion(root.id)).reason, 'budget_exhausted');
+  }
+});
+
+test('provider pauses are billed but cannot replace the previous summary in manual or automatic compaction', async () => {
+  const raw = history(14);
+  const previous = planCompact(raw, undefined, 32000)!.commit('trusted summary');
+  raw.push(...history(16).slice(1));
+  const ctx = context(raw);
+  ctx.minion = { ...ctx.minion, compact: previous };
+  const runner = new LlmRunner({ complete: async req => req.summaryTokens
+    ? { ...reply('partial summary'), continuation: true } : reply('business') }, { maxSteps: 1, compact: { maxRequests: 1 } });
+  const manual = await runner.compact(ctx);
+  assert.equal(manual.reason, 'summary_failed');
+  assert.deepEqual(manual.compact, previous);
+  assert.equal(manual.usage?.totalTokens, usage.totalTokens);
+  const automatic = await runner.run(ctx);
+  assert.deepEqual(automatic.compact, previous);
+  assert.equal(automatic.usage?.totalTokens, 2 * usage.totalTokens);
 });
 
 test('automatic compact does not consume business maxSteps quota across multi-step tool wakes', async () => {

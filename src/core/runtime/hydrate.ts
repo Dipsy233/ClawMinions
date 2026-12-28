@@ -60,10 +60,41 @@ function restoreMail(runtime: RuntimeHydrationState, snapshot: JsonObject): numb
   return maxId;
 }
 
+/** Validate ancestry before inserting actors. Retired managers remain part of the tree. */
+function validateAncestry(rootId: string, minions: Minion[]): void {
+  const parents = new Map<string, string | undefined>();
+  for (const member of minions) {
+    if (typeof member?.id !== 'string' || !member.id.trim()) {
+      throw new Error('Invalid persisted runtime state: missing minion id');
+    }
+    if (parents.has(member.id)) throw new Error(`Invalid persisted runtime state: duplicate minion id ${member.id}`);
+    parents.set(member.id, member.parentId ?? undefined);
+  }
+  if (!parents.has(rootId)) throw new Error(`Invalid persisted runtime state: missing root minion ${rootId}`);
+
+  // Each walk marks only new nodes. Revisiting our own mark means a cycle;
+  // another walk's mark means that entire suffix has already been checked.
+  const visited = new Map<string, string>();
+  for (const id of parents.keys()) {
+    if (visited.has(id)) continue;
+    let current: string | undefined = id;
+    while (current !== undefined) {
+      const start = visited.get(current);
+      if (start === id) throw new Error(`Invalid persisted runtime state: parentId cycle at ${current}`);
+      if (start !== undefined) break;
+      if (!parents.has(current)) throw new Error(`Invalid persisted runtime state: unknown parentId ${current}`);
+      visited.set(current, id);
+      current = parents.get(current);
+    }
+  }
+}
+
 /** Restore a persisted state.json snapshot into a freshly constructed Runtime. */
 export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: JsonObject): void {
-    runtime.root = snapshot.rootId as string;
+    const rootId = snapshot.rootId as string;
     const minions = snapshot.minions as Minion[];
+    validateAncestry(rootId, minions);
+    runtime.root = rootId;
     let maxMinionNum = -1;
     const pausedMinions = new Set(Array.isArray(snapshot.pausedMinions)
       ? snapshot.pausedMinions.filter((id): id is string => typeof id === 'string')

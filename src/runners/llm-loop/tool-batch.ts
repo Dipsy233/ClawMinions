@@ -163,8 +163,15 @@ async function runBounded<T, R>(items: readonly T[], concurrency: number, fn: (i
   return results;
 }
 
+interface BatchEntry {
+  key: string;
+  content: string;
+  failed: boolean;
+}
+
 export interface ToolBatchState {
   history: ChatMessage[];
+  previousBatch?: BatchEntry[];
   seen: Map<string, { content: string; index: number }>;
   previews: Map<number, { original?: number; length: number; text: string }>;
   toolErrorStreak: Map<string, number>;
@@ -200,8 +207,8 @@ export async function executeToolBatch(
   draft?: string,
 ): Promise<ToolBatchSummary> {
   type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string; structured?: CapabilityContentResult };
+  const batch: BatchEntry[] = [];
   let progressed = false;
-  let stepExecuted = 0;
   let stepSucceeded = false;
   let sendFailed = false;
 
@@ -297,8 +304,11 @@ export async function executeToolBatch(
       state.history.push({ role: 'tool', content: outcome.content, toolCallId: outcome.call.id });
       return;
     }
-    stepExecuted++;
     const key = callKey(outcome.call);
+    // Only an unchanged adjacent batch is a stall. A later recheck may still use a wire preview.
+    const prior = state.previousBatch?.[batch.length];
+    if (prior?.key !== key || prior.content !== outcome.content || prior.failed !== outcome.failed) progressed = true;
+    batch.push({ key, content: outcome.content, failed: outcome.failed });
     const previous = state.seen.get(key);
     const repeated = previous?.content === outcome.content;
     if (!repeated) {
@@ -312,7 +322,6 @@ export async function executeToolBatch(
     if (outcome.preview && outcome.preview.length < outcome.content.length) {
       state.previews.set(state.history.length, { length: outcome.content.length, text: outcome.preview });
     }
-    if (!repeated) progressed = true;
     let note = '';
     if (outcome.failed) {
       if (SEND_CAPS.has(outcome.call.name)) sendFailed = true;
@@ -363,5 +372,7 @@ export async function executeToolBatch(
     i++;
   }
 
-  return { progressed, stepExecuted, stepSucceeded };
+  if (batch.length > 0 && batch.length !== state.previousBatch?.length) progressed = true;
+  state.previousBatch = batch;
+  return { progressed, stepExecuted: batch.length, stepSucceeded };
 }
