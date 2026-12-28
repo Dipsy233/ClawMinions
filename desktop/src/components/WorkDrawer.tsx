@@ -701,7 +701,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 <strong style={{ fontSize: 12.5 }}>{displayName}</strong>
                 {!isRoot && (
                   <span className="tagv mono" title="父节点 / 拉起者">
-                    spawned by {rootRole}
+                    由 {rootRole} 招募
                   </span>
                 )}
                 {isSteppedBack && (
@@ -711,7 +711,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 )}
                 {isRoot && (
                   <span className="tagv g mono" data-tip='持有 "user" 直连联系权与可转授能力 ⇢'>
-                    ✉ &quot;user&quot; · spawn⇢
+                    ✉ &quot;user&quot; · hire⇢
                   </span>
                 )}
                 <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
@@ -878,8 +878,8 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     className="tagv mono"
                     data-tip={
                       m.spawnedBy && m.parentId && m.spawnedBy !== m.parentId
-                        ? `父节点 ${actorLabel(view, m.parentId)} · 由 ${actorLabel(view, m.spawnedBy)} 拉起`
-                        : `由 ${spawnerLabel} spawn 拉起`
+                        ? `父节点 ${actorLabel(view, m.parentId)} · 由 ${actorLabel(view, m.spawnedBy)} 招募`
+                        : `由 ${spawnerLabel} 招募`
                     }
                   >
                     ↖ {spawnerLabel}
@@ -1022,13 +1022,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   </span>
                 )}
 
+                {flags.canDelegate && !flags.delegableSpawn && (
+                  <span className="tagv mono b2" data-tip="可招募成员，不可转授招人权">hire</span>
+                )}
+
                 {delegableCaps.length > 0 && (
                   <span
                     className="tagv mono b2"
                     data-tip={`可向下级转授 (delegable) 的能力：${delegableCaps.map((c) => `${c.name}⇢`).join(', ')}`}
                   >
                     {flags.delegableSpawn
-                      ? `spawn⇢ (+${delegableCaps.length})`
+                      ? `hire⇢${delegableCaps.length > 1 ? ` (+${delegableCaps.length - 1})` : ''}`
                       : `${delegableCaps
                           .slice(0, 2)
                           .map((c) => `${c.name}⇢`)

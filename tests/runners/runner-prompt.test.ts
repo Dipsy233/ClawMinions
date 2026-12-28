@@ -24,7 +24,7 @@ test('members see only the shared communication and workspace facts before their
 
 test('prompts distinguish built-in sleep from capabilities a manager needs to grant', () => {
   const prompt = (delegable?: boolean) => {
-    const capabilities = [{ name: 'spawn', delegable: true }, { name: 'send', delegable: true }];
+    const capabilities = [{ name: 'hire', delegable: true }, { name: 'send', delegable: true }];
     if (delegable !== undefined) capabilities.push({ name: 'sleep', delegable });
     return buildSystemPrompt({
       minion: { id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], capabilities },
@@ -44,9 +44,9 @@ test('prompt does not equate local messaging, skill or deferred tool access with
   const prompt = (delegable: boolean, contacts = ['user']) => buildSystemPrompt({
     minion: {
       id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], contacts,
-      capabilities: ['spawn', 'skill', 'send', 'remote'].map(name => ({ name, delegable, deferred: name === 'remote' })),
+      capabilities: ['hire', 'skill', 'send', 'remote'].map(name => ({ name, delegable, deferred: name === 'remote' })),
     },
-    workspace: '.', capabilities: ['spawn', 'skill', 'send'].map(capability),
+    workspace: '.', capabilities: ['hire', 'skill', 'send'].map(capability),
     availableSkills: [{ name: 'local', description: 'local skill' }],
     deferredBundles: [{ bundle: 'remote', count: 1, tools: ['remote'] }],
     delegableBundles: delegable ? ['remote'] : [],
@@ -56,17 +56,17 @@ test('prompt does not equate local messaging, skill or deferred tool access with
   assert.match(prompt(false), /Deferred capability bundles: remote \(1 tools\)/);
   assert.doesNotMatch(prompt(false), /Delegable capabilities:|Delegable bundles:|activate_tools/);
   assert.doesNotMatch(prompt(true, []), /The user is the contact/);
-  assert.match(prompt(true), /Delegable capabilities: send, skill, spawn/);
+  assert.match(prompt(true), /Delegable capabilities: hire, send, skill/);
   assert.match(prompt(true), /Delegable bundles: bundle:remote/);
   assert.doesNotMatch(prompt(true), /call skill|delegate skill|share "user"/);
 });
 
 test('default actions and user contact facts are independent of send delegation', () => {
-  const grants = ['spawn', 'sleep', 'send'].map(name => ({ name, delegable: false }));
+  const grants = ['hire', 'sleep', 'send'].map(name => ({ name, delegable: false }));
   const prompt = (contacts: string[]) => buildSystemPrompt({
     minion: { id: 'm1', parentId: 'm0', name: 'manager', instructions: 'work', model: 'test',
       status: 'running', history: [], capabilities: grants, contacts },
-    workspace: '.', capabilities: [capability('spawn'), { ...capability('sleep'), builtinSleep: true }, { ...capability('send'), builtinSend: true }],
+    workspace: '.', capabilities: [capability('hire'), { ...capability('sleep'), builtinSleep: true }, { ...capability('send'), builtinSend: true }],
   });
   assert.ok(prompt(['user']).includes('Every member has send and sleep. You can grant only capabilities you hold as delegable.\nThe user is the contact "user".'));
   assert.doesNotMatch(prompt(['user']), /Delegable capabilities:.*send/);

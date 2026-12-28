@@ -1,5 +1,5 @@
 import {
-  emptyUsage, phrase, type AttachmentView, type CapabilityGrantView, type Member, type MemberStatus, type Phrase, type RunView, type WaitStateView,
+  emptyUsage, isHireTool, phrase, type AttachmentView, type CapabilityGrantView, type Member, type MemberStatus, type Phrase, type RunView, type WaitStateView,
 } from './view-model.js';
 
 export const str = (v: unknown): string =>
@@ -149,6 +149,7 @@ export function summarizeToolArgs(toolName: string, data: Record<string, unknown
 
 /** Activity is public status, not the trace: never interpolate a command, path or message. */
 export function friendlyActivity(toolName: string): Phrase {
+  if (isHireTool(toolName)) return phrase('act.tool.hire');
   switch (toolName.replace(/^(?:workspace|org)\./, '')) {
     case 'read': return phrase('act.tool.read');
     case 'search': return phrase('act.tool.search');
@@ -157,7 +158,6 @@ export function friendlyActivity(toolName: string): Phrase {
     case 'edit': return phrase('act.tool.edit');
     case 'shell': return phrase('act.tool.shell');
     case 'send': return phrase('act.tool.send');
-    case 'spawn': case 'spawn_team': return phrase('act.tool.spawn');
     case 'members': return phrase('act.tool.members');
     case 'configure': return phrase('act.tool.configure');
     case 'connect': return phrase('act.tool.connect');

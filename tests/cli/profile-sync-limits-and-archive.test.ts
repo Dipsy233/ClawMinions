@@ -70,8 +70,8 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
             role: 'assistant',
             content: null,
             toolCalls: [{
-              id: 'tc-spawn-1',
-              name: 'spawn',
+              id: 'tc-hire-1',
+              name: 'hire',
               arguments: JSON.stringify({ members: [{
                 name: 'helper',
                 instructions: 'You are helper.',

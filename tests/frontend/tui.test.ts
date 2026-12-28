@@ -14,6 +14,7 @@ import {
   joinColumns,
   listThemeNames,
   loadUserSkinConfig,
+  memberAuthorityFlags,
   reduce,
   registerTheme,
   resolveSkin,
@@ -306,7 +307,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     minionId: 'minion-0',
     model: 'planner',
     timestamp: ts(10),
-    data: { parentId: null, name: 'initial', capabilities: [{ name: 'spawn', delegable: true }, { name: 'org.send', delegable: true }] },
+    data: { parentId: null, name: 'initial', capabilities: [{ name: 'hire', delegable: true }, { name: 'org.send', delegable: true }] },
   });
   store.apply({ type: 'minion.wake', minionId: 'minion-0', timestamp: ts(20) });
   store.apply({
@@ -358,7 +359,14 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
   store.flush();
 
   const view = store.getSnapshot().view;
-  assert.equal(view.members['minion-0']?.stepBack, true);
+  const leader = view.members['minion-0']!;
+  assert.equal(leader.stepBack, true);
+  assert.equal(memberAuthorityFlags(leader).delegableSpawn, true);
+  for (const name of ['hire', 'org.spawn', 'spawn_team']) {
+    const flags = memberAuthorityFlags({ ...leader, capabilities: [{ name, delegable: false, deferred: false }] });
+    assert.equal(flags.canDelegate, true);
+    assert.equal(flags.delegableSpawn, false);
+  }
   for (const minionId of ['minion-0', 'minion-1']) {
     store.apply({ type: 'model.message', minionId, timestamp: ts(1900), data: { content: `draft-${minionId}` } });
   }

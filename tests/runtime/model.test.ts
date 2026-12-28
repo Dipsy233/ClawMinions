@@ -400,7 +400,7 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
   ], 3_000);
   assert.deepEqual(stepB.slice(0, 16), stepA, 'prefix across consecutive steps must remain identical to preserve KV cache');
 
-  // Verify bulky assistant toolCalls (workspace.write / workspace.edit / spawn) count toward threshold and fold into valid JSON.
+  // Verify bulky assistant toolCalls (workspace.write / workspace.edit / hire) count toward threshold and fold into valid JSON.
   const writeBody = '# Plan\n' + '明细行,'.repeat(4_000);
   const editArgs = JSON.stringify({ path: 'plan.md', oldText: 'X'.repeat(800), newText: 'Y'.repeat(800) });
   const writeHistory: ChatMessage[] = [
@@ -409,7 +409,7 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
     { role: 'tool', content: '{"written":true,"bytes":28007,"lines":2}', toolCallId: 'w-1' },
     { role: 'assistant', content: null, toolCalls: [{ id: 'e-1', name: 'workspace.edit', arguments: editArgs }] },
     { role: 'tool', content: '{"edited":true}', toolCallId: 'e-1' },
-    { role: 'assistant', content: null, toolCalls: [{ id: 's-1', name: 'spawn', arguments: JSON.stringify({
+    { role: 'assistant', content: null, toolCalls: [{ id: 's-1', name: 'hire', arguments: JSON.stringify({
       members: [{ name: 'worker', model: 'm', instructions: writeBody }], stepBack: true,
     }) }] },
     { role: 'tool', content: '{"steppingBack":true}', toolCallId: 's-1' },
@@ -432,9 +432,9 @@ test('compactWireHistory folds bulky old tool outputs only above threshold while
   const foldedEditParsed = JSON.parse(foldedWrites[3]!.toolCalls![0]!.arguments);
   assert.equal(foldedEditParsed.path, 'plan.md');
   assert.match(foldedEditParsed.newText, /earlier edit argument folded/);
-  const foldedSpawn = JSON.parse(foldedWrites[5]!.toolCalls![0]!.arguments);
-  assert.match(foldedSpawn.members[0].instructions, /folded/);
-  assert.equal(foldedSpawn.stepBack, true);
+  const foldedHire = JSON.parse(foldedWrites[5]!.toolCalls![0]!.arguments);
+  assert.match(foldedHire.members[0].instructions, /folded/);
+  assert.equal(foldedHire.stepBack, true);
   assert.equal(JSON.parse(foldedWrites[14]!.toolCalls![0]!.arguments).content, writeBody, 'recent write argument stays intact');
   assert.equal(JSON.parse(writeHistory[1]!.toolCalls![0]!.arguments).content, writeBody, 'persisted write history stays untouched');
 });
@@ -507,11 +507,11 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   const lead = buildSystemPrompt({
     minion: {
       id: 'm1', name: 'domain-lead', instructions: 'Own domain X', model: 'primary',
-      capabilities: [{ name: 'spawn', delegable: true }, { name: 'wait', delegable: false }, { name: 'send', delegable: false }],
+      capabilities: [{ name: 'hire', delegable: true }, { name: 'wait', delegable: false }, { name: 'send', delegable: false }],
       status: 'running', history: [],
     },
     workspace: '/repo',
-    capabilities: [cap('spawn'), cap('wait'), cap('send'), cap('snapshot')],
+    capabilities: [cap('hire'), cap('wait'), cap('send'), cap('snapshot')],
     availableModels: ['primary', 'fast'],
     modelHints: { primary: 'deep reasoning; ~5x cost', fast: 'quick edits; ~1x cost' },
   });
@@ -524,26 +524,26 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.doesNotMatch(deliverer, /\bsleep\b|routine reports|plain send/);
   assert.match(deliverer, /Other text stays in your own history/);
   assert.match(lead, /You can grant only capabilities you hold as delegable/);
-  assert.doesNotMatch(lead, /spawn_team|Snapshots:|restore|The user is the contact/);
+  assert.doesNotMatch(lead, /spawn|Snapshots:|restore|The user is the contact/);
   const limitedPrompt = (name: string) => buildSystemPrompt({
     minion: { id: 'm5', name: 'member', model: 'm', instructions: 'task', status: 'running', history: [],
       capabilities: [{ name, delegable: false }] },
     workspace: '/repo', capabilities: [cap(name)],
   });
-  assert.doesNotMatch(limitedPrompt('configure'), /\bspawn\b|stepBack|You can grant/);
-  assert.match(limitedPrompt('spawn'), /You can grant only capabilities/);
-  assert.doesNotMatch(limitedPrompt('spawn'), /Every member has/);
+  assert.doesNotMatch(limitedPrompt('configure'), /\bhire\b|stepBack|You can grant/);
+  assert.match(limitedPrompt('hire'), /You can grant only capabilities/);
+  assert.doesNotMatch(limitedPrompt('hire'), /Every member has/);
   assert.doesNotMatch(limitedPrompt('wait'), /Use wait/);
   assert.match(limitedPrompt('sleep'), /sleep ends your current wake/);
   assert.doesNotMatch(limitedPrompt('sleep'), /\bsend\b|sleep:true|agreed replies|routine report/);
-  assert.match(lead, /Delegable capabilities: spawn/);
+  assert.match(lead, /Delegable capabilities: hire/);
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|User contact:|Live teammates:|Final step/);
 
   assert.equal(buildStepContext({ capabilities: [cap('send')] }), undefined, 'step limits must not nag or bias model judgment');
   const stepCtx = buildStepContext(
     {
-      capabilities: [cap('spawn'), cap('send')],
+      capabilities: [cap('hire'), cap('send')],
       teamSummary: () => 'root (minion-0): waiting; leaf (m2): running',
     },
   );
@@ -1395,7 +1395,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
 
     // 1. Anthropic planner -> spawns openaichat worker + openairesponses coordinator with stepBack:true
     if (req.url === '/v1/messages') {
-      const spawnWire = body.tools.find((tool: any) => tool.name === 'spawn').name;
+      const hireWire = body.tools.find((tool: any) => tool.name === 'hire').name;
       res.end(JSON.stringify({
         id: 'msg_plan',
         type: 'message',
@@ -1404,7 +1404,7 @@ test('mixed-protocol team runs anthropic-messages planner, openaichat worker, an
         content: [{
           type: 'tool_use',
           id: 'toolu_team_1',
-          name: spawnWire,
+          name: hireWire,
           input: {
             stepBack: true,
             members: [
@@ -1858,7 +1858,7 @@ test('KV prefix cache stays intact across mid-wake gate updates, mid-wake drainM
               content: null,
               toolCalls: [{
                 id: 'sp1',
-                name: 'spawn',
+                name: 'hire',
                 arguments: JSON.stringify({
                   members: [{ name: 'child', model: 'm', instructions: 'ping root', capabilities: ['send', 'sleep'] }],
                   stepBack: true,
@@ -1925,7 +1925,7 @@ test('buildSystemPrompt and Runtime inject agentsInstructions in shared prefix w
               content: null,
               toolCalls: [{
                 id: 'sp1',
-                name: 'spawn',
+                name: 'hire',
                 arguments: JSON.stringify({ members: [{ name: 'worker', model: 'm', instructions: 'Work', capabilities: ['sleep'], initialMessage: 'go' }] }),
               }],
             },
@@ -2091,7 +2091,7 @@ test('Runtime concurrencyScope="request" wakes multiple minions concurrently for
                 id: 'st-1',
                 type: 'function',
                 function: {
-                  name: 'spawn',
+                  name: 'hire',
                   arguments: JSON.stringify({
                     stepBack: true,
                     members: [

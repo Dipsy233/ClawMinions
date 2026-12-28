@@ -2,7 +2,7 @@ import type { AttachmentRef, AttachmentResolver, Capability, CapabilityContext, 
 import { createAttachmentStore } from '../../adapters/attachments/index.js';
 import { localPath } from '../workspace/index.js';
 import type { WorkspaceTrackerPort } from '../workspace/index.js';
-import { configurePatchProperties, schema, spawnSchema, string, text, waitModeEnum } from './schemas.js';
+import { configurePatchProperties, hireSchema, schema, string, text, waitModeEnum } from './schemas.js';
 import { cleanSpawnSpec, clip, mergeTeamGrants, normalizeGrants, normalizeSeedRefs, recordSeeds, seedBatch, type SeedSlice } from './seed.js';
 
 export function createDiscoveryCapability(): Capability {
@@ -138,7 +138,7 @@ export function createOrgCapabilities(
       }
       return members.map(m => compactMember(m, { formatActor, viewerId: ctx.minionId }));
     }, true),
-    tool('spawn', 'spawn', 'Create one or more members.', spawnSchema, async (args, ctx) => {
+    tool('hire', 'hire', 'Hire one or more members.', hireSchema, async (args, ctx) => {
       if (!Array.isArray(args.members) || !args.members.length) throw new Error('members must be a nonempty array');
       if (args.brief !== undefined && args.brief !== null && typeof args.brief !== 'string') throw new Error('brief must be a string');
       if (args.linkPeers !== undefined && args.linkPeers !== null && typeof args.linkPeers !== 'boolean') throw new Error('linkPeers must be a boolean');

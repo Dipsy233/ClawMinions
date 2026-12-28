@@ -1,4 +1,4 @@
-import { phrase } from './view-model.js';
+import { isHireTool, phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { friendlyActivity, str, strList, summarizeToolArgs } from './reduce-utils.js';
 
@@ -91,7 +91,7 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
       const cleanPath = explicitFile ?? (summary && !summary.includes(' ') ? summary.split(':')[0]! : '');
       if (cleanPath && !m.touchedFiles.includes(cleanPath)) m.touchedFiles.push(cleanPath);
     }
-    if (/^(org\.)?spawn(_team)?$/.test(toolName) && /stepBack/.test(summary)) {
+    if (isHireTool(toolName) && /stepBack/.test(summary)) {
       m.stepBack = true;
     }
     if (existingAct) {

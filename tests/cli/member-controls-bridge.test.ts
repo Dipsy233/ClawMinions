@@ -58,7 +58,7 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
     async run(ctx) {
       const content = ctx.messages.at(-1)?.content;
       if (content === 'boot') {
-        await ctx.invoke('org.spawn', {
+        await ctx.invoke('org.hire', {
           members: ['alpha', 'beta'].map(name => ({ name, model: 'worker', instructions: name, start: 'standby' })),
           sharedCapabilities: ['org.send', 'sleep'],
         });
@@ -228,7 +228,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
             content: null,
             toolCalls: [{
               id: 'tc-team',
-              name: 'spawn',
+              name: 'hire',
               arguments: JSON.stringify({
                 members: [
                   { name: 'alpha', instructions: 'alpha-role', model: 'worker', capabilities: ['send', 'sleep'], initialMessage: 'work A' },
@@ -242,7 +242,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
         };
       }
       return {
-        message: { role: 'assistant', content: 'team spawned', toolCalls: [{ id: 'root-sleep', name: 'sleep', arguments: '{}' }] },
+        message: { role: 'assistant', content: 'team hired', toolCalls: [{ id: 'root-sleep', name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
       };
     },
@@ -261,7 +261,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
         if (ev.type === 'minion.stopped') sawMinionStoppedEvent = true;
       });
       try {
-        const turnPromise = bridge.continueRun('spawn alpha and beta', { detached: true });
+        const turnPromise = bridge.continueRun('hire alpha and beta', { detached: true });
         await workerAStartedPromise;
         const activeIds = bridge.listActiveRunIds!();
         assert.equal(activeIds.length, 1);

@@ -1,7 +1,7 @@
 import type { AcceptanceGate, Message, Minion, RuntimeLimits, Usage, WaitMode } from '../types/index.js';
 
 export const ORG_CAP_NAMES = new Set([
-  'members', 'spawn', 'configure', 'retire', 'send', 'wait', 'sleep',
+  'members', 'hire', 'configure', 'retire', 'send', 'wait', 'sleep',
   'snapshot', 'diff', 'restore', 'notify_user',
 ]);
 export const isOrgCap = (name: string): boolean => ORG_CAP_NAMES.has(name) || name.startsWith('org.');

@@ -363,7 +363,7 @@ test('CLI bridge forwards continueRun targetId to a completed warm member and ex
     api.setRunner(() => ({ async run(ctx) {
       const content = ctx.messages.at(-1)?.content;
       if (content === 'boot') {
-        await ctx.invoke('org.spawn', { members: [{ name: 'recipient', model: 'fast', instructions: 'stand by', start: 'standby', contacts: ['user'], capabilities: ['org.send', 'sleep'] }] });
+        await ctx.invoke('org.hire', { members: [{ name: 'recipient', model: 'fast', instructions: 'stand by', start: 'standby', contacts: ['user'], capabilities: ['org.send', 'sleep'] }] });
       }
       await ctx.invoke('org.send', { to: 'user', content: ctx.minion.name + ': ' + content });
       await ctx.invoke('sleep', {});

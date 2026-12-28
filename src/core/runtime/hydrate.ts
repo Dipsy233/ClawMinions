@@ -69,7 +69,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       ? snapshot.pausedMinions.filter((id): id is string => typeof id === 'string')
       : []);
     const registered = new Set(runtime.options.capabilities.flatMap(c => [c.name, ...(c.aliases ?? [])]));
-    const hasOrgSpawn = runtime.registry.resolveName('org.spawn') === 'spawn';
+    const hasOrgHire = runtime.registry.resolveName('org.hire') === 'hire';
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
       if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
@@ -78,7 +78,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
       const grants = raw.capabilities?.flatMap(grant => {
         if (registered.has(grant.name)) return [grant];
         if (/^(?:org\.|org__)?connect$/.test(grant.name)) return [];
-        if (hasOrgSpawn && /^(?:org\.|org__)?spawn_team$/.test(grant.name)) return [{ ...grant, name: 'spawn' }];
+        if (hasOrgHire && /^(?:org\.|org__)?spawn(?:_team)?$/.test(grant.name)) return [{ ...grant, name: 'hire' }];
         return [grant];
       });
       const expandedCaps = runtime.registry.memberGrants(grants);

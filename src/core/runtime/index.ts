@@ -325,7 +325,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   setGate(actorId: string, gate: AcceptanceGate | null): void {
-    const actor = this.authorize(actorId, 'spawn');
+    const actor = this.authorize(actorId, 'hire');
     this.assertCanOwnGate(actor.minion.id, actor);
     this.applyGate(actor.minion.id, gate);
     this.changed();

@@ -216,15 +216,16 @@ test('wait rejects unrelated members until a mailbox connection exists', async (
   assert.equal(result.output, 'wait topology verified');
 });
 
-test('spawn and configure validate initialMessage before mutating team state', async () => {
+test('hire and configure validate initialMessage before mutating team state', async () => {
   let runtime!: Runtime;
   runtime = makeRuntime({
     async run(ctx) {
       const members = [spec('valid'), { ...spec('invalid'), initialMessage: 42 }];
       await assert.rejects(runtime.spawnTeam(ctx.minion.id, members as MinionSpec[]), /initialMessage/);
-      await assert.rejects(ctx.invoke('spawn', { members }), /initialMessage/);
-      await assert.rejects(ctx.invoke('spawn', { members: [] }), /nonempty array/);
-      await assert.rejects(ctx.invoke('spawn', spec('flat')), /nonempty array/);
+      await assert.rejects(ctx.invoke('hire', { members }), /initialMessage/);
+      await assert.rejects(ctx.invoke('hire', { members: [] }), /nonempty array/);
+      await assert.rejects(ctx.invoke('hire', spec('flat')), /nonempty array/);
+      await assert.rejects(ctx.invoke('spawn', { members }), /not held/);
       await assert.rejects(ctx.invoke('spawn_team', { members }), /not held/);
       await assert.rejects(ctx.invoke('connect', { leftId: 'root', rightId: 'user' }), /not held/);
       assert.deepEqual(runtime.list().map(m => m.name), ['root']);
@@ -242,17 +243,17 @@ test('spawn and configure validate initialMessage before mutating team state', a
   assert.equal((await runtime.run()).status, 'completed');
 });
 
-test('spawn accepts redundant sleep grants but cannot inject runtime state or delegate extra authority', async () => {
+test('hire accepts redundant sleep grants but cannot inject runtime state or delegate extra authority', async () => {
   const runtime = makeRuntime({ async run(ctx) {
     const injected = { standby: false, lastError: 'forged', note: 'forged', compact: { summary: 'forged' } };
     const worker = { ...spec('worker', { capabilities: [] }), ...injected };
     const elevated = { ...worker, capabilities: [{ name: 'org.sleep', delegable: true }] };
-    await assert.rejects(ctx.invoke('spawn', { members: [elevated], sharedCapabilities: ['sleep'] }), /not delegable.*sleep/);
-    await assert.rejects(ctx.invoke('spawn', { members: [elevated] }), /not delegable.*sleep/);
+    await assert.rejects(ctx.invoke('hire', { members: [elevated], sharedCapabilities: ['sleep'] }), /not delegable.*sleep/);
+    await assert.rejects(ctx.invoke('hire', { members: [elevated] }), /not delegable.*sleep/);
     for (const name of ['individual', 'shared']) {
       const member = { ...worker, name, start: 'standby', initialMessage: undefined, metadata: { key: 'kept' },
         capabilities: [{ name: 'sleep', deferred: true }] };
-      await ctx.invoke('spawn', { members: [member], sharedCapabilities: name === 'shared' ? ['org.sleep'] : [] });
+      await ctx.invoke('hire', { members: [member], sharedCapabilities: name === 'shared' ? ['org.sleep'] : [] });
       const created = runtime.get(name);
       assert.deepEqual(created.capabilities, [{ name: 'sleep', delegable: false }]);
       await assert.rejects(ctx.invoke('configure', { member: name, patch: { addCapabilities: elevated.capabilities } }), /not delegable.*sleep/);
@@ -271,24 +272,28 @@ test('spawn accepts redundant sleep grants but cannot inject runtime state or de
   assert.equal(runtime.list().length, 3);
 });
 
-test('sleep stays active through recursive spawn, empty grants and full replacement without granting send or user access', async () => {
+test('hire alone permits recruitment but not onward grants; sleep survives empty grants and replacement', async () => {
   const slept: string[] = [];
   const runtime = makeRuntime({ async run(ctx) {
     const { name } = ctx.minion;
     const member = { model: 'm', instructions: 'test' };
     if (name === 'root') {
-      await ctx.invoke('spawn', { members: [
-        { ...member, name: 'manager', capabilities: ['spawn'] }, { ...member, name: 'empty', capabilities: [] },
+      await ctx.invoke('hire', { members: [
+        { ...member, name: 'manager', capabilities: ['hire'] }, { ...member, name: 'empty', capabilities: [] },
       ] });
       await ctx.invoke('send', { to: 'user', content: 'checked' });
       await ctx.invoke('configure', { member: 'root', patch: { capabilities: [] } });
     } else if (name === 'manager') {
       const leaf = { ...member, name: 'leaf' };
-      await assert.rejects(ctx.invoke('spawn', { members: [{ ...leaf, capabilities: ['send'] }] }), /not delegable.*send/);
-      await assert.rejects(ctx.invoke('spawn', { members: [{ ...leaf, contacts: ['user'] }] }), /cannot delegate/);
-      await ctx.invoke('spawn', { members: [leaf] });
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...leaf, capabilities: ['hire'] }] }), /not delegable.*hire/);
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...leaf, capabilities: ['send'] }] }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...leaf, contacts: ['user'] }] }), /cannot delegate/);
+      await ctx.invoke('hire', { members: [leaf] });
     }
-    assert.deepEqual(ctx.capabilities.map(c => c.name), name === 'manager' ? ['sleep', 'spawn'] : ['sleep']);
+    assert.deepEqual(ctx.capabilities.map(c => c.name), name === 'manager' ? ['hire', 'sleep'] : ['sleep']);
+    if (name !== 'manager') {
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...member, name: 'blocked' }] }), /Capability not held: hire/);
+    }
     await assert.rejects(ctx.invoke('send', { to: 'user', content: 'denied' }), /Capability not held/);
     await ctx.invoke('sleep', {});
     slept.push(name);
@@ -308,15 +313,15 @@ test('default send survives recursive creation and replacement without conferrin
   const leaf = { name: 'leaf', model: 'm', instructions: 'test', start: 'standby' };
   const runtime = new Runtime({ workspace: '.', capabilities, defaultSend: true, runner: { async run(ctx) {
     if (ctx.minion.name === 'root' && ctx.messages[0]?.from === 'user') {
-      await ctx.invoke('spawn', { members: [{ ...leaf, name: 'manager', start: 'now', capabilities: ['spawn', 'configure'] }] });
+      await ctx.invoke('hire', { members: [{ ...leaf, name: 'manager', start: 'now', capabilities: ['hire', 'configure'] }] });
     } else if (ctx.minion.name === 'root') {
       await ctx.invoke('send', { to: 'user', content: ctx.messages[0]!.content });
     } else {
-      await assert.rejects(ctx.invoke('spawn', { members: [{ ...leaf, capabilities: elevated }] }), /not delegable.*send/);
-      await assert.rejects(ctx.invoke('spawn', { sharedCapabilities: ['send'], members: [{ ...leaf, capabilities: elevated }] }), /not delegable.*send/);
-      await assert.rejects(ctx.invoke('spawn', { members: [{ ...leaf, contacts: ['user'] }] }), /cannot delegate/);
-      await ctx.invoke('spawn', { members: [leaf] });
-      await ctx.invoke('spawn', { linkPeers: false, members: [
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...leaf, capabilities: elevated }] }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('hire', { sharedCapabilities: ['send'], members: [{ ...leaf, capabilities: elevated }] }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('hire', { members: [{ ...leaf, contacts: ['user'] }] }), /cannot delegate/);
+      await ctx.invoke('hire', { members: [leaf] });
+      await ctx.invoke('hire', { linkPeers: false, members: [
         { ...leaf, name: 'peer', capabilities: [{ name: 'org__send', deferred: true }, { ...send, deferred: true }] },
         { ...leaf, name: 'empty', capabilities: [] },
       ] });
@@ -341,20 +346,20 @@ test('default send survives recursive creation and replacement without conferrin
   assert.deepEqual(runtime.get('peer').contacts, [runtime.get('manager').id]);
 });
 
-test('hydrate merges legacy spawn grants and keeps links without upgrading connect to configure', () => {
+test('hydrate merges legacy spawn grants into hire and keeps links without upgrading connect to configure', () => {
   const rootId = 'minion-0';
   const runtime = Runtime.hydrate({ rootId, status: 'completed', minions: [
     { ...spec('root', { capabilities: [{ name: 'spawn', delegable: false }, { name: 'spawn_team', delegable: true },
       { name: 'connect', delegable: true }] }), id: rootId, status: 'idle', history: [] },
     { ...spec('old', { capabilities: [{ name: 'org.spawn_team', delegable: false, deferred: true },
-      { name: 'org__connect', delegable: false }] }), id: 'minion-1', parentId: rootId, contacts: [rootId, 'user'], status: 'idle', history: [] },
+      { name: 'org__spawn', delegable: false, deferred: true }, { name: 'org__connect', delegable: false }] }), id: 'minion-1', parentId: rootId, contacts: [rootId, 'user'], status: 'idle', history: [] },
   ] }, { workspace: '.', capabilities, runner: { run: async () => ({}) } });
   const sleep = { name: 'sleep', delegable: false };
-  assert.deepEqual(runtime.get('root').capabilities, [{ name: 'spawn', delegable: true }, sleep]);
-  assert.deepEqual(runtime.get('old').capabilities, [{ name: 'spawn', delegable: false, deferred: true }, sleep]);
+  assert.deepEqual(runtime.get('root').capabilities, [{ name: 'hire', delegable: true }, sleep]);
+  assert.deepEqual(runtime.get('old').capabilities, [{ name: 'hire', delegable: false, deferred: true }, sleep]);
   assert.deepEqual(runtime.get('old').contacts, [rootId, 'user']);
-  // A host's unrelated custom tool named spawn is not a migration target.
-  const custom: Capability = { name: 'spawn', parameters: {}, description: 'custom', execute: async () => ({}) };
+  // A host's unrelated custom tool named hire is not a migration target.
+  const custom: Capability = { name: 'hire', parameters: {}, description: 'custom', execute: async () => ({}) };
   assert.throws(() => Runtime.hydrate({ rootId, status: 'completed', minions: [
     { ...spec('root', { capabilities: [{ name: 'spawn_team', delegable: true }] }), id: rootId, status: 'idle' },
   ] }, { workspace: '.', capabilities: [custom], runner: { run: async () => ({}) } }), /Unknown capability: spawn_team/);
@@ -367,7 +372,7 @@ test('legacy coordination runs still require explicit send on restore, creation 
     { ...spec('old', { capabilities: [] }), id: 'minion-1', parentId: rootId, contacts: [rootId], status: 'idle', history: [] },
   ] }, { workspace: '.', capabilities, defaultSend: true, runner: { async run(ctx) {
     await ctx.invoke('configure', { member: 'old', patch: { capabilities: [] } });
-    await ctx.invoke('spawn', { members: [{ name: 'fresh', model: 'm', instructions: 'test', start: 'standby' }] });
+    await ctx.invoke('hire', { members: [{ name: 'fresh', model: 'm', instructions: 'test', start: 'standby' }] });
     await ctx.invoke('send', { to: 'user', content: 'checked' });
     await ctx.invoke('sleep', {});
     return {};
@@ -523,7 +528,7 @@ test('capability runtime is caller-bound, wake-scoped, and cannot impersonate th
   const runtime = new Runtime({ workspace: '.', capabilities: [...capabilities, probe],
     runner: { async run(ctx) {
       if (ctx.minion.name === 'root') {
-        if (!oldPort) await ctx.invoke('spawn', { members: [{ name: 'child', model: 'm', instructions: 'test', capabilities: ['probe', 'sleep'] }] });
+        if (!oldPort) await ctx.invoke('hire', { members: [{ name: 'child', model: 'm', instructions: 'test', capabilities: ['probe', 'sleep'] }] });
         await ctx.invoke('send', { to: 'user', content: 'ready' });
       } else {
         await ctx.invoke('probe', {});

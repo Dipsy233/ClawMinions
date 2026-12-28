@@ -191,7 +191,7 @@ export interface RunnerContext {
   capacityStatus?(): string | undefined;
   /** Live remaining token budget notice once warnTokens has been crossed (undefined before warning). */
   budgetStatus?(): string | undefined;
-  /** Configured model aliases available for org.spawn/org.configure, if known by the runtime. */
+  /** Configured model aliases available for hire/configure, if known by the runtime. */
   availableModels?: string[];
   /** Optional per-alias hints (description / relative cost) shown to delegating minions. */
   modelHints?: Record<string, string>;

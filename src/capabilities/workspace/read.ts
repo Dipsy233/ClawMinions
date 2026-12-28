@@ -31,7 +31,7 @@ export function assertWriteAllowed(ctx: CapabilityContext, relPosixPath: string)
   }
 }
 
-/** Read a bounded, 1-based line-numbered slice of a workspace file (used by workspace.read and org.spawn seedFiles). */
+/** Read a bounded, 1-based line-numbered slice of a workspace file (used by read and hire seedFiles). */
 export async function readWorkspaceSlice(
   workspace: string,
   ref: WorkspaceSliceRef,

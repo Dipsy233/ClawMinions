@@ -29,7 +29,7 @@ test('L2 global_config (auth/quota) circuit-breaks when no alternative alias exi
             content: null,
             toolCalls: [{
               id: 'sp',
-              name: 'spawn',
+              name: 'hire',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
@@ -76,7 +76,7 @@ test('L2 global_config (auth/quota) circuit-breaks when no alternative alias exi
               content: null,
               toolCalls: [{
                 id: 'sp',
-                name: 'spawn',
+                name: 'hire',
                 arguments: JSON.stringify({
                   stepBack: true,
                   members: [
@@ -262,7 +262,7 @@ test('Handle-First Agent Facade enforces live name uniqueness, strips minion-N/m
               content: null,
               toolCalls: [{
                 id: 'team',
-                name: 'spawn',
+                name: 'hire',
                 arguments: JSON.stringify({
                   members: [
                     { name: 'alice', model: 'm', instructions: 'read & write', capabilities: ['read', 'write', 'send', 'sleep'] },

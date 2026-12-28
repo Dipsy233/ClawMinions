@@ -195,7 +195,7 @@ test('universal lazy attachment references: user & peer messages emit zero base6
               toolCalls: [
                 {
                   id: 'sp1',
-                  name: 'spawn',
+                  name: 'hire',
                   arguments: JSON.stringify({ members: [{
                     name: 'worker',
                     model: 'm',

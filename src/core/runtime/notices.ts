@@ -7,7 +7,7 @@ export function budgetNotice({ used, warnTokens, maxTokens }: { used: number; wa
 }
 
 export function capacityStatusText(options: {
-  canSpawn: boolean;
+  canHire: boolean;
   active: number;
   maxConcurrent: number;
   concurrencyScope?: 'request' | 'wake';
@@ -19,7 +19,7 @@ export function capacityStatusText(options: {
   tokenWarned: boolean;
   budgetTokens: number;
 }): string | undefined {
-  if (!options.canSpawn) return undefined;
+  if (!options.canHire) return undefined;
   const { active, maxConcurrent, concurrencyScope, maxMinions, maxTurns, turns, actorsCount } = options;
   const limits: string[] = [];
   if (concurrencyScope !== 'request') {

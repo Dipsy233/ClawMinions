@@ -293,7 +293,7 @@ test('multiple plugins chain setRunner middlewares and isolate throwing onEvent 
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [{ name: 'sleep', delegable: false }] }] }) },
+              { id: 'sp1', name: 'hire', arguments: JSON.stringify({ members: [{ name: 'cli-worker', model: 'ext', instructions: 'run external', capabilities: [{ name: 'sleep', delegable: false }] }] }) },
               { id: 'wt1', name: 'wait', arguments: '{}' },
             ],
           },

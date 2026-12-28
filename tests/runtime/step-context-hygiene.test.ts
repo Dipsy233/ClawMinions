@@ -52,7 +52,7 @@ test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/
       name: 'lead',
       model: 'm',
       instructions: 'coordinate',
-      capabilities: [{ name: 'read', delegable: false }, { name: 'spawn', delegable: true }],
+      capabilities: [{ name: 'read', delegable: false }, { name: 'hire', delegable: true }],
       status: 'running',
       history: [],
     },
@@ -60,7 +60,7 @@ test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/
     history: [],
     capabilities: [
       { name: 'read', description: 'Read file', parameters: { type: 'object' }, readOnly: true },
-      { name: 'spawn', description: 'Spawn member', parameters: { type: 'object' } },
+      { name: 'hire', description: 'Hire member', parameters: { type: 'object' } },
     ],
     workspace: process.cwd(),
     signal: new AbortController().signal,
@@ -98,7 +98,7 @@ test('LlmRunner attaches [Runtime status] only on wire tail and keeps persisted/
 
 test('capacityStatusText hides request concurrency internals, suppresses routine token bands, and thresholds hard quotas', () => {
   const base = {
-    canSpawn: true,
+    canHire: true,
     active: 3,
     maxConcurrent: 5,
     concurrencyScope: 'request' as const,

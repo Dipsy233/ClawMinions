@@ -34,7 +34,7 @@ export async function spawnMemberTeam(
   specs: MinionSpec[],
   options?: SpawnTeamOptions,
 ): Promise<Minion[]> {
-  const caller = rt.authorize(actorRef, 'spawn');
+  const caller = rt.authorize(actorRef, 'hire');
   const actorId = caller.minion.id;
   if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, caller);

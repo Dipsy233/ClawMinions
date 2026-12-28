@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { isHireTool } from '@claw-view';
 import { useClock } from '../hooks/useClock';
 import { Icon, type IconName } from './Icons';
 import { MessageCopyButton } from './ChatBubble';
@@ -10,7 +11,7 @@ export interface CollapsibleTraceProps {
   /** Optional agent tag shown when displaying sub-agent traces in main room / live dock */
   agentName?: string;
   agentColor?: string;
-  /** For tool traces: raw tool name (e.g. 'shell', 'workspace.read', 'edit', 'spawn') */
+  /** For tool traces: raw tool name (e.g. 'shell', 'workspace.read', 'edit', 'hire') */
   toolName?: string;
   /** Public model phase while no reasoning text is available to expand. */
   modelPhase?: string;
@@ -56,7 +57,7 @@ export function classifyTool(rawName?: string): ToolPresentation {
   if (name === 'edit') return { label: '编辑文件', icon: 'edit', isFileEdit: true };
   if (name === 'search') return { label: '搜索代码', icon: 'search' };
   if (name === 'ls' || name === 'list') return { label: '浏览目录', icon: 'folder' };
-  if (name === 'spawn' || name === 'spawn_team') return { label: '组建团队', icon: 'group' };
+  if (isHireTool(name)) return { label: '招募成员', icon: 'group' };
   if (name === 'send') return { label: '发送消息', icon: 'chat' };
   if (name === 'wait') return { label: '等待协同', icon: 'clock' };
   if (name === 'configure' || name === 'connect' || name === 'retire' || name === 'members') {

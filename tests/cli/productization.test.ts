@@ -147,7 +147,7 @@ test('dual-layer ~/.clawminions + .clawminions discovery: migrates local config,
 
   // Static system prompt advertises skills ONLY when minion holds skill.load (preserving KV cache & 0 leaf bloat)
   const promptWithSkill = buildSystemPrompt({
-    minion: { id: 'm-0', name: 'initial', model: 'lead', instructions: 'Prime.', capabilities: [{ name: 'skill', delegable: true }, { name: 'spawn', delegable: true }], status: 'running', history: [] },
+    minion: { id: 'm-0', name: 'initial', model: 'lead', instructions: 'Prime.', capabilities: [{ name: 'skill', delegable: true }, { name: 'hire', delegable: true }], status: 'running', history: [] },
     workspace,
     capabilities: [skillCap],
     availableSkills: env.skills.map(s => ({ name: s.name, description: s.description })),

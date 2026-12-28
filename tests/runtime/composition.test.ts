@@ -58,7 +58,7 @@ test('org restore validates management before touching workspace', async () => {
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
   assert.equal(createOrgCapabilities().length, 7);
   assert.deepEqual(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).map(c => c.name),
-    ['members', 'spawn', 'configure', 'retire', 'send', 'sleep', 'wait', 'snapshot', 'diff', 'restore']);
+    ['members', 'hire', 'configure', 'retire', 'send', 'sleep', 'wait', 'snapshot', 'diff', 'restore']);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { async run(ctx) {
@@ -69,7 +69,7 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   const root = await runtime.start({ name: 'r', model: 'm', instructions: 'LONG ROOT INSTRUCTIONS', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
   const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
-  const single = await call('spawn', { members: [{ name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }, 'sleep'] }] }) as any;
+  const single = await call('hire', { members: [{ name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }, 'sleep'] }] }) as any;
   assert.equal(single.peersLinked, false);
   assert.equal(single.members.length, 1);
   const [spawned] = single.members;
@@ -78,7 +78,7 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   assert.deepEqual(spawned.contacts, ['r']);
   assert.deepEqual(spawned.capabilities, ['send', 'sleep']);
   // Shorthand grants (omitted delegable or bare string) default delegable to false, and send reports recipientStatus.
-  const { members: [spawnedShort] } = await call('spawn', { members: [{ name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members', 'sleep'] }] }) as any;
+  const { members: [spawnedShort] } = await call('hire', { members: [{ name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members', 'sleep'] }] }) as any;
   assert.deepEqual(spawnedShort.capabilities, ['send', 'members', 'sleep']);
   assert.equal(spawnedShort.delegable, undefined);
   const sent = await call('send', { to: spawned.id, content: 'ping' }) as any;
@@ -143,7 +143,7 @@ test('LLM loop preserves send and sleep tool results across user continuation', 
   const last = await runtime.continueRun('markdown'); assert.equal(last.status, 'completed'); assert.equal(last.output, 'delivered'); assert.equal(last.usage.totalTokens, 6); assert.equal(calls, 2);
 });
 
-test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints formats descriptions and relative cost', async t => {
+test('hire seedFiles preloads bounded workspace slices and buildModelHints formats descriptions and relative cost', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-seed-')); t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(join(dir, 'notes.txt'), 'line1\nline2\nline3\nline4\n', 'utf8');
   const capabilities = createOrgCapabilities();
@@ -165,8 +165,8 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
   });
   const root = await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} };
-  const spawnTool = capabilities.find(c => c.name === 'spawn')!;
-  await spawnTool.execute({ members: [{
+  const hireTool = capabilities.find(c => c.name === 'hire')!;
+  await hireTool.execute({ members: [{
     name: 'seeded',
     model: 'm',
     instructions: 'work',
@@ -176,15 +176,15 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     seedFiles: [{ path: 'notes.txt', startLine: 2, endLine: 3 }],
   }] }, ctx);
   await assert.rejects(
-    spawnTool.execute({ members: [{ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }] }, ctx),
+    hireTool.execute({ members: [{ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }] }, ctx),
     /outside workspace/i,
   );
   // Live member names must be unique (retired names are released and reusable).
-  const spawnDup = (instructions: string) => spawnTool.execute({ members: [{ name: 'dup', model: 'm', instructions }] }, ctx);
-  await spawnDup('a');
-  await assert.rejects(spawnDup('b'), /already in use by a live member/);
+  const hireDup = (instructions: string) => hireTool.execute({ members: [{ name: 'dup', model: 'm', instructions }] }, ctx);
+  await hireDup('a');
+  await assert.rejects(hireDup('b'), /already in use by a live member/);
   await runtime.retire(root.id, 'dup');
-  await spawnDup('b');
+  await hireDup('b');
   assert.equal(runtime.get('dup').instructions, 'b');
 
   const result = await runtime.run();
@@ -226,9 +226,9 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
     { ...member, name: 'b', waitFor: ['a'] },
     { ...member, name: 'c', start: 'standby' },
   ] };
-  await assert.rejects(call('spawn', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
+  await assert.rejects(call('hire', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
   assert.equal(runtime.list().length, 1);
-  await call('spawn', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
+  await call('hire', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
   const [a, b, c] = ['a', 'b', 'c'].map(name => runtime.get(name));
   assert.match(a.initialMessage!, /^start[\s\S]*1\| old[\s\S]*1\| extra/);
   assert.equal(a.initialMessage!.split('--- shared.txt').length, 2);
@@ -245,7 +245,7 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
   }
   assert.equal((await call('read', { path: 'private.txt' }, a.id) as any).unchanged, true);
   assert.equal((await call('read', { path: 'private.txt' }, b.id) as any).unchanged, undefined);
-  await call('spawn', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
+  await call('hire', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
   assert.match(runtime.get('later').initialMessage!, /1\| new/);
 });
 
@@ -258,7 +258,7 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     systems.add(request.messages[0]!.content!);
     const i = tails.length;
     const [name, args] = i === 1 ? ['members', {}] : i === 2
-      ? ['spawn', { members: [{ name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }] }]
+      ? ['hire', { members: [{ name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }] }]
       : ['send', { to: 'user', content: 'done' }];
     const toolCalls = [{ id: `c${i}`, name, arguments: JSON.stringify(args) }, ...(name === 'send' ? [{ id: `sleep${i}`, name: 'sleep', arguments: '{}' }] : [])];
     return { message: { role: 'assistant', content: null, toolCalls },
@@ -314,7 +314,7 @@ test('explicit reports and team status expose touchedFiles, and seedFiles primes
               toolCalls: [
                 // Root modifies c.txt, then spawns child-c seeded with c.txt (must NOT false-conflict!).
                 { id: 'rw-c', name: 'write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
-                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [
+                { id: 'sp', name: 'hire', arguments: JSON.stringify({ members: [
                   { name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit', 'send', 'sleep'], initialMessage: 'fix a' },
                   { name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send', 'sleep'], initialMessage: 'make b' },
                   { name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit', 'send', 'sleep'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' },
@@ -410,7 +410,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
             message: {
               role: 'assistant', content: null,
               toolCalls: [
-                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github', 'sleep'], initialMessage: 'list issues' }] }) },
+                { id: 'sp', name: 'hire', arguments: JSON.stringify({ members: [{ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github', 'sleep'], initialMessage: 'list issues' }] }) },
                 { id: 'act', name: 'activate_tools', arguments: JSON.stringify({ bundle: 'github' }) },
               ],
             },
@@ -475,7 +475,7 @@ test('a legacy leader can activate and use deferred tools while only fully deleg
       { id: 'guess', name: 'open', arguments: '{}' }, { id: 'unknown', name: 'missing', arguments: '{}' },
       { id: 'activate', name: 'activate_tools', arguments: '{"bundle":"docs"}' }, { id: 'use-now', name: 'open', arguments: '{}' },
     ],
-    [{ id: 'delegate', name: 'spawn', arguments: JSON.stringify({
+    [{ id: 'delegate', name: 'hire', arguments: JSON.stringify({
       stepBack: true, members: [{ name: 'worker', model: 'm', instructions: 'Use docs.', contacts: ['user'],
         capabilities: ['bundle:docs', 'send', 'sleep'] }],
     }) }],
@@ -618,7 +618,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
             content: null,
             toolCalls: [{
               id: 'team-1',
-              name: 'spawn',
+              name: 'hire',
               arguments: JSON.stringify({
                 members: [
                   {
@@ -977,7 +977,7 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   assert.equal(importedPlugin.disposed, true);
 });
 
-test('org.spawn supports stepBack:true and gate for zero-overhead single-worker delivery handoff', async t => {
+test('hire supports stepBack:true and gate for zero-overhead single-worker delivery handoff', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'claw-spawn-stepback-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const tracker = new WorkspaceTracker();
@@ -1000,7 +1000,7 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
             content: null,
             toolCalls: [{
               id: 'sp-1',
-              name: 'spawn',
+              name: 'hire',
               arguments: JSON.stringify({
                 members: [{
                   name: 'solo-worker', model: 'worker', instructions: 'Write plan.md and reply to user.',
@@ -1313,7 +1313,7 @@ test('send plus explicit sleep settles waiters, while send alone allows another 
             content: null,
             toolCalls: [{
               id: 'sp',
-              name: 'spawn',
+              name: 'hire',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [

@@ -21,7 +21,7 @@ export function buildSystemPrompt(
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
-  const canDelegate = has('spawn') || has('configure');
+  const canDelegate = has('hire') || has('configure');
   const builtinSleep = context.capabilities.some(c => c.builtinSleep);
   const builtinSend = context.capabilities.some(c => c.builtinSend);
 
@@ -38,7 +38,7 @@ export function buildSystemPrompt(
     : 'Your text stays in your own history.'];
   if (has('sleep')) protocol.push('sleep ends your current wake. New mail wakes you again.');
   protocol.push('All members share the workspace. Use relative paths.');
-  if (has('spawn')) {
+  if (has('hire')) {
     const defaults = [builtinSend && 'send', builtinSleep && 'sleep'].filter(Boolean).join(' and ');
     const builtins = defaults ? `Every member has ${defaults}. ` : '';
     protocol.push(`${builtins}You can grant only capabilities you hold as delegable.`);

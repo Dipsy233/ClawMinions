@@ -2,7 +2,7 @@
  * Pure run-topology tree, wait-chain DAG cycle detector, and authority projections.
  * Zero DOM / terminal / runtime dependencies so TUI, Desktop, and Mobile share one truth.
  */
-import { isMemberCostKnown, type Member, type RunView } from './view-model.js';
+import { isHireTool, isMemberCostKnown, type Member, type RunView } from './view-model.js';
 
 export interface TreeNode<T = Member> {
   m: T;
@@ -123,7 +123,7 @@ export function memberAuthorityFlags(m: Member): {
       continue;
     }
     if (g.name === 'ask_user' || g.name === 'org.ask_user') canAskUser = true;
-    if (g.name === 'spawn' || g.name === 'spawn_team' || g.name === 'org.spawn' || g.name === 'org.spawn_team') {
+    if (isHireTool(g.name)) {
       canDelegate = true;
       if (g.delegable) delegableSpawn = true;
     }

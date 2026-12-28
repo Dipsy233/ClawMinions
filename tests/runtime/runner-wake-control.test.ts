@@ -67,12 +67,12 @@ test('sleep and wait at maxTokens, and a successful stepBack, stop the batch bef
   for (const [name, args, reason] of [
     ['sleep', {}, undefined],
     ['wait', { members: ['peer'] }, 'waiting_on_peers'],
-    ['spawn', { members: [{ name: 'peer', model: 'm', instructions: 'work', capabilities: ['sleep'] }], stepBack: true }, 'stepped_back'],
+    ['hire', { members: [{ name: 'peer', model: 'm', instructions: 'work', capabilities: ['sleep'] }], stepBack: true }, 'stepped_back'],
   ] as const) {
     const capabilities = createOrgCapabilities();
     const events: RuntimeEvent[] = [];
     const runtime = new Runtime({
-      workspace: '.', capabilities, limits: { maxTokens: name === 'spawn' ? 100 : 10, maxTurns: name === 'spawn' ? 1 : 3, maxConcurrent: 1 }, concurrencyScope: 'wake',
+      workspace: '.', capabilities, limits: { maxTokens: name === 'hire' ? 100 : 10, maxTurns: name === 'hire' ? 1 : 3, maxConcurrent: 1 }, concurrencyScope: 'wake',
       telemetry: { emit: event => { events.push(event); } },
       runner: new LlmRunner({ complete: async () => ({ usage, message: { role: 'assistant', content: null, toolCalls: [
         { id: 'control', name, arguments: JSON.stringify(args) },

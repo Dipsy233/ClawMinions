@@ -8,7 +8,7 @@ import type { CapabilityGrant } from '../../src/core/types/index.js';
 import { openDebugSession } from '../../src/debug/index.js';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 
-const allTools = ['configure', 'edit', 'ls', 'members', 'read', 'retire', 'search', 'send', 'shell', 'sleep', 'spawn', 'wait', 'write'];
+const allTools = ['configure', 'edit', 'hire', 'ls', 'members', 'read', 'retire', 'search', 'send', 'shell', 'sleep', 'wait', 'write'];
 const entryOnly = /You are the orchestrator\. Form a team to achieve the user's goal\./;
 
 async function readJson(dir: string, file: string) {
@@ -119,7 +119,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
       tool('write-note', 'write', { path: 'note.txt', content: 'ready' }),
       tool('idle', 'wait'));
     else if (n === 2) reply(res,
-      tool('delegate', 'spawn', {
+      tool('delegate', 'hire', {
         stepBack: true, members: [
           { name: 'reader', instructions: 'Report the input to the user.', model: 'arbitrary-alias',
             contacts: ['user'], capabilities: ['read', 'wait'] },
@@ -158,7 +158,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.equal(await readFile(join(options.workspace, 'note.txt'), 'utf8'), 'ready');
   const events = await readEvents(result.runDir);
   const starts = events.filter(e => e.minionId === 'minion-0' && e.type === 'tool.start');
-  assert.deepEqual(starts.map(e => e.data.name), ['read', 'write', 'wait', 'spawn']);
+  assert.deepEqual(starts.map(e => e.data.name), ['read', 'write', 'wait', 'hire']);
   assert.deepEqual(requests[2]!.tools.map(t => t.function.name).sort(), ['read', 'send', 'sleep', 'wait']);
   const memberPrompt = requests[2]!.messages.find(m => m.role === 'system')!.content!;
   assert.doesNotMatch(memberPrompt, entryOnly);
@@ -171,6 +171,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   const state = await readJson(result.runDir, 'state.json');
   assert.equal(state.minions[0].metadata?.toolView, undefined);
   state.minions[0].metadata = { ...state.minions[0].metadata, toolView: 'coordination' };
+  state.minions[0].capabilities.find((g: CapabilityGrant) => g.name === 'hire').name = 'spawn';
   await writeFile(join(result.runDir, 'state.json'), JSON.stringify(state));
   const next = await openDebugSession(options);
   const resumed = await next.resume(result.runId, 'Confirm').finally(() => next.close());
@@ -252,7 +253,7 @@ test('a provider failure preserves sent mail; retry excludes prior IDs but retai
 test('a worker spawned without grants receives live user mail and delivers with default send', { timeout: 15000 }, async t => {
   const pending = Promise.withResolvers<ServerResponse>();
   const { requests, ...options } = await chatEndpoint(t, (res, n) => {
-    if (n === 1) reply(res, tool('delegate', 'spawn', {
+    if (n === 1) reply(res, tool('delegate', 'hire', {
       members: [{ name: 'worker', instructions: 'Report back to the user', model: 'arbitrary-alias', contacts: ['user'] }],
       stepBack: true,
     }));

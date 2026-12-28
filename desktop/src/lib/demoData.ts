@@ -18,7 +18,7 @@ export interface DemoMember {
 }
 
 export const DEMO_CREW: DemoMember[] = [
-  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', tools: ['members', 'spawn', 'configure', 'retire', 'send', 'sleep', 'wait', 'read', 'write', 'edit', 'ls', 'search', 'shell'], role: '分解目标、组队协调并向你交付' },
+  { id: 0, name: '领队', root: true, face: '◕ᴗ◕', cls: 'aroot', color: 'var(--y)', model: 'primary', paths: '全局统筹', tools: ['members', 'hire', 'configure', 'retire', 'send', 'sleep', 'wait', 'read', 'write', 'edit', 'ls', 'search', 'shell'], role: '分解目标、组队协调并向你交付' },
   { id: 1, name: 'theme', root: false, face: '•ᴗ•', cls: 'a0', color: 'var(--p)', model: 'flash', paths: 'src/styles/ · ThemeToggle.tsx', tools: ['read', 'write', 'edit', 'send', 'sleep'], role: '在 tokens.css 定义亮/暗主题变量并实现切换组件' },
   { id: 2, name: 'nav', root: false, face: 'ᵔᴥᵔ', cls: 'a1', color: 'var(--b2)', model: 'flash', paths: 'src/components/Nav.tsx', tools: ['read', 'edit', 'send', 'sleep'], role: '修复窄屏导航溢出并接入主题开关' },
   { id: 3, name: 'check', root: false, face: '⊙_⊙', cls: 'a2', color: 'var(--g)', model: 'primary', paths: '!**/*.test.*', tools: ['read', 'shell', 'wait', 'send', 'sleep'], role: '验证 320/375/768px 布局与主题切换并运行 npm test' },
@@ -141,7 +141,7 @@ export const DEMO_MAIN_TRACES: readonly DemoTraceItem[] = [
     summary: '先快速扫描项目结构，再按文件写边界并行拆给 theme、nav、check 三名成员…',
     detailText:
       '需求包含暗色模式（跟随系统 + 手动切换 + localStorage 持久化）以及移动端窄屏导航修复。\n' +
-      '先读取 README.md 与 package.json 确认技术栈，再用 spawn 并行派发：\n' +
+      '先读取 README.md 与 package.json 确认技术栈，再用 hire 并行派发：\n' +
       '1. theme：负责 src/styles/tokens.css 与 ThemeToggle.tsx\n' +
       '2. nav：负责 src/components/Nav.tsx 移动端窄屏修复\n' +
       '3. check：等首版合流后验证 320 / 375 / 768px 布局并跑 npm test。',
@@ -165,7 +165,7 @@ export const DEMO_MAIN_TRACES: readonly DemoTraceItem[] = [
     from: 0,
     time: '00:14',
     status: 'done',
-    toolName: 'spawn',
+    toolName: 'hire',
     summary: 'theme · nav · check (stepBack)',
     detailText: JSON.stringify({
       members: DEMO_CREW.filter(m => !m.root).map(({ name, model, role, tools }) => ({
@@ -287,7 +287,7 @@ export function getDemoLiveDockTraces(step: number): DemoTraceItem[] {
 export const DEMO_MEMBER_LOGS: ReadonlyArray<ReadonlyArray<[number, string, string, number?]>> = [
   [
     [0, '00:00', '读取 README.md, package.json'],
-    [1, '00:14', 'spawn · 创建 theme, nav, check'],
+    [1, '00:14', 'hire · 招募 theme, nav, check'],
     [3, '01:28', 'org.ask_user · 询问窄屏布局方案'],
     [5, '02:04', 'org.send · 向你发送结果'],
     [5, '02:04', 'org.sleep · 结束本轮唤醒'],

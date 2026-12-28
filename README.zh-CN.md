@@ -33,7 +33,7 @@
 
 ## 核心特性
 
-- **动态船队编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `spawn({ members })` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、点对点返工闭环（`send` + `wait`）、`stepBack` 建队后让出，以及单成员控制（停止 / 原地重试 / 手动压缩）。持有 `send` 与 `"user"` 联系权的成员可通过 `send({ to: "user", content })` 直接向用户回复。
+- **动态船队编排与递归委派**：不写死岗位模板或单兵二传手外包；支持 `hire({ members })` 原子建队（用 `brief` 共享目标、`seedFiles` 预载共用资料、`sharedCapabilities` 批量授予共用工具，同批船员与 `waitFor` 上下游默认双向互通）、多级委派（`delegable`）、待命休眠（`standby`）、依赖聚合等待（`waitFor` / `waitMode: "all" | "any"`）、点对点返工闭环（`send` + `wait`）、`stepBack` 建队后让出，以及单成员控制（停止 / 原地重试 / 手动压缩）。持有 `send` 与 `"user"` 联系权的成员可通过 `send({ to: "user", content })` 直接向用户回复。
 - **[显式邮箱协议](docs/交流逻辑.md)**：`send` 默认只投递，`sleep: true` 在投递成功后结束本轮。`wait` / `waitFor` 按目标正常 `sleep()` 事件结算，不按普通文本或收到的消息结算。等待期间来信只排队；忙碌成员在当前工具批次结束、下一模型请求前收信。模型普通文本可在成员历史和审计日志中查看，但不会作为消息发给队友或用户。`sleep()` 只结束当前成员本轮执行，不结束整个团队运行。
 - **事件驱动与 KV 前缀缓存保活**：成员空闲或等待时不消耗 Token；通过系统提示词前缀静态保活与固定步长历史折叠提升云端前缀命中率，并支持自动（默认 90% 上下文窗口）与手动成员级上下文压缩（`compact.json`）。**缓存命中率与计费完全依据云端 API 返回指标计算**，预算消耗支持按云端缓存命中折算（`cachedInputTokens × 0.2`）。
 - **零拷贝写边界、恢复与多模态图片链路**：支持成员级 `writablePaths` 虚拟写边界与 `WorkspaceTracker` 乐观并发冲突检测（CAS）、同目录临时文件原子写与模糊匹配编辑回退、可选 `git-shadow` 零重复拷贝快照回退、`write` / `edit` 的 `AcceptanceGate.protectedPaths` 写保护，以及贯穿 CLI（`--attach`）、TUI（`/attach`、`/paste`、拖入图片）、桌面端与移动端的惰性内容寻址 `image_ref` 图片链路（`events.jsonl` 与 `state.json` 零 base64 持久化）。

@@ -272,6 +272,11 @@ export interface RunView {
   stopReason?: string;
 }
 
+/** Tool calls and grants in older runs may still use the previous recruitment names. */
+export function isHireTool(name: string): boolean {
+  return /^(?:org\.|org__)?(?:hire|spawn|spawn_team)$/.test(name);
+}
+
 export const emptyUsage = (): TokenUsage => ({
   input: 0,
   output: 0,

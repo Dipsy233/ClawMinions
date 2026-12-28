@@ -100,7 +100,7 @@
 | 跨模块硬边界、授权/预算/取消不变量 | [docs/IMPLEMENTATION_CONTRACT.md](docs/IMPLEMENTATION_CONTRACT.md) |
 | 共享工具与视图数据层 | [docs/reference/SHARED.md](docs/reference/SHARED.md) |
 | 核心调度、邮箱、等待拓扑、预算与 `hydrate` | [docs/reference/CORE.md](docs/reference/CORE.md) |
-| 组织工具（`spawn`/`spawn_team`/`configure`/`send`/`wait`/`sleep`） | [docs/reference/ORG_CAPABILITIES.md](docs/reference/ORG_CAPABILITIES.md) |
+| 组织工具（`hire`/`configure`/`send`/`wait`/`sleep`） | [docs/reference/ORG_CAPABILITIES.md](docs/reference/ORG_CAPABILITIES.md) |
 | 模型适配器（4 协议 SSE）、`LlmRunner`、KV 缓存保活 | [docs/reference/MODELS.md](docs/reference/MODELS.md) |
 | 工作区文件工具、CAS、`writablePaths`、`git-shadow` | [docs/reference/WORKSPACE_SNAPSHOTS.md](docs/reference/WORKSPACE_SNAPSHOTS.md) |
 | 成员级上下文压缩（Compact） | [docs/design/COMPACT.md](docs/design/COMPACT.md) |

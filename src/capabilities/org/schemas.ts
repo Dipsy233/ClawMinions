@@ -46,11 +46,11 @@ const member = schema({
   waitFor: { ...strings, description: 'Start after these members sleep.' },
   waitMode: waitModeEnum,
 }, ['name', 'instructions', 'model']);
-export const spawnSchema = schema({
+export const hireSchema = schema({
   members: { type: 'array', minItems: 1, items: member },
   brief: { ...text, description: 'Shared instructions for the new members.' },
   sharedCapabilities: { ...strings, description: 'Tool names granted to all new members, non-delegable by default.' },
   seedFiles: { ...seedFiles, description: 'Files preloaded for all except standby members without waitFor.' },
   linkPeers: { type: 'boolean', description: 'Connect the new members to each other. Default true.' },
-  stepBack: { type: 'boolean', description: 'End your wake after spawning, without counting as sleep.' },
+  stepBack: { type: 'boolean', description: 'End your wake after hiring, without counting as sleep.' },
 }, ['members']);

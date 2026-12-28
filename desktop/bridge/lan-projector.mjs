@@ -439,7 +439,7 @@ export function createLanProjector({ bridge, claw, artifacts, getSessionId }) {
         } else if (/^(workspace\.)?shell$/.test(toolName) && typeof args?.command === 'string') {
           const firstToken = args.command.trim().split(/\s+/)[0] ?? '';
           if (firstToken && /^[a-zA-Z0-9._/-]{1,32}$/.test(firstToken)) argsPreview = firstToken;
-        } else if (/^(org\.)?(spawn|spawn_team|send|wait|configure|retire)$/.test(toolName)) {
+        } else if (/^(?:org\.|org__)?(hire|spawn|spawn_team|send|wait|configure|retire)$/.test(toolName)) {
           const summaryBits = [];
           if (typeof args?.name === 'string') summaryBits.push(args.name);
           if (typeof args?.to === 'string') summaryBits.push(`-> ${args.to}`);

@@ -14,7 +14,7 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
     async run(ctx) {
       if (ctx.minion.name === 'orchestrator') {
         assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'root starts connected to "user"');
-        await ctx.invoke('org.spawn', {
+        await ctx.invoke('org.hire', {
           stepBack: true,
           sharedCapabilities: ['org.send', 'sleep'],
           members: [
@@ -95,16 +95,16 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
         rootStep++;
         if (rootStep === 1) {
           await assert.rejects(
-            ctx.invoke('org.spawn', { members: [{ name: 'user', model: 'm', instructions: 'bad', capabilities: ['org.send'] }] }),
+            ctx.invoke('org.hire', { members: [{ name: 'user', model: 'm', instructions: 'bad', capabilities: ['org.send'] }] }),
             /reserved/,
           );
-          await ctx.invoke('org.spawn', { members: [{
+          await ctx.invoke('org.hire', { members: [{
             name: 'isolated',
             model: 'm',
             instructions: 'try unauthorized user contact',
             capabilities: [
               { name: 'org.send', delegable: true },
-              { name: 'org.spawn', delegable: true },
+              { name: 'org.hire', delegable: true },
               { name: 'sleep', delegable: false },
             ],
           }] });
@@ -122,7 +122,7 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
           deniedSend = true;
         }
         try {
-          await ctx.invoke('org.spawn', { members: [{ name: 'sub', model: 'm', instructions: 'x', capabilities: ['org.send'], contacts: ['user'] }] });
+          await ctx.invoke('org.hire', { members: [{ name: 'sub', model: 'm', instructions: 'x', capabilities: ['org.send'], contacts: ['user'] }] });
         } catch {
           deniedShare = true;
         }
@@ -159,7 +159,7 @@ test('continueRun targets only the selected warm member, including root, in comp
         async run(ctx) {
           const message = ctx.messages.at(-1)!;
           if (message.content === 'boot') {
-            await ctx.invoke('org.spawn', {
+            await ctx.invoke('org.hire', {
               sharedCapabilities: ['org.send', 'sleep'],
               members: ['recipient', 'bystander'].map(name => ({
                 name, model: 'm', instructions: 'stand by', start: 'standby',
@@ -272,13 +272,13 @@ test('running user messages establish a persistent return contact only for recip
   const runner: Runner = {
     async run(ctx) {
       if (ctx.minion.name === 'orchestrator') {
-        await ctx.invoke('org.spawn', {
+        await ctx.invoke('org.hire', {
           sharedCapabilities: ['org.send', 'sleep'],
           members: ['recipient', 'bystander'].map(name => ({
             name, model: 'm', instructions: 'stand by', start: 'standby',
           })),
         });
-        await ctx.invoke('org.spawn', { members: [{
+        await ctx.invoke('org.hire', { members: [{
           name: 'no-send', model: 'm', instructions: 'stand by', start: 'standby', capabilities: ['sleep'],
         }] });
         const recipient = runtime.list().find(m => m.name === 'recipient')!;

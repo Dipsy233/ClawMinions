@@ -233,7 +233,7 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
       oldText: '[folded]',
       newText: `[earlier edit argument folded (${call.arguments.length} chars applied to ${obj.path}); use read if needed]`,
     };
-  } else if ((call.name === 'spawn' || call.name === 'org.spawn') && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
+  } else if (/^(?:org\.|org__)?spawn$/.test(call.name) && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
     folded = {
       ...obj,
       instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars]`,
@@ -241,7 +241,7 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
         ? { initialMessage: `${obj.initialMessage.slice(0, 200)}… [folded ${obj.initialMessage.length} chars]` }
         : {}),
     };
-  } else if (/^(org\.)?spawn(_team)?$/.test(call.name) && Array.isArray(obj.members)) {
+  } else if (/^(?:org\.|org__)?(?:hire|spawn(?:_team)?)$/.test(call.name) && Array.isArray(obj.members)) {
     folded = {
       ...obj,
       ...(typeof obj.brief === 'string' && obj.brief.length > 500
@@ -266,7 +266,7 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
   const serialized = JSON.stringify(folded);
   return serialized.length + 120 < call.arguments.length ? { ...call, arguments: serialized } : call;
 }
-/** Deterministic wire-only folding of old bulky tool outputs, write/spawn arguments, and active media window so consecutive steps keep an identical KV cache prefix. */
+/** Deterministic wire-only folding of old bulky tool outputs, write/hire arguments, and active media window so consecutive steps keep an identical KV cache prefix. */
 export function compactWireHistory(
   history: ChatMessage[],
   threshold = WIRE_FOLD_THRESHOLD_CHARS,

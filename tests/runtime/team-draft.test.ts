@@ -11,7 +11,7 @@ test('peers can forward a draft and finish quietly before a targeted user follow
     role: 'assistant', content: null, toolCalls: [{ id, name, arguments: JSON.stringify(args) }],
   });
   const replies: ChatMessage[] = [
-    call('launch', 'spawn', { stepBack: true, members: [
+    call('launch', 'hire', { stepBack: true, members: [
       { name: 'writer', model: 'm', instructions: 'Send a note to reader' },
       { name: 'reader', model: 'm', instructions: 'Keep the note', start: 'standby' },
     ] }),
@@ -32,7 +32,7 @@ test('peers can forward a draft and finish quietly before a targeted user follow
     } }),
   });
   await runtime.start({ name: 'lead', model: 'm', instructions: 'Launch peers',
-    capabilities: [{ name: 'spawn', delegable: false }] });
+    capabilities: [{ name: 'hire', delegable: false }] });
 
   const first = await runtime.run();
   assert.equal(first.status, 'completed', first.reason);

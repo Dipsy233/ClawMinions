@@ -294,6 +294,11 @@ test('LAN projector preserves runtime lifecycle fields consumed by the shared vi
   assert.deepEqual(project('model.message', { requestId: 'r1', content: prose, reasoning: 'hidden' }).data,
     { requestId: 'r1', content: prose });
 
+  for (const name of ['hire', 'spawn', 'org.spawn_team']) {
+    const args = { members: [{ instructions: 'private' }, { instructions: 'private' }] };
+    assert.deepEqual(project('tool.start', { name, arguments: JSON.stringify(args) }).data, { name, argsPreview: '2 members' });
+  }
+
   const spawned = project('minion.spawn', {
     name: 'worker',
     model: 'model-a',

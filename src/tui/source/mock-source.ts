@@ -10,13 +10,13 @@ const g = (name: string, delegable = false, deferred = false): CapabilityGrantVi
 const ROOT_CAPS = [
   g('workspace.read', true), g('workspace.write', true), g('workspace.edit', true),
   g('workspace.list', true), g('workspace.search', true), g('workspace.shell', true),
-  g('org.list', true), g('org.spawn', true),
+  g('org.list', true), g('hire', true),
   g('org.configure', true), g('org.retire', true),
   g('org.send', true), g('org.wait', true), g('sleep', true),
   g('mcp.figma.inspect', true, true),
 ];
 const WORKER_CAPS = [g('workspace.read'), g('workspace.write'), g('workspace.edit'), g('workspace.search'), g('org.send'), g('sleep')];
-const HR_CAPS = [g('org.spawn', true), g('org.retire', true), g('org.send', true), g('org.wait'), g('sleep', true), g('org.list'), g('workspace.read', true), g('workspace.write', true)];
+const HR_CAPS = [g('hire'), g('org.retire', true), g('org.send', true), g('org.wait'), g('sleep', true), g('org.list'), g('workspace.read', true), g('workspace.write', true)];
 const QA_CAPS = [g('workspace.read'), g('workspace.edit'), g('workspace.shell'), g('org.send'), g('org.wait'), g('sleep')];
 
 const U = (i: number, o: number, c = 0) => ({ inputTokens: i, outputTokens: o, totalTokens: i + o, cachedInputTokens: c });
@@ -65,7 +65,7 @@ const ROUND_1: Step[] = [
           limits: { maxMinions: 16, maxConcurrent: 4, maxTurns: 80, maxTokens: 250_000, warnTokens: 200_000, maxDeadlockWakeups: 1 },
         },
       },
-      spawn('m1', null, 'orchestrator', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 spawn(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
+      spawn('m1', null, 'orchestrator', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 hire(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
       wake('m1'),
     ],
   },
@@ -89,9 +89,9 @@ const ROUND_1: Step[] = [
       },
       spawn('m2', 'm1', 'theme-dev', 'worker', WORKER_CAPS, ['src/styles/**', 'src/components/ThemeToggle.tsx'], '实现暗色主题：在 src/styles/tokens.css 定义亮/暗两套 CSS 变量，新增 dark.css 与 ThemeToggle.tsx。', { contacts: ['m3', 'm5'] }),
       spawn('m3', 'm1', 'mobile-fix', 'worker', WORKER_CAPS, ['src/components/**'], '修复移动端导航：<768px 改为响应式抽屉菜单；缺图标资源找 hr。', { contacts: ['m2', 'm4', 'm5'] }),
-      spawn('m4', 'm1', 'hr', 'manager', HR_CAPS, [], '负责招人：按一线成员需求使用 org.spawn 招募临时专项角色（优先 worker 模型），任务完成后 org.retire 裁撤。', { start: 'standby', contacts: ['m3'] }),
+      spawn('m4', 'm1', 'hr', 'manager', HR_CAPS, [], '负责招人：按一线成员需求使用 hire 招募临时专项角色（优先 worker 模型），任务完成后 org.retire 裁撤。', { start: 'standby', contacts: ['m3'] }),
       spawn('m5', 'm1', 'qa', 'manager', QA_CAPS, ['src/**', '!**/*.test.*'], '等 theme-dev 与 mobile-fix 全部落定后运行 npm test 验收；不通过则打回对应负责人返工，通过后向用户发送结果。', { waitFor: ['m2', 'm3'], contacts: ['m2', 'm3', 'user'] }),
-      toolDone('m1', 'spawn', 120, { members: [
+      toolDone('m1', 'hire', 120, { members: [
         { name: 'theme-dev', model: 'worker', instructions: '实现暗色主题。' },
         { name: 'mobile-fix', model: 'worker', instructions: '修复移动端导航。' },
         { name: 'hr', model: 'manager', instructions: '按需招募成员。', start: 'standby' },
@@ -134,7 +134,7 @@ const ROUND_1: Step[] = [
     ev: [
       model('m4', 'manager', 1, 1600, 2900, 420, 1900),
       spawn('m6', 'm4', 'icon-maker', 'worker', [g('workspace.read'), g('workspace.write'), g('org.send'), g('sleep')], ['public/icons/**'], '在 public/icons/ 绘制 moon.svg、sun.svg、menu.svg、close.svg（24x24 currentColor）。', { contacts: ['m4'] }),
-      toolDone('m4', 'spawn', 80, { members: [{ name: 'icon-maker', model: 'worker', instructions: '绘制导航图标。' }] }),
+      toolDone('m4', 'hire', 80, { members: [{ name: 'icon-maker', model: 'worker', instructions: '绘制导航图标。' }] }),
       { type: 'minion.wait', minionId: 'm4', data: { pending: ['m6'] } },
       endWake('m4', 'waiting_on_peers'),
       wake('m6'),
