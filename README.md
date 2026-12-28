@@ -2,43 +2,29 @@
 
 English | [简体中文](README.zh-CN.md)
 
-**Tell your first mate what you need. It hauls a crew out of the sea.**
+**ClawMinions（虾兵蟹将）** is a tool for coordinating a team of AI agents. Tell the team leader your goal, and it assembles a team, divides up the work, and chooses models and tools for each member. Members can talk directly to one another, and the leader can adjust the team as work progresses.
 
-ClawMinions is a dynamic multi-agent collaboration harness. You are the captain and only need to brief the first mate (the leader). The first mate brings a crew aboard: who joins, what they do, which model they use and whom they can contact are all decided by the model on the spot. Members talk to each other directly and get on with their own work.
+## Desktop app
 
-The goal: **fast, accurate, cheap**.
+1. Download the desktop app from [GitHub Releases](https://github.com/Dipsy233/ClawMinions/releases) and open it. To see a team in action without an API key, type `/demo`.
+2. Select your project folder and open Model Settings. Enter your provider’s base URL and API key, choose a model, then click **Save and Enable**.
+3. Describe your task in the message box and press `Enter`.
 
-![Team collaboration view](docs/show3.png)
+Want to check progress or reply from your phone? Connect both devices to the same trusted local network. In the desktop app, open Phone Connection, enable LAN access, then scan the QR code with your phone.
 
-## Features
+![Team collaboration in the ClawMinions desktop app](docs/show3.png)
 
-- **Model first**: basic tools and little interference, so the model designs its own team.
-- **No fixed templates**: the team is formed for the task and can change along the way.
-- **More than subagents**: members message each other, wait on each other, rework, and can contact you.
-- **Permissions on demand**: the leader assigns each member its tools, contacts and writable paths.
-- **Token-aware**: idle and waiting members consume no tokens.
-- **Multiple models**: OpenAI Chat / Responses, Anthropic and Gemini protocols, mixable.
-- **Multiple surfaces**: CLI, terminal UI, desktop app and a LAN mobile companion.
+## Command line
 
-## Quick start
-
-Requires Node.js 22 or later.
+Install Node.js 22 or later, then run these commands in your project directory:
 
 ```bash
 npm install -g clawminions
-clawminions                             # interactive mode
-clawminions "Build me a budgeting app"  # start with a goal
+clawminions
 ```
 
-Model profiles live in `~/.clawminions/models/`; see [claw.config.example.json](claw.config.example.json). Desktop and Android builds are on [Releases](https://github.com/Dipsy233/ClawMinions/releases).
+On first launch, copy the generated `~/.clawminions/models/example.json` to `default.json` in the same directory. Set your base URL, API key, and model IDs in the copy, then run:
 
-## Documentation
-
-- [Communication logic](docs/交流逻辑.md) (Chinese): how members talk to each other
-- [Developer docs](docs/README.md) (Chinese): architecture and module references
-- [AGENTS.md](AGENTS.md) (Chinese): for AI agents working on this repo
-- [Changelog](CHANGELOG.md) (Chinese)
-
-## License
-
-[MIT](LICENSE)
+```bash
+clawminions --model default "Build a searchable documentation homepage for this project"
+```
