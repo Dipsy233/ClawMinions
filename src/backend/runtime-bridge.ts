@@ -18,10 +18,22 @@ import { loadPrimeInstructions } from './prompt.js';
 import { loadHydratedState, readEventsFromDisk } from './resume.js';
 import type { ResourceCoordinator } from './resource-coordinator.js';
 import type { SessionManager } from './session-manager.js';
+import { notifyObserver } from './session-observer.js';
 import type { BackendTurn, DeferredSession, LiveSession, PreparedRun } from './session-types.js';
 import { analyzeRun, renderTraceHtml, resolveRunDirectory } from './trace.js';
 
 type FollowUpOptions = Parameters<CliRuntimeBridge['continueRun']>[1];
+
+function liveSnapshot(session: LiveSession) {
+  return structuredClone({
+    runId: session.runId,
+    runDir: session.stateDirectory,
+    ...(session.latestPersistedState ? { state: session.latestPersistedState } : {}),
+    events: session.eventBuffer,
+    lastSeq: session.nextEventSeq,
+    running: session.running,
+  });
+}
 
 export interface RuntimeBridgeControllerOptions {
   workspace: string;
@@ -125,23 +137,17 @@ export class RuntimeBridgeController {
     if (!this.tuiEventSubscribed) {
       this.earlyTuiEvents.push(event);
     } else {
-      for (const listener of this.tuiEventListeners) {
-        try { listener(event); } catch { /* isolate UI listener errors */ }
-      }
+      for (const listener of this.tuiEventListeners) notifyObserver(event, listener);
     }
   };
 
   emitAnyRunEvent = (event: RuntimeEvent & { runId?: string; seq?: number }): void => {
-    for (const listener of this.runEventListeners) {
-      try { listener(event); } catch { /* isolate run event listener errors */ }
-    }
+    for (const listener of this.runEventListeners) notifyObserver(event, listener);
   };
 
   notifyActiveRuns = (): void => {
     const ids = this.sessionManager.listRunningRunIds();
-    for (const listener of this.activeRunsListeners) {
-      try { listener(ids); } catch { /* isolate UI listener errors */ }
-    }
+    for (const listener of this.activeRunsListeners) notifyObserver(ids, listener);
   };
 
   handlePersistState = (sessionRef: { current?: LiveSession }, state: Record<string, unknown>): void => {
@@ -149,14 +155,12 @@ export class RuntimeBridgeController {
     if (owner) {
       owner.latestPersistedState = state;
       for (const listener of this.runStateListeners) {
-        try { listener(owner.runId, state); } catch { /* isolate run state listener errors */ }
+        notifyObserver(state, snapshot => listener(owner.runId, snapshot));
       }
     }
     if (!owner || owner === this.activeSession) {
       this.latestPersistedState = state;
-      for (const listener of this.tuiStateListeners) {
-        try { listener(state); } catch { /* isolate UI listener errors */ }
-      }
+      for (const listener of this.tuiStateListeners) notifyObserver(state, listener);
     }
   };
 
@@ -466,7 +470,7 @@ export class RuntimeBridgeController {
         if (!this.tuiEventSubscribed) {
           this.tuiEventSubscribed = true;
           for (const queued of this.earlyTuiEvents.splice(0)) {
-            try { listener(queued); } catch { /* isolate UI listener errors */ }
+            notifyObserver(queued, listener);
           }
         }
         return () => { this.tuiEventListeners.delete(listener); };
@@ -479,7 +483,7 @@ export class RuntimeBridgeController {
         const hadNone = this.tuiStateListeners.size === 0;
         this.tuiStateListeners.add(listener);
         if (hadNone && this.latestPersistedState !== undefined) {
-          try { listener(this.latestPersistedState); } catch { /* isolate UI listener errors */ }
+          notifyObserver(this.latestPersistedState, listener);
         }
         return () => { this.tuiStateListeners.delete(listener); };
       },
@@ -489,28 +493,10 @@ export class RuntimeBridgeController {
       },
       getRunSnapshot: async runIdOrDir => {
         const live = this.sessionManager.find(runIdOrDir);
-        if (live) {
-          return {
-            runId: live.runId,
-            runDir: live.stateDirectory,
-            ...(live.latestPersistedState ? { state: live.latestPersistedState } : {}),
-            events: [...live.eventBuffer],
-            lastSeq: live.nextEventSeq,
-            running: live.running,
-          };
-        }
+        if (live) return liveSnapshot(live);
         const loaded = await loadHydratedState(runIdOrDir, this.workspace);
         const liveById = this.sessionManager.find(loaded.fromRunId);
-        if (liveById) {
-          return {
-            runId: liveById.runId,
-            runDir: liveById.stateDirectory,
-            ...(liveById.latestPersistedState ? { state: liveById.latestPersistedState } : {}),
-            events: [...liveById.eventBuffer],
-            lastSeq: liveById.nextEventSeq,
-            running: liveById.running,
-          };
-        }
+        if (liveById) return liveSnapshot(liveById);
         const normalizedState = loaded.state.status === 'running'
           ? { ...loaded.state, status: 'stopped' as const }
           : loaded.state;
@@ -533,7 +519,7 @@ export class RuntimeBridgeController {
         const firstBufferedSeq = live.eventBuffer[0]?.seq;
         if (firstBufferedSeq === undefined) return undefined;
         if (sinceSeq + 1 < firstBufferedSeq) return undefined;
-        return live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq);
+        return structuredClone(live.eventBuffer.filter(ev => typeof ev.seq === 'number' && ev.seq > sinceSeq));
       },
       startGoal: async (nextGoal, options) => (await this.submitGoal(nextGoal, options)).runId,
       startNewSession: async (nextGoal, options) => {
@@ -550,7 +536,7 @@ export class RuntimeBridgeController {
       },
       getSessionReplayEvents: runIdOrDir => {
         const live = this.sessionManager.find(runIdOrDir);
-        return live ? [...live.eventBuffer] : undefined;
+        return live ? structuredClone(live.eventBuffer) : undefined;
       },
       stopSession: async (target, reason) => {
         const marker = { target };
@@ -589,7 +575,7 @@ export class RuntimeBridgeController {
           this.syncFocusedPointers(session);
           if (session.latestPersistedState) {
             for (const listener of this.tuiStateListeners) {
-              try { listener(session.latestPersistedState); } catch { /* isolate UI listener errors */ }
+              notifyObserver(session.latestPersistedState, listener);
             }
           }
         };
@@ -603,9 +589,7 @@ export class RuntimeBridgeController {
             ? { ...loaded.state, status: 'stopped' as const }
             : loaded.state;
           this.syncFocusedPointers(undefined, { runId: loaded.fromRunId, directory: loaded.directory, state });
-          for (const listener of this.tuiStateListeners) {
-            try { listener(state); } catch { /* isolate UI listener errors */ }
-          }
+          for (const listener of this.tuiStateListeners) notifyObserver(state, listener);
         });
       },
       listModelProfiles: () => this.resources.buildProfileList(),

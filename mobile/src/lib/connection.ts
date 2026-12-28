@@ -24,6 +24,7 @@ import {
   isModelDeltaFrame,
   parseSessionKey,
   StreamFlushScheduler,
+  workspaceSelection,
   type ConnectionState,
   type StreamProjectionContext,
 } from './stream-consumer';
@@ -66,7 +67,18 @@ export class LanConnection {
       sessionKey: this.state.activeSessionKey || undefined,
       question: this.state.view.question,
     }));
-    this.configActions = createConfigRpcActions(invokeRpc, patch => this.publish(patch));
+    const settingsRpc = async <T,>(...args: Parameters<typeof invokeRpc>) => {
+      const [method, params, ...options] = args;
+      if (method === 'checkForUpdates') return invokeRpc<T>(...args);
+      const workspaceKey = this.state.activeWorkspaceKey;
+      const generation = this.generation;
+      const result = await invokeRpc<T>(method, workspaceKey ? { ...params, workspaceKey } : params, ...options);
+      if (generation !== this.generation || workspaceKey !== this.state.activeWorkspaceKey) {
+        throw new LanError('连接或工作区已切换，请刷新设置', 'WORKSPACE_CHANGED');
+      }
+      return result;
+    };
+    this.configActions = createConfigRpcActions(settingsRpc, patch => this.publish(patch));
   }
 
   private get state(): ConnectionState {
@@ -140,8 +152,7 @@ export class LanConnection {
         address: credentials.address,
         activeRunId: '',
         activeSessionKey: '',
-        activeWorkspaceKey: '',
-        activeWorkspaceName: '',
+        ...workspaceSelection(this.state, '', ''),
         view: initialView(),
       });
       await this.connect();
@@ -373,7 +384,7 @@ export class LanConnection {
       ? this.state.workspaces.find(w => w.workspaceKey === nextWsKey)
       : undefined;
     const workspacePatch = nextWsKey
-      ? { activeWorkspaceKey: nextWsKey, activeWorkspaceName: matchedWs?.name || '' }
+      ? workspaceSelection(this.state, nextWsKey, matchedWs?.name || '')
       : {};
     if (!this.state.activeRunId && !this.state.activeSessionKey && !this.state.view.runId) {
       if (nextWsKey && nextWsKey !== this.state.activeWorkspaceKey) {

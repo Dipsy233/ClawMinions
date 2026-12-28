@@ -405,14 +405,49 @@ test('runtime persists compact state across hydrate and clears it with history r
   assert.equal(resumed.list()[0]!.compact, undefined);
 });
 
+const compactReply = {
+  choices: [{ message: { role: 'assistant', content: 'ok' } }],
+  output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
+  content: [{ type: 'text', text: 'ok' }],
+  candidates: [{ content: { parts: [{ text: 'ok' }] } }],
+};
+
+test('Compact sends the planned ceiling or a tighter model/transport cap on all protocols', async () => {
+  for (const [contextWindowTokens, maxTokens, native, expected] of [
+    [32000, 8192, 8192, 1024], [96000, 8192, 8192, 1920], [32000, 512, 8192, 512], [32000, 8192, 768, 768],
+  ] as const) {
+    for (const [protocol, field, requestOptions] of [
+      ['openai-chat', 'max_completion_tokens', { max_completion_tokens: native }],
+      ['openai-responses', 'max_output_tokens', { max_output_tokens: native }],
+      ['anthropic-messages', 'max_tokens', { max_tokens: native }],
+      ['google-gemini', 'maxOutputTokens', { generationConfig: { maxOutputTokens: native, thinkingConfig: { thinkingBudget: 4096 } } }],
+    ] as const) {
+      const original = structuredClone(requestOptions);
+      let body: JsonObject = {};
+      const adapter = new OpenAIAdapter({ m: {
+        model: 'm', protocol, stream: false, contextWindowTokens, maxTokens, requestOptions, thinkingLevel: 'high',
+      } }, { fetch: async (_, init) => {
+        body = JSON.parse(String(init!.body));
+        return Response.json(compactReply);
+      } });
+      const result = await new LlmRunner(adapter).compact(context(history(2)));
+      assert.equal(result.applied, true, protocol);
+      const generation = body.generationConfig as JsonObject | undefined;
+      assert.equal((generation ?? body)[field], expected, protocol);
+      if (field === 'max_completion_tokens') assert.equal(body.max_tokens, undefined);
+      assert.equal(body.thinking ?? body.reasoning_effort ?? body.reasoning ?? generation?.thinkingConfig, undefined, protocol);
+      assert.deepEqual(requestOptions, original);
+    }
+  }
+});
+
 test('all four HTTP protocols bound summary outputs independently of ordinary model requests', async t => {
   const bodies: any[] = [];
   const server = createServer(async (req, res) => {
     let raw = ''; for await (const chunk of req) raw += chunk;
     bodies.push(JSON.parse(raw));
     res.setHeader('content-type', 'application/json');
-    res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'ok' } }], output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }],
-      content: [{ type: 'text', text: 'ok' }], candidates: [{ content: { parts: [{ text: 'ok' }] } }] }));
+    res.end(JSON.stringify(compactReply));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   t.after(() => { server.closeAllConnections(); server.close(); });
@@ -420,14 +455,19 @@ test('all four HTTP protocols bound summary outputs independently of ordinary mo
   for (const protocol of ['openai-chat', 'openai-responses', 'anthropic-messages', 'google-gemini'] as const) {
     const adapter = new OpenAIAdapter({ m: { protocol, model: 'm', baseUrl, stream: false, maxTokens: 8192, thinkingLevel: 'high' } });
     for (const summaryTokens of [1024, undefined]) {
-      await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities: [], summaryTokens });
+      const capabilities = [{ name: 'read', description: 'Read a file', parameters: { type: 'object' } }];
+      await adapter.complete({ model: 'm', messages: [{ role: 'user', content: 'hi' }], capabilities, summaryTokens });
       const body = bodies.at(-1);
       const reserve = protocol === 'anthropic-messages' ? 12288 : 8192;
       assert.equal(adapter.outputReserveTokens('m'), reserve);
-      const expectedMax = summaryTokens !== undefined ? Math.min(Math.max(summaryTokens, 4096), reserve) : reserve;
+      const expectedMax = summaryTokens ?? reserve;
       assert.equal(body.max_tokens ?? body.max_output_tokens ?? body.generationConfig?.maxOutputTokens, expectedMax);
-      assert.equal(body.tools, undefined);
-      if (summaryTokens) assert.equal(body.thinking ?? body.reasoning_effort ?? body.reasoning ?? body.generationConfig?.thinkingConfig, undefined);
+      if (summaryTokens) {
+        assert.equal(body.tools, undefined);
+        assert.equal(body.thinking ?? body.reasoning_effort ?? body.reasoning ?? body.generationConfig?.thinkingConfig, undefined);
+      } else {
+        assert.equal(body.tools.length, 1);
+      }
     }
   }
 });

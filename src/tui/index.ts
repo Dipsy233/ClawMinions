@@ -4,12 +4,11 @@ import { BridgeSource } from './source/bridge-source.js';
 import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';
 import { MockSource } from './source/mock-source.js';
 import type { RunSource } from './source/types.js';
-import { loadUserSkinConfig, mergeSkinLayers, resolveSkin } from './skin/loader.js';
-import type { CharsetMode, UserSkinConfig } from './skin/types.js';
+import { loadUserSkinConfig, mergeSkinLayers, resolveSkin, type CliSkinOptions } from './skin/loader.js';
+import type { UiSkin, UserSkinConfig } from './skin/types.js';
 import { createStyler } from './term/ansi.js';
 import { runTuiApp } from './ui/controller.js';
 import { renderInlineTranscript, runInlineApp } from './ui/inline.js';
-import type { UiSkin, UiLayout } from './skin/types.js';
 import { renderTopBar, type PanelId } from './ui/top-bar.js';
 import { renderSquadStrip } from './ui/format.js';
 import { renderChatPanel, SIDEBAR_MIN_WIDTH } from './ui/chat-panel.js';
@@ -81,7 +80,7 @@ export {
   registerTheme,
   type KaomojiOptions,
 } from './skin/presets.js';
-export { detectCharset, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords } from './skin/loader.js';
+export { detectCharset, loadCliSkinOverrides, loadUserSkinConfig, mergeSkinLayers, resolveSkin, saveUserPreference, withWords, type CliSkinOptions } from './skin/loader.js';
 // Re-exported from the shared view layer so existing `@clawminions/tui` consumers keep working.
 export {
   getTeamThroughput,
@@ -142,30 +141,18 @@ export function createTuiPlugin(skinOverrides?: UserSkinConfig): ClawPlugin {
   };
 }
 
-export interface WatchTuiOptions {
+export interface WatchTuiOptions extends CliSkinOptions {
   target?: string;
   workspace: string;
-  skinArg?: string;
-  avatarOverride?: string;
-  charsetOverride?: CharsetMode;
-  noBell?: boolean;
   speed?: number;
   dumpPanel?: PanelId | 'receipt' | 'inline';
-  layout?: UiLayout;
 }
 
 /**
  * Watch a live/historical `.clawminions/runs/<runId>` directory or run the built-in `"mock"` showcase.
  */
 export async function watchRunTui(options: WatchTuiOptions): Promise<void> {
-  const skinCfg = await loadUserSkinConfig({
-    workspace: options.workspace,
-    skinArg: options.skinArg,
-    avatarOverride: options.avatarOverride,
-    charsetOverride: options.charsetOverride,
-    noBell: options.noBell,
-    layout: options.layout,
-  });
+  const skinCfg = await loadUserSkinConfig(options);
 
   const isMock = options.target === 'mock';
   const source: RunSource = isMock

@@ -186,13 +186,9 @@ export function createConfigRpcActions(rpc: RpcInvoker, publish: StatePublisher)
   const getCompactConfig = () =>
     rpc<CompactSettings>('getCompactConfig', {}, false, true);
 
-  // The bridge mutation returns the effective CompactConfig, not the layered
-  // document. Re-read the document so callers can keep the global/project
-  // precedence model (and avoid treating a config object as CompactSettings).
-  const updateCompactConfig = async (scope: 'global' | 'project', value: Partial<CompactConfig>) => {
-    await rpc<CompactConfig>('updateCompactConfig', { scope, value }, false, true);
-    return rpc<CompactSettings>('getCompactConfig', {}, false, true);
-  };
+  // LAN already returns both layers for the workspace that accepted the write.
+  const updateCompactConfig = (scope: 'global' | 'project', value: Partial<CompactConfig>) =>
+    rpc<CompactSettings>('updateCompactConfig', { scope, value }, false, true);
 
   const getResourceStatus = async () => {
     const resources = await rpc<ResourceStatusSummary | null>('getResourceStatus', {}, false, true);

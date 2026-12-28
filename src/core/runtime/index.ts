@@ -19,10 +19,7 @@ import { validateMinionSpec, type GrantedSpec } from './spec.js';
 import {
   activateMemberCapabilities, configureMember, retireMember, spawnMemberTeam,
 } from './team-ops.js';
-import {
-  armActorWaitFor, checkActorWaitEdges, emitActorWait, notifyPeerWaiters, settlePeerWaiter,
-  isWaitingOnPeers, waitForPeers,
-} from './wait.js';
+import { isWaitingOnPeers, waitForPeers } from './wait.js';
 import type {
   AcceptanceGate, AttachmentRef, JsonObject, Message, Minion, MinionSpec, RetireResult, RuntimeContinueOverrides,
   RuntimeEvent, RuntimeLimits, RuntimeOptions, RuntimePort, RuntimeResult, RuntimeStallReason, RuntimeStartOptions,
@@ -91,9 +88,6 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     this.concurrencyScope = options.concurrencyScope ?? 'wake';
   }
 
-  private ctx(): RuntimeContext {
-    return this;
-  }
   asPort(): RuntimePort {
     return this;
   }
@@ -219,15 +213,15 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]> {
-    return spawnMemberTeam(this.ctx(), actorId, specs, options);
+    return spawnMemberTeam(this, actorId, specs, options);
   }
 
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion> {
-    return configureMember(this.ctx(), actorId, targetId, patch, options);
+    return configureMember(this, actorId, targetId, patch, options);
   }
 
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult> {
-    return retireMember(this.ctx(), actorId, targetId, options);
+    return retireMember(this, actorId, targetId, options);
   }
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {
@@ -274,7 +268,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         ...(attachments ? { attachments } : {}),
       });
       this.output = content;
-      const touched = this.formatIncrementalTouched(sender.minion.id, USER_CONTACT_ID);
+      const { files: touched } = this.takeTouched(sender.minion.id, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
         minionId: sender.minion.id,
@@ -282,7 +276,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
           from: sender.minion.id, to: USER_CONTACT_ID,
           messageId,
           content,
-          ...(touched ? { touchedFiles: touched } : {}),
+          ...(touched.length ? { touchedFiles: touched } : {}),
           ...(metadata ? { metadata } : {}),
           ...(attachments ? { attachments } : {}),
         },
@@ -293,7 +287,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         data: {
           messageId,
           content,
-          ...(touched ? { touchedFiles: touched } : {}),
+          ...(touched.length ? { touchedFiles: touched } : {}),
           ...(metadata ? { metadata } : {}),
           ...(attachments ? { attachments } : {}),
         },
@@ -302,12 +296,12 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
 
     const resolvedTo = recipient.minion.id;
-    const touched = preserveContent ? undefined : this.formatIncrementalTouched(sender.minion.id, resolvedTo);
     let delivered = content;
-    if (touched) {
-      const fromHandle = this.handleOf(sender.minion.id);
-      const needsNote = !content.includes(touched.split(', ')[0]!);
-      if (needsNote) delivered = `${content}\n[Files touched by ${fromHandle}: ${touched}]`;
+    if (!preserveContent) {
+      const { files, remaining } = this.takeTouched(sender.minion.id, resolvedTo, 8);
+      const missing = files.filter(path => !content.includes(path));
+      if (remaining) missing.push(`+${remaining} more`);
+      if (missing.length) delivered += `\n[Files touched by ${this.handleOf(sender.minion.id)}: ${missing.join(', ')}]`;
     }
     this.enqueue(sender.minion.id, resolvedTo, delivered, metadata, refs);
   }
@@ -324,7 +318,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   wait(actorId: string, minionIds?: string[], mode: WaitMode = 'all') {
-    return waitForPeers(this.ctx(), actorId, minionIds, mode);
+    return waitForPeers(this, actorId, minionIds, mode);
   }
 
   getGate(): AcceptanceGate | undefined {
@@ -397,11 +391,11 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   resetHistory(actorId: string, targetId: string, lesson: string): void {
-    resetMemberHistory(this.ctx(), actorId, targetId, lesson);
+    resetMemberHistory(this, actorId, targetId, lesson);
   }
 
   activateCapabilities(actorId: string, selector: { bundle?: string; names?: string[] }) {
-    return activateMemberCapabilities(this.ctx(), actorId, selector);
+    return activateMemberCapabilities(this, actorId, selector);
   }
 
   /** Rehydrate a persisted state.json snapshot into a resumable Runtime instance. */
@@ -527,7 +521,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
       }
     }
     if (overrides.onlyTarget === true && recipients) {
-      suspendOtherQueuedActors(this.ctx(), new Set(recipients));
+      suspendOtherQueuedActors(this, new Set(recipients));
     }
     this.emit({ type: 'runtime.resume', minionId: replyTarget, data: { fromStatus: previousPhase, ...(overrides.resumedFrom ? { resumedFrom: overrides.resumedFrom } : {}) } });
     this.changed();
@@ -630,19 +624,19 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   stopMinion(targetRef: string, reason = 'Stopped by user'): { minionId: string; wasRunning: boolean } {
-    return stopSingleMinion(this.ctx(), targetRef, reason);
+    return stopSingleMinion(this, targetRef, reason);
   }
 
   beginRetryMinion(targetRef: string): Promise<{ minionId: string; completion: Promise<RuntimeResult> }> {
-    return beginRetrySingleMinion(this.ctx(), targetRef);
+    return beginRetrySingleMinion(this, targetRef);
   }
 
   retryMinion(targetRef: string): Promise<RuntimeResult> {
-    return retrySingleMinion(this.ctx(), targetRef);
+    return retrySingleMinion(this, targetRef);
   }
 
   compactMinion(targetRef: string, options?: { resumeAfter?: boolean }) {
-    return compactSingleMinion(this.ctx(), targetRef, options);
+    return compactSingleMinion(this, targetRef, options);
   }
 
   /** Manual compaction can outlive a drive. Cancel it without changing a pending question or terminal state. */
@@ -729,7 +723,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
 
   private async execute(actor: Actor): Promise<void> {
-    return executeActorWake(this.ctx(), actor);
+    return executeActorWake(this, actor);
   }
   assertCanOwnGate(actorId: string, actor: Actor): void {
     const hasUserContact = this.mail.connected(actorId, USER_CONTACT_ID);
@@ -742,22 +736,6 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     if (gate === null) this.gatesByOwner.delete(actorId);
     else this.gatesByOwner.set(actorId, structuredClone(gate));
     this.emit({ type: 'gate.updated', minionId: actorId, data: gateEventData(this.getGate()) });
-  }
-
-  checkWaitEdges(target: Actor, edges: string[], mode: WaitMode = 'all'): void {
-    checkActorWaitEdges(this.ctx(), target, edges, mode);
-  }
-  armWaitFor(actor: Actor, waitActors: Actor[], waitMode: WaitMode | undefined, prompt?: string, senderId?: string, forceAwaitNext = false): void {
-    armActorWaitFor(this.ctx(), actor, waitActors, waitMode, prompt, senderId, forceAwaitNext);
-  }
-  settleWaiter(waiter: Actor, fallbackDetail?: string): void {
-    settlePeerWaiter(this.ctx(), waiter, fallbackDetail);
-  }
-  emitWait(actor: Actor, pending: string[]): void {
-    emitActorWait(this.ctx(), actor, pending);
-  }
-  notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void {
-    notifyPeerWaiters(this.ctx(), targetId, state);
   }
 
   schedulable(actor: Actor): boolean {
@@ -773,21 +751,15 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     if (!prior?.size) return live;
     return [...new Set([...prior, ...live])].sort();
   }
-  formatTouched(minionId: string): string | undefined {
-    const files = this.filesOf(minionId);
-    if (!files?.length) return undefined;
-    return files.length > 16 ? `${files.slice(0, 16).join(', ')}, +${files.length - 16} more` : files.join(', ');
-  }
-  private formatIncrementalTouched(fromId: string, toId: string): string | undefined {
-    const all = this.filesOf(fromId);
-    if (!all.length) return undefined;
+  /** Only paths in the delivered batch count as reported to this recipient. */
+  private takeTouched(fromId: string, toId: string, limit?: number) {
     const key = `${fromId}->${toId}`;
     const reported = this.lastTouchedByPair.get(key) ?? new Set<string>();
-    const delta = all.filter(f => !reported.has(f));
-    if (!delta.length) return undefined;
-    for (const f of delta) reported.add(f);
-    this.lastTouchedByPair.set(key, reported);
-    return delta.length > 8 ? `${delta.slice(0, 8).join(', ')}, +${delta.length - 8} more` : delta.join(', ');
+    const delta = [...new Set(this.filesOf(fromId))].filter(path => !reported.has(path));
+    const files = limit === undefined ? delta : delta.slice(0, limit);
+    for (const path of files) reported.add(path);
+    if (files.length) this.lastTouchedByPair.set(key, reported);
+    return { files, remaining: delta.length - files.length };
   }
   buildSpawnData(
     actor: Actor,
@@ -927,9 +899,9 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     }
     return target;
   }
-  /** Nearest live ancestor: failures go to whoever manages the minion, not always to the initial one. */
-  manager(actor: Actor): string {
-    let current = actor.minion.parentId;
+  /** Resolve live responsibility without rewriting the original management tree. */
+  manager(member: Minion): string {
+    let current = member.parentId;
     while (current) {
       const candidate = this.actors.get(current);
       if (candidate && candidate.minion.status !== 'retired') return current;
@@ -1004,7 +976,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     if (Number.isFinite(stepBudget) && stepBudget > 0) this.lastRequestTokens = stepBudget;
     addUsageTo(this.usage, usage);
     addUsageTo(actor, usage);
-    evaluateTokenBudget(this.ctx(), this.usage);
+    evaluateTokenBudget(this, this.usage);
   }
   emitStall(reason: RuntimeStallReason, data: JsonObject = {}): void {
     this.emit({ type: 'runtime.deadlock', data: { reason, ...data } });

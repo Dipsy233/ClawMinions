@@ -16,6 +16,7 @@ await build({
     contents: `export { buildRoomFeed } from './src/lib/chatModel';
       export { tokenizeMentions, buildMemberIdentities, getViewIdentities } from './src/lib/mentions';
       export { ChatPane } from './src/components/ChatPane';
+      export { createDraftSessions } from './src/components/chat/roomDrafts';
       export { ensureMember, initialView } from '../src/shared/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
@@ -28,7 +29,7 @@ await build({
 });
 const {
   buildRoomFeed, tokenizeMentions, buildMemberIdentities, getViewIdentities,
-  ChatPane, ensureMember, initialView, createElement, renderToStaticMarkup,
+  ChatPane, createDraftSessions, ensureMember, initialView, createElement, renderToStaticMarkup,
 } = await import(pathToFileURL(entry).href);
 
 function makeView() {
@@ -130,6 +131,7 @@ test('desktop team chat merges group sends and renders recipient / @mention / qu
   view.seq = 5;
   const html = renderToStaticMarkup(createElement(ChatPane, {
     mode: 'live', view, room: 'team', touchedFiles: [], frame: 0,
+    roomDrafts: createDraftSessions()('live', 'workspace', view.runId),
     nowMs: Date.now(), workspacePath: 'workspace', profiles: [], recentRuns: [],
     limits: {}, resources: null, pluginCommands: [], tauriAvailable: true,
     demoFollowUps: [], demoStep: 0,

@@ -617,9 +617,8 @@ async function boot() {
         ...(frame.resources !== undefined ? { resources: frame.resources } : {}),
         ...(frame.pluginCommands !== undefined ? { pluginCommands: frame.pluginCommands } : {}),
       };
-      if (wsMeta.workspaceKey === bridge.workspaceKey) {
-        emitFrame(out);
-      }
+      if (wsMeta.workspaceKey === bridge.workspaceKey) emitFrame(out);
+      else captureLanFrame(out); // A phone may be viewing a different workspace.
     });
 
     const serializePluginCommands = () =>
@@ -733,15 +732,11 @@ async function boot() {
 
       const dispatchLanRpc = createLanRpcDispatcher({
         bridge,
-        claw,
         artifacts,
         projector,
         handleRpc,
-        getLan: () => lan,
-        getLanReady: () => lanReady,
         refreshLanRecentRuns,
         buildLanRunSnapshot,
-        readProfileDoc,
       });
 
       lan = createLanServer({

@@ -15,6 +15,7 @@ import { NavDock } from './components/NavDock';
 import { SessionRail } from './components/SessionRail';
 import { LeftRail } from './components/LeftRail';
 import { ChatPane } from './components/ChatPane';
+import { createDraftSessions } from './components/chat/roomDrafts';
 import { WorkDrawer } from './components/WorkDrawer';
 import { FooterBar } from './components/FooterBar';
 import { CompactModal } from './components/CompactModal';
@@ -498,6 +499,8 @@ export function App() {
   }, [mode, room, view, viewTick, seenSeqByRoom, replayFloorSeq, computeDemoUnread]);
 
   const disconnected = mode === 'live' && tauriAvailable && !bridgeConnected;
+  const [draftsFor] = useState(createDraftSessions);
+  const roomDrafts = draftsFor(mode, workspacePath, view.runId, disconnected);
   const canControlMembers = mode === 'live' && tauriAvailable && !disconnected && !switchingSession;
   const active = !disconnected && mode === 'live' && view.status === 'running';
   const touchedFiles = useMemo(() => collectTouchedFiles(view, gitFiles), [view, gitFiles, viewTick]);
@@ -864,7 +867,7 @@ export function App() {
           profiles={profiles}
           room={room}
           unreadByRoom={unreadByRoom}
-          workspacePath={workspacePath}
+          roomDrafts={roomDrafts}
           demoStep={demoStep}
           demoAnswerText={demoAnswerText}
           demoOpted={demoOpted}
@@ -877,6 +880,7 @@ export function App() {
         {railVisible && !narrow && <PaneGrip side="rail" />}
         <ScopedErrorBoundary scope="对话面板">
         <ChatPane
+          roomDrafts={roomDrafts}
           mode={mode}
           view={view}
           revision={viewTick}

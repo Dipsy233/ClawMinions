@@ -198,6 +198,49 @@ test('toggleResource(skill), reloadResources, plugin setLimits, and exportTraceR
   assert.equal(exitCode, 0);
 });
 
+test('--max-tokens survives reload and unrelated settings writes without leaking to disk', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-reload-budget-'));
+  const workspace = join(root, 'ws');
+  const home = join(root, 'home');
+  await mkdir(workspace);
+  await mkdir(join(home, 'models'), { recursive: true });
+  await writeFile(join(home, 'models', 'test.json'), JSON.stringify({ models: { fast: { model: 'offline' } } }));
+  const previous = process.env.CLAWMINIONS_DIR;
+  process.env.CLAWMINIONS_DIR = home;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CLAWMINIONS_DIR;
+    else process.env.CLAWMINIONS_DIR = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  for (const cap of [10000, 0]) {
+    const global = join(home, 'limits.json');
+    await writeFile(global, JSON.stringify({ limits: { maxTokens: 20000, warnTokens: 7000 } }));
+    const code = await main(['--workspace', workspace, '--max-tokens', String(cap)], {
+      isTTY: true,
+      tui: async bridge => {
+        const project = { persist: true, scope: 'project' } as const;
+        assert.equal(bridge.getLimitsConfig!().limits?.maxTokens, cap);
+        await writeFile(global, JSON.stringify({ limits: { maxTokens: 30000, maxConcurrent: 2 } }));
+        await bridge.reloadResources!();
+        const loaded = bridge.getLimitsConfig!().limits!;
+        assert.equal(loaded.maxTokens, cap);
+        assert.equal(loaded.warnTokens, cap ? 8000 : 0);
+        assert.equal(loaded.maxConcurrent, 2);
+        const updated = await bridge.updateLimitsConfig!({ maxSteps: 7 }, project);
+        assert.equal(updated.limits?.maxTokens, cap);
+        assert.deepEqual((await bridge.getLimitsSettings!()).project, { maxSteps: 7 });
+        const changed = await bridge.updateLimitsConfig!({ limits: { maxTokens: 1000 } }, project);
+        assert.equal(changed.limits?.maxTokens, 1000);
+        await bridge.reloadResources!();
+        assert.equal(bridge.getLimitsConfig!().limits?.warnTokens, 800);
+        await bridge.updateLimitsConfig!({}, { ...project, reset: true });
+        assert.equal(bridge.getLimitsConfig!().limits?.maxTokens, 30000);
+      },
+    });
+    assert.equal(code, 0);
+  }
+});
+
 test('deferMcp: true emits TUI ready immediately and fires onResourcesChange when MCP connects in background', { timeout: 15000 }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'claw-wave1-defer-mcp-'));
   t.after(() => rm(root, { recursive: true, force: true }));

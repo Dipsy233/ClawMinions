@@ -6,7 +6,7 @@ import { routeMinionFailure } from './failure-routing.js';
 import { budgetTokensOf } from './limits.js';
 import { capacityStatusText, runnerBudgetStatus } from './notices.js';
 import { buildTeamSummary, formatAwaitedBy } from './team-summary.js';
-import { isWaitingOnPeers } from './wait.js';
+import { isWaitingOnPeers, notifyPeerWaiters } from './wait.js';
 import type {
   ChatMessage,
   JsonObject,
@@ -95,8 +95,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
     const context = {
       get minion() { return rt.view(actor); },
       get managerName() {
-        const parentId = actor.minion.parentId;
-        return parentId ? (rt.actors.get(parentId)?.minion.name ?? parentId) : undefined;
+        return actor.minion.parentId ? rt.handleOf(rt.manager(actor.minion)) : undefined;
       },
       formatActor: (actorRef: string) => rt.handleOf(actorRef),
       messages,
@@ -278,7 +277,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
           : (waitingOnUser || isWaitingOnPeers(actor))
             ? 'waiting'
             : (rt.mail.pending(id) || actor.forceWake) ? 'queued' : 'idle';
-        if (actor.minion.status === 'failed') rt.notifyWaiters(id, 'failed');
+        if (actor.minion.status === 'failed') notifyPeerWaiters(rt, id, 'failed');
       }
       if (normalSleep) actor.lastSleepWakeId = actor.wakeId;
     }
@@ -288,7 +287,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
     const data = { wakeId: actor.wakeId, pending, status: actor.minion.status, retryable };
     if (normalSleep) {
       rt.emit({ type: 'minion.sleep', minionId: id, durationMs: Date.now() - started, data: { ...data, normal: true } });
-      rt.notifyWaiters(id, 'idle');
+      notifyPeerWaiters(rt, id, 'idle');
     } else {
       const reason = failure ? 'failed' : stoppedByUser ? 'stopped' : !current() ? 'superseded'
         : aborted ? 'aborted' : wakeYield ?? resultYieldReason ?? 'returned';

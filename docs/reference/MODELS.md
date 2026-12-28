@@ -14,7 +14,7 @@
 
 ### 1.1 四大原生协议与配置规则
 
-同一 `models` 配置中不同别名可混用不同 `protocol`（忽略大小写/连字符，默认 `openai-chat`）：
+同一 `models` 配置中不同别名可混用不同 `protocol`（忽略大小写/连字符，默认 `openai-chat`）。配置校验、请求和模型目录查询共用 [`normalizeModelProtocol` 和 `defaultBaseUrl`](../../src/shared/model-protocol.ts)：
 
 | 规范 `protocol` | 兼容别名 | 默认 `baseUrl` | 端点补全与协议特性 |
 | :--- | :--- | :--- | :--- |
@@ -39,6 +39,7 @@
 
 - 领队和其他成员都能使用当前授权且已激活的全部工具。[模型工具列表与调用分发](../../src/runners/llm-loop/tool-batch.ts) 使用同一套授权规则，调用时再次检查实时授权并经 `context.invoke` 执行。新运行不再记录 `metadata.toolView`，冷恢复时忽略旧档中的 `coordination` 标记。`configure` 只接受其 Schema 声明的字段。
 - [系统提示](../../src/runners/llm-loop/prompt.ts) 按权限列出可转授的活跃工具、延迟能力包和技能索引。`activate_tools` 可激活已持有的延迟能力。`RunnerContext.delegableBundles` 只列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。成员自带的 [`sleep` 和 `send`](ORG_CAPABILITIES.md) 从转授清单中省略。
+- 领队及可使用 `hire` 或 `configure` 的成员会看到可用模型别名和[选型信息](../../src/backend/prompt.ts)。`models.<alias>.description` 是用户对该模型特点的说明，供成员自主选择；别名不对应固定岗位，也不触发自动分工。
 - [内置入口](../../src/prompts/prime.txt) 只说明领队身份和组队目标。自定义 `promptFile` 提供自己的入口指令。通用系统提示说明显式投递、私有历史、休眠与共享工作区，按权限补充默认能力、转授限制及 `"user"` 联系信息，不规定团队分工、汇报频率、`stepBack` 或收尾方式。见[交流逻辑](../交流逻辑.md)。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
@@ -47,7 +48,7 @@
    - `buildStepContext` / `attachStepContext` 仅在 `projectHistory()` 之后附加（或幂等替换末尾 `[Runtime status]` 段）到本次请求的临时 wire 尾消息，**严禁回写持久化 `history`**；仅在变化时追加门禁变更、一次性 `workspaceOverview`、按角色裁剪的团队状态（去瞬态 `queued` 噪声）、阈值化硬配额（`concurrencyScope === 'request'` 时不再向模型暴露底层并发队列细节）与低预算警告；纯文本续轮在请求末尾提供临时 user 边界，避免 Anthropic assistant 预填；无工具的空白 assistant 仅在序列化时略过。
    - `ModelRequest.replayFrom` 是 `messages`（含 system）中允许重放推理信息的首个下标，从 0 开始。Runner 以 wake 起点及压缩前缀确定该值：中途 `drainMessages()` 不截断本轮推理重放，上一 wake 的思考块、推理字段与 Gemini 工具签名不跨界。未传此字段的旧调用方仍按 user 与 tool 相邻关系推断。
 2. **折叠、媒体窗口与深度压缩**：wire 历史超过 `200,000` 字符（有 `contextWindowTokens` 时取 `max(16000, floor(window * 2.2))`）才按固定步长 `WIRE_FOLD_STRIDE = 16` 折叠旧工具输出与大参数（保留最近 6 条），避免滑动改写击穿云端缓存；活跃图片窗口上限 `WIRE_MAX_ACTIVE_IMAGES = 6`（激进溢出折叠时为 `2`），仅在超出窗口或文本折叠越过该步时将更早的 `image_ref` 降级为 `[Previously inspected image: <uri> (WxH); call read("<uri>") to view again]`。同 wake 重复只读大结果以原调用 ID 引用精简；`planCompact()` 支持对含 `image_ref` 的历史轮次生成摘要（在摘要输入中保留 URI/mime/尺寸描述并在 `compactPrefix` 剥离原始 `contentParts`）；`context_length` 报错先尝试激进折叠或 [Compact](../design/COMPACT.md) 重试一次。
-3. **有界只读并发 + 写屏障 + 临场多模态水合**（`tool-batch.ts` / `runner.ts` / `protocols/`）：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；遇到写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回，同时负责重复只读调用折叠、工具错误分类与异常中断时悬空 `toolCalls` 剥离。图片 `read` 在持久化 `minion.history` 与 `state.json` 中**仅保存轻量 `{ type: 'image_ref', ref: AttachmentRef }`**（零 base64）；`LlmRunner` 仅在调用 `adapter.complete(...)` 前的临时 wire 副本上通过 `AttachmentResolver.toDataUrl()` 将 `image_ref` 水合为 `image_url`（文件缺失/不可读时优雅降级为 `[Unavailable image attachment: <uri>]` 文本而不篡改持久化历史）。当工具图片全部降级为文本时，四个协议均优先发送 `contentParts` 中的降级提示而非旧 `content` 摘要。仍含图片时按各自原生多模态规范序列化工具媒体：`anthropic-messages` 输出原生 `tool_result.content` 数组（`is_error: true` 时回退字符串，并校验单图 `ANTHROPIC_MAX_BASE64_BYTES` ≤ ~4.5 MiB 超限报清晰 `ModelRequestError`）；`openai-responses` 输出原生 `function_call_output.output`（`input_text` + `input_image`）；`google-gemini` 将工具媒体拆为紧随 `functionResponse` 的独立 `user` 轮次（且 `fileData` 仅接受 `https://` / `gs://`）；`openai-chat` 在工具批次后投影合成 `role: 'user'` 多模态消息。每步后调 `checkpoint()`。下一次模型请求前在安全边界 drain 新到邮箱消息，不打断正在执行的模型请求或工具批次。
+3. **有界只读并发 + 写屏障 + 临场多模态水合**（`tool-batch.ts` / `runner.ts` / `protocols/`）：单步内连续 `readOnly: true` 工具在 `maxReadConcurrency`（默认 `8`）内并发执行；仅在未声明 `readOnly` 时按内置名称推断，显式 `false` 的同名工具既不并发，也不按只读结果去重。写或组织调用作为顺序屏障，按原始 `toolCallId` 顺序写回，同时负责重复只读调用折叠、工具错误分类与异常中断时悬空 `toolCalls` 剥离。图片 `read` 在持久化 `minion.history` 与 `state.json` 中**仅保存轻量 `{ type: 'image_ref', ref: AttachmentRef }`**（零 base64）；`LlmRunner` 仅在调用 `adapter.complete(...)` 前的临时 wire 副本上通过 `AttachmentResolver.toDataUrl()` 将 `image_ref` 水合为 `image_url`（文件缺失/不可读时优雅降级为 `[Unavailable image attachment: <uri>]` 文本而不篡改持久化历史）。当工具图片全部降级为文本时，四个协议均优先发送 `contentParts` 中的降级提示而非旧 `content` 摘要。仍含图片时按各自原生多模态规范序列化工具媒体：`anthropic-messages` 输出原生 `tool_result.content` 数组（`is_error: true` 时回退字符串，并校验单图 `ANTHROPIC_MAX_BASE64_BYTES` ≤ ~4.5 MiB 超限报清晰 `ModelRequestError`）；`openai-responses` 输出原生 `function_call_output.output`（`input_text` + `input_image`）；`google-gemini` 将工具媒体拆为紧随 `functionResponse` 的独立 `user` 轮次（且 `fileData` 仅接受 `https://` / `gs://`）；`openai-chat` 在工具批次后投影合成 `role: 'user'` 多模态消息。每步后调 `checkpoint()`。下一次模型请求前在安全边界 drain 新到邮箱消息，不打断正在执行的模型请求或工具批次。
    - **一次性草稿提醒**。成员完整输出无工具调用且非空白的正文时，Runner 将正文保存在私有历史，并在同一 wake 内的下一次业务请求尾部按授权提醒一次。提醒不复述正文、不写入历史、不重置停滞计数。工具旁白、仅推理、空白、错误、取消、截断及供应商请求续写（`ModelResponse.continuation`）均不生成草稿。
    - 仅本人可在该次响应中显式调用 [`send({ to, useDraft:true })`](ORG_CAPABILITIES.md) 原样转发上一条正文。首次尝试即消耗草稿，失败后可用 `content` 改写。该次响应未使用的草稿随即失效，压缩和收取新信不会提前消耗它。仍可按授权继续使用工具或休眠。若再次仅回复正文，按 `stalled` 暂停并记录 `detail: unresolved_text`，成功执行工具后才可再次提醒。
 4. **流式与自愈保护**：

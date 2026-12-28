@@ -8,7 +8,7 @@ import type { AttachmentRef } from '../core/types/index.js';
 import type { ClawPlugin, CliRuntimeBridge } from '../host/index.js';
 import { analyzeRun, openBackend, renderTraceHtml, renderTraceText, resolveRunDirectory } from '../backend/index.js';
 import { APP_VERSION } from '../shared/update.js';
-import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
+import { launchCliTui, loadCliSkinOverrides, watchRunTui } from '../tui/index.js';
 import { hasHelpOrVersion, parseCliArgs } from './args.js';
 import { help } from './help.js';
 import { runHeadlessCli } from './headless-runner.js';
@@ -65,18 +65,12 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
     return runCliUpdate({ checkOnly, force });
   }
 
+  const skinFlags = {
+    skinArg, avatarOverride, charsetOverride, noBell,
+    ...(dashboard ? { layout: 'dashboard' as const } : {}),
+  };
   if (mode === 'watch') {
-    await watchRunTui({
-      target: positional[0],
-      workspace,
-      skinArg,
-      avatarOverride,
-      charsetOverride,
-      noBell,
-      speed: watchSpeed,
-      dumpPanel,
-      ...(dashboard ? { layout: 'dashboard' as const } : {}),
-    });
+    await watchRunTui({ target: positional[0], workspace, speed: watchSpeed, dumpPanel, ...skinFlags });
     return 0;
   }
 
@@ -140,16 +134,7 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       return await runHeadlessCli({ run, goal: effectiveGoal, initialAttachments, isInteractive, logPathOverride });
     }
 
-    const cliSkinOverrides = (skinArg || avatarOverride || charsetOverride || noBell || dashboard)
-      ? await loadUserSkinConfig({
-        workspace,
-        skinArg,
-        avatarOverride,
-        charsetOverride,
-        noBell,
-        ...(dashboard ? { layout: 'dashboard' as const } : {}),
-      })
-      : undefined;
+    const cliSkinOverrides = await loadCliSkinOverrides(skinFlags);
 
     const initial = standby ? undefined : await backend.prepareInitialRun(resumeTarget);
     const submit = async () => {

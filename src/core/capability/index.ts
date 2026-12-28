@@ -26,7 +26,7 @@ export class CapabilityRegistry {
         parameters: structuredClone(capability.parameters),
         ...(builtinSleep && { builtinSleep: true }),
         ...(builtinSend && { builtinSend: true }),
-        ...(capability.readOnly ? { readOnly: true } : {}),
+        ...(capability.readOnly !== undefined && { readOnly: capability.readOnly }),
         ...(capability.bundle ? { bundle: capability.bundle } : {}),
       });
       if (capability.bundle) {

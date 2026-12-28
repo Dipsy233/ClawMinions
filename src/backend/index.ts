@@ -6,7 +6,6 @@ import {
   getProjectClawDir,
   loadClawEnvironment,
   loadConfig,
-  mergeLimitsConfigs,
   migrateLegacyWorkspaceState,
   type ClawConfig,
   type DiscoveredEnvironment,
@@ -79,13 +78,8 @@ async function loadResources(workspace: string, options: BackendOptions, session
       ...(settings.promptFile ? { promptFile: settings.promptFile } : {}),
     };
   }
-  const activeLimitsConfig = mergeLimitsConfigs([
-    config,
-    options.maxTokens === undefined ? undefined : { limits: { maxTokens: options.maxTokens } },
-  ]);
-  if (options.maxTokens !== undefined) config.limits = activeLimitsConfig.limits;
   return new ResourceCoordinator({
-    workspace, explicitConfigPath: options.configPath, discoveredEnv, config, activeLimitsConfig,
+    workspace, explicitConfigPath: options.configPath, discoveredEnv, config, maxTokens: options.maxTokens,
     snapshotMode: options.snapshot, pluginPaths: options.pluginPaths ?? [], inlinePlugins: options.plugins ?? [],
     sessionManager,
   });
@@ -132,14 +126,14 @@ export async function openBackend(options: BackendOptions): Promise<Backend> {
           sessionRef, sessionLogPath, runId,
           logPathOverride: options.logPath,
           onLogLine: options.onLogLine,
-          emitPluginEvent: event => resources.pluginRegistry.emitEvent(event),
+          emitPluginEvent: event => extensions.pluginRegistry.emitEvent(event),
           emitUiEvent: controller.emitUiEvent,
           emitAnyRunEvent: controller.emitAnyRunEvent,
           isActiveSession: session => session === controller.activeSession,
           notifyActiveRuns: controller.notifyActiveRuns,
         }),
         onPersistState: (sessionRef, state) => {
-          resources.pluginRegistry.emitState(state as JsonObject);
+          extensions.pluginRegistry.emitState(state);
           controller.handlePersistState(sessionRef, state);
         },
         releaseExtensions: extensions.release,

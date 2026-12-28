@@ -6,6 +6,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const sharedView = fileURLToPath(new URL('../src/shared/view/index.ts', import.meta.url));
 const sharedViewDir = fileURLToPath(new URL('../src/shared/view', import.meta.url));
 const uiCopyDir = fileURLToPath(new URL('../src/shared/ui-copy', import.meta.url));
+const sharedModelProtocol = fileURLToPath(new URL('../src/shared/model-protocol.ts', import.meta.url));
 const sharedWebDir = fileURLToPath(new URL('../src/shared/web', import.meta.url));
 
 export default defineConfig({
@@ -21,7 +22,7 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5174,
     strictPort: true,
-    fs: { allow: [root, sharedViewDir, uiCopyDir, sharedWebDir] },
+    fs: { allow: [root, sharedViewDir, uiCopyDir, sharedWebDir, sharedModelProtocol] },
   },
   build: {
     target: 'es2022',

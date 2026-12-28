@@ -1,3 +1,4 @@
+import { DEFAULT_RUNTIME_LIMITS } from '../../core/types/index.js';
 import { hasSupportedImageExtension } from '../../shared/image-ext.js';
 import type { PluginSlashCommand } from '../../host/index.js';
 import type { RecentRunSummary } from '../../config/index.js';
@@ -120,7 +121,7 @@ function buildDynamicOptions(cmdName: string, skin: UiSkin, ctx?: SuggestionCont
   if (cmdName === 'budget' && src?.getLimitsConfig) {
     const cfg = src.getLimitsConfig();
     const curTokens = cfg.limits?.maxTokens ?? 0;
-    const curConc = cfg.limits?.maxConcurrent ?? 5;
+    const curConc = cfg.limits?.maxConcurrent ?? DEFAULT_RUNTIME_LIMITS.maxConcurrent;
     const curSnap = cfg.snapshot ?? 'noop';
     return [
       { value: '0', label: skin.words.lang === 'zh' ? '不限 Token（默认）' : 'Unlimited tokens (default)', current: curTokens === 0 },

@@ -81,7 +81,7 @@ export function routeMinionFailure(
   const alternativeModels = rt.validModels
     ? [...rt.validModels].filter(alias => alias !== model)
     : [];
-  const managerId = rt.manager(actor);
+  const managerId = rt.manager(actor.minion);
   const manager = rt.actors.get(managerId)!;
   const notifyManager = (content: string): void => {
     const targets = manager.waitingFor?.size && dependsOn(rt, manager, id)
@@ -117,8 +117,10 @@ export function routeMinionFailure(
   }
 
   // L3: Task-level blocker (or unclassified runner/custom error) — send concise, actionable alert to direct manager.
-  const touched = rt.formatTouched(id);
-  const touchedLine = touched ? `\nFiles touched: ${touched}` : '';
+  const files = rt.filesOf(id);
+  const touched = files.slice(0, 16);
+  if (files.length > touched.length) touched.push(`+${files.length - touched.length} more`);
+  const touchedLine = touched.length ? `\nFiles touched: ${touched.join(', ')}` : '';
   notifyManager(
     `Member ${handle} failed: ${clip(error, 600)}${touchedLine}\nIts history is kept.${queued} It remains suspended until retry or new mail. Options: message it to retry, change its model with configure first, or retire it (returns its unfinished messages) and reassign the work.`,
   );

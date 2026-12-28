@@ -3,7 +3,7 @@ import type { ConvItem, Member, RunView } from '@claw-view';
 import type { SessionRoutingOptions } from '../../lib/transport';
 import type { FeedEntry } from '../../lib/chatModel';
 import type { BubbleGroupPos } from '../ChatBubble';
-import type { Draft } from '../ChatComposer';
+import type { RoomDrafts } from './roomDrafts';
 import type {
   AppMode,
   AttachmentRef,
@@ -28,6 +28,7 @@ export interface ChatPaneProps {
   mode: AppMode;
   view: RunView;
   room: string;
+  roomDrafts: RoomDrafts;
   touchedFiles: TouchedFileEntry[];
   revision: number;
   seenSeq: number;
@@ -141,12 +142,6 @@ export interface Conversation {
   renderPage?: (start: number, end: number) => React.ReactNode;
   feedback?: React.ReactNode;
   composer: React.ReactNode;
-}
-
-/** Per-room draft storage shared across room switches. */
-export interface DraftStore {
-  drafts: Map<string, Draft>;
-  draftKey: string;
 }
 
 export function isFileEditTool(item: ConvItem): boolean {

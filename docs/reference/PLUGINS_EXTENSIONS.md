@@ -16,7 +16,7 @@
 | 声明式个性化 UI 扩展 | `api.addUiCard` / `api.addUiAction` / `api.addUiTheme` | 严格 UI 隔离（绝不注入模型提示词），渲染到 `plugin-detail` / `extensions-header` / `workbench-badge` 槽位与主题预设 |
 | 模型组切换联动策略 | `api.onModelSwitch(fn)` | 读 `profile.meta` 动态调整 `setLimits` / `loadLimitsFile` |
 | 替换模型适配器 / 传输 / Runner / 快照 | `setModelAdapter` / `setModelFetch` / `setRunner` / `addSnapshotMode` | 全链路按 `ClawConfig` 注入；多插件 `setModelFetch`（拦截内置 `OpenAIAdapter` HTTP/SSE 传输，异常隔离并支持禁用还原）与 `setRunner` 链式包裹 |
-| 监听事件 / 状态 / 自定义前端 | `onEvent` / `onState` / `setTuiHost` / `api.log` | 经 `PluginRegistry` 统一派发并隔离单插件抛错；`onState` 直收运行状态快照；诊断日志归属到插件 |
+| 监听事件 / 状态 / 自定义前端 | `onEvent` / `onState` / `setTuiHost` / `api.log` | `PluginRegistry` 为每个 `onEvent` / `onState` 监听器单独复制事件或状态快照，隔离回调异常；诊断日志归属到插件 |
 
 ---
 
@@ -26,7 +26,9 @@
 - **目录插件入口与清单元数据**：入口按 `package.json` 的 `clawminions.plugin` → `package.json` 的 `main` → `index.{mjs,js,cjs,ts}` → `plugin.{mjs,js,cjs,ts}` 查找；同时从 `package.json`（优先 `clawminions` 块）或插件导出对象解析 `id`、`name`、`version`、`description`、`author`、`homepage`、`tags` 与声明式 `configSchema`。
 - **导出形式（向后兼容）**：`export default setup`、`export default { name, setup, ...manifest }` 或命名导出 `plugin` / `setup`。同名能力与命令后加载覆盖先加载。
 - **归属追踪与事务回滚**：`PluginRegistry` 为每项能力、命令、快照模式、钩子与 UI 贡献记录 `pluginId` 归属并输出 `PluginDescriptor`（含 `status`/`loadTimeMs`/`diagnostics`）。`setup()` 执行失败时自动**事务回滚**该插件已注册的所有槽位并记录结构化诊断，绝不污染其他插件。
-- **热重载与双层开关**：`/reload` 或 `/plugins <id>` 重载后的插件与 MCP 工具供新会话使用；已有会话继续使用创建时持有的实例。最后一个引用旧实例的会话被移除或进程退出时，宿主才关闭旧 MCP 连接、调用旧插件注册表的 `dispose()`（按注册逆序执行清理函数）。启用插件时同步清理 global 与 project `settings.json` 的禁用项。会话回收规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。
+- **同 ID 替换**：同一注册表再次 `apply` 同一 `pluginId` 时，先等待旧实例的清理函数执行一次，再清除旧槽位并运行新 `setup`。清理异常记入 `dispose` 诊断，不阻断替换；新 `setup` 失败不恢复旧实例。
+- **快照模式**：启动时只校验模式；每次创建会话时按该会话持有的注册表解析并初始化快照适配器。重载后若指定的自定义模式已不再注册，新会话报错，不会改用 `git-shadow`。
+- **热重载与双层开关**：`/reload` 或 `/plugins <id>` 重载后的插件与 MCP 工具供新会话使用；已有会话的 `onEvent`、`onState` 和插件工具继续使用创建时的同一份注册表。最后一个引用旧实例的会话被移除或进程退出时，宿主才关闭旧 MCP 连接、调用旧插件注册表的 `dispose()`（按注册逆序执行清理函数）。启用插件时同步清理 global 与 project `settings.json` 的禁用项。会话回收规则见 [CLI_CONFIG.md](CLI_CONFIG.md)。
 - **资源变更与关闭**：同一后端内，重载、开关、配置写入与插件命令按提交顺序串行执行；关闭资源协调器时拒绝新变更，取消在途 MCP 建连，等待已排队的操作和资源清理完成。
 
 ---

@@ -155,7 +155,7 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
   assert.equal(persistedMinionsAfterSwitch.find(m => m.name === 'scout')?.model, 'lead', 'persisted state.json reflects fallback defaultModel');
 });
 
-test('a warm session adopts new stall limits but retains its plugin tools across reload', async t => {
+test('a warm session adopts new stall limits but retains plugin tools and listeners across reload', async t => {
   const { workspace, globalDir } = await createTempEnv(t);
   const previous = process.env.CLAWMINIONS_DIR;
   process.env.CLAWMINIONS_DIR = globalDir;
@@ -170,9 +170,19 @@ test('a warm session adopts new stall limits but retains its plugin tools across
   let generation = 0;
   const disposed: number[] = [];
   const invoked: number[] = [];
+  const eventHooks = new Set<number>();
+  const stateHooks = new Set<number>();
+  const assertHooks = (id: number) => {
+    assert.deepEqual([...eventHooks], [id]);
+    assert.deepEqual([...stateHooks], [id]);
+    eventHooks.clear();
+    stateHooks.clear();
+  };
   let calls = 0;
   const plugin: ClawPlugin = api => {
     const id = ++generation;
+    api.onEvent(() => { eventHooks.add(id); });
+    api.onState(() => { stateHooks.add(id); });
     api.addCapability({
       name: 'probe', description: 'Record plugin generation', parameters: { type: 'object', properties: {} },
       async execute() { invoked.push(id); return { id }; },
@@ -195,12 +205,15 @@ test('a warm session adopts new stall limits but retains its plugin tools across
     isTTY: true, plugins: [plugin],
     tui: async bridge => {
       const runId = String(await bridge.continueRun('one', { detached: true }));
+      assertHooks(1);
       await bridge.reloadResources!();
       assert.deepEqual(disposed, []);
       await bridge.updateLimitsConfig!({ maxStalledSteps: 2 });
       await bridge.continueRun('two', { runId, detached: true });
       assert.equal((await bridge.getRunSnapshot!(runId)).state?.status, 'completed');
+      assertHooks(1);
       await bridge.continueRun('three', { detached: true });
+      assertHooks(2);
       assert.deepEqual(invoked, [1, 1, 2]);
     },
   });

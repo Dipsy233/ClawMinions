@@ -1,11 +1,11 @@
-import type { ModelProtocol } from '../../core/types/index.js';
-
-export const SUPPORTED_MODEL_PROTOCOLS: readonly ModelProtocol[] = [
+export const SUPPORTED_MODEL_PROTOCOLS = [
   'openai-chat',
   'openai-responses',
   'anthropic-messages',
   'google-gemini',
-];
+] as const;
+
+export type ModelProtocol = typeof SUPPORTED_MODEL_PROTOCOLS[number];
 
 /**
  * Normalize compact or hyphenated protocol aliases from `models.*.protocol`.
@@ -38,5 +38,17 @@ export function normalizeModelProtocol(raw?: string): ModelProtocol {
       throw new Error(
         `Unsupported model protocol "${raw}". Supported protocols: openai-chat (openaichat), openai-responses (openairesponses), anthropic-messages (anthropicmessages), google-gemini (gemini)`,
       );
+  }
+}
+
+export function defaultBaseUrl(protocol: ModelProtocol): string {
+  switch (protocol) {
+    case 'openai-chat':
+    case 'openai-responses':
+      return 'https://api.openai.com/v1';
+    case 'anthropic-messages':
+      return 'https://api.anthropic.com/v1';
+    case 'google-gemini':
+      return 'https://generativelanguage.googleapis.com/v1beta';
   }
 }

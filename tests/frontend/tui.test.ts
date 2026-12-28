@@ -13,7 +13,9 @@ import {
   hydrateFromState,
   joinColumns,
   listThemeNames,
+  loadCliSkinOverrides,
   loadUserSkinConfig,
+  mergeSkinLayers,
   memberAuthorityFlags,
   reduce,
   registerTheme,
@@ -110,6 +112,76 @@ test('receipts list real user messages once, with images, merged askers and inde
   assert.doesNotMatch(receipt(true), /sent-Alpha|sent-Beta/);
 });
 
+test('model usage does not duplicate reported budget totals, including partial failed requests', () => {
+  const store = new Store({}, 0);
+  const usage = { inputTokens: 80, outputTokens: 20, totalTokens: 100, cachedInputTokens: 50 };
+  const minionId = 'm0';
+  store.apply({ type: 'budget.tokens', data: { used: 60, maxTokens: 100 } });
+  store.apply({ type: 'model.complete', minionId, usage });
+  const { view } = store.getSnapshot();
+  assert.equal(view.budget.used, 60);
+  store.apply({ type: 'budget.tokens', data: { used: 120, maxTokens: 100 } });
+  store.apply({ type: 'model.error', minionId, usage });
+  assert.equal(view.budget.used, 120);
+  assert.equal(view.members[minionId]!.usage.total, 200);
+  store.reset();
+  store.hydrate({ budget: { budgetTokens: 42 } });
+  store.apply({ type: 'model.complete', minionId, usage });
+  assert.equal(store.getSnapshot().view.budget.used, 42);
+  store.apply({ type: 'runtime.start', minionId, data: { continuedFromPhase: 'completed' } });
+  store.apply({ type: 'model.complete', minionId, usage });
+  store.flush();
+  assert.equal(store.getSnapshot().view.budget.used, 60, 'legacy replay still estimates weighted usage');
+});
+
+test('CLI display flags override only explicit skin fields, not inline configuration', async () => {
+  const prefs = { language: 'zh', theme: 'reef' } as const;
+  const inline = { language: 'en', theme: 'pink' } as const;
+  const flags = await loadCliSkinOverrides({ charsetOverride: 'ascii', noBell: true });
+  const merged = mergeSkinLayers([prefs, inline, flags]);
+  assert.equal(merged.language, 'en');
+  assert.equal(merged.theme, 'pink');
+  assert.equal(merged.charset, 'ascii');
+  assert.equal(merged.behavior?.bellOnQuestion, false);
+});
+
+test('/resume keeps the current view until focus changes, then clears it before synchronous snapshots', async () => {
+  const store = new Store({}, 0);
+  let dir = 'a';
+  let state: (value: unknown) => void;
+  const source = new BridgeSource({
+    get runDir() { return dir; },
+    onState(fn: typeof state) { state = fn; return () => {}; },
+    onEvent() { return () => {}; },
+    async switchSessionToRun(id: string) {
+      state({ status: 'waiting', question: 'still here?', goal: 'old' });
+      if (id === 'bad') throw new Error('missing run');
+      dir = id;
+      if (id !== 'silent') state({ status: 'completed', goal: 'new' });
+    },
+    async startNewSession() { dir = 'standby'; },
+  } as never);
+  const focused: string[] = [];
+  await source.start(store.apply, store.hydrate, () => {
+    focused.push(source.runDir);
+    store.reset();
+  });
+  const errors: string[] = [];
+  const host = { source, store, st: createStyler(resolveSkin({})), paint() {},
+    pushInfoLines(lines: string[]) { errors.push(...lines); } } as never;
+  await runSlashCommand('/resume bad', host);
+  assert.match(errors.join(''), /missing run/);
+  assert.equal(store.getSnapshot().view.status, 'waiting');
+  assert.equal(store.getSnapshot().view.question?.text, 'still here?');
+  await runSlashCommand('/resume b', host);
+  assert.equal(store.getSnapshot().view.goal, 'new');
+  await runSlashCommand('/resume b', host);
+  await runSlashCommand('/resume silent', host);
+  assert.equal(store.getSnapshot().view.status, 'idle');
+  await source.startNewSession!();
+  assert.deepEqual(focused, ['b', 'silent', 'standby']);
+});
+
 test('/budget save persists the current limits through the public command syntax', async () => {
   const calls: unknown[][] = [];
   const notes: string[] = [];
@@ -125,7 +197,7 @@ test('/budget save persists the current limits through the public command syntax
     store: {}, skin, st: createStyler(skin), recentRuns: [], pendingAttachments: [],
     addPendingAttachment() {}, clearPendingAttachments() {}, setSkin() {},
     note(_what: string, value: string) { notes.push(value); }, save() {}, pushInfoLines() {}, showToast() {},
-    paint() {}, dispatchUserPrompt() {}, async openOverlay() {}, resetTranscript() {},
+    paint() {}, dispatchUserPrompt() {}, async openOverlay() {},
     invalidateWorkspaceFiles() {}, refreshWorkspaceFiles() {}, refreshRecentRuns() {}, requestExit() {}, finish() {},
   };
   await runSlashCommand('/budget save', host as never);

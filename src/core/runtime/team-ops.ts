@@ -1,5 +1,5 @@
 import { assertResolvable, type WaitGraph } from './wait-graph.js';
-import { hasCompletedWake } from './wait.js';
+import { armActorWaitFor, checkActorWaitEdges, notifyPeerWaiters, updateWaitMode } from './wait.js';
 import { USER_CONTACT_ID, clearWait, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
 import type { GrantedSpec } from './spec.js';
@@ -182,7 +182,7 @@ export async function spawnMemberTeam(
     const waitActors = resolvedWaits.get(actor.minion.id)!;
     if (waitActors.length) {
       actor.minion.status = 'idle';
-      rt.armWaitFor(actor, waitActors, spec.waitMode, spec.initialMessage ?? 'Begin the task described in your instructions.', actorId);
+      armActorWaitFor(rt, actor, waitActors, spec.waitMode, spec.initialMessage ?? 'Begin the task described in your instructions.', actorId);
     } else if (spec.start !== 'standby') {
       rt.enqueue(actorId, actor.minion.id, spec.initialMessage ?? 'Begin the task described in your instructions.');
     }
@@ -237,11 +237,11 @@ export async function configureMember(
         seenWait.add(peer.minion.id);
         waitActors.push(peer);
       }
-      rt.checkWaitEdges(target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
+      checkActorWaitEdges(rt, target, waitActors.map(peer => peer.minion.id), expandedPatch.waitMode);
     }
   } else if (expandedPatch.waitMode !== undefined) {
     if (!target.waitingFor?.size) throw new Error('Changing waitMode requires an active wait or a new waitFor');
-    rt.checkWaitEdges(target, [...target.waitingFor], expandedPatch.waitMode);
+    checkActorWaitEdges(rt, target, [...target.waitingFor], expandedPatch.waitMode);
   }
   let contactIds: string[] | undefined;
   if (expandedPatch.contacts) {
@@ -287,7 +287,7 @@ export async function configureMember(
   if (waitActors) {
     if (waitActors.length) {
       const prompt = expandedPatch.initialMessage ?? (rt.mail.pending(resolvedId) === 0 ? 'Continue with your updated instructions.' : undefined);
-      rt.armWaitFor(target, waitActors, expandedPatch.waitMode, prompt, actorId);
+      armActorWaitFor(rt, target, waitActors, expandedPatch.waitMode, prompt, actorId);
     } else {
       clearWait(target);
       if (target.minion.status === 'waiting') {
@@ -296,10 +296,7 @@ export async function configureMember(
       }
     }
   } else if (expandedPatch.waitMode !== undefined && target.waitingFor?.size) {
-    target.waitMode = expandedPatch.waitMode === 'any' ? 'any' : undefined;
-    // Only a sleep receipt from this cohort counts, not initial idle or queued messages.
-    if (target.waitMode === 'any' && hasCompletedWake(target)) rt.settleWaiter(target);
-    else rt.emitWait(target, [...target.waitingFor]);
+    updateWaitMode(rt, target, expandedPatch.waitMode);
   }
   const configureContacts = rt.mail.contacts(resolvedId);
   rt.emit({
@@ -378,7 +375,7 @@ export async function retireMember(
     item.controller?.abort('retired');
     item.compactController?.abort('retired');
     rt.mail.remove(resolvedId);
-    rt.notifyWaiters(resolvedId, 'retired');
+    notifyPeerWaiters(rt, resolvedId, 'retired');
     rt.emit({
       type: 'minion.retire',
       minionId: resolvedId,

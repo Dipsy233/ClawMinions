@@ -6,6 +6,11 @@ import type {
   RawModelProfileDocument,
   RawModelProfilePayload,
 } from './modelTypes';
+import {
+  defaultBaseUrl, readAliasFields, readEndpoint, slugifyId, writeAliasFields, writeEndpoint,
+  type AliasFields, type EndpointDraft,
+} from './modelProfileFields';
+export { changeProtocol, defaultBaseUrl, slugifyId } from './modelProfileFields';
 
 export const PROTOCOL_OPTIONS: ReadonlyArray<{ value: ModelProtocol; label: string; hint: string }> = [
   { value: 'openai-chat', label: 'OpenAI 兼容 (Chat)', hint: '/v1/chat/completions' },
@@ -21,24 +26,19 @@ export type PreservedAliasFields = Omit<
 
 export type PreservedTopLevelFields = Record<string, unknown>;
 
-export interface AliasRow {
+export interface AliasRow extends AliasFields {
   uid: string;
   alias: string;
-  model: string;
-  contextWindowTokens: string;
-  maxTokens: string;
   preservedFields?: PreservedAliasFields;
 }
 
-export interface MobileProfileForm {
+export interface MobileProfileForm extends EndpointDraft {
   editingId?: string;
   previousScope?: 'global' | 'project';
   hasExistingKey: boolean;
   id: string;
   name: string;
   scope: 'global' | 'project';
-  protocol: ModelProtocol;
-  baseUrl: string;
   keyMode: 'key' | 'env';
   apiKey: string;
   apiKeyEnv: string;
@@ -46,23 +46,6 @@ export interface MobileProfileForm {
   aliases: AliasRow[];
   preservedTopLevel?: PreservedTopLevelFields;
 }
-
-const PRESERVED_ALIAS_KEYS: ReadonlyArray<keyof PreservedAliasFields> = [
-  'protocol',
-  'description',
-  'baseUrl',
-  'apiKey',
-  'apiKeyEnv',
-  'thinkingLevel',
-  'thinkingField',
-  'stream',
-  'headers',
-  'requestOptions',
-  'inputCostPerMillion',
-  'cachedInputCostPerMillion',
-  'cacheWriteCostPerMillion',
-  'outputCostPerMillion',
-];
 
 const MANAGED_TOP_LEVEL_KEYS = new Set([
   'name',
@@ -75,42 +58,10 @@ const MANAGED_TOP_LEVEL_KEYS = new Set([
   'models',
 ]);
 
-const ALLOWED_PRESERVED_TOP_KEYS = new Set([
-  '$schema',
-  'description',
-  'meta',
-  'model',
-  'contextWindowTokens',
-  'maxTokens',
-  'thinkingLevel',
-  'thinkingField',
-  'stream',
-  'headers',
-  'requestOptions',
-  'inputCostPerMillion',
-  'cachedInputCostPerMillion',
-  'cacheWriteCostPerMillion',
-  'outputCostPerMillion',
-]);
-
 let uidSeq = 1;
 
 export function nextAliasUid(): string {
   return `a-${uidSeq++}`;
-}
-
-export function defaultBaseUrl(protocol: ModelProtocol): string {
-  if (protocol === 'anthropic-messages') return 'https://api.anthropic.com/v1';
-  if (protocol === 'google-gemini') return 'https://generativelanguage.googleapis.com/v1beta';
-  return 'https://api.openai.com/v1';
-}
-
-export function slugifyId(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._\-\u4e00-\u9fff]+/g, '-')
-    .replace(/^-+|-+$/g, '');
 }
 
 export function sourceLabel(source: ModelProfileInfo['source']): string {
@@ -163,30 +114,20 @@ export function fromRawProfile(payload: RawModelProfilePayload): MobileProfileFo
   const raw = payload.raw ?? { defaultModel: 'default', models: {} };
   const rawModels = raw.models && typeof raw.models === 'object' ? raw.models : {};
   const entries = Object.entries(rawModels);
-  const firstEntry = entries[0]?.[1];
-  const rawProto = String(raw.protocol ?? firstEntry?.protocol ?? 'openai-chat') as ModelProtocol;
-  const protocol: ModelProtocol = PROTOCOL_OPTIONS.some(p => p.value === rawProto) ? rawProto : 'openai-chat';
-  const baseUrl = String(raw.baseUrl ?? firstEntry?.baseUrl ?? defaultBaseUrl(protocol));
-  const hasTopEnv = Boolean(raw.apiKeyEnv);
-  const hasAnyAliasEnv = entries.some(([, entry]) => Boolean(entry?.apiKeyEnv));
-  const hasEnv = hasTopEnv || hasAnyAliasEnv;
   const hasKey = Boolean(
     payload.hasApiKey
     || raw.hasApiKey
     || raw.apiKey
     || entries.some(([, entry]) => Boolean(entry?.apiKey || entry?.hasApiKey)),
   );
-  const topModelDefault = typeof raw.model === 'string' ? raw.model : '';
   const aliases: AliasRow[] = entries.length > 0
     ? entries.map(([alias, entry]) => ({
         uid: nextAliasUid(),
         alias,
-        model: String(entry?.model ?? topModelDefault ?? ''),
-        contextWindowTokens: entry?.contextWindowTokens ? String(entry.contextWindowTokens) : '',
-        maxTokens: entry?.maxTokens ? String(entry.maxTokens) : '',
+        ...readAliasFields(entry, raw),
         preservedFields: extractPreservedAliasFields(entry),
       }))
-    : [{ uid: nextAliasUid(), alias: raw.defaultModel || 'default', model: topModelDefault, contextWindowTokens: '', maxTokens: '' }];
+    : [{ uid: nextAliasUid(), alias: raw.defaultModel || 'default', ...readAliasFields({}, raw) }];
 
   const preservedTopLevel = extractPreservedTopLevel(raw);
 
@@ -197,11 +138,10 @@ export function fromRawProfile(payload: RawModelProfilePayload): MobileProfileFo
     id: payload.id,
     name: String(raw.name || payload.id),
     scope: payload.source === 'project' ? 'project' : 'global',
-    protocol,
-    baseUrl,
-    keyMode: hasTopEnv || (hasEnv && !hasKey) ? 'env' : 'key',
+    ...readEndpoint(raw),
+    keyMode: raw.apiKeyEnv ? 'env' : 'key',
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
-    apiKeyEnv: String(raw.apiKeyEnv ?? firstEntry?.apiKeyEnv ?? ''),
+    apiKeyEnv: raw.apiKeyEnv ?? '',
     defaultModel: raw.defaultModel || aliases[0]!.alias,
     aliases,
     ...(preservedTopLevel ? { preservedTopLevel } : {}),
@@ -262,49 +202,28 @@ export function buildProfilePayload(form: MobileProfileForm): BuildProfilePayloa
   if (!id) {
     return { ok: false, error: '请填写配置名称或配置 ID' };
   }
-  if (!form.baseUrl.trim()) {
-    return { ok: false, error: '请填写 Base URL' };
-  }
+  let endpoint;
   try {
-    const url = new URL(form.baseUrl.trim());
-    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('protocol');
-  } catch {
-    return { ok: false, error: 'Base URL 必须是合法的 http:// 或 https:// 地址' };
+    endpoint = writeEndpoint(form);
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   const models: Record<string, ModelAliasEntry> = {};
   for (const row of form.aliases) {
     const alias = row.alias.trim();
-    const modelId = row.model.trim();
     if (!alias) {
       return { ok: false, error: '存在空的模型别名，请填写或删除' };
-    }
-    if (!modelId) {
-      return { ok: false, error: `别名 "${alias}" 尚未填写模型名称` };
     }
     if (models[alias]) {
       return { ok: false, error: `模型别名 "${alias}" 重复` };
     }
     const preserved = row.preservedFields ? structuredClone(row.preservedFields) : {};
-    const entry: ModelAliasEntry = {
-      ...preserved,
-      model: modelId,
-    };
-    if (row.contextWindowTokens.trim()) {
-      const n = Number(row.contextWindowTokens.trim());
-      if (!Number.isSafeInteger(n) || n < 1) {
-        return { ok: false, error: `别名 "${alias}" 的上下文窗口必须为正整数` };
-      }
-      entry.contextWindowTokens = n;
+    try {
+      models[alias] = { ...preserved, ...writeAliasFields(row) };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-    if (row.maxTokens.trim()) {
-      const n = Number(row.maxTokens.trim());
-      if (!Number.isSafeInteger(n) || n < 1) {
-        return { ok: false, error: `别名 "${alias}" 的最大输出必须为正整数` };
-      }
-      entry.maxTokens = n;
-    }
-    models[alias] = entry;
   }
 
   const aliasKeys = Object.keys(models);
@@ -312,17 +231,13 @@ export function buildProfilePayload(form: MobileProfileForm): BuildProfilePayloa
     return { ok: false, error: '请至少添加一个模型别名' };
   }
   const defaultModel = aliasKeys.includes(form.defaultModel) ? form.defaultModel : aliasKeys[0]!;
-  const keepExistingApiKey = Boolean(form.editingId && (
-    (form.keyMode === 'key' && !form.apiKey.trim() && form.hasExistingKey)
-    || form.hasExistingKey
-  ));
+  const keepExistingApiKey = Boolean(form.editingId && form.hasExistingKey);
 
   const preservedTop = form.preservedTopLevel ? structuredClone(form.preservedTopLevel) : {};
   const payload: RawModelProfileDocument = {
     ...preservedTop,
     name: form.name.trim() || id,
-    protocol: form.protocol,
-    baseUrl: form.baseUrl.trim(),
+    ...endpoint,
     ...(form.keyMode === 'key' && form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
     ...(form.keyMode === 'env' && form.apiKeyEnv.trim() ? { apiKeyEnv: form.apiKeyEnv.trim() } : {}),
     defaultModel,

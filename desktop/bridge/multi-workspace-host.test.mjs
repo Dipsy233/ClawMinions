@@ -83,12 +83,15 @@ export async function main(argv, options) {
     return ev;
   };
 
+  let limits = { limits: { maxConcurrent: 4 } };
   const bridge = {
     workspace: ws,
     runDir: activeRunId ? join(ws, '.clawminions', 'runs', activeRunId) : '',
     models: { default: { description: 'MockModel-' + (fixture.label || 'ws') } },
-    listModelProfiles: () => [],
-    getLimitsConfig: () => ({ limits: { maxConcurrent: 4 } }),
+    listModelProfiles: () => [{ id: fixture.label, name: fixture.label }],
+    getLimitsConfig: () => limits,
+    updateLimitsConfig: async patch => (limits = { ...limits, ...patch }),
+    expandSkillCommand: (name, task) => [fixture.label, name, task],
     getResourceStatus: () => ({ plugins: [], mcp: [], skills: [], warnings: [] }),
     listPluginCommands: () => [],
     onEvent: (fn) => { onEvent = fn; return () => {}; },
@@ -711,6 +714,18 @@ test('Scenario 3: PC and mobile operate concurrently on different workspaces wit
   const sseA = await openSseStream(t, mobile.address, mobile.token, `?sessionKey=${encodeURIComponent(skA1)}`);
   assert.equal((await sseA.next()).event, 'synced');
 
+  // Both the desktop command and its legacy alias must reach the active worker.
+  assert.deepEqual(await host.pc('expandSkillCommand', { skillName: 'review', taskText: 'changes' }), ['wsB', 'review', 'changes']);
+  assert.deepEqual(await host.pc('expandSkill', { name: 'review', args: 'changes' }), ['wsB', 'review', 'changes']);
+  const target = { workspaceKey: wsAKey };
+  assert.equal((await mobile.rpc('listModelProfiles', target)).body.result[0].id, 'wsA');
+  const saved = await mobile.rpc('updateLimitsConfig', { ...target, patch: { maxSteps: 13 } });
+  assert.equal(saved.body.result.maxSteps, 13);
+  const updated = await sseA.nextFrameMatching(f => f.type === 'models_updated' && f.limits?.maxSteps === 13);
+  assert.equal(updated.workspaceKey, wsAKey);
+  assert.equal((await mobile.rpc('getLimitsConfig', target)).body.result.maxSteps, 13);
+  assert.equal((await mobile.rpc('getLimitsConfig')).body.result.maxSteps, undefined);
+
   // Clear PC capture buffer right before concurrent operations
   host.captured.length = 0;
 
@@ -1001,6 +1016,8 @@ test('Scenario 5: LAN security rejects path overrides, forged/unregistered works
   assert.equal((await mobile.getJson(`/v1/runs?workspaceKey=${forgedWsKey}`)).status, 404);
   assert.equal((await mobile.getJson(`/v1/runs/${forgedSessionKey}/snapshot`)).status, 404);
   assert.equal((await mobile.rpc('listRecentRuns', { workspaceKey: forgedWsKey })).status, 404);
+  assert.equal((await mobile.rpc('listModelProfiles', { workspaceKey: forgedWsKey })).status, 404);
+  assert.equal((await mobile.rpc('updateLimitsConfig', { workspaceKey: '', patch: {} })).status, 400);
   assert.equal((await mobile.rpc('startGoal', { goal: 'forged', workspaceKey: forgedWsKey })).status, 404);
   assert.equal((await mobile.rpc('sendFromUser', { sessionKey: forgedSessionKey, content: 'hi' })).status, 404);
   assert.equal((await mobile.rpc('deleteRun', { sessionKey: forgedSessionKey })).status, 404);

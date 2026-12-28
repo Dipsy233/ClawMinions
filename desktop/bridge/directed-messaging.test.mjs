@@ -18,6 +18,7 @@ await build({
     contents: `export { transport } from './src/lib/transport';
       export { parseLeadingMention } from './src/lib/chatModel';
       export { ChatPane } from './src/components/ChatPane';
+      export { createDraftSessions } from './src/components/chat/roomDrafts';
       export { ensureMember, initialView } from '../src/shared/view/index';
       export { createElement } from 'react';
       export { renderToStaticMarkup } from 'react-dom/server';`,
@@ -28,7 +29,7 @@ await build({
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   logLevel: 'silent',
 });
-const { transport, parseLeadingMention, ChatPane, initialView, ensureMember, createElement, renderToStaticMarkup } = await import(pathToFileURL(entry).href);
+const { transport, parseLeadingMention, ChatPane, createDraftSessions, initialView, ensureMember, createElement, renderToStaticMarkup } = await import(pathToFileURL(entry).href);
 
 test('desktop transport retains typed mentions and explicit IDs for live notes and follow-ups', async () => {
   const calls = [];
@@ -63,6 +64,7 @@ function memberRoom(status, memberStatus = 'idle', tauriAvailable = true) {
   });
   return renderToStaticMarkup(createElement(ChatPane, {
     mode: 'live', view, room: 'member:minion-1', touchedFiles: [], frame: 0,
+    roomDrafts: createDraftSessions()('live', 'workspace', view.runId),
     nowMs: Date.now(), workspacePath: 'workspace', profiles: [], recentRuns: [],
     limits: {}, resources: null, pluginCommands: [], tauriAvailable,
     demoFollowUps: [], demoStep: 0,

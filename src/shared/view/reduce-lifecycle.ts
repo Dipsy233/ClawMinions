@@ -1,6 +1,6 @@
 import { phrase, type RunView } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
-import { applyMemberState, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, waitProgress } from './reduce-utils.js';
+import { applyBudgetTotal, applyMemberState, parseAttachments, parseCapabilityGrants, rootId, sameAttachments, str, strList, waitProgress } from './reduce-utils.js';
 
 export function handleRuntimeStart(ctx: ReduceContext): void {
   const { v, at, d, id, m, push } = ctx;
@@ -8,6 +8,7 @@ export function handleRuntimeStart(ctx: ReduceContext): void {
   if (wasCompleted) {
     v.round++;
     v.budget.used = 0;
+    v.budget.reported = false;
     v.budget.warned = false;
     v.budget.exhausted = false;
     v.gate = undefined;
@@ -479,7 +480,7 @@ export function handleBudgetWarning(ctx: ReduceContext): void {
   v.budget.warned = true;
   if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
   if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
-  if (typeof d.used === 'number') v.budget.used = d.used;
+  applyBudgetTotal(v, d.used);
   say('warn', phrase('evt.budgetWarn', { used: str(d.used), max: str(d.maxTokens) }));
 }
 
@@ -487,7 +488,7 @@ export function handleBudgetTokens(ctx: ReduceContext): void {
   const { v, d } = ctx;
   if (typeof d.maxTokens === 'number') v.budget.max = d.maxTokens;
   if (typeof d.warnTokens === 'number') v.budget.warn = d.warnTokens;
-  if (typeof d.used === 'number') v.budget.used = d.used;
+  applyBudgetTotal(v, d.used);
   v.budget.exhausted = d.exhausted === true || (Boolean(v.budget.max && v.budget.max > 0) && v.budget.used >= v.budget.max!);
 }
 

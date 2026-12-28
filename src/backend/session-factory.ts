@@ -154,10 +154,6 @@ async function openPreparedSession(host: RunSessionInitHost, prepared: {
       runId: nextRunId,
       ...(seedSummary ? { seedSummary } : {}),
       ...(priorUsage ? { priorUsage } : {}),
-      onPersistState: state => {
-        host.onPersistState(sessionRef, state);
-        if (published) syncRunIndex(state);
-      },
     },
   );
   const modelHints = buildModelHints(modelConfigs);
@@ -185,7 +181,11 @@ async function openPreparedSession(host: RunSessionInitHost, prepared: {
     ...(host.agentsInstructions ? { agentsInstructions: host.agentsInstructions } : {}),
     touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
     persistState: async (state: JsonObject) => {
-      await activeTelemetry.persistStateAsync(state);
+      // Runtime already detached this snapshot. Share it internally and copy only at plugin/UI boundaries.
+      const saving = activeTelemetry.persistStateAsync(state);
+      if (published) syncRunIndex(state);
+      host.onPersistState(sessionRef, { ...state, runId: nextRunId });
+      await saving;
       // A prepared run may never start (e.g. missing prompt). Only a durable first
       // snapshot is allowed to replace latest or prune an older recoverable run.
       if (!published && state.rootId) {

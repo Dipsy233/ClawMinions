@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import type { Capability, CompactConfig, ModelAdapter, ModelConfig } from '../core/types/index.js';
+import { DEFAULT_RUNTIME_LIMITS, type Capability, type CompactConfig, type ModelAdapter, type ModelConfig, type SnapshotAdapter } from '../core/types/index.js';
 import { createAttachmentStore, type WorkspaceAttachmentStore } from '../adapters/attachments/index.js';
 import { ConcurrencyModelAdapter, normalizeModelProtocol, OpenAIAdapter } from '../adapters/llm/index.js';
 import { createSnapshotAdapter } from '../adapters/snapshot/index.js';
@@ -61,7 +61,7 @@ export interface ResourceCoordinatorOptions {
   explicitConfigPath?: string;
   discoveredEnv?: DiscoveredEnvironment;
   config: ClawConfig;
-  activeLimitsConfig: ClawLimitsConfig;
+  maxTokens?: number;
   snapshotMode?: string;
   pluginPaths: string[];
   inlinePlugins: ClawPlugin[];
@@ -90,6 +90,7 @@ export class ResourceCoordinator {
   mcpStatuses: Array<McpServerStatus & { source: 'global' | 'project' | 'config'; enabled: boolean }> = [];
   private readonly workspace: string;
   private readonly explicitConfigPath?: string;
+  private startupBudget?: ClawLimitsConfig;
   private readonly snapshotMode?: string;
   private readonly pluginPaths: string[];
   private readonly inlinePlugins: ClawPlugin[];
@@ -117,7 +118,9 @@ export class ResourceCoordinator {
     this.explicitConfigPath = options.explicitConfigPath;
     this.discoveredEnv = options.discoveredEnv;
     this.config = options.config;
-    this.activeLimitsConfig = options.activeLimitsConfig;
+    if (options.maxTokens !== undefined) this.startupBudget = { limits: { maxTokens: options.maxTokens } };
+    this.activeLimitsConfig = this.resolveLimits(options.config);
+    this.config.limits = this.activeLimitsConfig.limits;
     this.snapshotMode = options.snapshotMode;
     this.pluginPaths = options.pluginPaths;
     this.inlinePlugins = options.inlinePlugins;
@@ -128,7 +131,7 @@ export class ResourceCoordinator {
 
     this.defaultAdapter = new OpenAIAdapter(this.modelConfigs, this.resolveInnerAdapterOptions());
     this.concurrencyAdapter = new ConcurrencyModelAdapter(this.defaultAdapter, {
-      maxConcurrent: this.activeLimitsConfig.limits?.maxConcurrent ?? 5,
+      maxConcurrent: this.activeLimitsConfig.limits?.maxConcurrent ?? DEFAULT_RUNTIME_LIMITS.maxConcurrent,
       cooldownMaxMs: this.activeLimitsConfig.maxRetryDelayMs ?? 30_000,
       resolveProviderKey: alias => this.resolveProviderKey(alias),
     });
@@ -195,7 +198,7 @@ export class ResourceCoordinator {
       ? this.pluginRegistry.modelAdapterFactory(this.modelConfigs, this.config)
       : this.defaultAdapter;
     this.concurrencyAdapter.setInner(nextInner);
-    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? DEFAULT_RUNTIME_LIMITS.maxConcurrent);
   }
 
   /** Single source of truth for syncing limits across config, adapter queue, and all live sessions. */
@@ -205,6 +208,11 @@ export class ResourceCoordinator {
     this.replaceLimits(mergeLimitsConfigs([this.activeLimitsConfig, patch]));
   };
 
+  // Reloading unrelated resources must not remove an explicit --max-tokens cap.
+  private resolveLimits(base: ClawLimitsConfig): ClawLimitsConfig {
+    return mergeLimitsConfigs([base, this.startupBudget]);
+  }
+
   private replaceLimits(limits: ClawLimitsConfig): void {
     for (const key of Object.keys(this.activeLimitsConfig)) {
       if (!Object.hasOwn(limits, key)) Reflect.deleteProperty(this.config, key);
@@ -212,7 +220,7 @@ export class ResourceCoordinator {
     this.activeLimitsConfig = limits;
     Object.assign(this.config, limits);
     this.defaultAdapter.setModels(this.modelConfigs, this.resolveInnerAdapterOptions());
-    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? 5);
+    this.concurrencyAdapter.setMaxConcurrent(this.activeLimitsConfig.limits?.maxConcurrent ?? DEFAULT_RUNTIME_LIMITS.maxConcurrent);
     for (const s of this.sessionManager.values()) {
       s.runner.setMaxSteps(limits.maxSteps ?? 0);
       s.runner.setMaxStalledSteps(limits.maxStalledSteps);
@@ -456,15 +464,22 @@ export class ResourceCoordinator {
     }));
   }
 
-  resolveEffectiveSnapshot(): string {
-    return this.snapshotMode ?? this.activeLimitsConfig.snapshot ?? this.config.snapshot ?? 'noop';
+  private resolveSnapshotFactory(plugins: PluginRegistry) {
+    const mode = this.snapshotMode ?? this.activeLimitsConfig.snapshot ?? this.config.snapshot ?? 'noop';
+    if (mode === 'noop') return undefined;
+    const factory = plugins.snapshotModes.get(mode);
+    if (factory) return factory;
+    if (mode !== 'git-shadow') {
+      throw new Error(`--snapshot must be noop, git-shadow, or a plugin-registered snapshot mode (got "${mode}")`);
+    }
+    return (workspace: string, config: ClawConfig) => createSnapshotAdapter(workspace, mode, {
+      maxSnapshots: this.activeLimitsConfig.snapshotMaxCount ?? config.snapshotMaxCount,
+      exclude: this.activeLimitsConfig.snapshotExclude ?? config.snapshotExclude,
+    });
   }
 
   validateInitialSnapshot(): void {
-    const initialSnapshot = this.resolveEffectiveSnapshot();
-    if (initialSnapshot !== 'noop' && initialSnapshot !== 'git-shadow' && !this.pluginRegistry.snapshotModes.has(initialSnapshot)) {
-      throw new Error(`--snapshot must be noop, git-shadow, or a plugin-registered snapshot mode (got "${initialSnapshot}")`);
-    }
+    this.resolveSnapshotFactory(this.pluginRegistry);
   }
 
   private seedPendingMcpStatuses(): void {
@@ -529,6 +544,7 @@ export class ResourceCoordinator {
   acquireExtensions() {
     if (this.shutdownPromise) throw new Error('Resource coordinator is closed');
     const pluginRegistry = this.plugins;
+    const snapshotAdapter = this.resolveSnapshotFactory(pluginRegistry)?.(this.workspace, this.config);
     const mcp = this.mcpSession;
     const held = new Set<PluginRegistry | McpSession>([pluginRegistry]);
     if (mcp) held.add(mcp);
@@ -536,7 +552,7 @@ export class ResourceCoordinator {
     return {
       pluginRegistry,
       buildTools: (tracker: WorkspaceTrackerPort) => {
-        const capabilities = this.buildCapabilitiesList(tracker, pluginRegistry, mcp);
+        const capabilities = this.buildCapabilitiesList(tracker, pluginRegistry, mcp, snapshotAdapter);
         return { capabilities, initialGrants: this.buildInitialGrants(capabilities, pluginRegistry, mcp) };
       },
       release: () => {
@@ -561,17 +577,9 @@ export class ResourceCoordinator {
     return pending;
   }
 
-  private buildCapabilitiesList(workspaceTracker: WorkspaceTrackerPort, plugins: PluginRegistry, mcp?: McpSession): Capability[] {
-    const snap = this.resolveEffectiveSnapshot();
-    const customSnapshotFactory = plugins.snapshotModes.get(snap);
-    const snapshotAdapter = snap === 'noop'
-      ? undefined
-      : customSnapshotFactory
-        ? customSnapshotFactory(this.workspace, this.config)
-        : createSnapshotAdapter(this.workspace, 'git-shadow', {
-            maxSnapshots: this.activeLimitsConfig.snapshotMaxCount ?? this.config.snapshotMaxCount,
-            exclude: this.activeLimitsConfig.snapshotExclude ?? this.config.snapshotExclude,
-          });
+  private buildCapabilitiesList(
+    workspaceTracker: WorkspaceTrackerPort, plugins: PluginRegistry, mcp?: McpSession, snapshotAdapter?: SnapshotAdapter,
+  ): Capability[] {
     const hasModelSkills = this.currentSkills.some(isModelSkill);
     const baseCapabilities: Capability[] = [
       ...createWorkspaceCapabilities({
@@ -718,12 +726,16 @@ export class ResourceCoordinator {
       const { limitsConfig, targetFile } = await loadMergedLimits(env);
       env.limitsConfig = limitsConfig;
       env.limitsTargetFile = targetFile;
-      this.replaceLimits(limitsConfig);
+      if (opts.reset || patch.limits?.maxTokens !== undefined || unset.includes('limits.maxTokens')) {
+        this.startupBudget = undefined;
+      }
+      this.replaceLimits(this.resolveLimits(limitsConfig));
     } else {
       // /budget save persists the in-memory session, unlike a scoped layer patch.
       this.applyLimitsPatch(patch);
       if (opts?.persist && this.discoveredEnv) {
         await saveLimitsPatch(this.discoveredEnv.limitsTargetFile, this.activeLimitsConfig);
+        this.startupBudget = undefined;
       }
     }
     return structuredClone(this.activeLimitsConfig);
@@ -847,7 +859,7 @@ export class ResourceCoordinator {
         scaffold: false,
       });
       this.currentSkills = this.discoveredEnv.skills;
-      this.replaceLimits(this.discoveredEnv.limitsConfig);
+      this.replaceLimits(this.resolveLimits(this.discoveredEnv.limitsConfig));
       this.config.compact = this.discoveredEnv.compact;
       if (this.discoveredEnv.activeProfile) {
         this.config.defaultModel = this.discoveredEnv.activeProfile.defaultModel;

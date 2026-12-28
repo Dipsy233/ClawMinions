@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { type ConvItem, type MemberStatus, type RunView, rootId } from '@claw-view';
 import { Avatar, type AvatarProps } from './Avatar';
 import type { DemoFollowUp } from './ChatPane';
@@ -10,10 +10,7 @@ import {
   getAskerLabel,
   getRoomLastPreview,
 } from '../lib/chatModel';
-import {
-  buildDraftScopeKey,
-  useDraftPreviews,
-} from '../lib/draftPreviewStore';
+import { formatDraftPreview, type RoomDrafts } from './chat/roomDrafts';
 import {
   fmtElapsed,
   fmtRunCost,
@@ -50,7 +47,7 @@ export interface LeftRailProps {
   profiles: ModelProfileInfo[];
   room: string;
   unreadByRoom: Record<string, number>;
-  workspacePath?: string;
+  roomDrafts: RoomDrafts;
   demoStep: number;
   demoAnswerText: string;
   demoOpted: number;
@@ -360,9 +357,21 @@ export function RailSearch({ label, query, onChange, onEnter, autoFocus }: {
   );
 }
 
+// Subscribe only the inactive row. Typing in the current room must not redraw the rail.
+function RoomEntry({ row, drafts, render }: {
+  row: RoomRow;
+  drafts?: RoomDrafts;
+  render: (row: RoomRow, preview: string) => ReactNode;
+}) {
+  const subscribe = useCallback((notify: () => void) =>
+    drafts?.subscribe(row.id, notify) ?? (() => {}), [drafts, row.id]);
+  const preview = () => formatDraftPreview(drafts?.get(row.id), getActiveWordConfig().language === 'en');
+  return render(row, useSyncExternalStore(subscribe, preview, preview));
+}
+
 export function LeftRail({
   compact, overlay, onToggleOverlay,
-  mode, view, profiles, room, unreadByRoom, workspacePath,
+  mode, view, profiles, room, unreadByRoom, roomDrafts,
   demoStep, demoAnswerText, demoOpted, demoFollowUps, active: running,
   onSelectRoom, onStopMinion, onRetryMinion,
 }: LeftRailProps) {
@@ -381,39 +390,7 @@ export function LeftRail({
   });
   const isMini = !overlay && (compact || manualMini);
   useEffect(() => { if (isMini) setQuery(''); }, [isMini]);
-  const [customEventDrafts, setCustomEventDrafts] = useState<Record<string, string>>({});
-  const [activeScopedWorkspace, setActiveScopedWorkspace] = useState<string>(workspacePath ?? '');
   const selected = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    if (workspacePath !== undefined) setActiveScopedWorkspace(workspacePath);
-  }, [workspacePath]);
-
-  // Listen to optional CustomEvent('claw:drafts-change') for zero-coupling workspacePath & draft sync.
-  useEffect(() => {
-    const onDraftEvent = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ workspacePath?: string; runId?: string; room?: string; preview?: string }>).detail;
-      if (!detail || !detail.room) return;
-      if (typeof detail.workspacePath === 'string') {
-        setActiveScopedWorkspace(detail.workspacePath);
-      }
-      if (mode === 'live' && detail.runId && view.runId && detail.runId !== view.runId) return;
-      const roomId = detail.room;
-      const preview = (detail.preview ?? '').trim();
-      setCustomEventDrafts((prev) => {
-        if (!preview) {
-          if (!(roomId in prev)) return prev;
-          const next = { ...prev };
-          delete next[roomId];
-          return next;
-        }
-        if (prev[roomId] === preview) return prev;
-        return { ...prev, [roomId]: preview };
-      });
-    };
-    window.addEventListener('claw:drafts-change', onDraftEvent);
-    return () => window.removeEventListener('claw:drafts-change', onDraftEvent);
-  }, [mode, view.runId]);
 
   const toggleMini = () => {
     if (compact || overlay) return onToggleOverlay();
@@ -437,11 +414,6 @@ export function LeftRail({
       grid?.classList.remove('is-mini-rail');
     };
   }, [isMini]);
-
-  const scopeWithWs = buildDraftScopeKey(mode, activeScopedWorkspace, view.runId);
-  const scopeNoWs = buildDraftScopeKey(mode, '', view.runId);
-  const draftsWithWs = useDraftPreviews(scopeWithWs);
-  const draftsNoWs = useDraftPreviews(scopeNoWs);
 
   const items = useMemo(
     () => (mode === 'live' ? getDedupedViewItems(view) : []),
@@ -473,15 +445,13 @@ export function LeftRail({
     onSelectRoom(id);
   }
 
-  function resolveRoomDraft(roomId: string): string {
-    if (roomId === room) return '';
-    return draftsWithWs[roomId] || draftsNoWs[roomId] || customEventDrafts[roomId] || '';
+  function renderRoom(row: RoomRow) {
+    return <RoomEntry key={row.id} row={row} drafts={row.id === room ? undefined : roomDrafts} render={renderRow} />;
   }
 
-  function renderRoom(row: RoomRow) {
+  function renderRow(row: RoomRow, draftText: string) {
     const active = room === row.id;
     const unread = unreadByRoom[row.id] ?? 0;
-    const draftText = resolveRoomDraft(row.id);
     const badge = row.stateBadge ?? (row.asking ? (isEn ? 'Awaiting you' : '待你回复') : '');
     const hint = [row.name, row.activity || badge, row.model].filter(Boolean).join(' · ');
     const draftTag = isEn ? '[Draft]' : '[草稿]';
@@ -493,7 +463,7 @@ export function LeftRail({
     const actionLabel = `${stopping ? '仅停止' : '原地重试'} ${row.name}`;
 
     return (
-      <div className="rail-entry" key={row.id}>
+      <div className="rail-entry">
         <button
           type="button"
           ref={active ? selected : undefined}
@@ -519,7 +489,7 @@ export function LeftRail({
           <span className="rail-line">
             <span className={`pv ${draftText ? 'has-draft' : row.liveIntent ? 'is-live' : ''}`}>
               {badge && <strong className={`tone-${row.tone ?? 'asking'}`}>{badge}</strong>}
-              {draftText ? <><strong className="draft-tag">{draftTag}</strong>{draftText.slice(0, 140)}</> : row.preview.slice(0, 150)}
+              {draftText ? <><strong className="draft-tag">{draftTag}</strong>{draftText}</> : row.preview.slice(0, 150)}
             </span>
             {unread > 0 && <span className="unread" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span>}
           </span>

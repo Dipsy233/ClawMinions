@@ -7,7 +7,7 @@ import { useWorkspaceSession } from '../hooks/WorkspaceSessionContext';
 import type { ModelSettings, SettingsScopeId } from '../types/bridge';
 import type { FetchedRemoteModel, ModelProfileInfo, ModelProtocol, RawModelProfileDocument } from '../types/bridge';
 import {
-  defaultBaseUrl,
+  changeProtocol,
   formDraftToPayload,
   makeBlankForm,
   makeEmptyAlias,
@@ -339,15 +339,7 @@ export function ModelConfigModal({
 
   const handleProtocolChange = (nextProto: string) => {
     const proto = nextProto as ModelProtocol;
-    setDraft((prev) => {
-      const oldDefault = defaultBaseUrl(prev.protocol);
-      const shouldSwapUrl = !prev.baseUrl.trim() || prev.baseUrl.trim() === oldDefault;
-      return {
-        ...prev,
-        protocol: proto,
-        baseUrl: shouldSwapUrl ? defaultBaseUrl(proto) : prev.baseUrl,
-      };
-    });
+    setDraft((prev) => ({ ...prev, ...changeProtocol(prev, proto) }));
   };
 
   return (

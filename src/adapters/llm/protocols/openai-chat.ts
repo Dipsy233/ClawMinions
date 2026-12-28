@@ -1,5 +1,5 @@
 import type {
-  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 import {
   isObject,

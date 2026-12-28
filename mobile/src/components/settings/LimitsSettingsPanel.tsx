@@ -13,7 +13,7 @@ export interface LimitsSettingsPanelProps {
 }
 
 const RETRY_DEFAULTS = {
-  maxConcurrent: 4,
+  maxConcurrent: 5,
   maxTokens: 0,
   maxMinions: 0,
   maxSteps: 0,
@@ -117,8 +117,7 @@ export function LimitsSettingsPanel({
       const updated = await onSave(
         {
           limits: {
-            maxTokens: nextTokens,
-            warnTokens: nextTokens > 0 ? Math.floor(nextTokens * 0.8) : 0,
+            ...(nextTokens !== (limits.limits?.maxTokens ?? RETRY_DEFAULTS.maxTokens) ? { maxTokens: nextTokens } : {}),
             maxConcurrent: nextConcurrent,
             maxMinions: nextMinions,
             maxTurns: nextTurns,

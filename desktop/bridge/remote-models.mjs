@@ -14,19 +14,8 @@ export function sanitizeProfileId(rawId) {
   return cleaned;
 }
 
-export function defaultBaseUrlForProtocol(protocol) {
-  switch (protocol) {
-    case 'anthropic-messages':
-      return 'https://api.anthropic.com/v1';
-    case 'google-gemini':
-      return 'https://generativelanguage.googleapis.com/v1beta';
-    default:
-      return 'https://api.openai.com/v1';
-  }
-}
-
-export function buildModelsEndpointCandidates(protocol, rawBaseUrl, apiKey) {
-  const base = (rawBaseUrl && rawBaseUrl.trim() ? rawBaseUrl.trim() : defaultBaseUrlForProtocol(protocol)).replace(/\/+$/, '');
+function buildModelsEndpointCandidates(protocol, baseUrl, apiKey) {
+  const base = baseUrl.replace(/\/+$/, '');
   const list = [];
   const pushUnique = (u) => {
     if (u && !list.includes(u)) list.push(u);
@@ -116,9 +105,9 @@ export function parseRemoteModelsPayload(protocol, payload) {
   return models;
 }
 
-export async function fetchRemoteModels(params, redactSecretsFn) {
-  const protocol = String(params?.protocol || 'openai-chat');
-  const baseUrl = typeof params?.baseUrl === 'string' ? params.baseUrl.trim() : '';
+export async function fetchRemoteModels(params, { normalizeModelProtocol, defaultBaseUrl, redactSecrets }) {
+  const protocol = normalizeModelProtocol(params?.protocol);
+  const baseUrl = (typeof params?.baseUrl === 'string' && params.baseUrl.trim()) || defaultBaseUrl(protocol);
   const inlineKey = typeof params?.apiKey === 'string' ? params.apiKey.trim() : '';
   const apiKeyEnv = typeof params?.apiKeyEnv === 'string' ? params.apiKeyEnv.trim() : '';
   const resolvedKey = inlineKey || (apiKeyEnv ? (process.env[apiKeyEnv] ?? '').trim() : '');
@@ -177,5 +166,5 @@ export async function fetchRemoteModels(params, redactSecretsFn) {
   }
 
   const rawMsg = `无法获取模型列表（${errors.join(' | ')}）`;
-  throw new Error(typeof redactSecretsFn === 'function' ? redactSecretsFn(rawMsg) : rawMsg);
+  throw new Error(typeof redactSecrets === 'function' ? redactSecrets(rawMsg) : rawMsg);
 }

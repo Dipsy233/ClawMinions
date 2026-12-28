@@ -10,9 +10,11 @@ const compiled = await build({
       import { renderToStaticMarkup } from 'react-dom/server';
       import { LeftRail } from './src/components/LeftRail';
       export { initialView, reduce } from '@claw-view';
-      export function render(view, profiles) {
+      import { createDraftSessions } from './src/components/chat/roomDrafts';
+      export { createDraftSessions };
+      export function render(view, profiles, roomDrafts = createDraftSessions()('live', 'workspace', view.runId)) {
         return renderToStaticMarkup(React.createElement(LeftRail, {
-          mode: 'live', view, profiles, touchedFiles: [], room: 'root', unreadByRoom: {},
+          mode: 'live', view, profiles, roomDrafts, touchedFiles: [], room: 'root', unreadByRoom: {},
           panelOpen: false, drawerTab: 'preview', selectedFilePath: '', demoStep: 0,
           demoAnswerText: '', demoOpted: 0, demoFollowUps: [], demoFileIdx: 0, frame: 0,
           nowMs: 1000, onSelectRoom() {}, onSelectLiveFile() {}, onSelectDemoFile() {},
@@ -26,7 +28,7 @@ const compiled = await build({
 });
 const bundle = { exports: {} };
 new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(createRequire(import.meta.url), bundle, bundle.exports);
-const { initialView, reduce, render } = bundle.exports;
+const { initialView, reduce, render, createDraftSessions } = bundle.exports;
 
 function measuredView(model = 'worker') {
   const view = initialView();
@@ -57,4 +59,45 @@ test('a member without window metadata does not borrow another alias window', ()
   const html = render(measuredView(), profile({ default: { contextWindowTokens: 128000 }, worker: {} }));
   assert.match(html, /class="ctx-ring-pct">32\.0k<\/span>/);
   assert.doesNotMatch(html, /class="ctx-ring-pct">25%<\/span>/);
+});
+
+test('drafts and rail previews stay in the same workspace/run, even during reconnect', () => {
+  const view = measuredView();
+  const select = createDraftSessions();
+  const first = select('live', '/one', view.runId);
+  first.save('dm', { text: 'private\n  draft' });
+  first.save('root', { text: 'active draft' });
+  const rail = drafts => render(view, [], drafts);
+  assert.match(rail(first), /private draft/);
+  assert.doesNotMatch(rail(first), /active draft/);
+  assert.equal(select('live', '/one', undefined, true), first);
+  assert.doesNotMatch(rail(select('live', '/two', view.runId)), /private draft/);
+  assert.doesNotMatch(rail(select('live', '/one', 'another')), /private draft/);
+  assert.equal(select('demo', '/one', view.runId).get('dm'), undefined);
+  assert.equal(select('live', '/one', view.runId).get('dm').text, 'private\n  draft');
+  assert.equal(select('live', '/two', undefined, true), select('live', '/two'));
+});
+
+test('room draft subscriptions are local; previews preserve images, truncate only display and clear', () => {
+  const view = measuredView();
+  const select = createDraftSessions();
+  const drafts = select('live', '/one', view.runId);
+  let changes = 0;
+  const unsubscribe = drafts.subscribe('dm', () => changes++);
+  drafts.save('root', { text: 'root' });
+  select('live', '/two', view.runId).save('dm', { text: 'other' });
+  assert.equal(changes, 0);
+  drafts.save('dm', { text: '', attachments: [{ uri: 'pic.png' }] });
+  assert.match(render(view, [], drafts), /\[图片\]/);
+  const text = 'x'.repeat(141);
+  drafts.save('dm', { text });
+  assert.equal(drafts.get('dm').text, text);
+  assert.match(render(view, [], drafts), />x{140}</);
+  drafts.save('dm', { text: '' });
+  assert.equal(drafts.get('dm'), undefined);
+  assert.doesNotMatch(render(view, [], drafts), /draft-tag/);
+  assert.equal(changes, 3);
+  unsubscribe();
+  drafts.save('dm', { text: 'later' });
+  assert.equal(changes, 3);
 });

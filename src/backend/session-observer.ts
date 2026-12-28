@@ -2,6 +2,14 @@ import { appendFileSync } from 'node:fs';
 import type { RuntimeEvent } from '../core/types/index.js';
 import { formatEventLine } from './event-log.js';
 
+/** Internal dispatchers share the canonical snapshot; each external listener owns its copy. */
+export function notifyObserver<T>(value: T, listener: (snapshot: T) => unknown): void {
+  try {
+    const result = listener(structuredClone(value));
+    if (result instanceof Promise) void result.catch(() => {});
+  } catch { /* presentation errors must not interrupt delivery */ }
+}
+
 export interface ObservableSession {
   runId?: string;
   running: boolean;
@@ -46,7 +54,7 @@ export function createSessionObserver<T extends ObservableSession>(
       try { emitPluginEvent(stampedEvent); } catch { /* isolate plugin event dispatcher errors */ }
     } else if (pluginEventListeners) {
       for (const listener of pluginEventListeners) {
-        try { listener(stampedEvent); } catch { /* isolate plugin listener errors */ }
+        notifyObserver(stampedEvent, listener);
       }
     }
     if (session) {

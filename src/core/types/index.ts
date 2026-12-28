@@ -295,6 +295,15 @@ export interface RuntimeLimits {
   /** One-time wrap-up notice threshold in tokens; 0 disables. Defaults to 80% of maxTokens when maxTokens > 0, else 0. */
   warnTokens?: number;
 }
+
+export const DEFAULT_RUNTIME_LIMITS = Object.freeze({
+  maxMinions: 0, maxConcurrent: 5, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
+} satisfies Omit<Required<RuntimeLimits>, 'warnTokens'>);
+
+export function defaultWarnTokens(maxTokens: number): number {
+  return maxTokens > 0 ? Math.floor(maxTokens * 0.8) : 0;
+}
+
 export interface RuntimeResult {
   status: 'completed' | 'waiting' | 'stopped';
   output?: string;
@@ -401,11 +410,6 @@ export interface SnapshotAdapter {
   restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void>;
   diff(id: string, signal?: AbortSignal): Promise<string>;
 }
-export type ModelProtocol =
-  | 'openai-chat'
-  | 'openai-responses'
-  | 'anthropic-messages'
-  | 'google-gemini';
 
 export interface ModelConfig {
   model: string;

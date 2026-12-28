@@ -18,6 +18,8 @@ export function bindCapabilityPort(
   const metadata = (member: Minion): Minion => {
     member.history = [];
     delete member.compact;
+    // Display the live manager; parentId still governs direct-child access.
+    if (member.parentId) member.manager = rt.manager(member);
     if (member.lastError && member.id !== id && member.parentId !== id) member.lastError = '[redacted]';
     return member;
   };

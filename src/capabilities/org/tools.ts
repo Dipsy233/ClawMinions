@@ -73,7 +73,7 @@ export function compactMember(member: Minion, options: CompactMemberOptions = {}
     ...(member.brief ? { hasBrief: true } : {}),
     ...(member.writablePaths?.length ? { writablePaths: member.writablePaths } : {}),
     status: member.status,
-    ...(member.parentId ? { manager: format(member.parentId) } : {}),
+    ...(member.parentId ? { manager: format(member.manager ?? member.parentId) } : {}),
     capabilities: member.capabilities.map(grant => grant.name),
     ...(delegable.length ? { delegable } : {}),
     contacts,
@@ -131,7 +131,7 @@ export function createOrgCapabilities(
         const { lastError, ...rest } = member;
         return {
           ...rest,
-          ...(member.parentId ? { manager: formatActor(member.parentId) } : {}),
+          ...(member.parentId ? { manager: formatActor(member.manager ?? member.parentId) } : {}),
           contacts: (member.contacts ?? []).map(formatActor),
           ...(lastError ? (canSeeError ? { lastError: clip(lastError, 300) } : { needsAttention: true }) : {}),
         };

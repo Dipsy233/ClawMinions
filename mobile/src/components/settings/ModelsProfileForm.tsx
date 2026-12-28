@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { FetchedRemoteModel, ModelProtocol } from '../../types/lan';
 import { Icon } from '../Icons';
 import {
+  changeProtocol,
   defaultBaseUrl,
   nextAliasUid,
   PROTOCOL_OPTIONS,
@@ -81,15 +82,7 @@ export function ModelsProfileForm({
             value={form.protocol}
             onChange={e => {
               const nextProto = e.target.value as ModelProtocol;
-              onChangeForm(prev => {
-                const prevDefault = defaultBaseUrl(prev.protocol);
-                const shouldReplace = !prev.baseUrl.trim() || prev.baseUrl.trim() === prevDefault;
-                return {
-                  ...prev,
-                  protocol: nextProto,
-                  baseUrl: shouldReplace ? defaultBaseUrl(nextProto) : prev.baseUrl,
-                };
-              });
+              onChangeForm(prev => ({ ...prev, ...changeProtocol(prev, nextProto) }));
             }}
           >
             {PROTOCOL_OPTIONS.map(opt => (
@@ -108,7 +101,7 @@ export function ModelsProfileForm({
             id="m-prof-url"
             className="mobile-input mono"
             type="url"
-            placeholder="https://api.openai.com/v1"
+            placeholder={defaultBaseUrl(form.protocol)}
             value={form.baseUrl}
             onChange={e => onChangeForm(prev => ({ ...prev, baseUrl: e.target.value }))}
           />

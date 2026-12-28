@@ -42,7 +42,7 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | [`view/reduce-context.ts`](../../src/shared/view/reduce-context.ts) | 归约上下文（工具调用索引、去重与节流状态） |
 | [`view/reduce-utils.ts`](../../src/shared/view/reduce-utils.ts) | 成员创建、授权解析、工具参数摘要、错误分类等共享归约工具 |
 | [`view/reduce-lifecycle.ts`](../../src/shared/view/reduce-lifecycle.ts) | `runtime.*` / `minion.*` 生命周期事件归约；显式 `minion.sleep` 仅表现为正常 wake 结束，`minion.wake.end` 保留非正常结束原因，不据普通 assistant 文本推断成员完成 |
-| [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步；assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
+| [`view/reduce-model.ts`](../../src/shared/view/reduce-model.ts) | `model.*` 事件、流式 delta 与费用/缓存同步。本轮预算以 `budget.tokens`、`budget.warning` 或快照的累计值为准，模型用量不再重复累加；缺少累计值时才按缓存折算估计。assistant 文本归为成员私有会话内容，与 mailbox send 消息分开投影，不作为 send/等待/交付回执 |
 | [`view/reduce-tools.ts`](../../src/shared/view/reduce-tools.ts) | `tool.*` 事件与原地更新；`Member.activeTools` 仅保留并行调用中的名称和调用 ID，完成或失败撤下对应项；`activity` 存语言无关的动作，不带参数、命令或消息内容 |
 | [`view/reduce-org.ts`](../../src/shared/view/reduce-org.ts) | 邮箱、联系人及授权事件归约；`mailbox.drain` 在忙时更新待处理数，不会开启新 wake |
 | [`view/topology.ts`](../../src/shared/view/topology.ts) | 跨端树、子树统计、成员权限与等待链；`traceWaitChain` 保留深度优先顺序，按 `all` / `any` 传播可达出口，仅剩封闭等待环时 `hasCycle` 为真（汇聚 DAG、有出口的 `any` 环不告警），TUI 仅重导出共享实现 |
@@ -51,7 +51,8 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 | `view/store.ts` | `Store`：节流订阅容器（默认 50–60ms），终端与桌面端共用 |
 | `web/components/MarkdownText.tsx`、`Icons.tsx`、`Avatar.tsx`、`Mentions.tsx` | Desktop/Mobile 共用的安全 GFM、图标、头像与身份胶囊（迷你头像 + 成员色姓名，`@提及` 经 `IdentityScope` 渲染） |
 | `web/lib/chatModel.ts`、`format.ts`、`avatars.ts`、`mentions.ts` | 房间/消息投影（连续多收件人同内容群发合并为单条 `mergedTo` 条目；成员私有模型文本仅在本人房间的跟踪视图显示）、文案派生、头像偏好与成员身份/`@` 别名分词 |
-| `web/lib/modelDraft.ts`、`mobileModelDraft.ts` | 模型配置文档与移动端编辑草稿的纯转换 |
+| [`model-protocol.ts`](../../src/shared/model-protocol.ts) | 无依赖的协议标识、兼容拼写与默认地址；配置、适配器与 Web 表单共用，Web 对共享工具层仅开放此文件 |
+| [`web/lib/modelTypes.ts`](../../src/shared/web/lib/modelTypes.ts)、[`modelProfileFields.ts`](../../src/shared/web/lib/modelProfileFields.ts)、`modelDraft.ts`、`mobileModelDraft.ts` | 双端共用模型组类型、端点、别名继承及数值校验；只有桌面桥接保证返回文件路径。桌面高级字段与移动端脱敏草稿分别转换 |
 | `web/components/ErrorBoundary.tsx` | 共用渲染错误边界 |
 | `ui-copy/words.ts` | 共享前端词包；只服务展示，Web 不反向依赖 TUI |
 | `web/tokens.css`、`finishing.css`、`components/SwipeRow.tsx` | 移动端从桌面共享层消费的视觉 token 与历史行交互原子 |

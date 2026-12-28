@@ -50,6 +50,34 @@ test('runtime rejects organization mutations after completion and stop', async (
   );
 });
 
+test('file deltas preserve path boundaries for users and defer unreported paths for peers', async () => {
+  const events: RuntimeEvent[] = [];
+  const paths = ['one, two.ts', ...Array.from({ length: 9 }, (_, i) => `${i}.ts`)];
+  const runtime = new Runtime({
+    workspace: '.', capabilities, runner: { run: async () => ({}) },
+    telemetry: { emit: event => events.push(event) },
+    touchedFiles: () => [...paths, paths[0]!],
+  });
+  const root = await runtime.start(spec('root'));
+  const worker = await runtime.spawn(root.id, spec('worker'));
+  events.length = 0;
+  runtime.sendMany(root.id, ['user', worker.id], 'one, two.ts');
+  runtime.sendMany(root.id, ['user', worker.id], 'draft', undefined, { preserveContent: true });
+  runtime.send(root.id, worker.id, 'more');
+  runtime.send(root.id, worker.id, 'done');
+  const fromRoot = events.filter(event => event.minionId === root.id);
+  for (const type of ['mailbox.send', 'user.message']) {
+    const user = fromRoot.filter(event => event.type === type && (type === 'user.message' || event.data?.to === 'user'));
+    assert.deepEqual(user.map(e => e.data?.touchedFiles), [paths, undefined]);
+    assert.deepEqual(user.map(e => e.data?.content), ['one, two.ts', 'draft']);
+  }
+  const peer = events.filter(event => event.type === 'mailbox.send' && event.data?.to === worker.id);
+  assert.deepEqual(peer.map(e => e.data?.content), [
+    'one, two.ts\n[Files touched by root: 0.ts, 1.ts, 2.ts, 3.ts, 4.ts, 5.ts, 6.ts, +2 more]',
+    'draft', 'more\n[Files touched by root: 7.ts, 8.ts]', 'done',
+  ]);
+});
+
 test('waiters settle only after the sender finishes its wake', async () => {
   const events: RuntimeEvent[] = [];
   let runtime!: Runtime;

@@ -65,8 +65,7 @@ export interface LiveRoomInput {
   scrollToBottom: () => void;
   messageComposer: (defaultTarget: string, placeholder?: string, before?: React.ReactNode) => React.ReactNode;
   composerRef: React.RefObject<import('../ChatComposer').ComposerHandle | null>;
-  drafts: Map<string, import('../ChatComposer').Draft>;
-  draftKey: string;
+  answerDrafts: Map<string, import('../ChatComposer').Draft>;
   /** Live feed entries for the active room, already filtered/searched. */
   liveFeedEntries: FeedEntry[];
   /** Room id used for routing (resolved from `safeLiveRoom`). */
@@ -127,7 +126,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       }
     : undefined;
   const {
-    drafts, liveFeedEntries, activeRoom, activeMember, baseline, unreadBaseline = -1, composerRef,
+    answerDrafts, liveFeedEntries, activeRoom, activeMember, baseline, unreadBaseline = -1, composerRef,
   } = input;
   const rId = rootId(view);
   const identities = getViewIdentities(view);
@@ -775,17 +774,17 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
       return (
         <LiveAnswer
           key={key}
-          initial={drafts.get(key)}
+          initial={answerDrafts.get(key)}
           name={asker!}
           choices={choices}
           routing={attachmentRouting}
           workspacePath={workspacePath}
           onError={onErrorToast}
-          save={(draft) => drafts.set(key, draft)}
+          save={(draft) => answerDrafts.set(key, draft)}
           send={async (text, attachments) => {
             scrollToBottom();
             const sent = await onReplyLiveQuestion(text, renderedQuestion, attachments);
-            if (sent) drafts.delete(key);
+            if (sent) answerDrafts.delete(key);
             return sent;
           }}
         />

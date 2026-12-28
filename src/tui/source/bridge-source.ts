@@ -16,9 +16,11 @@ import type { Prices, RawEvent } from '../../shared/view/index.js';
 import type { RunSource } from './types.js';
 
 export class BridgeSource implements RunSource {
-  readonly label: string;
   readonly workspace: string;
-  readonly runDir: string;
+  private focusedDir: string;
+  get runDir(): string { return this.focusedDir; }
+  get label(): string { return this.focusedDir; }
+  private onFocusChange?: () => void;
   readonly appVersion?: string;
   prices: Prices;
   readonly hosted = true;
@@ -27,8 +29,7 @@ export class BridgeSource implements RunSource {
 
   constructor(private readonly bridge: CliRuntimeBridge) {
     this.workspace = bridge.workspace;
-    this.runDir = bridge.runDir;
-    this.label = bridge.runDir;
+    this.focusedDir = bridge.runDir;
     this.appVersion = bridge.appVersion;
     this.prices = bridge.models;
     if (bridge.startGoal) {
@@ -44,14 +45,21 @@ export class BridgeSource implements RunSource {
     }
     if (bridge.startNewSession) {
       this.startNewSession = async (goal, attachments) => {
-        await bridge.startNewSession!(goal, attachments?.length ? { attachments } : undefined);
+        try {
+          await bridge.startNewSession!(goal, attachments?.length ? { attachments } : undefined);
+        } finally {
+          this.syncFocus(); // /new without a goal enters standby without emitting state.
+        }
       };
     }
     if (bridge.listRecentRuns) {
       this.listRecentRuns = () => bridge.listRecentRuns!();
     }
     if (bridge.switchSessionToRun) {
-      this.switchSessionToRun = id => bridge.switchSessionToRun!(id);
+      this.switchSessionToRun = async id => {
+        await bridge.switchSessionToRun!(id);
+        this.syncFocus(); // A live run may not have published its first snapshot yet.
+      };
     }
     if (bridge.listModelProfiles) {
       this.listModelProfiles = () => bridge.listModelProfiles!();
@@ -137,9 +145,25 @@ export class BridgeSource implements RunSource {
   runPluginCommand?: (name: string, args: string, notify: (msg: string) => void) => Promise<string | void>;
   checkForUpdates?: () => Promise<UpdateCheckResult>;
 
-  async start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void> {
-    if (onState) this.unsubState = this.bridge.onState(onState);
-    this.unsubEvent = this.bridge.onEvent(e => onEvent(e as RawEvent));
+  // Snapshots can arrive synchronously before switchSessionToRun resolves. Until the
+  // bridge actually switches, background events still belong to the current view.
+  private syncFocus(): void {
+    const next = this.bridge.runDir;
+    if (next === this.focusedDir) return;
+    this.focusedDir = next;
+    this.onFocusChange?.();
+  }
+
+  async start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void, onFocusChange?: () => void): Promise<void> {
+    this.onFocusChange = onFocusChange;
+    if (onState) this.unsubState = this.bridge.onState(state => {
+      this.syncFocus();
+      onState(state);
+    });
+    this.unsubEvent = this.bridge.onEvent(e => {
+      this.syncFocus();
+      onEvent(e as RawEvent);
+    });
   }
 
   async reply(answer: string, attachments?: AttachmentRef[]): Promise<void> {
@@ -163,6 +187,7 @@ export class BridgeSource implements RunSource {
   }
 
   stop(): void {
+    this.onFocusChange = undefined;
     this.unsubEvent?.();
     this.unsubState?.();
     this.bridge.stop('Interrupted by user');

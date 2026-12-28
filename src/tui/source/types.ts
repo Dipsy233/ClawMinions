@@ -20,7 +20,8 @@ export interface RunSource {
   readonly prices?: Prices;
   /** True when hosted inside `src/cli/index.ts` (which prints its own Summary/Log/State footer). */
   readonly hosted?: boolean;
-  start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void): Promise<void>;
+  /** A focus change starts a fresh view before the first event or snapshot of the new run. */
+  start(onEvent: (e: RawEvent) => void, onState?: (state: unknown) => void, onFocusChange?: () => void): Promise<void>;
   /** Execute a user-requested shell command through the host execution port. */
   runCommand?(command: string, options: { signal: AbortSignal; timeoutMs?: number; outputLimit?: number }): Promise<ShellCommandResult>;
   stageAttachment?(input: { path?: string; bytes?: Uint8Array; name?: string; mime?: string; caption?: string }): Promise<AttachmentRef>;

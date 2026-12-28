@@ -11,7 +11,7 @@
 | 文件 | 核心导出 | 职责 |
 | :--- | :--- | :--- |
 | [`src/index.ts`](../src/index.ts) | 根 SDK barrel | 聚合导出类型、Runtime、Runner、Adapter、能力、宿主与 TUI API |
-| [`src/core/types/index.ts`](../src/core/types/index.ts) | 纯边界类型与端口 | 共享类型与 `RuntimePort`/`Runner`/`ModelAdapter`/`Telemetry`/`SnapshotAdapter` |
+| [`src/core/types/index.ts`](../src/core/types/index.ts) | 边界类型、默认值与端口 | 共享类型与 `RuntimePort`/`Runner`/`ModelAdapter`/`Telemetry`/`SnapshotAdapter` |
 | [`src/core/capability/index.ts`](../src/core/capability/index.ts) | `CapabilityRegistry` | 注册、别名归一、`bundle:<name>` 展开、延迟激活与授权校验 |
 | [`src/core/mailbox/index.ts`](../src/core/mailbox/index.ts) | `Mailboxes` | 双向联系拓扑、FIFO 队列、批量消费与清理 |
 | [`src/core/runtime/index.ts`](../src/core/runtime/index.ts) | `Runtime` | 调度、成员控制、等待拓扑、预算与恢复；见 [CORE.md](reference/CORE.md) |

@@ -972,7 +972,7 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'fetchRemoteModels':
-          result = await fetchRemoteModels(params, claw.redactSecrets);
+          result = await fetchRemoteModels(params, claw);
           break;
         case 'switchModelProfile': {
           if (!bridge.switchModelProfile) throw new Error('switchModelProfile unavailable');
@@ -1130,6 +1130,7 @@ export function createBridgeRpcHandler({
           result = scaffoldResult;
           break;
         }
+        case 'expandSkillCommand':
         case 'expandSkill': {
           const fn = bridge.expandSkillCommand ?? bridge.expandSkill;
           if (!fn) throw new Error('expandSkillCommand unavailable');

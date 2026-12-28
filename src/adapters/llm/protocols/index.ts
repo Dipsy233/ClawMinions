@@ -1,8 +1,8 @@
 import type {
-  ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta,
+  ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelRequest, ModelResponse, ModelStreamDelta,
 } from '../../../core/types/index.js';
 import type { ProtocolSseAccumulator } from './shared.js';
-export { normalizeModelProtocol, SUPPORTED_MODEL_PROTOCOLS } from '../model-protocol.js';
+import type { ModelProtocol } from '../../../shared/model-protocol.js';
 export {
   ModelRequestError, NON_RETRYABLE_BODY, applyProtocolHeaders, assertNoProviderError, buildWireMaps,
   classifyHttpErrorKind, emptyResponseError, isObject, redactSecrets, resolveProtocolEndpoint, retryableStatus,
@@ -17,6 +17,40 @@ import { buildOpenAIChatBody, createOpenAIChatSseAccumulator, parseOpenAIChatPay
 // ============================================================================
 // Unified Protocol Codec Dispatch
 // ============================================================================
+
+function nativeOutputLimit(protocol: ModelProtocol, options: JsonObject = {}): number | undefined {
+  const generation = options.generationConfig as JsonObject | undefined;
+  const limit = protocol === 'google-gemini' ? generation?.maxOutputTokens
+    : protocol === 'openai-responses' ? options.max_output_tokens
+    : protocol === 'openai-chat' ? options.max_completion_tokens ?? options.max_tokens
+    : options.max_tokens;
+  return typeof limit === 'number' ? limit : undefined;
+}
+
+/** Ordinary requests may reserve extra output for Anthropic thinking. */
+export function protocolOutputLimit(protocol: ModelProtocol, config: ModelConfig): number | undefined {
+  return protocol === 'anthropic-messages' ? anthropicOutputLimit(config)
+    : nativeOutputLimit(protocol, config.requestOptions) ?? config.maxTokens;
+}
+
+function summaryConfig(protocol: ModelProtocol, config: ModelConfig, summaryTokens: number): ModelConfig {
+  const options = { ...config.requestOptions };
+  // The planner already reserved this budget in the context window. Only clamp down.
+  const maxTokens = Math.min(summaryTokens, config.maxTokens ?? Infinity, nativeOutputLimit(protocol, options) ?? Infinity);
+  const thinkingField = config.thinkingField?.trim();
+  for (const field of ['max_tokens', 'max_output_tokens', 'max_completion_tokens', 'tool_choice', 'tools', 'thinking', 'reasoning', 'reasoning_effort', 'response_format']) delete options[field];
+  if (thinkingField) delete options[thinkingField];
+  if (options.generationConfig) {
+    const generation = { ...options.generationConfig as JsonObject };
+    delete generation.maxOutputTokens;
+    delete generation.thinkingConfig;
+    if (thinkingField) delete generation[thinkingField];
+    options.generationConfig = generation;
+  }
+  if (protocol === 'anthropic-messages') options.cacheControl = false;
+  if (protocol === 'openai-chat' && config.requestOptions?.max_completion_tokens !== undefined) options.max_completion_tokens = maxTokens;
+  return { ...config, maxTokens, thinkingLevel: 'none', requestOptions: options };
+}
 
 export function buildProtocolRequestBody(
   protocol: ModelProtocol,
@@ -40,10 +74,14 @@ export function buildProtocolRequestBody(
     }
     if (index <= lastUserIndex) cutoff = messages.length - 1;
   }
-  request = { ...request, messages };
+  if (request.summaryTokens !== undefined) {
+    config = summaryConfig(protocol, config, request.summaryTokens);
+    request = { ...request, messages, capabilities: [] };
+  } else {
+    request = { ...request, messages };
+  }
   lastUserIndex = cutoff;
-  const isSummary = request.summaryTokens !== undefined;
-  const effectiveThinking = !isSummary && config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
+  const effectiveThinking = config.thinkingLevel !== undefined && config.thinkingLevel.trim().toLowerCase() !== 'none'
     ? config.thinkingLevel
     : undefined;
   switch (protocol) {

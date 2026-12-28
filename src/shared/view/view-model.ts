@@ -227,6 +227,8 @@ export interface RunView {
   limits: RuntimeLimitsView;
   budget: {
     used: number;
+    /** A runtime total supersedes model-based estimates for this round. */
+    reported?: boolean;
     max?: number;
     warn?: number;
     warned: boolean;

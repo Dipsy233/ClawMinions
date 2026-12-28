@@ -1,8 +1,4 @@
-export type ModelProtocol =
-  | 'openai-chat'
-  | 'openai-responses'
-  | 'anthropic-messages'
-  | 'google-gemini';
+export type { ModelProtocol } from '../../model-protocol.js';
 
 export interface ModelAliasEntry {
   model?: string;

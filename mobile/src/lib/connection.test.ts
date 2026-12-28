@@ -794,6 +794,46 @@ for (const status of [401, 503]) {
   });
 }
 
+test('standby settings follow the phone selection and ignore stale PC metadata and RPC results', async t => {
+  const streams = captureStreams(t);
+  const a = 'ws_aaaaaaaaaaaaaaaa';
+  const b = 'ws_bbbbbbbbbbbbbbbb';
+  const calls: unknown[] = [];
+  const layers = { global: { enabled: true, thresholdPercent: 85, maxRequests: 0 }, project: { enabled: false } };
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  t.mock.method(globalThis, 'fetch', async () => json({
+    sequence: 1, activeWorkspaceKey: a, limits: { maxSteps: 2 },
+    workspaces: [{ workspaceKey: a, name: 'A' }, { workspaceKey: b, name: 'B' }],
+  }));
+  t.mock.method(LanTransport.prototype, 'rpc', async (method: string, params: unknown) => {
+    calls.push({ method, params });
+    if (method === 'updateCompactConfig') return layers;
+    await pending;
+    return { maxSteps: 99 };
+  });
+  const connection = new LanConnection({ address: 'http://127.0.0.1:43122', token: 'tok' });
+  t.after(connection.disconnect);
+  await connection.connect();
+  const stream = streams[0]!;
+  stream.onSynced!({ sequence: 1 });
+  const late = connection.getLimitsConfig();
+  connection.enterStandby(b);
+  assert.deepEqual(connection.getSnapshot().limits, {});
+  stream.onFrame({ type: 'models_updated', workspaceKey: b, models: {}, limits: { maxSteps: 8 } }, 2);
+  stream.onFrame({ type: 'models_updated', workspaceKey: a, models: {}, limits: { maxSteps: 3 } }, 3);
+  await connection.refreshSessions();
+  finish();
+  await assert.rejects(late, { code: 'WORKSPACE_CHANGED' });
+  assert.equal(connection.getSnapshot().activeWorkspaceName, 'B');
+  assert.equal(connection.getSnapshot().limits.maxSteps, 8);
+  assert.deepEqual(await connection.updateCompactConfig('project', layers.project), layers);
+  assert.deepEqual(calls, [
+    { method: 'getLimitsConfig', params: { workspaceKey: a } },
+    { method: 'updateCompactConfig', params: { workspaceKey: b, scope: 'project', value: layers.project } },
+  ]);
+});
+
 test('standby resync accepts a restarted server cursor and backs off repeated gaps until synced', async t => {
   const streams = captureStreams(t);
   t.mock.method(globalThis, 'fetch', async () => json({ sequence: streams.length ? 0 : 99, recentRuns: [] }));

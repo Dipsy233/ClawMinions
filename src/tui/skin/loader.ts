@@ -153,6 +153,14 @@ export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' 
   await writeFile(file, JSON.stringify({ ...current, ...patch }, null, 2) + '\n', 'utf8');
 }
 
+export interface CliSkinOptions {
+  skinArg?: string;
+  charsetOverride?: CharsetMode;
+  avatarOverride?: string;
+  noBell?: boolean;
+  layout?: UiLayout;
+}
+
 /**
  * Load user skin configuration in priority order (lowest -> highest):
  * 1. ~/.clawminions/ui.json (user global preference)
@@ -160,14 +168,9 @@ export async function saveUserPreference(patch: Pick<UserSkinConfig, 'language' 
  * 3. inlineConfig (from claw.config.json -> "ui")
  * 4. Explicit --skin <reef|pink|yellow|green|file.json> & CLI flags
  */
-export async function loadUserSkinConfig(options: {
+export async function loadUserSkinConfig(options: CliSkinOptions & {
   workspace: string;
   inlineConfig?: Record<string, unknown>;
-  skinArg?: string;
-  charsetOverride?: CharsetMode;
-  avatarOverride?: string;
-  noBell?: boolean;
-  layout?: UiLayout;
 }): Promise<UserSkinConfig> {
   const layers: Array<UserSkinConfig | undefined> = [];
 
@@ -185,6 +188,13 @@ export async function loadUserSkinConfig(options: {
     layers.push(options.inlineConfig as UserSkinConfig);
   }
 
+  layers.push(await loadCliSkinOverrides(options));
+  return mergeSkinLayers(layers);
+}
+
+/** Validate explicit flags before starting a run, without promoting user preferences to overrides. */
+export async function loadCliSkinOverrides(options: CliSkinOptions): Promise<UserSkinConfig> {
+  const layers: UserSkinConfig[] = [];
   if (options.skinArg) {
     const known = new Set([...listThemeNames(), 'vice', 'amber', 'gold', 'grove', 'emerald', 'coral', 'sea']);
     const normalized = options.skinArg.trim().toLowerCase();

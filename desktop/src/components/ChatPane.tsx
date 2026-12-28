@@ -4,7 +4,6 @@ import { Avatar } from './Avatar';
 import { Icon } from './Icons';
 import { resolveMemberVisual } from '../lib/avatars';
 import { buildRoomFeed, countRoomUnread, resolveRoomMemberId, type MessageFilter } from '../lib/chatModel';
-import { buildDraftScopeKey, setDraftPreview } from '../lib/draftPreviewStore';
 import { ChatComposer, type ComposerHandle, type Draft, type Recipient } from './ChatComposer';
 import { actorLabel, memberStatusText, uiTerm } from '../lib/format';
 import { DEMO_CREW } from '../lib/demoData';
@@ -19,24 +18,15 @@ import { useRoomHistory, type RoomHistory } from '../hooks/useRoomHistory';
 export type { ChatPaneProps, DemoFollowUp };
 
 export function ChatPane(props: ChatPaneProps) {
-  const [drafts] = useState(() => new Map<string, Draft>());
+  const [answerDrafts] = useState(() => new Map<string, Draft>());
   const [rooms] = useState(() => new Map<string, RoomHistory>());
-  // A reconnect clears the view while awaiting its snapshot; keep the draft's run namespace.
-  const lastSession = useRef({ workspace: props.workspacePath, runId: props.view.runId });
-  if (lastSession.current.workspace !== props.workspacePath || props.view.runId || !props.disconnected) {
-    lastSession.current = { workspace: props.workspacePath, runId: props.view.runId };
-  }
-  const effectiveRunId = props.view.runId || lastSession.current.runId;
-  const session = props.mode === 'demo' ? 'demo' : [props.workspacePath, effectiveRunId];
-  const key = JSON.stringify([session, props.room]);
+  const key = JSON.stringify([props.roomDrafts.scope, props.room]);
   if (!rooms.has(key)) rooms.set(key, {});
   return (
     <ChatRoom
       key={key}
       {...props}
-      effectiveRunId={effectiveRunId}
-      drafts={drafts}
-      draftKey={key}
+      answerDrafts={answerDrafts}
       saved={rooms.get(key)!}
     />
   );
@@ -44,9 +34,7 @@ export function ChatPane(props: ChatPaneProps) {
 
 function ChatRoom(
   props: ChatPaneProps & {
-    effectiveRunId?: string;
-    drafts: Map<string, Draft>;
-    draftKey: string;
+    answerDrafts: Map<string, Draft>;
     saved: RoomHistory;
   },
 ) {
@@ -55,7 +43,7 @@ function ChatRoom(
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     profiles = [], recentRuns = [], limits = {}, resources = null, pluginCommands = [], touchedFiles = [],
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
-    onStopLiveRun, effectiveRunId, seenSeq, onRead, drafts, draftKey, saved,
+    onStopLiveRun, seenSeq, onRead, roomDrafts, answerDrafts, saved,
   } = props;
 
   const routing = useMemo(
@@ -185,18 +173,6 @@ function ChatRoom(
   const toggleTrace = (traceKey: string) =>
     setExpandedTraces((prev) => ({ ...prev, [traceKey]: !prev[traceKey] }));
 
-  const syncDraftPreview = (draft: Draft) => {
-    const attCount = draft.attachments?.length ?? 0;
-    const sharedScope = buildDraftScopeKey(mode, undefined, effectiveRunId);
-    setDraftPreview(sharedScope, activeRoom, draft.text ?? '', attCount);
-    if (workspacePath) {
-      const wsScope = buildDraftScopeKey(mode, workspacePath, effectiveRunId);
-      if (wsScope !== sharedScope) {
-        setDraftPreview(wsScope, activeRoom, draft.text ?? '', attCount);
-      }
-    }
-  };
-
   const targetRoomModelName = activeMember
     ? resolveMemberActualModel(activeMember.model)
     : resolveMemberActualModel(rId ? view.members[rId]?.model : 'default');
@@ -206,17 +182,8 @@ function ChatRoom(
       {before}
       <ChatComposer
         ref={composerRef}
-        draft={drafts.get(draftKey)}
-        onDraft={(draft) => {
-          const hasAny =
-            Boolean(draft.text) ||
-            Boolean(draft.targetIds) ||
-            Boolean(draft.replyTo) ||
-            Boolean(draft.attachments && draft.attachments.length > 0);
-          if (!hasAny) drafts.delete(draftKey);
-          else drafts.set(draftKey, draft);
-          syncDraftPreview(draft);
-        }}
+        draft={roomDrafts.get(room)}
+        onDraft={(draft) => roomDrafts.save(room, draft)}
         context={{
           profiles,
           recentRuns,
@@ -278,8 +245,7 @@ function ChatRoom(
         pairFilter: group ? pairFilter : null,
         onTogglePairFilter: group ? handleTogglePairFilter : undefined,
         onJumpToEntry: (entryKey) => jumpRef.current(entryKey),
-        drafts,
-        draftKey,
+        answerDrafts,
         liveFeedEntries,
         activeMember,
         baseline,

@@ -16,7 +16,6 @@ import type {
   RuntimeResult,
   RuntimeStallReason,
   Usage,
-  WaitMode,
 } from '../types/index.js';
 import type { Actor } from './actor.js';
 import type { GrantedSpec } from './spec.js';
@@ -24,9 +23,8 @@ import type { GrantedSpec } from './spec.js';
 export type RuntimePhase = 'running' | 'waiting' | 'completed' | 'stopped';
 
 /**
- * Narrow internal coordinator contract shared by runtime domain modules
- * (`team-ops.ts`, `failure-routing.ts`, `member-controls.ts`) without
- * creating circular imports back to `index.ts`.
+ * State and operations supplied by the scheduler. Domain modules call
+ * one another directly rather than forwarding through the scheduler.
  */
 export interface RuntimeContext {
   readonly options: RuntimeOptions;
@@ -84,25 +82,12 @@ export interface RuntimeContext {
   liveActor(id: string): Actor;
   managed(actorId: string, targetId: string): Actor;
   isManaged(actorId: string, targetId: string): boolean;
-  manager(actor: Actor): string;
+  manager(member: Minion): string;
   resolveContactEndpoint(actorId: string, ref: string): string;
   view(actor: Actor): Minion;
   handleOf(id: string): string;
   formatContacts(actorId: string): string;
   filesOf(minionId: string): string[];
-  formatTouched(minionId: string): string | undefined;
-  checkWaitEdges(target: Actor, edges: string[], mode?: WaitMode): void;
-  armWaitFor(
-    actor: Actor,
-    waitActors: Actor[],
-    waitMode: WaitMode | undefined,
-    prompt?: string,
-    senderId?: string,
-    forceAwaitNext?: boolean,
-  ): void;
-  settleWaiter(waiter: Actor, fallbackDetail?: string): void;
-  emitWait(actor: Actor, pending: string[]): void;
-  notifyWaiters(targetId: string, state: 'idle' | 'failed' | 'retired'): void;
   sleep(actorId: string): { sleeping: true; wakeId: number };
   enqueue(from: string, to: string, content: string, metadata?: JsonObject, attachments?: AttachmentRef[]): Message;
   deadLetter(message: Message, reason: string): void;

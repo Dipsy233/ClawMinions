@@ -68,6 +68,39 @@ test('resuming never rewrites newline-terminated history, including earlier bad 
   assert.equal((await readEventsFromDisk(dir, 'run')).lastSeq, 2);
 });
 
+test('telemetry observers get immediate detached copies, including live-only events and queued snapshots', async t => {
+  const dir = await runDir(t);
+  const seen: string[] = [];
+  const telemetry = new FileTelemetry(dir, {}, event => {
+    seen.push(event.type);
+    event.data!.text = 'changed';
+  }, {
+    runId: 'run',
+    onPersistState(state) {
+      seen.push(String(state.status));
+      state.status = 'changed';
+      (state.usage as { totalTokens: number }).totalTokens = 1000;
+    },
+  });
+  const data = { text: 'original' };
+  telemetry.emit({ type: 'model.delta', ephemeral: true, data });
+  assert.equal(data.text, 'original');
+  telemetry.emit({ type: 'model.message', data });
+  assert.equal(data.text, 'original');
+  const usage = { totalTokens: 12 };
+  telemetry.persistState({ status: 'running', usage });
+  assert.equal(usage.totalTokens, 12);
+  const saving = telemetry.persistStateAsync({ status: 'completed', usage });
+  assert.deepEqual(seen, ['model.delta', 'model.message', 'running', 'completed']);
+  assert.equal(usage.totalTokens, 12);
+  await saving;
+  const state = JSON.parse(await files.readFile(join(dir, 'state.json'), 'utf8'));
+  const meta = JSON.parse(await files.readFile(join(dir, 'meta.json'), 'utf8'));
+  assert.deepEqual(state, { runId: 'run', status: 'completed', usage });
+  assert.equal(meta.status, 'completed');
+  assert.equal(meta.totalTokens, 12);
+});
+
 test('cold resume retains the original run creation timestamp across sync and async snapshots', async t => {
   const dir = await runDir(t);
   const path = join(dir, 'meta.json');

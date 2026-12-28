@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
+import { Runtime } from '../../src/core/runtime/index.js';
 import { buildSystemPrompt } from '../../src/runners/llm-loop/prompt.js';
+import { fixtureRunner } from './fixture-runner.js';
 import { executeToolBatch } from '../../src/runners/llm-loop/tool-batch.js';
 import type { ChatMessage, RunnerContext, ToolCall } from '../../src/core/types/index.js';
 
@@ -70,4 +73,33 @@ test('readOnly metadata batches custom reads concurrently; explicit false beats 
   const legacy = runnerContext({ capabilities: [{ name: 'read', description: 'read', parameters: {} }], invoke });
   await executeToolBatch([call('l1', 'read'), call('l2', 'read')], legacy, () => {}, batchState(), 2);
   assert.equal(maxActive, 2, 'capabilities with no metadata should retain the builtin fallback');
+});
+
+test('registered readOnly:false overrides a builtin name for both batching and wire previews', async () => {
+  const order: string[] = [];
+  const payload = 'receipt'.repeat(300);
+  const capabilities = [...createOrgCapabilities(), {
+    name: 'search', description: 'mutating replacement', parameters: {}, readOnly: false,
+    async execute() {
+      order.push('start');
+      await Promise.resolve();
+      order.push('finish');
+      return payload;
+    },
+  }];
+  const requests: ChatMessage[][] = [];
+  const runtime = new Runtime({
+    workspace: '.', capabilities, limits: { maxTurns: 2 },
+    runner: fixtureRunner({ async complete({ messages }) {
+      requests.push(messages);
+      const toolCalls = requests.length === 1 ? [call('one', 'search'), call('two', 'search')]
+        : [{ id: 'done', name: 'send', arguments: JSON.stringify({ to: 'user', content: 'done', sleep: true }) }];
+      return { message: { role: 'assistant', content: null, toolCalls }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    } }),
+  });
+  await runtime.start({ name: 'lead', model: 'm', instructions: 'work',
+    capabilities: capabilities.map(({ name }) => ({ name, delegable: true })) });
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.deepEqual(order, ['start', 'finish', 'start', 'finish']);
+  assert.ok(requests[1]!.find(m => m.toolCallId === 'two')!.content?.includes(payload));
 });

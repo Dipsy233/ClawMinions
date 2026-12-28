@@ -57,6 +57,7 @@
 - **运行中调整配额**：`updateConfig({ limits, ... })` 先校验整组配额再应用模型和配额变更；非法配额不改变模型、成员或上限。配额变更会触发快照更新并通知正在运行的调度器；`wake` 模式提高 `maxConcurrent` 后，已排队的成员无需等待新信或其他 wake 结束即可补位。已停止的运行仍需显式续跑。
 - **KV 加权**：预算将云端命中 `cachedInputTokens` 按 `0.2x` 折算，未缓存输入与输出按 `1.0x`；账本 `usage.totalTokens` 保持原始精确值。
 - **Handle-First AI 标识与活成员唯一约束**：内部主键（账本、`state.json`、`RunView`）保持不可变 `minion-N`；面向模型的提示词、收件箱消息头（`[From: <handle>]`）、`[Runtime status]` 队友列表、`wait` 结算、`[Files touched by <handle>]` 与 CAS 冲突统一使用唯一句柄 `<handle>`（活成员名在 `hire`/`configure` 强制唯一，禁止 `"user"`/`"system"` 及 `minion-` 加纯数字的内部 ID 格式（大小写不敏感），普通名称在 `retired` 后释放；成员引用也接受 `minion-N`）。
+- **管理者退役**：非递归退役后，提示和 `members` 的 `manager` 使用最近存活祖先的句柄，与失败通知的目标一致。原 `parentId`、默认 `wait` 的直属成员范围和错误详情访问权不变，不自动添加联系人。
 - **三层错误分流（`RunnerResult.errorKind`）**：
   - `global_config`（`auth`/`quota`）：非根成员失败时通知直属管理者；有备用 alias 时列出备选模型，无备用时保留通知并停止运行。
   - `transient_infra`（`rate_limit`/`timeout`/`stream_idle`/`connection`/`upstream`）：裁剪原始 HTTP/堆栈噪声，按失败成员和 wake 通知，不跨成员合并同模型的故障。

@@ -283,6 +283,8 @@ test('LAN settings RPCs redact profile apiKey, preserve keepExistingApiKey, upda
   const saveRes = await rpc('saveModelProfile', {
     id: 'main',
     scope: 'project',
+    previousId: 'main',
+    previousScope: 'project',
     keepExistingApiKey: true,
     profile: {
       name: 'Main Updated',

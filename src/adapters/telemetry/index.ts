@@ -127,7 +127,7 @@ export interface FileTelemetryOptions {
   priorUsage?: Usage;
   /** Cumulative ledger seed when appending a continuation into the same run directory. */
   seedSummary?: LedgerSummary;
-  /** Optional in-memory listener invoked immediately on each state snapshot (avoids re-reading disk in TUI/plugins). */
+  /** Receives a detached snapshot immediately, without waiting for an async disk write. */
   onPersistState?: (state: JsonObject) => void;
   /** Force synchronous appendFileSync on each emit (default false: uses non-blocking microtask-batched async appendFile). */
   syncEvents?: boolean;
@@ -425,7 +425,7 @@ export class FileTelemetry implements Telemetry {
     const entry = { ...event, ...(this.runId ? { runId: this.runId } : {}), timestamp: event.timestamp ?? new Date().toISOString() };
     this.trackInflight(event);
     if (event.ephemeral === true) {
-      this.observer?.(entry);
+      this.observer?.(structuredClone(entry));
       return;
     }
     const line = `${JSON.stringify(entry)}\n`;
@@ -503,7 +503,8 @@ export class FileTelemetry implements Telemetry {
     }
     this.ledger.promptCharacters += Number(event.data?.promptCharacters ?? 0);
     this.ledger.toolDescriptionCharacters += Number(event.data?.toolDescriptionCharacters ?? 0);
-    this.observer?.(entry);
+    // The observer may retain this event for replay. Keep it independent of producer-owned data.
+    this.observer?.(JSON.parse(line));
   }
   private get totalTokens(): number {
     return (this.priorUsage?.totalTokens ?? 0) + this.ledger.usage.totalTokens;
@@ -515,12 +516,11 @@ export class FileTelemetry implements Telemetry {
     const metaBody = `${JSON.stringify(meta)}\n`;
     atomicWriteSync(join(this.directory, 'state.json'), stateBody);
     atomicWriteSync(join(this.directory, 'meta.json'), metaBody);
-    this.onPersistState?.(stamped);
+    this.onPersistState?.(JSON.parse(stateBody));
   }
   /** Non-blocking async atomic state + meta.json flush used by Runtime/CLI so large histories never stall the event loop. */
   persistStateAsync(state: JsonObject): Promise<void> {
     const stamped = this.runId ? { ...state, runId: this.runId } : state;
-    this.onPersistState?.(stamped);
     const stateTarget = join(this.directory, 'state.json');
     const metaTarget = join(this.directory, 'meta.json');
     const stateBody = `${JSON.stringify(stamped)}\n`;
@@ -534,6 +534,7 @@ export class FileTelemetry implements Telemetry {
     };
     const next = this.asyncPersistChain.then(writeOp);
     this.asyncPersistChain = next.catch(error => { this.writeError ??= error; });
+    this.onPersistState?.(JSON.parse(stateBody));
     return next;
   }
   summary(): LedgerSummary {

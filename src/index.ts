@@ -25,6 +25,7 @@ export {
   type ConcurrencyModelAdapterOptions,
   type OpenAIAdapterOptions,
 } from './adapters/llm/index.js';
+export { defaultBaseUrl, type ModelProtocol } from './shared/model-protocol.js';
 export {
   ATTACHMENT_URI_PREFIX,
   MAX_WORKSPACE_IMAGE_BYTES,

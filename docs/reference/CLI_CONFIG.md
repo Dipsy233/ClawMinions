@@ -37,7 +37,7 @@
 
 常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path>`（可重复，工作区内图片零拷贝引用、外部图片暂存至 `.clawminions/attachments/`）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
 
-`--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限；它和 `--speed` 均不接受纯空白值。
+`--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限；它和 `--speed` 均不接受纯空白值。启动时显式指定的上限（包括 `0`）优先于配置文件，重载资源或分层保存其他字段不会丢失它。临时调整仅作用于内存。目录模式下，显式设置或清除分层上限、重置整层后改用文件值；`/budget save` 则把当前生效的完整预算（包括警戒值）写入目标文件。
 
 退出码：`0`（help/trace/watch 完成、`completed`，或待命/未启动运行的 TUI 退出）、`1`（参数/配置/启动错误）、`2`（`stopped`、`waiting`，包括中止前台运行或未回答待处理问题就退出 TUI）。退出 TUI 只中断尚在运行的轮次；保留待回答问题，不追加虚假的 `runtime.stop`。`SIGINT`/`SIGTERM` 触发合作式 `runtime.stop('Interrupted by user')`。
 
@@ -55,7 +55,7 @@
 
 1. **默认双层目录模式（未传 `--config`）**：自动加载 `<workspace>/.env`、cwd `.env` 与 `~/.clawminions/.env`（不覆盖已有环境变量），扫描 `~/.clawminions/`（`CLAWMINIONS_DIR` 可覆盖）与 `<workspace>/.clawminions/`（项目级覆盖全局）：
    - `models/*.json(c)`：模型组配置，支持顶层全局字段（`model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions`/单价）被 `models.<alias>` 继承；仅一个别名时可省 `defaultModel`。首次启动若 `models/` 为空且存在 `claw.config.local.json`，自动迁移至 `models/default.json` 与 `limits.json`。
-   - `limits.json`：共享预算与运行参数（与下表一致）。`updateLimitsConfig(patch, {persist:true, scope})` 仅合并到目标层（含 `limits` 子字段），不固化其他层或会话临时值；`scope:'project', reset:true` 删除项目文件并立即重算生效配置。
+   - `limits.json`：共享预算与运行参数（与下表一致）。`updateLimitsConfig(patch, {persist:true, scope})` 仅合并到目标层（含 `limits` 子字段），不固化其他层或会话临时值；`scope:'project', reset:true` 删除项目文件并立即重算生效配置。某层设置 `limits.maxTokens` 且同层省略 `warnTokens` 时，合并时按 80% 向下取整，不把派生值写进该层；清空上限即可一起恢复继承。文件中已有的 `warnTokens`（包括禁用提醒的 `0`）视为显式配置，需独立清空。
    - `compact.json`：自动压缩配置（见 [COMPACT.md](../design/COMPACT.md)）。
    - `settings.json`：记录 `activeModelProfile`、`promptFile` 与资源开关。项目 `enabledPlugins`/`enabledMcp`/`enabledSkills` 可逐项覆盖全局禁用，同层 `disabledPlugins`/`disabledMcp`/`disabledSkills` 优先。`switchModelProfile`、`toggleResource` 显式选择 `global` 或 `project` 只写对应层；`inherit` 仅删除项目选择或该资源的项目记录。修改全局选择不覆盖项目选择。模型文件同 ID 时项目优先；跨层保存保留源文件，删除项目文件恢复同 ID 全局文件。重命名或删除时，仅同步同层指向该文件的选择。
    - `plugins/`、`mcp/`（`mcp.json` 或 `mcp/*.json(c)`）、`skills/`（`skills/<name>/SKILL.md`）。
@@ -65,7 +65,7 @@
 
 | 配置项 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `limits.*` | `maxConcurrent: 5`，`maxDeadlockWakeups: 1`，其余 `0`（不限） | `maxMinions`/`maxTurns`/`maxTokens`/`warnTokens`/`maxDeadlockWakeups` |
+| `limits.*` | `maxConcurrent: 5`，`maxDeadlockWakeups: 1`，`maxMinions`/`maxTurns`/`maxTokens` 默认 `0`（不限） | `warnTokens` 省略时为 `maxTokens` 的 80% 向下取整，显式 `0` 禁用提醒 |
 | `maxSteps` | `0`（不限制） | 单次 wake 最大模型请求数 |
 | `maxStalledSteps` | `3`（`0` 关闭） | 连续无工具进展的步数上限（含纯文本或空响应）（注：`LlmRunner` 的 `maxConsecutiveErrorSteps` 独立默认 `max(maxStalledSteps + 1, 4)`，仅将 `maxStalledSteps` 设 `0` 不会关闭独立的错误保护） |
 | `maxOutputChars` / `commandTimeoutMs` | `16000` / `120000` | 工作区输出截断基数与 shell 默认超时（ms） |

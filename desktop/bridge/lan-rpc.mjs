@@ -5,7 +5,6 @@
  * workspaceKey / sessionKey validation, per-session artifact allowlist checks,
  * secret redaction, and safe response projection on top of the core Host RPC handler.
  */
-import { existsSync } from 'node:fs';
 import {
   getFileDiff,
   readWorkspaceFile,
@@ -48,42 +47,6 @@ const LAN_ALLOWED_METHODS = new Set([
 const FORBIDDEN_WORKSPACE_KEYS = new Set(['workspace', 'workspaces', 'runDir', 'outputPath', 'directory']);
 const RUN_ID_RE = /^[a-zA-Z0-9._-]+$/;
 
-const PRESERVED_PROFILE_TOP_KEYS = [
-  '$schema',
-  'description',
-  'meta',
-  'model',
-  'contextWindowTokens',
-  'maxTokens',
-  'thinkingLevel',
-  'thinkingField',
-  'stream',
-  'headers',
-  'requestOptions',
-  'inputCostPerMillion',
-  'cachedInputCostPerMillion',
-  'cacheWriteCostPerMillion',
-  'outputCostPerMillion',
-];
-
-const PRESERVED_PROFILE_ALIAS_KEYS = [
-  'contextWindowTokens',
-  'maxTokens',
-  'protocol',
-  'description',
-  'baseUrl',
-  'apiKeyEnv',
-  'thinkingLevel',
-  'thinkingField',
-  'stream',
-  'headers',
-  'requestOptions',
-  'inputCostPerMillion',
-  'cachedInputCostPerMillion',
-  'cacheWriteCostPerMillion',
-  'outputCostPerMillion',
-];
-
 export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = {}) {
   if (!nextProfile || typeof nextProfile !== 'object' || Array.isArray(nextProfile)) return nextProfile;
   if (!oldDoc || typeof oldDoc !== 'object' || Array.isArray(oldDoc)) return nextProfile;
@@ -95,7 +58,7 @@ export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = 
       nextProfile[key] = structuredClone(oldDoc[key]);
     }
   }
-  if (keepKey && !nextProfile.apiKey && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && oldDoc.apiKey.trim()) {
+  if (nextProfile.apiKey === undefined && !nextProfile.apiKeyEnv && typeof oldDoc.apiKey === 'string' && (keepKey || oldDoc.apiKey === '')) {
     nextProfile.apiKey = oldDoc.apiKey;
   }
 
@@ -106,14 +69,16 @@ export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = 
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
       if (!prevEntry || typeof prevEntry !== 'object' || Array.isArray(prevEntry)) continue;
       for (const key of Object.keys(prevEntry)) {
-        if (['model', 'apiKey', 'hasApiKey'].includes(key)) continue;
+        // Mobile edits model and limits directly; clearing an override restores inheritance.
+        if (['model', 'contextWindowTokens', 'maxTokens', 'apiKey', 'hasApiKey'].includes(key)) continue;
         if (key === 'apiKeyEnv' && (entry.apiKey || entry.apiKeyEnv)) continue;
         if (entry[key] === undefined && prevEntry[key] !== undefined) {
           entry[key] = structuredClone(prevEntry[key]);
         }
       }
-      if (!entry.apiKey && !entry.apiKeyEnv && typeof prevEntry.apiKey === 'string' && prevEntry.apiKey.trim()) {
-        if (keepKey || (!nextProfile.apiKey && !nextProfile.apiKeyEnv)) {
+      if (entry.apiKey === undefined && !entry.apiKeyEnv && typeof prevEntry.apiKey === 'string') {
+        // Even an empty key is an explicit override, not a request to inherit.
+        if (prevEntry.apiKey === '' || keepKey || (!nextProfile.apiKey && !nextProfile.apiKeyEnv)) {
           entry.apiKey = prevEntry.apiKey;
         }
       }
@@ -124,15 +89,11 @@ export function mergeLanSavedProfileWithExisting(nextProfile, oldDoc, options = 
 
 export function createLanRpcDispatcher({
   bridge,
-  claw,
   artifacts,
   projector,
   handleRpc,
-  getLan,
-  getLanReady,
   refreshLanRecentRuns,
   buildLanRunSnapshot,
-  readProfileDoc,
 }) {
   const resolveLanTarget = (params = {}) => {
     const rawSessionKey = typeof params.sessionKey === 'string' && params.sessionKey.trim() ? params.sessionKey.trim() : undefined;
@@ -265,22 +226,25 @@ export function createLanRpcDispatcher({
       }
       return approved;
     }
+    // Pin multi-step reads/writes even for older clients that omit the key.
+    // Only forward the fields allowed below; Host callSettings validates the registry entry.
+    if (params.workspaceKey !== undefined && (typeof params.workspaceKey !== 'string' || !params.workspaceKey.trim())) {
+      throw Object.assign(new Error('Invalid workspaceKey'), { code: 'INVALID_WORKSPACE', status: 400 });
+    }
+    const workspaceKey = params.workspaceKey ?? bridge.workspaceKey;
+    const settingsRpc = (name, fields = {}) => handleRpc({ method: name, params: { ...fields, workspaceKey } }, true);
     if (method === 'listModelProfiles') {
-      const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-      return projector.projectLanProfiles(profiles);
+      return projector.projectLanProfiles(await settingsRpc(method));
     }
     if (method === 'getModelProfileRaw') {
-      const rawPayload = await handleRpc({ method: 'getModelProfileRaw', params: { id: String(params.id ?? '') } }, true);
+      const rawPayload = await settingsRpc(method, { id: String(params.id ?? '') });
       return projector.projectLanRawProfilePayload(rawPayload);
     }
     if (method === 'switchModelProfile') {
-      const switched = await handleRpc({
-        method: 'switchModelProfile',
-        params: {
-          profileId: String(params.profileId ?? ''),
-          ...(typeof params.syncAllModels === 'boolean' ? { syncAllModels: params.syncAllModels } : {}),
-        },
-      }, true);
+      const switched = await settingsRpc(method, {
+        profileId: String(params.profileId ?? ''),
+        ...(typeof params.syncAllModels === 'boolean' ? { syncAllModels: params.syncAllModels } : {}),
+      });
       return projector.projectLanProfiles(switched ? [switched] : [])[0] ?? { ok: true };
     }
     if (method === 'saveModelProfile') {
@@ -294,38 +258,31 @@ export function createLanRpcDispatcher({
       if (isEditingExisting && nextProfile && typeof nextProfile === 'object' && !Array.isArray(nextProfile)) {
         const lookupId = String(params.previousId ?? params.id ?? '').trim();
         if (lookupId) {
-          const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-          const existing = profiles.find((p) => p.id === lookupId);
-          if (existing?.filePath && existsSync(existing.filePath)) {
-            let oldDoc = null;
-            try { oldDoc = await readProfileDoc(existing.filePath); } catch { /* ignore */ }
-            if (oldDoc && typeof oldDoc === 'object') {
-              mergeLanSavedProfileWithExisting(nextProfile, oldDoc, {
-                keepExistingApiKey: params.keepExistingApiKey === true,
-              });
-            }
-          }
+          const { raw } = await settingsRpc('getModelProfileRaw', {
+            id: lookupId,
+            ...(typeof params.previousScope === 'string' ? { scope: params.previousScope } : {}),
+          });
+          mergeLanSavedProfileWithExisting(nextProfile, raw, {
+            keepExistingApiKey: params.keepExistingApiKey === true,
+          });
         }
       }
-      const saved = await handleRpc({
-        method: 'saveModelProfile',
-        params: {
-          id: params.id,
-          scope: params.scope,
-          profile: nextProfile,
-          keepExistingApiKey: params.keepExistingApiKey === true,
-          activate: Boolean(params.activate),
-          ...(typeof params.previousId === 'string' ? { previousId: params.previousId } : {}),
-          ...(typeof params.previousScope === 'string' ? { previousScope: params.previousScope } : {}),
-        },
-      }, true);
+      const saved = await settingsRpc(method, {
+        id: params.id,
+        scope: params.scope,
+        profile: nextProfile,
+        keepExistingApiKey: params.keepExistingApiKey === true,
+        activate: Boolean(params.activate),
+        ...(typeof params.previousId === 'string' ? { previousId: params.previousId } : {}),
+        ...(typeof params.previousScope === 'string' ? { previousScope: params.previousScope } : {}),
+      });
       return {
         id: saved?.id,
         profiles: projector.projectLanProfiles(saved?.profiles ?? []),
       };
     }
     if (method === 'deleteModelProfile') {
-      const deleted = await handleRpc({ method: 'deleteModelProfile', params: { id: String(params.id ?? '') } }, true);
+      const deleted = await settingsRpc(method, { id: String(params.id ?? '') });
       return { ok: Boolean(deleted?.ok), profiles: projector.projectLanProfiles(deleted?.profiles ?? []) };
     }
     if (method === 'fetchRemoteModels') {
@@ -336,17 +293,11 @@ export function createLanRpcDispatcher({
         ...(typeof params.apiKeyEnv === 'string' && params.apiKeyEnv.trim() ? { apiKeyEnv: params.apiKeyEnv.trim() } : {}),
       };
       if (!fetchParams.apiKey && !fetchParams.apiKeyEnv && typeof params.profileId === 'string' && params.profileId.trim()) {
-        const profiles = bridge.listModelProfiles ? bridge.listModelProfiles() : [];
-        const existing = profiles.find((p) => p.id === params.profileId.trim());
-        if (existing?.filePath && existsSync(existing.filePath)) {
-          try {
-            const oldDoc = await readProfileDoc(existing.filePath);
-            if (typeof oldDoc?.apiKey === 'string' && oldDoc.apiKey.trim()) {
-              fetchParams.apiKey = oldDoc.apiKey.trim();
-            } else if (typeof oldDoc?.apiKeyEnv === 'string' && oldDoc.apiKeyEnv.trim()) {
-              fetchParams.apiKeyEnv = oldDoc.apiKeyEnv.trim();
-            }
-          } catch { /* ignore unreadable profile */ }
+        const { raw } = await settingsRpc('getModelProfileRaw', { id: params.profileId.trim() });
+        if (typeof raw.apiKey === 'string' && raw.apiKey.trim()) {
+          fetchParams.apiKey = raw.apiKey.trim();
+        } else if (typeof raw.apiKeyEnv === 'string' && raw.apiKeyEnv.trim()) {
+          fetchParams.apiKeyEnv = raw.apiKeyEnv.trim();
         }
       }
       const fetched = await handleRpc({ method: 'fetchRemoteModels', params: fetchParams }, true);
@@ -355,53 +306,32 @@ export function createLanRpcDispatcher({
         endpointUsed: typeof fetched?.endpointUsed === 'string' ? projector.redact(fetched.endpointUsed) : '',
       };
     }
-    if (method === 'getLimitsConfig') {
-      return await handleRpc({ method: 'getLimitsConfig', params: {} }, true);
-    }
+    if (method === 'getLimitsConfig') return settingsRpc(method);
     if (method === 'updateLimitsConfig') {
-      const updated = await handleRpc({
-        method: 'updateLimitsConfig',
-        params: { patch: params.patch ?? {}, persist: Boolean(params.persist) },
-      }, true);
-      const lanReady = getLanReady();
-      if (lanReady && updated && typeof updated === 'object') {
-        lanReady.payload.limits = updated;
-        getLan()?.publish({ type: 'models_updated', models: lanReady.payload.models, limits: updated });
+      // Worker already emits a workspace-scoped models_updated for this change.
+      return settingsRpc(method, { patch: params.patch ?? {}, persist: Boolean(params.persist) });
+    }
+    if (method === 'getCompactConfig' || method === 'updateCompactConfig') {
+      if (method === 'updateCompactConfig') {
+        await settingsRpc(method, { scope: params.scope, value: params.value });
       }
-      return updated;
+      return projector.projectLanCompactSettings(await settingsRpc('getCompactConfig'));
     }
-    if (method === 'getCompactConfig') {
-      const cfg = await handleRpc({ method: 'getCompactConfig', params: {} }, true);
-      return projector.projectLanCompactSettings(cfg);
-    }
-    if (method === 'updateCompactConfig') {
-      await handleRpc({ method: 'updateCompactConfig', params: { scope: params.scope, value: params.value } }, true);
-      const cfg = await handleRpc({ method: 'getCompactConfig', params: {} }, true);
-      return projector.projectLanCompactSettings(cfg);
-    }
-    if (method === 'getResourceStatus') {
-      const res = await handleRpc({ method: 'getResourceStatus', params: {} }, true);
-      return projector.projectLanResources(res);
+    if (method === 'getResourceStatus' || method === 'reloadResources') {
+      return projector.projectLanResources(await settingsRpc(method));
     }
     if (method === 'toggleResource') {
-      const toggled = await handleRpc({
-        method: 'toggleResource',
-        params: {
-          kind: params.kind,
-          id: String(params.id ?? ''),
-          ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
-        },
-      }, true);
+      const toggled = await settingsRpc(method, {
+        kind: params.kind,
+        id: String(params.id ?? ''),
+        ...(typeof params.enabled === 'boolean' ? { enabled: params.enabled } : {}),
+      });
       return {
         id: toggled?.id,
         kind: toggled?.kind,
         enabled: Boolean(toggled?.enabled),
         resources: projector.projectLanResources(toggled?.resources),
       };
-    }
-    if (method === 'reloadResources') {
-      const res = await handleRpc({ method: 'reloadResources', params: {} }, true);
-      return projector.projectLanResources(res);
     }
     if (method === 'checkForUpdates') {
       return await handleRpc({

@@ -1120,9 +1120,10 @@ test('scaffolded limits default to 0 (unlimited), FileTelemetry persistStateAsyn
     maxConcurrent: 5,
     maxTurns: 0,
     maxTokens: 0,
-    warnTokens: 0,
     maxDeadlockWakeups: 1,
   });
+  // A fresh file must not pin an explicit zero that disables automatic warnings when a cap is added.
+  assert.equal(rootBarrel.mergeLimitsConfigs([scaffoldedLimits]).limits?.warnTokens, 0);
   assert.equal(scaffoldedLimits.maxSteps, 0);
   assert.equal(scaffoldedLimits.maxOutputChars, 16_000);
   assert.equal(scaffoldedLimits.commandTimeoutMs, 120_000);

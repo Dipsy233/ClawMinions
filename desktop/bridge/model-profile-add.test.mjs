@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { build } from '../tests/helpers/bundle.mjs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
@@ -20,6 +19,8 @@ new Function('require', 'module', 'exports', compiled.outputFiles[0].text)(creat
 const { ProfileListView } = bundle.exports;
 
 const props = {
+  scope: 'global',
+  onChangeScope: () => {},
   globalModelsDir: '~/.clawminions/models',
   projectModelsDir: '',
   tauriAvailable: true,
@@ -44,24 +45,35 @@ const profile = {
   active: false,
 };
 
-function render(profiles) {
-  return renderToStaticMarkup(React.createElement(ProfileListView, { ...props, profiles }));
+function render(profiles, options = {}) {
+  return renderToStaticMarkup(React.createElement(ProfileListView, { ...props, profiles, ...options }));
 }
 
-test('saved profile list places add action in the first directory row', () => {
+function addButtons(html) {
+  return html.match(/<button\b[^>]*>[^<]*添加配置[^<]*<\/button>/g) ?? [];
+}
+
+test('saved profiles offer one enabled add action before the first entry', () => {
   const html = render([profile]);
-  assert.match(html, /class="dir-banner-head"><div class="dir-item">.*?\+ 添加配置/s);
-  assert.match(html, /class="dir-banner-head"[^]*?\+ 添加配置[^]*?class="profile-grid"/);
-  assert.match(html, /Primary/);
+  const buttons = addButtons(html);
+  assert.equal(buttons.length, 1);
+  assert.doesNotMatch(buttons[0], /\bdisabled\b/);
+  assert.ok(html.indexOf(buttons[0]) < html.indexOf(profile.name));
 });
 
-test('empty list keeps its first-configuration action', () => {
-  const html = render([]);
-  assert.match(html, /立即添加配置/);
-  assert.doesNotMatch(html, /dir-banner-head"><div class="dir-item">.*?\+ 添加配置/s);
+test('the first-configuration action appears only after the initial load', () => {
+  const loading = render([], { loading: true });
+  assert.match(loading, /role="status"/);
+  assert.equal(addButtons(loading).length, 0);
+  const buttons = addButtons(render([]));
+  assert.equal(buttons.length, 1);
+  assert.doesNotMatch(buttons[0], /\bdisabled\b/);
 });
 
-test('DESKTOP reference documents add action availability', async () => {
-  const doc = await readFile('docs/reference/DESKTOP.md', 'utf8');
-  assert.match(doc, /`ProfileListView` 在已有配置和空列表状态都提供添加入口/);
+test('busy state prevents duplicate creation with or without saved profiles', () => {
+  for (const profiles of [[], [profile]]) {
+    const buttons = addButtons(render(profiles, { busy: true }));
+    assert.equal(buttons.length, 1);
+    assert.match(buttons[0], /\bdisabled\b/);
+  }
 });

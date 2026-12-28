@@ -292,11 +292,7 @@ export function parseBudgetCommandArg(arg: string): { patch?: LimitsConfig; pers
       const mult = km[2] === 'm' ? 1_000_000 : km[2] === 'k' ? 1_000 : 1;
       const val = Math.round(base * mult);
       if (!Number.isSafeInteger(val) || val < 0) return { error: `无效 Token 上限：${tok}` };
-      patch.limits = {
-        ...patch.limits,
-        maxTokens: val,
-        warnTokens: val > 0 ? Math.floor(val * 0.8) : 0,
-      };
+      patch.limits = { ...patch.limits, maxTokens: val };
       continue;
     }
     return { error: `未知预算参数：${tok}（支持如 0 / 500k / concurrent:4 / minions:8 / snapshot:git-shadow / save）` };

@@ -296,7 +296,6 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     paint,
     dispatchUserPrompt,
     openOverlay,
-    resetTranscript: () => { lastSeq = -1; prevBlock = true; store.reset(); },
     invalidateWorkspaceFiles: () => { filesScannedAt = 0; },
     refreshWorkspaceFiles,
     refreshRecentRuns,
@@ -436,7 +435,11 @@ export async function runInlineApp(options: InlineAppOptions): Promise<void> {
     }, () => paint());
     const unsub = store.subscribe(() => paint());
     paint();
-    void source.start(store.apply, store.hydrate);
+    void source.start(store.apply, store.hydrate, () => {
+      lastSeq = -1;
+      prevBlock = true;
+      store.reset();
+    });
 
     if (source.checkForUpdates && shouldAutoCheckUpdates()) {
       void source.checkForUpdates().then(res => {

@@ -1,5 +1,5 @@
 import { phrase, type ConvItem, type RunView } from './view-model.js';
-import { applyMemberState, ensureMember, parseAttachments, parseCapabilityGrants, strList, waitProgress } from './reduce.js';
+import { applyBudgetTotal, applyMemberState, ensureMember, parseAttachments, parseCapabilityGrants, strList, waitProgress } from './reduce.js';
 import { appendItem, CONVERSATION_WINDOW } from './reduce-context.js';
 import { updateThroughputClock } from './throughput.js';
 
@@ -34,7 +34,7 @@ export function hydrateFromState(v: RunView, state: unknown): void {
   }
 
   if (isObj(state.budget)) {
-    if (typeof state.budget.budgetTokens === 'number') v.budget.used = state.budget.budgetTokens;
+    applyBudgetTotal(v, state.budget.budgetTokens);
     if (typeof state.budget.tokenWarned === 'boolean') v.budget.warned = state.budget.tokenWarned;
     if (typeof state.budget.tokensExhausted === 'boolean') v.budget.exhausted = state.budget.tokensExhausted;
   }

@@ -1,4 +1,4 @@
-import type { AcceptanceGate, Message, Minion, RuntimeLimits, Usage, WaitMode } from '../types/index.js';
+import type { AcceptanceGate, Message, Minion, Usage, WaitMode } from '../types/index.js';
 
 export const ORG_CAP_NAMES = new Set([
   'members', 'hire', 'configure', 'retire', 'send', 'wait', 'sleep',
@@ -49,10 +49,6 @@ export type Actor = {
 };
 
 export const zeroUsage = (): Usage => ({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
-
-export const DEFAULT_RUNTIME_LIMITS: Omit<Required<RuntimeLimits>, 'warnTokens'> = {
-  maxMinions: 0, maxConcurrent: 5, maxTurns: 0, maxTokens: 0, maxDeadlockWakeups: 1,
-};
 
 /** Statuses that still count as active work when a waiter checks whether its targets settled. */
 export const ACTIVE_WAIT_STATUSES = new Set(['running', 'queued', 'waiting']);

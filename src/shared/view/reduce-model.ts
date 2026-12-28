@@ -64,7 +64,8 @@ function applyUsage(v: RunView, m: Member, u: RawUsage, prices: Prices, alias: s
     v.pricing.unpricedUsageCount++;
     v.pricing.unpricedCacheCount++;
   }
-  v.budget.used += Math.max(0, u.totalTokens - cached) + Math.ceil(cached * 0.2);
+  // Only old logs and mocks lack budget.tokens; the runtime already counted this request.
+  if (!v.budget.reported) v.budget.used += Math.max(0, u.totalTokens - cached) + Math.ceil(cached * 0.2);
 }
 
 export function handleModelQueued(ctx: ReduceContext): void {

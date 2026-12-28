@@ -3,7 +3,7 @@
  *
  * Content-addressed layout (100% compatible with `src/adapters/attachments/index.ts`):
  * - Staged external/pasted/uploaded images: `<workspace>/.clawminions/attachments/<sha2>/<sha256>.<ext>` (0o600)
- * - In-workspace images: zero-copy relative POSIX path (`kind: 'workspace'`)
+ * - In-workspace images with matching extensions: zero-copy relative POSIX path (`kind: 'workspace'`)
  * - Pure JS magic-byte validation & dimension parsing for PNG, JPEG, GIF, and WebP.
  */
 import { createHash } from 'node:crypto';
@@ -367,12 +367,18 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
   const parts = isInsideWorkspace ? rel.split(sep) : [];
   const isReserved = isInsideWorkspace && parts.some((p) => p.startsWith('.') || RESERVED_PART_RE.test(p));
 
-  if (isInsideWorkspace && !isReserved) {
-    const relPosix = parts.join('/');
-    const loaded = await readImageFileChecked(actualPath, relPosix, maxBytes);
-    if (!loaded) {
-      throw Object.assign(new Error(`Unsupported or invalid image: ${relPosix}`), { code: 'INVALID_IMAGE', status: 415 });
-    }
+  const relPosix = isInsideWorkspace && !isReserved ? parts.join('/') : undefined;
+  if (relPosix && !isSafeRelativeWorkspacePath(relPosix)) {
+    throw Object.assign(new Error(`Invalid workspace attachment path: ${relPosix}`), { code: 'INVALID_ATTACHMENTS', status: 400 });
+  }
+  const displayPath = relPosix ?? trimmed;
+  const loaded = await readImageFileChecked(actualPath, displayPath, maxBytes);
+  if (!loaded) {
+    throw Object.assign(new Error(`Unsupported or invalid image: ${displayPath}`), { code: 'INVALID_IMAGE', status: 415 });
+  }
+
+  // Workspace refs infer MIME from the path; otherwise stage under the detected format.
+  if (relPosix && imageMimeFromPath(relPosix) === loaded.header.mime) {
     const sha256 = createHash('sha256').update(loaded.bytes).digest('hex');
     const caption = typeof options.caption === 'string' && options.caption.trim() ? options.caption.trim().slice(0, 512) : '';
     return {
@@ -389,10 +395,6 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
     };
   }
 
-  const loaded = await readImageFileChecked(actualPath, trimmed, maxBytes);
-  if (!loaded) {
-    throw Object.assign(new Error(`Unsupported or invalid image: ${trimmed}`), { code: 'INVALID_IMAGE', status: 415 });
-  }
   return stageWorkspaceAttachmentBytes(workspace, loaded.bytes, {
     name: options.name || basename(actualPath),
     caption: options.caption,
@@ -400,15 +402,22 @@ export async function stageWorkspaceAttachmentPath(workspace, inputPath, options
   });
 }
 
-function isSafeRelativeWorkspaceImagePath(raw) {
+function isSafeRelativeWorkspacePath(raw) {
   if (typeof raw !== 'string' || !raw || raw.length > 1024 || /[\x00-\x1f]/.test(raw)) return false;
   if (isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) return false;
   const normalized = raw.replaceAll('\\', '/').trim();
   const parts = normalized.split('/');
   if (parts.some((p) => !p || p === '.' || p === '..' || p.startsWith('.') || RESERVED_PART_RE.test(p))) return false;
-  if (PRIVATE_FILE_RE.test(normalized)) return false;
-  const ext = extname(normalized).toLowerCase().replace(/^\./, '');
-  return Boolean(SUPPORTED_EXT_TO_MIME[ext]);
+  return !PRIVATE_FILE_RE.test(normalized);
+}
+
+function imageMimeFromPath(filePath) {
+  const ext = extname(filePath).slice(1).toLowerCase();
+  return Object.hasOwn(SUPPORTED_EXT_TO_MIME, ext) ? SUPPORTED_EXT_TO_MIME[ext] : undefined;
+}
+
+function safeWorkspaceImageMime(raw) {
+  return isSafeRelativeWorkspacePath(raw) ? imageMimeFromPath(raw) : undefined;
 }
 
 /**
@@ -440,7 +449,7 @@ export async function readWorkspaceAttachmentBytes(workspace, idOrUri, options =
   }
 
   if (isAttachmentUri(trimmed)) return undefined;
-  if (!isSafeRelativeWorkspaceImagePath(trimmed)) return undefined;
+  if (!safeWorkspaceImageMime(trimmed)) return undefined;
 
   const rootReal = await realpath(workspace).catch(() => '');
   if (!rootReal) return undefined;
@@ -484,7 +493,7 @@ export async function resolveWorkspaceAttachmentFileInfo(workspace, idOrUri) {
       filePath: stagedFile,
     };
   }
-  if (isAttachmentUri(trimmed) || !isSafeRelativeWorkspaceImagePath(trimmed)) return undefined;
+  if (isAttachmentUri(trimmed) || !safeWorkspaceImageMime(trimmed)) return undefined;
   const rootReal = await realpath(workspace).catch(() => '');
   if (!rootReal) return undefined;
   const fullPath = await realpath(resolve(rootReal, trimmed)).catch(() => '');
@@ -494,8 +503,7 @@ export async function resolveWorkspaceAttachmentFileInfo(workspace, idOrUri) {
   if (rel.split(sep).some((p) => p.startsWith('.') || RESERVED_PART_RE.test(p))) return undefined;
   const info = await stat(fullPath).catch(() => null);
   if (!info?.isFile()) return undefined;
-  const ext = extname(fullPath).toLowerCase().replace(/^\./, '');
-  const mime = SUPPORTED_EXT_TO_MIME[ext];
+  const mime = imageMimeFromPath(fullPath);
   if (!mime) return undefined;
   return {
     id: basename(fullPath),
@@ -567,16 +575,15 @@ export function sanitizeAttachmentRefs(rawList, options = {}) {
       continue;
     }
 
-    if (!isSafeRelativeWorkspaceImagePath(rawUri)) {
+    const mime = safeWorkspaceImageMime(rawUri);
+    if (!mime) {
       throw Object.assign(new Error(`Invalid workspace attachment path: ${rawUri}`), { code: 'INVALID_ATTACHMENTS', status: 400 });
     }
     const cleanRel = rawUri.replaceAll('\\', '/');
-    const ext = extname(cleanRel).toLowerCase().replace(/^\./, '');
-    const mime = SUPPORTED_EXT_TO_MIME[ext];
     const sha256 = typeof item.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(item.sha256.trim())
       ? item.sha256.trim().toLowerCase()
       : '';
-    const id = rawId && !/^data:/i.test(rawId) ? rawId : (sha256 ? `${sha256}.${MIME_TO_CANONICAL_EXT[mime] ?? ext}` : cleanRel);
+    const id = rawId && !/^data:/i.test(rawId) ? rawId : (sha256 ? `${sha256}.${MIME_TO_CANONICAL_EXT[mime]}` : cleanRel);
     const bytes = typeof item.bytes === 'number' && Number.isFinite(item.bytes) && item.bytes >= 0 ? Math.floor(item.bytes) : 0;
     const width = typeof item.width === 'number' && Number.isFinite(item.width) && item.width > 0 ? Math.floor(item.width) : undefined;
     const height = typeof item.height === 'number' && Number.isFinite(item.height) && item.height > 0 ? Math.floor(item.height) : undefined;

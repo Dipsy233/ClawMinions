@@ -71,7 +71,7 @@ jobs:
       - run: npm run check
       - run: npm run build
       - run: npm --prefix desktop run build
-      - run: node --test desktop/bridge/*.test.mjs
+      - run: npm test -- desktop/bridge
       - run: npm run demo
 
   build-windows:

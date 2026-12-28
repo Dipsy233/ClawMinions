@@ -336,8 +336,13 @@ test('multi-session switching keeps background sessions running and hydrates his
         assert.ok(replayCountA > 0, 'Live session buffer preserves background events for instant re-attach');
         const runsRoot = join(dir, '.clawminions', 'runs');
         dirsBeforeLazySwitch = (await readdir(runsRoot)).length;
+        const focusedAtSnapshot: string[] = [];
+        const offState = bridge.onState(() => focusedAtSnapshot.push(bridge.runDir));
+        focusedAtSnapshot.length = 0; // ignore initial subscription snapshot
         await bridge.switchSessionToRun!(runDirA);
         await bridge.switchSessionToRun!(runDirB);
+        offState();
+        assert.deepEqual(focusedAtSnapshot, [runDirA, runDirB]);
         dirsAfterLazySwitch = (await readdir(runsRoot)).length;
         assert.equal(dirsAfterLazySwitch, dirsBeforeLazySwitch, 'Switching sessions must not create duplicate run folders');
 

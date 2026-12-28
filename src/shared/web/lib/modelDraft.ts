@@ -1,9 +1,14 @@
 interface SelectOption { value: string; label: string; hint?: string; badge?: string }
 import type {
   ModelAliasEntry,
-  ModelProtocol,
   RawModelProfileDocument,
 } from './modelTypes';
+import { defaultBaseUrl, normalizeModelProtocol } from '../../model-protocol.js';
+import {
+  readAliasFields, readEndpoint, slugifyId, writeAliasFields, writeEndpoint,
+  type AliasFields, type EndpointDraft,
+} from './modelProfileFields';
+export { changeProtocol, defaultBaseUrl, parseOptionalInt, slugifyId } from './modelProfileFields';
 
 /**
  * Model profile editor: protocol catalog, option tables, draft shapes and the
@@ -12,7 +17,6 @@ import type {
  * No React here — everything in this module is plain data or pure functions,
  * so the form logic can be unit-tested without rendering.
  */
-
 
 export const PROTOCOL_OPTIONS: ReadonlyArray<SelectOption> = [
   { value: 'openai-chat', label: 'OpenAI Chat', hint: '/v1/chat/completions · 兼容最广', badge: 'chat' },
@@ -88,15 +92,8 @@ export const FALLBACK_MODELS_BY_PROTOCOL: Record<string, ReadonlyArray<SelectOpt
   ],
 };
 
-
-export function defaultBaseUrl(protocol: string): string {
-  if (protocol === 'anthropic-messages') return 'https://api.anthropic.com/v1';
-  if (protocol === 'google-gemini') return 'https://generativelanguage.googleapis.com/v1beta';
-  return 'https://api.openai.com/v1';
-}
-
 export function protocolBadgeLabel(protocol?: string): string {
-  switch (protocol) {
+  switch (normalizeModelProtocol(protocol)) {
     case 'openai-responses':
       return 'Responses';
     case 'anthropic-messages':
@@ -108,29 +105,11 @@ export function protocolBadgeLabel(protocol?: string): string {
   }
 }
 
-export function slugifyId(name: string): string {
-  return name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9._\-\u4e00-\u9fff]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-}
-
 export function formatCompactK(n?: number): string {
   if (!n || n <= 0) return '';
   if (n >= 1_000_000) return `${Number((n / 1_000_000).toPrecision(3))}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}K`;
   return String(n);
-}
-
-export function parseOptionalInt(raw: string): number | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  const n = Number(trimmed);
-  if (!Number.isSafeInteger(n) || n < 1) {
-    throw new Error(`"${raw}" 必须是大于 0 的整数`);
-  }
-  return n;
 }
 
 export function parseOptionalFloat(raw: string): number | undefined {
@@ -169,16 +148,12 @@ export function parseOptionalStringMap(raw: string, label: string): Record<strin
   return Object.keys(out).length ? out : undefined;
 }
 
-
-export interface AliasDraft {
+export interface AliasDraft extends AliasFields {
   preservedFields?: Record<string, unknown>;
   uid: string;
   alias: string;
-  model: string;
   description: string;
   thinkingLevel: string;
-  contextWindowTokens: string;
-  maxTokens: string;
   // Advanced per-alias overrides
   showAdvanced: boolean;
   protocol: string;
@@ -196,7 +171,7 @@ export interface AliasDraft {
   requestOptionsJson: string;
 }
 
-export interface ProfileFormDraft {
+export interface ProfileFormDraft extends EndpointDraft {
   preservedFields?: Record<string, unknown>;
   mode: 'create' | 'edit';
   previousId?: string;
@@ -206,8 +181,6 @@ export interface ProfileFormDraft {
   name: string;
   description: string;
   scope: 'global' | 'project';
-  protocol: ModelProtocol;
-  baseUrl: string;
   keyMode: 'key' | 'env';
   apiKey: string;
   apiKeyEnv: string;
@@ -272,7 +245,7 @@ export function makeBlankForm(): ProfileFormDraft {
     description: '',
     scope: 'global',
     protocol: 'openai-chat',
-    baseUrl: 'https://api.openai.com/v1',
+    baseUrl: defaultBaseUrl('openai-chat'),
     keyMode: 'key',
     apiKey: '',
     apiKeyEnv: '',
@@ -296,19 +269,10 @@ export function rawToFormDraft(
   raw: RawModelProfileDocument,
   asCopy = false,
 ): ProfileFormDraft {
-  const protocol = (raw.protocol as ModelProtocol | undefined) || 'openai-chat';
-  const hasTopEnv = Boolean(raw.apiKeyEnv && !raw.apiKey);
-  const topModel = typeof raw.model === 'string' ? raw.model : '';
-  const topThinking = typeof raw.thinkingLevel === 'string' ? raw.thinkingLevel : '';
-  const topCtx = raw.contextWindowTokens !== undefined ? String(raw.contextWindowTokens) : '';
-  const topMax = raw.maxTokens !== undefined ? String(raw.maxTokens) : '';
-
   const aliases: AliasDraft[] = Object.entries(raw.models ?? {}).map(([alias, cfg]) => {
-    const keyMode: AliasDraft['keyMode'] = cfg.apiKey
-      ? 'key'
-      : cfg.apiKeyEnv
-        ? 'env'
-        : 'inherit';
+    const keyMode: AliasDraft['keyMode'] = cfg.apiKeyEnv && !cfg.apiKey
+      ? 'env'
+      : cfg.apiKey !== undefined ? 'key' : 'inherit';
     const hasAdv = Boolean(
       cfg.protocol ||
         cfg.baseUrl ||
@@ -323,13 +287,11 @@ export function rawToFormDraft(
     return makeEmptyAlias({
       preservedFields: structuredClone(cfg) as Record<string, unknown>,
       alias,
-      model: cfg.model ?? topModel,
+      ...readAliasFields(cfg, raw),
       description: cfg.description ?? '',
-      thinkingLevel: cfg.thinkingLevel ?? topThinking,
-      contextWindowTokens: cfg.contextWindowTokens !== undefined ? String(cfg.contextWindowTokens) : topCtx,
-      maxTokens: cfg.maxTokens !== undefined ? String(cfg.maxTokens) : topMax,
+      thinkingLevel: cfg.thinkingLevel ?? raw.thinkingLevel ?? '',
       showAdvanced: hasAdv,
-      protocol: cfg.protocol ?? '',
+      protocol: cfg.protocol ? normalizeModelProtocol(cfg.protocol) : '',
       baseUrl: cfg.baseUrl ?? '',
       keyMode,
       apiKey: cfg.apiKey ?? '',
@@ -349,16 +311,6 @@ export function rawToFormDraft(
     aliases.push(makeEmptyAlias({ alias: raw.defaultModel || 'default' }));
   }
 
-  // Infer top-level protocol/baseUrl/key if all stored inside first alias
-  const firstEntry = Object.values(raw.models ?? {})[0];
-  const resolvedProtocol = (raw.protocol || firstEntry?.protocol || 'openai-chat') as ModelProtocol;
-  const resolvedBaseUrl = raw.baseUrl || firstEntry?.baseUrl || defaultBaseUrl(resolvedProtocol);
-  const resolvedKeyMode = hasTopEnv
-    ? 'env'
-    : !raw.apiKey && firstEntry?.apiKeyEnv && !firstEntry?.apiKey
-      ? 'env'
-      : 'key';
-
   return {
     preservedFields: structuredClone(raw) as unknown as Record<string, unknown>,
     mode: asCopy ? 'create' : 'edit',
@@ -369,9 +321,8 @@ export function rawToFormDraft(
     name: asCopy ? `${raw.name || id} (副本)` : raw.name || id,
     description: raw.description ?? '',
     scope: source,
-    protocol: resolvedProtocol,
-    baseUrl: resolvedBaseUrl,
-    keyMode: resolvedKeyMode,
+    ...readEndpoint(raw),
+    keyMode: raw.apiKeyEnv && !raw.apiKey ? 'env' : 'key',
     apiKey: raw.apiKey ?? '',
     apiKeyEnv: raw.apiKeyEnv ?? '',
     defaultModel: raw.defaultModel || aliases[0]!.alias,
@@ -400,13 +351,7 @@ export function formDraftToPayload(draft: ProfileFormDraft): { id: string; paylo
   const id = (draft.id.trim() || slugifyId(draft.name)).trim();
   if (!id) throw new Error('请填写配置名称或配置 ID');
   const name = draft.name.trim() || id;
-  if (!draft.baseUrl.trim()) throw new Error('请填写接口地址 (Base URL)');
-  try {
-    const u = new URL(draft.baseUrl.trim());
-    if (!['http:', 'https:'].includes(u.protocol)) throw new Error('protocol');
-  } catch {
-    throw new Error('接口地址必须是合法的 http:// 或 https:// URL');
-  }
+  const endpoint = writeEndpoint(draft);
   if (draft.aliases.length === 0) throw new Error('请至少添加一个模型别名');
 
   const models: Record<string, ModelAliasEntry> = {};
@@ -414,24 +359,26 @@ export function formDraftToPayload(draft: ProfileFormDraft): { id: string; paylo
     const alias = row.alias.trim();
     if (!alias) throw new Error('存在空的模型别名，请填写或删除该行');
     if (models[alias]) throw new Error(`模型别名 "${alias}" 重复，请修改`);
-    const modelId = row.model.trim();
-    if (!modelId) throw new Error(`别名 "${alias}" 尚未选择模型`);
 
-    const entry: ModelAliasEntry = { ...row.preservedFields, model: modelId };
-    for (const key of ['description', 'thinkingLevel', 'contextWindowTokens', 'maxTokens', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'thinkingField', 'stream', 'headers', 'requestOptions', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion', 'hasApiKey']) {
+    const entry: ModelAliasEntry = { ...row.preservedFields };
+    for (const key of ['model', 'description', 'thinkingLevel', 'contextWindowTokens', 'maxTokens', 'protocol', 'baseUrl', 'apiKey', 'apiKeyEnv', 'thinkingField', 'stream', 'headers', 'requestOptions', 'inputCostPerMillion', 'cachedInputCostPerMillion', 'cacheWriteCostPerMillion', 'outputCostPerMillion', 'hasApiKey']) {
       delete (entry as Record<string, unknown>)[key];
     }
+    Object.assign(entry, writeAliasFields(row));
     if (row.description.trim()) entry.description = row.description.trim();
-    if (row.thinkingLevel.trim()) entry.thinkingLevel = row.thinkingLevel.trim();
-    const ctx = parseOptionalInt(row.contextWindowTokens);
-    if (ctx !== undefined) entry.contextWindowTokens = ctx;
-    const maxTok = parseOptionalInt(row.maxTokens);
-    if (maxTok !== undefined) entry.maxTokens = maxTok;
+    const thinking = row.thinkingLevel.trim();
+    if (thinking && (row.preservedFields?.thinkingLevel !== undefined || thinking !== draft.preservedFields?.thinkingLevel)) {
+      entry.thinkingLevel = thinking;
+    }
 
     // Optional per-alias advanced overrides
-    if (row.protocol.trim()) entry.protocol = row.protocol.trim();
+    if (row.protocol.trim()) {
+      const original = row.preservedFields?.protocol;
+      entry.protocol = typeof original === 'string' && normalizeModelProtocol(original) === row.protocol ? original : row.protocol.trim();
+    }
     if (row.baseUrl.trim()) entry.baseUrl = row.baseUrl.trim();
-    if (row.keyMode === 'key' && row.apiKey.trim()) entry.apiKey = row.apiKey.trim();
+    // An explicit empty key disables credential inheritance for this alias.
+    if (row.keyMode === 'key') entry.apiKey = row.apiKey.trim();
     if (row.keyMode === 'env' && row.apiKeyEnv.trim()) entry.apiKeyEnv = row.apiKeyEnv.trim();
     if (row.thinkingField.trim()) entry.thinkingField = row.thinkingField.trim();
     if (row.stream === 'true') entry.stream = true;
@@ -461,9 +408,8 @@ export function formDraftToPayload(draft: ProfileFormDraft): { id: string; paylo
     ...preserved,
     name,
     ...(draft.description.trim() ? { description: draft.description.trim() } : {}),
-    protocol: draft.protocol,
-    baseUrl: draft.baseUrl.trim(),
-    ...(draft.keyMode === 'key' && draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+    ...endpoint,
+    ...(draft.keyMode === 'key' && (draft.apiKey.trim() || draft.preservedFields?.apiKey === '') ? { apiKey: draft.apiKey.trim() } : {}),
     ...(draft.keyMode === 'env' && draft.apiKeyEnv.trim() ? { apiKeyEnv: draft.apiKeyEnv.trim() } : {}),
     ...(draft.stream === 'true' ? { stream: true } : draft.stream === 'false' ? { stream: false } : {}),
     ...(draft.thinkingField.trim() ? { thinkingField: draft.thinkingField.trim() } : {}),

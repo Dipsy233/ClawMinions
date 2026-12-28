@@ -7,6 +7,7 @@ import {
   inspectImageHeader,
   stageWorkspaceAttachmentPath,
   readWorkspaceAttachmentBytes,
+  resolveWorkspaceAttachmentFileInfo,
   sanitizeAttachmentRefs,
 } from './attachments.mjs';
 import { createDesktopMediaServer } from './desktop-media.mjs';
@@ -45,6 +46,47 @@ test('inspectImageHeader parses PNG and GIF dimensions and rejects non-image pay
   });
 
   assert.equal(inspectImageHeader(Buffer.from('not an image at all')), undefined);
+});
+
+test('workspace PNGs survive staging, sanitization and preview even without a matching extension', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-att-format-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  for (const name of ['snapshot', 'snapshot.bin', 'snapshot.jpg', 'snapshot.PNG']) {
+    await writeFile(join(workspace, name), TINY_PNG);
+    const staged = await stageWorkspaceAttachmentPath(workspace, name, { caption: 'preview' });
+    const [ref] = sanitizeAttachmentRefs([staged]);
+    assert.equal(ref.mime, 'image/png');
+    assert.equal(ref.name, name);
+    assert.equal(ref.caption, 'preview');
+    if (name === 'snapshot.PNG') {
+      assert.equal(ref.kind, 'workspace');
+      assert.equal(ref.uri, name);
+    } else {
+      assert.equal(ref.kind, 'staged');
+      assert.equal(ref.uri, `attachment://${ref.sha256}.png`);
+    }
+    const info = await resolveWorkspaceAttachmentFileInfo(workspace, ref.uri);
+    assert.equal(info.mime, ref.mime);
+    const loaded = await readWorkspaceAttachmentBytes(workspace, ref.uri);
+    assert.equal(loaded.sha256, ref.sha256);
+    assert.deepEqual(loaded.bytes, TINY_PNG);
+  }
+});
+
+test('image staging fallback keeps workspace path, format and size restrictions', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-att-policy-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+
+  for (const uri of ['snapshot', 'secret.png']) {
+    await writeFile(join(workspace, uri), TINY_PNG);
+    assert.throws(() => sanitizeAttachmentRefs([{ kind: 'workspace', uri, mime: 'image/png' }]), { code: 'INVALID_ATTACHMENTS' });
+    assert.equal(await readWorkspaceAttachmentBytes(workspace, uri), undefined);
+  }
+  await assert.rejects(stageWorkspaceAttachmentPath(workspace, 'secret.png'), { code: 'INVALID_ATTACHMENTS' });
+  await assert.rejects(stageWorkspaceAttachmentPath(workspace, 'snapshot', { maxBytes: TINY_PNG.length - 1 }), { code: 'IMAGE_TOO_LARGE' });
+  await writeFile(join(workspace, 'snapshot'), 'not an image');
+  await assert.rejects(stageWorkspaceAttachmentPath(workspace, 'snapshot'), { code: 'INVALID_IMAGE' });
 });
 
 test('desktop attachment staging, reading, and RPC handlers stage files without base64 over LAN RPC', async (t) => {

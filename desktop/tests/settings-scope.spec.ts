@@ -89,6 +89,35 @@ test('limits edit only the chosen layer and confirm destructive project reset', 
   await expect.poll(() => params(page, 'updateLimitsConfig')).toMatchObject({ workspaceKey, scope: 'project', persist: true, reset: true });
 });
 
+test('clearing individual project limits previews inherited values and unsets only those fields', async ({ page }) => {
+  await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
+    getLimitsSettings: {
+      ...files,
+      global: { maxRetries: 3, requestTimeoutMs: 120000, limits: { maxTokens: 5000 } },
+      project: { maxRetries: 1, limits: { maxTokens: 1000, maxConcurrent: 2 } },
+    },
+  } });
+  await page.goto('/');
+  await open(page, '运行与重试设置');
+  const timeout = page.getByLabel('单次请求超时');
+  await expect(timeout).toHaveValue('');
+  await expect(timeout).toHaveAttribute('placeholder', '120');
+  const retries = page.getByLabel('最大重试次数');
+  const tokens = page.getByLabel('Token 上限');
+  await expect(retries).toHaveValue('1');
+  await expect(tokens).toHaveValue('1000');
+  await retries.clear();
+  await tokens.clear();
+  await expect(retries).toHaveAttribute('placeholder', '3');
+  await expect(tokens).toHaveAttribute('placeholder', '5000');
+  await button(page, '保存项目设置').click();
+  await expect.poll(() => params(page, 'updateLimitsConfig')).toMatchObject({ workspaceKey, scope: 'project', persist: true });
+  const saved = await params(page, 'updateLimitsConfig');
+  expect(saved.patch).toEqual({});
+  expect(saved.unset.sort()).toEqual(['limits.maxTokens', 'maxRetries']);
+  expect(saved.reset).not.toBe(true);
+});
+
 test('compact inherit saves an empty project override, not a copy of global defaults', async ({ page }, info) => {
   await mockBridge(page, { readyOverrides: { workspaceKey }, rpcResults: {
     getCompactConfig: { ...files, global: { enabled: true, thresholdPercent: 70 }, project: { thresholdPercent: 85 } },

@@ -58,6 +58,7 @@ function moduleUnit(file: string): string {
 }
 
 function violation(file: string, specifier: string): string | undefined {
+  if (file === 'src/shared/model-protocol.ts') return 'Shared protocol definitions must be dependency-free';
   const from = moduleUnit(file);
   const target = localTarget(file, specifier);
   const to = target && moduleUnit(target);
@@ -75,6 +76,7 @@ function violation(file: string, specifier: string): string | undefined {
   if (!target || !to || from === to) return;
 
   if (webClient && to === 'shared/web') return; // @claw-web/* is the public component/library surface.
+  if (from === 'shared/web' && target === 'src/shared/model-protocol.js') return;
   if (browser && to !== 'shared/view' && to !== 'shared/ui-copy') {
     return 'Web code must not depend on another client or the host';
   }
@@ -124,6 +126,10 @@ test('boundary checks distinguish actual dependencies from quoted imports and re
   assert.ok(violation('src/core/runtime/index.ts', 'node:fs'));
   assert.ok(violation('src/shared/view/index.ts', '@claw-web/lib/format'));
   assert.ok(violation(file, 'node:path'));
+  assert.equal(violation(file, '../../model-protocol.js'), undefined);
+  assert.ok(violation(file, '../../fs-safe.js'));
+  assert.ok(violation('src/shared/model-protocol.ts', 'node:fs'));
+  assert.ok(violation('src/shared/model-protocol.ts', './fs-safe.js'));
   assert.ok(violation(file, '@claw-view/reduce'));
   assert.ok(violation('mobile/src/app.tsx', '../../desktop/src/lib/format'));
   assert.ok(violation('desktop/src/app.tsx', '../../src/shared/view/reduce'));

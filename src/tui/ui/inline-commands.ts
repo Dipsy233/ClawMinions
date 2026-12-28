@@ -1,4 +1,4 @@
-import type { AttachmentRef } from '../../core/types/index.js';
+import { DEFAULT_RUNTIME_LIMITS, type AttachmentRef } from '../../core/types/index.js';
 import type { RecentRunSummary } from '../../config/index.js';
 import type { Store } from '../../shared/view/index.js';
 import type { RunSource } from '../source/types.js';
@@ -34,7 +34,6 @@ export interface InlineCommandHost {
   paint(): void;
   dispatchUserPrompt(text: string, options?: { draft: string; newSession?: boolean }): Promise<void>;
   openOverlay(panel: PanelId, conv?: string): Promise<void>;
-  resetTranscript(): void;
   invalidateWorkspaceFiles(): void;
   refreshWorkspaceFiles(): void;
   refreshRecentRuns(): void;
@@ -191,7 +190,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
         const cfg = host.source.getLimitsConfig();
         const lim = cfg.limits ?? {};
         host.pushInfoLines([
-          `  ${host.st.bold(t(host.skin, 'what.budget'))}: maxTokens=${fmtCap(lim.maxTokens)} · maxConcurrent=${lim.maxConcurrent ?? 5} · maxMinions=${fmtCap(lim.maxMinions)} · maxTurns=${fmtCap(lim.maxTurns)} · maxSteps=${fmtCap(cfg.maxSteps)} · snapshot=${cfg.snapshot ?? 'noop'}`,
+          `  ${host.st.bold(t(host.skin, 'what.budget'))}: maxTokens=${fmtCap(lim.maxTokens)} · maxConcurrent=${lim.maxConcurrent ?? DEFAULT_RUNTIME_LIMITS.maxConcurrent} · maxMinions=${fmtCap(lim.maxMinions)} · maxTurns=${fmtCap(lim.maxTurns)} · maxSteps=${fmtCap(cfg.maxSteps)} · snapshot=${cfg.snapshot ?? 'noop'}`,
         ]);
         return;
       }
@@ -248,7 +247,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
         if (!Number.isSafeInteger(cleaned) || cleaned < 0) {
           throw new Error('Expected token integer (0/unlimited or e.g. 500k), concurrent:N, minions:N, turns:N, steps:N, snapshot:git-shadow, or save');
         }
-        const updated = await host.source.updateLimitsConfig({ limits: { maxTokens: cleaned, warnTokens: cleaned > 0 ? Math.floor(cleaned * 0.8) : 0 } });
+        const updated = await host.source.updateLimitsConfig({ limits: { maxTokens: cleaned } });
         host.note('what.budget', `maxTokens = ${fmtCap(updated.limits?.maxTokens ?? cleaned)}`);
         host.paint();
       } catch (err) {
@@ -265,7 +264,6 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
     }
     case 'new': {
       if (!host.source.startNewSession) { host.showToast(t(host.skin, 'inl.cannotSend')); return; }
-      host.resetTranscript();
       await host.dispatchUserPrompt(arg, { draft: raw, newSession: true });
       return;
     }
@@ -273,7 +271,6 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
       if (!host.source.switchSessionToRun) { host.showToast(t(host.skin, 'inl.cannotSend')); return; }
       const target = arg || host.recentRuns[0]?.runId || 'latest';
       try {
-        host.resetTranscript();
         await host.source.switchSessionToRun(target);
         host.paint();
       } catch (err) {

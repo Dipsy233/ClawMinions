@@ -1,13 +1,7 @@
-import type { RuntimeLimits, Usage } from '../types/index.js';
-import { DEFAULT_RUNTIME_LIMITS } from './actor.js';
+import { DEFAULT_RUNTIME_LIMITS, defaultWarnTokens, type RuntimeLimits, type Usage } from '../types/index.js';
 
 /** Provider KV-cached input tokens cost ~0.1x and near-zero prefill compute; weight at 0.2x so warm multi-turn / prefix-cached teams are not penalized as uncached tokens while still bounding loops. */
 export const CACHED_TOKEN_WEIGHT = 0.2;
-
-export function warnTokensFor(maxTokens: number, warnTokens?: number): number {
-  if (warnTokens !== undefined) return warnTokens;
-  return maxTokens > 0 ? Math.floor(maxTokens * 0.8) : 0;
-}
 
 export function assertValidRuntimeLimits(limits: Required<RuntimeLimits>): void {
   for (const [key, value] of Object.entries(limits)) {
@@ -24,7 +18,7 @@ export function resolveRuntimeLimits(supplied?: RuntimeLimits): Required<Runtime
   const merged = { ...DEFAULT_RUNTIME_LIMITS, ...filtered } as Omit<Required<RuntimeLimits>, 'warnTokens'> & { warnTokens?: number };
   const limits: Required<RuntimeLimits> = {
     ...merged,
-    warnTokens: warnTokensFor(merged.maxTokens, merged.warnTokens),
+    warnTokens: merged.warnTokens ?? defaultWarnTokens(merged.maxTokens),
   };
   assertValidRuntimeLimits(limits);
   return limits;
@@ -36,7 +30,7 @@ export function mergeRuntimeLimits(current: Required<RuntimeLimits>, patch: Part
   const nextWarnTokens = patch.warnTokens !== undefined
     ? patch.warnTokens
     : patch.maxTokens !== undefined
-      ? warnTokensFor(nextMaxTokens)
+      ? defaultWarnTokens(nextMaxTokens)
       : current.warnTokens;
   const candidate: Required<RuntimeLimits> = {
     maxMinions: patch.maxMinions ?? current.maxMinions,

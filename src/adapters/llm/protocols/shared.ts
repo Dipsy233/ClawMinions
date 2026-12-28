@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
+import { defaultBaseUrl, type ModelProtocol } from '../../../shared/model-protocol.js';
 import type {
   CapabilityDefinition, ChatContentPart, ChatMessage, JsonObject, ModelConfig, ModelErrorKind,
-  ModelProtocol, ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
+  ModelRequest, ModelResponse, ModelStreamDelta, ToolCall, Usage,
 } from '../../../core/types/index.js';
 
 export const isObject = (value: unknown): value is JsonObject =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-
 
 /** Provider function names cannot contain dots (our capability names can). */
 export const SAFE_WIRE_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -124,18 +124,6 @@ export function assertNoProviderError(payload: JsonObject, secret?: string): voi
     && ((status !== undefined && retryableStatus(status)) || TRANSIENT_BODY.test(rawDetail));
   const kind = classifyHttpErrorKind(status, rawDetail);
   throw new ModelRequestError(`Model provider error: ${detail}`, status, retryable, 1, undefined, undefined, undefined, undefined, kind);
-}
-
-export function defaultBaseUrl(protocol: ModelProtocol): string {
-  switch (protocol) {
-    case 'openai-chat':
-    case 'openai-responses':
-      return 'https://api.openai.com/v1';
-    case 'anthropic-messages':
-      return 'https://api.anthropic.com/v1';
-    case 'google-gemini':
-      return 'https://generativelanguage.googleapis.com/v1beta';
-  }
 }
 
 export function resolveProtocolEndpoint(

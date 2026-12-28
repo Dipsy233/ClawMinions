@@ -2,19 +2,13 @@ import { existsSync } from 'node:fs';
 import { readFile, rm } from 'node:fs/promises';
 import { writeFileAtomic } from './paths.js';
 import { join, resolve } from 'node:path';
+import { DEFAULT_RUNTIME_LIMITS, defaultWarnTokens } from '../core/types/index.js';
 import { parseJsonc } from '../shared/jsonc.js';
 import { parseLimitsConfig, RUNTIME_EXEC_KEYS } from './schema.js';
 import type { ClawLimitsConfig } from './types.js';
 
 export const DEFAULT_LIMITS_TEMPLATE: ClawLimitsConfig = {
-  limits: {
-    maxMinions: 0,
-    maxConcurrent: 5,
-    maxTurns: 0,
-    maxTokens: 0,
-    warnTokens: 0,
-    maxDeadlockWakeups: 1,
-  },
+  limits: DEFAULT_RUNTIME_LIMITS,
   maxSteps: 0,
   maxStalledSteps: 3,
   maxOutputChars: 16_000,
@@ -36,7 +30,7 @@ export const EXAMPLE_LIMITS_TEXT = `{
     "maxConcurrent": 5,
     "maxTurns": 0,
     "maxTokens": 0,
-    "warnTokens": 0,
+    // "warnTokens": 0,  // 省略时取 maxTokens 的 80%；0 关闭提醒 / omitted = 80%; 0 disables
     "maxDeadlockWakeups": 1
   },
   // 单次唤醒步数上限（0 = 不限制；maxStalledSteps = 3 仍会自动拦截死循环重复调用）
@@ -62,17 +56,13 @@ export async function loadLimitsFile(filePath: string): Promise<ClawLimitsConfig
 }
 
 export function mergeLimitsConfigs(layers: ReadonlyArray<ClawLimitsConfig | undefined>): ClawLimitsConfig {
-  return mergeLayers([DEFAULT_LIMITS_TEMPLATE, ...layers]);
-}
-
-function mergeLayers(layers: ReadonlyArray<ClawLimitsConfig | undefined>): ClawLimitsConfig {
   const merged: ClawLimitsConfig = {};
-  for (const layer of layers) {
+  for (const layer of [DEFAULT_LIMITS_TEMPLATE, ...layers]) {
     if (!layer) continue;
     if (layer.limits) {
       const nextLimits = { ...merged.limits, ...layer.limits };
       if (layer.limits.maxTokens !== undefined && layer.limits.warnTokens === undefined) {
-        nextLimits.warnTokens = layer.limits.maxTokens > 0 ? Math.floor(layer.limits.maxTokens * 0.8) : 0;
+        nextLimits.warnTokens = defaultWarnTokens(layer.limits.maxTokens);
       }
       merged.limits = nextLimits;
     }
@@ -145,7 +135,10 @@ export async function saveLimitsPatch(
     }
   }
   const existing = existsSync(filePath) ? await loadLimitsFile(filePath) : undefined;
-  const updated = mergeLayers([existing, parseLimitsConfig(patch)]);
+  // Merge raw fields only. A derived threshold would outlive an unset maxTokens.
+  const parsed = parseLimitsConfig(patch);
+  const updated = { ...existing, ...parsed };
+  if (parsed.limits) updated.limits = { ...existing?.limits, ...parsed.limits };
   for (const path of unset) {
     if (path.startsWith('limits.')) {
       const key = path.slice('limits.'.length) as (typeof LIMIT_UNSET_KEYS)[number];

@@ -109,34 +109,47 @@ export function isEphemeralFrame(frame: LanFrame): boolean {
   return ev.ephemeral === true;
 }
 
+export function workspaceSelection(state: ConnectionState, key: string, name: string) {
+  return {
+    activeWorkspaceKey: key,
+    activeWorkspaceName: name,
+    ...(key !== state.activeWorkspaceKey ? { profiles: [], limits: {}, resources: null } : {}),
+  };
+}
+
+function settingsSummary(source: Pick<LanRunsMeta, 'profiles' | 'limits' | 'resources'>) {
+  return {
+    ...(Array.isArray(source.profiles) ? { profiles: source.profiles } : {}),
+    ...(source.limits ? { limits: source.limits } : {}),
+    ...(source.resources !== undefined ? { resources: source.resources } : {}),
+  };
+}
+
 export function applyRunsMetaToState(ctx: StreamProjectionContext, meta: LanRunsMeta): void {
-  if (meta.models && typeof meta.models === 'object') {
+  // /v1/runs carries PC focus metadata, not necessarily the phone's current project.
+  const workspaces = Array.isArray(meta.workspaces) ? meta.workspaces : ctx.state.workspaces;
+  const selected = ctx.state.activeWorkspaceKey;
+  const keepSelection = selected && (ctx.state.activeRunId || !meta.workspaces || workspaces.some(w => w.workspaceKey === selected));
+  const key = keepSelection ? selected : (meta.activeWorkspaceKey || '');
+  const name = workspaces.find(w => w.workspaceKey === key)?.name || (key === selected ? ctx.state.activeWorkspaceName : '');
+  const matches = !meta.activeWorkspaceKey || key === meta.activeWorkspaceKey;
+  if (matches && meta.models && typeof meta.models === 'object') {
     ctx.prices = meta.models;
     syncPricingView(ctx.state.view, ctx.prices);
   }
   if (typeof meta.sequence === 'number' && Number.isSafeInteger(meta.sequence) && meta.sequence >= 0) {
     ctx.sequence = meta.sequence;
   }
-  const workspaces = Array.isArray(meta.workspaces) ? meta.workspaces : ctx.state.workspaces;
-  const activeWorkspaceKey = ctx.state.activeRunId
-    ? ctx.state.activeWorkspaceKey
-    : (meta.activeWorkspaceKey || ctx.state.activeWorkspaceKey);
-  const matchedWs = activeWorkspaceKey
-    ? workspaces.find(w => w.workspaceKey === activeWorkspaceKey)
-    : undefined;
   ctx.state = {
     ...ctx.state,
     projectName: meta.projectName || ctx.state.projectName,
-    ...(activeWorkspaceKey ? { activeWorkspaceKey } : {}),
-    ...(matchedWs?.name && !ctx.state.activeRunId ? { activeWorkspaceName: matchedWs.name } : {}),
+    ...workspaceSelection(ctx.state, key, name),
     workspaces,
     ...(meta.appVersion ? { appVersion: meta.appVersion } : {}),
     recentRuns: Array.isArray(meta.recentRuns) ? meta.recentRuns : ctx.state.recentRuns,
     runningRunIds: Array.isArray(meta.runningRunIds) ? meta.runningRunIds : ctx.state.runningRunIds,
     ...(Array.isArray(meta.runningSessionKeys) ? { runningSessionKeys: meta.runningSessionKeys } : {}),
-    ...(Array.isArray(meta.profiles) ? { profiles: meta.profiles } : {}),
-    ...(meta.limits ? { limits: meta.limits } : {}),
-    ...(meta.resources !== undefined ? { resources: meta.resources } : {}),
+    ...(matches ? settingsSummary(meta) : {}),
     runsError: null,
   };
 }
@@ -182,8 +195,7 @@ export function applyRunSnapshotToState(ctx: StreamProjectionContext, snap: LanR
     ...ctx.state,
     activeRunId: snap.runId,
     activeSessionKey: sessionKey,
-    activeWorkspaceKey: workspaceKey,
-    activeWorkspaceName: workspaceName,
+    ...workspaceSelection(ctx.state, workspaceKey, workspaceName),
     view,
   };
 }
@@ -218,8 +230,9 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
   const activeRunId = ctx.state.activeRunId;
   const activeSessionKey = ctx.state.activeSessionKey;
   switch (frame.type) {
-    case 'ready':
-      if (frame.payload.models) {
+    case 'ready': {
+      const matches = !frame.payload.workspaceKey || !ctx.state.activeWorkspaceKey || frame.payload.workspaceKey === ctx.state.activeWorkspaceKey;
+      if (matches && frame.payload.models) {
         ctx.prices = frame.payload.models;
         syncPricingView(view, ctx.prices);
       }
@@ -233,11 +246,10 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
         ...(Array.isArray(frame.payload.runningSessionKeys) ? { runningSessionKeys: frame.payload.runningSessionKeys } : {}),
         projectName: frame.payload.projectName || ctx.state.projectName,
         ...(frame.payload.appVersion ? { appVersion: frame.payload.appVersion } : {}),
-        ...(Array.isArray(frame.payload.profiles) ? { profiles: frame.payload.profiles } : {}),
-        ...(frame.payload.limits ? { limits: frame.payload.limits } : {}),
-        ...(frame.payload.resources !== undefined ? { resources: frame.payload.resources } : {}),
+        ...(matches ? settingsSummary(frame.payload) : {}),
       };
       break;
+    }
     case 'runs_updated':
       ctx.state = {
         ...ctx.state,
@@ -249,14 +261,10 @@ export function applyLanFrameToState(ctx: StreamProjectionContext, frame: LanFra
       };
       break;
     case 'models_updated':
+      if (frame.workspaceKey && frame.workspaceKey !== ctx.state.activeWorkspaceKey) return;
       ctx.prices = frame.models || {};
       syncPricingView(view, ctx.prices);
-      ctx.state = {
-        ...ctx.state,
-        ...(Array.isArray(frame.profiles) ? { profiles: frame.profiles } : {}),
-        ...(frame.limits ? { limits: frame.limits } : {}),
-        ...(frame.resources !== undefined ? { resources: frame.resources } : {}),
-      };
+      ctx.state = { ...ctx.state, ...settingsSummary(frame) };
       break;
     case 'background_runs':
       ctx.state = {

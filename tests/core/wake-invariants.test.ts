@@ -254,8 +254,36 @@ test('manager waiting on a downstream member gets one transitive failure notice 
   ]);
 });
 
+test('retiring a manager updates prompt and roster handles without reparenting or granting contacts', async () => {
+  const displayed: unknown[] = [];
+  const runtime = new Runtime({
+    workspace: '.', capabilities, limits: { maxConcurrent: 1, maxDeadlockWakeups: 0 },
+    runner: { async run(ctx) {
+      if (ctx.minion.name === 'worker') {
+        const list = await ctx.invoke('members', {}) as JsonObject[];
+        const detail = await ctx.invoke('members', { member: 'worker' }) as JsonObject;
+        displayed.push(ctx.managerName, list.find(m => m.name === 'worker')?.manager, detail.manager, detail.parentId, detail.contacts);
+      }
+      if (ctx.minion.name === 'root') await ctx.invoke('send', { to: 'user', content: 'done' });
+      await ctx.invoke('sleep', {});
+      return {};
+    } },
+  });
+  const root = await runtime.start(spec('root'));
+  const [lead, middle] = await runtime.spawnTeam(root.id, [
+    spec('lead'), { ...spec('middle'), manager: 'lead' }, { ...spec('worker'), manager: 'middle' },
+  ], { linkPeers: false });
+  await runtime.retire(root.id, middle!.id);
+  await runtime.spawn(root.id, spec('middle')); // A recycled name must not become the worker's manager.
+  assert.deepEqual(runtime.wait(lead!.id), { waiting: false, pending: [] });
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.deepEqual(displayed, ['lead', 'lead', 'lead', middle!.id, []]);
+  assert.equal(runtime.get('worker').parentId, middle!.id);
+});
+
 test('retiring the manager of a failed child interrupts the new manager’s existing wait', async () => {
   const notices: string[] = [];
+  let failedChild: JsonObject | undefined;
   const events: RuntimeEvent[] = [];
   const runtime = new Runtime({
     workspace: '.', capabilities, limits: { maxConcurrent: 1, maxTurns: 6, maxDeadlockWakeups: 0 },
@@ -267,8 +295,10 @@ test('retiring the manager of a failed child interrupts the new manager’s exis
         await runtime.retire(ctx.minion.id, ctx.minion.id);
         return {};
       }
-      if (ctx.messages.some(m => m.metadata?.failureNotice)) await runtime.retire(ctx.minion.id, 'worker');
-      else await ctx.invoke('send', { to: 'user', content: 'handled' });
+      if (ctx.messages.some(m => m.metadata?.failureNotice)) {
+        failedChild = await ctx.invoke('members', { member: 'worker' }) as JsonObject;
+        await runtime.retire(ctx.minion.id, 'worker');
+      } else await ctx.invoke('send', { to: 'user', content: 'handled' });
       await ctx.invoke('sleep', {});
       return {};
     } },
@@ -278,6 +308,9 @@ test('retiring the manager of a failed child interrupts the new manager’s exis
   runtime.wait(root.id, ['worker']);
   assert.equal((await runtime.run()).status, 'completed');
   assert.deepEqual(notices, ['manager', 'root']);
+  assert.equal(failedChild?.manager, 'root');
+  assert.equal(failedChild?.needsAttention, true);
+  assert.equal(failedChild?.lastError, undefined);
   assert.deepEqual(events.filter(e => e.type === 'wait.failed').map(e => e.data?.retired), [false, true]);
   assert.ok(!events.some(e => e.type === 'wait.settled'));
 });

@@ -206,7 +206,7 @@ export async function executeToolBatch(
   maxReadConcurrency: number,
   draft?: string,
 ): Promise<ToolBatchSummary> {
-  type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; preview?: string; structured?: CapabilityContentResult };
+  type Outcome = { call: ToolCall; content: string; skipped: boolean; failed: boolean; readOnly?: boolean; preview?: string; structured?: CapabilityContentResult };
   const batch: BatchEntry[] = [];
   let progressed = false;
   let stepSucceeded = false;
@@ -291,7 +291,7 @@ export async function executeToolBatch(
         },
       });
       const preview = (call.name === 'shell' || call.name === 'workspace.shell') && context.budgetStatus?.() ? shellPreview(value) : undefined;
-      return { call, content, skipped: false, failed: false, preview, ...(structured ? { structured } : {}) };
+      return { call, content, skipped: false, failed: false, readOnly: tool.readOnly, preview, ...(structured ? { structured } : {}) };
     } catch (error) {
       const content = toolText({ error: errorText(error), tool: call.name });
       emit({ type: 'tool.error', durationMs: performance.now() - toolStarted, data: { name: call.name, toolCallId: call.id, arguments: argPreview, error: errorText(error), aborted: context.signal.aborted } });
@@ -313,7 +313,7 @@ export async function executeToolBatch(
     const repeated = previous?.content === outcome.content;
     if (!repeated) {
       state.seen.set(key, { content: outcome.content, index: state.history.length });
-    } else if (!outcome.failed && READ_ONLY_CAPS.has(outcome.call.name)
+    } else if (!outcome.failed && outcome.readOnly !== false && READ_ONLY_CAPS.has(outcome.call.name)
       && outcome.call.name !== 'read' && outcome.call.name !== 'workspace.read' && outcome.content.length > WIRE_FOLD_MIN_TOOL_CHARS) {
       // All calls still execute. Only omit identical large read results on the wire.
       const text = `[Identical result to ${state.history[previous.index]!.toolCallId}]`;

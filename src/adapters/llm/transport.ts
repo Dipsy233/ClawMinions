@@ -1,4 +1,5 @@
-import type { JsonObject, ModelProtocol, ModelStreamDelta } from '../../core/types/index.js';
+import type { ModelProtocol } from '../../shared/model-protocol.js';
+import type { JsonObject, ModelStreamDelta } from '../../core/types/index.js';
 import { createProtocolSseAccumulator, emptyResponseError, redactSecrets, type ProtocolSseAccumulator } from './protocols/index.js';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;

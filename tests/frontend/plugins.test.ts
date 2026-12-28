@@ -30,6 +30,7 @@ import {
   type ModelAdapter,
   type PluginConfigSchema,
 } from '../../src/index.js';
+import { openBackend } from '../../src/backend/index.js';
 import { BridgeSource } from '../../src/tui/source/bridge-source.js';
 import { Store, stripAnsi } from '../../src/tui/index.js';
 import { runInlineApp } from '../../src/tui/ui/inline.js';
@@ -110,6 +111,67 @@ test('loadPluginModule & PluginRegistry support all export shapes, directory man
   assert.deepEqual(order, ['last', 'throws', 'first'], 'cleanups must run in LIFO order and isolate errors');
   assert.equal(registry.commands.length, 0);
   assert.equal(registry.capabilities.length, 0);
+});
+
+test('same-ID replacement awaits cleanup exactly once, even when the next setup fails', async () => {
+  const registry = new PluginRegistry();
+  const order: string[] = [];
+  const apply = (version: number) => registry.apply(api => {
+    order.push(`setup ${version}`);
+    api.addCommand({ name: `v${version}`, description: 'version', execute: () => String(version) });
+    if (version === 3) throw new Error('cannot start');
+    return async () => {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      order.push(`cleanup ${api.getConfig().version}`);
+      if (version === 1) throw new Error('cannot stop');
+    };
+  }, baseConfig, '.', { id: 'replace', pluginConfig: { version } });
+
+  await apply(1);
+  await registry.apply(() => () => { order.push('other'); }, baseConfig, '.', { id: 'other' });
+  await apply(2);
+  assert.deepEqual(order, ['setup 1', 'cleanup 1', 'setup 2']);
+  assert.deepEqual(registry.commands.map(c => c.name), ['v2']);
+  assert.ok(registry.getDescriptor('replace')?.diagnostics.some(d => d.stage === 'dispose' && /cannot stop/.test(d.message)));
+
+  await assert.rejects(apply(3), /cannot start/);
+  assert.equal(registry.commands.length, 0);
+  assert.equal(registry.getDescriptor('replace')?.status, 'error');
+  await registry.dispose();
+  assert.deepEqual(order, ['setup 1', 'cleanup 1', 'setup 2', 'cleanup 2', 'setup 3', 'other']);
+});
+
+test('a missing snapshot mode after reload rejects new sessions instead of falling back to git-shadow', async t => {
+  const workspace = await mkdtemp(join(tmpdir(), 'claw-snapshot-reload-'));
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const configPath = join(workspace, 'config.json');
+  await writeFile(configPath, JSON.stringify(baseConfig));
+  const options = { workspace, configPath, snapshot: 'memory-vault', deferPreflight: true };
+  const missingMode = /--snapshot.*memory-vault/;
+  await assert.rejects(openBackend(options), missingMode);
+
+  let enabled = true;
+  let creations = 0;
+  const backend = await openBackend({ ...options, plugins: [api => {
+    if (enabled) api.addSnapshotMode('memory-vault', () => {
+      creations++;
+      return { capture: async () => 'id', diff: async () => '', restore: async () => {} };
+    });
+  }] });
+  try {
+    assert.equal(creations, 0, 'startup validation must not instantiate the adapter');
+    await backend.prepareInitialRun();
+    assert.equal(creations, 1);
+    enabled = false;
+    await backend.bridge.reloadResources!();
+    await assert.rejects(backend.prepareInitialRun(), missingMode);
+    enabled = true;
+    await backend.bridge.reloadResources!();
+    await backend.prepareInitialRun();
+    assert.equal(creations, 2);
+  } finally {
+    await backend.close();
+  }
 });
 
 test('modular plugin composes setModelAdapter, addSnapshotMode, and directory --plugin end-to-end via CLI with cost - when unpriced', async t => {

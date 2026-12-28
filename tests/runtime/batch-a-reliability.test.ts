@@ -76,7 +76,7 @@ test('OpenAIAdapter caps own exponential backoff at maxRetryDelayMs and only abo
   assert.equal(hits, 1);
 });
 
-test('summary requests disable thinkingLevel/custom thinkingField and reserve >= 4096 output tokens', async t => {
+test('summary requests disable thinkingLevel/custom thinkingField without raising the planned ceiling', async t => {
   const bodies: JsonObject[] = [];
   const server = createServer(async (req, res) => {
     let raw = '';
@@ -117,7 +117,7 @@ test('summary requests disable thinkingLevel/custom thinkingField and reserve >=
   assert.equal(body.custom_think, undefined);
   assert.equal(body.reasoning_effort, undefined);
   assert.equal(body.thinking, undefined);
-  assert.equal(body.max_tokens, 4096);
+  assert.equal(body.max_tokens, 1024);
 });
 
 test('LlmRunner allows compaction during soft budget warning, applies valid byCount summary, and hot-reloads setMaxSteps', async () => {

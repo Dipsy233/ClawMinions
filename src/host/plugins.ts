@@ -215,7 +215,7 @@ export class PluginRegistry {
   private readonly ownedRunnerWrappers: Array<OwnedEntry<(defaultRunner: Runner, adapter: ModelAdapter, config: ClawConfig) => Runner>> = [];
   private readonly ownedTuiHosts: Array<OwnedEntry<CliTuiHost>> = [];
   private readonly ownedUiContributions: PluginUiContribution[] = [];
-  private readonly cleanups: Array<OwnedEntry<ClawPluginCleanup>> = [];
+  private readonly cleanups = new Map<string, ClawPluginCleanup>();
   private readonly records = new Map<string, PluginRecord>();
   private anonSeq = 0;
 
@@ -299,7 +299,6 @@ export class PluginRegistry {
     prune(this.ownedRunnerWrappers);
     prune(this.ownedTuiHosts);
     prune(this.ownedUiContributions);
-    prune(this.cleanups);
     this.rebuildDerivedSlots();
   }
 
@@ -512,9 +511,11 @@ export class PluginRegistry {
     const entryPath = meta?.entryPath ?? `<${source}:${id}>`;
     const configSchema = manifest.configSchema ?? meta?.configSchema;
     const defaults = extractSchemaDefaults(configSchema);
-    const mergedConfig = { ...defaults, ...(meta?.pluginConfig ?? {}) };
+    const configValues = structuredClone({ ...defaults, ...(meta?.pluginConfig ?? {}) });
 
+    // Cleanup still sees the old configuration; carry any diagnostics into the replacement.
     const priorRecord = this.records.get(id);
+    if (priorRecord) await this.cleanupPlugin(id);
     const startMs = Date.now();
     const record: PluginRecord = {
       id,
@@ -530,7 +531,7 @@ export class PluginRegistry {
       loaded: false,
       status: 'active',
       ...(configSchema ? { configSchema } : {}),
-      configValues: structuredClone(mergedConfig),
+      configValues,
       ...(meta?.hasGlobalConfig !== undefined ? { hasGlobalConfig: meta.hasGlobalConfig } : {}),
       ...(meta?.hasProjectConfig !== undefined ? { hasProjectConfig: meta.hasProjectConfig } : {}),
       diagnostics: [...(priorRecord?.diagnostics ?? [])],
@@ -543,7 +544,7 @@ export class PluginRegistry {
     try {
       const cleanup = await setup(this.createApi(config, workspace, id));
       if (typeof cleanup === 'function') {
-        this.cleanups.push({ pluginId: id, value: cleanup });
+        this.cleanups.set(id, cleanup);
       }
       record.loaded = true;
       record.status = 'active';
@@ -611,34 +612,26 @@ export class PluginRegistry {
     return true;
   }
 
-  /** Dispatch a `RuntimeEvent` to every plugin `onEvent` listener with per-plugin error isolation. */
-  emitEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void {
-    for (const item of this.ownedEventListeners) {
+  private dispatchSnapshot<T>(hook: 'onEvent' | 'onState', listeners: OwnedEntry<(value: T) => unknown>[], value: T): void {
+    for (const { pluginId, value: listener } of listeners) {
+      const report = (error: unknown) => this.pushDiagnostic(pluginId, {
+        level: 'error', stage: 'runtime', message: `${hook} error: ${formatErr(error)}`,
+      });
       try {
-        item.value(event);
-      } catch (err) {
-        this.pushDiagnostic(item.pluginId, {
-          level: 'error',
-          stage: 'runtime',
-          message: `onEvent error: ${formatErr(err)}`,
-        });
+        const result = listener(structuredClone(value));
+        if (result instanceof Promise) void result.catch(report);
+      } catch (error) {
+        report(error);
       }
     }
   }
 
-  /** Dispatch a persisted state snapshot to every plugin `onState` listener with per-plugin error isolation. */
+  emitEvent(event: RuntimeEvent & { runId?: string; seq?: number }): void {
+    this.dispatchSnapshot('onEvent', this.ownedEventListeners, event);
+  }
+
   emitState(state: JsonObject): void {
-    for (const item of this.ownedStateListeners) {
-      try {
-        item.value(state);
-      } catch (err) {
-        this.pushDiagnostic(item.pluginId, {
-          level: 'error',
-          stage: 'runtime',
-          message: `onState error: ${formatErr(err)}`,
-        });
-      }
-    }
+    this.dispatchSnapshot('onState', this.ownedStateListeners, state);
   }
 
   /** Notify every plugin `onModelSwitch` listener with per-plugin error isolation. */
@@ -777,20 +770,23 @@ export class PluginRegistry {
     return out;
   }
 
-  async dispose(): Promise<void> {
-    for (let i = this.cleanups.length - 1; i >= 0; i--) {
-      const entry = this.cleanups[i]!;
-      try {
-        await entry.value();
-      } catch (err) {
-        this.pushDiagnostic(entry.pluginId, {
-          level: 'warn',
-          stage: 'dispose',
-          message: `cleanup error: ${formatErr(err)}`,
-        });
-      }
+  private async cleanupPlugin(pluginId: string): Promise<void> {
+    const cleanup = this.cleanups.get(pluginId);
+    if (!cleanup) return;
+    this.cleanups.delete(pluginId);
+    try {
+      await cleanup();
+    } catch (err) {
+      this.pushDiagnostic(pluginId, {
+        level: 'warn',
+        stage: 'dispose',
+        message: `cleanup error: ${formatErr(err)}`,
+      });
     }
-    this.cleanups.length = 0;
+  }
+
+  async dispose(): Promise<void> {
+    for (const id of [...this.cleanups.keys()].reverse()) await this.cleanupPlugin(id);
   }
 
   /** Dispose active plugin cleanups and clear all registered extension slots before a hot-reload. */

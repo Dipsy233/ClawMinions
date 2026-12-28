@@ -13,6 +13,12 @@ const statuses = new Map<string, MemberStatus>([
   ['idle', 'idle'], ['sleeping', 'idle'], ['standby', 'idle'], ['failed', 'failed'], ['retired', 'retired'],
 ]);
 
+export function applyBudgetTotal(v: RunView, used: unknown): void {
+  if (typeof used !== 'number') return;
+  v.budget.used = used;
+  v.budget.reported = true;
+}
+
 export function applyMemberState(m: Member, data: Record<string, unknown>): void {
   if (typeof data.pending === 'number') m.pendingMail = data.pending;
   if (typeof data.retryable === 'boolean') m.retryable = data.retryable;
