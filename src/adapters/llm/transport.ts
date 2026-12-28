@@ -1,5 +1,5 @@
 import type { JsonObject, ModelProtocol, ModelStreamDelta } from '../../core/types/index.js';
-import { createProtocolSseAccumulator, emptyResponseError, redactSecrets } from './protocols/index.js';
+import { createProtocolSseAccumulator, emptyResponseError, redactSecrets, type ProtocolSseAccumulator } from './protocols/index.js';
 
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 
@@ -74,15 +74,57 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Both streamed and buffered providers use the same SSE field and event boundaries. */
+function createSseFramer(acc: ProtocolSseAccumulator) {
+  let partial = '';
+  let afterCR = false;
+  let eventName: string | undefined;
+  let dataName: string | undefined;
+  const data: string[] = [];
+  const dispatch = (name?: string): boolean => {
+    if (!data.length) return false;
+    const payload = data.join('\n');
+    data.length = 0;
+    return acc.onData(payload, name);
+  };
+  const line = (value: string): boolean => {
+    if (!value) {
+      const done = dispatch(eventName);
+      eventName = undefined;
+      return done;
+    }
+    if (value.startsWith('event:')) { eventName = value.slice(6).trim(); return false; }
+    if (value !== 'data' && !value.startsWith('data:')) return false;
+    const field = value.slice(value[5] === ' ' ? 6 : 5);
+    // Some providers omit blank lines. Adjacent `} {` cannot continue a JSON value;
+    // keep these frames separate without parsing every streaming delta twice.
+    if (data.at(-1)?.trimEnd().endsWith('}') && /^\s*(?:\{|\[DONE\])/.test(field) && dispatch(dataName)) return true;
+    data.push(field);
+    dataName = eventName;
+    return field.trim() === '[DONE]' && dispatch(eventName);
+  };
+  return (text: string, eof = false): boolean => {
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+      const char = text[i];
+      if (afterCR) {
+        afterCR = false;
+        if (char === '\n') { start = i + 1; continue; }
+      }
+      if (char !== '\r' && char !== '\n') continue;
+      afterCR = char === '\r';
+      if (line(partial + text.slice(start, i))) return true;
+      partial = '';
+      start = i + 1;
+    }
+    partial += text.slice(start);
+    return eof && ((!!partial && line(partial)) || dispatch(eventName));
+  };
+}
+
 export function assembleSseText(text: string, protocol: ModelProtocol, secret?: string): JsonObject {
   const acc = createProtocolSseAccumulator(protocol, secret);
-  let eventName: string | undefined;
-  for (const line of text.replace(/\r\n/g, '\n').split('\n')) {
-    if (!line) { eventName = undefined; continue; }
-    if (line.startsWith('event:')) { eventName = line.slice(6).trim(); continue; }
-    if (!line.startsWith('data:')) continue;
-    if (acc.onData(line.slice(5), eventName)) break;
-  }
+  createSseFramer(acc)(text.replace(/^\uFEFF/, ''), true);
   return acc.finalize();
 }
 
@@ -98,34 +140,17 @@ export async function readSseResponse(
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   const acc = createProtocolSseAccumulator(protocol, secret, onFirstToken, onDelta);
+  const feed = createSseFramer(acc);
   let size = 0;
-  let buffer = '';
-  let eventName: string | undefined;
-  let done = false;
   try {
-    while (!done) {
+    for (;;) {
       const item = await reader.read();
-      if (item.done) break;
+      if (item.done) { feed(decoder.decode(), true); break; }
       onChunk?.();
       size += item.value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) {
-        await reader.cancel();
-        throw new ResponseTooLarge();
-      }
-      buffer += decoder.decode(item.value, { stream: true });
-      let nl: number;
-      while ((nl = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, nl).replace(/\r$/, '');
-        buffer = buffer.slice(nl + 1);
-        if (!line) { eventName = undefined; continue; }
-        if (line.startsWith('event:')) { eventName = line.slice(6).trim(); continue; }
-        if (!line.startsWith('data:')) continue;
-        if (acc.onData(line.slice(5), eventName)) { done = true; break; }
-      }
+      if (size > MAX_RESPONSE_BYTES) throw new ResponseTooLarge();
+      if (feed(decoder.decode(item.value, { stream: true }))) break;
     }
-    buffer += decoder.decode();
-    const tail = buffer.replace(/\r$/, '');
-    if (!done && tail.startsWith('data:')) done = acc.onData(tail.slice(5), eventName);
   } finally {
     // Stop the body on terminal frames and parser errors as well as normal EOF.
     await reader.cancel().catch(() => {});

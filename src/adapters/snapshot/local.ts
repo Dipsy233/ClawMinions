@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, lstat, mkdir, opendir, readFile, realpath, rename, rmdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rename, rmdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
 import { HASH_CONCURRENCY, hashFile, idPattern, inspectScope, makeExcludeMatcher, normalizeSegment, runPool, safeRelative, walk } from './files.js';
-import { git, oidPattern, writeGitBlobToFile } from './git.js';
+import { git, gitBlobHashes, oidPattern, replaceSnapshotFile } from './git.js';
 import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 
@@ -118,29 +118,26 @@ export class LocalSnapshot implements SnapshotAdapter {
       const entries = await walk(root, this.isExcluded, signal);
       const manifest: Manifest = { version: 1, id, ...(label === undefined ? {} : { label }), kind: isGit ? 'git-shadow' : 'backup', entries };
       if (isGit) {
-        // Zero-copy Git shadow: hash workspace files concurrently in JS while batch-hashing into Git object store
-        // without duplicating every file under .clawminions/snapshots/, keeping real HEAD/branch/index untouched.
+        // Derive the manifest from the stored bytes, not a second, racing read of the workspace.
         const index = path.join(directory, 'index');
         const fileEntries = entries.filter(e => e.kind === 'file');
-        const hashTask = runPool(fileEntries, HASH_CONCURRENCY, async entry => {
-          entry.hash = await hashFile(path.join(root, entry.path), signal);
-        });
-        const gitTask = (async () => {
-          await git(root, ['read-tree', '--empty'], { index, signal });
-          if (fileEntries.length > 0) {
-            const rawOids = await git(root, ['hash-object', '--no-filters', '-w', '--stdin-paths'], {
-              index,
-              input: `${fileEntries.map(e => e.path).join('\n')}\n`,
-              signal,
-            });
-            const oids = rawOids ? rawOids.split(/\r?\n/) : [];
-            if (oids.length !== fileEntries.length || oids.some(oid => !oidPattern.test(oid))) {
-              throw new Error('git hash-object returned unexpected blob count');
-            }
-            for (let i = 0; i < fileEntries.length; i++) fileEntries[i]!.blob = oids[i]!;
+        await git(root, ['read-tree', '--empty'], { index, signal });
+        if (fileEntries.length > 0) {
+          const rawOids = await git(root, ['hash-object', '--no-filters', '-w', '--stdin-paths'], {
+            index,
+            input: `${fileEntries.map(e => `./${e.path}`).join('\n')}\n`,
+            signal,
+          });
+          const oids = rawOids ? rawOids.split(/\r?\n/) : [];
+          if (oids.length !== fileEntries.length || oids.some(oid => !oidPattern.test(oid))) {
+            throw new Error('git hash-object returned unexpected blob count');
           }
-        })();
-        await Promise.all([hashTask, gitTask]);
+          const hashes = await gitBlobHashes(root, oids, signal);
+          for (const [i, entry] of fileEntries.entries()) {
+            entry.blob = oids[i]!;
+            entry.hash = hashes.get(entry.blob)!;
+          }
+        }
         for (const entry of entries) {
           if (entry.kind === 'symlink') {
             entry.blob = await git(root, ['hash-object', '--no-filters', '-w', '--stdin'], {
@@ -194,65 +191,65 @@ export class LocalSnapshot implements SnapshotAdapter {
     if (scopePaths) {
       for (const entry of entries) scopePaths.set(normalizeSegment(entry.path), entry.path);
     }
-    // Verify all in-scope backups or Git blobs exist before touching workspace. Never follow a backup symlink.
-    const blobsToCheck = new Set<string>();
-    for (const entry of entries) {
-      if (entry.kind !== 'file') continue;
+    const current = scopePaths ? await inspectScope(root, scopePaths.values(), signal) : await walk(root, this.isExcluded, signal);
+    const existing = new Set(current.filter(e => e.kind === 'file').map(e => e.path));
+    const files = entries.filter(e => e.kind === 'file');
+    const unchanged = new Set<string>();
+    await runPool(files, HASH_CONCURRENCY, async entry => {
       if (entry.backup) {
         const backup = path.join(directory, entry.backup);
         const info = await lstat(backup);
         if (!info.isFile() || info.isSymbolicLink() || await hashFile(backup, signal) !== entry.hash) {
           throw new Error(`Snapshot backup is corrupt: ${entry.path}`);
         }
-      } else if (entry.blob) {
-        blobsToCheck.add(entry.blob);
+      } else if (existing.has(entry.path) && await hashFile(path.join(root, entry.path), signal) === entry.hash) {
+        unchanged.add(entry.path);
       }
-    }
-    if (blobsToCheck.size > 0) {
-      const checkOut = await git(root, ['cat-file', '--batch-check'], {
-        input: `${[...blobsToCheck].join('\n')}\n`,
-        signal,
-      });
-      const lines = checkOut ? checkOut.split(/\r?\n/) : [];
-      if (lines.length !== blobsToCheck.size || lines.some(line => !/^[a-f0-9]{40,64} blob \d+$/.test(line))) {
-        throw new Error('Snapshot git blob is missing or corrupt');
+    });
+    // Check even unchanged blobs, but only stage bytes that must actually be restored.
+    // Keep staging outside the mutable tree, including when a file replaces a directory.
+    const blobs = files.filter(e => !e.backup);
+    const changed = blobs.filter(e => !unchanged.has(e.path));
+    const staging = changed.length ? await mkdtemp(path.join(path.dirname(directory), '.claw-tmp-')) : undefined;
+    try {
+      const staged = new Map(changed.map(e => [e.blob!, path.join(staging!, e.blob!)]));
+      const hashes = await gitBlobHashes(root, blobs.map(e => e.blob!), signal, staged);
+      for (const entry of blobs) {
+        if (hashes.get(entry.blob!) !== entry.hash) throw new Error(`Snapshot git blob hash mismatch for ${entry.path}`);
       }
-    }
-    const current = scopePaths ? await inspectScope(root, scopePaths.values(), signal) : await walk(root, this.isExcluded, signal);
-    // Deleting files added since capture is intentional; ignored runtime/secrets survive.
-    for (const entry of current.filter(entry => entry.kind !== 'directory')) {
-      signal?.throwIfAborted();
-      const want = desired.get(entry.path);
-      if (!want || want.kind !== entry.kind || entry.kind === 'symlink') await rm(path.join(root, entry.path), { force: true });
-    }
-    for (const entry of current.filter(entry => entry.kind === 'directory').sort((a, b) => b.path.length - a.path.length)) {
-      signal?.throwIfAborted();
-      const want = desired.get(entry.path);
-      if (want?.kind === 'directory' || (scopePaths && !want)) continue;
-      try { await rmdir(path.join(root, entry.path)); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || want) throw error; }
-    }
-    for (const entry of entries.filter(entry => entry.kind === 'directory').sort((a, b) => a.path.length - b.path.length)) {
-      signal?.throwIfAborted();
-      await mkdir(path.join(root, entry.path), { recursive: true });
-    }
-    for (const entry of entries.filter(entry => entry.kind !== 'directory')) {
-      signal?.throwIfAborted();
-      const full = path.join(root, entry.path);
-      await mkdir(path.dirname(full), { recursive: true });
-      if (entry.kind === 'symlink') {
-        await symlink(entry.target!, full);
-      } else if (entry.backup) {
-        await copyFile(path.join(directory, entry.backup), full);
-        if (process.platform !== 'win32') await chmod(full, entry.mode & 0o777);
-      } else {
-        const cur = await lstat(full).catch(() => null);
-        const unchanged = cur?.isFile() && !cur.isSymbolicLink() && (await hashFile(full, signal)) === entry.hash;
-        if (!unchanged) {
-          await writeGitBlobToFile(root, entry.blob!, full, entry.hash!, signal);
+      // Deleting files added since capture is intentional; ignored runtime/secrets survive.
+      for (const entry of current.filter(entry => entry.kind !== 'directory')) {
+        signal?.throwIfAborted();
+        const want = desired.get(entry.path);
+        if (!want || want.kind !== entry.kind || entry.kind === 'symlink') await rm(path.join(root, entry.path), { force: true });
+      }
+      for (const entry of current.filter(entry => entry.kind === 'directory').sort((a, b) => b.path.length - a.path.length)) {
+        signal?.throwIfAborted();
+        const want = desired.get(entry.path);
+        if (want?.kind === 'directory' || (scopePaths && !want)) continue;
+        try { await rmdir(path.join(root, entry.path)); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || want) throw error; }
+      }
+      for (const entry of entries.filter(entry => entry.kind === 'directory').sort((a, b) => a.path.length - b.path.length)) {
+        signal?.throwIfAborted();
+        await mkdir(path.join(root, entry.path), { recursive: true });
+      }
+      for (const entry of entries.filter(entry => entry.kind !== 'directory')) {
+        signal?.throwIfAborted();
+        const full = path.join(root, entry.path);
+        await mkdir(path.dirname(full), { recursive: true });
+        if (entry.kind === 'symlink') {
+          await symlink(entry.target!, full);
+        } else {
+          if (!unchanged.has(entry.path)) {
+            const source = entry.backup ? path.join(directory, entry.backup) : staged.get(entry.blob!)!;
+            await replaceSnapshotFile(source, full, signal);
+          }
+          if (process.platform !== 'win32') await chmod(full, entry.mode & 0o777);
         }
-        if (process.platform !== 'win32') await chmod(full, entry.mode & 0o777);
       }
+    } finally {
+      if (staging) await rm(staging, { recursive: true, force: true });
     }
   }); }
   diff(id: string, signal?: AbortSignal): Promise<string> { return this.exclusive(async () => {
