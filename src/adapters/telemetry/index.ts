@@ -1,6 +1,10 @@
-import { appendFileSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, closeSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync,
+  renameSync, rmSync, writeFileSync,
+} from 'node:fs';
 import { appendFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import type { JsonObject, RuntimeEvent, Telemetry, Usage } from '../../core/types/index.js';
 
@@ -73,7 +77,7 @@ export interface LedgerSummary {
   modelRetries: number;
   requestsByMinion: Record<string, number>;
   requestsByModel: Record<string, number>;
-  /** Sum of request body bytes reported by the adapter for successful requests. */
+  /** Sum of request body bytes reported on model.complete and model.error, not retries. */
   requestBytes: number;
   toolCalls: number;
   toolsSkipped: number;
@@ -165,44 +169,107 @@ function buildRunMeta(state: JsonObject, fallbackRunId: string, createdAt: strin
   };
 }
 
+function readCreatedAt(directory: string, runId?: string): string | undefined {
+  try {
+    const meta = JSON.parse(readFileSync(join(directory, 'meta.json'), 'utf8'));
+    if (runId && meta?.runId && meta.runId !== runId) return undefined;
+    if (typeof meta?.createdAt === 'string' && Number.isFinite(Date.parse(meta.createdAt))) return meta.createdAt;
+  } catch { /* Missing or damaged metadata is rebuilt from the next snapshot. */ }
+}
+
+// A Windows reader may briefly block replacement. Never truncate the published file as a fallback.
+function renameRetryDelay(error: unknown, attempt: number): number | undefined {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+    return [10, 25, 50][attempt];
+  }
+}
+
 function atomicWriteSync(target: string, body: string): void {
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  writeFileSync(tmp, body, 'utf8');
+  let renamed = false;
   try {
-    renameSync(tmp, target);
-  } catch (renameError) {
-    const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
-    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-      writeFileSync(target, body, 'utf8');
-    } else {
-      try { rmSync(tmp, { force: true }); } catch { /* ignore */ }
-      throw renameError;
+    writeFileSync(tmp, body, 'utf8');
+    for (let attempt = 0; !renamed; attempt++) {
+      try {
+        renameSync(tmp, target);
+        renamed = true;
+      } catch (error) {
+        const ms = renameRetryDelay(error, attempt);
+        if (ms === undefined) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+      }
+    }
+  } finally {
+    if (!renamed) {
+      try { rmSync(tmp, { force: true }); } catch { /* Preserve the write or rename error. */ }
     }
   }
 }
 
 async function atomicWriteAsync(target: string, body: string): Promise<void> {
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(tmp, body, 'utf8');
+  let renamed = false;
   try {
-    await rename(tmp, target);
-  } catch (renameError) {
-    const code = (renameError as NodeJS.ErrnoException | undefined)?.code;
-    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-      await rm(tmp, { force: true }).catch(() => {});
-      await writeFile(target, body, 'utf8');
-    } else {
-      await rm(tmp, { force: true }).catch(() => {});
-      throw renameError;
+    await writeFile(tmp, body, 'utf8');
+    for (let attempt = 0; !renamed; attempt++) {
+      try {
+        await rename(tmp, target);
+        renamed = true;
+      } catch (error) {
+        const ms = renameRetryDelay(error, attempt);
+        if (ms === undefined) throw error;
+        await delay(ms);
+      }
     }
+  } finally {
+    if (!renamed) await rm(tmp, { force: true }).catch(() => {});
+  }
+}
+
+/** Inspect only the unterminated last record, once, when a writer actually resumes the run. */
+function prepareEventAppend(path: string): string {
+  let fd: number;
+  try {
+    fd = openSync(path, 'r+');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    let start = size;
+    const tail: Buffer[] = [];
+    while (start > 0) {
+      const chunk = Buffer.allocUnsafe(Math.min(8192, start));
+      start -= chunk.length;
+      if (readSync(fd, chunk, 0, chunk.length, start) !== chunk.length) throw new Error(`Short read of ${path}`);
+      const lf = chunk.lastIndexOf(0x0a);
+      tail.push(chunk.subarray(lf + 1));
+      if (lf !== -1) {
+        start += lf + 1;
+        break;
+      }
+    }
+    if (start === size) return '';
+    const line = Buffer.concat(tail.reverse()).toString('utf8');
+    try {
+      JSON.parse(line);
+      return '\n'; // Complete event: append its missing delimiter together with the next event.
+    } catch (error) {
+      if (!(error instanceof SyntaxError)) throw error;
+      ftruncateSync(fd, start); // Only the incomplete tail; earlier bytes are immutable.
+      return '';
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
 /** Buffered non-blocking JSONL event writer + compact atomic state/meta persistence. One instance = one run directory. */
 export class FileTelemetry implements Telemetry {
   private readonly started = Date.now();
-  private readonly createdAt = new Date(this.started).toISOString();
+  readonly createdAt: string;
   private active = new Set<string>();
   private inflightRequests = new Set<string>();
   private anonInflight = 0;
@@ -240,7 +307,8 @@ export class FileTelemetry implements Telemetry {
     if (priorUsage && priorUsage.totalTokens > 0) this.priorUsage = structuredClone(priorUsage);
     this.onPersistState = options.onPersistState;
     if (this.runId) this.ledger.runId = this.runId;
-    mkdirSync(directory, { recursive: true });
+    const created = mkdirSync(directory, { recursive: true });
+    this.createdAt = (!created ? readCreatedAt(directory, this.runId) : undefined) ?? new Date(this.started).toISOString();
   }
   /** Merge a previous summary.json ledger so resumed continuations keep one cumulative run ledger. */
   private applySeedSummary(seed: LedgerSummary): void {
@@ -332,7 +400,9 @@ export class FileTelemetry implements Telemetry {
   }
   private appendEventsSync(chunk: string): void {
     try {
-      appendFileSync(join(this.directory, 'events.jsonl'), chunk, 'utf8');
+      const path = join(this.directory, 'events.jsonl');
+      const prefix = this.eventsFileInitialized ? '' : prepareEventAppend(path);
+      appendFileSync(path, prefix + chunk, 'utf8');
     } catch (error) {
       this.writeError ??= error;
       throw error;

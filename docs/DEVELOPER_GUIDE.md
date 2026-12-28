@@ -45,7 +45,7 @@
 
 ## 2. 端到端运行链路
 
-1. **入口与共享后端**：CLI 解析参数后在 `run`/`resume` 调用 `openBackend`；Debug 直接调用它，跳过 CLI、TTY 与展示层。后端先将旧 `<workspace>/.claw` 运行数据一次性无损迁移至 `.clawminions/`。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
+1. **入口与共享后端**：CLI 解析参数后在 `run`/`resume` 调用 `openBackend`；Debug 直接调用它，跳过 CLI、TTY 与展示层。后端先将旧 `<workspace>/.claw` 运行数据尽力迁移至 `.clawminions/`（冲突项转存 `.clawminions/.legacy/`，失败则保留原状/告警并兼容回退读取）。加载 `.env`；未传 `--config` 时由 `loadClawEnvironment` 合并全局 `~/.clawminions/` 与项目 `.clawminions/`（触发 `onModelSwitch`），传 `--config` 时走确定性单文件模式。
 2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.clawminions/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
 3. **宿主挂载与启动**：共享后端构建 `CliRuntimeBridge`。CLI 在 TTY 且无 `--plain`/`--verbose` 时挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）。无论从哪个入口提交，后端均以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
 4. **邮箱调度与工具循环**（`Runtime` + `LlmRunner`）：同一成员绝不重入，工具批次结束后、下一模型请求前收取新消息。普通文本留在成员自身历史，显式 `sleep` 才正常结束本轮。`LlmRunner` 保持 `messages[0]` 静态前缀保活云端 KV 缓存，尾部按需注入增量状态，流式发出 `ephemeral` `model.start`/`model.delta`，连续只读工具并发执行，写/组织工具作为顺序屏障。
@@ -57,5 +57,5 @@
 
 - **本机与局域网**：终端 TUI 和桌面端在本机运行；桌面端可通过[局域网网关](../desktop/bridge/lan/README.md)供移动端应用与浏览器访问。`trace --html` 生成离线报告，不提供远程多租户调度。
 - **编排软边界而非 OS 沙箱**：`writablePaths` 与 CAS 只防进程内并发踩踏；`shell` 直接在宿主机执行，外部副作用不可由快照撤销。
-- **单次运行账本**：`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
+- **单次运行账本与单写者约束**：同一 `.clawminions/runs/<runId>/` 运行目录遵循**单写者约束**（禁止多进程并发写入或同时 `resume` 同一 `runId`；只读观察请使用 `watch` / `trace`）。`git-shadow` 向 Git 对象库写 blob/tree（不创建 commit/切分支/改 index，不自动 `git gc`）；`.clawminions/` 运行数据为明文可读，费用估算不替代服务商账单。
 - **验证分级**：仓内 [自动化测试](reference/TESTING.md)与 `npm run demo` 验证的是代码机制与本地假 HTTP 协议；真实模型质量需用真实端点单独评估。

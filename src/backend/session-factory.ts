@@ -38,6 +38,8 @@ export interface RunSessionInitHost {
   runsMaxCount?: number;
   agentsInstructions?: string;
   getProtectedRunDirectories?: () => string[];
+  withHistory?<T>(operation: () => Promise<T>): Promise<T>;
+  register?(session: LiveSession): void;
 }
 
 async function loadSeedSummary(runDirectory: string, runId: string): Promise<LedgerSummary | undefined> {
@@ -58,19 +60,45 @@ export async function createRunSession(
   resumedFrom?: string,
   resumeTarget?: { directory: string; runId: string },
 ): Promise<LiveSession> {
-  const { clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry } = host;
+  const { clawDirectory, workspace } = host;
   const resumeDir = hydrateFrom && resumeTarget ? resumeTarget.directory : undefined;
   const nextRunId = resumeDir && resumeTarget
     ? resumeTarget.runId
     : `${new Date().toISOString().replace(/[:.]/g, '-')}-${randomBytes(3).toString('hex')}`;
   const nextStateDir = resumeDir ?? join(clawDirectory, 'runs', nextRunId);
-  const nextRunLogPath = join(nextStateDir, 'run.log');
   const [seedSummary, priorEvents] = resumeDir
     ? await Promise.all([
         loadSeedSummary(nextStateDir, nextRunId),
         readEventsFromDisk(nextStateDir, nextRunId, 4000),
       ])
     : [undefined, { events: [], lastSeq: 0 }];
+  const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
+  // Keep slow preparation outside the history queue. From mkdir through registration,
+  // no other GC may see a fresh directory without its owner.
+  const create = () => openPreparedSession(host, {
+    nextRunId, nextStateDir, resumeDir, hydrateFrom, resumedFrom, seedSummary, priorEvents, workspaceOverview,
+  });
+  return host.withHistory ? host.withHistory(create) : create();
+}
+
+async function openPreparedSession(host: RunSessionInitHost, prepared: {
+  nextRunId: string;
+  nextStateDir: string;
+  resumeDir?: string;
+  hydrateFrom?: JsonObject;
+  resumedFrom?: string;
+  seedSummary?: LedgerSummary;
+  priorEvents: Awaited<ReturnType<typeof readEventsFromDisk>>;
+  workspaceOverview?: string;
+}): Promise<LiveSession> {
+  const { clawDirectory, workspace, config, activeLimitsConfig, modelConfigs, liveAdapter, pluginRegistry } = host;
+  const { nextRunId, nextStateDir, resumeDir, hydrateFrom, resumedFrom, seedSummary, priorEvents, workspaceOverview } = prepared;
+  const nextRunLogPath = join(nextStateDir, 'run.log');
+  const workspaceTracker = host.createWorkspaceTracker
+    ? host.createWorkspaceTracker(nextRunId)
+    : new WorkspaceTracker();
+  if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
+  const { capabilities, initialGrants } = host.buildTools(workspaceTracker);
   const priorUsage = (
     !seedSummary
     && hydrateFrom
@@ -82,7 +110,6 @@ export async function createRunSession(
     ? hydrateFrom.usage as Usage
     : undefined;
   const sessionRef: { current?: LiveSession } = {};
-  const createdAtIso = new Date().toISOString();
   let lastIndexKey = '';
   let lastIndexWriteMs = 0;
   const syncRunIndex = (state: Record<string, unknown>, force = false): void => {
@@ -92,7 +119,7 @@ export async function createRunSession(
       runId: nextRunId,
       directory: nextStateDir,
       state,
-      createdAt: createdAtIso,
+      createdAt: activeTelemetry.createdAt,
     });
     const key = `${summary.status}|${summary.goal}|${summary.totalTokens}|${summary.minions ?? 0}|${summary.lastPreview ?? ''}`;
     const nowMs = Date.now();
@@ -105,6 +132,20 @@ export async function createRunSession(
     lastIndexWriteMs = nowMs;
     void upsertRunIndexEntry(workspace, summary).catch(() => {});
   };
+  let published = Boolean(hydrateFrom);
+  const publish = async () => {
+    await writeFileAtomic(
+      join(clawDirectory, 'latest.json'),
+      `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`,
+    );
+    if (!resumeDir && host.runsMaxCount !== undefined && host.runsMaxCount > 0) {
+      await pruneOldRuns(workspace, {
+        maxRuns: host.runsMaxCount,
+        keepRunIds: [nextRunId],
+        keepDirectories: [...(host.getProtectedRunDirectories?.() ?? []), nextStateDir],
+      }).catch(() => {});
+    }
+  };
   const activeTelemetry = new FileTelemetry(
     nextStateDir,
     modelConfigs,
@@ -115,30 +156,10 @@ export async function createRunSession(
       ...(priorUsage ? { priorUsage } : {}),
       onPersistState: state => {
         host.onPersistState(sessionRef, state);
-        syncRunIndex(state);
+        if (published) syncRunIndex(state);
       },
     },
   );
-  await writeFileAtomic(
-    join(clawDirectory, 'latest.json'),
-    `${JSON.stringify({ runId: nextRunId, directory: nextStateDir }, null, 2)}\n`,
-  );
-  if (hydrateFrom) {
-    syncRunIndex(hydrateFrom, true);
-  }
-  if (!resumeDir && host.runsMaxCount !== undefined && host.runsMaxCount > 0) {
-    await pruneOldRuns(workspace, {
-      maxRuns: host.runsMaxCount,
-      keepRunIds: [nextRunId],
-      keepDirectories: [...(host.getProtectedRunDirectories?.() ?? []), nextStateDir],
-    }).catch(() => {});
-  }
-
-  const workspaceTracker = host.createWorkspaceTracker
-    ? host.createWorkspaceTracker(nextRunId)
-    : new WorkspaceTracker();
-  if (hydrateFrom?.touchedByMinion) workspaceTracker.hydrateTouched(hydrateFrom.touchedByMinion);
-  const { capabilities, initialGrants } = host.buildTools(workspaceTracker);
   const modelHints = buildModelHints(modelConfigs);
   const defaultRunner = new LlmRunner(liveAdapter, {
     compact: config.compact,
@@ -148,7 +169,6 @@ export async function createRunSession(
   });
   const runner = pluginRegistry.buildRunner(defaultRunner, liveAdapter, config);
   const skillCatalog = host.getPromptSkillCatalog();
-  const workspaceOverview = hydrateFrom ? undefined : await buildWorkspaceOverview(workspace).catch(() => undefined);
   const runtimeOptions = {
     workspace,
     runner,
@@ -164,7 +184,16 @@ export async function createRunSession(
     ...(workspaceOverview ? { workspaceOverview } : {}),
     ...(host.agentsInstructions ? { agentsInstructions: host.agentsInstructions } : {}),
     touchedFiles: (id: string) => workspaceTracker.touchedFiles(id),
-    persistState: (state: JsonObject) => activeTelemetry.persistStateAsync(state),
+    persistState: async (state: JsonObject) => {
+      await activeTelemetry.persistStateAsync(state);
+      // A prepared run may never start (e.g. missing prompt). Only a durable first
+      // snapshot is allowed to replace latest or prune an older recoverable run.
+      if (!published && state.rootId) {
+        await (host.withHistory ? host.withHistory(publish) : publish());
+        published = true;
+        syncRunIndex(state, true);
+      }
+    },
   };
   const nextRuntime = hydrateFrom ? Runtime.hydrate(hydrateFrom, runtimeOptions) : new Runtime(runtimeOptions);
   const session: LiveSession = {
@@ -185,5 +214,10 @@ export async function createRunSession(
     eventBuffer: priorEvents.events,
   };
   sessionRef.current = session;
+  if (hydrateFrom) {
+    await publish();
+    syncRunIndex(hydrateFrom, true);
+  }
+  host.register?.(session);
   return session;
 }

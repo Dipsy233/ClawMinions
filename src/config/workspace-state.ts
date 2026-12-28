@@ -98,12 +98,13 @@ export async function pruneOldRuns(
   const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const names = entries.filter(entry => entry.isDirectory()).map(entry => entry.name).sort().reverse();
   const protectedIds = new Set(options.keepRunIds ?? []);
-  const protectedDirs = new Set((options.keepDirectories ?? []).map(dir => resolve(dir)));
+  const directoryKey = (dir: string) => process.platform === 'win32' ? resolve(dir).toLowerCase() : resolve(dir);
+  const protectedDirs = new Set((options.keepDirectories ?? []).map(directoryKey));
   const kept: string[] = [];
   const removed: string[] = [];
   for (const name of names) {
     const full = join(root, name);
-    if (protectedIds.has(name) || protectedDirs.has(resolve(full))) {
+    if (protectedIds.has(name) || protectedDirs.has(directoryKey(full))) {
       kept.push(name);
       continue;
     }
@@ -111,8 +112,12 @@ export async function pruneOldRuns(
       kept.push(name);
       continue;
     }
-    await rm(full, { recursive: true, force: true }).catch(() => {});
-    removed.push(name);
+    try {
+      await rm(full, { recursive: true, force: true });
+      removed.push(name);
+    } catch {
+      // A locked or otherwise undeletable run must remain discoverable in the index.
+    }
   }
   if (removed.length > 0) {
     await removeRunIndexEntry(workspace, removed).catch(() => {});

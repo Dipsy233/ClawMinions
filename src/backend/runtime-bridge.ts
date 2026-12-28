@@ -57,7 +57,8 @@ export class RuntimeBridgeController {
   private readonly resources: ResourceCoordinator;
   private readonly sessionManager: SessionManager;
   private readonly initRunSession: RuntimeBridgeControllerOptions['initRunSession'];
-  private readonly hydrating = new Map<string, Promise<LiveSession>>();
+  private readonly hydrating = new Map<string, { directory: string; pending: Promise<LiveSession> }>();
+  private readonly removing = new Set<{ target: string }>();
   private readonly trackedDrives = new WeakMap<Promise<RuntimeResult>, Promise<RuntimeResult>>();
 
   private readonly tuiEventListeners = new Set<(event: RuntimeEvent & { runId?: string; seq?: number }) => void>();
@@ -92,6 +93,16 @@ export class RuntimeBridgeController {
     return this.activeSession?.stateDirectory
       ?? this.deferredSession?.directory
       ?? join(this.clawDirectory, 'runs', 'standby');
+  }
+
+  getProtectedRunDirectories(): string[] {
+    const resident = this.sessionManager.getProtectedRunDirectories(this.activeSession?.runId);
+    return [
+      ...resident,
+      ...this.sessionManager.getFlushingDirectories(),
+      ...[...this.hydrating.values()].map(item => item.directory),
+      ...(this.deferredSession ? [this.deferredSession.directory] : []),
+    ];
   }
 
   syncFocusedPointers(session?: LiveSession, deferred?: DeferredSession): void {
@@ -238,6 +249,41 @@ export class RuntimeBridgeController {
     throw new Error(error);
   }
 
+  private assertNotRemoving(runId: string, directory: string): void {
+    for (const { target } of this.removing) {
+      if (this.sessionManager.matches(target, runId, directory)) throw new Error(`Run "${runId}" is closing`);
+    }
+  }
+
+  private async loadState(target: string) {
+    const loaded = await loadHydratedState(target, this.workspace);
+    this.assertNotRemoving(loaded.fromRunId, loaded.directory);
+    return loaded;
+  }
+
+  /** Resolve aliases under the GC lock; replay and tool creation can run outside it. */
+  private async openSession(target: string): Promise<LiveSession> {
+    const live = this.sessionManager.find(target);
+    if (live) return live;
+    const { pending } = await this.sessionManager.withLoadHistory(target, async () => {
+      const { state, directory, fromRunId: runId } = await this.loadState(target);
+      const current = this.sessionManager.find(runId) ?? this.sessionManager.find(directory);
+      if (current) return { pending: Promise.resolve(current) };
+      for (const [id, item] of this.hydrating) {
+        if (id === runId || this.sessionManager.matches(directory, id, item.directory)) return item;
+      }
+      // Return a wrapper instead of awaiting the factory: publication also takes the history lock.
+      const pending = this.initRunSession(state, runId, { directory, runId }).then(session => {
+        this.handleSessionCreated(session, true);
+        return session;
+      }).finally(() => { this.hydrating.delete(runId); });
+      const item = { pending, directory };
+      this.hydrating.set(runId, item);
+      return item;
+    });
+    return pending;
+  }
+
   /** Run IDs, directory aliases and deferred focus must share one runtime and one ledger writer. */
   private withSession<T>(
     targetRunId: string | undefined,
@@ -260,28 +306,19 @@ export class RuntimeBridgeController {
     let session = target ? this.sessionManager.find(target) : focused;
     if (!session) {
       if (!target) throw new Error(`No active session to ${action}.`);
-      const { state, directory, fromRunId: runId } = await loadHydratedState(targetRunId || deferred!.directory, this.workspace);
-      session = this.sessionManager.find(runId);
-      if (!session) {
-        let pending = this.hydrating.get(runId);
-        if (!pending) {
-          pending = this.initRunSession(state, runId, { directory, runId });
-          this.hydrating.set(runId, pending);
-        }
-        try {
-          session = await pending;
-          if (!this.sessionManager.has(runId)) this.handleSessionCreated(session, true);
-        } finally {
-          this.hydrating.delete(runId);
-        }
-      }
+      session = await this.openSession(targetRunId || deferred!.directory);
     }
+    this.assertNotRemoving(session.runId, session.stateDirectory);
+    this.sessionManager.assertOpen(session);
     if (!detached && this.activeSession === focused && this.deferredSession === deferred) {
       this.syncFocusedPointers(session);
     }
     return this.sessionManager.withReservation(session, async () => {
       // Event callbacks can submit the next turn before the previous state/ledger is durable.
       if (session.settling && session.activeTurn) await session.activeTurn;
+      // Cold initialization or settlement can outlive shutdown's cancellation pass.
+      if (this.closed) throw new Error('Backend is closed');
+      this.sessionManager.assertOpen(session);
       return submit(session);
     });
   }
@@ -316,8 +353,8 @@ export class RuntimeBridgeController {
     return { runId: session.runId, runDir: session.stateDirectory, completion };
   }
 
-  private async start(session: LiveSession, goal: string, attachments?: AttachmentRef[]): Promise<BackendTurn> {
-    const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
+  private async start(session: LiveSession, goal: string, attachments?: AttachmentRef[], preparedPrompt?: string): Promise<BackendTurn> {
+    const instructions = preparedPrompt ?? await loadPrimeInstructions(this.resources.config.promptFile);
     await session.runtime.start({
       name: 'orchestrator',
       instructions,
@@ -332,9 +369,10 @@ export class RuntimeBridgeController {
     return this.accept(async () => {
       const detached = options?.detached === true;
       this.preflightModelCheck(detached);
+      const instructions = await loadPrimeInstructions(this.resources.config.promptFile);
       const session = await this.initRunSession();
       this.handleSessionCreated(session, detached);
-      return this.sessionManager.withReservation(session, () => this.start(session, goal, options?.attachments));
+      return this.sessionManager.withReservation(session, () => this.start(session, goal, options?.attachments, instructions));
     });
   }
 
@@ -385,21 +423,24 @@ export class RuntimeBridgeController {
   /** Bind the initial run before a host subscribes, but do not dispatch its first event yet. */
   prepareInitialRun(resumeTarget?: string): Promise<PreparedRun> {
     return this.accept(async () => {
-      const loaded = resumeTarget ? await loadHydratedState(resumeTarget, this.workspace) : undefined;
-      const session = await this.initRunSession(loaded?.state, loaded?.fromRunId,
-        loaded && { directory: loaded.directory, runId: loaded.fromRunId });
+      const session = resumeTarget ? await this.openSession(resumeTarget) : await this.initRunSession();
+      this.assertNotRemoving(session.runId, session.stateDirectory);
+      if (resumeTarget) this.sessionManager.assertOpen(session);
       this.handleSessionCreated(session, false);
       const { runId, runtime, telemetry, stateDirectory, runLogPath } = session;
       return {
-        status: loaded ? session.finalStatus : undefined,
+        status: resumeTarget ? session.finalStatus : undefined,
         get hasUserMessages() { return runtime.getUserMessages().length > 0; },
-        question: typeof loaded?.state.question === 'string' ? loaded.state.question : undefined,
-        submit: (input = '', attachments?: AttachmentRef[]) => loaded
+        question: typeof session.latestPersistedState?.question === 'string' ? session.latestPersistedState.question : undefined,
+        submit: (input = '', attachments?: AttachmentRef[]) => resumeTarget
           ? this.submitContinuation(input, { runId, detached: false, attachments })
           : this.accept(() => this.sessionManager.withReservation(session, () => this.start(session, input, attachments))),
         answer: (input: string) => this.submitAnswer(input, runId),
         stop: (reason: string) => runtime.stop(reason),
-        settle: () => this.acceptedTurn(session, runtime.run()),
+        settle: () => {
+          this.sessionManager.assertOpen(session);
+          return this.acceptedTurn(session, runtime.run());
+        },
         summary: () => ({
           summary: telemetry.summary(), logPath: runLogPath, stateDirectory, minionsCount: runtime.list().length,
         }),
@@ -511,58 +552,61 @@ export class RuntimeBridgeController {
         const live = this.sessionManager.find(runIdOrDir);
         return live ? [...live.eventBuffer] : undefined;
       },
-      stopSession: async (runIdOrDir, reason) => {
-        const live = this.sessionManager.find(runIdOrDir);
-        if (live) {
-          const wasFocused = this.activeSession === live;
-          await this.sessionManager.stopAndRemove(live.runId, reason ?? 'Session deleted');
-          if (wasFocused) this.syncFocusedPointers(undefined, undefined);
-          this.notifyActiveRuns();
-          return wasFocused;
+      stopSession: async (target, reason) => {
+        const marker = { target };
+        this.removing.add(marker);
+        const deferred = this.deferredSession;
+        try {
+          if (!this.sessionManager.find(target)) {
+            // A cold lookup that has not yet resolved its aliases will see the marker.
+            // An already started hydration must finish before its directory can be removed.
+            const loading = await this.sessionManager.withHistory(async () => {
+              for (const [runId, item] of this.hydrating) {
+                if (this.sessionManager.matches(target, runId, item.directory)) return item;
+              }
+            });
+            await loading?.pending.catch(() => {});
+          }
+          const removed = await this.sessionManager.stopAndRemove(target, reason ?? 'Session deleted');
+          const focused = Boolean(removed && this.activeSession === removed)
+            || Boolean(deferred && this.deferredSession === deferred
+              && this.sessionManager.matches(target, deferred.runId, deferred.directory));
+          if (focused) this.syncFocusedPointers(undefined, undefined);
+          if (removed) this.notifyActiveRuns();
+          return focused;
+        } finally {
+          this.removing.delete(marker);
         }
-        if (this.deferredSession && (this.deferredSession.runId === runIdOrDir || this.deferredSession.directory === runIdOrDir)) {
-          this.syncFocusedPointers(undefined, undefined);
-          return true;
-        }
-        return false;
       },
       flushSession: async runIdOrDir => {
         const live = this.sessionManager.find(runIdOrDir);
-        if (live) await live.telemetry.flush();
+        if (live) await this.sessionManager.flush(live);
       },
       switchSessionToRun: async runIdOrDir => {
+        const focusLive = (session: LiveSession) => {
+          this.assertNotRemoving(session.runId, session.stateDirectory);
+          this.sessionManager.assertOpen(session);
+          this.syncFocusedPointers(session);
+          if (session.latestPersistedState) {
+            for (const listener of this.tuiStateListeners) {
+              try { listener(session.latestPersistedState); } catch { /* isolate UI listener errors */ }
+            }
+          }
+        };
         const live = this.sessionManager.find(runIdOrDir);
-        if (live) {
-          this.syncFocusedPointers(live, undefined);
-          if (live.latestPersistedState) {
-            for (const listener of this.tuiStateListeners) {
-              try { listener(live.latestPersistedState); } catch { /* isolate UI listener errors */ }
-            }
+        if (live) return focusLive(live);
+        return this.sessionManager.withLoadHistory(runIdOrDir, async () => {
+          const loaded = await this.loadState(runIdOrDir);
+          const liveById = this.sessionManager.find(loaded.fromRunId);
+          if (liveById) return focusLive(liveById);
+          const state = loaded.state.status === 'running'
+            ? { ...loaded.state, status: 'stopped' as const }
+            : loaded.state;
+          this.syncFocusedPointers(undefined, { runId: loaded.fromRunId, directory: loaded.directory, state });
+          for (const listener of this.tuiStateListeners) {
+            try { listener(state); } catch { /* isolate UI listener errors */ }
           }
-          return;
-        }
-        const loaded = await loadHydratedState(runIdOrDir, this.workspace);
-        const liveById = this.sessionManager.find(loaded.fromRunId);
-        if (liveById) {
-          this.syncFocusedPointers(liveById, undefined);
-          if (liveById.latestPersistedState) {
-            for (const listener of this.tuiStateListeners) {
-              try { listener(liveById.latestPersistedState); } catch { /* isolate UI listener errors */ }
-            }
-          }
-          return;
-        }
-        const state = loaded.state.status === 'running'
-          ? { ...loaded.state, status: 'stopped' as const }
-          : loaded.state;
-        this.syncFocusedPointers(undefined, {
-          runId: loaded.fromRunId,
-          directory: loaded.directory,
-          state,
         });
-        for (const listener of this.tuiStateListeners) {
-          try { listener(state); } catch { /* isolate UI listener errors */ }
-        }
       },
       listModelProfiles: () => this.resources.buildProfileList(),
       switchModelProfile: async (profileId, options) => {
@@ -594,12 +638,12 @@ export class RuntimeBridgeController {
         let targetRunDir: string;
         if (explicitRunId) {
           const live = this.sessionManager.find(explicitRunId);
-          if (live) await live.telemetry.flush();
+          if (live) await this.sessionManager.flush(live);
           targetRunDir = live
             ? live.stateDirectory
             : await resolveRunDirectory(explicitRunId, this.workspace);
         } else {
-          if (this.activeSession) await this.activeSession.telemetry.flush();
+          if (this.activeSession) await this.sessionManager.flush(this.activeSession);
           const focusedDir = this.getFocusedStateDir();
           targetRunDir = existsSync(join(focusedDir, 'events.jsonl'))
             ? focusedDir
@@ -612,7 +656,7 @@ export class RuntimeBridgeController {
       },
       exportRunArchive: async (targetRunId, directory): Promise<ClawRunArchiveV1> => {
         const live = this.sessionManager.find(targetRunId);
-        if (live) await live.telemetry.flush();
+        if (live) await this.sessionManager.flush(live);
         return exportRunArchive({
           workspace: this.workspace,
           runId: live?.runId ?? targetRunId,
@@ -662,6 +706,7 @@ export class RuntimeBridgeController {
             ? `Run "${targetRunId}" is not currently live; continue it instead of sending a live note.`
             : 'No active session; start or resume a session before sending a message.');
         }
+        this.sessionManager.assertOpen(target);
         target.runtime.sendFromUser(content, recipients, attachments);
       },
       stop: (reason, targetRunId) => {

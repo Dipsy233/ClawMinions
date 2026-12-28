@@ -173,6 +173,9 @@ export class SessionManager {
   private readonly lastTouchedAt = new Map<string, number>();
   private readonly sharedTracker = new WorkspaceTracker();
   private readonly reservations = new WeakMap<LiveSession, number>();
+  private readonly drained = new WeakMap<LiveSession, () => void>();
+  private readonly closing = new Map<LiveSession, Promise<void>>();
+  private history: Promise<void> = Promise.resolve();
   private readonly maxWarmSessions: number;
   private readonly warmSessionTtlMs: number;
   private readonly now: () => number;
@@ -215,6 +218,12 @@ export class SessionManager {
     return session;
   }
 
+  matches(target: string, runId: string, directory: string): boolean {
+    if (target.trim() === runId) return true;
+    const path = normalizeDir(target.trim());
+    return path === normalizeDir(directory) || path === normalizeDir(resolve(directory, 'state.json'));
+  }
+
   /** Find a live session by runId or directory path, refreshing its LRU timestamp when found. */
   find(runIdOrDir: string): LiveSession | undefined {
     const trimmed = runIdOrDir.trim();
@@ -224,9 +233,8 @@ export class SessionManager {
       this.touch(direct.runId);
       return direct;
     }
-    const targetNorm = normalizeDir(trimmed);
     for (const s of this.sessions.values()) {
-      if (s.runId === trimmed || normalizeDir(s.stateDirectory) === targetNorm) {
+      if (this.matches(trimmed, s.runId, s.stateDirectory)) {
         this.touch(s.runId);
         return s;
       }
@@ -234,8 +242,19 @@ export class SessionManager {
     return undefined;
   }
 
+  /** Serialize disk lookup/publication with GC, not the runtime drives or event replay. */
+  withHistory<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.history.then(operation);
+    this.history = result.then(() => {}, () => {});
+    return result;
+  }
+
   /** Register a newly created or hydrated live session and enforce warm-session LRU bounds. */
   register(session: LiveSession, pinnedRunId?: string): string[] {
+    if (this.sessions.get(session.runId) === session) return [];
+    if (this.find(session.runId) || this.find(session.stateDirectory)) {
+      throw new Error(`Run "${session.runId}" is already registered`);
+    }
     this.sessions.set(session.runId, session);
     this.lastTouchedAt.set(session.runId, this.now());
     return this.evictWarmSessions(pinnedRunId ? new Set([session.runId, pinnedRunId]) : new Set([session.runId]));
@@ -247,15 +266,26 @@ export class SessionManager {
     this.lastTouchedAt.set(runId, this.now());
   }
 
+  assertOpen(session: LiveSession): void {
+    if (this.closing.has(session) || this.sessions.get(session.runId) !== session) {
+      throw new Error(`Run "${session.runId}" is closing or closed`);
+    }
+  }
+
   /** Keep a session resident while a host operation awaits acceptance, even before a drive exists. */
   async withReservation<T>(session: LiveSession, operation: () => Promise<T>): Promise<T> {
+    this.assertOpen(session);
     this.reservations.set(session, (this.reservations.get(session) ?? 0) + 1);
     try {
       return await operation();
     } finally {
       const pending = this.reservations.get(session)! - 1;
       if (pending) this.reservations.set(session, pending);
-      else this.reservations.delete(session);
+      else {
+        this.reservations.delete(session);
+        this.drained.get(session)?.();
+        this.drained.delete(session);
+      }
     }
   }
 
@@ -294,7 +324,7 @@ export class SessionManager {
     const now = this.now();
     const warmCandidates: Array<{ session: LiveSession; touchedAt: number; pinned: boolean }> = [];
     for (const session of this.sessions.values()) {
-      if (this.reservations.has(session) || this.isActiveOrWaiting(session)) continue;
+      if (this.closing.has(session) || this.reservations.has(session) || this.isActiveOrWaiting(session)) continue;
       warmCandidates.push({
         session,
         touchedAt: this.lastTouchedAt.get(session.runId) ?? 0,
@@ -319,37 +349,94 @@ export class SessionManager {
         continue;
       }
       const { session } = entry;
-      this.sessions.delete(session.runId);
-      this.lastTouchedAt.delete(session.runId);
-      void session.telemetry.flush?.().catch(() => {});
-      session.releaseExtensions?.();
+      this.unregister(session);
+      void this.close(session).catch(() => {});
       evicted.push(session.runId);
     }
     return evicted;
   }
 
+  /** Evicted sessions are no longer resident but their ledger can still have pending writes. */
+  getFlushingDirectories(): string[] {
+    return [...this.closing.keys()].map(session => session.stateDirectory);
+  }
+
+  private unregister(session: LiveSession): void {
+    if (this.sessions.get(session.runId) !== session) return;
+    this.sessions.delete(session.runId);
+    this.lastTouchedAt.delete(session.runId);
+  }
+
+  private closingSession(target: string): LiveSession | undefined {
+    return [...this.closing.keys()].find(session => this.matches(target, session.runId, session.stateDirectory));
+  }
+
+  /** Check for evictions under the history lock, but wait outside it: a last write can itself publish history. */
+  async withLoadHistory<T>(target: string, load: () => Promise<T>): Promise<T> {
+    for (;;) {
+      const result = await this.withHistory<{ value: T } | { closing: Promise<void> }>(async () => {
+        const closing = this.closingSession(target);
+        if (!closing) return { value: await load() };
+        // Sessions being removed (not evicted) are still registered and must not be reopened.
+        if (this.sessions.get(closing.runId) === closing) this.assertOpen(closing);
+        return { closing: this.closing.get(closing)! };
+      });
+      if ('value' in result) return result.value;
+      await result.closing;
+    }
+  }
+
+  async flush(session: LiveSession): Promise<void> {
+    await session.runtime.flushPersistence?.();
+    await session.telemetry.flush();
+  }
+
+  private close(session: LiveSession, reason?: string): Promise<void> {
+    const existing = this.closing.get(session);
+    if (existing) return existing;
+    // Publish the closing marker before stop() can synchronously notify subscribers.
+    const pending = Promise.resolve().then(async () => {
+      if (reason !== undefined) {
+        const drive = session.activeTurn;
+        const waiting = session.pendingHydratedWaiting || session.latestPersistedState?.status === 'waiting';
+        if (!session.settling && (!waiting || session.running || drive)) session.runtime.stop(reason);
+        // A manual compact holds its reservation until the runner responds to cancellation.
+        await session.runtime.cancelCompactions?.(reason);
+        if (this.reservations.has(session)) {
+          await new Promise<void>(resolve => this.drained.set(session, resolve));
+        }
+        // Acceptance may have started a drive after the first stop.
+        if (session.activeTurn && session.activeTurn !== drive) session.runtime.stop(reason);
+        await session.activeTurn?.catch(() => {});
+        session.running = false;
+      }
+      await this.flush(session);
+    }).finally(() => {
+      this.unregister(session);
+      this.closing.delete(session);
+      session.releaseExtensions?.();
+    });
+    this.closing.set(session, pending);
+    return pending;
+  }
+
   /** Stop, flush, and remove a specific live session from memory. */
   async stopAndRemove(runIdOrDir: string, reason = 'Session removed'): Promise<LiveSession | undefined> {
-    const live = this.find(runIdOrDir);
+    const live = this.find(runIdOrDir) ?? this.closingSession(runIdOrDir);
     if (!live) return undefined;
-    live.runtime.stop(reason);
-    if (live.activeTurn) await live.activeTurn.catch(() => {});
-    live.running = false;
-    await live.telemetry.flush?.().catch(() => {});
-    this.sessions.delete(live.runId);
-    this.lastTouchedAt.delete(live.runId);
-    live.releaseExtensions?.();
+    await this.close(live, reason);
     return live;
   }
 
   /** Interrupt active turns only; a pending question must remain resumable on disk. */
   async stopAll(reason = 'Interrupted by user'): Promise<void> {
-    for (const s of this.sessions.values()) {
-      if (!s.settling && (s.running || s.activeTurn)) s.runtime.stop(reason);
-    }
     await Promise.all([...this.sessions.values()].map(async s => {
+      if (this.closing.has(s)) return;
+      if (!s.settling && (s.running || s.activeTurn)) s.runtime.stop(reason);
+      await s.runtime.cancelCompactions?.(reason);
       await s.activeTurn?.catch(() => {});
-      await s.telemetry.flush?.().catch(() => {});
+      await this.flush(s).catch(() => {});
     }));
+    await Promise.allSettled(this.closing.values());
   }
 }
