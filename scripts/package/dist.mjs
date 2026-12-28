@@ -11,17 +11,16 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
+import { cliBuildCache, computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const pkg = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
 const version = pkg.version ?? '0.1.0';
 const isWin = process.platform === 'win32';
 const tscBin = join(rootDir, 'node_modules', 'typescript', 'bin', 'tsc');
-const tsxBin = join(rootDir, 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 const args = process.argv.slice(2);
 if (args.includes('--help') || args.includes('-h')) {
@@ -92,22 +91,13 @@ function formatBytes(bytes) {
 if (!skipCheck) {
   const tCheck = performance.now();
   process.stdout.write('\n==> [1/5] Typecheck & unit tests\n');
-  const collectTests = dir =>
-    readdirSync(dir, { withFileTypes: true })
-      .flatMap(entry => {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) return collectTests(full);
-        return entry.name.endsWith('.test.ts') ? [full] : [];
-      })
-      .sort();
-  const testFiles = collectTests(join(rootDir, 'tests')).map(f => relative(rootDir, f));
   try {
     execFileSync(process.execPath, [tscBin, '--noEmit', '-p', 'tsconfig.json'], {
       cwd: rootDir,
       stdio: 'inherit',
       windowsHide: true,
     });
-    execFileSync(process.execPath, [tsxBin, '--test', ...testFiles], {
+    execFileSync(process.execPath, ['--import', 'tsx', join(rootDir, 'scripts', 'dev', 'test.mjs')], {
       cwd: rootDir,
       stdio: 'inherit',
       windowsHide: true,
@@ -124,10 +114,8 @@ if (!skipCheck) {
 }
 
 // 2. Clean, compile TypeScript, copy assets, build single-file bundle
-const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
-const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'tsconfig.json', 'scripts/build']);
+const { cliStamp, cliHash, cliOutputs } = cliBuildCache(rootDir);
 const bundlePath = join(rootDir, 'dist', 'bundle', 'clawminions.mjs');
-const cliOutputs = [join(rootDir, 'dist', 'index.js'), bundlePath];
 
 if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
   process.stdout.write('\n==> [2/5] Compile TypeScript, copy prompts & pack single-file bundle (cache hit, skipped)\n');

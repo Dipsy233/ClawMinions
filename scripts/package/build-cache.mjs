@@ -5,8 +5,8 @@
  * Computes a deterministic SHA-256 fingerprint over source files, configs, and
  * build flags so unchanged packages can skip redundant compilation steps.
  */
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 const DEFAULT_IGNORE_DIRS = new Set([
@@ -82,14 +82,24 @@ export function isCacheHit(stampPath, key, requiredOutputs = []) {
   }
 }
 
-/**
- * Persist a build cache stamp atomically.
- */
+/** CLI and release share this stamp; both must validate the same inputs and outputs. */
+export function cliBuildCache(rootDir) {
+  const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
+  const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'package-lock.json', 'tsconfig.json', 'scripts/build']);
+  const cliOutputs = ['index.js', 'index.d.ts', 'prompts/prime.txt', 'bundle/clawminions.mjs']
+    .map(file => join(rootDir, 'dist', file));
+  return { cliStamp, cliHash, cliOutputs };
+}
+
+/** Persist a build cache stamp atomically. */
 export function writeCacheStamp(stampPath, key, meta = {}) {
   mkdirSync(dirname(stampPath), { recursive: true });
-  writeFileSync(
-    stampPath,
-    JSON.stringify({ key, updatedAt: new Date().toISOString(), ...meta }, null, 2) + '\n',
-    'utf8',
-  );
+  const tmp = `${stampPath}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    writeFileSync(tmp, JSON.stringify({ ...meta, key, updatedAt: new Date().toISOString() }, null, 2) + '\n', 'utf8');
+    renameSync(tmp, stampPath);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
 }

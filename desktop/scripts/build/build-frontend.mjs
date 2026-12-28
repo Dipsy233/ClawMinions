@@ -17,9 +17,12 @@ const hash = computeInputsHash(repoRoot, [
   'desktop/src',
   'desktop/index.html',
   'desktop/package.json',
+  'desktop/package-lock.json',
+  'desktop/scripts/build/build-frontend.mjs',
+  'desktop/public',
   'desktop/vite.config.ts',
   'desktop/tsconfig.json',
-  'src/shared/view',
+  'src/shared',
   'src/tui',
 ]);
 const required = [join(desktopDir, 'dist', 'index.html')];

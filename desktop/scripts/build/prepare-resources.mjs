@@ -33,7 +33,7 @@ await mkdir(resDir, { recursive: true });
 // 1. Bundle ClawMinions SDK/CLI into a single zero-dependency ESM module (cached)
 const sdkOut = join(resDir, 'clawminions-sdk.mjs');
 const sdkStamp = join(cacheDir, 'desktop-sdk.json');
-const sdkHash = computeInputsHash(repoRoot, ['src', 'package.json', 'tsconfig.json', 'desktop/scripts/build/prepare-resources.mjs']);
+const sdkHash = computeInputsHash(repoRoot, ['src', 'package.json', 'package-lock.json', 'desktop/package-lock.json', 'tsconfig.json', 'desktop/scripts/build/prepare-resources.mjs']);
 
 if (!forceBuild && isCacheHit(sdkStamp, sdkHash, [sdkOut])) {
   process.stdout.write('  [cache hit] clawminions-sdk.mjs unchanged, skipped.\n');
@@ -61,7 +61,7 @@ const bridgeHash = computeInputsHash(repoRoot, ['desktop/bridge'], [], {
   filter: rel => !rel.endsWith('.test.mjs'),
 });
 
-if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, [join(bridgeResDir, 'server.mjs')])) {
+if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, ['server.mjs', 'workspace-host.mjs', 'lan/index.mjs'].map(file => join(bridgeResDir, file)))) {
   process.stdout.write('  [cache hit] bridge resources unchanged, skipped.\n');
 } else {
   await rm(bridgeResDir, { recursive: true, force: true });
@@ -81,7 +81,7 @@ if (!forceBuild && isCacheHit(bridgeStamp, bridgeHash, [join(bridgeResDir, 'serv
 const mobileOut = join(repoRoot, 'mobile', 'dist');
 const mobileStamp = join(cacheDir, 'desktop-mobile-web.json');
 const mobileHash = computeInputsHash(repoRoot, [
-  'mobile/src', 'mobile/index.html', 'mobile/package.json', 'mobile/tsconfig.json', 'mobile/vite.config.ts',
+  'mobile/src', 'mobile/index.html', 'mobile/package.json', 'mobile/package-lock.json', 'mobile/public', 'mobile/tsconfig.json', 'mobile/vite.config.ts',
   'src/shared', 'src/tui/i18n', 'src/tui/skin', 'desktop/src/lib',
 ]);
 const mobileResDir = join(bridgeResDir, 'lan', 'mobile');

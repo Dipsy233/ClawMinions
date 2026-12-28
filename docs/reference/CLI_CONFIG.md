@@ -12,13 +12,13 @@
 | :--- | :--- |
 | `npm run check` | `tsc --noEmit -p tsconfig.json`（仅 `src/`）+ `npm test`（`node --import tsx --test`，测试文件并发为可用逻辑核数的一半向下取整，限 1–12；单测默认超时 30 秒，独立进程控制整套 90 秒硬超时并回收进程树） |
 | `npm run build` | 清 `dist/` → `tsc` → `scripts/build/copy-assets.mjs` → `scripts/build/build-bundle.mjs` |
-| `npm run pack -- --target=cli` | 同上（统一入口的 `cli` 目标，支持 `.clawminions-cache/` 增量跳过） |
+| `npm run pack -- --target=cli` | 同上（与 `release` 共用 `.clawminions-cache/cli.json`；源码、包清单/锁文件、TS 配置或构建脚本变化，或入口、类型声明、初始提示词、单文件 bundle 缺失时重新构建） |
 | `npm run pack -- --target=release` | 免安装压缩包 `release/clawminions-v<ver>-<platform>-<arch>.zip/.tar.gz` |
 | `npm run pack -- --target=desktop` | Tauri 桌面端便携版（转调 `desktop/scripts/package/build-desktop.mjs`） |
 | `npm run pack -- --target=android` | Capacitor Android APK（转调 `mobile/scripts/build-android.mjs`，产物落盘 `mobile/artifacts/` 与 `release/`） |
 | `npm run pack -- --target=all` | `release` + `desktop` + `android` 全量（可传 `--skip-android` 跳过安卓，`--force` 忽略编译缓存） |
 | `npm run build:release` | 构建后直接调 `scripts/package/build-release.mjs` |
-| `npm run version:set -- <ver>` / `version:check` | 同步或校验 CLI / Desktop / Tauri（`package.json`、`src/shared/update.ts`、`tauri.conf.json`、`Cargo.toml` 等）版本号 |
+| `npm run version:set -- <ver>` / `version:check` | 同步或校验 CLI / Desktop / Tauri / Mobile（含 Android 版本号，缺文件时校验失败；`package.json`、`src/shared/update.ts`、`tauri.conf.json`、`Cargo.toml` 等）版本号 |
 | `npm run dist` / `dist:install` | 一键校验、打包、冒烟测试、生成 `SHA256SUMS.txt`（`--install` 装入 `~/.clawminions/bin`；Windows 可用 `pwsh ./scripts/package/build.ps1`） |
 | `npm start -- ...` | `tsx src/cli/index.ts` 开发直跑 |
 | `npm run -s debug -- ...` | [Debug 模式](TESTING.md#debug)：源码直跑后端，输出结构化结果；不是 `clawminions` 子命令 |
@@ -31,13 +31,17 @@
 
 - `clawminions [options] [--] ["goal"]`：主运行（交互 TTY 省略 goal 且无 `--attach` 进入待命；`--plain`/`--verbose` 既无 goal 也无 `--attach` 报 `1`）
 - `clawminions resume [runDir|state.json|latest] [options] [--] ["answer/follow-up"]`：恢复 `waiting`/`stopped`/`completed` 运行（可配合 `--attach` 追加图片引用）
-- `clawminions watch [runDir|latest|mock] [...]`：只读旁路观察或离线演示（不调 `preflight`）
+- `clawminions watch [runDir|latest|mock] [--speed N] [...]`：只读旁路观察或离线演示（不调 `preflight`）；`--speed` 须为有限正数，离线演示默认 `1` 倍，低于 `0.1` 按 `0.1` 倍播放。
 - `clawminions trace [runDir|latest] [--html report.html]`：并发泳道与 KV 缓存诊断
 - `clawminions update [--check] [--force]`：检测 GitHub Releases (`Dipsy233/ClawMinions`) 最新版本并自动下载解压更新（`--check` 仅检测、`--force` 强制重装；设 `CLAWMINIONS_NO_UPDATE_CHECK=1` 可关闭启动自动检测）
 
 常用参数（支持 `--opt val`、`--opt=val` 与 `--` 截断）：`--model <profile>`、`--config <path>`（相对进程 cwd，跳过目录扫描）、`--workspace <path>`、`--snapshot noop|git-shadow|<mode>`、`--max-tokens <N>`、`--attach <path>`（可重复，工作区内图片零拷贝引用、外部图片暂存至 `.clawminions/attachments/`）、`--skin`、`--avatar`、`--dashboard`、`--ascii`/`--unicode`、`--no-bell`、`--plugin <path>`、`--log <path>`、`--plain`、`--verbose`、`--version`、`-h/--help`。
 
+`--workspace`、`--config`、`--log`、`--html` 的相对路径均独立基于 `parseCliArgs` 的 `cwd`（默认进程工作目录）解析。`--max-tokens` 须为非负安全整数，`0` 表示不限；它和 `--speed` 均不接受纯空白值。
+
 退出码：`0`（help/trace/watch 完成、`completed`，或待命/未启动运行的 TUI 退出）、`1`（参数/配置/启动错误）、`2`（`stopped`、`waiting`，包括中止前台运行或未回答待处理问题就退出 TUI）。退出 TUI 只中断尚在运行的轮次；保留待回答问题，不追加虚假的 `runtime.stop`。`SIGINT`/`SIGTERM` 触发合作式 `runtime.stop('Interrupted by user')`。
+
+内置 TUI 与插件宿主等待首次提交受理后再接管终端，不等待整轮完成；桥接重放启动期事件。通过 `main` 传入的 `tui(bridge, signal?)` 与首次提交并发，可监听 `abort` 释放资源。任一路失败都会关闭后端，并保留对另一路拒绝的监听。
 
 非交互模式下，按顺序输出本次命令新增的全部用户收件，不重放旧消息。`stopped` 另报停止原因；`waiting` 给出恢复命令。
 
@@ -46,6 +50,8 @@
 ## 3. 配置体系与默认值
 
 所有 JSON 配置均支持 **JSONC**（注释与尾逗号），并拒绝未知配置键（`loadConfig`、`parseLimitsConfig`、`parseCompactConfig`、`parseModelProfileObject`）。
+
+配置与运行索引经 `writeFileAtomic` 保存时，先写同目录独占临时文件，再重命名替换目标。Windows 上遇到 `EPERM`、`EACCES` 或 `EBUSY` 最多重试 4 次；替换仍失败则保留原文件并向调用方报错，不退回原位覆写。
 
 1. **默认双层目录模式（未传 `--config`）**：自动加载 `<workspace>/.env`、cwd `.env` 与 `~/.clawminions/.env`（不覆盖已有环境变量），扫描 `~/.clawminions/`（`CLAWMINIONS_DIR` 可覆盖）与 `<workspace>/.clawminions/`（项目级覆盖全局）：
    - `models/*.json(c)`：模型组配置，支持顶层全局字段（`model`/`protocol`/`baseUrl`/`apiKey`/`apiKeyEnv`/`headers`/`contextWindowTokens`/`maxTokens`/`stream`/`thinkingLevel`/`thinkingField`/`requestOptions`/单价）被 `models.<alias>` 继承；仅一个别名时可省 `defaultModel`。首次启动若 `models/` 为空且存在 `claw.config.local.json`，自动迁移至 `models/default.json` 与 `limits.json`。

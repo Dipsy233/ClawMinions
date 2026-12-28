@@ -19,7 +19,7 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeInputsHash, isCacheHit, writeCacheStamp } from './build-cache.mjs';
+import { cliBuildCache, isCacheHit, writeCacheStamp } from './build-cache.mjs';
 
 const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
@@ -115,9 +115,7 @@ for (const name of selected) {
   const t = TARGETS[name];
   process.stdout.write(`\n==> pack:${name} — ${t.label}\n`);
   if (name === 'cli') {
-    const cliStamp = join(rootDir, '.clawminions-cache', 'cli.json');
-    const cliHash = computeInputsHash(rootDir, ['src', 'package.json', 'tsconfig.json', 'scripts/build']);
-    const cliOutputs = [join(rootDir, 'dist', 'index.js'), join(rootDir, 'dist', 'bundle', 'clawminions.mjs')];
+    const { cliStamp, cliHash, cliOutputs } = cliBuildCache(rootDir);
     if (!forceBuild && isCacheHit(cliStamp, cliHash, cliOutputs)) {
       process.stdout.write('    [cache hit] CLI build is up to date, skipping.\n');
       continue;
