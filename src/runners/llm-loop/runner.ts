@@ -321,7 +321,7 @@ export class LlmRunner implements Runner {
         availableSkills: context.availableSkills, agentsInstructions: context.agentsInstructions,
       });
       const isCoordinator = capabilities.some(c =>
-        c.name === 'spawn' || c.name === 'spawn_team' || c.name === 'org.spawn' || c.name === 'org.spawn_team'
+        c.name === 'spawn' || c.name === 'org.spawn'
         || c.name === 'configure' || c.name === 'org.configure',
       );
       const draft = typeof recovery === 'object' ? recovery.content : undefined;

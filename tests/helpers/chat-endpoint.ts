@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test';
 interface ChatRequest {
   model: string;
   messages: { role: string; content?: string; tool_call_id?: string }[];
-  tools: { function: { name: string } }[];
+  tools: { function: { name: string; description: string; parameters: { properties: Record<string, unknown> } } }[];
 }
 
 export function tool(id: string, name: string, args: object = {}) {

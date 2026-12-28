@@ -56,8 +56,9 @@ test('org restore validates management before touching workspace', async () => {
 });
 
 test('org results stay compact; snapshot tools exist only with a snapshot adapter', async () => {
-  assert.equal(createOrgCapabilities().length, 9);
-  assert.equal(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).length, 12);
+  assert.equal(createOrgCapabilities().length, 7);
+  assert.deepEqual(createOrgCapabilities({ capture: async () => 's', restore: async () => {}, diff: async () => '' }).map(c => c.name),
+    ['members', 'spawn', 'configure', 'retire', 'send', 'sleep', 'wait', 'snapshot', 'diff', 'restore']);
   const capabilities = createOrgCapabilities();
   const grants = capabilities.map(c => ({ name: c.name, delegable: true }));
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { async run(ctx) {
@@ -68,13 +69,16 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   const root = await runtime.start({ name: 'r', model: 'm', instructions: 'LONG ROOT INSTRUCTIONS', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: process.cwd(), signal: new AbortController().signal, runtime, emit: () => {} };
   const call = (name: string, args: Record<string, unknown>) => capabilities.find(c => c.name === name)!.execute(args, ctx);
-  const spawned = await call('spawn', { name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }, 'sleep'] }) as any;
+  const single = await call('spawn', { members: [{ name: 'w', model: 'm', instructions: 'LONG CHILD INSTRUCTIONS', capabilities: [{ name: 'send', delegable: false }, 'sleep'] }] }) as any;
+  assert.equal(single.peersLinked, false);
+  assert.equal(single.members.length, 1);
+  const [spawned] = single.members;
   assert.deepEqual(Object.keys(spawned).sort(), ['capabilities', 'contacts', 'id', 'manager', 'model', 'name', 'status']);
   assert.equal(spawned.manager, 'r');
   assert.deepEqual(spawned.contacts, ['r']);
   assert.deepEqual(spawned.capabilities, ['send', 'sleep']);
   // Shorthand grants (omitted delegable or bare string) default delegable to false, and send reports recipientStatus.
-  const spawnedShort = await call('spawn', { name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members', 'sleep'] }) as any;
+  const { members: [spawnedShort] } = await call('spawn', { members: [{ name: 'w2', model: 'm', instructions: 'SHORT', capabilities: [{ name: 'send' }, 'members', 'sleep'] }] }) as any;
   assert.deepEqual(spawnedShort.capabilities, ['send', 'members', 'sleep']);
   assert.equal(spawnedShort.delegable, undefined);
   const sent = await call('send', { to: spawned.id, content: 'ping' }) as any;
@@ -82,7 +86,9 @@ test('org results stay compact; snapshot tools exist only with a snapshot adapte
   assert.equal(typeof sent.recipientStatus, 'string');
   const roster = JSON.stringify(await call('members', {}));
   assert.doesNotMatch(roster, /LONG|history/); assert.match(roster, /"delegable":\["members"/);
-  const detail = await call('members', { id: spawned.id }) as any;
+  const detail = await call('members', { member: spawned.id }) as any;
+  await assert.rejects(call('configure', { targetId: spawned.id, patch: { name: 'bad' } }), /member/);
+  await assert.rejects(call('retire', { targetId: spawned.id }), /member/);
   assert.equal(detail.instructions, 'LONG CHILD INSTRUCTIONS'); assert.equal(detail.history, undefined);
 
   assert.equal((await runtime.run()).status, 'completed');
@@ -160,7 +166,7 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
   const root = await runtime.start({ name: 'root', model: 'm', instructions: 'go', capabilities: grants });
   const ctx: CapabilityContext = { minionId: root.id, workspace: dir, signal: new AbortController().signal, runtime, emit: () => {} };
   const spawnTool = capabilities.find(c => c.name === 'spawn')!;
-  await spawnTool.execute({
+  await spawnTool.execute({ members: [{
     name: 'seeded',
     model: 'm',
     instructions: 'work',
@@ -168,19 +174,17 @@ test('org.spawn seedFiles preloads bounded workspace slices and buildModelHints 
     contacts: ['user'],
     initialMessage: 'Inspect seeded lines.',
     seedFiles: [{ path: 'notes.txt', startLine: 2, endLine: 3 }],
-  }, ctx);
+  }] }, ctx);
   await assert.rejects(
-    spawnTool.execute({ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }, ctx),
+    spawnTool.execute({ members: [{ name: 'bad-seed', model: 'm', instructions: 'work', capabilities: [], seedFiles: ['../outside.txt'] }] }, ctx),
     /outside workspace/i,
   );
   // Live member names must be unique (retired names are released and reusable).
-  const dupFirst = await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'a', capabilities: [] }, ctx) as { id: string };
-  await assert.rejects(
-    spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: [] }, ctx),
-    /already in use by a live member/,
-  );
-  await runtime.retire(root.id, dupFirst.id);
-  await spawnTool.execute({ name: 'dup', model: 'm', instructions: 'b', capabilities: ['sleep'] }, ctx);
+  const spawnDup = (instructions: string) => spawnTool.execute({ members: [{ name: 'dup', model: 'm', instructions }] }, ctx);
+  await spawnDup('a');
+  await assert.rejects(spawnDup('b'), /already in use by a live member/);
+  await runtime.retire(root.id, 'dup');
+  await spawnDup('b');
   assert.equal(runtime.get('dup').instructions, 'b');
 
   const result = await runtime.run();
@@ -222,9 +226,9 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
     { ...member, name: 'b', waitFor: ['a'] },
     { ...member, name: 'c', start: 'standby' },
   ] };
-  await assert.rejects(call('spawn_team', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
+  await assert.rejects(call('spawn', { ...team, seedFiles: ['missing.txt'] }), /Not found/);
   assert.equal(runtime.list().length, 1);
-  await call('spawn_team', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
+  await call('spawn', { ...team, seedFiles: ['shared.txt', 'large.txt'] });
   const [a, b, c] = ['a', 'b', 'c'].map(name => runtime.get(name));
   assert.match(a.initialMessage!, /^start[\s\S]*1\| old[\s\S]*1\| extra/);
   assert.equal(a.initialMessage!.split('--- shared.txt').length, 2);
@@ -241,7 +245,7 @@ test('shared seeds are bounded, deduplicated and tracked at read time before any
   }
   assert.equal((await call('read', { path: 'private.txt' }, a.id) as any).unchanged, true);
   assert.equal((await call('read', { path: 'private.txt' }, b.id) as any).unchanged, undefined);
-  await call('spawn_team', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
+  await call('spawn', { ...team, seedFiles: ['shared.txt'], members: [{ ...member, name: 'later' }] });
   assert.match(runtime.get('later').initialMessage!, /1\| new/);
 });
 
@@ -254,7 +258,7 @@ test('launch capacity uses weighted usage, updates on change and never triggers 
     systems.add(request.messages[0]!.content!);
     const i = tails.length;
     const [name, args] = i === 1 ? ['members', {}] : i === 2
-      ? ['spawn', { name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }]
+      ? ['spawn', { members: [{ name: 'idle', model: 'm', instructions: 'go', start: 'standby', capabilities: [] }] }]
       : ['send', { to: 'user', content: 'done' }];
     const toolCalls = [{ id: `c${i}`, name, arguments: JSON.stringify(args) }, ...(name === 'send' ? [{ id: `sleep${i}`, name: 'sleep', arguments: '{}' }] : [])];
     return { message: { role: 'assistant', content: null, toolCalls },
@@ -310,9 +314,11 @@ test('explicit reports and team status expose touchedFiles, and seedFiles primes
               toolCalls: [
                 // Root modifies c.txt, then spawns child-c seeded with c.txt (must NOT false-conflict!).
                 { id: 'rw-c', name: 'write', arguments: JSON.stringify({ path: 'c.txt', content: 'c1\n' }) },
-                { id: 'sp-a', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit', 'send', 'sleep'], initialMessage: 'fix a' }) },
-                { id: 'sp-b', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send', 'sleep'], initialMessage: 'make b' }) },
-                { id: 'sp-c', name: 'spawn', arguments: JSON.stringify({ name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit', 'send', 'sleep'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [
+                  { name: 'leaf-a', model: 'm', instructions: 'edit a', capabilities: ['read', 'edit', 'send', 'sleep'], initialMessage: 'fix a' },
+                  { name: 'leaf-b', model: 'm', instructions: 'write b', capabilities: ['write', 'send', 'sleep'], initialMessage: 'make b' },
+                  { name: 'leaf-c', model: 'm', instructions: 'edit c', capabilities: ['edit', 'send', 'sleep'], seedFiles: [{ path: 'c.txt' }], initialMessage: 'fix c' },
+                ] }) },
                 { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
@@ -404,7 +410,7 @@ test('capability bundles defer tool schemas until cap.activate or bundle:<name> 
             message: {
               role: 'assistant', content: null,
               toolCalls: [
-                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github', 'sleep'], initialMessage: 'list issues' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'gh-worker', model: 'm', instructions: 'use github', capabilities: ['bundle:github', 'sleep'], initialMessage: 'list issues' }] }) },
                 { id: 'act', name: 'activate_tools', arguments: JSON.stringify({ bundle: 'github' }) },
               ],
             },
@@ -470,8 +476,8 @@ test('a legacy leader can activate and use deferred tools while only fully deleg
       { id: 'activate', name: 'activate_tools', arguments: '{"bundle":"docs"}' }, { id: 'use-now', name: 'open', arguments: '{}' },
     ],
     [{ id: 'delegate', name: 'spawn', arguments: JSON.stringify({
-      name: 'worker', model: 'm', instructions: 'Use docs.', contacts: ['user'], stepBack: true,
-      capabilities: ['bundle:docs', 'send', 'sleep'],
+      stepBack: true, members: [{ name: 'worker', model: 'm', instructions: 'Use docs.', contacts: ['user'],
+        capabilities: ['bundle:docs', 'send', 'sleep'] }],
     }) }],
     [{ id: 'use', name: 'open', arguments: '{}' }, { id: 'done', name: 'send', arguments: '{"to":"user","content":"done","sleep":true}' }],
   ];
@@ -490,7 +496,7 @@ test('a legacy leader can activate and use deferred tools while only fully deleg
   const prompt = requests[0]!.messages[0]!.content!;
   assert.match(prompt, /^Delegable bundles: bundle:docs$/m);
   assert.doesNotMatch(prompt, /bundle:partial|bundle:other|^Delegable capabilities: .*private/m);
-  assert.match(prompt, /Deferred capability bundles.*call activate_tools.*docs/);
+  assert.match(prompt, /Deferred capability bundles:.*docs/);
   const initial = requests[0]!.capabilities.map(c => c.name);
   assert.ok(initial.includes('activate_tools') && initial.includes('lookup') && initial.includes('private'));
   assert.ok(!initial.includes('open'));
@@ -612,7 +618,7 @@ test('writablePaths isolates concurrent worker scopes while integrator writes fi
             content: null,
             toolCalls: [{
               id: 'team-1',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 members: [
                   {
@@ -897,7 +903,7 @@ test('workspace.denied & workspace.conflict emit structured events, FileTelemetr
   assert.equal(inMemoryStates[0]?.runId, 'run-live-1');
   assert.equal(inMemoryStates[0]?.status, 'running');
 
-  assert.equal(createOrgCapabilities().length, 9, 'default org tool count must stay 9');
+  assert.ok(!createOrgCapabilities().some(c => c.name === 'notify_user'), 'progress notifications are opt-in');
   const notifyCap = rootBarrel.createNotifyUserCapability();
   assert.equal(notifyCap.readOnly, true);
   let notifiedMsg = '';
@@ -996,11 +1002,10 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
               id: 'sp-1',
               name: 'spawn',
               arguments: JSON.stringify({
-                name: 'solo-worker',
-                model: 'worker',
-                instructions: 'Write plan.md and reply to user.',
-                contacts: ['user'],
-                capabilities: ['write', 'send', 'sleep'],
+                members: [{
+                  name: 'solo-worker', model: 'worker', instructions: 'Write plan.md and reply to user.',
+                  contacts: ['user'], capabilities: ['write', 'send', 'sleep'],
+                }],
                 stepBack: true,
               }),
             }],
@@ -1044,15 +1049,8 @@ test('org.spawn supports stepBack:true and gate for zero-overhead single-worker 
 test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace renders avgTtftMs, and MCP servers connect concurrently', async t => {
   // 1. Guard against prompt drift between src/prompts/prime.txt and CLI embedded fallback
   const primeFile = await readFile(join(process.cwd(), 'src', 'prompts', 'prime.txt'), 'utf8');
-  assert.equal(DEFAULT_PRIME_PROMPT.replace(/\r\n/g, '\n').trim(), primeFile.replace(/\r\n/g, '\n').trim());
-  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /sample 15–25 lines/i, 'prime prompt must not impose arbitrary line-sampling caps on models');
-  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /First Mate|helm coordinator|initial minion|headcount|dietary|verifier|liaison/i, 'prime prompt must stay free of UI skin metaphors, domain overfitting, and prescribed role templates');
-  assert.match(DEFAULT_PRIME_PROMPT, /^You are the orchestrator\./, 'prime prompt must frame root actor cleanly as orchestrator');
-  assert.match(DEFAULT_PRIME_PROMPT, /form or reuse a team.*delegate the work to members who coordinate with each other/i);
-  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /direct user communication/i);
-  assert.match(DEFAULT_PRIME_PROMPT, /stepBack: true.*without requesting routine completion reports/s);
-  assert.match(DEFAULT_PRIME_PROMPT, /as needed for user requests, blockers or runtime failures/);
-  assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /handle simple work directly/i);
+  assert.equal(DEFAULT_PRIME_PROMPT, primeFile);
+  assert.equal(DEFAULT_PRIME_PROMPT.trim(), "You are the orchestrator. Form a team to achieve the user's goal.");
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
   const traceDir = await mkdtemp(join(tmpdir(), 'claw-trace-ttft-'));
@@ -1315,7 +1313,7 @@ test('send plus explicit sleep settles waiters, while send alone allows another 
             content: null,
             toolCalls: [{
               id: 'sp',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [

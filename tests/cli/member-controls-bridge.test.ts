@@ -58,7 +58,7 @@ test('one user batch stays inside its run for live notes and follow-ups, with su
     async run(ctx) {
       const content = ctx.messages.at(-1)?.content;
       if (content === 'boot') {
-        await ctx.invoke('org.spawn_team', {
+        await ctx.invoke('org.spawn', {
           members: ['alpha', 'beta'].map(name => ({ name, model: 'worker', instructions: name, start: 'standby' })),
           sharedCapabilities: ['org.send', 'sleep'],
         });
@@ -228,7 +228,7 @@ test('bridge.stopMinion stops only the target minion while teammates finish norm
             content: null,
             toolCalls: [{
               id: 'tc-team',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 members: [
                   { name: 'alpha', instructions: 'alpha-role', model: 'worker', capabilities: ['send', 'sleep'], initialMessage: 'work A' },

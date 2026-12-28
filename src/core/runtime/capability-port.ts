@@ -31,7 +31,6 @@ export function bindCapabilityPort(
     async spawnTeam(actor, ...args) { return (await host.spawnTeam(caller(actor), ...args)).map(metadata); },
     async configure(actor, ...args) { return metadata(await host.configure(caller(actor), ...args)); },
     async retire(actor, ...args) { return host.retire(caller(actor), ...args); },
-    connect: (actor, ...args) => host.connect(caller(actor), ...args),
     send: (actor, ...args) => host.send(caller(actor), ...args),
     sendMany: (actor, ...args) => host.sendMany(caller(actor), ...args),
     wait: (actor, ...args) => host.wait(caller(actor), ...args),

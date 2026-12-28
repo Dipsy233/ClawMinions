@@ -26,7 +26,7 @@ try {
   const { createOrgCapabilities } = await load('capabilities/org/index.js');
   const runtime = new Runtime({ workspace, capabilities: createOrgCapabilities(), runner: { run: async () => ({}) } });
   const base = { model: 'offline', instructions: '', capabilities: [] };
-  const entry = await runtime.start({ ...base, name: 'entry', capabilities: ['org.spawn_team', 'org.wait'].map(name => ({ name, delegable: false })) });
+  const entry = await runtime.start({ ...base, name: 'entry', capabilities: ['spawn', 'wait'].map(name => ({ name, delegable: false })) });
   const count = 3000;
   const [first] = await runtime.spawnTeam(entry.id, Array.from({ length: count }, (_, i) => ({
     ...base, name: `p${i}`, waitFor: i + 1 < count ? [`p${i + 1}`] : [],

@@ -10,8 +10,8 @@ const g = (name: string, delegable = false, deferred = false): CapabilityGrantVi
 const ROOT_CAPS = [
   g('workspace.read', true), g('workspace.write', true), g('workspace.edit', true),
   g('workspace.list', true), g('workspace.search', true), g('workspace.shell', true),
-  g('org.list', true), g('org.spawn', true), g('org.spawn_team', true),
-  g('org.configure', true), g('org.retire', true), g('org.connect', true),
+  g('org.list', true), g('org.spawn', true),
+  g('org.configure', true), g('org.retire', true),
   g('org.send', true), g('org.wait', true), g('sleep', true),
   g('mcp.figma.inspect', true, true),
 ];
@@ -65,7 +65,7 @@ const ROUND_1: Step[] = [
           limits: { maxMinions: 16, maxConcurrent: 4, maxTurns: 80, maxTokens: 250_000, warnTokens: 200_000, maxDeadlockWakeups: 1 },
         },
       },
-      spawn('m1', null, 'orchestrator', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 org.spawn_team(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
+      spawn('m1', null, 'orchestrator', 'planner', ROOT_CAPS, [], '理解用户需求，定好验收条件后用 spawn(..., stepBack:true) 拉起团队，自己掌舵。', { initialMessage: GOAL }),
       wake('m1'),
     ],
   },
@@ -91,7 +91,12 @@ const ROUND_1: Step[] = [
       spawn('m3', 'm1', 'mobile-fix', 'worker', WORKER_CAPS, ['src/components/**'], '修复移动端导航：<768px 改为响应式抽屉菜单；缺图标资源找 hr。', { contacts: ['m2', 'm4', 'm5'] }),
       spawn('m4', 'm1', 'hr', 'manager', HR_CAPS, [], '负责招人：按一线成员需求使用 org.spawn 招募临时专项角色（优先 worker 模型），任务完成后 org.retire 裁撤。', { start: 'standby', contacts: ['m3'] }),
       spawn('m5', 'm1', 'qa', 'manager', QA_CAPS, ['src/**', '!**/*.test.*'], '等 theme-dev 与 mobile-fix 全部落定后运行 npm test 验收；不通过则打回对应负责人返工，通过后向用户发送结果。', { waitFor: ['m2', 'm3'], contacts: ['m2', 'm3', 'user'] }),
-      toolDone('m1', 'org.spawn_team', 120, { members: ['theme-dev', 'mobile-fix', 'hr', 'qa'], stepBack: true }),
+      toolDone('m1', 'spawn', 120, { members: [
+        { name: 'theme-dev', model: 'worker', instructions: '实现暗色主题。' },
+        { name: 'mobile-fix', model: 'worker', instructions: '修复移动端导航。' },
+        { name: 'hr', model: 'manager', instructions: '按需招募成员。', start: 'standby' },
+        { name: 'qa', model: 'manager', instructions: '验收并向用户发送结果。', waitFor: ['theme-dev', 'mobile-fix'], contacts: ['user'] },
+      ], stepBack: true }),
       endWake('m1', 'stepped_back'),
       wake('m2'),
       wake('m3'),
@@ -129,7 +134,7 @@ const ROUND_1: Step[] = [
     ev: [
       model('m4', 'manager', 1, 1600, 2900, 420, 1900),
       spawn('m6', 'm4', 'icon-maker', 'worker', [g('workspace.read'), g('workspace.write'), g('org.send'), g('sleep')], ['public/icons/**'], '在 public/icons/ 绘制 moon.svg、sun.svg、menu.svg、close.svg（24x24 currentColor）。', { contacts: ['m4'] }),
-      toolDone('m4', 'org.spawn', 80, { name: 'icon-maker' }),
+      toolDone('m4', 'spawn', 80, { members: [{ name: 'icon-maker', model: 'worker', instructions: '绘制导航图标。' }] }),
       { type: 'minion.wait', minionId: 'm4', data: { pending: ['m6'] } },
       endWake('m4', 'waiting_on_peers'),
       wake('m6'),
@@ -163,7 +168,7 @@ const ROUND_1: Step[] = [
     ev: [
       model('m4', 'manager', 2, 1300, 3600, 210, 2900),
       send('m4', 'm3', '4 个 SVG 图标已在 public/icons/ 就绪（currentColor 自适应主题）。'),
-      toolDone('m4', 'org.retire', 60, { targetId: 'icon-maker' }),
+      toolDone('m4', 'retire', 60, { member: 'icon-maker' }),
       { type: 'minion.retire', minionId: 'm6', data: { actorId: 'm4' } },
       sleep('m4'),
       model('m3', 'worker', 3, 2200, 5600, 540, 4900),

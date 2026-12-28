@@ -67,7 +67,7 @@ test('sleep and wait at maxTokens, and a successful stepBack, stop the batch bef
   for (const [name, args, reason] of [
     ['sleep', {}, undefined],
     ['wait', { members: ['peer'] }, 'waiting_on_peers'],
-    ['spawn', { name: 'peer', model: 'm', instructions: 'work', capabilities: ['sleep'], stepBack: true }, 'stepped_back'],
+    ['spawn', { members: [{ name: 'peer', model: 'm', instructions: 'work', capabilities: ['sleep'] }], stepBack: true }, 'stepped_back'],
   ] as const) {
     const capabilities = createOrgCapabilities();
     const events: RuntimeEvent[] = [];

@@ -8,7 +8,7 @@ export function formatAcceptanceGate(gate?: Readonly<AcceptanceGate>): string | 
   if (gate.protectedPaths?.length) parts.push(`protectedPaths=[${gate.protectedPaths.join(', ')}]`);
   if (gate.forbiddenPatterns?.length) parts.push(`forbiddenPatterns=[${gate.forbiddenPatterns.join(', ')}]`);
   if (gate.command) parts.push(`command="${gate.command}"`);
-  return parts.length ? `Acceptance gate (run and verify before finishing): ${parts.join('; ')}.` : undefined;
+  return parts.length ? `Acceptance gate: ${parts.join('; ')}.` : undefined;
 }
 
 /**
@@ -21,15 +21,9 @@ export function buildSystemPrompt(
 ): string {
   const capNames = new Set(context.capabilities.map(c => c.name));
   const has = (name: string): boolean => capNames.has(name);
-  const canDelegate = has('spawn') || has('spawn_team') || has('configure');
+  const canDelegate = has('spawn') || has('configure');
   const builtinSleep = context.capabilities.some(c => c.builtinSleep);
   const builtinSend = context.capabilities.some(c => c.builtinSend);
-  const grants = new Set(context.minion.capabilities.filter(g => g.delegable).map(g => g.name));
-  const canGrant = (name: string) => canDelegate && grants.has(name);
-  const hasSend = has('send');
-  const hasUserContact = Boolean(context.minion.contacts?.includes('user'));
-  const hasWorkspace = has('read') || has('write') || has('edit') || has('ls') || has('search') || has('shell')
-    || [...capNames].some(name => name.startsWith('workspace.'));
 
   const managerHandle = context.managerName?.trim() || context.minion.parentId;
   const actorLine = managerHandle
@@ -39,59 +33,18 @@ export function buildSystemPrompt(
     ? `\nAssigned writable scope: ${context.minion.writablePaths.join(', ')}`
     : '';
 
-  const protocol: string[] = [
-    'Ordinary assistant text is private to your history. Batch independent tool calls. Never poll.',
-  ];
-
-  if (canDelegate) {
-    const mechanisms: string[] = [];
-    if (has('spawn_team')) {
-      const linkHint = builtinSend ? '' : '; links alone do not grant send';
-      mechanisms.push(`spawn_team creates linked peers. sharedCapabilities grants common tools once${linkHint}. waitFor waits for normal sleep completion events at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.`);
-    }
-    if (has('spawn')) mechanisms.push('spawn creates one member.');
-    if (has('configure')) mechanisms.push('configure adjusts existing members.');
-    if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    if (builtinSleep && builtinSend) mechanisms.push('Every member already has sleep and send. Omit them from grants.');
-    else if (builtinSleep || builtinSend) mechanisms.push(`Every member already has ${builtinSleep ? 'sleep' : 'send'}. Omit it from grants.`);
-    const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
-    const userShareHint = hasUserContact && (builtinSend || canGrant('send')) && shareVia.length
-      ? ` You can share "user" via ${shareVia.join(' or ')}${builtinSend ? '' : ', with send for direct messaging'}.` : '';
-    const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
-    protocol.push(`Delegation: ${mechanisms.join(' ')} Only grants you hold with delegable:true can be passed on.${userShareHint}${stepBackHint}`);
+  const protocol = [has('send')
+    ? 'Only send delivers a message. Other text stays in your own history.'
+    : 'Your text stays in your own history.'];
+  if (has('sleep')) protocol.push('sleep ends your current wake. New mail wakes you again.');
+  protocol.push('All members share the workspace. Use relative paths.');
+  if (has('spawn')) {
+    const defaults = [builtinSend && 'send', builtinSleep && 'sleep'].filter(Boolean).join(' and ');
+    const builtins = defaults ? `Every member has ${defaults}. ` : '';
+    protocol.push(`${builtins}You can grant only capabilities you hold as delegable.`);
   }
-  if (has('wait')) {
-    protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
-  }
-  if (hasSend) {
-    protocol.push('Only send delivers a message. Choose the recipient explicitly. Send as needed and always honor agreed replies.');
-    if (context.minion.parentId) protocol.push('Raise blockers or failures that need attention. Skip routine reports to your manager unless requested.');
-    protocol.push('A plain send leaves this wake open for more work.');
-  }
-  if (has('sleep')) {
-    protocol.push(hasSend
-      ? 'When done, prefer a final send({ to, content, sleep:true }) to end this wake after successful delivery, or call sleep() if no message is due.'
-      : 'Use sleep() to end this wake until new mail arrives.');
-  }
-
-  if (hasWorkspace) {
-    const shellHint = has('shell')
-      ? ' Use shell for execution and verification; its working directory is the workspace. Filter verbose output at the source.'
-      : '';
-    protocol.push(
-      `Workspace: Use relative paths inside the shared workspace (never "../"), and reference file paths/line ranges when messaging peers instead of pasting large contents.${shellHint}`,
-    );
-  }
-
-  if (hasUserContact && hasSend) {
-    protocol.push('User contact: send({ to: "user", content }) delivers directly to the user.');
-  }
-
-  if (has('snapshot')) {
-    protocol.push('Snapshots: snapshot captures workspace state.');
-  }
-  if (has('restore')) {
-    protocol.push('restore rolls back workspace files and resets target history with a concise lesson (external/network side effects are not undone).');
+  if (has('send') && context.minion.contacts?.includes('user')) {
+    protocol.push('The user is the contact "user".');
   }
 
   // Order shared sections FIRST (protocol -> workspace -> shared catalogs -> Team brief) and per-member
@@ -123,20 +76,12 @@ export function buildSystemPrompt(
 
   if (context.deferredBundles?.length) {
     const list = context.deferredBundles.map(b => `${b.bundle} (${b.count} tools)`).join(', ');
-    const actions: string[] = [];
-    if (has('activate_tools')) actions.push('call activate_tools to load when needed');
-    if (!context.delegableBundles && context.deferredBundles.some(b => b.tools.every(canGrant))) {
-      actions.push('delegate "bundle:<name>" only if all tools in the bundle are delegable');
-    }
-    sections.push(`Deferred capability bundles${actions.length ? ` (${actions.join('; ')})` : ''}: ${list}`);
+    sections.push(`Deferred capability bundles: ${list}`);
   }
 
   if (context.availableSkills?.length && has('skill')) {
     const list = context.availableSkills.map(s => `${s.name} (${s.description})`).join('; ');
-    const action = canGrant('skill')
-      ? 'call skill(name) to read full instructions, or delegate skill to members'
-      : 'call skill(name) to read full instructions when relevant';
-    sections.push(`Available skills (${action}): ${list}`);
+    sections.push(`Available skills: ${list}`);
   }
 
   const gate = formatAcceptanceGate(context.acceptanceGate);

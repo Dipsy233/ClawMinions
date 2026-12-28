@@ -8,8 +8,8 @@ import type { CapabilityGrant } from '../../src/core/types/index.js';
 import { openDebugSession } from '../../src/debug/index.js';
 import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 
-const allTools = ['configure', 'connect', 'edit', 'ls', 'members', 'read', 'retire', 'search', 'send', 'shell', 'sleep', 'spawn', 'spawn_team', 'wait', 'write'];
-const entryOnly = /Form or reuse a team|routine completion reports/;
+const allTools = ['configure', 'edit', 'ls', 'members', 'read', 'retire', 'search', 'send', 'shell', 'sleep', 'spawn', 'wait', 'write'];
+const entryOnly = /You are the orchestrator\. Form a team to achieve the user's goal\./;
 
 async function readJson(dir: string, file: string) {
   return JSON.parse(await readFile(join(dir, file), 'utf8'));
@@ -89,7 +89,7 @@ test('a custom promptFile keeps real file tools, history and the ledger across a
     const prompt = request.messages.find(m => m.role === 'system')!.content!;
     assert.match(prompt, /Custom entry instructions/);
     assert.doesNotMatch(prompt, entryOnly);
-    assert.doesNotMatch(prompt, /Every member already has sleep and send/);
+    assert.doesNotMatch(prompt, /Every member has send and sleep/);
   }
   const history = requests[4]!.messages.map(m => m.content).join('\n');
   assert.match(history, /Create another artifact/);
@@ -119,7 +119,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
       tool('write-note', 'write', { path: 'note.txt', content: 'ready' }),
       tool('idle', 'wait'));
     else if (n === 2) reply(res,
-      tool('delegate', 'spawn_team', {
+      tool('delegate', 'spawn', {
         stepBack: true, members: [
           { name: 'reader', instructions: 'Report the input to the user.', model: 'arbitrary-alias',
             contacts: ['user'], capabilities: ['read', 'wait'] },
@@ -144,25 +144,26 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.equal(requests.length, 4);
   assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), allTools);
   const prompt = requests[0]!.messages.find(m => m.role === 'system')!.content!;
-  assert.match(prompt, /Form or reuse a team.*stepBack: true.*without requesting routine completion reports/s);
+  assert.match(prompt, entryOnly);
   assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep' && name !== 'send').join(', ')}`));
-  assert.match(prompt, /Every member already has sleep and send/);
-  assert.ok(prompt.includes('You can share "user" via contacts: ["user"] or connect.'));
-  assert.doesNotMatch(prompt, /links alone do not grant send|with send for direct messaging/);
-  assert.match(prompt, /sleep:true/);
-  assert.match(prompt, /Use wait/);
-  assert.match(prompt, /Use shell/);
+  assert.match(prompt, /Every member has send and sleep\./);
+  assert.match(prompt, /The user is the contact "user"\./);
+  assert.doesNotMatch(prompt, /stepBack|routine reports|sleep:true|Use wait|Use shell|Never poll|Batch independent/);
+  const send = requests[0]!.tools.find(t => t.function.name === 'send')!.function;
+  assert.equal(send.description, 'Send a message to contacts.');
+  assert.deepEqual(Object.keys(send.parameters.properties).sort(), ['attachments', 'content', 'sleep', 'to', 'useDraft']);
   const leadResults = requests[1]!.messages.filter(m => m.role === 'tool');
   assert.match(leadResults.find(m => m.tool_call_id === 'read-input')!.content!, /sample value/);
   assert.match(leadResults.find(m => m.tool_call_id === 'idle')!.content!, /"waiting":false/);
   assert.equal(await readFile(join(options.workspace, 'note.txt'), 'utf8'), 'ready');
   const events = await readEvents(result.runDir);
   const starts = events.filter(e => e.minionId === 'minion-0' && e.type === 'tool.start');
-  assert.deepEqual(starts.map(e => e.data.name), ['read', 'write', 'wait', 'spawn_team']);
+  assert.deepEqual(starts.map(e => e.data.name), ['read', 'write', 'wait', 'spawn']);
   assert.deepEqual(requests[2]!.tools.map(t => t.function.name).sort(), ['read', 'send', 'sleep', 'wait']);
   const memberPrompt = requests[2]!.messages.find(m => m.role === 'system')!.content!;
   assert.doesNotMatch(memberPrompt, entryOnly);
-  assert.match(memberPrompt, /Skip routine reports to your manager unless requested/);
+  assert.match(memberPrompt, /The user is the contact "user"\./);
+  assert.doesNotMatch(memberPrompt, /routine reports|Every member has/);
   const results = requests[3]!.messages.filter(m => m.role === 'tool');
   assert.match(results.find(m => m.tool_call_id === 'input')!.content!, /sample value/);
   assert.match(results.find(m => m.tool_call_id === 'check')!.content!, /"waiting":false/);
@@ -177,7 +178,7 @@ test('the default leader uses its tools, delegates a subset and keeps access whe
   assert.deepEqual(resumed.messages.map(m => [m.from, m.content]), [['minion-0', 'done']]);
   assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), allTools);
   assert.deepEqual(requests[5]!.tools.map(t => t.function.name).sort(), ['send', 'sleep']);
-  assert.doesNotMatch(requests[5]!.messages.find(m => m.role === 'system')!.content!, /User contact:/);
+  assert.doesNotMatch(requests[5]!.messages.find(m => m.role === 'system')!.content!, /The user is the contact/);
   assert.match(requests[6]!.messages.find(m => m.tool_call_id === 'blocked')!.content!, /not connected to/);
   assert.match(JSON.stringify(requests[7]!.messages), /confirmed/);
   assert.match(requests[7]!.messages.find(m => m.tool_call_id === 'confirm-note')!.content!, /ready/);
@@ -199,7 +200,9 @@ test('a quiet cold follow-up neither replays the last draft delivery nor request
   const first = await session.run('Send a note').finally(() => session.close());
   assert.equal(first.status, 'completed');
   assert.deepEqual(first.messages.map(m => m.content), [draft]);
-  assert.match(requests[1]!.messages.at(-1)!.content!, /useDraft=true/);
+  assert.ok(requests[1]!.messages.at(-1)!.content!.endsWith(
+    'Your last text was not sent. Use send with to and useDraft=true to forward it unchanged, or sleep if done.',
+  ));
 
   const restored = await openDebugSession(options);
   const quiet = await restored.resume(first.runId, 'No reply needed').finally(() => restored.close());
@@ -250,8 +253,8 @@ test('a worker spawned without grants receives live user mail and delivers with 
   const pending = Promise.withResolvers<ServerResponse>();
   const { requests, ...options } = await chatEndpoint(t, (res, n) => {
     if (n === 1) reply(res, tool('delegate', 'spawn', {
-      name: 'worker', instructions: 'Report back to the user', model: 'arbitrary-alias',
-      contacts: ['user'], stepBack: true,
+      members: [{ name: 'worker', instructions: 'Report back to the user', model: 'arbitrary-alias', contacts: ['user'] }],
+      stepBack: true,
     }));
     else if (n === 2) pending.resolve(res);
     else reply(res, tool('delivery', 'send', { to: 'user', content: 'done' }), tool('sleep', 'sleep'));

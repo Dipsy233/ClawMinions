@@ -100,7 +100,7 @@ test('throwing runner hands messages back in order, dead-letters after repeated 
       if (childWakes < 3) runtime.send(ctx.minion.id, childId, `nudge-${childWakes}`);
       else {
         const [retire] = capabilities.filter(c => c.name === 'retire');
-        retired = await retire!.execute({ targetId: childId }, { minionId: ctx.minion.id, workspace: '', signal: ctx.signal, runtime, emit: () => {} });
+        retired = await retire!.execute({ member: childId }, { minionId: ctx.minion.id, workspace: '', signal: ctx.signal, runtime, emit: () => {} });
         runtime.complete(ctx.minion.id, 'gave up honestly');
       }
     }
@@ -134,8 +134,8 @@ test('token budget warns first, then drains: in-flight sends are queued, no new 
     }
     ctx.emit({ type: 'model.complete', usage: { inputTokens: 40, outputTokens: 10, totalTokens: 50 } });
     assert.equal(ctx.yieldRequested?.(), 'maxTokens');
-    await ctx.invoke('org.send', { toId: ctx.minion.parentId!, content: 'result in out.md' });
-    await assert.rejects(ctx.invoke('org.spawn', { name: 'late', instructions: 'x', model: 'm', capabilities: [] }), /budget/i);
+    await ctx.invoke('org.send', { to: ctx.minion.parentId!, content: 'result in out.md' });
+    await assert.rejects(ctx.invoke('org.spawn', { members: [{ name: 'late', instructions: 'x', model: 'm', capabilities: [] }] }), /budget/i);
     return {};
   }, { limits: { maxTokens: 100, warnTokens: 50 }, persistState: s => { state = s; } });
   await runtime.start(spec('root'));
@@ -264,7 +264,7 @@ test('LlmRunner checkpoints completed steps mid-wake, keeps system prompt stable
           message: {
             role: 'assistant',
             content: 'spawning helper',
-            toolCalls: [{ id: 's1', name: 'spawn', arguments: JSON.stringify({ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send', 'sleep'], initialMessage: 'hi' }) }],
+            toolCalls: [{ id: 's1', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'helper', model: 'm', instructions: 'help', capabilities: ['org.send', 'sleep'], initialMessage: 'hi' }] }) }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
@@ -313,8 +313,8 @@ test('org.wait batches explicit reports into one coordinator wake and sleep skip
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'do 1', capabilities: ['org.send', 'sleep'], initialMessage: 'go 1' }) },
-              { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'w2', model: 'm', instructions: 'do 2', capabilities: ['org.send', 'sleep'], initialMessage: 'go 2' }) },
+              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'w1', model: 'm', instructions: 'do 1', capabilities: ['org.send', 'sleep'], initialMessage: 'go 1' }] }) },
+              { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'w2', model: 'm', instructions: 'do 2', capabilities: ['org.send', 'sleep'], initialMessage: 'go 2' }] }) },
               { id: 'wt', name: 'wait', arguments: '{}' },
             ],
           },
@@ -327,7 +327,7 @@ test('org.wait batches explicit reports into one coordinator wake and sleep skip
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: `send-${actor}`, name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: `${actor} done` }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
+            toolCalls: [{ id: `send-${actor}`, name: 'send', arguments: JSON.stringify({ to: 'minion-0', content: `${actor} done` }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -370,7 +370,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.list', 'org.send', 'sleep'], initialMessage: 'go' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'w1', model: 'm', instructions: 'work', capabilities: ['org.list', 'org.send', 'sleep'], initialMessage: 'go' }] }) },
                 { id: 'wt', name: 'wait', arguments: '{}' },
               ],
             },
@@ -393,7 +393,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
       workerSawWarning = req.messages.some(m => m.role === 'user' && /Token budget notice/.test(m.content ?? ''));
       assert.ok(req.messages.every(m => !/without extra checks/i.test(m.content ?? '')), 'budget notices must not nudge models to skip verification');
       return {
-        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: 'done' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
+        message: { role: 'assistant', content: null, toolCalls: [{ id: 's1', name: 'send', arguments: JSON.stringify({ to: 'minion-0', content: 'done' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
         usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
       };
     },
@@ -419,7 +419,7 @@ test('budget.warning alerts active worker without prematurely breaking coordinat
             content: null,
             toolCalls: [{
               id: 'team-1',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
@@ -477,7 +477,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
                 {
                   id: 'sp-lead',
                   name: 'spawn',
-                  arguments: JSON.stringify({
+                  arguments: JSON.stringify({ members: [{
                     name: 'lead',
                     model: 'primary',
                     instructions: 'manage workers',
@@ -488,7 +488,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
                       { name: 'sleep', delegable: true },
                     ],
                     initialMessage: 'run team',
-                  }),
+                  }] }),
                 },
                 { id: 'wt-root', name: 'wait', arguments: '{}' },
               ],
@@ -511,8 +511,10 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp-w1', name: 'spawn', arguments: JSON.stringify({ name: 'w1', model: 'fast', instructions: 'leaf 1', capabilities: ['org.send', 'sleep'], initialMessage: 'do 1' }) },
-                { id: 'sp-w2', name: 'spawn', arguments: JSON.stringify({ name: 'w2', model: 'fast', instructions: 'leaf 2', capabilities: ['org.send', 'sleep'], initialMessage: 'do 2' }) },
+                { id: 'sp-workers', name: 'spawn', arguments: JSON.stringify({ members: [
+                  { name: 'w1', model: 'fast', instructions: 'leaf 1', capabilities: ['org.send', 'sleep'], initialMessage: 'do 1' },
+                  { name: 'w2', model: 'fast', instructions: 'leaf 2', capabilities: ['org.send', 'sleep'], initialMessage: 'do 2' },
+                ] }) },
                 { id: 'wt-lead', name: 'wait', arguments: '{}' },
               ],
             },
@@ -520,7 +522,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
           };
         }
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'lead-report', name: 'send', arguments: JSON.stringify({ toId: 'minion-0', content: 'lead summary: w1+w2 done' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'lead-report', name: 'send', arguments: JSON.stringify({ to: 'minion-0', content: 'lead summary: w1+w2 done' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         };
       }
@@ -529,7 +531,7 @@ test('recursive 3-level org.wait keeps root asleep while sub-lead is waiting on 
         const lead = runtime.list().find(m => m.name === 'lead')!;
         if (!leadStatusDuringWait) leadStatusDuringWait = lead.status;
         return {
-          message: { role: 'assistant', content: null, toolCalls: [{ id: 'w-rep', name: 'send', arguments: JSON.stringify({ toId: 'minion-1', content: 'leaf ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
+          message: { role: 'assistant', content: null, toolCalls: [{ id: 'w-rep', name: 'send', arguments: JSON.stringify({ to: 'minion-1', content: 'leaf ok' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }] },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
       }
@@ -566,12 +568,12 @@ test('org.wait reports wake status without private replies and resolves unique n
               content: null,
               toolCalls: [
                 // Spawn leaf-no-send WITHOUT org.send, and two peers wired by unique name in the exact same turn!
-                { id: 'sp-leaf', name: 'spawn', arguments: JSON.stringify({ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: ['sleep'], initialMessage: 'check X' }) },
-                { id: 'sp-team', name: 'spawn_team', arguments: JSON.stringify({ members: [
+                { id: 'sp-leaf', name: 'spawn', arguments: JSON.stringify({ members: [{ name: 'solo-leaf', model: 'm', instructions: 'analyze', capabilities: ['sleep'], initialMessage: 'check X' }] }) },
+                { id: 'sp-team', name: 'spawn', arguments: JSON.stringify({ members: [
                   { name: 'peer-a', model: 'm', instructions: 'notify peer-b', capabilities: ['org.send', 'sleep'], initialMessage: 'ping peer-b' },
                   { name: 'peer-b', model: 'm', instructions: 'wait for peer-a', capabilities: ['org.send', 'sleep'], contacts: ['peer-a'], waitFor: ['peer-a'], initialMessage: 'stand by' },
                 ] }) },
-                { id: 'wt', name: 'wait', arguments: JSON.stringify({ minionIds: ['solo-leaf', 'peer-b'] }) },
+                { id: 'wt', name: 'wait', arguments: JSON.stringify({ members: ['solo-leaf', 'peer-b'] }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -592,7 +594,7 @@ test('org.wait reports wake status without private replies and resolves unique n
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'pa-send', name: 'send', arguments: JSON.stringify({ toId: 'peer-b', content: 'from-peer-a' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
+            toolCalls: [{ id: 'pa-send', name: 'send', arguments: JSON.stringify({ to: 'peer-b', content: 'from-peer-a' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -604,7 +606,7 @@ test('org.wait reports wake status without private replies and resolves unique n
           message: {
             role: 'assistant',
             content: null,
-            toolCalls: [{ id: 'pb-send', name: 'send', arguments: JSON.stringify({ toId: 'initial', content: 'peer-b got from-peer-a' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
+            toolCalls: [{ id: 'pb-send', name: 'send', arguments: JSON.stringify({ to: 'initial', content: 'peer-b got from-peer-a' }) }, { id: 'sleep', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
         };
@@ -616,7 +618,7 @@ test('org.wait reports wake status without private replies and resolves unique n
   await runtime.start(spec('initial'));
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
-  assert.equal(peerBReceivedFromA, true, 'same-turn contacts:["peer-a"] and toId:"peer-b" name resolution must work');
+  assert.equal(peerBReceivedFromA, true, 'same-turn contacts:["peer-a"] and to:"peer-b" name resolution must work');
   const joined = rootSecondMessages.join('\n');
   assert.doesNotMatch(joined, /Detailed leaf findings:|END_MARKER/, 'wait must not deliver private prose');
   assert.match(joined, /peer-b got from-peer-a/, 'direct org.send message from peer-b must also be present');
@@ -630,11 +632,11 @@ test('org.wait reports wake status without private replies and resolves unique n
       const members = ['source', 'early', 'late'].map(name => ({
         name, model: 'm', instructions: name, ...(name === 'source' ? {} : { start: 'standby' }),
       }));
-      await assert.rejects(ctx.invoke('spawn_team', { members, sharedCapabilities: ['retire'] }), /not delegable/);
+      await assert.rejects(ctx.invoke('spawn', { members, sharedCapabilities: ['retire'] }), /not delegable/);
       assert.equal(team.list().length, 1);
-      await ctx.invoke('spawn_team', { members, sharedCapabilities: ['wait', 'wait', 'send', 'sleep'] });
+      await ctx.invoke('spawn', { members, sharedCapabilities: ['wait', 'wait', 'send', 'sleep'] });
       assert.ok(team.list().slice(1).every(m => m.capabilities.length === 3 && m.capabilities.every(c => !c.delegable)));
-      const wait = await ctx.invoke('wait', { minionIds: ['source'] }) as { waiting: boolean };
+      const wait = await ctx.invoke('wait', { members: ['source'] }) as { waiting: boolean };
       if (!wait.waiting) team.askUser(ctx.minion.id, 'continue?');
     } else {
       assert.ok(ctx.messages.some(m => m.metadata?.waitCompletion === true || /Wait (completed|already satisfied)/.test(m.content)));
@@ -645,7 +647,7 @@ test('org.wait reports wake status without private replies and resolves unique n
     }
     return {};
   }, { persistState: state => { saved = state; } });
-  await team.start(spec('root', { capabilities: only('org.spawn_team', 'org.wait', 'org.send', 'org.ask_user', 'org.complete') }));
+  await team.start(spec('root', { capabilities: only('org.spawn', 'org.wait', 'org.send', 'org.ask_user', 'org.complete') }));
   const teamResult = await team.run();
   assert.equal(teamResult.status, 'waiting', JSON.stringify(team.list().map(m => ({ name: m.name, error: m.lastError }))));
   const resumed = Runtime.hydrate(JSON.parse(JSON.stringify(saved)), {
@@ -774,9 +776,11 @@ test('autonomous team via org.spawn waitFor lets root step back while downstream
             role: 'assistant',
             content: null,
             toolCalls: [
-              { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'worker-a', model: 'm', instructions: 'Handle A', capabilities: ['sleep'], initialMessage: 'do A' }) },
-              { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'worker-b', model: 'm', instructions: 'Handle B', capabilities: ['sleep'], initialMessage: 'do B' }) },
-              { id: 'sp3', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'Integrate and deliver', capabilities: ['org.send', 'org.complete', 'sleep'], contacts: ['worker-a', 'worker-b'], waitFor: ['worker-a', 'worker-b'], initialMessage: 'Verify A & B and deliver.' }) },
+              { id: 'sp', name: 'spawn', arguments: JSON.stringify({ linkPeers: false, members: [
+                { name: 'worker-a', model: 'm', instructions: 'Handle A', capabilities: ['sleep'], initialMessage: 'do A' },
+                { name: 'worker-b', model: 'm', instructions: 'Handle B', capabilities: ['sleep'], initialMessage: 'do B' },
+                { name: 'deliverer', model: 'm', instructions: 'Integrate and deliver', capabilities: ['org.send', 'org.complete', 'sleep'], contacts: ['worker-a', 'worker-b'], waitFor: ['worker-a', 'worker-b'], initialMessage: 'Verify A & B and deliver.' },
+              ] }) },
             ],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -932,8 +936,10 @@ test('budget.warning routes to a waiting member with send and user contact witho
               role: 'assistant',
               content: null,
               toolCalls: [
-                { id: 'sp1', name: 'spawn', arguments: JSON.stringify({ name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list', 'sleep'], initialMessage: 'go' }) },
-                { id: 'sp2', name: 'spawn', arguments: JSON.stringify({ name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['send', 'sleep'], contacts: ['user'], waitFor: ['worker'], initialMessage: 'wrap up' }) },
+                { id: 'sp', name: 'spawn', arguments: JSON.stringify({ members: [
+                  { name: 'worker', model: 'm', instructions: 'work', capabilities: ['org.list', 'sleep'], initialMessage: 'go' },
+                  { name: 'deliverer', model: 'm', instructions: 'deliver', capabilities: ['send', 'sleep'], contacts: ['user'], waitFor: ['worker'], initialMessage: 'wrap up' },
+                ] }) },
               ],
             },
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
@@ -977,7 +983,7 @@ test('budget.warning routes to a waiting member with send and user contact witho
   assert.equal(delivererSawLiveBudget, true, 'deliverer should see live remaining tokens at wire tail even after worker spent more');
 });
 
-test('org.spawn_team atomically wires forward contacts/manager/waitFor in any order and stepBack:true skips trailing root step', async () => {
+test('org.spawn atomically wires forward contacts/manager/waitFor in any order and stepBack:true skips trailing root step', async () => {
   const requestsByActor = new Map<string, number>();
   let peerSawContact = false;
   let delivererPrompt = '';
@@ -994,7 +1000,7 @@ test('org.spawn_team atomically wires forward contacts/manager/waitFor in any or
             content: null,
             toolCalls: [{
               id: 'team',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 stepBack: true,
                 members: [
@@ -1137,7 +1143,7 @@ test('living-org multi-turn continueRun resets per-goal budget, retains touchedB
         if (ctx.minion.name === 'root') {
           rootSummaryOnTurn2 = ctx.teamSummary?.() ?? '';
           await r2.configure(ctx.minion.id, 'post-writer', { model: 'manager' });
-          await ctx.invoke('org.send', { toIds: ['post-writer', 'faq-writer'], content: 'Update pricing to $12/mo' });
+          await ctx.invoke('org.send', { to: ['post-writer', 'faq-writer'], content: 'Update pricing to $12/mo' });
           await ctx.invoke('sleep', {});
           return {};
         }
@@ -1317,9 +1323,9 @@ test('org.retire with recursive:true retires entire managed subtree (even across
       // Retire mid-node non-recursively first, let leaf-running start, queue mail to leaf-standby, then retire branch-lead recursively!
       await r.retire(ctx.minion.id, 'sub-lead');
       await new Promise(resolve => setTimeout(resolve, 15));
-      r.connect(ctx.minion.id, ctx.minion.id, 'leaf-standby');
+      await ctx.invoke('configure', { member: ctx.minion.id, patch: { addContacts: ['leaf-standby'] } });
       r.send(ctx.minion.id, 'leaf-standby', 'queued leaf task');
-      retireOutcome = await ctx.invoke('org.retire', { targetId: 'branch-lead', recursive: true });
+      retireOutcome = await ctx.invoke('org.retire', { member: 'branch-lead', recursive: true });
       r.send(ctx.minion.id, 'unrelated-peer', 'finish now');
       return {};
     }
@@ -1434,7 +1440,7 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
 
   await r.start({
     ...spec('root', { initialMessage: 'Ship launch kit' }),
-    capabilities: [{ name: 'spawn_team', delegable: true }, { name: 'org.complete', delegable: true }, { name: 'org.ask_user', delegable: true }, { name: 'send', delegable: true, deferred: true }, { name: 'sleep', delegable: true }],
+    capabilities: [{ name: 'spawn', delegable: true }, { name: 'org.complete', delegable: true }, { name: 'org.ask_user', delegable: true }, { name: 'send', delegable: true, deferred: true }, { name: 'sleep', delegable: true }],
   });
 
   // Pause at org.ask_user while worker-a & worker-b are actively running
@@ -1508,7 +1514,7 @@ test('BACKEND_API events: runtime.start/minion.spawn metadata, user.question int
   assert.equal(round2Start?.data?.resumedFrom, 'run-prev');
 });
 
-test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief prefix, exposes scope/deliverer in teamSummary, and runs peer rework loop while root sleeps', async () => {
+test('crew mode: org.spawn auto-links peer mesh, shares static Team brief prefix, exposes scope/deliverer in teamSummary, and runs peer rework loop while root sleeps', async () => {
   const requestsByActor = new Map<string, number>();
   const systemPrompts = new Map<string, string>();
   let apiTeamSummary = '';
@@ -1533,7 +1539,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
             content: null,
             toolCalls: [{
               id: 'crew-1',
-              name: 'spawn_team',
+              name: 'spawn',
               arguments: JSON.stringify({
                 brief: 'Shared Contract: parseItem(raw: string) returns { id: string } | null on blank input.',
                 sharedCapabilities: ['org.send', 'sleep'],
@@ -1582,7 +1588,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
               toolCalls: [{
                 id: 'api-msg',
                 name: 'send',
-                arguments: JSON.stringify({ toId: 'ui-owner', content: 'Exported parseItem signature in src/api/parser.ts:1-8' }),
+                arguments: JSON.stringify({ to: 'ui-owner', content: 'Exported parseItem signature in src/api/parser.ts:1-8' }),
               }],
             },
             usage: { inputTokens: 15, outputTokens: 5, totalTokens: 20 },
@@ -1625,12 +1631,12 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
                 {
                   id: 'rework-send',
                   name: 'send',
-                  arguments: JSON.stringify({ toId: 'api-owner', content: 'Fix blank input returning undefined in src/api/parser.ts' }),
+                  arguments: JSON.stringify({ to: 'api-owner', content: 'Fix blank input returning undefined in src/api/parser.ts' }),
                 },
                 {
                   id: 'rework-wait',
                   name: 'wait',
-                  arguments: JSON.stringify({ minionIds: ['api-owner'] }),
+                  arguments: JSON.stringify({ members: ['api-owner'] }),
                 },
               ],
             },
@@ -1665,7 +1671,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
 
   assert.equal(outcome.status, 'completed');
   assert.equal(outcome.output, 'Crew delivered after peer rework!');
-  assert.equal(requestsByActor.get('initial'), 1, 'First Mate slept at 0 extra requests after org.spawn_team(stepBack:true)');
+  assert.equal(requestsByActor.get('initial'), 1, 'Leader stepped back at 0 extra requests after org.spawn(stepBack:true)');
   assert.equal(uiSawPeerNote, true, 'auto-linked crewmates exchanged direct horizontal mail');
   assert.equal(apiReworkStepSawHistory, true, 'specialist handled verifier rework on warm history without waking root');
 
@@ -1692,7 +1698,7 @@ test('crew mode: org.spawn_team auto-links peer mesh, shares static Team brief p
   assert.equal(apiHydrated.contacts?.length, 3, 'api-owner connected to root + ui-owner + verifier');
 });
 
-test('org.spawn_team linkPeers:false isolates siblings while waitFor on spawn/spawnTeam/configure still auto-connects dependencies', async () => {
+test('org.spawn linkPeers:false isolates siblings while waitFor on spawn/spawnTeam/configure still auto-connects dependencies', async () => {
   const runtime = new Runtime({ workspace: process.cwd(), capabilities, runner: { run: async () => ({}) } });
   const root = await runtime.start(spec('root'));
   const [a, b, c] = await runtime.spawnTeam(root.id, [
@@ -1735,7 +1741,7 @@ test('error_loop alerts manager only, max_steps does not settle, and concurrent 
               content: null,
               toolCalls: [{
                 id: 'team-1',
-                name: 'spawn_team',
+                name: 'spawn',
                 arguments: JSON.stringify({
                   stepBack: true,
                   members: [
@@ -1757,7 +1763,7 @@ test('error_loop alerts manager only, max_steps does not settle, and concurrent 
             toolCalls: [{
               id: 'nudge-a',
               name: 'send',
-              arguments: JSON.stringify({ toId: 'worker-a', content: 'Switch approach and finish cleanly' }),
+              arguments: JSON.stringify({ to: 'worker-a', content: 'Switch approach and finish cleanly' }),
             }, { id: 'sleep-manager', name: 'sleep', arguments: '{}' }],
           },
           usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
@@ -1924,7 +1930,6 @@ test('crash recovery preserves messages claimed by drainMessages before later qu
   const runtime = new Runtime({ workspace: '.', capabilities,
     persistState: async snapshot => { saved = structuredClone(snapshot); },
     runner: { run: async ctx => {
-      runtime.connect(ctx.minion.id, ctx.minion.id, ctx.minion.id);
       runtime.send(ctx.minion.id, ctx.minion.id, 'drained task');
       assert.equal(ctx.drainMessages!()[0]!.content, 'drained task');
       runtime.send(ctx.minion.id, ctx.minion.id, 'queued task');

@@ -17,7 +17,7 @@ export function buildTeamSummary(view: TeamSummaryView): string | undefined {
   const caps = actor.minion.capabilities.map(g => resolveName(g.name));
   if (!caps.some(name => isOrgCap(name))) return undefined;
   const canCoordinate = caps.some(name =>
-    name === 'spawn' || name === 'spawn_team' || name === 'configure' || name === 'retire' || name === 'wait',
+    name === 'spawn' || name === 'configure' || name === 'retire' || name === 'wait',
   );
   const allPeers = [...actors.values()].filter(other => other.minion.id !== id && other.minion.status !== 'retired');
   const peers = canCoordinate

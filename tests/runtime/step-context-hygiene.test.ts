@@ -151,7 +151,7 @@ test('buildTeamSummary drops transient queued counts and scopes worker visibilit
             { name: 'worker-b', model: 'm', instructions: 'b', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] },
             { name: 'isolated-c', model: 'm', instructions: 'c', capabilities: [{ name: 'send', delegable: false }, { name: 'sleep', delegable: false }] },
           ], { linkPeers: false });
-          runtime.connect(ctx.minion.id, 'worker-a', 'worker-b');
+          await ctx.invoke('configure', { member: 'worker-a', patch: { addContacts: ['worker-b'] } });
           // Queue an extra message to worker-b so pending(worker-b) > 0 while summaries are inspected
           runtime.send(ctx.minion.id, 'worker-b', 'extra note');
           capturedSummaries.set('root-after-spawn', ctx.teamSummary?.() ?? '');

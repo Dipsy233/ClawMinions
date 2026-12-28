@@ -253,7 +253,7 @@ test('wait settlement never forwards long private prose, even as a clipped summa
       const system = request.messages[0]!.content ?? '';
       if (system.includes('Current actor: lead')) {
         return { message: { role: 'assistant', content: null, toolCalls: [{
-          id: 'team', name: 'spawn_team', arguments: JSON.stringify({ stepBack: true, members: [
+          id: 'team', name: 'spawn', arguments: JSON.stringify({ stepBack: true, members: [
             { name: 'worker', model: 'm', instructions: 'work', capabilities: ['sleep'] },
             { name: 'waiter', model: 'm', instructions: 'observe', waitFor: ['worker'], contacts: ['user'], capabilities: ['send', 'sleep'] },
           ] }),

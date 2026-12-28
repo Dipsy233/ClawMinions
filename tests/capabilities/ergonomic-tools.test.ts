@@ -35,7 +35,7 @@ test('built-in capabilities expose short dotless names and normalize legacy alia
   const names = new Set(caps.map(c => c.name));
   for (const expected of [
     'read', 'write', 'edit', 'ls', 'search', 'shell',
-    'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'sleep', 'wait',
+    'members', 'spawn', 'configure', 'retire', 'send', 'sleep', 'wait',
     'activate_tools', 'skill',
   ]) {
     assert.ok(names.has(expected), `expected canonical capability ${expected}`);
@@ -43,16 +43,32 @@ test('built-in capabilities expose short dotless names and normalize legacy alia
   }
 
   const registry = new CapabilityRegistry(caps);
-  assert.deepEqual(caps.find(c => c.name === 'spawn')!.parameters.required, ['name', 'instructions', 'model']);
+  const org = createOrgCapabilities();
+  assert.deepEqual(org.map(c => c.name), ['members', 'spawn', 'configure', 'retire', 'send', 'sleep', 'wait']);
+  const params = Object.fromEntries(org.map(c => [c.name, c.parameters]));
+  assert.deepEqual(Object.keys(params.members!.properties as object), ['member']);
+  assert.deepEqual(Object.keys(params.wait!.properties as object), ['members', 'mode']);
+  assert.deepEqual(Object.keys(params.configure!.properties as object), ['member', 'patch']);
+  assert.deepEqual(params.configure!.required, ['member', 'patch']);
+  assert.deepEqual(Object.keys(params.retire!.properties as object), ['member', 'recursive']);
+  assert.deepEqual(params.retire!.required, ['member']);
+  assert.deepEqual(params.spawn!.required, ['members']);
+  const spawn = params.spawn!.properties as Record<string, any>;
+  assert.deepEqual(Object.keys(spawn), ['members', 'brief', 'sharedCapabilities', 'seedFiles', 'linkPeers', 'stepBack']);
+  assert.equal(spawn.members.minItems, 1);
+  assert.deepEqual(spawn.members.items.required, ['name', 'instructions', 'model']);
+  assert.deepEqual(Object.keys(spawn.members.items.properties).sort(), [
+    'capabilities', 'contacts', 'initialMessage', 'instructions', 'manager', 'model', 'name', 'seedFiles', 'start', 'waitFor', 'waitMode', 'writablePaths',
+  ]);
   const expanded = registry.expandGrants([
     { name: 'workspace.read', delegable: true },
     { name: 'workspace__edit', delegable: false },
-    { name: 'org.spawn_team', delegable: true },
+    { name: 'org.spawn', delegable: true },
     { name: 'org__send', delegable: true },
     { name: 'skill.load', delegable: false },
     { name: 'cap.activate', delegable: false },
   ]);
-  assert.deepEqual(expanded.map(g => g.name), ['read', 'edit', 'spawn_team', 'send', 'skill', 'activate_tools']);
+  assert.deepEqual(expanded.map(g => g.name), ['read', 'edit', 'spawn', 'send', 'skill', 'activate_tools']);
   assert.equal(registry.require(expanded, 'workspace.read').name, 'read');
   assert.equal(registry.require(expanded, 'org.send').name, 'send');
   assert.throws(() => registry.validate([{ name: 'bogus_tool', delegable: false }]), /Known:.*read.*send/);
@@ -128,7 +144,7 @@ test('edit coerces stringified/single-object edits and gives actionable diagnost
   );
 });
 
-test('spawn_team gives members built-in sleep and merges sharedCapabilities; send accepts unified "to"', async t => {
+test('spawn gives members built-in sleep and merges sharedCapabilities; send accepts unified "to"', async t => {
   const dir = await fixture(t);
   const tracker = new WorkspaceTracker();
   const capabilities = [...createWorkspaceCapabilities({ tracker }), ...createOrgCapabilities(undefined, { tracker })];
@@ -142,7 +158,7 @@ test('spawn_team gives members built-in sleep and merges sharedCapabilities; sen
         rootCalls++;
         if (rootCalls === 1) {
           // Spawn one member omitting `capabilities` (no sharedCapabilities error!) and one overriding `send` as delegable
-          await context.invoke('spawn_team', {
+          await context.invoke('spawn', {
             sharedCapabilities: ['read', 'send', 'sleep'],
             members: [
               { name: 'reader', model: 'fast', instructions: 'read', start: 'standby' },
@@ -185,13 +201,13 @@ test('spawn_team gives members built-in sleep and merges sharedCapabilities; sen
   const result = await runtime.run();
   assert.equal(result.status, 'completed');
   assert.equal(result.output, 'All done via unified to!');
-  assert.match(seenPrompts.lead!, /send\(\{ to: "user", content \}\)/);
+  assert.match(seenPrompts.lead!, /The user is the contact "user"\./);
 
-  // Also test spawn_team with NO sharedCapabilities and member omitting capabilities
+  // Also test spawn with NO sharedCapabilities and member omitting capabilities
   const runtime2: Runtime = new Runtime({ workspace: dir, runner: {
     async run(context) {
       if (context.minion.name === 'orchestrator') {
-        await context.invoke('spawn_team', {
+        await context.invoke('spawn', {
           members: [{ name: 'thinker', model: 'fast', instructions: 'just think', start: 'standby' }],
         });
         assert.deepEqual(runtime2.get('thinker').capabilities, [{ name: 'sleep', delegable: false }]);

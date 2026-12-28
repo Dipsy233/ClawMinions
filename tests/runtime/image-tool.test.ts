@@ -196,13 +196,13 @@ test('universal lazy attachment references: user & peer messages emit zero base6
                 {
                   id: 'sp1',
                   name: 'spawn',
-                  arguments: JSON.stringify({
+                  arguments: JSON.stringify({ members: [{
                     name: 'worker',
                     model: 'm',
                     instructions: 'inspect forwarded images',
                     capabilities: ['read', 'send', 'sleep'],
                     start: 'standby',
-                  }),
+                  }] }),
                 },
               ],
             },

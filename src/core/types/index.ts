@@ -333,7 +333,6 @@ export interface RuntimePort {
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]>;
   configure(actorId: string, targetId: string, patch: Partial<MinionSpec>, options?: { gate?: AcceptanceGate | null }): Promise<Minion>;
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult>;
-  connect(actorId: string, leftId: string, rightId: string): void;
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void;
   /** Post-enqueue statuses keyed by caller-provided recipient references. Legacy ports may omit the result. */
   sendMany(fromId: string, toIds: string[], content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[]; preserveContent?: boolean }): Record<string, string> | void;

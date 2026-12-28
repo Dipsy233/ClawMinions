@@ -136,7 +136,9 @@ export function summarizeToolArgs(toolName: string, data: Record<string, unknown
     if (typeof obj.name === 'string') return obj.name;
     if (typeof obj.bundle === 'string') return `bundle:${obj.bundle}`;
     if (typeof obj.to === 'string') return `→ ${obj.to}`;
+    if (Array.isArray(obj.to)) return `→ [${obj.to.join(', ')}]`;
     if (Array.isArray(obj.toIds)) return `→ [${obj.toIds.join(', ')}]`;
+    if (typeof obj.member === 'string') return obj.member;
     if (typeof obj.targetId === 'string') return obj.targetId;
   } catch {
     const m = trimmed.match(/"(?:path|command|pattern|name|bundle)"\s*:\s*"([^"\\]{1,72})/);

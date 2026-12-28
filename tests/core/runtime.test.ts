@@ -87,7 +87,7 @@ test('wait normalizes caller names without creating reply receipts, and checks c
   const [reviewer] = await runtime.spawnTeam('root', [spec('reviewer', { start: 'standby', initialMessage: undefined })]);
   assert.equal(child.parentId, root.id);
   assert.equal(reviewer?.parentId, root.id);
-  runtime.connect('root', 'reviewer', 'child');
+  await runtime.configure('root', 'reviewer', { contacts: ['child'] });
   assert.throws(() => runtime.wait('root', [root.id]), /cannot wait on itself/);
   const armed = runtime.wait('root');
   assert.equal(armed.waiting, true);
@@ -103,7 +103,7 @@ test('unconnected peers cannot send; unrelated peers cannot reconfigure', async 
   const b = await runtime.spawn(root.id, spec('b'));
   assert.throws(() => runtime.send(a.id, b.id, 'disconnected'));
   await assert.rejects(runtime.configure(a.id, b.id, { instructions: 'hijack' }));
-  runtime.connect(root.id, a.id, b.id);
+  await runtime.configure(root.id, a.id, { contacts: [b.id] });
   assert.doesNotThrow(() => runtime.send(a.id, b.id, 'connected'));
 });
 
@@ -283,7 +283,7 @@ test('contact reconfiguration replaces links and lifetime minion budget survives
   const root = await runtime.start(spec());
   const a = await runtime.spawn(root.id, spec('a'));
   const b = await runtime.spawn(root.id, spec('b'));
-  runtime.connect(root.id, a.id, b.id);
+  await runtime.configure(root.id, a.id, { contacts: [b.id] });
   runtime.send(a.id, b.id, 'before narrowing');
   await runtime.configure(root.id, a.id, { contacts: [root.id] });
   assert.deepEqual(runtime.get(a.id).contacts, [root.id]);
@@ -389,7 +389,7 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
           phase = 1;
           // 1. Cyclic waitFor inside spawnTeam must reject without spawning anyone
           await assert.rejects(
-            () => ctx.invoke('spawn_team', {
+            () => ctx.invoke('spawn', {
               members: [
                 { name: 'a', model: 'custom', instructions: 'a', capabilities: ['send'], waitFor: ['b'] },
                 { name: 'b', model: 'custom', instructions: 'b', capabilities: ['send'], waitFor: ['a'] },
@@ -400,7 +400,7 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
           assert.equal(runtime.list().length, 1);
 
           // 2. Same capabilities passed in opposite order must produce identical deterministic tool order
-          await ctx.invoke('spawn_team', {
+          await ctx.invoke('spawn', {
             members: [
               { name: 'worker-a', model: 'custom', instructions: 'a', capabilities: ['wait', 'send', 'sleep', 'members'] },
               { name: 'worker-b', model: 'custom', instructions: 'b', capabilities: ['members', 'sleep', 'send', 'wait'] },
@@ -427,7 +427,6 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
           // 5. Synchronous burst of state mutations coalesces into a single persistState flush
           await new Promise(resolve => setImmediate(resolve));
           const beforeBurst = persisted.length;
-          runtime.connect(runtime.rootId, wa!.id, wb!.id);
           runtime.setGate(runtime.rootId, null);
           runtime.send(runtime.rootId, wa!.id, 'go a');
           runtime.send(runtime.rootId, wb!.id, 'go b');
@@ -463,7 +462,7 @@ test('runtime rejects cyclic waitFor, keeps acceptanceGate atomic on failed spaw
   assert.equal(r1.usage.cacheWriteInputTokens, 60);
   assert.deepEqual(seenToolOrderA, ['members', 'send', 'sleep', 'wait']);
   assert.deepEqual(seenToolOrderB, seenToolOrderA, 'tool definitions must be canonically sorted regardless of grant order');
-  assert.ok(burstFlushes <= 2, `4 synchronous state mutations should coalesce into <=2 flushes, got ${burstFlushes}`);
+  assert.ok(burstFlushes <= 2, `3 synchronous state mutations should coalesce into <=2 flushes, got ${burstFlushes}`);
 
   // continueRun from completed must clear cacheWriteInputTokens alongside cachedInputTokens
   const r2 = await runtime.continueRun('follow-up');
@@ -529,7 +528,7 @@ test('default Runtime limits are unbounded (0) while hierarchical AcceptanceGate
   assert.equal(res.usage.totalTokens, 450_000, 'default maxTokens=0 must not stop large runs');
 });
 
-test('org tools tolerate strict-schema placeholders on configure, spawn_team gate, wait, and cap.activate while preserving real guards', async t => {
+test('org tools tolerate strict-schema placeholders on configure, spawn, wait, and cap.activate while preserving real guards', async t => {
   const { mkdtemp, rm, mkdir, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
@@ -568,17 +567,17 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
           const act = await ctx.invoke('activate_tools', { bundle: 'demo', names: [] }) as { activated: Array<{ name: string }> };
           assert.deepEqual(act.activated.map(a => a.name), ['demo.tool']);
 
-          // 2. spawn_team with directory in seedFiles reports clear directory error (not raw EISDIR)
+          // 2. spawn with directory in seedFiles reports clear directory error (not raw EISDIR)
           await assert.rejects(
-            () => ctx.invoke('spawn_team', {
+            () => ctx.invoke('spawn', {
               seedFiles: ['docs'],
               members: [{ name: 'bad', model: 'm', instructions: 'x', capabilities: ['send'] }],
             }),
             /Cannot read directory "docs"/,
           );
 
-          // 3. spawn_team with blank optional member fields
-          await ctx.invoke('spawn_team', {
+          // 3. spawn with blank optional member fields
+          await ctx.invoke('spawn', {
             brief: '',
             sharedCapabilities: [],
             seedFiles: [],
@@ -593,7 +592,7 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
             // 4. Wait until w1 is actively running, then configure with strict-filled placeholders
             await workerRunning;
             const updated = await ctx.invoke('configure', {
-              targetId: 'w1',
+              member: 'w1',
               patch: {
                 name: '',
                 model: '',
@@ -613,13 +612,13 @@ test('org tools tolerate strict-schema placeholders on configure, spawn_team gat
 
             // 5. Real waitFor on a running minion must still reject
             await assert.rejects(
-              () => ctx.invoke('configure', { targetId: 'w1', patch: { waitFor: [runtime.rootId] } }),
+              () => ctx.invoke('configure', { member: 'w1', patch: { waitFor: [runtime.rootId] } }),
               /Cannot set waitFor on running minion/,
             );
 
-            // 6. wait with minionIds:[] and mode:'' defaults to waiting on active direct child w1
-            const waited = await ctx.invoke('wait', { minionIds: [], mode: '' }) as { waiting: boolean; pending: string[] };
-            assert.equal(waited.waiting, true, 'empty minionIds:[] should fall back to direct children');
+            // 6. Empty targets and mode default to waiting on active direct child w1.
+            const waited = await ctx.invoke('wait', { members: [], mode: '' }) as { waiting: boolean; pending: string[] };
+            assert.equal(waited.waiting, true, 'empty members:[] should fall back to direct children');
             assert.equal(waited.pending.length, 1);
             assert.throws(() => runtime.sleep(ctx.minion.id), /already yielded \(waiting_on_peers\)/);
           } finally {
@@ -665,7 +664,7 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
         if (ctx.minion.id === runtime.rootId) {
           rootWakes++;
           // Root designs a self-managing peer team with manager handoff + waitFor + org.complete + stepBack:true
-          await ctx.invoke('org.spawn_team', {
+          await ctx.invoke('org.spawn', {
             stepBack: true,
             members: [
               {
@@ -719,7 +718,7 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
 
           // Additive configure expands capabilities (upgrading delegable + bundle), writablePaths, and contacts without losing existing grants
           const expanded = await ctx.invoke('configure', {
-            targetId: 'peer-a',
+            member: 'peer-a',
             patch: {
               addCapabilities: ['members', { name: 'send', delegable: true }, 'bundle:ext'],
               addWritablePaths: ['src/shared/'],
@@ -735,18 +734,18 @@ test('org.configure additive patches expand tools/scope/contacts safely and peer
 
           // Unrestricted peer-b remains unrestricted when addWritablePaths is called
           const stillUnrestricted = await ctx.invoke('configure', {
-            targetId: 'peer-b',
+            member: 'peer-b',
             patch: { addWritablePaths: ['src/b/'] },
           }) as { writablePaths?: string[] };
           assert.equal(stillUnrestricted.writablePaths, undefined);
 
           // Reject conflicting full + additive fields, but tolerate empty additive strict placeholders
           await assert.rejects(
-            () => ctx.invoke('configure', { targetId: 'peer-a', patch: { capabilities: ['send'], addCapabilities: ['members'] } }),
+            () => ctx.invoke('configure', { member: 'peer-a', patch: { capabilities: ['send'], addCapabilities: ['members'] } }),
             /not both/,
           );
           await ctx.invoke('configure', {
-            targetId: 'peer-a',
+            member: 'peer-a',
             patch: { writablePaths: ['src/a/'], addWritablePaths: [], addCapabilities: [], addContacts: [] },
           });
 

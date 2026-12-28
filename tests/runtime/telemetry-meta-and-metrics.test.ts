@@ -194,12 +194,10 @@ test('cold continuation preserves priorUsage exactly once across ledgers and met
   assert.equal(JSON.parse(await readFile(join(dir, 'meta.json'), 'utf8')).totalTokens, 120);
 });
 
-test('formatAcceptanceGate describes final delivery without exposing deprecated org.complete tool name', () => {
+test('formatAcceptanceGate lists conditions without prescribing a delivery workflow', () => {
   const formatted = formatAcceptanceGate({
     requiredFiles: ['dist/app.js'],
     command: 'npm test',
   });
-  assert.ok(formatted);
-  assert.match(formatted, /run and verify before finishing/);
-  assert.doesNotMatch(formatted, /org\.complete/);
+  assert.equal(formatted, 'Acceptance gate: requiredFiles=[dist/app.js]; command="npm test".');
 });

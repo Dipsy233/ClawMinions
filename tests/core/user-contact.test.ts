@@ -14,7 +14,7 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
     async run(ctx) {
       if (ctx.minion.name === 'orchestrator') {
         assert.ok(ctx.minion.contacts?.includes(USER_CONTACT_ID), 'root starts connected to "user"');
-        await ctx.invoke('org.spawn_team', {
+        await ctx.invoke('org.spawn', {
           stepBack: true,
           sharedCapabilities: ['org.send', 'sleep'],
           members: [
@@ -33,11 +33,11 @@ test('user-as-contact: peer crew shares "user" contact, completes naturally on i
         const lastMsg = ctx.messages.at(-1)!;
         if (lastMsg.from === 'user') {
           responderGotFollowUp = true;
-          await ctx.invoke('org.send', { toId: 'user', content: `Follow-up received: ${lastMsg.content}` });
+          await ctx.invoke('org.send', { to: 'user', content: `Follow-up received: ${lastMsg.content}` });
           await ctx.invoke('sleep', {});
           return { text: 'followed up' };
         }
-        await ctx.invoke('org.send', { toId: 'user', content: 'Initial delivery from liaison' });
+        await ctx.invoke('org.send', { to: 'user', content: 'Initial delivery from liaison' });
         await ctx.invoke('sleep', {});
         return { text: 'delivered' };
       }
@@ -95,10 +95,10 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
         rootStep++;
         if (rootStep === 1) {
           await assert.rejects(
-            ctx.invoke('org.spawn', { name: 'user', model: 'm', instructions: 'bad', capabilities: ['org.send'] }),
+            ctx.invoke('org.spawn', { members: [{ name: 'user', model: 'm', instructions: 'bad', capabilities: ['org.send'] }] }),
             /reserved/,
           );
-          await ctx.invoke('org.spawn', {
+          await ctx.invoke('org.spawn', { members: [{
             name: 'isolated',
             model: 'm',
             instructions: 'try unauthorized user contact',
@@ -107,23 +107,22 @@ test('user-as-contact: rejects naming a minion "user" and blocks unconnected act
               { name: 'org.spawn', delegable: true },
               { name: 'sleep', delegable: false },
             ],
-            stepBack: false,
-          });
+          }] });
           await ctx.invoke('org.wait', {});
           return { text: 'waiting' };
         }
-        await ctx.invoke('org.send', { toId: 'user', content: 'guard verified' });
+        await ctx.invoke('org.send', { to: 'user', content: 'guard verified' });
         await ctx.invoke('sleep', {});
         return { text: 'done' };
       }
       if (ctx.minion.name === 'isolated') {
         try {
-          await ctx.invoke('org.send', { toId: 'user', content: 'unauthorized' });
+          await ctx.invoke('org.send', { to: 'user', content: 'unauthorized' });
         } catch {
           deniedSend = true;
         }
         try {
-          await ctx.invoke('org.spawn', { name: 'sub', model: 'm', instructions: 'x', capabilities: ['org.send'], contacts: ['user'] });
+          await ctx.invoke('org.spawn', { members: [{ name: 'sub', model: 'm', instructions: 'x', capabilities: ['org.send'], contacts: ['user'] }] });
         } catch {
           deniedShare = true;
         }
@@ -160,7 +159,7 @@ test('continueRun targets only the selected warm member, including root, in comp
         async run(ctx) {
           const message = ctx.messages.at(-1)!;
           if (message.content === 'boot') {
-            await ctx.invoke('org.spawn_team', {
+            await ctx.invoke('org.spawn', {
               sharedCapabilities: ['org.send', 'sleep'],
               members: ['recipient', 'bystander'].map(name => ({
                 name, model: 'm', instructions: 'stand by', start: 'standby',
@@ -273,15 +272,15 @@ test('running user messages establish a persistent return contact only for recip
   const runner: Runner = {
     async run(ctx) {
       if (ctx.minion.name === 'orchestrator') {
-        await ctx.invoke('org.spawn_team', {
+        await ctx.invoke('org.spawn', {
           sharedCapabilities: ['org.send', 'sleep'],
           members: ['recipient', 'bystander'].map(name => ({
             name, model: 'm', instructions: 'stand by', start: 'standby',
           })),
         });
-        await ctx.invoke('org.spawn', {
+        await ctx.invoke('org.spawn', { members: [{
           name: 'no-send', model: 'm', instructions: 'stand by', start: 'standby', capabilities: ['sleep'],
-        });
+        }] });
         const recipient = runtime.list().find(m => m.name === 'recipient')!;
         const noSend = runtime.list().find(m => m.name === 'no-send')!;
         assert.ok(!recipient.contacts?.includes(USER_CONTACT_ID));

@@ -10,7 +10,7 @@ export interface CollapsibleTraceProps {
   /** Optional agent tag shown when displaying sub-agent traces in main room / live dock */
   agentName?: string;
   agentColor?: string;
-  /** For tool traces: raw tool name (e.g. 'shell', 'workspace.read', 'edit', 'spawn_team') */
+  /** For tool traces: raw tool name (e.g. 'shell', 'workspace.read', 'edit', 'spawn') */
   toolName?: string;
   /** Public model phase while no reasoning text is available to expand. */
   modelPhase?: string;

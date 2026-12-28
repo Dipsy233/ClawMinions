@@ -9,7 +9,6 @@ import type {
   Minion,
   MinionSpec,
   RetireResult,
-  SpawnOptions,
   SpawnTeamOptions,
 } from '../types/index.js';
 
@@ -29,78 +28,13 @@ function childSpec(spec: GrantedSpec, sharedBrief?: string): GrantedSpec {
   };
 }
 
-export async function spawnMember(
-  rt: RuntimeContext,
-  actorRef: string,
-  spec: MinionSpec,
-  options?: SpawnOptions,
-): Promise<Minion> {
-  const parent = rt.authorize(actorRef, 'spawn');
-  const actorId = parent.minion.id;
-  if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
-  if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, parent);
-  const expanded = { ...spec, name: spec.name.trim(), capabilities: rt.registry.memberGrants(spec.capabilities) };
-  rt.validateSpec(expanded);
-  rt.assertUniqueLiveName(expanded.name);
-  rt.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
-  if (expanded.start !== undefined && expanded.start !== 'now' && expanded.start !== 'standby') {
-    throw new Error(`Invalid start mode "${String(expanded.start)}"; expected "now" or "standby"`);
-  }
-  const waitRefs = expanded.waitFor ?? [];
-  if (!Array.isArray(waitRefs) || waitRefs.some(ref => typeof ref !== 'string' || !ref.trim())) {
-    throw new Error('waitFor must be an array of nonempty strings');
-  }
-  if (expanded.start === 'standby' && !waitRefs.length && expanded.initialMessage !== undefined) {
-    throw new Error('initialMessage cannot be combined with start:"standby" without waitFor');
-  }
-  const managerId = expanded.manager !== undefined ? rt.managed(actorId, expanded.manager).minion.id : actorId;
-  if (rt.limits.maxMinions > 0 && rt.actors.size >= rt.limits.maxMinions) {
-    rt.emit({ type: 'budget.minions', minionId: actorId });
-    throw new Error(`Minion budget exhausted (${rt.limits.maxMinions})`);
-  }
-  const contactIds = [...new Set((expanded.contacts ?? []).map(contact => rt.resolveContactEndpoint(actorId, contact)))];
-  const waitActors: Actor[] = [];
-  const seenWait = new Set<string>();
-  for (const ref of waitRefs) {
-    const target = rt.liveActor(ref);
-    if (seenWait.has(target.minion.id)) continue;
-    seenWait.add(target.minion.id);
-    waitActors.push(target);
-  }
-  if (options?.gate !== undefined) rt.applyGate(actorId, options.gate);
-  const child = rt.createActor({
-    ...childSpec(expanded),
-    ...(expanded.contacts ? { contacts: contactIds } : {}),
-    ...(expanded.start === 'standby' && !waitActors.length ? { standby: true } : {}),
-  }, managerId);
-  rt.mail.connect(managerId, child.minion.id);
-  for (const contactId of contactIds) rt.mail.connect(child.minion.id, contactId);
-  for (const waitActor of waitActors) {
-    if (waitActor.minion.status !== 'retired' && waitActor.minion.id !== child.minion.id) {
-      rt.mail.connect(child.minion.id, waitActor.minion.id);
-    }
-  }
-  options?.onCreated?.(child.minion.id, 0);
-  const spawnData = rt.buildSpawnData(child, managerId, actorId, expanded, waitActors.map(t => t.minion.id));
-  rt.emit({ type: 'minion.spawn', minionId: child.minion.id, model: expanded.model, data: spawnData });
-  if (waitActors.length) {
-    rt.armWaitFor(child, waitActors, expanded.waitMode, expanded.initialMessage ?? 'Begin the task described in your instructions.', actorId);
-  } else if (expanded.start !== 'standby') {
-    rt.enqueue(actorId, child.minion.id, expanded.initialMessage ?? 'Begin the task described in your instructions.');
-  }
-  if (options?.stepBack === true) parent.wakeYield = 'stepped_back';
-  rt.changed();
-  await rt.persistence;
-  return rt.view(child);
-}
-
 export async function spawnMemberTeam(
   rt: RuntimeContext,
   actorRef: string,
   specs: MinionSpec[],
   options?: SpawnTeamOptions,
 ): Promise<Minion[]> {
-  const caller = rt.authorize(actorRef, 'spawn_team');
+  const caller = rt.authorize(actorRef, 'spawn');
   const actorId = caller.minion.id;
   if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, caller);
@@ -450,28 +384,6 @@ export async function retireMember(
   rt.changed();
   await rt.persistence;
   return { undelivered, inProgress, retiredIds };
-}
-
-export function connectMembers(rt: RuntimeContext, actorRef: string, leftId: string, rightId: string): void {
-  const actorId = rt.authorize(actorRef, 'connect').minion.id;
-  if (leftId === USER_CONTACT_ID || rightId === USER_CONTACT_ID) {
-    if (leftId === rightId) throw new Error('Cannot connect "user" to itself');
-    const otherRef = leftId === USER_CONTACT_ID ? rightId : leftId;
-    rt.resolveContactEndpoint(actorId, USER_CONTACT_ID);
-    const target = rt.managed(actorId, otherRef).minion.id;
-    rt.mail.connect(target, USER_CONTACT_ID);
-    rt.emit({ type: 'mailbox.connect', minionId: actorId, data: { leftId: target, rightId: USER_CONTACT_ID } });
-    rt.changed();
-    return;
-  }
-  const left = rt.liveActor(leftId).minion.id;
-  const right = rt.liveActor(rightId).minion.id;
-  if (!rt.isManaged(actorId, left) && !rt.isManaged(actorId, right)) {
-    throw new Error('Actor must manage at least one connection endpoint');
-  }
-  rt.mail.connect(left, right);
-  rt.emit({ type: 'mailbox.connect', minionId: actorId, data: { leftId: left, rightId: right } });
-  rt.changed();
 }
 
 export function activateMemberCapabilities(

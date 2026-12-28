@@ -124,7 +124,9 @@ test('toggleResource(skill), reloadResources, plugin setLimits, and exportTraceR
 
       // 1. Both default entries can use and delegate the skill.
       for (const request of [requests[0]!, requests[1]!]) {
-        assert.match(String(request.messages[0]!.content), /call skill.*delegate skill to members.*alpha-skill/);
+        const prompt = String(request.messages[0]!.content);
+        assert.match(prompt, /Delegable capabilities:.*\bskill\b/);
+        assert.match(prompt, /Available skills:.*alpha-skill/);
       }
 
       // Disable alpha-skill via toggleResource -> must propagate to detached liveSessions

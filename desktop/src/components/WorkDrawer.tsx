@@ -711,7 +711,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 )}
                 {isRoot && (
                   <span className="tagv g mono" data-tip='持有 "user" 直连联系权与可转授能力 ⇢'>
-                    ✉ &quot;user&quot; · spawn_team⇢
+                    ✉ &quot;user&quot; · spawn⇢
                   </span>
                 )}
                 <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
@@ -1028,7 +1028,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     data-tip={`可向下级转授 (delegable) 的能力：${delegableCaps.map((c) => `${c.name}⇢`).join(', ')}`}
                   >
                     {flags.delegableSpawn
-                      ? `spawn_team⇢ (+${delegableCaps.length})`
+                      ? `spawn⇢ (+${delegableCaps.length})`
                       : `${delegableCaps
                           .slice(0, 2)
                           .map((c) => `${c.name}⇢`)

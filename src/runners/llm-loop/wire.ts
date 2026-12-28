@@ -236,12 +236,12 @@ export function foldToolCallArguments(call: ToolCall): ToolCall {
   } else if ((call.name === 'spawn' || call.name === 'org.spawn') && typeof obj.instructions === 'string' && obj.instructions.length > 500) {
     folded = {
       ...obj,
-      instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars; use members({id}) if needed]`,
+      instructions: `${obj.instructions.slice(0, 240)}… [folded ${obj.instructions.length} chars]`,
       ...(typeof obj.initialMessage === 'string' && obj.initialMessage.length > 350
         ? { initialMessage: `${obj.initialMessage.slice(0, 200)}… [folded ${obj.initialMessage.length} chars]` }
         : {}),
     };
-  } else if ((call.name === 'spawn_team' || call.name === 'org.spawn_team') && Array.isArray(obj.members)) {
+  } else if (/^(org\.)?spawn(_team)?$/.test(call.name) && Array.isArray(obj.members)) {
     folded = {
       ...obj,
       ...(typeof obj.brief === 'string' && obj.brief.length > 500

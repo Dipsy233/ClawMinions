@@ -21,7 +21,6 @@ function makeContext(workspace: string, minion: Minion, all: Map<string, Minion>
       spawnTeam: async () => { throw new Error('unused'); },
       configure: async () => { throw new Error('unused'); },
       retire: async () => ({ undelivered: [], inProgress: [] }),
-      connect: () => {},
       send: () => {},
       wait: () => ({ waiting: false, pending: [] }),
       complete: () => {},

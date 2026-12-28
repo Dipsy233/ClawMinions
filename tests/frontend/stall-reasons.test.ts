@@ -141,6 +141,11 @@ test('shared view tracks standby, brief, configure/connect updates, wait progres
   });
   assert.equal(view.members['minion-1']?.standby, true);
   assert.equal(view.members['minion-1']?.brief, 'Review protocol changes');
+  reduce(view, { type: 'minion.spawn', minionId: 'peer', data: { parentId: 'minion-0', name: 'peer' } });
+  reduce(view, { type: 'minion.configure', minionId: 'minion-1', data: { contacts: ['minion-0', 'peer'] } });
+  assert.ok(view.members.peer?.contacts.includes('minion-1'));
+  reduce(view, { type: 'minion.configure', minionId: 'minion-1', data: { contacts: ['minion-0'] } });
+  assert.ok(!view.members.peer?.contacts.includes('minion-1'));
 
   reduce(view, {
     type: 'mailbox.connect',

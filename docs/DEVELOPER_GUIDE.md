@@ -49,7 +49,7 @@
 2. **适配器预检与目录创建**：构建 `OpenAIAdapter`。有目标启动时先对激活模型组执行静态 `preflight()`，通过后才创建 `.clawminions/runs/<runId>/` 与 `FileTelemetry`（无目标交互待命时先挂载 TUI，提交首条目标再建运行目录）。
 3. **宿主挂载与启动**：共享后端构建 `CliRuntimeBridge`。CLI 在 TTY 且无 `--plain`/`--verbose` 时挂载 `launchCliTui`（支持 `/new`、`/resume`、`/model`、`/budget` 等多会话保活与热切换）。无论从哪个入口提交，后端均以 `name: 'orchestrator'`、全部可转授能力及连通 `"user"` 联系端点调用 `Runtime.start()`（`resume` 走 `Runtime.hydrate` 并复用原运行目录追加事件/日志/累计账本）。
 4. **邮箱调度与工具循环**（`Runtime` + `LlmRunner`）：同一成员绝不重入，工具批次结束后、下一模型请求前收取新消息。普通文本留在成员自身历史，显式 `sleep` 才正常结束本轮。`LlmRunner` 保持 `messages[0]` 静态前缀保活云端 KV 缓存，尾部按需注入增量状态，流式发出 `ephemeral` `model.start`/`model.delta`，连续只读工具并发执行，写/组织工具作为顺序屏障。
-5. **协作与自然收敛**：成员通过 `spawn`/`spawn_team` 动态组队、`writablePaths` 隔离写域、`WorkspaceTracker` CAS 防踩踏、`wait`/`waitFor` 等待目标正常结束本轮。用 `send` 显式向成员或 `"user"` 发送内容，发送不代表完成。调度器独立判断运行是否[自然收敛](reference/CORE.md)，不从最后一条消息推断交付人。后续追问由 `continueRun` 默认投递给根成员，也可指定 `targetId` 或 `targetIds`。
+5. **协作与自然收敛**：成员通过 `spawn({ members })` 动态组队、`writablePaths` 隔离写域、`WorkspaceTracker` CAS 防踩踏、`wait`/`waitFor` 等待目标正常结束本轮。用 `send` 显式向成员或 `"user"` 发送内容，发送不代表完成。调度器独立判断运行是否[自然收敛](reference/CORE.md)，不从最后一条消息推断交付人。后续追问由 `continueRun` 默认投递给根成员，也可指定 `targetId` 或 `targetIds`。
 
 ---
 

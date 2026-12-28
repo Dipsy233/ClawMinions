@@ -35,7 +35,10 @@ for (const mode of modes) {
         if (ctx.messages.some((message) => message.content.startsWith('ready:'))) {
           await invoke(ctx, 'send', { to: ctx.minion.parentId, content: 'ready: delta.txt (created by delegated child)' });
         } else {
-          await invoke(ctx, 'spawn', { name: 'delta', instructions: 'Create delta.txt and report its path.', model: 'fixture-leaf', capabilities: grants(['write', 'send', 'sleep']), contacts: [ctx.minion.id], initialMessage: 'Produce the artifact.' });
+          await invoke(ctx, 'spawn', { members: [{
+            name: 'delta', instructions: 'Create delta.txt and report its path.', model: 'fixture-leaf',
+            capabilities: grants(['write', 'send', 'sleep']), initialMessage: 'Produce the artifact.',
+          }] });
         }
         await invoke(ctx, 'sleep', {});
         return { sleepRequested: true };
@@ -46,9 +49,18 @@ for (const mode of modes) {
           await invoke(ctx, 'write', { path: 'result.txt', content: 'Single-minion artifact.\n' });
           await invoke(ctx, 'send', { to: 'user', content: 'Created result.txt without creating a team.' });
         } else if (mode === 'dynamic') {
-          for (const name of ['alpha', 'omega']) await invoke(ctx, 'spawn', { name, instructions: `Write ${name}.txt and report its path.`, model: 'fixture-leaf', capabilities: grants(['write', 'send', 'sleep']), contacts: [ctx.minion.id], initialMessage: 'Produce your artifact independently.' });
+          await invoke(ctx, 'spawn', {
+            sharedCapabilities: ['write', 'send', 'sleep'],
+            members: ['alpha', 'omega'].map(name => ({
+              name, instructions: `Write ${name}.txt and report its path.`, model: 'fixture-leaf',
+              initialMessage: 'Produce your artifact independently.',
+            })),
+          });
         } else {
-          await invoke(ctx, 'spawn', { name: 'gamma', instructions: 'Independently recruit a collaborator and report its artifact.', model: 'fixture-branch', capabilities: grants(['spawn', 'send', 'write', 'sleep'], true), contacts: [ctx.minion.id], initialMessage: 'Recruit and produce a referenced artifact.' });
+          await invoke(ctx, 'spawn', { members: [{
+            name: 'gamma', instructions: 'Independently recruit a collaborator and report its artifact.', model: 'fixture-branch',
+            capabilities: grants(['spawn', 'send', 'write', 'sleep'], true), initialMessage: 'Recruit and produce a referenced artifact.',
+          }] });
         }
       } else {
         for (const message of ctx.messages) if (message.content.startsWith('ready:')) received.add(message.from);

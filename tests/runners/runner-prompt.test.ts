@@ -5,7 +5,7 @@ import type { RunnerContext } from '../../src/core/types/index.js';
 
 const capability = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
 
-test('members honor agreed replies and can end the wake with or without a final message', () => {
+test('members see only the shared communication and workspace facts before their identity', () => {
   const prompt = buildSystemPrompt({
     minion: {
       id: 'm1', parentId: 'm0', name: 'worker', instructions: 'Do work', model: 'test', status: 'running', history: [],
@@ -14,16 +14,12 @@ test('members honor agreed replies and can end the wake with or without a final 
     workspace: '/workspace',
     capabilities: [capability('send'), capability('wait'), capability('sleep')],
   });
-  assert.match(prompt, /ordinary messages and assistant text do not settle a wait/);
-  assert.match(prompt, /Ordinary assistant text is private to your history/);
-  assert.match(prompt, /Only send delivers a message.*Choose the recipient explicitly/);
-  assert.match(prompt, /Send as needed.*always honor agreed replies/);
-  assert.match(prompt, /blockers or failures.*Skip routine reports to your manager unless requested/);
-  assert.match(prompt, /plain send leaves this wake open for more work/);
-  assert.match(prompt, /When done, prefer a final send\(.*sleep:true.*after successful delivery/);
-  assert.match(prompt, /or call sleep\(\) if no message is due/);
-  assert.doesNotMatch(prompt, /User contact:|to: "user"/);
-  assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
+  assert.equal(prompt, [
+    'Only send delivers a message. Other text stays in your own history.',
+    'sleep ends your current wake. New mail wakes you again.',
+    'All members share the workspace. Use relative paths.',
+    '', 'Workspace: /workspace', '', 'Current actor: worker | Manager: m0', '', 'Do work',
+  ].join('\n'));
 });
 
 test('prompts distinguish built-in sleep from capabilities a manager needs to grant', () => {
@@ -38,8 +34,8 @@ test('prompts distinguish built-in sleep from capabilities a manager needs to gr
   };
   assert.doesNotMatch(prompt(), /\bsleep\b|Use wait/);
   for (const delegable of [false, true]) {
-    assert.match(prompt(delegable), /sleep:true.*call sleep\(\)/);
-    assert.match(prompt(delegable), /Every member already has sleep/);
+    assert.match(prompt(delegable), /sleep ends your current wake/);
+    assert.match(prompt(delegable), /Every member has sleep\. You can grant only capabilities you hold as delegable\./);
     assert.doesNotMatch(prompt(delegable), /Grant sleep|Delegable capabilities:.*sleep|reports to your manager/);
   }
 });
@@ -53,26 +49,28 @@ test('prompt does not equate local messaging, skill or deferred tool access with
     workspace: '.', capabilities: ['spawn', 'skill', 'send'].map(capability),
     availableSkills: [{ name: 'local', description: 'local skill' }],
     deferredBundles: [{ bundle: 'remote', count: 1, tools: ['remote'] }],
+    delegableBundles: delegable ? ['remote'] : [],
   });
-  assert.match(prompt(false), /User contact:/);
-  assert.doesNotMatch(prompt(false), /[Ss]hare "user"|delegate skill|delegate "bundle:|activate_tools/);
-  assert.doesNotMatch(prompt(true, []), /[Ss]hare "user"|User contact:/);
-  assert.match(prompt(true), /You can share "user" via contacts/);
-  assert.match(prompt(true), /delegate skill/);
-  assert.match(prompt(true), /delegate "bundle:/);
-  assert.doesNotMatch(prompt(true), / or connect,/);
+  assert.match(prompt(false), /The user is the contact "user"/);
+  assert.match(prompt(false), /Available skills: local \(local skill\)/);
+  assert.match(prompt(false), /Deferred capability bundles: remote \(1 tools\)/);
+  assert.doesNotMatch(prompt(false), /Delegable capabilities:|Delegable bundles:|activate_tools/);
+  assert.doesNotMatch(prompt(true, []), /The user is the contact/);
+  assert.match(prompt(true), /Delegable capabilities: send, skill, spawn/);
+  assert.match(prompt(true), /Delegable bundles: bundle:remote/);
+  assert.doesNotMatch(prompt(true), /call skill|delegate skill|share "user"/);
 });
 
-test('a manager with built-in send can share a user contact without delegating send', () => {
-  const grants = ['spawn', 'connect', 'send'].map(name => ({ name, delegable: false }));
+test('default actions and user contact facts are independent of send delegation', () => {
+  const grants = ['spawn', 'sleep', 'send'].map(name => ({ name, delegable: false }));
   const prompt = (contacts: string[]) => buildSystemPrompt({
     minion: { id: 'm1', parentId: 'm0', name: 'manager', instructions: 'work', model: 'test',
       status: 'running', history: [], capabilities: grants, contacts },
-    workspace: '.', capabilities: [capability('spawn'), capability('connect'), { ...capability('send'), builtinSend: true }],
+    workspace: '.', capabilities: [capability('spawn'), { ...capability('sleep'), builtinSleep: true }, { ...capability('send'), builtinSend: true }],
   });
-  assert.match(prompt(['user']), /You can share "user" via contacts: \["user"\] or connect\./);
+  assert.ok(prompt(['user']).includes('Every member has send and sleep. You can grant only capabilities you hold as delegable.\nThe user is the contact "user".'));
   assert.doesNotMatch(prompt(['user']), /Delegable capabilities:.*send/);
-  assert.doesNotMatch(prompt([]), /share "user"|User contact:/);
+  assert.doesNotMatch(prompt([]), /The user is the contact/);
 });
 
 test('sleep ends a wake after its tool result and skips later calls in the batch', async () => {

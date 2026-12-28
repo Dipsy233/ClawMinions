@@ -8,7 +8,7 @@ import { fixtureRunner } from './fixture-runner.js';
 const finish = (content: string, to = 'user'): ToolCall => ({
   id: content, name: 'send', arguments: JSON.stringify({ to, content, sleep: true }),
 });
-const team: ToolCall = { id: 'team', name: 'spawn_team', arguments: JSON.stringify({
+const team: ToolCall = { id: 'team', name: 'spawn', arguments: JSON.stringify({
   stepBack: true, sharedCapabilities: ['send', 'sleep'], members: [
     { name: 'worker', model: 'm', instructions: 'send the result' },
     { name: 'waiter', model: 'm', instructions: 'report', waitFor: ['worker'], contacts: ['user'] },

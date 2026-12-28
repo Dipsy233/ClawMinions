@@ -17,7 +17,7 @@ import { rosterText } from './notices.js';
 import { buildRuntimeStateSnapshot } from './snapshot.js';
 import { validateMinionSpec, type GrantedSpec } from './spec.js';
 import {
-  activateMemberCapabilities, configureMember, connectMembers, retireMember, spawnMember, spawnMemberTeam,
+  activateMemberCapabilities, configureMember, retireMember, spawnMemberTeam,
 } from './team-ops.js';
 import {
   armActorWaitFor, checkActorWaitEdges, emitActorWait, notifyPeerWaiters, settlePeerWaiter,
@@ -206,8 +206,9 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     return this.view(actor);
   }
 
-  spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion> {
-    return spawnMember(this.ctx(), actorId, spec, options);
+  async spawn(actorId: string, spec: MinionSpec, options?: SpawnOptions): Promise<Minion> {
+    const [member] = await this.spawnTeam(actorId, [spec], options);
+    return member!;
   }
 
   spawnTeam(actorId: string, specs: MinionSpec[], options?: SpawnTeamOptions): Promise<Minion[]> {
@@ -220,10 +221,6 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
 
   retire(actorId: string, targetId: string, options?: { recursive?: boolean }): Promise<RetireResult> {
     return retireMember(this.ctx(), actorId, targetId, options);
-  }
-
-  connect(actorId: string, leftId: string, rightId: string): void {
-    connectMembers(this.ctx(), actorId, leftId, rightId);
   }
 
   send(fromId: string, toId: string, content: string, metadata?: JsonObject, options?: { attachments?: AttachmentRef[] }): void {

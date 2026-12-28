@@ -91,7 +91,7 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
       const cleanPath = explicitFile ?? (summary && !summary.includes(' ') ? summary.split(':')[0]! : '');
       if (cleanPath && !m.touchedFiles.includes(cleanPath)) m.touchedFiles.push(cleanPath);
     }
-    if ((toolName === 'spawn_team' || toolName === 'org.spawn_team') && /stepBack/.test(summary)) {
+    if (/^(org\.)?spawn(_team)?$/.test(toolName) && /stepBack/.test(summary)) {
       m.stepBack = true;
     }
     if (existingAct) {

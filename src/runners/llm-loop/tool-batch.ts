@@ -22,10 +22,10 @@ export function acceptsDraft(tool: RunnerContext['capabilities'][number]): boole
 export function modelTools(tools: RunnerContext['capabilities']): RunnerContext['capabilities'] {
   if (!tools.some(t => t.name === 'sleep')) return tools;
   return tools.map(t => t.name !== 'send' ? t : {
-    ...t, description: 'Deliver to explicitly chosen contacts. Continue this wake by default.',
+    ...t,
     parameters: { ...t.parameters, properties: {
       ...(t.parameters.properties as JsonObject),
-      sleep: { type: 'boolean', description: 'If true, end this wake after successful delivery. Defaults to false.' },
+      sleep: { type: 'boolean', description: 'End this wake after successful delivery. Default false.' },
     } },
   });
 }

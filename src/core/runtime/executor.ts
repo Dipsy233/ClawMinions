@@ -140,10 +140,7 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
       }),
       awaitedBy: (): string[] | undefined => formatAwaitedBy(rt.actors, id),
       capacityStatus: (): string | undefined => capacityStatusText({
-        canSpawn: actor.minion.capabilities.some(g => {
-          const c = rt.registry.resolveName(g.name);
-          return c === 'spawn' || c === 'spawn_team';
-        }),
+        canSpawn: actor.minion.capabilities.some(g => rt.registry.resolveName(g.name) === 'spawn'),
         active: rt.active.size,
         maxConcurrent: rt.limits.maxConcurrent,
         concurrencyScope: rt.concurrencyScope,

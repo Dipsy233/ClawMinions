@@ -68,10 +68,20 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     const pausedMinions = new Set(Array.isArray(snapshot.pausedMinions)
       ? snapshot.pausedMinions.filter((id): id is string => typeof id === 'string')
       : []);
+    const registered = new Set(runtime.options.capabilities.flatMap(c => [c.name, ...(c.aliases ?? [])]));
+    const hasOrgSpawn = runtime.registry.resolveName('org.spawn') === 'spawn';
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
       if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
-      const expandedCaps = runtime.registry.memberGrants(raw.capabilities);
+      // Migrate old org grants only at the snapshot boundary. Existing mailbox links
+      // are restored separately; connect never implied general configure authority.
+      const grants = raw.capabilities?.flatMap(grant => {
+        if (registered.has(grant.name)) return [grant];
+        if (/^(?:org\.|org__)?connect$/.test(grant.name)) return [];
+        if (hasOrgSpawn && /^(?:org\.|org__)?spawn_team$/.test(grant.name)) return [{ ...grant, name: 'spawn' }];
+        return [grant];
+      });
+      const expandedCaps = runtime.registry.memberGrants(grants);
       runtime.registry.validate(expandedCaps);
       const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
       let model = raw.model;

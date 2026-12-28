@@ -28,7 +28,8 @@
 ## 2. 授权、邮箱与等待拓扑
 
 - **成员的默认能力**由 `CapabilityRegistry.memberGrants` 统一处理。`MinionSpec.capabilities` 可省略，`Minion.capabilities` 始终是数组。创建成员、替换授权和 `hydrate` 恢复旧档时，注册表先展开别名与能力包，再补齐或启用已注册的内置 `sleep`（`builtinSleep: true`），以及宿主以 `RuntimeOptions.defaultSend` 启用的内置 `send`（`builtinSend: true`）。默认补入的授权不可转授。显式 `delegable: true` 仍按转授规则校验，已有标记在恢复时保留。仅有同名工具或别名的宿主不会获得默认授权。调用仍经 `context.invoke` 和注册表鉴权。
-- **授权校验（`CapabilityRegistry`）**：`spawn`/`spawnTeam`/`configure` 要求操作方持有对应能力，每项新增或变更的授权（含 `delegable`、`deferred` 标记）都必须自身持有并 `delegable: true`；保留目标已有的相同授权或 `"user"` 联系不构成再次转授；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；`connect` 须管理至少一端（连接 `"user"` 须自身已连通 `"user"`）。
+- **授权校验（`CapabilityRegistry`）**：宿主的 `spawn` 和 `spawnTeam` 共享 `spawn` 授权与原子建队实现。`configure` 要求同名能力，每项新增或变更的授权（含 `delegable`、`deferred` 标记）都必须自身持有并 `delegable: true`；保留目标已有的相同授权或 `"user"` 联系不构成再次转授；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；新增 `"user"` 联系须自身已连通 `"user"`。
+- **旧存档**：`hydrate` 将旧 `spawn_team` 授权归并到 `spawn`，按注册表规则去重并保留授权标记。已移除的 `connect` 授权不会变成权限更大的 `configure`，原有双向联系照常恢复。
 - **`"user"` 联系端点**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护双向联系。普通消息按 FIFO 入箱；`Message.attachments?: AttachmentRef[]` 只传元数据引用，收件模型按需调用 `read(uri)` 查看像素，外部 IO 经 `AttachmentResolver` 注入。向 `"user"` 发 `send` 会发出 `mailbox.send(to: 'user')` 与兼容的 `user.message`，不打断队友或结束发送者的 wake。宿主 `getUserMessages()` 返回本轮发给用户的消息副本。输出预览取最近一次显式发给用户的内容，不据此认定团队已完成。
 - **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 建队后立即让出（不结算正常 `sleep`）。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。
 - **[wake 生命周期](../../src/core/runtime/executor.ts)**：每个成员的 `wakeId` 递增。`running` 期间的来信不抢断请求或工具，Runner 在下一次请求前通过 `drainMessages` 纳入。经授权的显式 `sleep()` 正常结束本轮，发 `minion.sleep`（`normal: true`, `wakeId`）；其余结束发 `minion.wake.end`（`normal: false`, `wakeId`, `reason`）。普通模型文本只保留为成员历史，不自动发送或拼入等待摘要。
@@ -52,7 +53,7 @@
 | `maxDeadlockWakeups` | `1` | 存在未决工作且无人可调度时，尝试向 `root` 投递恢复提示的次数 |
 
 - **KV 加权**：预算将云端命中 `cachedInputTokens` 按 `0.2x` 折算，未缓存输入与输出按 `1.0x`；账本 `usage.totalTokens` 保持原始精确值。
-- **Handle-First AI 标识与活成员唯一约束**：内部主键（账本、`state.json`、`RunView`）保持不可变 `minion-N`；面向模型的提示词、收件箱消息头（`[From: <handle>]`）、`[Runtime status]` 队友列表、`wait` 结算、`[Files touched by <handle>]` 与 CAS 冲突统一使用唯一句柄 `<handle>`（活成员名在 `spawn`/`spawn_team`/`configure` 强制唯一，禁止 `"user"`/`"system"` 及 `minion-` 加纯数字的内部 ID 格式（大小写不敏感），普通名称在 `retired` 后释放；输入侧向下兼容 `minion-N` 与旧参数名）。
+- **Handle-First AI 标识与活成员唯一约束**：内部主键（账本、`state.json`、`RunView`）保持不可变 `minion-N`；面向模型的提示词、收件箱消息头（`[From: <handle>]`）、`[Runtime status]` 队友列表、`wait` 结算、`[Files touched by <handle>]` 与 CAS 冲突统一使用唯一句柄 `<handle>`（活成员名在 `spawn`/`configure` 强制唯一，禁止 `"user"`/`"system"` 及 `minion-` 加纯数字的内部 ID 格式（大小写不敏感），普通名称在 `retired` 后释放；成员引用也接受 `minion-N`）。
 - **三层错误分流（`RunnerResult.errorKind`）**：
   - `global_config`（`auth`/`quota`）：非根成员失败时通知直属管理者；有备用 alias 时列出备选模型，无备用时保留通知并停止运行。
   - `transient_infra`（`rate_limit`/`timeout`/`stream_idle`/`connection`/`upstream`）：裁剪原始 HTTP/堆栈噪声，按失败成员和 wake 通知，不跨成员合并同模型的故障。

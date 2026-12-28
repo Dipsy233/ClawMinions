@@ -306,7 +306,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     minionId: 'minion-0',
     model: 'planner',
     timestamp: ts(10),
-    data: { parentId: null, name: 'initial', capabilities: [{ name: 'org.spawn_team', delegable: true }, { name: 'org.send', delegable: true }] },
+    data: { parentId: null, name: 'initial', capabilities: [{ name: 'spawn', delegable: true }, { name: 'org.send', delegable: true }] },
   });
   store.apply({ type: 'minion.wake', minionId: 'minion-0', timestamp: ts(20) });
   store.apply({

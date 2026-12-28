@@ -72,23 +72,19 @@ test('switchModelProfile keeps matching aliases across live members and falls ba
             toolCalls: [{
               id: 'tc-spawn-1',
               name: 'spawn',
-              arguments: JSON.stringify({
+              arguments: JSON.stringify({ members: [{
                 name: 'helper',
                 instructions: 'You are helper.',
                 model: 'worker',
                 capabilities: ['sleep'],
                 initialMessage: 'verify your model and sleep',
-              }),
-            }, {
-              id: 'tc-spawn-2',
-              name: 'spawn',
-              arguments: JSON.stringify({
+              }, {
                 name: 'scout',
                 instructions: 'You are scout.',
                 model: 'legacyOnly',
                 capabilities: ['sleep'],
                 initialMessage: 'verify your model and sleep',
-              }),
+              }] }),
             }],
           },
           usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },

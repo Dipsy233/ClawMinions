@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 import type { ModelConfig } from '../core/types/index.js';
 
 /** Embedded fallback prompt so standalone compiled binaries (`claw.exe` / `claw`) work without external asset files. */
-export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Form or reuse a team for the user’s goal. Delegate the work to members who coordinate with each other. Launch with \`stepBack: true\`. Let the team proceed without requesting routine completion reports. Intervene as needed for user requests, blockers or runtime failures.
+export const DEFAULT_PRIME_PROMPT = `You are the orchestrator. Form a team to achieve the user's goal.
 `;
 
 /** Load local .env if present without overriding variables already set in targetEnv. */

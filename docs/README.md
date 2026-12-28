@@ -8,6 +8,7 @@
 | 跨模块不变量与依赖红线 | [IMPLEMENTATION_CONTRACT.md](IMPLEMENTATION_CONTRACT.md) | 端口边界、授权/预算/恢复不变量 |
 | 共享工具与视图数据层 | [reference/SHARED.md](reference/SHARED.md) | `src/shared/` 目录职责、`@claw-view` 边界与校验命令 |
 | 核心调度、邮箱与等待拓扑 | [reference/CORE.md](reference/CORE.md) | `Runtime`、`CapabilityRegistry`、`Mailboxes` |
+| 成员交流机制与设计取舍 | [交流逻辑.md](交流逻辑.md) | 显式投递、草稿、休眠与等待 |
 | 组织、用户联系与快照工具 | [reference/ORG_CAPABILITIES.md](reference/ORG_CAPABILITIES.md) | 扁平组织工具、`activate_tools`、`notify_user` |
 | 模型适配与工具循环 | [reference/MODELS.md](reference/MODELS.md) | 4 协议 `OpenAIAdapter`、`LlmRunner` 与 KV 缓存 |
 | 工作区工具、CAS 与快照 | [reference/WORKSPACE_SNAPSHOTS.md](reference/WORKSPACE_SNAPSHOTS.md) | `read/write/edit/ls/search/shell`、`writablePaths`、`git-shadow` |

@@ -109,7 +109,18 @@ export function handleMinionConfigure(ctx: ReduceContext): void {
     else if (typeof d.instructionsPreview === 'string') m.instructions = d.instructionsPreview;
     if (Array.isArray(d.capabilities)) m.capabilities = parseCapabilityGrants(d.capabilities);
     if (Array.isArray(d.writablePaths)) m.writablePaths = strList(d.writablePaths);
-    if (Array.isArray(d.contacts)) m.contacts = strList(d.contacts);
+    if (Array.isArray(d.contacts)) {
+      const next = new Set(strList(d.contacts));
+      for (const previous of m.contacts) {
+        const peer = ctx.v.members[previous];
+        if (peer && !next.has(previous)) peer.contacts = peer.contacts.filter(ref => ref !== m.id);
+      }
+      for (const ref of next) {
+        const peer = ctx.v.members[ref];
+        if (peer && !peer.contacts.includes(m.id)) peer.contacts.push(m.id);
+      }
+      m.contacts = [...next];
+    }
     if (Array.isArray(d.waitFor)) {
       const waitFor = strList(d.waitFor);
       if (waitFor.length) {
