@@ -1,7 +1,8 @@
-import { randomBytes } from 'node:crypto';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { parseJsonc } from '../shared/jsonc.js';
 import { workspaceStateDir } from '../shared/workspace-paths.js';
 
@@ -53,22 +54,34 @@ export async function readJsonOptional(filePath: string): Promise<Record<string,
   return undefined;
 }
 
-/** Write UTF-8 content atomically via temp file + rename, falling back to direct write on transient Windows locks. */
+/** Retry transient Windows sharing violations without ever truncating the destination. */
 export async function writeFileAtomic(filePath: string, content: string): Promise<void> {
   const target = resolve(filePath);
-  await mkdir(dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  await writeFile(tmp, content, 'utf8');
+  const dir = dirname(target);
+  await mkdir(dir, { recursive: true });
+  const tmp = join(dir, `.claw-${randomUUID()}.tmp`);
+  const handle = await open(tmp, 'wx');
+  let committed = false;
   try {
-    await rename(tmp, target);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    await rm(tmp, { force: true }).catch(() => {});
-    if (process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
-      await writeFile(target, content, 'utf8');
-      return;
+    try {
+      await handle.writeFile(content, 'utf8');
+    } finally {
+      await handle.close();
     }
-    throw error;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(tmp, target);
+        committed = true;
+        return;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (process.platform !== 'win32' || attempt >= 4
+          || (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY')) throw error;
+        await delay(10 * 2 ** attempt);
+      }
+    }
+  } finally {
+    if (!committed) await rm(tmp, { force: true }).catch(() => {});
   }
 }
 

@@ -5,7 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stderr, stdin, stdout } from 'node:process';
 import type { AttachmentRef } from '../core/types/index.js';
-import type { ClawPlugin, CliTuiHost } from '../host/index.js';
+import type { ClawPlugin, CliRuntimeBridge } from '../host/index.js';
 import { analyzeRun, openBackend, renderTraceHtml, renderTraceText, resolveRunDirectory } from '../backend/index.js';
 import { APP_VERSION } from '../shared/update.js';
 import { launchCliTui, loadUserSkinConfig, watchRunTui } from '../tui/index.js';
@@ -18,8 +18,8 @@ export { DEFAULT_PRIME_PROMPT, buildModelHints, loadDotEnvFile } from '../backen
 export { analyzeRun, renderTraceHtml, renderTraceText, resolveRunDirectory };
 
 export interface MainOptions {
-  /** Optional interactive presentation host. */
-  tui?: CliTuiHost;
+  /** Custom hosts may release terminal resources on cancellation if initial submission fails. */
+  tui?: (bridge: CliRuntimeBridge, signal?: AbortSignal) => Promise<void>;
   /** Programmatic plugins applied alongside discovered and explicit plugins. */
   plugins?: ClawPlugin[];
   /** TTY override for programmatic presentation hosts. */
@@ -151,19 +151,30 @@ export async function main(args = process.argv.slice(2), mainOptions: MainOption
       })
       : undefined;
 
-    const activeTuiHost: CliTuiHost = mainOptions.tui
-      ?? backend.pluginHost
-      ?? (bridge => launchCliTui(bridge, cliSkinOverrides));
-
     const initial = standby ? undefined : await backend.prepareInitialRun(resumeTarget);
-    // Subscribe before submitting so the host receives frame zero, even during asynchronous initialization.
-    const tuiPromise = activeTuiHost(bridge);
-    if (initial) {
+    const submit = async () => {
+      if (!initial) return;
       const awaitingInput = !goal && !initialAttachments.length
         && (initial.status === 'waiting' || initial.status === 'completed');
       if (!awaitingInput) await initial.submit(goal, initialAttachments);
+    };
+    if (mainOptions.tui) {
+      const host = new AbortController();
+      try {
+        // Subscribe first, but observe both failures immediately, including during async host startup.
+        await Promise.all([mainOptions.tui(bridge, host.signal), submit()]);
+      } catch (error) {
+        host.abort(error);
+        // The outer finally drains submissions, stops live drives and disposes plugin hosts.
+        throw error;
+      }
+    } else {
+      // Built-in and plugin hosts can own stdin without an external close method. Wait only
+      // for acceptance; bufferInitialEvents preserves frame zero until the host subscribes.
+      await submit();
+      if (backend.pluginHost) await backend.pluginHost(bridge);
+      else await launchCliTui(bridge, cliSkinOverrides);
     }
-    await tuiPromise;
     await backend.close('Interrupted by user');
     const status = backend.status;
     return status === 'completed' ? 0 : status === 'waiting' || status === 'stopped' ? 2 : 1;

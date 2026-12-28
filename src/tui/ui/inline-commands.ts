@@ -246,7 +246,7 @@ export async function runSlashCommand(raw: string, host: InlineCommandHost): Pro
               ? Math.round(Number(arg.slice(0, -1)) * 1_000_000)
               : Number(arg);
         if (!Number.isSafeInteger(cleaned) || cleaned < 0) {
-          throw new Error('Expected token integer (0/unlimited or e.g. 500k), concurrent:N, minions:N, turns:N, steps:N, snapshot:git-shadow, or host.save');
+          throw new Error('Expected token integer (0/unlimited or e.g. 500k), concurrent:N, minions:N, turns:N, steps:N, snapshot:git-shadow, or save');
         }
         const updated = await host.source.updateLimitsConfig({ limits: { maxTokens: cleaned, warnTokens: cleaned > 0 ? Math.floor(cleaned * 0.8) : 0 } });
         host.note('what.budget', `maxTokens = ${fmtCap(updated.limits?.maxTokens ?? cleaned)}`);

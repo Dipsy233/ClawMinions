@@ -96,17 +96,25 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
         if (!value || value.startsWith('--')) throw new Error(`${optName} needs a value`);
       }
       switch (optName) {
-        case '--config': parsed.configPath = value; break;
+        case '--config':
+          if (!value.trim()) throw new Error('--config needs a value');
+          parsed.configPath = resolve(cwd, value);
+          break;
         case '--model': parsed.modelProfile = value.trim(); break;
-        case '--workspace': parsed.workspace = resolve(value); break;
+        case '--workspace': parsed.workspace = resolve(cwd, value); break;
         case '--snapshot': parsed.snapshotMode = value.trim(); break;
-        case '--log': parsed.logPathOverride = resolve(value); break;
-        case '--html': parsed.htmlPath = resolve(value); break;
+        case '--log': parsed.logPathOverride = resolve(cwd, value); break;
+        case '--html': parsed.htmlPath = resolve(cwd, value); break;
         case '--plugin': parsed.pluginPaths.push(value); break;
         case '--attach': parsed.attachPaths.push(value); break;
         case '--skin': parsed.skinArg = value.trim(); break;
         case '--avatar': parsed.avatarOverride = value.trim(); break;
-        case '--speed': parsed.watchSpeed = Math.max(0.1, Number(value) || 1); break;
+        case '--speed': {
+          const speed = Number(value);
+          if (!Number.isFinite(speed) || speed <= 0) throw new Error('--speed must be a finite positive number');
+          parsed.watchSpeed = Math.max(0.1, speed);
+          break;
+        }
         case '--dump':
           if (!['chat', 'tree', 'stats', 'diff', 'receipt', 'inline'].includes(value)) {
             throw new Error('--dump must be inline, chat, tree, stats, diff, or receipt');
@@ -115,7 +123,9 @@ export function parseCliArgs(args: string[], cwd = process.cwd()): ParsedCliArgs
           break;
         case '--max-tokens': {
           const parsedValue = Number(value);
-          if (!Number.isSafeInteger(parsedValue) || parsedValue < 0) throw new Error('--max-tokens must be a nonnegative integer (0 = unlimited)');
+          if (!value.trim() || !Number.isSafeInteger(parsedValue) || parsedValue < 0) {
+            throw new Error('--max-tokens must be a nonnegative integer (0 = unlimited)');
+          }
           parsed.maxTokensOverride = parsedValue;
           break;
         }
