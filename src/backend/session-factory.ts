@@ -153,6 +153,7 @@ export async function createRunSession(
     workspace,
     runner,
     capabilities,
+    defaultSend: !config.promptFile,
     telemetry: activeTelemetry,
     limits: activeLimitsConfig.limits ?? config.limits,
     concurrencyScope: 'request' as const,

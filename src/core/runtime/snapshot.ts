@@ -38,6 +38,7 @@ export function touchedByMinionSnapshot(actorIds: string[], filesOf: (id: string
 
 export interface RuntimeSnapshotInput {
   root: string;
+  defaultSend: boolean;
   status: string;
   goal?: string;
   minions: Minion[];
@@ -100,6 +101,7 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
   const persistScopedGates = input.gatesByOwner.size > 1 || (input.gatesByOwner.size === 1 && !input.gatesByOwner.has(input.root));
   return {
     rootId: input.root, status: input.status, ...(input.goal ? { goal: input.goal } : {}), minions, turns: input.turns,
+    ...(input.defaultSend && { defaultSend: true }),
     nextId: input.nextId, nextMessage: input.nextMessage,
     usage: { ...input.usage }, usageByMinion: Object.fromEntries([...input.actorUsage].map(([id, usage]) => [id, { ...usage }])),
     pendingMessages: Object.fromEntries([...actors.keys()].map(id => [id, mail.pending(id)])),

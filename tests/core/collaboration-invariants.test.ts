@@ -298,6 +298,72 @@ test('sleep stays active through recursive spawn, empty grants and full replacem
   }
 });
 
+test('default send survives recursive creation and replacement without conferring delegation or contacts', async () => {
+  const send = { name: 'send', delegable: false };
+  const elevated = [{ name: 'org.send', delegable: true }];
+  const leaf = { name: 'leaf', model: 'm', instructions: 'test', start: 'standby' };
+  const runtime = new Runtime({ workspace: '.', capabilities, defaultSend: true, runner: { async run(ctx) {
+    if (ctx.minion.name === 'root' && ctx.messages[0]?.from === 'user') {
+      await ctx.invoke('spawn', { ...leaf, name: 'manager', start: 'now', capabilities: ['spawn', 'spawn_team', 'configure'] });
+    } else if (ctx.minion.name === 'root') {
+      await ctx.invoke('send', { to: 'user', content: ctx.messages[0]!.content });
+    } else {
+      await assert.rejects(ctx.invoke('spawn', { ...leaf, capabilities: elevated }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('spawn_team', { sharedCapabilities: ['send'], members: [{ ...leaf, capabilities: elevated }] }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('spawn', { ...leaf, contacts: ['user'] }), /cannot delegate/);
+      await ctx.invoke('spawn', leaf);
+      await ctx.invoke('spawn_team', { linkPeers: false, members: [
+        { ...leaf, name: 'peer', capabilities: [{ name: 'org__send', deferred: true }, { ...send, deferred: true }] },
+        { ...leaf, name: 'empty', capabilities: [] },
+      ] });
+      await ctx.invoke('configure', { member: 'leaf', patch: { capabilities: [] } });
+      await assert.rejects(ctx.invoke('configure', { member: 'manager', patch: { capabilities: elevated } }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('configure', { member: 'leaf', patch: { addCapabilities: elevated } }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('send', { to: 'user', content: 'blocked' }), /not connected/);
+      await ctx.invoke('send', { to: 'root', content: 'checked' });
+    }
+    await ctx.invoke('sleep', {});
+    return {};
+  } }, limits: { maxDeadlockWakeups: 0 } });
+  const root = await runtime.start(spec('root'));
+  assert.deepEqual(root.capabilities.filter(g => g.name === 'send'), [{ ...send, delegable: true }]);
+  assert.equal((await runtime.run()).status, 'completed');
+  assert.deepEqual(runtime.getUserMessages().map(m => m.content), ['checked']);
+  for (const name of ['manager', 'leaf', 'peer', 'empty']) {
+    const member = runtime.get(name);
+    assert.deepEqual(member.capabilities.filter(g => g.name === 'send'), [send]);
+    assert.ok(!member.contacts?.includes('user'));
+  }
+  assert.deepEqual(runtime.get('peer').contacts, [runtime.get('manager').id]);
+});
+
+test('legacy coordination runs still require explicit send on restore, creation and replacement', async () => {
+  const rootId = 'minion-0';
+  const runtime = Runtime.hydrate({ rootId, status: 'completed', minions: [
+    { ...spec('root'), id: rootId, metadata: { toolView: 'coordination' }, status: 'idle', history: [] },
+    { ...spec('old', { capabilities: [] }), id: 'minion-1', parentId: rootId, contacts: [rootId], status: 'idle', history: [] },
+  ] }, { workspace: '.', capabilities, defaultSend: true, runner: { async run(ctx) {
+    await ctx.invoke('configure', { member: 'old', patch: { capabilities: [] } });
+    await ctx.invoke('spawn', { name: 'fresh', model: 'm', instructions: 'test', start: 'standby' });
+    await ctx.invoke('send', { to: 'user', content: 'checked' });
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  assert.ok(!runtime.get('old').capabilities.some(g => g.name === 'send'));
+  assert.equal((await runtime.continueRun('resume')).status, 'completed');
+  for (const name of ['old', 'fresh']) assert.ok(!runtime.get(name).capabilities.some(g => g.name === 'send'));
+});
+
+test('default send never grants a custom tool by name or alias', async () => {
+  const custom: Capability = { name: 'send', description: 'Custom', parameters: {}, execute: async () => assert.fail('not granted') };
+  for (const tools of [[], [custom], [{ ...custom, name: 'other', aliases: ['send'] }]]) {
+    const runtime = new Runtime({ workspace: '.', capabilities: tools, defaultSend: true, runner: { run: async () => ({}) } });
+    const root = await runtime.start(spec('root', { capabilities: [] }));
+    assert.deepEqual(root.capabilities, []);
+    assert.throws(() => runtime.send(root.id, 'user', 'blocked'), /Capability not held: send/);
+  }
+});
+
 test('hydrate restores missing and deferred sleep while preserving other grants and contact boundaries', async () => {
   const rootId = 'minion-0';
   const deferred = { name: 'members', delegable: false, deferred: true };

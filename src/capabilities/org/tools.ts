@@ -109,6 +109,7 @@ export function createOrgCapabilities(
   ): Capability => ({
     name,
     aliases: [`org.${legacySuffix}`, `org__${legacySuffix}`],
+    ...(name === 'send' && { builtinSend: true }),
     description,
     parameters,
     ...(readOnly ? { readOnly: true } : {}),

@@ -107,6 +107,8 @@ export interface CapabilityDefinition {
   parameters: JsonObject;
   /** Only the built-in wake-ending tool is active for every member. */
   readonly builtinSleep?: true;
+  /** Built-in contact delivery. Exposed to runners only when enabled as a member default. */
+  readonly builtinSend?: true;
   /** Read-only capabilities may execute concurrently within a contiguous batch. */
   readOnly?: boolean;
   /** Optional bundle/namespace name (e.g. "github", "browser") for grouped delegation and lazy discovery. */
@@ -134,7 +136,7 @@ export interface MinionSpec {
   model: string;
   /** Optional relative POSIX path/glob write boundary (prefix "!" to exclude, e.g. ["packages/query", "!*.test.mjs"]). */
   writablePaths?: string[];
-  /** Omitted or empty grants leave only the host's built-in sleep, if registered. */
+  /** Omitted or empty grants leave only the host's enabled member defaults. */
   capabilities?: CapabilityGrant[];
   /** Optional ID or unique name of a live managed minion to assign as this minion's manager (parentId) and default contact. */
   manager?: string;
@@ -364,6 +366,8 @@ export interface RuntimeOptions {
   workspace: string;
   runner: Runner;
   capabilities: Capability[];
+  /** Enable built-in send for all members. Resumes also require the saved run to opt in. */
+  defaultSend?: boolean;
   telemetry?: Telemetry;
   limits?: RuntimeLimits;
   /** Optional list of configured model aliases; if supplied, start/spawn/configure reject unknown aliases immediately. */

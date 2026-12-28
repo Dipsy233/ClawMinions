@@ -28,6 +28,7 @@ export function buildSystemPrompt(
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('spawn') || has('spawn_team') || has('configure');
   const builtinSleep = context.capabilities.some(c => c.builtinSleep);
+  const builtinSend = context.capabilities.some(c => c.builtinSend);
   const grants = new Set(context.minion.capabilities.filter(g => g.delegable).map(g => g.name));
   const canGrant = (name: string) => canDelegate && grants.has(name);
   const hasSend = has('send');
@@ -50,15 +51,17 @@ export function buildSystemPrompt(
   if (canDelegate) {
     const mechanisms: string[] = [];
     if (has('spawn_team')) {
-      mechanisms.push('spawn_team creates linked peers. sharedCapabilities grants common tools once; links alone do not grant send. waitFor waits for normal sleep completion events at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.');
+      const linkHint = builtinSend ? '' : '; links alone do not grant send';
+      mechanisms.push(`spawn_team creates linked peers. sharedCapabilities grants common tools once${linkHint}. waitFor waits for normal sleep completion events at 0 tokens; manager transfers parentId, configure/retire authority, and failure routing to a peer.`);
     }
     if (has('spawn')) mechanisms.push('spawn creates one member.');
     if (has('configure')) mechanisms.push('configure adjusts existing members.');
     if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    if (builtinSleep) mechanisms.push('Every member already has sleep. Omit it from grants.');
+    if (builtinSleep && builtinSend) mechanisms.push('Every member already has sleep and send. Omit them from grants.');
+    else if (builtinSleep || builtinSend) mechanisms.push(`Every member already has ${builtinSleep ? 'sleep' : 'send'}. Omit it from grants.`);
     const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
     const userShareHint = hasUserContact && canGrant('send') && shareVia.length
-      ? ` You can share "user" via ${shareVia.join(' or ')}, with send for direct messaging.` : '';
+      ? ` You can share "user" via ${shareVia.join(' or ')}${builtinSend ? '' : ', with send for direct messaging'}.` : '';
     const stepBackHint = (has('spawn') || has('spawn_team')) ? ' stepBack:true steps out after launch without signaling normal wake completion.' : '';
     protocol.push(`Delegation: ${mechanisms.join(' ')} Only grants you hold with delegable:true can be passed on.${userShareHint}${stepBackHint}`);
   }
@@ -106,7 +109,7 @@ export function buildSystemPrompt(
   if (canDelegate) {
     const meta: string[] = [];
     const delegable = context.minion.capabilities
-      .filter(g => g.delegable && !(builtinSleep && g.name === 'sleep') && (leader || g.deferred !== true))
+      .filter(g => g.delegable && !(builtinSleep && g.name === 'sleep') && !(builtinSend && g.name === 'send') && (leader || g.deferred !== true))
       .map(g => g.name)
       .sort(asciiCompare);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);

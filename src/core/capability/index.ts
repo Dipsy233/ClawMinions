@@ -9,21 +9,23 @@ export class CapabilityRegistry {
   private readonly aliases = new Map<string, string>();
   private readonly definitionCache = new Map<string, CapabilityDefinition>();
   private readonly bundles = new Map<string, string[]>();
-  private readonly hasBuiltinSleep: boolean = false;
+  private readonly memberDefaults = new Set<string>();
 
-  constructor(capabilities: Capability[]) {
+  constructor(capabilities: Capability[], defaultSend = false) {
     for (const capability of capabilities) {
       if (!capability.name || this.entries.has(capability.name)) {
         throw new Error(`Duplicate or empty capability: ${capability.name}`);
       }
       this.entries.set(capability.name, capability);
       const builtinSleep = capability.name === 'sleep' && capability.builtinSleep === true;
-      if (builtinSleep) this.hasBuiltinSleep = true;
+      const builtinSend = defaultSend && capability.name === 'send' && capability.builtinSend === true;
+      if (builtinSleep || builtinSend) this.memberDefaults.add(capability.name);
       this.definitionCache.set(capability.name, {
         name: capability.name,
         description: capability.description,
         parameters: structuredClone(capability.parameters),
         ...(builtinSleep && { builtinSleep: true }),
+        ...(builtinSend && { builtinSend: true }),
         ...(capability.readOnly ? { readOnly: true } : {}),
         ...(capability.bundle ? { bundle: capability.bundle } : {}),
       });
@@ -100,13 +102,15 @@ export class CapabilityRegistry {
     return expanded;
   }
 
-  /** Apply the host's built-in sleep after alias and bundle expansion, never to an unrelated same-name tool. */
+  get defaultSend(): boolean { return this.memberDefaults.has('send'); }
+
+  /** Activate registered member defaults after alias and bundle expansion, preserving explicit delegation flags. */
   memberGrants(grants: CapabilityGrant[] = []): CapabilityGrant[] {
     const expanded = this.expandGrants(grants);
-    if (this.hasBuiltinSleep) {
-      const sleep = expanded.find(g => g.name === 'sleep');
-      if (sleep) delete sleep.deferred;
-      else expanded.push({ name: 'sleep', delegable: false });
+    for (const name of this.memberDefaults) {
+      const grant = expanded.find(g => g.name === name);
+      if (grant) delete grant.deferred;
+      else expanded.push({ name, delegable: false });
     }
     return expanded;
   }
@@ -133,12 +137,12 @@ export class CapabilityRegistry {
     for (const grant of requested) {
       const canonical = this.resolveName(grant.name);
       // The member already has this action. Granting onward delegation still requires authority.
-      if (this.hasBuiltinSleep && canonical === 'sleep' && !grant.delegable && !grant.deferred) continue;
+      if (this.memberDefaults.has(canonical) && !grant.delegable && !grant.deferred) continue;
       const prev = retained?.get(canonical);
       if (prev && prev.delegable === grant.delegable && !!prev.deferred === !!grant.deferred) continue;
       if (!actor.some(held => this.resolveName(held.name) === canonical && held.delegable)) {
         const delegable = actor.filter(h => h.delegable && h.deferred !== true).map(h => this.resolveName(h.name))
-          .filter(name => !(this.hasBuiltinSleep && name === 'sleep')).sort(asciiCompare);
+          .filter(name => !this.memberDefaults.has(name)).sort(asciiCompare);
         throw new Error(`Capability is not delegable by actor: ${grant.name}${delegable.length ? `. Delegable: ${delegable.join(', ')}` : ''}`);
       }
     }

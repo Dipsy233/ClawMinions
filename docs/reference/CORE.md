@@ -27,7 +27,7 @@
 
 ## 2. 授权、邮箱与等待拓扑
 
-- **成员的默认能力**由 `CapabilityRegistry.memberGrants` 统一处理。`MinionSpec.capabilities` 可省略，`Minion.capabilities` 始终是数组。创建成员、替换授权和 `hydrate` 恢复旧档时，注册表先展开别名与能力包，再为注册了内置 `sleep`（`builtinSleep: true`）的宿主补齐或启用该项。默认补入的授权不可转授。显式 `delegable: true` 仍按转授规则校验，已有标记在恢复时保留。仅有同名工具或别名的宿主不会获得默认授权。调用仍经 `context.invoke` 和注册表鉴权。
+- **成员的默认能力**由 `CapabilityRegistry.memberGrants` 统一处理。`MinionSpec.capabilities` 可省略，`Minion.capabilities` 始终是数组。创建成员、替换授权和 `hydrate` 恢复旧档时，注册表先展开别名与能力包，再补齐或启用已注册的内置 `sleep`（`builtinSleep: true`），以及宿主以 `RuntimeOptions.defaultSend` 启用的内置 `send`（`builtinSend: true`）。默认补入的授权不可转授。显式 `delegable: true` 仍按转授规则校验，已有标记在恢复时保留。仅有同名工具或别名的宿主不会获得默认授权。调用仍经 `context.invoke` 和注册表鉴权。
 - **授权校验（`CapabilityRegistry`）**：`spawn`/`spawnTeam`/`configure` 要求操作方持有对应能力，每项新增或变更的授权（含 `delegable`、`deferred` 标记）都必须自身持有并 `delegable: true`；保留目标已有的相同授权或 `"user"` 联系不构成再次转授；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；`connect` 须管理至少一端（连接 `"user"` 须自身已连通 `"user"`）。
 - **`"user"` 联系端点**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护双向联系。普通消息按 FIFO 入箱；`Message.attachments?: AttachmentRef[]` 只传元数据引用，收件模型按需调用 `read(uri)` 查看像素，外部 IO 经 `AttachmentResolver` 注入。向 `"user"` 发 `send` 会发出 `mailbox.send(to: 'user')` 与兼容的 `user.message`，不打断队友或结束发送者的 wake。宿主 `getUserMessages()` 返回本轮发给用户的消息副本。输出预览取最近一次显式发给用户的内容，不据此认定团队已完成。
 - **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 建队后立即让出（不结算正常 `sleep`）。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。
@@ -61,6 +61,7 @@
 - **自然收敛**：调度器在活跃 wake 和手动压缩结束后，先检查预算与可调度工作。只有本轮至少发过一条显式消息给 `"user"`，且没有未决工作，才自然进入 `completed`。退役及用户主动暂停的成员不计入未决工作；其余成员的失败、尚未结算的等待（含 `suspendedWait`）、限步、停滞或无控制动作的 Runner 返回均不能当作已完成。
 - **停滞诊断**：`runtime.deadlock.data.reason` 区分 `wait_cycle`（建边拒绝封闭环）、`unresolved`（仍有未决工作但无可调度成员）、`no_delivery`（无未决工作但本轮未发信给用户）。后两种情况下尝试向 `root` 投递恢复提示；次数耗尽或 `root` 已退役、暂停或正在等待依赖，发 `stalled` 并停止，不强制穿透等待。
 - **[快照](../../src/core/runtime/snapshot.ts)与[恢复](../../src/core/runtime/hydrate.ts)**：`persistState` 按状态变更顺序写入恢复快照，持久化异常触发 `runtime.persistence_error` 并停止。字段包括：
+  - `defaultSend: true` 记录运行已启用默认 `send`。恢复时须同时具备该字段及宿主的 `defaultSend` 开关。缺少该字段的旧档沿用原授权，新建成员和替换授权时也不补入 `send`。
   - `mailboxes` 保存待处理消息。领取邮箱及 `drainMessages` 后，未被历史 checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首。`deliveryAttempts` 只保留待处理消息的失败次数，`deadLetters` 持久化裁剪预览。
   - `wakeState` 保存 wake 序号、最近 sleep 凭证、`lastYieldReason` 与无信唤醒标志 `forceWake`；`waitStates` 保存目标、待满足集合、预期 wake ID、模式及暂停的等待；`pausedMinions` 独立记录用户暂停。`minions[].retryable` 是供界面使用的即时判断，不替代重试时的运行时校验。旧 `lastReplies` 仅迁移可识别的 `yieldReason`，不恢复回复或摘要缓存。
   - 原 `running` 成员即使已 checkpoint，恢复时也不能被当作已正常完成。全局 `stop` 或 `maxTokens` 中断尚未完成或让出的 wake 时，如无待处理消息，`forceWake` 使该成员（包括非根成员）可在续跑时继续，不重放已确认来信。旧快照中已丢失的消息无法找回；外部副作用可能在崩溃后重做，不保证 exactly-once。`resetHistory` 丢弃旧的未确认消息。全量事件字段见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)。

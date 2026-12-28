@@ -90,6 +90,7 @@ test('a custom promptFile keeps real file tools, history and the ledger across a
     const prompt = request.messages.find(m => m.role === 'system')!.content!;
     assert.match(prompt, /Custom entry instructions/);
     assert.doesNotMatch(prompt, entryOnly);
+    assert.doesNotMatch(prompt, /Every member already has sleep and send/);
   }
   const history = requests[4]!.messages.map(m => m.content).join('\n');
   assert.match(history, /Create another artifact/);
@@ -123,12 +124,17 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
       tool('delegate', 'spawn_team', {
         stepBack: true, members: [
           { name: 'reader', instructions: 'Report the input to the user.', model: 'arbitrary-alias',
-            contacts: ['user'], capabilities: ['read', 'wait', 'send'] },
-          { name: 'peer', instructions: 'Stand by.', model: 'arbitrary-alias', start: 'standby' },
+            contacts: ['user'], capabilities: ['read', 'wait'] },
+          { name: 'peer', instructions: 'Stand by.', model: 'arbitrary-alias', start: 'standby', capabilities: ['members'] },
         ],
       }));
     else if (n === 3) reply(res, tool('input', 'read', { path: 'input.txt' }), tool('check', 'wait', { members: ['peer'] }));
     else if (n === 4) reply(res, tool('deliver', 'send', { to: 'user', content: 'sample value', sleep: true }));
+    else if (n === 5) reply(res,
+      tool('replace', 'configure', { member: 'peer', patch: { capabilities: [] } }),
+      tool('ask', 'send', { to: 'peer', content: 'Confirm', sleep: true }));
+    else if (n === 6) reply(res, tool('blocked', 'send', { to: 'user', content: 'not connected', sleep: true }));
+    else if (n === 7) reply(res, tool('report', 'send', { to: 'orchestrator', content: 'confirmed', sleep: true }));
     else reply(res, tool('follow-up', 'send', { to: 'user', content: 'done', sleep: true }));
   });
   await writeFile(join(options.workspace, 'input.txt'), 'sample value');
@@ -140,8 +146,10 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
   assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), leaderTools);
   const prompt = requests[0]!.messages.find(m => m.role === 'system')!.content!;
   assert.match(prompt, /Form or reuse a team.*stepBack: true.*without requesting routine completion reports/s);
-  assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep').join(', ')}`));
-  assert.match(prompt, /Every member already has sleep/);
+  assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep' && name !== 'send').join(', ')}`));
+  assert.match(prompt, /Every member already has sleep and send/);
+  assert.ok(prompt.includes('You can share "user" via contacts: ["user"] or connect.'));
+  assert.doesNotMatch(prompt, /links alone do not grant send|with send for direct messaging/);
   assert.match(prompt, /sleep:true/);
   assert.doesNotMatch(prompt, /Use wait|Use shell/);
   const denied = requests[1]!.messages.filter(m => m.role === 'tool');
@@ -165,7 +173,15 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
   const next = await openDebugSession(options);
   const resumed = await next.resume(result.runId, 'Confirm').finally(() => next.close());
   assert.equal(resumed.status, 'completed');
+  assert.deepEqual(resumed.messages.map(m => [m.from, m.content]), [['minion-0', 'done']]);
   assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), leaderTools);
+  assert.deepEqual(requests[5]!.tools.map(t => t.function.name).sort(), ['send', 'sleep']);
+  assert.doesNotMatch(requests[5]!.messages.find(m => m.role === 'system')!.content!, /User contact:/);
+  assert.match(requests[6]!.messages.find(m => m.tool_call_id === 'blocked')!.content!, /not connected to/);
+  assert.match(JSON.stringify(requests[7]!.messages), /confirmed/);
+  const peer = (await readJson(result.runDir, 'state.json')).minions[2];
+  assert.deepEqual(peer.capabilities.filter((g: CapabilityGrant) => g.name === 'send'), [{ name: 'send', delegable: false }]);
+  assert.deepEqual(peer.contacts.sort(), ['minion-0', 'minion-1']);
 });
 
 test('a provider failure preserves sent mail; retry excludes prior IDs but retains equal texts', async t => {
@@ -198,12 +214,12 @@ test('a provider failure preserves sent mail; retry excludes prior IDs but retai
   }
 });
 
-test('a delegated worker receives live user mail, and delivers through its granted tools', { timeout: 15000 }, async t => {
+test('a worker spawned without grants receives live user mail and delivers with default send', { timeout: 15000 }, async t => {
   const pending = Promise.withResolvers<ServerResponse>();
   const { requests, ...options } = await chatEndpoint(t, (res, n) => {
     if (n === 1) reply(res, tool('delegate', 'spawn', {
       name: 'worker', instructions: 'Report back to the user', model: 'arbitrary-alias',
-      contacts: ['user'], capabilities: ['send'], stepBack: true,
+      contacts: ['user'], stepBack: true,
     }));
     else if (n === 2) pending.resolve(res);
     else reply(res, tool('delivery', 'send', { to: 'user', content: 'done' }), tool('sleep', 'sleep'));

@@ -82,7 +82,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   constructor(readonly options: RuntimeOptions) {
     this.limits = resolveRuntimeLimits(options.limits);
     this.mail.add(USER_CONTACT_ID);
-    this.registry = new CapabilityRegistry(options.capabilities);
+    this.registry = new CapabilityRegistry(options.capabilities, options.defaultSend);
     if (options.validModels?.length) this.validModels = new Set(options.validModels);
     if (options.defaultModel?.trim()) this.defaultModel = options.defaultModel.trim();
     if (options.modelHints && Object.keys(options.modelHints).length) this.modelHints = { ...options.modelHints };
@@ -408,7 +408,10 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     const savedLimits = (snapshot.limits && typeof snapshot.limits === 'object' && !Array.isArray(snapshot.limits))
       ? snapshot.limits as RuntimeLimits
       : {};
-    const runtime = new RuntimeEngine({ ...options, limits: { ...savedLimits, ...options.limits } });
+    const runtime = new RuntimeEngine({
+      ...options, limits: { ...savedLimits, ...options.limits },
+      defaultSend: options.defaultSend && snapshot.defaultSend === true,
+    });
     restoreRuntimeState(runtime, snapshot);
     return runtime;
   }
@@ -990,6 +993,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   }
   private buildStateSnapshot(): JsonObject {
     return buildRuntimeStateSnapshot({
+      defaultSend: this.registry.defaultSend,
       root: this.root, status: this.phase, goal: this.goal, minions: this.list(), turns: this.turns,
       nextId: this.nextId, nextMessage: this.nextMessage, usage: this.usage, actorUsage: this.actorUsage,
       mail: this.mail, actors: this.actors, filesOf: id => this.filesOf(id), gatesByOwner: this.gatesByOwner,

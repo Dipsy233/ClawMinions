@@ -11,6 +11,7 @@
 - [`createNotifyUserCapability()`](../../src/capabilities/org/index.ts)：`notify_user`（兼容 `org.notify_user`），可选非阻塞通知，发出 `user.notify`。
 - [`bindCapabilityPort`](../../src/core/runtime/capability-port.ts) 将能力运行端口绑定到当前成员和 wake；不能代他人操作、注入 `sendFromUser`，也不能在旧 wake 结束后继续使用。`list`/`get` 仅返回成员元数据；错误原文只对本人和直属管理者可见。
 - 标准成员自带已启用的 `sleep`。`spawn` 和 `spawn_team` 可省略 `capabilities` 或传 `[]`，无需在成员或团队授权中列出 `sleep`。显式指定仍兼容，`configure` 替换授权也会保留此操作。普通投递、模型回复和 `stepBack` 都不能替代正常 `sleep`。
+- 未配置 `promptFile` 的新运行中，标准成员也自带已启用的内置 `send`。`spawn`、`spawn_team` 和 `configure` 替换授权均可省略该项。默认授权不可转授，显式可转授授权仍须校验。收件人仍须明确指定且已连通，`"user"` 联系权仍需单独授权，由领队自行决定是否分享及如何交付。未启用该默认值的自定义运行和旧档仍按原授权使用 `send`。
 - `send.sleep` 是模型调用的可选布尔参数，默认 `false`。`LlmRunner` 在同一工具调用内依次经 `context.invoke` 授权投递和休眠。未启用 `sleep` 时隐藏该选项，伪造 `true` 则在投递前拒绝。全部投递成功后才申请正常休眠，跳过本响应的剩余动作，后续来信仍可唤醒。若之前有发送失败，同批后续投递保留，组合和独立休眠均被阻止。已投递但休眠受阻时回执保留 `queued:true`，并给出 `sleeping:false` 和 `sleepError`。最终结算以正常 `minion.sleep` 为准。
 - 默认**不注册**旧式 `org.ask_user` / `org.complete` 工具；与用户沟通统一通过 `"user"` 联系端点 + `send` 完成。
 
