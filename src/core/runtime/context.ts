@@ -19,6 +19,7 @@ import type {
   WaitMode,
 } from '../types/index.js';
 import type { Actor } from './actor.js';
+import type { GrantedSpec } from './spec.js';
 
 export type RuntimePhase = 'running' | 'waiting' | 'completed' | 'stopped';
 
@@ -69,9 +70,9 @@ export interface RuntimeContext {
   isWaiting(): boolean;
   assertRunning(): void;
   asPort(): RuntimePort;
-  validateSpec(spec: MinionSpec): void;
+  validateSpec(spec: GrantedSpec): void;
   assertUniqueLiveName(name: string, excludeId?: string): void;
-  createActor(spec: MinionSpec, parentId?: string): Actor;
+  createActor(spec: GrantedSpec, parentId?: string): Actor;
   buildSpawnData(
     actor: Actor,
     parentId: string | null,

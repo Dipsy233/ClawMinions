@@ -37,7 +37,7 @@
 **B 实验的默认入口**。新运行使用内置提示词时，[后端入口](../../src/backend/runtime-bridge.ts) 在根成员的 `metadata.toolView` 中保存 `coordination`。冷恢复沿用落盘标记。自定义 `promptFile`、无标记的旧运行和普通成员沿用原工具集。
 
 - [模型工具列表与调用分发](../../src/runners/llm-loop/tool-batch.ts) 都从当前生效的授权中筛出 `members`、`spawn`、`spawn_team`、`configure`、`retire`、`connect`、`send`、`sleep`。猜出的 `read`、`write`、`wait`、`activate_tools` 等调用在 `tool.start` 前返回错误和可用工具名。`configure` 工具只接受其 Schema 声明的字段，不能改写宿主元数据。
-- 原授权和转授校验保持不变。系统提示列出可转授的具体能力（含延迟工具）及技能索引。`RunnerContext.delegableBundles` 仅列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。建队与配置仍支持 `waitFor`，建队的 `seedFiles` 仍可为成员预加载文件。
+- 系统提示列出可转授的具体能力（含延迟工具）及技能索引。C 实验中，具备建队或配置能力的成员会看到[内置 `sleep`](ORG_CAPABILITIES.md) 无需分配的提示，转授清单省略这一项。`RunnerContext.delegableBundles` 仅列出所有注册工具均可转授的包，成员获授 `bundle:<name>` 后可直接使用。建队与配置仍支持 `waitFor`，建队的 `seedFiles` 仍可为成员预加载文件。
 
 1. **静态前缀 + Append-Only 尾态（KV 缓存保活）**：
    - `buildSystemPrompt` 按当前持有能力生成领域中性 `messages[0]`，**共享内容在前**（协议规则 → 工作区 → 能力/模型提示/技能索引 → `AGENTS.md` → `Team brief`），**个人身份/指令在后**，且不在 `messages[0]` 中写入易变运行时状态；`acceptanceGate` 由 `buildSystemPrompt` 格式化并附加在系统提示末尾（见 `src/runners/llm-loop/prompt.ts`）。

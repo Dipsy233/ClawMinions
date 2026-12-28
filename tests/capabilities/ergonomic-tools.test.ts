@@ -35,7 +35,7 @@ test('built-in capabilities expose short dotless names and normalize legacy alia
   const names = new Set(caps.map(c => c.name));
   for (const expected of [
     'read', 'write', 'edit', 'ls', 'search', 'shell',
-    'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'wait',
+    'members', 'spawn', 'spawn_team', 'configure', 'retire', 'connect', 'send', 'sleep', 'wait',
     'activate_tools', 'skill',
   ]) {
     assert.ok(names.has(expected), `expected canonical capability ${expected}`);
@@ -43,6 +43,7 @@ test('built-in capabilities expose short dotless names and normalize legacy alia
   }
 
   const registry = new CapabilityRegistry(caps);
+  assert.deepEqual(caps.find(c => c.name === 'spawn')!.parameters.required, ['name', 'instructions', 'model']);
   const expanded = registry.expandGrants([
     { name: 'workspace.read', delegable: true },
     { name: 'workspace__edit', delegable: false },
@@ -55,6 +56,10 @@ test('built-in capabilities expose short dotless names and normalize legacy alia
   assert.equal(registry.require(expanded, 'workspace.read').name, 'read');
   assert.equal(registry.require(expanded, 'org.send').name, 'send');
   assert.throws(() => registry.validate([{ name: 'bogus_tool', delegable: false }]), /Known:.*read.*send/);
+  // Model-facing definitions cannot turn an ordinary action into a default grant.
+  const read = [{ name: 'read', delegable: false }];
+  Object.assign(registry.definitions(read)[0]!, { builtinSleep: true });
+  assert.throws(() => registry.assertDelegable([], read), /not delegable.*read/);
 });
 
 test('edit performs safe fuzzy fallback (quotes/dashes/trailing spaces) while preserving untouched lines and CRLF', async t => {
@@ -123,7 +128,7 @@ test('edit coerces stringified/single-object edits and gives actionable diagnost
   );
 });
 
-test('spawn_team defaults omitted capabilities to [] and merges sharedCapabilities; send accepts unified "to"', async t => {
+test('spawn_team gives members built-in sleep and merges sharedCapabilities; send accepts unified "to"', async t => {
   const dir = await fixture(t);
   const tracker = new WorkspaceTracker();
   const capabilities = [...createWorkspaceCapabilities({ tracker }), ...createOrgCapabilities(undefined, { tracker })];
@@ -189,9 +194,8 @@ test('spawn_team defaults omitted capabilities to [] and merges sharedCapabiliti
         await context.invoke('spawn_team', {
           members: [{ name: 'thinker', model: 'fast', instructions: 'just think', start: 'standby' }],
         });
-        assert.deepEqual(runtime2.get('thinker').capabilities, []);
-        await context.invoke('configure', { member: 'thinker', patch: { addCapabilities: ['sleep'] } });
-        await context.invoke('send', { to: ['thinker', 'user'], content: 'spawned zero-cap member' });
+        assert.deepEqual(runtime2.get('thinker').capabilities, [{ name: 'sleep', delegable: false }]);
+        await context.invoke('send', { to: ['thinker', 'user'], content: 'spawned sleep-only member' });
       }
       await context.invoke('sleep', {});
       return { history: context.history, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, text: 'ok' };

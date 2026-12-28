@@ -96,7 +96,7 @@ export const spawnProperties = {
   seedFiles: seedFilesSchema,
   stepBack: stepBackSchema,
 };
-export const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model', 'capabilities']);
+export const spawnSchema = schema(spawnProperties, ['name', 'instructions', 'model']);
 export const memberProperties = (() => {
   const { stepBack: _stepBack, ...rest } = spawnProperties;
   return rest;

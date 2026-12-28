@@ -10,7 +10,7 @@
 - [`createDiscoveryCapability()`](../../src/capabilities/org/index.ts)：`activate_tools`（兼容 `cap.activate`），存在 `bundle` 能力包时注册，用于激活 `deferred: true` 工具。
 - [`createNotifyUserCapability()`](../../src/capabilities/org/index.ts)：`notify_user`（兼容 `org.notify_user`），可选非阻塞通知，发出 `user.notify`。
 - [`bindCapabilityPort`](../../src/core/runtime/capability-port.ts) 将能力运行端口绑定到当前成员和 wake；不能代他人操作、注入 `sendFromUser`，也不能在旧 wake 结束后继续使用。`list`/`get` 仅返回成员元数据；错误原文只对本人和直属管理者可见。
-- `sleep` 与其他能力一样须显式授予，子成员可通过 `capabilities` 或 `spawn_team.sharedCapabilities` 获取；调用方须持有且 `delegable: true`。普通投递、模型回复和 `stepBack` 都不能替代正常 `sleep`。
+- 标准成员自带已启用的 `sleep`。`spawn` 和 `spawn_team` 可省略 `capabilities` 或传 `[]`，无需在成员或团队授权中列出 `sleep`。显式指定仍兼容，`configure` 替换授权也会保留此操作。普通投递、模型回复和 `stepBack` 都不能替代正常 `sleep`。
 - `send.sleep` 是模型调用的可选布尔参数，默认 `false`。`LlmRunner` 在同一工具调用内依次经 `context.invoke` 授权投递和休眠。未启用 `sleep` 时隐藏该选项，伪造 `true` 则在投递前拒绝。全部投递成功后才申请正常休眠，跳过本响应的剩余动作，后续来信仍可唤醒。若之前有发送失败，同批后续投递保留，组合和独立休眠均被阻止。已投递但休眠受阻时回执保留 `queued:true`，并给出 `sleeping:false` 和 `sleepError`。最终结算以正常 `minion.sleep` 为准。
 - 默认**不注册**旧式 `org.ask_user` / `org.complete` 工具；与用户沟通统一通过 `"user"` 联系端点 + `send` 完成。
 
@@ -21,7 +21,7 @@
 | 工具 | 关键参数 | 行为与约束 |
 | :--- | :--- | :--- |
 | `members` | `member?`（兼容 `id`） | `readOnly`；无参数返回紧凑名单（不含 `instructions`/`history`）；传成员唯一名或 ID 返回完整 spec（不含 `history`/`compact`） |
-| `spawn` | `name, instructions, model, capabilities, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, stepBack?` | 单人建队；与批量建队均只存储声明的成员规格，不接受直接写入 `standby`、`lastError` 等运行状态；能力必须由操作方以 `delegable: true` 持有；默认连向 `manager`（缺省操作方）及 `waitFor`；`start:"standby"` 0-Token 待命；`stepBack:true` 建后让出，不产生正常 `sleep` 结算 |
+| `spawn` | `name, instructions, model, capabilities?, brief?, writablePaths?, manager?, contacts?, start?, waitFor?, waitMode?, initialMessage?, seedFiles?, stepBack?` | 单人建队。与批量建队均只存储声明的成员规格，不接受直接写入 `standby`、`lastError` 等运行状态。转授的能力必须由操作方以 `delegable: true` 持有。默认连向 `manager`（缺省操作方）及 `waitFor`。`start:"standby"` 0-Token 待命。`stepBack:true` 建后让出，不产生正常 `sleep` 结算 |
 | `spawn_team` | `brief?, sharedCapabilities?, seedFiles?, members[], linkPeers?, stepBack?` | 原子批量建队（含提前校验 `initialMessage` 为字符串）；`brief` 注入全员静态系统提示词首部；`sharedCapabilities` 授予共用不可转授工具（成员可省略 `capabilities`）；`linkPeers` 默认 `true`；成员可前向互指；仅 `stepBack` 不自动分享 `"user"` 联系权（须在 `contacts` 显式写 `"user"`） |
 | `configure` | `member, patch`（兼容 `targetId`） | 仅限自己或后代；支持全量字段及增量 `addCapabilities`/`addWritablePaths`/`addContacts`（非空增量不可与对应全量字段混传）；保留原有能力与 `"user"` 联系无需重新转授，新增或修改仍须鉴权；`contacts` 保留直属上下级与活跃等待边；单独切换 `waitMode` 沿用原等待进度；切为 `any` 时如已有目标在本次等待中正常 `sleep` 则立即结算，不计入建边时的闲置快照或单纯来信 |
 | `retire` | `member, recursive?`（兼容 `targetId`） | 仅限自己或后代；默认只裁撤指定成员，`recursive:true` 递归裁撤后代；返还排队/进行中消息（正文截 2000 字符）并记 `dead_letter` |

@@ -2,6 +2,7 @@ import { assertResolvable, type WaitGraph } from './wait-graph.js';
 import { hasCompletedWake } from './wait.js';
 import { USER_CONTACT_ID, clearWait, type Actor } from './actor.js';
 import type { RuntimeContext } from './context.js';
+import type { GrantedSpec } from './spec.js';
 import type {
   AcceptanceGate,
   Message,
@@ -14,7 +15,7 @@ import type {
 
 /** Model-supplied records may include undeclared fields. Only persist spec data;
  * runtime state such as standby, compact and failure notes belongs to the scheduler. */
-function childSpec(spec: MinionSpec, sharedBrief?: string): MinionSpec {
+function childSpec(spec: GrantedSpec, sharedBrief?: string): GrantedSpec {
   const { name, instructions, model, capabilities, writablePaths, initialMessage, metadata } = spec;
   const ownBrief = spec.brief?.trim();
   const brief = sharedBrief && ownBrief && sharedBrief !== ownBrief
@@ -38,7 +39,7 @@ export async function spawnMember(
   const actorId = parent.minion.id;
   if (rt.tokensExhausted) throw new Error('Token budget exhausted; no new minions can run');
   if (options?.gate !== undefined) rt.assertCanOwnGate(actorId, parent);
-  const expanded = { ...spec, name: spec.name.trim(), capabilities: rt.registry.expandGrants(spec.capabilities) };
+  const expanded = { ...spec, name: spec.name.trim(), capabilities: rt.registry.memberGrants(spec.capabilities) };
   rt.validateSpec(expanded);
   rt.assertUniqueLiveName(expanded.name);
   rt.registry.assertDelegable(parent.minion.capabilities, expanded.capabilities);
@@ -112,7 +113,7 @@ export async function spawnMemberTeam(
   }
   const sharedBrief = options?.brief?.trim() ? options.brief.trim() : undefined;
   const linkPeers = options?.linkPeers !== false;
-  const expandedList = specs.map(spec => ({ ...spec, name: spec.name.trim(), capabilities: rt.registry.expandGrants(spec.capabilities) }));
+  const expandedList = specs.map(spec => ({ ...spec, name: spec.name.trim(), capabilities: rt.registry.memberGrants(spec.capabilities) }));
   const batchNames = new Set<string>();
   for (const item of expandedList) {
     rt.validateSpec(item);
@@ -263,7 +264,7 @@ export async function configureMember(
   const expandedPatch: Partial<MinionSpec> = {
     ...patch,
     ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
-    ...(patch.capabilities ? { capabilities: rt.registry.expandGrants(patch.capabilities) } : {}),
+    ...(patch.capabilities !== undefined ? { capabilities: rt.registry.memberGrants(patch.capabilities) } : {}),
   };
   if (expandedPatch.capabilities) rt.registry.assertDelegable(actor.minion.capabilities, expandedPatch.capabilities, target.minion.capabilities);
   if (expandedPatch.waitFor !== undefined) {

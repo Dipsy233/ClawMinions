@@ -9,6 +9,7 @@ export class CapabilityRegistry {
   private readonly aliases = new Map<string, string>();
   private readonly definitionCache = new Map<string, CapabilityDefinition>();
   private readonly bundles = new Map<string, string[]>();
+  private readonly hasBuiltinSleep: boolean = false;
 
   constructor(capabilities: Capability[]) {
     for (const capability of capabilities) {
@@ -16,10 +17,13 @@ export class CapabilityRegistry {
         throw new Error(`Duplicate or empty capability: ${capability.name}`);
       }
       this.entries.set(capability.name, capability);
+      const builtinSleep = capability.name === 'sleep' && capability.builtinSleep === true;
+      if (builtinSleep) this.hasBuiltinSleep = true;
       this.definitionCache.set(capability.name, {
         name: capability.name,
         description: capability.description,
         parameters: structuredClone(capability.parameters),
+        ...(builtinSleep && { builtinSleep: true }),
         ...(capability.readOnly ? { readOnly: true } : {}),
         ...(capability.bundle ? { bundle: capability.bundle } : {}),
       });
@@ -96,6 +100,17 @@ export class CapabilityRegistry {
     return expanded;
   }
 
+  /** Apply the host's built-in sleep after alias and bundle expansion, never to an unrelated same-name tool. */
+  memberGrants(grants: CapabilityGrant[] = []): CapabilityGrant[] {
+    const expanded = this.expandGrants(grants);
+    if (this.hasBuiltinSleep) {
+      const sleep = expanded.find(g => g.name === 'sleep');
+      if (sleep) delete sleep.deferred;
+      else expanded.push({ name: 'sleep', delegable: false });
+    }
+    return expanded;
+  }
+
   validate(grants: CapabilityGrant[]): void {
     const names = new Set<string>();
     for (const grant of grants) {
@@ -117,10 +132,13 @@ export class CapabilityRegistry {
     const retained = existing && new Map(existing.map(g => [this.resolveName(g.name), g]));
     for (const grant of requested) {
       const canonical = this.resolveName(grant.name);
+      // The member already has this action. Granting onward delegation still requires authority.
+      if (this.hasBuiltinSleep && canonical === 'sleep' && !grant.delegable && !grant.deferred) continue;
       const prev = retained?.get(canonical);
       if (prev && prev.delegable === grant.delegable && !!prev.deferred === !!grant.deferred) continue;
       if (!actor.some(held => this.resolveName(held.name) === canonical && held.delegable)) {
-        const delegable = actor.filter(h => h.delegable && h.deferred !== true).map(h => this.resolveName(h.name)).sort(asciiCompare);
+        const delegable = actor.filter(h => h.delegable && h.deferred !== true).map(h => this.resolveName(h.name))
+          .filter(name => !(this.hasBuiltinSleep && name === 'sleep')).sort(asciiCompare);
         throw new Error(`Capability is not delegable by actor: ${grant.name}${delegable.length ? `. Delegable: ${delegable.join(', ')}` : ''}`);
       }
     }

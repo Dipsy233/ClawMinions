@@ -335,7 +335,7 @@ test('retiring an already completed member preserves its receipt in an all-wait'
   assert.ok(!events.some(e => e.type === 'wait.failed'));
 });
 
-test('send, wait and sleep require grants at both invocation and port boundaries; sleep is caller-only', async () => {
+test('send and wait still require grants at both boundaries and built-in sleep remains caller-only', async () => {
   const events: RuntimeEvent[] = [];
   let verified = false;
   let runtime!: Runtime;
@@ -352,10 +352,11 @@ test('send, wait and sleep require grants at both invocation and port boundaries
         const port = runtime.asPort();
         await assert.rejects(ctx.invoke('send', { to: 'root', content: 'blocked' }), /Capability not held: send/);
         await assert.rejects(ctx.invoke('wait', { members: ['root'] }), /Capability not held: wait/);
-        await assert.rejects(ctx.invoke('sleep', {}), /Capability not held: sleep/);
         assert.throws(() => port.send(id, 'root', 'blocked'), /Capability not held: send/);
         assert.throws(() => port.wait(id, ['root']), /Capability not held: wait/);
-        assert.throws(() => port.sleep(id), /Capability not held: sleep/);
+        assert.deepEqual(ctx.capabilities.map(c => c.name), ['sleep']);
+        await ctx.invoke('sleep', {});
+        assert.throws(() => port.sleep(id), /already yielded/);
         verified = true;
       }
       return {};
@@ -363,8 +364,8 @@ test('send, wait and sleep require grants at both invocation and port boundaries
   });
   const root = await runtime.start({ ...spec('root'), capabilities: grants.map(g => ({ ...g, delegable: g.name !== 'sleep' })) });
   await assert.rejects(runtime.spawn(root.id, spec('denied')), /not delegable by actor: sleep/);
-  await runtime.run();
+  assert.equal((await runtime.run()).status, 'completed');
   assert.ok(verified);
-  assert.deepEqual(events.filter(e => e.type === 'minion.sleep').map(e => e.minionId), [root.id]);
+  assert.deepEqual(events.filter(e => e.type === 'minion.sleep').map(e => e.minionId), [root.id, runtime.get('limited').id]);
   assert.ok(!events.some(e => e.type === 'minion.wait' || (e.type === 'mailbox.send' && e.data?.content === 'blocked')));
 });

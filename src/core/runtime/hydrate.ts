@@ -71,7 +71,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
     for (const raw of minions) {
       const idMatch = raw.id.match(/^minion-(\d+)$/);
       if (idMatch) maxMinionNum = Math.max(maxMinionNum, Number(idMatch[1]));
-      const expandedCaps = runtime.registry.expandGrants(raw.capabilities);
+      const expandedCaps = runtime.registry.memberGrants(raw.capabilities);
       runtime.registry.validate(expandedCaps);
       const status = raw.status === 'retired' ? 'retired' : raw.status === 'failed' ? 'failed' : 'idle';
       let model = raw.model;

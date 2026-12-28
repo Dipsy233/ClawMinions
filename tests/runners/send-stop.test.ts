@@ -34,9 +34,11 @@ async function run(batches: ToolCall[][], grants: (string | CapabilityGrant)[] =
   return { sendTool, delivered, receipts, replies, status: result.status };
 }
 
-test('a sender without sleep cannot see or forge send.sleep, but can still send normally', async () => {
+test('a custom host without built-in sleep cannot see or forge send.sleep but can still send normally', async () => {
+  const custom = createOrgCapabilities().filter(c => c.name !== 'sleep');
+  custom.push({ name: 'sleep', description: 'Custom operation', parameters: {}, execute: async () => assert.fail('not granted') });
   for (const grants of [['send'], ['send', { name: 'sleep', delegable: false, deferred: true }]]) {
-    const { sendTool, delivered, receipts, replies } = await run([[send('denied', true)], [send('allowed')]], grants);
+    const { sendTool, delivered, receipts, replies } = await run([[send('denied', true)], [send('allowed')]], grants, custom);
     assert.equal(Object.hasOwn(sendTool.parameters.properties as object, 'sleep'), false);
     assert.match(replies[0]!.content!, /error/i);
     assert.deepEqual(delivered, ['allowed']);
@@ -90,7 +92,7 @@ test('a rejected sleep after delivery keeps the original receipt and permits a s
 });
 
 test('sleep is an optional boolean and both false and omission leave the wake open', async () => {
-  const { sendTool, delivered, receipts, status } = await run([[send('first', false), send('second')], [stop]]);
+  const { sendTool, delivered, receipts, status } = await run([[send('first', false), send('second')], [stop]], ['send']);
   assert.equal((sendTool.parameters.properties as { sleep: { type: string } }).sleep.type, 'boolean');
   assert.ok(!(sendTool.parameters.required as string[]).includes('sleep'));
   assert.deepEqual(delivered, ['first', 'second']);

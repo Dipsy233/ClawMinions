@@ -355,7 +355,10 @@ export function createOrgCapabilities(
         ...(resolvedAttachments?.length ? { attachments: resolvedAttachments.map(a => a.uri) } : {}),
       };
     }),
-    tool('sleep', 'sleep', 'End this wake without sending a message or declaring the task complete.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
+    {
+      ...tool('sleep', 'sleep', 'End this wake without sending a message or declaring the task complete.', schema({}), async (_args, ctx) => ctx.runtime.sleep(ctx.minionId)),
+      builtinSleep: true as const,
+    },
     tool('wait', 'wait', 'Wait for members (default: direct children) to normally finish a wake ("all" or "any"). Ordinary messages do not complete a wait.', schema({ members: { type: 'array', items: text }, minionIds: { type: 'array', items: text }, mode: waitModeEnum }), async (args, ctx) => {
       let ids: string[] | undefined;
       const hasMembers = args.members != null && !(Array.isArray(args.members) && !args.members.length);

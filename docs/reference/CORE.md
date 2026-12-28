@@ -27,6 +27,7 @@
 
 ## 2. 授权、邮箱与等待拓扑
 
+- **成员的默认能力**由 `CapabilityRegistry.memberGrants` 统一处理。`MinionSpec.capabilities` 可省略，`Minion.capabilities` 始终是数组。创建成员、替换授权和 `hydrate` 恢复旧档时，注册表先展开别名与能力包，再为注册了内置 `sleep`（`builtinSleep: true`）的宿主补齐或启用该项。默认补入的授权不可转授。显式 `delegable: true` 仍按转授规则校验，已有标记在恢复时保留。仅有同名工具或别名的宿主不会获得默认授权。调用仍经 `context.invoke` 和注册表鉴权。
 - **授权校验（`CapabilityRegistry`）**：`spawn`/`spawnTeam`/`configure` 要求操作方持有对应能力，每项新增或变更的授权（含 `delegable`、`deferred` 标记）都必须自身持有并 `delegable: true`；保留目标已有的相同授权或 `"user"` 联系不构成再次转授；`deferred: true` 在 `activateCapabilities`（`activate_tools`）前不进入模型 Schema。`configure`/`retire` 仅限操作自身或后代；`connect` 须管理至少一端（连接 `"user"` 须自身已连通 `"user"`）。
 - **`"user"` 联系端点**：`Mailboxes` 为成员与保留端点 `USER_CONTACT_ID = "user"` 维护双向联系。普通消息按 FIFO 入箱；`Message.attachments?: AttachmentRef[]` 只传元数据引用，收件模型按需调用 `read(uri)` 查看像素，外部 IO 经 `AttachmentResolver` 注入。向 `"user"` 发 `send` 会发出 `mailbox.send(to: 'user')` 与兼容的 `user.message`，不打断队友或结束发送者的 wake。宿主 `getUserMessages()` 返回本轮发给用户的消息副本。输出预览取最近一次显式发给用户的内容，不据此认定团队已完成。
 - **原子建队与等待图**：`spawnTeam` 默认批内两两连通（`linkPeers: true`）并自动连通 `waitFor` 目标，支持任意顺序前向引用与 `stepBack: true` 建队后立即让出（不结算正常 `sleep`）。等待图检验拒绝封闭环，允许有独立出口的 `waitMode: "any"`。

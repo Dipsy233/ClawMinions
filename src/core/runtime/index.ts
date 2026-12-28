@@ -15,7 +15,7 @@ import {
 } from './member-controls.js';
 import { rosterText } from './notices.js';
 import { buildRuntimeStateSnapshot } from './snapshot.js';
-import { validateMinionSpec } from './spec.js';
+import { validateMinionSpec, type GrantedSpec } from './spec.js';
 import {
   activateMemberCapabilities, configureMember, connectMembers, retireMember, spawnMember, spawnMemberTeam,
 } from './team-ops.js';
@@ -174,7 +174,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   async start(spec: MinionSpec, options?: RuntimeStartOptions): Promise<Minion> {
     if (this.root) throw new Error('Runtime has already started');
     this.assertRunning();
-    const expanded = { ...spec, name: spec.name.trim(), capabilities: this.registry.expandGrants(spec.capabilities) };
+    const expanded = { ...spec, name: spec.name.trim(), capabilities: this.registry.memberGrants(spec.capabilities) };
     this.validateSpec(expanded);
     this.assertUniqueLiveName(expanded.name);
     const actor = this.createActor(expanded);
@@ -797,7 +797,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   private roster(): string {
     return rosterText({ actors: this.actors, root: this.root, pending: id => this.mail.pending(id) });
   }
-  createActor(spec: MinionSpec, parentId?: string): Actor {
+  createActor(spec: GrantedSpec, parentId?: string): Actor {
     const id = `minion-${this.nextId++}`;
     const minion: Minion = {
       ...structuredClone(spec),
@@ -812,7 +812,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     this.actorUsage.set(id, zeroUsage());
     return actor;
   }
-  validateSpec(spec: MinionSpec): void {
+  validateSpec(spec: GrantedSpec): void {
     validateMinionSpec(spec, { registry: this.registry, validModels: this.validModels });
   }
   assertUniqueLiveName(name: string, excludeId?: string): void {

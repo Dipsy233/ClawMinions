@@ -27,6 +27,7 @@ export function buildSystemPrompt(
   const leader = isCoordinationView(context.minion);
   const has = (name: string): boolean => capNames.has(name);
   const canDelegate = has('spawn') || has('spawn_team') || has('configure');
+  const builtinSleep = context.capabilities.some(c => c.builtinSleep);
   const grants = new Set(context.minion.capabilities.filter(g => g.delegable).map(g => g.name));
   const canGrant = (name: string) => canDelegate && grants.has(name);
   const hasSend = has('send');
@@ -54,7 +55,7 @@ export function buildSystemPrompt(
     if (has('spawn')) mechanisms.push('spawn creates one member.');
     if (has('configure')) mechanisms.push('configure adjusts existing members.');
     if (has('spawn') || has('spawn_team')) mechanisms.push('seedFiles preloads workspace slices into the first message instead of a separate read turn.');
-    if (canGrant('sleep')) mechanisms.push('Grant sleep explicitly so members can end their wakes normally.');
+    if (builtinSleep) mechanisms.push('Every member already has sleep. Omit it from grants.');
     const shareVia = [has('spawn') || has('spawn_team') ? 'contacts: ["user"]' : '', has('connect') ? 'connect' : ''].filter(Boolean);
     const userShareHint = hasUserContact && canGrant('send') && shareVia.length
       ? ` Share "user" via ${shareVia.join(' or ')}, with send for direct messaging.` : '';
@@ -98,7 +99,7 @@ export function buildSystemPrompt(
   if (canDelegate) {
     const meta: string[] = [];
     const delegable = context.minion.capabilities
-      .filter(g => g.delegable && (leader || g.deferred !== true))
+      .filter(g => g.delegable && !(builtinSleep && g.name === 'sleep') && (leader || g.deferred !== true))
       .map(g => g.name)
       .sort(asciiCompare);
     if (delegable.length) meta.push(`Delegable capabilities: ${delegable.join(', ')}`);

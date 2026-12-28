@@ -23,19 +23,22 @@ test('system prompt separates explicit delivery from ending the wake', () => {
   assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
 });
 
-test('prompts distinguish using sleep from granting it to new members', () => {
+test('prompts distinguish built-in sleep from capabilities a manager needs to grant', () => {
   const prompt = (delegable?: boolean) => {
     const capabilities = [{ name: 'spawn', delegable: true }, { name: 'send', delegable: true }];
     if (delegable !== undefined) capabilities.push({ name: 'sleep', delegable });
     return buildSystemPrompt({
       minion: { id: 'm1', name: 'worker', instructions: 'work', model: 'test', status: 'running', history: [], capabilities },
-      workspace: '/workspace', capabilities: capabilities.map(grant => capability(grant.name)),
+      workspace: '/workspace', capabilities: capabilities.map(grant => grant.name === 'sleep'
+        ? { ...capability('sleep'), builtinSleep: true } : capability(grant.name)),
     });
   };
   assert.doesNotMatch(prompt(), /\bsleep\b|Use wait/);
-  assert.match(prompt(false), /Use sleep to end/);
-  assert.doesNotMatch(prompt(false), /Grant sleep/);
-  assert.match(prompt(true), /Grant sleep explicitly/);
+  for (const delegable of [false, true]) {
+    assert.match(prompt(delegable), /Use sleep to end/);
+    assert.match(prompt(delegable), /Every member already has sleep/);
+    assert.doesNotMatch(prompt(delegable), /Grant sleep|Delegable capabilities:.*sleep/);
+  }
 });
 
 test('prompt does not equate local messaging, skill or deferred tool access with delegation', () => {

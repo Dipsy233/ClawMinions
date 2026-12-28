@@ -105,6 +105,8 @@ export interface CapabilityDefinition {
   name: string;
   description: string;
   parameters: JsonObject;
+  /** Only the built-in wake-ending tool is active for every member. */
+  readonly builtinSleep?: true;
   /** Read-only capabilities may execute concurrently within a contiguous batch. */
   readOnly?: boolean;
   /** Optional bundle/namespace name (e.g. "github", "browser") for grouped delegation and lazy discovery. */
@@ -132,7 +134,8 @@ export interface MinionSpec {
   model: string;
   /** Optional relative POSIX path/glob write boundary (prefix "!" to exclude, e.g. ["packages/query", "!*.test.mjs"]). */
   writablePaths?: string[];
-  capabilities: CapabilityGrant[];
+  /** Omitted or empty grants leave only the host's built-in sleep, if registered. */
+  capabilities?: CapabilityGrant[];
   /** Optional ID or unique name of a live managed minion to assign as this minion's manager (parentId) and default contact. */
   manager?: string;
   contacts?: string[];
@@ -146,6 +149,7 @@ export interface MinionSpec {
   metadata?: JsonObject;
 }
 export interface Minion extends MinionSpec {
+  capabilities: CapabilityGrant[];
   compact?: CompactState;
   id: string;
   parentId?: string;

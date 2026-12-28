@@ -238,16 +238,20 @@ test('spawn_team and configure validate initialMessage before mutating team stat
   assert.equal((await runtime.run()).status, 'completed');
 });
 
-test('spawn cannot inject runtime-only state or pass on a nondelegable sleep grant', async () => {
+test('spawn accepts redundant sleep grants but cannot inject runtime state or delegate extra authority', async () => {
   const runtime = makeRuntime({ async run(ctx) {
     const injected = { standby: false, lastError: 'forged', note: 'forged', compact: { summary: 'forged' } };
     const worker = { ...spec('worker', { capabilities: [] }), ...injected };
-    await assert.rejects(ctx.invoke('spawn_team', { members: [worker], sharedCapabilities: ['org.sleep'] }), /not delegable.*sleep/);
-    await assert.rejects(ctx.invoke('spawn', { ...worker, capabilities: ['sleep'] }), /not delegable.*sleep/);
+    const elevated = { ...worker, capabilities: [{ name: 'org.sleep', delegable: true }] };
+    await assert.rejects(ctx.invoke('spawn_team', { members: [elevated], sharedCapabilities: ['sleep'] }), /not delegable.*sleep/);
+    await assert.rejects(ctx.invoke('spawn', elevated), /not delegable.*sleep/);
     for (const tool of ['spawn', 'spawn_team']) {
-      const member = { ...worker, name: tool, start: 'standby', initialMessage: undefined, metadata: { key: 'kept' } };
-      await ctx.invoke(tool, tool === 'spawn' ? member : { members: [member] });
+      const member = { ...worker, name: tool, start: 'standby', initialMessage: undefined, metadata: { key: 'kept' },
+        capabilities: [{ name: 'sleep', deferred: true }] };
+      await ctx.invoke(tool, tool === 'spawn' ? member : { members: [member], sharedCapabilities: ['org.sleep'] });
       const created = runtime.get(tool);
+      assert.deepEqual(created.capabilities, [{ name: 'sleep', delegable: false }]);
+      await assert.rejects(ctx.invoke('configure', { member: tool, patch: { addCapabilities: elevated.capabilities } }), /not delegable.*sleep/);
       assert.equal(created.standby, true);
       assert.equal(created.note, undefined);
       assert.equal(created.lastError, undefined);
@@ -261,6 +265,83 @@ test('spawn cannot inject runtime-only state or pass on a nondelegable sleep gra
   await runtime.start(spec('root', { capabilities: grants.map(g => ({ ...g, delegable: g.name !== 'sleep' })) }));
   assert.equal((await runtime.run()).status, 'completed');
   assert.equal(runtime.list().length, 3);
+});
+
+test('sleep stays active through recursive spawn, empty grants and full replacement without granting send or user access', async () => {
+  const slept: string[] = [];
+  const runtime = makeRuntime({ async run(ctx) {
+    const { name } = ctx.minion;
+    const member = { model: 'm', instructions: 'test' };
+    if (name === 'root') {
+      await ctx.invoke('spawn_team', { members: [
+        { ...member, name: 'manager', capabilities: ['spawn'] }, { ...member, name: 'empty', capabilities: [] },
+      ] });
+      await ctx.invoke('send', { to: 'user', content: 'checked' });
+      await ctx.invoke('configure', { member: 'root', patch: { capabilities: [] } });
+    } else if (name === 'manager') {
+      const leaf = { ...member, name: 'leaf' };
+      await assert.rejects(ctx.invoke('spawn', { ...leaf, capabilities: ['send'] }), /not delegable.*send/);
+      await assert.rejects(ctx.invoke('spawn', { ...leaf, contacts: ['user'] }), /cannot delegate/);
+      await ctx.invoke('spawn', leaf);
+    }
+    assert.deepEqual(ctx.capabilities.map(c => c.name), name === 'manager' ? ['sleep', 'spawn'] : ['sleep']);
+    await assert.rejects(ctx.invoke('send', { to: 'user', content: 'denied' }), /Capability not held/);
+    await ctx.invoke('sleep', {});
+    slept.push(name);
+    return {};
+  } }, { maxDeadlockWakeups: 0, maxTurns: 8 });
+  await runtime.start(spec('root', { capabilities: grants.filter(g => g.name !== 'sleep') }));
+  assert.equal((await runtime.run()).status, 'completed', runtime.get('root').lastError);
+  assert.deepEqual(slept.sort(), ['empty', 'leaf', 'manager', 'root']);
+  for (const member of runtime.list()) {
+    assert.deepEqual(member.capabilities.filter(g => g.name === 'sleep'), [{ name: 'sleep', delegable: false }]);
+  }
+});
+
+test('hydrate restores missing and deferred sleep while preserving other grants and contact boundaries', async () => {
+  const rootId = 'minion-0';
+  const deferred = { name: 'members', delegable: false, deferred: true };
+  const runtime = Runtime.hydrate({ rootId, status: 'completed', minions: [
+    { ...spec('root', { capabilities: [{ name: 'send', delegable: false }] }), id: rootId, status: 'idle', history: [] },
+    { ...spec('worker', { capabilities: [deferred, { name: 'org.sleep', delegable: true, deferred: true }] }),
+      id: 'minion-1', parentId: rootId, status: 'idle', contacts: [rootId], history: [] },
+    { id: 'minion-2', parentId: rootId, name: 'legacy', instructions: 'test', model: 'm', status: 'idle', history: [] },
+  ] }, { workspace: '.', capabilities, runner: { async run(ctx) {
+    if (ctx.minion.id === rootId) {
+      await ctx.invoke('send', { to: 'worker', content: 'resume' });
+      await ctx.invoke('send', { to: 'user', content: 'resumed' });
+    } else assert.deepEqual(ctx.capabilities.map(c => c.name), ['sleep']);
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  assert.equal((await runtime.continueRun('resume')).status, 'completed');
+  assert.deepEqual(runtime.get('legacy').capabilities, [{ name: 'sleep', delegable: false }]);
+  const worker = runtime.get('worker');
+  assert.deepEqual(new Set(worker.capabilities), new Set([deferred, { name: 'sleep', delegable: true }]));
+  assert.deepEqual(worker.contacts, [rootId]);
+  assert.equal(worker.history.length, 1);
+});
+
+test('omitted grants give only registered built-in sleep, never a custom name or alias', async () => {
+  const root = { name: 'root', model: 'm', instructions: 'test' };
+  const standard = makeRuntime({ run: async () => ({}) });
+  assert.deepEqual((await standard.start(root)).capabilities, [{ name: 'sleep', delegable: false }]);
+
+  const custom: Capability = { name: 'sleep', description: 'Custom', parameters: {}, execute: async () => assert.fail('not granted') };
+  for (const tools of [[], [custom], [{ ...custom, name: 'other', aliases: ['sleep'] }]]) {
+    const runtime = new Runtime({ workspace: '.', capabilities: tools, runner: { async run(ctx) {
+      assert.deepEqual(ctx.capabilities, []);
+      await assert.rejects(ctx.invoke('sleep', {}), /Capability not held/);
+      assert.throws(() => runtime.asPort().sleep(ctx.minion.id), /Capability not held/);
+      runtime.stop('checked');
+      return {};
+    } } });
+    if (!tools.length) {
+      await assert.rejects(runtime.start({ ...root, capabilities: [{ name: 'sleep', delegable: false }] }), /Unknown capability: sleep/);
+    }
+    assert.deepEqual((await runtime.start(root)).capabilities, []);
+    assert.equal((await runtime.run()).reason, 'checked');
+  }
 });
 
 test('member handles cannot shadow current or future internal IDs', async () => {
@@ -296,7 +377,9 @@ test('a manager can add grants without re-delegating unchanged tools and user co
   ], { linkPeers: false });
   const result = await runtime.run();
   assert.equal(result.status, 'completed', runtime.get('manager').lastError);
-  assert.deepEqual(runtime.get('worker').capabilities, [{ name: 'send', delegable: false }, { name: 'members', delegable: false }]);
+  assert.deepEqual(new Set(runtime.get('worker').capabilities), new Set([
+    { name: 'members', delegable: false }, { name: 'send', delegable: false }, { name: 'sleep', delegable: false },
+  ]));
   assert.deepEqual(new Set(runtime.get('worker').contacts), new Set([runtime.get('manager').id, 'user', runtime.get('peer').id]));
   assert.ok(!runtime.get('peer').contacts?.includes('user'));
 });

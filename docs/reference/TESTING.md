@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **414 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **417 项**根单测（56 个文件）+ **79 项**桌面桥接与组件回归（18 个文件）+ **46 项**移动端单测（11 个文件）+ **66 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -79,7 +79,7 @@ try {
 | [`tests/frontend/throughput.test.ts`](../../tests/frontend/throughput.test.ts) | 5 | 团队错峰并发同窗、启动时长与衰减、长请求无完成尖峰、等待/停止/续跑计时、最终失败用量与回放去重、分片无关估算 |
 | [`tests/frontend/tui.test.ts`](../../tests/frontend/tui.test.ts) | 16 | 跨块按键、粘贴与 ESC 派发、4 主题与确定性头像、Store/4 面板列宽对齐、`watch mock --dump`、四套文案包、`inline` 滚动区与 `/` 命令、未设单价提示与 `ephemeral` 流过滤 |
 | [`tests/core/architecture-boundaries.test.ts`](../../tests/core/architecture-boundaries.test.ts) | 2 | 静态源码扫描与 SDK、前端别名、TSX 负例：`src/backend/` 与 `src/debug/` 不依赖 CLI/TUI，`src/core/` 零外部与跨层依赖、`src/shared/view/` 零跨层与零内置包依赖、全仓跨模块严格经由公开 `index.ts` barrel 或 `src/shared/*` 导入 |
-| [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 12 | 场景 B：wait 期间队友与用户消息仅排队，正常 sleep 后 FIFO 处理；运行阶段、收敛、发送原子性与等待拓扑保护、内部 ID 保留名与增量转授 |
+| [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 15 | 场景 B 的等待与 FIFO 投递、运行阶段、收敛、发送原子性、等待拓扑、内部 ID 和增量转授。内置 `sleep` 的递归建队、授权替换、旧档恢复与自定义宿主边界 |
 | [`tests/core/failure-control.test.ts`](../../tests/core/failure-control.test.ts) | 9 | 异常或停止后仅交还未持久化的消息、重试不绕过等待、软预算提示不重复触发回复 |
 | [`tests/core/hydrate.test.ts`](../../tests/core/hydrate.test.ts) | 9 | 重启后恢复排队重试、定向续跑隔离、部分等待进度、旧快照迁移、死信去重 |
 | [`tests/core/runtime-audit-regressions.test.ts`](../../tests/core/runtime-audit-regressions.test.ts) | 5 | 事件缓冲写入、管理者故障通知、压缩期间暂停/重置/裁撤保护 |

@@ -116,7 +116,7 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
     else if (n === 2) reply(res,
       tool('self', 'configure', { member: 'orchestrator', patch: { metadata: {} } }),
       tool('delegate', 'spawn_team', {
-        stepBack: true, sharedCapabilities: ['sleep'], members: [
+        stepBack: true, members: [
           { name: 'reader', instructions: 'Report the input to the user.', model: 'arbitrary-alias',
             contacts: ['user'], capabilities: ['read', 'wait', 'send'] },
           { name: 'peer', instructions: 'Stand by.', model: 'arbitrary-alias', start: 'standby' },
@@ -134,7 +134,8 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
   assert.equal(requests.length, 4);
   assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), leaderTools);
   const prompt = requests[0]!.messages.find(m => m.role === 'system')!.content!;
-  assert.ok(prompt.includes(`Delegable capabilities: ${allTools.join(', ')}`));
+  assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep').join(', ')}`));
+  assert.match(prompt, /Every member already has sleep/);
   assert.match(prompt, /sleep:true/);
   assert.doesNotMatch(prompt, /Use wait|Use shell/);
   const denied = requests[1]!.messages.filter(m => m.role === 'tool');
@@ -193,7 +194,7 @@ test('a delegated worker receives live user mail, and delivers through its grant
   const { requests, ...options } = await chatEndpoint(t, (res, n) => {
     if (n === 1) reply(res, tool('delegate', 'spawn', {
       name: 'worker', instructions: 'Report back to the user', model: 'arbitrary-alias',
-      contacts: ['user'], capabilities: ['send', 'sleep'], stepBack: true,
+      contacts: ['user'], capabilities: ['send'], stepBack: true,
     }));
     else if (n === 2) pending.resolve(res);
     else reply(res, tool('delivery', 'send', { to: 'user', content: 'done' }), tool('sleep', 'sleep'));

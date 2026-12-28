@@ -6,7 +6,7 @@ export function checkAbort(signal: AbortSignal): void {
 }
 
 export const WAIT_HINT =
-  'If another minion is expected to create it, use wait for its normal sleep or sleep until a message arrives, if granted, instead of polling.';
+  'If another minion is expected to create it, use wait if granted or sleep until a message arrives instead of polling.';
 
 /** ENOENT/EISDIR become actionable guidance; a wake spent re-reading a missing file or directory only burns model requests. */
 export function notFound(error: unknown, input: string): never {

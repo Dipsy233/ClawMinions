@@ -1,10 +1,12 @@
 import type { CapabilityRegistry } from '../capability/index.js';
-import type { MinionSpec } from '../types/index.js';
+import type { Minion, MinionSpec } from '../types/index.js';
 import { USER_CONTACT_ID } from './actor.js';
+
+export type GrantedSpec = MinionSpec & Pick<Minion, 'capabilities'>;
 
 /** Validate a minion spec before it mutates runtime state. */
 export function validateMinionSpec(
-  spec: MinionSpec,
+  spec: GrantedSpec,
   options: { registry: CapabilityRegistry; validModels?: Set<string> },
 ): void {
   const { registry, validModels } = options;
