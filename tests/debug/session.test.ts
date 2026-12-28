@@ -10,6 +10,7 @@ import { chatEndpoint, reply, tool } from '../helpers/chat-endpoint.js';
 
 const leaderTools = ['configure', 'connect', 'members', 'retire', 'send', 'sleep', 'spawn', 'spawn_team'];
 const allTools = [...leaderTools, 'edit', 'ls', 'read', 'search', 'shell', 'wait', 'write'].sort();
+const entryOnly = /Form or reuse a team|routine completion reports/;
 
 async function readJson(dir: string, file: string) {
   return JSON.parse(await readFile(join(dir, file), 'utf8'));
@@ -46,7 +47,6 @@ test('a custom promptFile keeps real file tools, history and the ledger across a
   assert.equal(requests.length, 4);
   assert.ok(requests.every(r => r.model === 'provider-fixture'));
   assert.ok(requests[1]!.messages.some(m => m.role === 'tool' && m.tool_call_id === 'write-1'));
-  assert.match(requests[0]!.messages.find(m => m.role === 'system')!.content!, /Custom entry instructions/);
   assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), allTools);
   const { runId, runDir } = second;
   const latest = await readJson(root, 'latest.json');
@@ -86,6 +86,11 @@ test('a custom promptFile keeps real file tools, history and the ledger across a
   assert.equal(resumed.runDir, runDir);
   assert.deepEqual(resumed.messages.map(m => m.content), ['Delivered 6.']);
   assert.deepEqual(requests[4]!.tools.map(t => t.function.name).sort(), allTools);
+  for (const request of [requests[0]!, requests[4]!]) {
+    const prompt = request.messages.find(m => m.role === 'system')!.content!;
+    assert.match(prompt, /Custom entry instructions/);
+    assert.doesNotMatch(prompt, entryOnly);
+  }
   const history = requests[4]!.messages.map(m => m.content).join('\n');
   assert.match(history, /Create another artifact/);
   assert.match(history, /Refine the artifact/);
@@ -134,6 +139,7 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
   assert.equal(requests.length, 4);
   assert.deepEqual(requests[0]!.tools.map(t => t.function.name).sort(), leaderTools);
   const prompt = requests[0]!.messages.find(m => m.role === 'system')!.content!;
+  assert.match(prompt, /Form or reuse a team.*stepBack: true.*without requesting routine completion reports/s);
   assert.ok(prompt.includes(`Delegable capabilities: ${allTools.filter(name => name !== 'sleep').join(', ')}`));
   assert.match(prompt, /Every member already has sleep/);
   assert.match(prompt, /sleep:true/);
@@ -149,6 +155,9 @@ test('the default leader cannot invoke hidden tools but can delegate them and re
   const starts = events.filter(e => e.minionId === 'minion-0' && e.type === 'tool.start');
   assert.deepEqual(starts.map(e => e.data.name), ['configure', 'spawn_team']);
   assert.deepEqual(requests[2]!.tools.map(t => t.function.name).sort(), ['read', 'send', 'sleep', 'wait']);
+  const memberPrompt = requests[2]!.messages.find(m => m.role === 'system')!.content!;
+  assert.doesNotMatch(memberPrompt, entryOnly);
+  assert.match(memberPrompt, /Skip routine reports to your manager unless requested/);
   const results = requests[3]!.messages.filter(m => m.role === 'tool');
   assert.match(results.find(m => m.tool_call_id === 'input')!.content!, /sample value/);
   assert.match(results.find(m => m.tool_call_id === 'check')!.content!, /"waiting":false/);

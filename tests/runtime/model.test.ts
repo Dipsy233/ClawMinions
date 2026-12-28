@@ -495,7 +495,7 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(leaf.split('Current actor:')[0]!, /Team brief \(shared mission & contracts\):\nShared Contract v2/);
   assert.match(leaf, /Workspace:/);
   assert.match(leaf, /Only send delivers a message/);
-  assert.doesNotMatch(leaf, /call send then sleep/);
+  assert.doesNotMatch(leaf, /\bsleep\b/);
   assert.doesNotMatch(leaf, /Prefer workspace\.read|redundant checks/);
   assert.doesNotMatch(leaf, /Delegation:|User contact:|Snapshots:|Available model aliases:|Live teammates:/);
 
@@ -516,7 +516,9 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
     workspace: '/repo', capabilities: [cap('send')],
   });
   assert.match(deliverer, /User contact:.*send\(\{ to: "user", content \}\)/);
-  assert.match(deliverer, /Sending a message does not end your wake/);
+  assert.match(deliverer, /plain send leaves this wake open/);
+  assert.match(deliverer, /Skip routine reports to your manager/);
+  assert.doesNotMatch(deliverer, /\bsleep\b/);
   assert.match(deliverer, /Ordinary assistant text is private to your history/);
   assert.match(lead, /Delegation:.*spawn.*wait/s);
   assert.match(lead, /Snapshots:/);
@@ -530,7 +532,8 @@ test('buildSystemPrompt stays static across steps while buildStepContext attache
   assert.match(limitedPrompt('spawn_team'), /sharedCapabilities.*links alone do not grant send/);
   assert.doesNotMatch(limitedPrompt('spawn_team'), /\bspawn creates one/);
   assert.match(limitedPrompt('wait'), /explicit normal sleep completion events/);
-  assert.doesNotMatch(limitedPrompt('sleep'), /\bsend\b/);
+  assert.match(limitedPrompt('sleep'), /Use sleep\(\) to end this wake/);
+  assert.doesNotMatch(limitedPrompt('sleep'), /\bsend\b|sleep:true|agreed replies|routine report/);
   assert.match(lead, /Delegable capabilities: spawn/);
   assert.match(lead, /Available model aliases: primary \(deep reasoning; ~5x cost\), fast \(quick edits; ~1x cost\)/);
   assert.doesNotMatch(lead, /Workspace: keep artifacts|User contact:|Live teammates:|Final step/);

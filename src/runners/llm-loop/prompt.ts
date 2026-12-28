@@ -65,9 +65,16 @@ export function buildSystemPrompt(
   if (has('wait')) {
     protocol.push('Use wait (all/any) to wait for peers’ explicit normal sleep completion events; ordinary messages and assistant text do not settle a wait.');
   }
-  if (hasSend) protocol.push('Only send delivers a message. Choose the recipient explicitly. Sending a message does not end your wake by default.');
-  if (has('sleep')) protocol.push('Use sleep to end this wake until new mail arrives.');
-  if (hasSend && has('sleep')) protocol.push('You can call send then sleep in one response, or set sleep:true on send to end this wake after successful delivery.');
+  if (hasSend) {
+    protocol.push('Only send delivers a message. Choose the recipient explicitly. Send as needed and always honor agreed replies.');
+    if (context.minion.parentId) protocol.push('Raise blockers or failures that need attention. Skip routine reports to your manager unless requested.');
+    protocol.push('A plain send leaves this wake open for more work.');
+  }
+  if (has('sleep')) {
+    protocol.push(hasSend
+      ? 'When done, prefer a final send({ to, content, sleep:true }) to end this wake after successful delivery, or call sleep() if no message is due.'
+      : 'Use sleep() to end this wake until new mail arrives.');
+  }
 
   if (hasWorkspace) {
     const shellHint = has('shell')
@@ -79,7 +86,7 @@ export function buildSystemPrompt(
   }
 
   if (hasUserContact && hasSend) {
-    protocol.push('User contact: Use send({ to: "user", content }) to ask questions, share updates, or reply to the user.');
+    protocol.push('User contact: send({ to: "user", content }) delivers directly to the user.');
   }
 
   if (has('snapshot')) {

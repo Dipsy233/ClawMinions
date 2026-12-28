@@ -5,10 +5,10 @@ import type { RunnerContext } from '../../src/core/types/index.js';
 
 const capability = (name: string) => ({ name, description: name, parameters: { type: 'object' } });
 
-test('system prompt separates explicit delivery from ending the wake', () => {
+test('members honor agreed replies and can end the wake with or without a final message', () => {
   const prompt = buildSystemPrompt({
     minion: {
-      id: 'm1', name: 'worker', instructions: 'Do work', model: 'test', status: 'running', history: [],
+      id: 'm1', parentId: 'm0', name: 'worker', instructions: 'Do work', model: 'test', status: 'running', history: [],
       capabilities: [{ name: 'send', delegable: false }, { name: 'wait', delegable: false }, { name: 'sleep', delegable: false }],
     },
     workspace: '/workspace',
@@ -16,10 +16,13 @@ test('system prompt separates explicit delivery from ending the wake', () => {
   });
   assert.match(prompt, /ordinary messages and assistant text do not settle a wait/);
   assert.match(prompt, /Ordinary assistant text is private to your history/);
-  assert.match(prompt, /Sending a message does not end your wake/);
   assert.match(prompt, /Only send delivers a message.*Choose the recipient explicitly/);
-  assert.match(prompt, /call send then sleep in one response/);
-  assert.match(prompt, /sleep:true on send to end this wake after successful delivery/);
+  assert.match(prompt, /Send as needed.*always honor agreed replies/);
+  assert.match(prompt, /blockers or failures.*Skip routine reports to your manager unless requested/);
+  assert.match(prompt, /plain send leaves this wake open for more work/);
+  assert.match(prompt, /When done, prefer a final send\(.*sleep:true.*after successful delivery/);
+  assert.match(prompt, /or call sleep\(\) if no message is due/);
+  assert.doesNotMatch(prompt, /User contact:|to: "user"/);
   assert.doesNotMatch(prompt, /reply without tool calls|unread final replies|send\(yield:true\)|settle waiters automatically/);
 });
 
@@ -35,9 +38,9 @@ test('prompts distinguish built-in sleep from capabilities a manager needs to gr
   };
   assert.doesNotMatch(prompt(), /\bsleep\b|Use wait/);
   for (const delegable of [false, true]) {
-    assert.match(prompt(delegable), /Use sleep to end/);
+    assert.match(prompt(delegable), /sleep:true.*call sleep\(\)/);
     assert.match(prompt(delegable), /Every member already has sleep/);
-    assert.doesNotMatch(prompt(delegable), /Grant sleep|Delegable capabilities:.*sleep/);
+    assert.doesNotMatch(prompt(delegable), /Grant sleep|Delegable capabilities:.*sleep|reports to your manager/);
   }
 });
 

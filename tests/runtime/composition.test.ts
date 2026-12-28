@@ -1044,7 +1044,8 @@ test('DEFAULT_PRIME_PROMPT stays byte-identical to src/prompts/prime.txt, trace 
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /First Mate|helm coordinator|initial minion|headcount|dietary|verifier|liaison/i, 'prime prompt must stay free of UI skin metaphors, domain overfitting, and prescribed role templates');
   assert.match(DEFAULT_PRIME_PROMPT, /^You are the orchestrator\./, 'prime prompt must frame root actor cleanly as orchestrator');
   assert.match(DEFAULT_PRIME_PROMPT, /form or reuse a team.*delegate the work and direct user communication.*coordinate with each other/i);
-  assert.match(DEFAULT_PRIME_PROMPT, /stepBack: true.*runtime failures.*sleep/s);
+  assert.match(DEFAULT_PRIME_PROMPT, /stepBack: true.*without requesting routine completion reports/s);
+  assert.match(DEFAULT_PRIME_PROMPT, /as needed for user requests, blockers or runtime failures/);
   assert.doesNotMatch(DEFAULT_PRIME_PROMPT, /handle simple work directly/i);
 
   // 2. Verify trace analyzer aggregates avgTtftMs and bottleneck ttftMs
