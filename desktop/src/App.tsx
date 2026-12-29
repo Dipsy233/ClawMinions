@@ -45,7 +45,6 @@ import type {
   AppMode,
   BridgeReadyPayload,
   DrawerTab,
-  GitChangedFile,
   LanStatus,
   LimitsConfig,
   ModalKind,
@@ -146,7 +145,6 @@ export function App() {
   const [recentRuns, setRecentRuns] = useState<RecentRunSummary[]>([]);
   const [runningRunIds, setRunningRunIds] = useState<string[]>([]);
   const [runningSessionKeys, setRunningSessionKeys] = useState<string[]>([]);
-  const [gitFiles, setGitFiles] = useState<GitChangedFile[]>([]);
   const bridgeSession = useRef(new BridgeSession());
   const snapshotReceived = useRef(false);
 
@@ -159,6 +157,9 @@ export function App() {
   );
 
   const {
+    gitFiles,
+    setGitFiles,
+    refreshGitFiles,
     selectedFilePath,
     fileDiff,
     fileDiffLoading,
@@ -223,7 +224,7 @@ export function App() {
       setGitFiles(p.gitFiles ?? []);
       scheduleViewFlush();
     },
-    [pricesRef, scheduleViewFlush, setFocusedWorkspaceKey, viewRef],
+    [pricesRef, setGitFiles, scheduleViewFlush, setFocusedWorkspaceKey, viewRef],
   );
 
   const applyRunSnapshot = useCallback(
@@ -348,17 +349,6 @@ export function App() {
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [lanDialogOpen, lanStatus, lanBusy]);
 
-  const refreshGitFiles = useCallback(async () => {
-    if (!tauriAvailable) return;
-    try {
-      const files = await transport.listGitChangedFiles({
-        workspaceKey: activeWorkspaceKeyRef.current || undefined,
-      });
-      setGitFiles(files);
-    } catch {
-      /* ignore non-git workspace */
-    }
-  }, [tauriAvailable]);
   const sessionMgr = useSessionManager({
     tauriAvailable,
     workspacePath,
@@ -831,7 +821,7 @@ export function App() {
           overlay={sessionsOverlay}
           mode={mode}
           view={view}
-          activeWorkspace={workspacePath}
+          activeWorkspace={{ workspace: workspacePath, workspaceKey: activeWorkspaceKey }}
           activeSessionKey={activeSessionKey}
           groups={workspaceGroups}
           runningRunIds={runningRunIds}
@@ -846,8 +836,8 @@ export function App() {
             closeSessionsOverlay();
             void handleSelectSessionInWorkspace(ws, runIdOrDir, runId, sessionKey);
           }}
-          onDeleteSession={(ws, runId, dir, sessionKey) => void handleDeleteSession(ws, runId, dir, sessionKey)}
-          onExportSession={(ws, runId, dir, sessionKey) => void handleExportSession(runId, dir, { workspace: ws, sessionKey })}
+          onDeleteSession={handleDeleteSession}
+          onExportSession={(ws, runId, dir, sessionKey) => void handleExportSession(runId, dir, { workspace: ws.workspace, workspaceKey: ws.workspaceKey, sessionKey })}
           onImportSession={() => void handleImportSession()}
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
@@ -1112,13 +1102,14 @@ export function App() {
         pluginCommands={pluginCommands}
         onClose={() => setModal(null)}
         onResumeRun={handleResumeRun}
-        onDeleteRun={(runId, dir, sessionKey) => handleDeleteSession(workspacePath, runId, dir, sessionKey)}
+        onDeleteRun={(runId, dir, sessionKey) => handleDeleteSession({ workspace: workspacePath, workspaceKey: activeWorkspaceKey }, runId, dir, sessionKey)}
         onUpdateLimits={handleUpdateLimits}
         onRunSlashCommand={handleRunSlashCommand}
       />
 
       {palette && <CommandPalette
         sessions={palette === 'sessions'}
+        onLoadMore={sessionMgr.loadMoreHistory}
         groups={workspaceGroups}
         members={paletteMembers}
         files={touchedFiles}

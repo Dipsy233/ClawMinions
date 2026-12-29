@@ -97,6 +97,7 @@ export async function connectMcpCapabilities(
       await client.notify('notifications/initialized', undefined, options.signal);
       const serverCaps: Capability[] = [];
       const serverImmediate: string[] = [];
+      const remoteNames = new Map<string, string>();
       let cursor: string | undefined;
       for (let page = 0; page < 20; page++) {
         const listResult = await client.request('tools/list', cursor ? { cursor } : undefined, options.signal);
@@ -106,6 +107,11 @@ export async function connectMcpCapabilities(
           const remoteName = rawTool.name.trim();
           const safeRemote = remoteName.replace(/[^a-zA-Z0-9_-]/g, '_');
           const capName = `mcp__${serverName}__${safeRemote}`;
+          const previous = remoteNames.get(capName);
+          if (previous !== undefined) {
+            throw new Error(`MCP server "${serverName}" tools "${previous}" and "${remoteName}" both normalize to "${capName}"`);
+          }
+          remoteNames.set(capName, remoteName);
           const legacyName = `mcp.${serverName}.${remoteName}`;
           const desc = typeof rawTool.description === 'string' && rawTool.description.trim()
             ? `[MCP ${serverName}] ${rawTool.description.trim()}`
@@ -166,17 +172,31 @@ export async function connectMcpCapabilities(
   };
 
   const settled = await Promise.allSettled(Object.entries(servers).map(connectOne));
+  // Both server and tool names can contain "__". Publish whole servers in config order.
+  const owners = new Map<string, string>();
+  const rejectedClients: Promise<void>[] = [];
   let firstError: unknown;
   for (const item of settled) {
     if (item.status === 'fulfilled') {
-      if (item.value.client) clients.push(item.value.client);
-      capabilities.push(...item.value.capabilities);
-      for (const name of item.value.immediateNames) immediateNames.add(name);
-      statuses.push(item.value.status);
+      const { client, capabilities: tools, immediateNames: immediate, status } = item.value;
+      const conflict = tools.find(tool => owners.has(tool.name));
+      if (conflict) {
+        const error = `MCP servers "${owners.get(conflict.name)}" and "${status.name}" both expose "${conflict.name}"`;
+        if (client) rejectedClients.push(client.close());
+        if (!options.tolerant) firstError ??= new Error(error);
+        statuses.push({ ...status, connected: false, toolCount: 0, error });
+        continue;
+      }
+      if (client) clients.push(client);
+      for (const tool of tools) owners.set(tool.name, status.name);
+      capabilities.push(...tools);
+      for (const name of immediate) immediateNames.add(name);
+      statuses.push(status);
     } else if (firstError === undefined) {
       firstError = item.reason;
     }
   }
+  await Promise.allSettled(rejectedClients);
   if (firstError !== undefined) {
     await close();
     throw firstError;

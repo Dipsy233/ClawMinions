@@ -1,0 +1,92 @@
+/* The artifact drawer is isolated from the surrounding workspace. */
+.rp {
+  --rp-muted: #a1a3aa; --rp-rule: rgba(255,255,255,.085); --rp-active: #ffce54;
+  container: drawer / inline-size; background: #191a1c; color: #eeeef0;
+  display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0;
+  font-size: 14px; line-height: 1.55; overflow: hidden;
+}
+.rp .rp-bar {
+  display: flex; align-items: center; gap: 4cqw; flex: none; height: 54px; padding: 0 4cqw;
+  color: var(--rp-muted); border-bottom: 1px solid var(--rp-rule);
+}
+.rp .rp-bar button { position: relative; padding: 0 4px; height: 100%; white-space: nowrap }
+.rp .rp-bar button:hover, .rp .rp-bar button[aria-pressed=true] { color: #eeeef0 }
+.rp .rp-bar button[aria-pressed=true]::after {
+  content: ''; position: absolute; inset: auto 0 -1px; height: 2px; background: var(--rp-active);
+}
+.rp .rp-bar small { font-size: 12px; color: var(--rp-muted) }
+.rp .rp-bar .rp-close { width: 32px; height: 32px; margin-left: auto; border-radius: 7px }
+.rp .rp-close:hover, .rp .rp-file summary:hover { background: #ffffff0b }
+.rp .rp-pane { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #505054 transparent }
+.rp .rp-pane[hidden] { display: none }
+
+/* Ridgeline's artwork and warm typography belong to the preview, not the app. */
+.rp [data-rp-pane=preview] { padding: 4cqw }
+.rp .rp-page {
+  container: route / inline-size; color: #faf3e9; background: #0f192b; border-radius: 12px; overflow: clip;
+  box-shadow: 0 0 0 1px #ffffff12, 0 8px 22px #090a0b35;
+  font-family: 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif; font-variant-numeric: tabular-nums;
+}
+.rp .rp-landscape {
+  height: 83cqw; padding: 5cqw 6cqw 2cqw; display: flex; flex-direction: column;
+  background: linear-gradient(0deg, #0f192b, #0e192cc4 13%, transparent 44%), url('ridge.svg') center / cover;
+}
+.rp .rp-brand {
+  display: flex; align-items: center; gap: 7px; margin-bottom: auto;
+  font: 650 11px/1.2 'Segoe UI', sans-serif; letter-spacing: .16em;
+}
+.rp .rp-brand svg { width: 24px; height: 17px; color: #ffbf91 }
+.rp .rp-brand span { margin-left: auto; color: #ffd8b7; font-size: 10px; font-weight: 500 }
+.rp .rp-landscape h2 { margin: 0; font-size: clamp(26px, 8.7cqw, 34px); line-height: 1.3; font-weight: 600; letter-spacing: .08em; color: inherit }
+.rp .rp-landscape i { color: #ffc99f; font: italic 20px/1.3 Georgia, serif }
+.rp .rp-stats { margin: 0 6cqw; display: flex; justify-content: space-between; padding: 6cqw 0 7cqw }
+.rp .rp-stats dt, .rp .rp-stats span { color: #b8bfce; font-size: 12px; letter-spacing: 0 }
+.rp .rp-stats dd { margin: 4px 0 0; font-size: clamp(24px, 8cqw, 30px); letter-spacing: -.025em; line-height: 1.2; font-weight: 500 }
+.rp .rp-stats span { margin-left: -3px; font-size: 13px }
+.rp .rp-elevation { margin: 0 6cqw; border-top: 1px solid #ffffff24; padding-top: 5cqw }
+.rp .rp-legend { display: flex; align-items: baseline; justify-content: space-between }
+.rp .rp-legend span { color: #ffc99f; font-size: 13px }
+.rp .rp-chart { position: relative; margin: 24px 2px 0 37px; height: 29cqw; color: #a8b3c4 }
+.rp .rp-chart svg, .rp .rp-chart input { display: block; width: 100%; height: 100% }
+.rp .rp-chart input { position: absolute; inset: 0; margin: 0; opacity: 0; appearance: none; cursor: crosshair }
+.rp .rp-chart input::-webkit-slider-thumb { appearance: none; width: 1px }
+.rp .rp-chart:has(:focus-visible) { outline: 2px solid #ffbd8b; outline-offset: 5px }
+.rp .rp-axis { position: absolute; top: -7px; left: -37px; bottom: -7px; display: flex; flex-direction: column; justify-content: space-between; font: 11px/14px 'Segoe UI', sans-serif }
+.rp .rp-pin { position: absolute; bottom: 0; width: 1px; background: linear-gradient(#ffbc87, #ffbc8730) }
+.rp .rp-pin::before {
+  content: ''; position: absolute; width: 7px; height: 7px; transform: translate(-50%, -50%);
+  border-radius: 50%; background: #fff6df; box-shadow: 0 0 0 2px #ffc18d, 0 0 0 6px #ffb26c20;
+}
+.rp .rp-distance { display: grid; grid-template-columns: 1fr 2fr 2fr 2fr 1fr; text-align: center; color: #a8b3c4; font-size: 11px; margin: 11px 0 0 37px }
+.rp .rp-distance span { min-width: 0; white-space: nowrap }
+.rp .rp-distance span:first-child { text-align: left }
+.rp .rp-distance span:last-child { justify-self: end }
+.rp .rp-page p { margin: 6cqw; color: #c4c9d5; font-size: 13px; line-height: 1.8 }
+
+/* Source inspection */
+.rp .rp-file { border-bottom: 1px solid var(--rp-rule) }
+.rp .rp-file summary {
+  display: flex; align-items: center; gap: 8px; padding: 0 4cqw; min-height: 54px;
+  font-size: 13px; color: var(--rp-muted); cursor: pointer; list-style: none;
+}
+.rp .rp-file summary::-webkit-details-marker { display: none }
+.rp .rp-file[open] summary > svg:first-child { transform: rotate(90deg) }
+.rp .rp-file summary > span { font: 13px Consolas, monospace }
+.rp .rp-M { color: #d9b879 }
+.rp .rp-A { color: #7cd39c }
+.rp .rp-file strong { margin-right: auto; color: #eeeef0; font: 14px Consolas, monospace }
+.rp .rp-file pre { padding: 10px 0; margin: 0; background: #151617; font: 12px/1.85 Consolas, monospace; overflow: auto; scrollbar-width: thin }
+.rp .rp-file pre span { display: block; padding: 2px 4cqw; white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0 }
+.rp .rp-plus { color: #9fe3b5; background: #50936720 }
+.rp .rp-minus { color: #ffaf9d; background: #af4e3a22 }
+
+/* Team history */
+.rp .rp-log { margin: 0; padding: 6cqw 5cqw; list-style: none }
+.rp .rp-log li { position: relative; display: flex; gap: 12px; padding-bottom: 24px; color: #ccced4; line-height: 1.65 }
+.rp .rp-log li:not(:last-child)::before { content: ''; position: absolute; left: 13px; top: 32px; bottom: 6px; border-left: 1px solid #ffffff1c }
+.rp .rp-log li > svg { flex: none }
+.rp .rp-meta { display: flex; align-items: center; gap: 10px; min-height: 26px; margin-bottom: 4px; color: #eeeef0 }
+.rp .rp-meta time { font-size: 12px; color: var(--rp-muted); font-variant-numeric: tabular-nums }
+.rp .rp-log li:last-child .rp-meta::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--rp-active) }
+.rp .rp-log button { display: flex; margin-top: 7px; min-height: 25px; font: 13px Consolas, monospace; color: var(--rp-muted) }
+.rp .rp-log button:hover { color: #eeeef0 }

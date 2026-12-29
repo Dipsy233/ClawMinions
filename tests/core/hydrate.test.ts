@@ -42,6 +42,48 @@ for (const status of ['queued', 'running']) {
   });
 }
 
+test('hydrate: file deltas survive reordering, deferred peer batches and repeated saves per recipient', async () => {
+  const files = Array.from({ length: 10 }, (_, i) => `f${i}.ts`);
+  // A legacy snapshot has ownership but no receipts. Report its files on first send.
+  let saved: JsonObject = {
+    rootId, status: 'completed', minions: [member(rootId), member(worker), member(waiter)],
+    touchedByMinion: { [rootId]: files },
+  };
+  const user: unknown[] = [], peers: unknown[] = [];
+  const run = async (live: string[], recipients: string[]) => {
+    const runtime = Runtime.hydrate(JSON.parse(JSON.stringify(saved)), {
+      workspace: '.', capabilities, limits, persistState: state => { saved = state; },
+      touchedFiles: id => id === rootId ? live : [],
+      telemetry: { emit(event) {
+        if (event.type === 'user.message') user.push(event.data?.touchedFiles);
+        if (event.type === 'mailbox.send' && event.data?.from === rootId && event.data?.to !== 'user') {
+          peers.push(event.data?.content);
+        }
+      } },
+      runner: { async run(ctx) {
+        if (ctx.minion.id === rootId) await ctx.invoke('send', { to: recipients, content: 'update' });
+        await ctx.invoke('sleep', {});
+        return {};
+      } },
+    });
+    assert.equal((await runtime.continueRun('next')).status, 'completed');
+  };
+  await run([], ['user', worker]);
+  assert.deepEqual(saved.reportedFileIndices, { [rootId]: { user: 'all', [worker]: [0, 1, 2, 3, 4, 5, 6, 7] } });
+  // A newly touched path sorts between previously reported files before this save.
+  await run(['f2a.ts'], [waiter]);
+  await run([], ['user', worker, waiter]);
+  await run([], ['user', worker, waiter]);
+  assert.deepEqual(user, [files, ['f2a.ts'], undefined]);
+  assert.deepEqual(peers, [
+    'update\n[Files touched by root: f0.ts, f1.ts, f2.ts, f3.ts, f4.ts, f5.ts, f6.ts, f7.ts, +2 more]',
+    'update\n[Files touched by root: f0.ts, f1.ts, f2.ts, f2a.ts, f3.ts, f4.ts, f5.ts, f6.ts, +3 more]',
+    'update\n[Files touched by root: f2a.ts, f8.ts, f9.ts]',
+    'update\n[Files touched by root: f7.ts, f8.ts, f9.ts]',
+    'update', 'update',
+  ]);
+});
+
 test('hydrate: isolating a targeted turn does not cancel another member’s active wait or suspended wait', async () => {
   let saved!: JsonObject;
   const order: string[] = [];

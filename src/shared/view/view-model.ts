@@ -210,6 +210,23 @@ export function getAskerIds(view: RunView): string[] {
   return question?.actorId ? [question.actorId] : [];
 }
 
+/** Union across snapshot and member evidence. An empty owner list means unknown. */
+export function getTouchedFileOwners(view: RunView): Map<string, string[]> {
+  const files = new Map<string, string[]>();
+  for (const member of Object.values(view.members)) {
+    for (const raw of member.touchedFiles) {
+      const path = raw.replace(/\\/g, '/');
+      const owners = files.get(path);
+      if (!owners) files.set(path, [member.id]);
+      else if (!owners.includes(member.id)) owners.push(member.id);
+    }
+  }
+  for (const path of view.sessionTouchedFiles ?? []) {
+    if (!files.has(path)) files.set(path, []);
+  }
+  return files;
+}
+
 export interface RunView {
   runId?: string;
   resumedFrom?: string;
@@ -219,6 +236,8 @@ export interface RunView {
   startedAt: number;
   lastAt: number;
   members: Record<string, Member>;
+  /** Session-wide snapshot evidence; presence here says nothing about authorship. */
+  sessionTouchedFiles?: string[];
   order: string[];
   items: ConvItem[];
   seq: number;

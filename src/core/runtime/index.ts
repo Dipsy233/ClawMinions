@@ -51,7 +51,6 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
   readonly deliveryAttempts = new Map<string, number>();
   readonly deadLetters: Array<{ message: Message; reason: string }> = [];
   readonly priorTouched = new Map<string, Set<string>>();
-  readonly lastTouchedByPair = new Map<string, Set<string>>();
   readonly interrupted = new Set<string>();
   root = '';
   nextId = 0;
@@ -268,7 +267,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
         ...(attachments ? { attachments } : {}),
       });
       this.output = content;
-      const { files: touched } = this.takeTouched(sender.minion.id, USER_CONTACT_ID);
+      const { files: touched } = this.takeTouched(sender, USER_CONTACT_ID);
       this.emit({
         type: 'mailbox.send',
         minionId: sender.minion.id,
@@ -298,7 +297,7 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     const resolvedTo = recipient.minion.id;
     let delivered = content;
     if (!preserveContent) {
-      const { files, remaining } = this.takeTouched(sender.minion.id, resolvedTo, 8);
+      const { files, remaining } = this.takeTouched(sender, resolvedTo, 8);
       const missing = files.filter(path => !content.includes(path));
       if (remaining) missing.push(`+${remaining} more`);
       if (missing.length) delivered += `\n[Files touched by ${this.handleOf(sender.minion.id)}: ${missing.join(', ')}]`;
@@ -752,13 +751,12 @@ class RuntimeEngine implements RuntimePort, RuntimeContext, RuntimeHydrationStat
     return [...new Set([...prior, ...live])].sort();
   }
   /** Only paths in the delivered batch count as reported to this recipient. */
-  private takeTouched(fromId: string, toId: string, limit?: number) {
-    const key = `${fromId}->${toId}`;
-    const reported = this.lastTouchedByPair.get(key) ?? new Set<string>();
-    const delta = [...new Set(this.filesOf(fromId))].filter(path => !reported.has(path));
+  private takeTouched(sender: Actor, toId: string, limit?: number) {
+    const reported = sender.reportedFiles?.get(toId) ?? new Set<string>();
+    const delta = [...new Set(this.filesOf(sender.minion.id))].filter(path => !reported.has(path));
     const files = limit === undefined ? delta : delta.slice(0, limit);
     for (const path of files) reported.add(path);
-    if (files.length) this.lastTouchedByPair.set(key, reported);
+    if (files.length) (sender.reportedFiles ??= new Map()).set(toId, reported);
     return { files, remaining: delta.length - files.length };
   }
   buildSpawnData(

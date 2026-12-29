@@ -78,7 +78,7 @@ function body(message: ChatMessage): string {
   return `${base} ${partsText}`;
 }
 
-export function compactPrefix(history: ChatMessage[], state: CompactState, suggestRead = true): ChatMessage[] {
+export function compactPrefix(history: ChatMessage[], state: Pick<CompactState, 'end' | 'summary'>, suggestRead = true): ChatMessage[] {
   const prefix = history.slice(0, state.end).filter(pinned).map(m => {
     const { contentParts: _droppedParts, bodyLength: _droppedLen, ...rest } = m;
     return { ...rest, content: body(m) };

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { type MemberStatus, type RunView, rootId } from '@claw-view';
+import { type MemberStatus, type RunView, getTouchedFileOwners, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   countRoomUnread,
@@ -93,10 +93,7 @@ export function MemberListScreen({
   const items = useMemo(() => getDedupedViewItems(view), [view.items, view.items.length, view.seq]);
   const rId = rootId(view);
   const peers = view.order.filter(id => id !== rId && view.members[id]);
-  const touchedFiles = useMemo(
-    () => [...new Set(Object.values(view.members).flatMap(m => m.touchedFiles))],
-    [view.members, view.seq],
-  );
+  const touchedFileCount = getTouchedFileOwners(view).size;
 
   const question = view.status === 'waiting' ? view.question : undefined;
   const askerRoom = question ? (getAskerMemberRoomId(view) as ChatRoomId) : undefined;
@@ -305,7 +302,7 @@ export function MemberListScreen({
         <div className="nav-actions">
           <button type="button" className="nav-icon-btn has-badge" onClick={onOpenArtifacts} aria-label="查看工作区文件">
             <Icon name="folder" />
-            {touchedFiles.length > 0 && <span className="icon-count">{touchedFiles.length}</span>}
+            {touchedFileCount > 0 && <span className="icon-count">{touchedFileCount}</span>}
           </button>
           <button type="button" className="nav-icon-btn" onClick={onOpenSettings} aria-label="打开设置中心">
             <Icon name="settings" />
@@ -358,9 +355,9 @@ export function MemberListScreen({
           <span className="hud-pulse-summary">
             {summary}
           </span>
-          {touchedFiles.length > 0 && (
+          {touchedFileCount > 0 && (
             <button type="button" className="hud-files-pill" onClick={onOpenArtifacts}>
-              {touchedFiles.length} 个变更 →
+              {touchedFileCount} 个变更 →
             </button>
           )}
         </div>

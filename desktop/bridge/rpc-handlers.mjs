@@ -722,8 +722,8 @@ export function createBridgeRpcHandler({
           result = await Promise.all(
             unique.map(async (wsPath) => {
               const page = await readWorkspaceRunPage(wsPath, params.limits, limit => {
-                if (typeof claw.listRecentRuns === 'function') return claw.listRecentRuns(wsPath, limit).catch(() => []);
-                if (wsPath === bridge.workspace && bridge.listRecentRuns) return bridge.listRecentRuns(limit).catch(() => []);
+                if (typeof claw.listRecentRuns === 'function') return claw.listRecentRuns(wsPath, limit);
+                if (wsPath === bridge.workspace && bridge.listRecentRuns) return bridge.listRecentRuns(limit);
                 return [];
               });
               return { workspace: wsPath, name: basename(wsPath) || wsPath, ...page };

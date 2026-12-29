@@ -28,12 +28,31 @@ export function waitStatesSnapshot(actors: Map<string, Actor>): Record<string, J
   );
 }
 
-export function touchedByMinionSnapshot(actorIds: string[], filesOf: (id: string) => string[]): Record<string, string[]> {
-  return Object.fromEntries(
-    actorIds
-      .map(id => [id, filesOf(id)] as const)
-      .filter(([, files]) => files.length > 0),
-  );
+/** Index into this exact snapshot: a later write may sort before already reported paths. */
+function touchedSnapshot(actors: Map<string, Actor>, filesOf: (id: string) => string[]) {
+  const touchedByMinion: Record<string, string[]> = {};
+  const reportedFileIndices: Record<string, Record<string, number[] | 'all'>> = {};
+  for (const [id, actor] of actors) {
+    const files = [...new Set(filesOf(id))];
+    if (!files.length) continue;
+    touchedByMinion[id] = files;
+    if (!actor.reportedFiles?.size) continue;
+    const recipients: Record<string, number[] | 'all'> = {};
+    for (const [to, reported] of actor.reportedFiles) {
+      if (reported.size >= files.length && files.every(path => reported.has(path))) {
+        recipients[to] = 'all';
+      } else {
+        const indices: number[] = [];
+        files.forEach((path, i) => { if (reported.has(path)) indices.push(i); });
+        if (indices.length) recipients[to] = indices;
+      }
+    }
+    if (Object.keys(recipients).length) reportedFileIndices[id] = recipients;
+  }
+  return {
+    ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
+    ...(Object.keys(reportedFileIndices).length ? { reportedFileIndices } : {}),
+  };
 }
 
 export interface RuntimeSnapshotInput {
@@ -97,7 +116,6 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
     retryable: withinBudget && isActorRetryable(actors.get(minion.id)!, input.status, mail.pending(minion.id)),
   }));
   const waitStates = waitStatesSnapshot(actors);
-  const touchedByMinion = touchedByMinionSnapshot([...actors.keys()], input.filesOf);
   const persistScopedGates = input.gatesByOwner.size > 1 || (input.gatesByOwner.size === 1 && !input.gatesByOwner.has(input.root));
   return {
     rootId: input.root, status: input.status, ...(input.goal ? { goal: input.goal } : {}), minions, turns: input.turns,
@@ -116,7 +134,7 @@ export function buildRuntimeStateSnapshot(input: RuntimeSnapshotInput): JsonObje
       ...(actor.lastYieldReason ? { lastYieldReason: actor.lastYieldReason } : {}),
       ...(actor.lastSleepWakeId !== undefined ? { lastSleepWakeId: actor.lastSleepWakeId } : {}),
     }])),
-    ...(Object.keys(touchedByMinion).length ? { touchedByMinion } : {}),
+    ...touchedSnapshot(actors, input.filesOf),
     pausedMinions: [...actors.values()].filter(a => a.pausedByUser || a.stopRequested).map(a => a.minion.id),
     ...(input.effectiveGate ? { acceptanceGate: input.effectiveGate } : {}),
     ...(persistScopedGates ? { acceptanceGatesByOwner: Object.fromEntries([...input.gatesByOwner.entries()].map(([k, g]) => [k, structuredClone(g)])) } : {}),

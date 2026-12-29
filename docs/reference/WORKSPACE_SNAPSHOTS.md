@@ -23,7 +23,7 @@
 | `edit` | 否 | `path, startLine?/endLine?/oldText?, newText?, replaceAll?, edits?`；≤16 MiB；支持无复抄行号编辑、多 hunk 行号倒序批处理、CRLF/智能引号/尾随空白/唯一缩进安全模糊回退（在 CRLF 文件中插入多行仍保留 CRLF；模糊替换不再改写同一行中未匹配的标点）、误粘 `"N\| "` 提示及近似行号定位（`findClosestLines` 取最多 3 个非标点特征锚点：首/最长/末行，附 ±4 行带行号上下文） |
 | `ls` | 是 | `path?='.', recursive?=false`；跳过 `.git`/`.claw`/`.clawminions` 与 `.claw-tmp-*` 临时文件；对 `IGNORED_TREE_DIRS`（13 个构建/缓存目录：`node_modules`, `dist`, `build`, `coverage`, `.next`, `.turbo`, `.cache`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `target`）在顶层保留列出目录项（`<dir>/`），仅在 `recursive: true` 递归遍历时跳过深入其子树；返回 `{ entries, count, truncated }` |
 | `search` | 是 | `pattern, path?='.', regex?=false, caseSensitive?=false, glob?, maxMatches?=100`；最多 16 路并发扫描，跳过上述保留/忽略目录、>2 MiB 文件及二进制文件，命中 `maxMatches` 即停 |
-| `shell` | 否 | `command, timeoutMs?=120000`；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾（包括未换行的超长行，跨块 CRLF 视为一次换行）；`AbortSignal`/超时终止命令树并等待清理（Windows `taskkill /T /F`，POSIX 独立进程组 `SIGKILL`）；主动脱离的进程不在保证范围内，管道占用另设收尾上限 |
+| `shell` | 否 | `command, timeoutMs?=120000`；每次采集归因基线时重新探测 Git 根目录，避免临时失败或后续初始化仓库导致长期误判；Windows 按序选用 Git Bash（`MSYS_NO_PATHCONV=1`）→ PowerShell（UTF-8）→ `cmd.exe`，非 Windows 用 `sh`；`cleanShellOutput` 剥离 ANSI 与 `\r` 进度条，stdout/stderr 各自按 `BoundedText` 保留头尾（包括未换行的超长行，跨块 CRLF 视为一次换行）；`AbortSignal`/超时终止命令树并等待清理（Windows `taskkill /T /F`，POSIX 独立进程组 `SIGKILL`）；主动脱离的进程不在保证范围内，管道占用另设收尾上限 |
 
 对严格 Schema 网关的 `oldText: ""`、`startLine: 1`+`endLine: 0/1`、`endLine: 0`、`glob: ""`、`maxMatches: 0` 等占位参数自动容错。
 
@@ -31,10 +31,11 @@
 
 ## 3. 快照适配器（`createSnapshotAdapter`）
 
-签名：`createSnapshotAdapter(workspace, mode: 'noop' | 'git-shadow', { maxSnapshots = 20, exclude? })`（实例内串行队列，`capture`/`restore`/`diff` 均接受 `AbortSignal`）。
+签名：`createSnapshotAdapter(workspace, mode: 'noop' | 'git-shadow', { maxSnapshots = 20, exclude? })`（`capture`/`restore`/`diff` 均接受 `AbortSignal`）。
 
 - **`noop`**：仅内存生成校验 `noop-<UUID>`，不读写工作区；CLI 在 `noop` 模式下不注册 `snapshot`/`diff`/`restore` 工具。
 - **`git-shadow`**：
+  - 同进程内，同一工作区的所有内置实例按真实根路径共享串行队列（含符号链接和 junction 别名，Windows 忽略大小写）。`capture`（含淘汰）、`restore`、`diff` 按调用顺序执行，不同工作区可并行。`exclude` 和 `maxSnapshots` 仍按实例配置，每次捕获按调用者的上限淘汰工作区共享的旧快照。队列不协调其他进程或普通文件写入。
   - 工作区恰为 Git 根时，用空私有 `GIT_INDEX_FILE` + `git hash-object --no-filters` + `write-tree` 直接写入 Git 对象库（`kind: 'git-shadow'`），并经单次 `git cat-file --batch` 流式读取已入库 blob 计算一致的 SHA-256，**不创建普通 commit、不切分支、不触碰用户 `index`、保留原始 CRLF**，`.clawminions/snapshots/<id>/` 仅存 `manifest.json`（含 `entry.blob`）；单 Git 元数据命令上限 30s、文本 stdout 16 MiB（blob 内容走流式读取）。
   - 非 Git 目录或子目录回退文件备份（`kind: 'backup'`）；两种存储的 `manifest.json` 均限制为 16 MiB，超限则捕获失败且不淘汰旧快照；捕获成功后按 `maxSnapshots`（默认 20，`0` 关闭淘汰）自动淘汰最旧快照目录。
   - **排除规则**：固定跳过 `.git`/`.claw`/`.clawminions`、`node_modules`/`dist`/`build`/`coverage`/`.next`/`.turbo`/`.cache`/`.venv`/`venv`/`__pycache__`/`.pytest_cache`/`.mypy_cache`、`.claw-tmp-*`、`.env*`（`.env.example` 除外）、`*.pem`/`*.key`/`*.log`/`*.tsbuildinfo`、`claw.config.local.json` 及 `exclude` 额外项。

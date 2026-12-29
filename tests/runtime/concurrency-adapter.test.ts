@@ -141,6 +141,72 @@ test('ConcurrencyModelAdapter shares per-provider 429 cooldown across aliases on
   assert.ok(sharedRetryElapsed >= 70, `same-provider peer must honor 429 cooldown (elapsed ${sharedRetryElapsed}ms)`);
 });
 
+test('built-in 429 backoff frees the global slot and rechecks shared cooldown for peers and retries', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const started: string[] = [];
+  const hooks: string[] = [];
+  const adapter = new ConcurrencyModelAdapter(new OpenAIAdapter({
+    a: { model: 'a' }, peer: { model: 'peer' }, b: { model: 'b', baseUrl: 'https://b.invalid' },
+  }, {
+    maxRetries: 1,
+    fetch: async (_url, init) => {
+      started.push(JSON.parse(String(init?.body)).model);
+      if (started.length === 1) return new Response('', { status: 429, headers: { 'retry-after-ms': '50' } });
+      return Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] });
+    },
+  }), { maxConcurrent: 1, resolveProviderKey: model => model === 'b' ? 'other' : 'shared' });
+
+  const results = Promise.all(['a', 'peer', 'b'].map(model => adapter.complete(req(model, {
+    beforeDispatch: () => hooks.push(model),
+  }))));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['a', 'b']);
+  assert.deepEqual(hooks, ['a', 'b']);
+  assert.equal(adapter.getQueue().getActive(), 0);
+  assert.equal(adapter.getCooldownGate().remainingMs('shared'), 50);
+
+  // A concurrent 429 extends the gate beyond the original request's own backoff.
+  adapter.getCooldownGate().record('shared', 100);
+  t.mock.timers.tick(50);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(started, ['a', 'b']);
+  assert.equal(adapter.getQueue().getActive(), 0);
+  t.mock.timers.tick(50);
+  const [a] = await results;
+  assert.equal(a!.attempts, 2);
+  assert.deepEqual(started.slice(2).sort(), ['a', 'peer']);
+  assert.deepEqual(hooks, ['a', 'b', 'peer']);
+  assert.equal(adapter.getQueue().getActive(), 0);
+});
+
+test('built-in 503 retries rejoin the live FIFO queue and can be cancelled while queued', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0;
+  const adapter = new ConcurrencyModelAdapter(new OpenAIAdapter({ m: { model: 'm' } }, {
+    maxRetries: 1,
+    fetch: async () => {
+      calls++;
+      return new Response('', { status: 503, headers: { 'retry-after-ms': '50' } });
+    },
+  }), { maxConcurrent: 1 });
+  const ac = new AbortController();
+  const queued: number[] = [];
+  const response = adapter.complete(req('m', { signal: ac.signal, onQueued: info => queued.push(info.position) }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(adapter.getQueue().getActive(), 0);
+  const release = await adapter.getQueue().acquire();
+  t.mock.timers.tick(50);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queued, [1]);
+  ac.abort(new Error('cancel retry'));
+  await assert.rejects(response, /cancel retry/);
+  assert.equal(calls, 1);
+  assert.equal(adapter.getQueue().getPending(), 0);
+  assert.equal(adapter.getQueue().getActive(), 1);
+  release();
+  assert.equal(adapter.getQueue().getActive(), 0);
+});
+
 test('beforeDispatch runs once at the innermost slot, and retries reuse the first wire body', async () => {
   const bodies: string[] = [];
   let release!: () => void;

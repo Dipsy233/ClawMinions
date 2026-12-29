@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, opendir, readFile, realpath, rename, rmdir, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { SnapshotAdapter } from '../../core/types/index.js';
@@ -8,10 +9,10 @@ import { workspaceSnapshotsDir } from '../../shared/workspace-paths.js';
 import type { Entry, Manifest, SnapshotAdapterOptions } from './types.js';
 
 const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
+const workspaceQueues = new Map<string, Promise<void>>();
 
 /** Local path checks are accident prevention, not isolation from a hostile host process. */
 export class LocalSnapshot implements SnapshotAdapter {
-  private serial: Promise<unknown> = Promise.resolve();
   private readonly maxSnapshots: number;
   private readonly isExcluded: (seg: string) => boolean;
 
@@ -23,12 +24,24 @@ export class LocalSnapshot implements SnapshotAdapter {
     this.isExcluded = makeExcludeMatcher(options.exclude);
   }
 
-  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.serial.then(operation);
-    this.serial = result.catch(() => {});
-    return result;
+  private async exclusive<T>(signal: AbortSignal | undefined, operation: (root: string) => Promise<T>): Promise<T> {
+    signal?.throwIfAborted();
+    // Resolve and enqueue before the first await so aliases cannot overtake each other.
+    const root = realpathSync.native(this.workspace);
+    const key = normalizeSegment(root);
+    const previous = workspaceQueues.get(key) ?? Promise.resolve();
+    const result = previous.then(() => {
+      signal?.throwIfAborted();
+      return operation(root);
+    });
+    const tail = result.then(() => {}, () => {});
+    workspaceQueues.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (workspaceQueues.get(key) === tail) workspaceQueues.delete(key);
+    }
   }
-  private async root(): Promise<string> { return realpath(this.workspace); }
   private async storage(root: string): Promise<string> {
     // Do not allow runtime storage to be redirected through a symlink/junction.
     const storage = workspaceSnapshotsDir(root);
@@ -59,10 +72,8 @@ export class LocalSnapshot implements SnapshotAdapter {
       removed++;
     }
   }
-  private async load(id: string, signal?: AbortSignal): Promise<{ root: string; directory: string; manifest: Manifest }> {
-    signal?.throwIfAborted();
+  private async load(root: string, id: string): Promise<{ directory: string; manifest: Manifest }> {
     if (!idPattern.test(id)) throw new Error('Invalid snapshot ID');
-    const root = await this.root();
     const directory = path.join(await this.storage(root), id);
     const info = await lstat(directory);
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Snapshot must be a real directory');
@@ -97,11 +108,9 @@ export class LocalSnapshot implements SnapshotAdapter {
         if (byPath.get(parent)?.kind !== 'directory') throw new Error('Snapshot parent must be a captured directory, never a symlink');
       }
     }
-    return { root, directory, manifest };
+    return { directory, manifest };
   }
-  capture(label?: string, signal?: AbortSignal): Promise<string> { return this.exclusive(async () => {
-    signal?.throwIfAborted();
-    const root = await this.root();
+  capture(label?: string, signal?: AbortSignal): Promise<string> { return this.exclusive(signal, async root => {
     const storage = await this.storage(root);
     const id = `snapshot-${randomUUID()}`;
     const directory = path.join(storage, id);
@@ -179,8 +188,8 @@ export class LocalSnapshot implements SnapshotAdapter {
       throw error;
     }
   }); }
-  restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void> { return this.exclusive(async () => {
-    const { root, directory, manifest } = await this.load(id, signal);
+  restore(id: string, signal?: AbortSignal, paths?: string[]): Promise<void> { return this.exclusive(signal, async root => {
+    const { directory, manifest } = await this.load(root, id);
     // Keep the manifest spelling for writes, using one normalized key for preflight, lookup and deletion.
     const scopePaths = paths === undefined ? undefined : new Map(paths.map(raw => {
       const rel = safeRelative(raw.replace(/\\/g, '/').replace(/^\.\//, ''), this.isExcluded);
@@ -252,8 +261,8 @@ export class LocalSnapshot implements SnapshotAdapter {
       if (staging) await rm(staging, { recursive: true, force: true });
     }
   }); }
-  diff(id: string, signal?: AbortSignal): Promise<string> { return this.exclusive(async () => {
-    const { root, manifest } = await this.load(id, signal);
+  diff(id: string, signal?: AbortSignal): Promise<string> { return this.exclusive(signal, async root => {
+    const { manifest } = await this.load(root, id);
     const old = new Map(manifest.entries.map(entry => [entry.path, entry]));
     let head = ''; let tail = ''; let totalChars = 0;
     const add = (line: string): void => {

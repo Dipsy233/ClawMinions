@@ -60,6 +60,32 @@ function restoreMail(runtime: RuntimeHydrationState, snapshot: JsonObject): numb
   return maxId;
 }
 
+function restoreTouched(runtime: RuntimeHydrationState, snapshot: JsonObject): void {
+  const touched = snapshot.touchedByMinion;
+  if (!touched || typeof touched !== 'object' || Array.isArray(touched)) return;
+  const receipts = snapshot.reportedFileIndices as JsonObject | undefined;
+  for (const [id, list] of Object.entries(touched)) {
+    const actor = runtime.actors.get(id);
+    if (!actor || !Array.isArray(list)) continue;
+    const files = list.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()));
+    if (!files.length) continue;
+    runtime.priorTouched.set(id, new Set(files));
+    const recipients = receipts?.[id];
+    // Never apply positional receipts to a list shifted by malformed path entries.
+    if (files.length !== list.length || !recipients || typeof recipients !== 'object' || Array.isArray(recipients)) continue;
+    for (const [to, indices] of Object.entries(recipients)) {
+      if (to !== USER_CONTACT_ID && !runtime.actors.has(to)) continue;
+      const reported = new Set<string>(indices === 'all' ? files : []);
+      if (Array.isArray(indices)) {
+        for (const i of indices) {
+          if (Number.isInteger(i) && i >= 0 && i < files.length) reported.add(files[i]!);
+        }
+      }
+      if (reported.size) (actor.reportedFiles ??= new Map()).set(to, reported);
+    }
+  }
+}
+
 /** Validate ancestry before inserting actors. Retired managers remain part of the tree. */
 function validateAncestry(rootId: string, minions: Minion[]): void {
   const parents = new Map<string, string | undefined>();
@@ -257,13 +283,7 @@ export function restoreRuntimeState(runtime: RuntimeHydrationState, snapshot: Js
         if (runtime.actorUsage.has(id) && u) runtime.actorUsage.set(id, structuredClone(u));
       }
     }
-    if (snapshot.touchedByMinion && typeof snapshot.touchedByMinion === 'object' && !Array.isArray(snapshot.touchedByMinion)) {
-      for (const [id, list] of Object.entries(snapshot.touchedByMinion as Record<string, unknown>)) {
-        if (!runtime.actors.has(id) || !Array.isArray(list)) continue;
-        const files = list.filter((p): p is string => typeof p === 'string' && Boolean(p.trim()));
-        if (files.length) runtime.priorTouched.set(id, new Set(files));
-      }
-    }
+    restoreTouched(runtime, snapshot);
     const status = snapshot.status;
     runtime.phase = status === 'waiting' || status === 'completed' || status === 'stopped' ? status : 'stopped';
     if (Array.isArray(snapshot.askingActors)) {

@@ -22,6 +22,7 @@
     - `stopMinion(targetRef, reason?)` 只合作式暂停指定成员，发 `minion.stopped`，不清除等待进度。系统控制信不越过用户暂停。
     - `retryMinion(targetRef)` 对可重试的成员清理损坏尾部并请求原地唤醒（`forceWake`），不注入伪造用户消息；等待用户答复、依赖未满足、正在执行或压缩、预算耗尽时拒绝。`beginRetryMinion(targetRef)` 将受理与完成分开，先返回 `{ minionId, completion }`。从 `stopped` 或 `completed` 重试时保留已有等待者；前者沿用本轮 `output` 和 `userMessages`，后者清空这两项。
     - `compactMinion(targetRef, { resumeAfter? })` 用法见 [Compact](../design/COMPACT.md)；停止、退役和重置历史会取消正在进行的压缩，`revision` 校验防止过期结果覆盖新状态。
+  - Runner 每次读取 `modelHints` 和 `availableSkills` 都拿到当前配置的独立副本（含各技能条目）；`updateConfig` 的修改在下次读取时可见。
   - **模型方案热切换（`updateConfig`）**：切换激活模型方案时优先保留/归一至新方案中的同名别名（忽略大小写），无匹配别名时回退 `defaultModel`（无 `validModels` 列表且 `syncAllModels: true` 或为 `root` 时直接切至 `defaultModel`），并同步广播 `minion.configured`；`hydrate` 恢复历史运行若成员别名在新方案中失效，亦按同名优先 → `defaultModel` 迁移。
 
 ---
@@ -68,5 +69,6 @@
 - **[快照](../../src/core/runtime/snapshot.ts)与[恢复](../../src/core/runtime/hydrate.ts)**：`persistState` 按状态变更顺序写入恢复快照，持久化异常触发 `runtime.persistence_error` 并停止。恢复前检查 `rootId` 指向已有成员、成员 ID 非空且唯一、已指定的 `parentId` 存在且不成环；退役的上级仍是有效祖先。字段包括：
   - `defaultSend: true` 记录运行已启用默认 `send`。恢复时须同时具备该字段及宿主的 `defaultSend` 开关。缺少该字段的旧档沿用原授权，新建成员和替换授权时也不补入 `send`。
   - `mailboxes` 保存待处理消息。领取邮箱及 `drainMessages` 后，未被历史 checkpoint 的 `source.id` 确认的消息保存在 `claimedMessages`；确认后即移除，后续压缩不会使其重新出现。恢复时按消息 ID 去重，将未确认消息放回队首。`deliveryAttempts` 只保留待处理消息的失败次数，`deadLetters` 持久化裁剪预览。
+  - `touchedByMinion` 按成员保存去重路径。`reportedFileIndices[发送者 ID][收件人 ID 或 user]` 保存已报告路径在同份快照中的下标（全部已报时为 `"all"`）。恢复后只报告增量，队友每次最多 8 条，余下留待下次；`resetHistory` 清除该成员发出的报告进度。旧档无进度记录，按未报告处理。
   - `wakeState` 保存 wake 序号、最近 sleep 凭证、`lastYieldReason` 与无信唤醒标志 `forceWake`；`waitStates` 保存目标、待满足集合、预期 wake ID、模式及暂停的等待；`pausedMinions` 独立记录用户暂停。`minions[].retryable` 是供界面使用的即时判断，不替代重试时的运行时校验。旧 `lastReplies` 仅迁移可识别的 `yieldReason`，不恢复回复或摘要缓存。
   - 原 `running` 成员即使已 checkpoint，恢复时也不能被当作已正常完成。全局 `stop` 或 `maxTokens` 中断尚未完成或让出的 wake 时，如无待处理消息，`forceWake` 使该成员（包括非根成员）可在续跑时继续，不重放已确认来信。旧快照中已丢失的消息无法找回；外部副作用可能在崩溃后重做，不保证 exactly-once。`resetHistory` 丢弃旧的未确认消息。全量事件字段见 [TELEMETRY_TRACE.md](TELEMETRY_TRACE.md)。

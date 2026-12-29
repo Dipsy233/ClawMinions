@@ -59,6 +59,31 @@ test('updateConfig rejects an invalid limit without publishing model changes and
   assert.deepEqual(snapshots.at(-1)?.limits, { ...before, maxConcurrent: 2, maxTokens: 200, warnTokens: 160 });
 });
 
+test('Runner gets independent model hints and skill entries on every live config read', async () => {
+  const catalog = (label: string) => ({
+    modelHints: { old: label }, availableSkills: [{ name: 'skill', description: label }],
+  });
+  const observed: unknown[] = [];
+  const rt = new Runtime({ ...options, ...catalog('initial'), runner: { async run(ctx) {
+    for (const label of ['initial', 'updated']) {
+      if (label === 'updated') rt.updateConfig(catalog(label));
+      const hints = ctx.modelHints!;
+      const skills = ctx.availableSkills!;
+      hints.old = 'changed';
+      skills[0]!.description = 'changed';
+      skills.pop();
+      observed.push({ modelHints: ctx.modelHints, availableSkills: ctx.availableSkills });
+    }
+    rt.updateConfig({ modelHints: {}, availableSkills: [] });
+    observed.push(ctx.modelHints, ctx.availableSkills);
+    await ctx.invoke('sleep', {});
+    return {};
+  } } });
+  await rt.start(spec('root'));
+  assert.equal((await rt.run()).status, 'completed');
+  assert.deepEqual(observed, [catalog('initial'), catalog('updated'), undefined, undefined]);
+});
+
 test('raising maxConcurrent starts queued work without another message or a wake finishing', async () => {
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });

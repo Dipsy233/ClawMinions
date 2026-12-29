@@ -100,6 +100,7 @@ export default {
 ## 6. MCP 与 `SKILL.md` 发现规则
 
 - **MCP**：扫描 `<dir>/mcp.json` 与 `<dir>/mcp/*.json(c)`（支持 `{ mcpServers }` 或单服务对象，支持 `${ENV}` 插值；`tolerant` 模式汇总离线错误不阻断启动）。默认按服务名归入 `bundle` 且 `deferred: true`。
+- **MCP 工具名冲突**：`mcp__<服务名>__<工具名>` 中，工具名除 ASCII 字母、数字、`_` 和 `-` 外的字符均替换为 `_`。同一服务所有分页统一查重（如 `a.b` 与 `a_b`）；不同服务因 `__` 分隔歧义重名时，按配置顺序保留先注册的服务。`tolerant` 模式关闭冲突服务并报告错误，不发布其任何工具；严格模式关闭全部连接并抛错。
 - **MCP 传输**：stdio 接收 NDJSON 或 `Content-Length` 字节分帧，关闭时回收进程树。Streamable HTTP 支持 JSON 及多行 SSE 事件；匹配请求 ID 的响应一到即停止读流，不等待连接断开。stdio 单帧、HTTP JSON 响应与 SSE 单事件数据上限均为 16 MiB。初始化、通知与工具发现可随建连取消。
 - **HTTP MCP 会话释放**：关闭时中止未完成的 HTTP 请求。仅当服务端返回过 `Mcp-Session-Id` 时，关闭连接才向原端点发送一次携带会话 ID 和配置请求头的 `DELETE`。超时取 `timeoutMs` 与 1 秒的较小值；服务端不支持（405）、超时或网络错误均不阻断清理。
 - **Skills**：扫描 `<dir>/skills/<name>/SKILL.md` 或 `<dir>/skills/<name>.md`（跳过根目录 `README.md`），读取 frontmatter 的 `name`（默认文件或目录名）、`description`（必填，最多保留 1024 个字符）与 `disable-model-invocation`。启用且未标为 `disable-model-invocation: true` 的技能才进入模型索引、工具查询与候选提示；新会话存在此类技能时注册只读工具 `skill`（兼容 `skill.load` / `skill__load`），仅持有该工具的成员可见索引。用户仍可通过 `/skill:<name> <task>` 显式使用所有启用技能，包括仅限手动调用的技能。

@@ -5,6 +5,15 @@ import { sleep } from './transport.js';
 /** Nested queue owners defer the pre-dispatch hook to the innermost slot. */
 export const handlesDispatch = Symbol('handlesDispatch');
 
+// Only cooperating adapters expose a safe boundary between attempts. Keep this
+// hook off the public ModelRequest and out of opaque plugin calls.
+const retryWait = Symbol('retryWait');
+type DispatchRequest = ModelRequest & { [retryWait]?: (ms: number) => Promise<void> };
+
+export function waitForRetry(request: DispatchRequest, ms: number): Promise<void> {
+  return request[retryWait]?.(ms) ?? sleep(ms, request.signal);
+}
+
 const DEFAULT_COOLDOWN_MAX_MS = 30_000;
 const DEFAULT_RATE_LIMIT_COOLDOWN_MS = 1_500;
 
@@ -131,44 +140,61 @@ export class ConcurrencyModelAdapter implements ModelAdapter {
     return this.inner.outputReserveTokens?.(model);
   }
 
-  async complete(request: ModelRequest): Promise<ModelResponse> {
-    const providerKey = this.resolveProviderKey(request.model);
-    let release: (() => void) | undefined;
+  private async acquire(request: ModelRequest, providerKey: string): Promise<() => void> {
     let wasQueued = false;
     for (;;) {
       await this.cooldown.wait(providerKey, request.signal);
-      release = await this.queue.acquire(request.signal, info => {
+      const release = await this.queue.acquire(request.signal, info => {
         wasQueued = true;
         request.onQueued?.(info);
       });
       if (this.cooldown.remainingMs(providerKey) > 0) {
         release();
-        release = undefined;
         continue;
       }
-      break;
+      try {
+        if (wasQueued) request.onAcquired?.();
+        request.signal?.throwIfAborted();
+        return release;
+      } catch (error) {
+        release();
+        throw error;
+      }
     }
+  }
 
-    const innerRequest: ModelRequest = {
-      ...request,
-      onQueued: undefined,
-      onAcquired: undefined,
-      onRetry: info => {
-        if (info.kind === 'rate_limit') {
-          this.cooldown.record(providerKey, info.delayMs > 0 ? info.delayMs : this.defaultRateLimitCooldownMs);
-        }
-        request.onRetry?.(info);
-      },
-    };
-
+  async complete(request: ModelRequest): Promise<ModelResponse> {
+    const providerKey = this.resolveProviderKey(request.model);
+    let release = await this.acquire(request, providerKey);
     try {
-      if (wasQueued) request.onAcquired?.();
       request.signal?.throwIfAborted();
       const inner = this.inner;
-      if (!(handlesDispatch in inner) && request.beforeDispatch) {
-        request.beforeDispatch();
-        request.signal?.throwIfAborted();
-        delete innerRequest.beforeDispatch;
+      const innerRequest: DispatchRequest = {
+        ...request,
+        onQueued: undefined,
+        onAcquired: undefined,
+        onRetry: info => {
+          if (info.kind === 'rate_limit') {
+            this.cooldown.record(providerKey, info.delayMs > 0 ? info.delayMs : this.defaultRateLimitCooldownMs);
+          }
+          request.onRetry?.(info);
+        },
+      };
+      if (handlesDispatch in inner) {
+        innerRequest[retryWait] = async ms => {
+          // onRetry has published any cooldown before we hand off the slot.
+          // Nested decorators unwind inside out, then reacquire outside in.
+          release();
+          await waitForRetry(request, ms);
+          release = await this.acquire(request, providerKey);
+        };
+      } else {
+        delete innerRequest[retryWait];
+        if (request.beforeDispatch) {
+          request.beforeDispatch();
+          request.signal?.throwIfAborted();
+          delete innerRequest.beforeDispatch;
+        }
       }
       return await inner.complete(innerRequest);
     } catch (error) {

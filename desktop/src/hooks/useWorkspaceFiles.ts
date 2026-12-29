@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { transport, type SessionRoutingOptions } from '../lib/transport';
-import type { FileDiffPayload, WorkspaceFilePayload } from '../types/bridge';
+import type { FileDiffPayload, GitChangedFile, WorkspaceFilePayload } from '../types/bridge';
 
 // Request generations isolate selections, workspace resets and component lifetimes.
 export function useWorkspaceFiles(
@@ -8,6 +8,7 @@ export function useWorkspaceFiles(
   notify: (message: string, error: boolean) => void,
   getRouting?: () => SessionRoutingOptions,
 ) {
+  const gitRequest = useRef(0);
   const diffRequest = useRef(0);
   const previewRequest = useRef(0);
   const notifyRef = useRef(notify);
@@ -15,6 +16,21 @@ export function useWorkspaceFiles(
   const routingRef = useRef(getRouting);
   routingRef.current = getRouting;
   const previewCache = useRef(new Map<string, { at: number; file: WorkspaceFilePayload }>());
+  const [gitFiles, updateGitFiles] = useState<GitChangedFile[]>([]);
+  // Workspace payloads and live pushes supersede outstanding polls, even within one workspace.
+  const setGitFiles = useCallback((files: GitChangedFile[]) => {
+    gitRequest.current++;
+    updateGitFiles(files);
+  }, []);
+  const refreshGitFiles = useCallback(async () => {
+    if (!enabled) return;
+    const id = ++gitRequest.current;
+    const workspaceKey = routingRef.current?.().workspaceKey;
+    try {
+      const files = await transport.listGitChangedFiles({ workspaceKey });
+      if (id === gitRequest.current && workspaceKey === routingRef.current?.().workspaceKey) updateGitFiles(files);
+    } catch { /* Non-Git workspaces may not have a change list. */ }
+  }, [enabled]);
   const [selectedFilePath, setSelectedFilePath] = useState('');
   const [fileDiff, setFileDiff] = useState<FileDiffPayload | null>(null);
   const [fileDiffLoading, setFileDiffLoading] = useState(false);
@@ -36,7 +52,7 @@ export function useWorkspaceFiles(
   }, []);
   useEffect(() => {
     if (!enabled) clearFiles();
-    return () => { diffRequest.current++; previewRequest.current++; };
+    return () => { gitRequest.current++; diffRequest.current++; previewRequest.current++; };
   }, [enabled, clearFiles]);
   const loadLiveFileDiff = useCallback(async (path: string) => {
     if (!enabled || !path) return;
@@ -97,5 +113,9 @@ export function useWorkspaceFiles(
       if (id === previewRequest.current) setPreviewLoading(false);
     }
   }, [enabled]);
-  return { selectedFilePath, fileDiff, fileDiffLoading, diffMoreLoading, loadMoreDiff, previewFile, previewLoading, previewError, clearFiles, loadLiveFileDiff, loadLivePreviewFile };
+  return {
+    gitFiles, setGitFiles, refreshGitFiles, clearFiles,
+    selectedFilePath, fileDiff, fileDiffLoading, diffMoreLoading, loadMoreDiff, loadLiveFileDiff,
+    previewFile, previewLoading, previewError, loadLivePreviewFile,
+  };
 }

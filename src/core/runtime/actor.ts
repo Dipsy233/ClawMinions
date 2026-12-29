@@ -33,6 +33,8 @@ export type Actor = {
   claimed?: Message[];
   /** Claimed messages not yet represented by a persisted history checkpoint. */
   uncheckpointed?: Message[];
+  /** Paths already included in outbound deltas, keyed by recipient ID (including user). */
+  reportedFiles?: Map<string, Set<string>>;
   wakeYield?: string;
   wakeId?: number;
   wakeSequence?: number;

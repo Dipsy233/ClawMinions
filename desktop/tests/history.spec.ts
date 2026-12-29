@@ -109,3 +109,81 @@ test('project history sorts independently of pins and paginates past the first b
   await project.getByRole('button', { name: '收起', exact: true }).click();
   await expect(titles).toHaveCount(7);
 });
+
+const historyRuns = Array.from({ length: 16 }, (_, i) => ({
+  runId: `r${i}`, goal: `存档 ${i}`, directory: `r${i}`, status: 'completed',
+  updatedAt: new Date(Date.UTC(2026, 0, 25 - i)).toISOString(),
+}));
+const firstPage = { workspace: '/project/Dev', name: 'Dev', workspaceKey: 'first', runs: historyRuns.slice(0, 12), hasMore: true };
+
+test('failed project page and RPC rejection preserve rows and retry at the same depth', async ({ page }) => {
+  await mockBridge(page, { rpcResults: { listWorkspacesRuns: [firstPage] } });
+  await page.goto('/');
+  const project = page.locator('.ws-group');
+  const more = project.getByRole('button', { name: '显示更多' });
+  const retry = project.getByRole('button', { name: '加载失败，重试' });
+  const rows = project.locator('.ws-run');
+  await more.click();
+  await expect(rows).toHaveCount(10);
+  await page.evaluate(group => {
+    (window as any).__qa.rpcResults.listWorkspacesRuns = [{ ...group, workspace: '/alias', runs: [], hasMore: false, historyError: true }];
+  }, firstPage);
+  await more.click();
+  await expect(retry).toBeVisible();
+  await expect(rows).toHaveCount(10);
+  await expect(project.locator('.ws-group-count')).toHaveText('12+');
+  await page.evaluate(() => { (window as any).__qa.rejectMethod = 'listWorkspacesRuns'; });
+  await retry.click();
+  await expect(retry).toBeEnabled();
+  await expect(rows).toHaveCount(10);
+  await page.evaluate(group => {
+    const qa = (window as any).__qa;
+    qa.rejectMethod = null;
+    qa.rpcResults.listWorkspacesRuns = [group];
+  }, { ...firstPage, runs: historyRuns, hasMore: false });
+  await retry.click();
+  await expect(rows).toHaveCount(15);
+  await expect(retry).toHaveCount(0);
+  const limits = await page.evaluate(ws => (window as any).__qa.calls.filter((c: any) => c.method === 'listWorkspacesRuns').slice(-3).map((c: any) => c.params.limits[ws]), firstPage.workspace);
+  expect(limits).toEqual([22, 22, 22]);
+});
+
+test('palette can continue searching beyond twelve runs without losing the query', async ({ page }) => {
+  await mockBridge(page, { rpcResults: { listWorkspacesRuns: [firstPage] } });
+  await page.goto('/');
+  await expect(page.locator('.ws-group')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const dialog = page.getByRole('dialog', { name: '命令面板' });
+  await dialog.getByRole('button', { name: /跨工作区会话/ }).click();
+  const field = dialog.getByRole('textbox');
+  await field.fill('存档 14');
+  await expect(dialog.getByRole('option')).toHaveCount(0);
+  await page.evaluate(group => { (window as any).__qa.rpcResults.listWorkspacesRuns = [group]; },
+    { ...firstPage, runs: historyRuns, hasMore: false });
+  await dialog.getByRole('button', { name: '继续搜索更多会话' }).click();
+  await expect(dialog.getByRole('option')).toContainText('存档 14');
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('存档 14');
+  await expect(dialog.getByRole('button', { name: '继续搜索更多会话' })).toHaveCount(0);
+});
+
+test('host identity isolates current session and deletion despite same run id and conflicting paths', async ({ page }) => {
+  const run = { ...historyRuns[0], runId: 'qa-original-run', goal: '离线验收任务' };
+  const here = { ...firstPage, workspace: '/alias', runs: [run], hasMore: false };
+  const other = { workspace: firstPage.workspace, workspaceKey: 'second', name: 'Other', runs: [{ ...run, goal: '同名会话' }] };
+  await mockBridge(page, { readyOverrides: firstPage, rpcResults: { listWorkspacesRuns: [here, other] } });
+  await page.goto('/');
+  await expect(page.locator('.ws-group-head.current')).toContainText('Dev');
+  await activateMockRun(page);
+  const row = page.locator('.ws-run-row').filter({ hasText: '同名会话' });
+  await emitFrame(page, { type: 'run_deleted', workspaceKey: 'second', runId: run.runId });
+  await expect(page.locator('.ws-run-row.on')).toContainText('离线验收任务');
+  await page.evaluate(() => { (window as any).__qa.rejectMethod = 'listWorkspacesRuns'; });
+  await row.hover();
+  await row.getByRole('button', { name: '删除此会话', exact: true }).click();
+  await row.getByRole('button', { name: '确认删除此会话' }).click();
+  await expect(row).toHaveCount(0);
+  await expect(page.locator('.ws-run-row.on')).toContainText('离线验收任务');
+  const params = await page.evaluate(() => (window as any).__qa.calls.find((c: any) => c.method === 'deleteRun').params);
+  expect(params.workspaceKey).toBe('second');
+});

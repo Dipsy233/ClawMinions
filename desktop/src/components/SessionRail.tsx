@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { RunView } from '@claw-view';
+import { sameWorkspace, workspaceId, type WorkspaceRef } from '../lib/workspaceIdentity';
 import { Icon } from './Icons';
 import type { AppMode, RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
 
@@ -41,12 +42,6 @@ function savePinnedSessions(pinned: Record<string, true>): void {
   }
 }
 
-function buildPinKey(workspace: string, run: Pick<RecentRunSummary, 'runId' | 'sessionKey'>): string {
-  if (run.sessionKey) return run.sessionKey;
-  const normWs = workspace.replace(/[\\/]+$/, '').toLowerCase();
-  return `${normWs}::${run.runId}`;
-}
-
 function formatRelativeDate(iso: string): string {
   const ts = Date.parse(iso);
   if (!Number.isFinite(ts)) return '';
@@ -59,14 +54,10 @@ function formatRelativeDate(iso: string): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-function samePath(a: string, b: string): boolean {
-  return a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
-}
-
 export interface SessionRailProps {
   mode: AppMode;
   view: RunView;
-  activeWorkspace: string;
+  activeWorkspace: WorkspaceRef;
   activeSessionKey?: string;
   groups: WorkspaceRunGroup[];
   runningRunIds: string[];
@@ -74,15 +65,15 @@ export interface SessionRailProps {
   tauriAvailable: boolean;
   overlay: boolean;
   onClose: () => void;
-  onNewSessionInWorkspace: (workspace: string) => void;
-  onSelectSession: (workspace: string, runIdOrDir: string, runId?: string, sessionKey?: string) => void;
-  onDeleteSession: (workspace: string, runId: string, directory?: string, sessionKey?: string) => void;
-  onExportSession?: (workspace: string, runId: string, directory?: string, sessionKey?: string) => void;
+  onNewSessionInWorkspace: (workspace: WorkspaceRef) => void;
+  onSelectSession: (workspace: WorkspaceRef, runIdOrDir: string, runId?: string, sessionKey?: string) => void;
+  onDeleteSession: (workspace: WorkspaceRef, runId: string, directory?: string, sessionKey?: string) => void;
+  onExportSession?: (workspace: WorkspaceRef, runId: string, directory?: string, sessionKey?: string) => void;
   onImportSession?: () => void;
   onAddWorkspace: () => void;
-  onRemoveWorkspace: (workspace: string) => void;
+  onRemoveWorkspace: (workspace: WorkspaceRef) => void;
   onRefreshGroups: () => void;
-  onLoadMore: (workspace: string, limit: number) => Promise<void>;
+  onLoadMore: (targets: WorkspaceRunGroup[]) => Promise<boolean>;
 }
 
 const DEMO_GROUP: WorkspaceRunGroup = {
@@ -150,33 +141,34 @@ export function SessionRail({
       names.add(name);
     }
     return source.map((group) => {
-      const current = demo || samePath(group.workspace, activeWorkspace);
+      const current = demo || sameWorkspace(group, activeWorkspace);
       const showPending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
       let latest = showPending ? Infinity : 0;
       const rows = group.runs.map((run) => {
         const time = Date.parse(run.updatedAt) || 0;
         latest = Math.max(latest, time);
-        const pinKey = buildPinKey(group.workspace, run);
+        const pinKey = run.sessionKey || `${workspaceId(group)}::${run.runId}`;
         return { run, pinKey, pinned: !!pinnedMap[pinKey], time };
       });
       rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.time - a.time);
-      return { ...group, rows, current, showPending, latest, showPath: duplicates.has(group.name) };
-    }).sort((a, b) => b.latest - a.latest || a.workspace.localeCompare(b.workspace));
-  }, [demo, groups, pinnedMap, activeWorkspace, view.status, view.runId]);
+      return { group, rows, current, showPending, latest, showPath: duplicates.has(group.name) };
+    }).sort((a, b) => b.latest - a.latest || a.group.workspace.localeCompare(b.group.workspace));
+  }, [demo, groups, pinnedMap, activeWorkspace.workspace, activeWorkspace.workspaceKey, view.status, view.runId]);
 
-  async function showMore(workspace: string, next: number, loaded: number, needsPage: boolean) {
+  async function showMore(group: WorkspaceRunGroup, next: number, needsPage: boolean) {
+    const id = workspaceId(group);
     if (needsPage) {
-      setLoading((prev) => ({ ...prev, [workspace]: true }));
+      setLoading((prev) => ({ ...prev, [id]: true }));
       try {
-        await onLoadMore(workspace, loaded + PAGE_SIZE * 2);
+        if (!await onLoadMore([group])) return;
       } finally {
-        setLoading((prev) => ({ ...prev, [workspace]: false }));
+        setLoading((prev) => ({ ...prev, [id]: false }));
       }
     }
-    setLimits((prev) => ({ ...prev, [workspace]: next }));
+    setLimits((prev) => ({ ...prev, [id]: next }));
   }
 
-  function select(workspace: string, run: RecentRunSummary) {
+  function select(workspace: WorkspaceRef, run: RecentRunSummary) {
     if (demo) onClose();
     else onSelectSession(workspace, run.directory || run.runId, run.runId, run.sessionKey);
   }
@@ -210,13 +202,15 @@ export function SessionRail({
             {canManage ? '点击上方文件夹图标添加工作区' : '暂无历史会话'}
           </div>
         )}
-        {visibleGroups.map(({ name, workspace, rows, current, showPending, showPath, hasMore = false }) => {
-          const isClosed = !!collapsed[workspace];
+        {visibleGroups.map(({ group, rows, current, showPending, showPath }) => {
+          const { name, workspace, hasMore = false, historyError } = group;
+          const id = workspaceId(group);
+          const isClosed = !!collapsed[id];
           const count = rows.length + Number(showPending);
-          const limit = Math.min(limits[workspace] ?? PAGE_SIZE, rows.length);
+          const limit = Math.min(limits[id] ?? PAGE_SIZE, rows.length);
           const entries = rows.map(({ run, ...row }) => {
-            const active = demo || (activeSessionKey && run.sessionKey
-              ? activeSessionKey === run.sessionKey : current && view.runId === run.runId);
+            const active = demo || (current && (activeSessionKey && run.sessionKey
+              ? activeSessionKey === run.sessionKey : view.runId === run.runId));
             const background = !active && ((!!run.sessionKey && runningSessionSet.has(run.sessionKey))
               || (current && runningSet.has(run.runId)));
             return { ...row, run, active, background };
@@ -227,14 +221,16 @@ export function SessionRail({
             i < PAGE_SIZE || pinned || active || background || ++ordinary <= limit - PAGE_SIZE);
           const more = visible.length < rows.length || hasMore;
           const less = limit > PAGE_SIZE && ordinary > 0;
+          const needsPage = !!historyError || (hasMore && visible.length + PAGE_SIZE > rows.length);
+          const nextLimit = more ? limit + PAGE_SIZE : Math.max(limit, PAGE_SIZE);
           return (
-            <div className="ws-group" key={workspace}>
+            <div className="ws-group" key={id}>
               <div className={`ws-group-head ${current ? 'current' : ''}`}>
                 <button
                   type="button"
                   className="ws-group-toggle"
                   aria-expanded={!isClosed}
-                  onClick={() => setCollapsed((prev) => ({ ...prev, [workspace]: !prev[workspace] }))}
+                  onClick={() => setCollapsed((prev) => ({ ...prev, [id]: !prev[id] }))}
                   title={workspace}
                 >
                   <Icon name="right" className="ico-xs ws-chevron" />
@@ -246,7 +242,7 @@ export function SessionRail({
                   <button
                     type="button"
                     className="sr-action"
-                    onClick={() => onNewSessionInWorkspace(workspace)}
+                    onClick={() => onNewSessionInWorkspace(group)}
                     title={`在 ${name} 中新建会话`}
                     aria-label={`在 ${name} 中新建会话`}
                   >
@@ -257,7 +253,7 @@ export function SessionRail({
                   <button
                     type="button"
                     className="sr-action"
-                    onClick={() => onRemoveWorkspace(workspace)}
+                    onClick={() => onRemoveWorkspace(group)}
                     title="从列表移除此目录（不删除本地文件）"
                     aria-label={`从列表移除 ${name}`}
                   >
@@ -268,7 +264,7 @@ export function SessionRail({
               {!isClosed && (
                 <>
                   {showPath && <div className="ws-group-path" title={workspace}><bdi dir="ltr">{workspace}</bdi></div>}
-                  {count === 0 && <div className="ws-empty">暂无历史会话</div>}
+                  {count === 0 && !historyError && <div className="ws-empty">暂无历史会话</div>}
                   {showPending && (
                     <div className="ws-run-row on">
                       <button type="button" className="ws-run" aria-current="page" onClick={onClose}>
@@ -280,7 +276,7 @@ export function SessionRail({
                     </div>
                   )}
                   {visible.map(({ run: r, pinKey, pinned, active, background }) => {
-                    const key = r.sessionKey || `${workspace}::${r.runId}`;
+                    const key = pinKey;
                     const status = background ? 'running' : active && !demo ? view.status : r.status;
                     const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                     const confirming = confirmDeleteKey === key;
@@ -296,7 +292,7 @@ export function SessionRail({
                           className="ws-run"
                           aria-current={active ? 'page' : undefined}
                           title={[title, meta].filter(Boolean).join(" · ")}
-                          onClick={() => select(workspace, r)}
+                          onClick={() => select(group, r)}
                         >
                           <span className="ws-run-top">
                             <SessionDot status={status} />
@@ -329,7 +325,7 @@ export function SessionRail({
                                 className="sr-action ws-run-del"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onExportSession(workspace, r.runId, r.directory, r.sessionKey);
+                                  onExportSession(group, r.runId, r.directory, r.sessionKey);
                                 }}
                                 title="导出会话归档 (.clawrun.json)"
                                 aria-label="导出此会话"
@@ -361,7 +357,7 @@ export function SessionRail({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setConfirmDeleteKey(null);
-                                onDeleteSession(workspace, r.runId, r.directory, r.sessionKey);
+                                onDeleteSession(group, r.runId, r.directory, r.sessionKey);
                               }}
                               title="确认删除此会话"
                               aria-label="确认删除此会话"
@@ -385,14 +381,15 @@ export function SessionRail({
                       </div>
                     );
                   })}
-                  {(more || less) && (
+                  {(more || less || historyError) && (
                     <div className="ws-pages">
-                      {more && <button type="button" disabled={loading[workspace]}
-                        onClick={() => void showMore(workspace, limit + PAGE_SIZE, rows.length, hasMore && visible.length + PAGE_SIZE > rows.length)}>
-                        <Icon name="down" className="ico-xs" />{loading[workspace] ? '加载中…' : '显示更多'}
+                      {(more || historyError) && <button type="button" disabled={loading[id]}
+                        onClick={() => void showMore(group, nextLimit, needsPage)}>
+                        <Icon name={historyError ? 'refresh' : 'down'} className="ico-xs" />
+                        {loading[id] ? '加载中…' : historyError ? '加载失败，重试' : '显示更多'}
                       </button>}
-                      {less && <button type="button" disabled={loading[workspace]}
-                        onClick={() => setLimits((prev) => ({ ...prev, [workspace]: PAGE_SIZE }))}>
+                      {less && <button type="button" disabled={loading[id]}
+                        onClick={() => setLimits((prev) => ({ ...prev, [id]: PAGE_SIZE }))}>
                         <Icon name="up" className="ico-xs" />收起
                       </button>}
                     </div>

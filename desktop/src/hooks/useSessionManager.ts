@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import type { RunView } from '@claw-view';
+import { sameWorkspace, workspacePathKey, type WorkspaceRef } from '../lib/workspaceIdentity';
 import { transport } from '../lib/transport';
 import type { BridgePhase, BridgeSession } from '../lib/bridgeSession';
 import type {
@@ -32,7 +33,15 @@ function writeKnownWorkspaces(list: string[]): void {
 }
 
 export function sameWorkspacePath(a: string, b: string): boolean {
-  return a.replace(/[\\/]+$/, '').toLowerCase() === b.replace(/[\\/]+$/, '').toLowerCase();
+  return workspacePathKey(a) === workspacePathKey(b);
+}
+
+function mergeWorkspaceHistory(previous: WorkspaceRunGroup[], incoming: WorkspaceRunGroup[]) {
+  return incoming.map((group) => {
+    if (!group.historyError) return group;
+    const old = previous.find((item) => sameWorkspace(group, item));
+    return old ? { ...group, runs: old.runs, hasMore: old.hasMore } : group;
+  });
 }
 
 export interface UseSessionManagerOptions {
@@ -117,25 +126,36 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
     return next;
   }, []);
 
-  const refreshWorkspaceGroups = useCallback(
-    async (wsListOverride?: string[]) => {
+  const requestWorkspaceGroups = useCallback(
+    async (workspaces: string[]) => {
       if (!tauriAvailable) return;
       const request = ++historyRequest.current;
       try {
-        const groups = await transport.listWorkspacesRuns(wsListOverride ?? knownWsRef.current, historyLimits.current);
+        const groups = await transport.listWorkspacesRuns(workspaces, { ...historyLimits.current });
         // A delayed refresh must not replace a deeper page or restore a removed project.
-        if (request === historyRequest.current) setWorkspaceGroups(groups);
+        if (request !== historyRequest.current) return;
+        setWorkspaceGroups((prev) => mergeWorkspaceHistory(prev, groups));
+        return groups;
       } catch {
-        /* ignore if bridge restarting */
+        if (request !== historyRequest.current) return;
+        setWorkspaceGroups((prev) => prev.map((group) => ({ ...group, historyError: true })));
       }
     },
     [tauriAvailable],
   );
 
-  const loadMoreHistory = useCallback(async (workspace: string, limit: number) => {
-    historyLimits.current[workspace] = limit;
-    await refreshWorkspaceGroups();
-  }, [refreshWorkspaceGroups]);
+  const refreshWorkspaceGroups = useCallback(async (workspaces = knownWsRef.current) => {
+    await requestWorkspaceGroups(workspaces);
+  }, [requestWorkspaceGroups]);
+
+  const loadMoreHistory = useCallback(async (targets: WorkspaceRunGroup[]) => {
+    for (const { workspace, runs, historyError } of targets) {
+      // Retry the failed depth rather than skipping a page on each attempt.
+      if (!historyError) historyLimits.current[workspace] = runs.length + 10;
+    }
+    const groups = await requestWorkspaceGroups(knownWsRef.current);
+    return targets.every((target) => groups?.some((g) => sameWorkspace(g, target) && !g.historyError));
+  }, [requestWorkspaceGroups]);
 
   const handleReconnectBridge = useCallback(
     async (fresh = false) => {
@@ -332,25 +352,28 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
     ],
   );
 
+  const isActiveWorkspace = useCallback((target: WorkspaceRef) =>
+    sameWorkspace(target, { workspace: workspacePath, workspaceKey: activeWorkspaceKeyRef.current }),
+  [workspacePath, activeWorkspaceKeyRef]);
+
   const handleNewSessionInWorkspace = useCallback(
-    async (targetWs: string) => {
+    async (target: WorkspaceRef) => {
       if (!tauriAvailable) return;
-      if (targetWs && !sameWorkspacePath(targetWs, workspacePath)) {
-        await switchWorkspaceTo(targetWs);
+      if (target.workspace && !isActiveWorkspace(target)) {
+        await switchWorkspaceTo(target.workspace);
         return;
       }
       await handleNewSession();
     },
-    [handleNewSession, switchWorkspaceTo, tauriAvailable, workspacePath],
+    [handleNewSession, switchWorkspaceTo, tauriAvailable, isActiveWorkspace],
   );
 
   const handleSelectSessionInWorkspace = useCallback(
-    async (targetWs: string, runIdOrDir: string, runId?: string, sessionKey?: string) => {
+    async (target: WorkspaceRef, runIdOrDir: string, runId?: string, sessionKey?: string) => {
       if (!tauriAvailable) return;
       const targetId = runId || runIdOrDir;
       const targetSessionKey = sessionKey?.trim() || '';
-      const sameWs = sameWorkspacePath(targetWs, workspacePath);
-      if (sameWs) {
+      if (isActiveWorkspace(target)) {
         if (targetSessionKey && activeSessionKeyRef.current && activeSessionKeyRef.current === targetSessionKey) {
           return;
         }
@@ -360,21 +383,22 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         await handleResumeRun(runId || runIdOrDir, targetSessionKey || undefined);
         return;
       }
-      await switchWorkspaceTo(targetWs, runId || runIdOrDir, targetSessionKey || undefined);
+      await switchWorkspaceTo(target.workspace, runId || runIdOrDir, targetSessionKey || undefined);
     },
-    [activeRunIdRef, activeSessionKeyRef, handleResumeRun, switchWorkspaceTo, tauriAvailable, viewRef, workspacePath],
+    [activeRunIdRef, activeSessionKeyRef, handleResumeRun, switchWorkspaceTo, tauriAvailable, viewRef, isActiveWorkspace],
   );
 
   const handleDeleteSession = useCallback(
-    async (targetWs: string, runId: string, directory?: string, sessionKey?: string) => {
+    async (target: WorkspaceRef, runId: string, directory?: string, sessionKey?: string) => {
       if (!tauriAvailable) return;
       try {
-        const res = await transport.deleteRun(targetWs, runId, directory, {
+        const res = await transport.deleteRun(target.workspace, runId, directory, {
+          workspaceKey: target.workspaceKey,
           sessionKey: sessionKey || undefined,
         });
         setWorkspaceGroups((prev) =>
           prev.map((g) =>
-            sameWorkspacePath(g.workspace, targetWs)
+            sameWorkspace(g, target)
               ? {
                   ...g,
                   runs: g.runs.filter((r) =>
@@ -387,7 +411,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
         if (sessionKey) {
           setRunningSessionKeys((prev) => prev.filter((sk) => sk !== sessionKey));
         }
-        if (sameWorkspacePath(targetWs, workspacePath)) {
+        if (isActiveWorkspace(target)) {
           setRecentRuns((prev) =>
             prev.filter((r) => (sessionKey && r.sessionKey ? r.sessionKey !== sessionKey : r.runId !== runId)),
           );
@@ -422,19 +446,20 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       syncRunSubscription,
       tauriAvailable,
       viewRef,
-      workspacePath,
+      isActiveWorkspace,
     ],
   );
 
   const handleRemoveWorkspace = useCallback(
-    (targetWs: string) => {
-      const next = knownWsRef.current.filter((w) => !sameWorkspacePath(w, targetWs));
+    (target: WorkspaceRef) => {
+      const next = knownWsRef.current.filter((w) => !sameWorkspacePath(w, target.workspace));
       knownWsRef.current = next;
       setKnownWorkspaces(next);
       writeKnownWorkspaces(next);
-      delete historyLimits.current[targetWs];
+      delete historyLimits.current[target.workspace];
+      setWorkspaceGroups((prev) => prev.filter((group) => !sameWorkspace(group, target)));
       if (tauriAvailable && bridgeConnected) {
-        void transport.unregisterWorkspace(targetWs).catch(() => {});
+        void transport.unregisterWorkspace(target.workspace, target.workspaceKey).catch(() => {});
       }
       void refreshWorkspaceGroups(next);
     },
@@ -442,13 +467,14 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
   );
 
   const handleExportSession = useCallback(
-    async (runId: string, directory?: string, options?: { workspace?: string; sessionKey?: string }) => {
+    async (runId: string, directory?: string, options?: WorkspaceRef & { sessionKey?: string }) => {
       try {
         bridgeSession.current.assertReady();
         const suggested = `${runId}.clawrun.json`;
         const routing = {
-          ...(options?.workspace ? { workspace: options.workspace } : {}),
-          ...(options?.sessionKey ? { sessionKey: options.sessionKey } : {}),
+          workspace: options?.workspace,
+          workspaceKey: options?.workspaceKey,
+          sessionKey: options?.sessionKey,
         };
         if (tauriAvailable) {
           const outputPath = await transport.pickSaveFile(suggested);

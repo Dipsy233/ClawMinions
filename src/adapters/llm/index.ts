@@ -19,12 +19,13 @@ import {
   retryableStatus,
 } from './protocols/index.js';
 import {
-  ResponseTooLarge, assembleSseText, causeText, readSseResponse, responseText, retryAfterMs, sleep, summarizeErrorBody,
+  ResponseTooLarge, assembleSseText, causeText, readSseResponse, responseText, retryAfterMs, summarizeErrorBody,
 } from './transport.js';
 import { RequestConcurrencyQueue } from './request-queue.js';
 import {
   ConcurrencyModelAdapter,
   handlesDispatch,
+  waitForRetry,
   ProviderCooldownGate,
   type ConcurrencyModelAdapterOptions,
 } from './concurrency-adapter.js';
@@ -252,7 +253,7 @@ export class OpenAIAdapter implements ModelAdapter {
           ...(error.status === undefined ? {} : { status: error.status }),
           ...(error.kind === undefined ? {} : { kind: error.kind }),
         });
-        await sleep(delayMs, request.signal);
+        await waitForRetry(request, delayMs);
       }
     }
   }

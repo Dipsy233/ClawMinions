@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { applyTextEdit, findClosestLines } from '../../src/capabilities/workspace/edit.js';
-import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
+import { buildWorkspaceOverview, createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
 import type { CapabilityContext, Minion } from '../../src/core/types/index.js';
 
 function makeContext(workspace: string, minion: Minion, all: Map<string, Minion>): CapabilityContext {
@@ -234,4 +234,20 @@ test('read auto-swaps reversed positive startLine/endLine ranges and marks range
   assert.equal(swapped.rangeSwapped, true);
   assert.match(swapped.content, /2\| line-2/);
   assert.match(swapped.content, /4\| line-4/);
+});
+
+test('workspace probes Git again after init and attributes only non-ignored shell outputs', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'claw-git-init-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.doesNotMatch(await buildWorkspaceOverview(dir) ?? '', /Git branch:/);
+  execFileSync('git', ['init', '-q', '-b', 'fresh'], { cwd: dir });
+  await writeFile(join(dir, '.gitignore'), 'ignored.txt');
+  assert.match(await buildWorkspaceOverview(dir) ?? '', /Git branch: fresh/);
+
+  const tracker = new WorkspaceTracker();
+  const shell = createWorkspaceCapabilities({ tracker }).find(c => c.name === 'shell')!;
+  const owner: Minion = { id: 'owner', name: 'owner', instructions: '', model: 'm', capabilities: [], status: 'running', history: [] };
+  await shell.execute({ command: `node -e "for (const f of ['ignored.txt','output.txt']) require('fs').writeFileSync(f,'x')"` },
+    makeContext(dir, owner, new Map([[owner.id, owner]])));
+  assert.deepEqual(tracker.touchedFiles(owner.id), ['output.txt']);
 });

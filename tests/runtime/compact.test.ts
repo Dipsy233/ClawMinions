@@ -471,3 +471,19 @@ test('all four HTTP protocols bound summary outputs independently of ordinary mo
     }
   }
 });
+
+test('window compaction skips a paid summary when the retained user and system text cannot fit', async () => {
+  for (const role of ['system', 'user'] as const) {
+    const messages = history(10);
+    messages.splice(1, 0, { role, content: '留'.repeat(12000) });
+    const calls: ModelRequest[] = [];
+    const runner = new LlmRunner({ contextWindowTokens: () => 32000, complete: async req => {
+      calls.push(req);
+      return reply(req.summaryTokens ? 'summary' : 'normal');
+    } }, { compact: { thresholdPercent: 50 }, maxSteps: 1 });
+    const result = await runner.run(context(messages));
+    assert.equal(calls.length, 1, role);
+    assert.equal(result.text, 'normal');
+    assert.equal(result.compact, undefined);
+  }
+});

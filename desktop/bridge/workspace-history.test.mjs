@@ -51,3 +51,42 @@ test('desktop history expands warm and cold projects independently without chang
   assert.equal(host.bridge.getEntryByKey(expanded[1].workspaceKey).worker, null);
   assert.equal((await host.bridge.listAllRecentRuns()).runs.length, 24);
 });
+
+test('desktop workspace identity honors host keys, Windows aliases and POSIX case', async () => {
+  const { sameWorkspace, workspacePathKey } = await import('../src/lib/workspaceIdentity.ts');
+  const a = { workspace: '/project/Dev', workspaceKey: 'one' };
+  assert.equal(sameWorkspace(a, { ...a, workspaceKey: 'two' }), false);
+  assert.equal(sameWorkspace(a, { ...a, workspace: '/alias' }), true);
+  assert.equal(sameWorkspace(a, { workspace: '/project/dev/' }), false);
+  assert.equal(sameWorkspace(a, { workspace: '/project/Dev/' }), true);
+  assert.notEqual(workspacePathKey('/'), workspacePathKey(''));
+  const backslash = String.fromCharCode(92);
+  assert.equal(workspacePathKey(['D:', 'Project', 'DEV'].join(backslash)), 'd:/project/dev');
+  assert.equal(workspacePathKey(['', '', 'Host', 'Share', 'Dev'].join(backslash)), '//host/share/dev');
+});
+
+test('a rejected history read is distinct from a successful empty project and is retryable', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'claw-failed-page-'));
+  const other = join(root, 'other');
+  await mkdir(other);
+  const env = process.env;
+  process.env = { ...env, USERPROFILE: root, HOME: root, CLAWMINIONS_DIR: join(root, 'global'), NODE_OPTIONS: `--import=${import.meta.resolve('tsx')}` };
+  let fail = true;
+  const host = createWorkspaceHost({
+    workspace: root, cliEntry: resolve('src/index.ts'),
+    claw: { async listRecentRuns(path) {
+      if (fail && path === other) throw new Error('unavailable');
+      return [];
+    } },
+  });
+  t.after(async () => { process.env = env; await host.stop(); await rm(root, { recursive: true, force: true }); });
+  await host.start();
+  const history = async () => (await host.bridge.listWorkspaceRuns([other])).groups;
+  const [empty, failed] = await history();
+  assert.equal(empty.hasMore, false);
+  assert.equal(empty.historyError, undefined);
+  assert.equal(failed.historyError, true);
+  assert.deepEqual((await host.bridge.listAllRecentRuns()).runs, []);
+  fail = false;
+  assert.equal((await history())[1].historyError, undefined);
+});

@@ -357,13 +357,17 @@ export class LlmRunner implements Runner {
         const fixed = messageTokens([{ role: 'system', content: system }]) + textTokens(JSON.stringify(capabilities));
         const before = fixed + messageTokens(attachStepContext(wireHistory, status.text));
         const window = ctxWin ?? Math.max(before, 32_000);
-        const { trigger, summary } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
+        const { trigger } = compactLimits(window, this.adapter.outputReserveTokens?.(model), thresholdPercent);
         const plan = (manualCompact || forceAggressiveFold || byCount || before >= trigger)
           && planCompact(history, compact, window, manualCompact ? { force: true } : undefined);
         // Compare the same ephemeral status and wire policy, dropping previews of compacted originals.
         const tail = plan ? projectTail(plan.end, forceAggressiveFold, foldThreshold) : [];
         const retained = fixed + messageTokens(attachStepContext(tail, status.text));
-        if (plan && (manualCompact || forceAggressiveFold || byCount || retained + summary < trigger)) {
+        // Price the same pinned text and summary header as the committed projection.
+        const fitsThreshold = plan && (manualCompact || forceAggressiveFold || byCount ||
+          retained + messageTokens(compactPrefix(history, { end: plan.end, summary: '' }, canRead(capabilities)))
+            + plan.summaryTokens < trigger);
+        if (fitsThreshold) {
           if (!manualCompact) {
             compactBlocked = true;
             autoCompactions++;

@@ -720,12 +720,12 @@ export function createWorkspaceHost({
   const listRunsForEntry = async (entry, limit) => {
     let runs;
     if (!entry.worker?.alive && typeof claw.listRecentRuns === 'function') {
-      runs = await claw.listRecentRuns(entry.workspace, limit).catch(() => []);
+      runs = await claw.listRecentRuns(entry.workspace, limit);
     } else {
       const worker = entry.worker?.alive ? entry.worker : (await ensureWorkerForEntry(entry, false)).worker;
-      runs = await worker.request('listRecentRuns', { limit }).catch(() => []);
+      runs = await worker.request('listRecentRuns', { limit });
     }
-    return Array.isArray(runs) ? runs.map((r) => tagRunSummary(entry, r)) : [];
+    return runs.map((r) => tagRunSummary(entry, r));
   };
 
   /**
@@ -1072,9 +1072,9 @@ export function createWorkspaceHost({
       if (targetWorkspaceKey) {
         const entry = getEntryByKey(targetWorkspaceKey);
         if (!entry) throw Object.assign(new Error('Unknown workspace'), { code: 'UNKNOWN_WORKSPACE', status: 404 });
-        return listRunsForEntry(entry);
+        return listRunsForEntry(entry).catch(() => []);
       }
-      return listRunsForEntry(activeEntry());
+      return listRunsForEntry(activeEntry()).catch(() => []);
     },
 
     listAllRecentRuns: async (filterWorkspaceKey) => {
@@ -1089,7 +1089,7 @@ export function createWorkspaceHost({
       const perWorkspace = await Promise.all(
         entries.map(async (entry) => ({
           entry,
-          runs: await listRunsForEntry(entry),
+          runs: await listRunsForEntry(entry).catch(() => []),
         })),
       );
       const merged = perWorkspace.flatMap(({ runs }) => runs);

@@ -10,6 +10,8 @@
 
 并发与退避装饰器（[`src/adapters/llm/concurrency-adapter.ts`](../../src/adapters/llm/concurrency-adapter.ts)）：`new ConcurrencyModelAdapter(inner, options?)` 将全局 FIFO 请求并发排队（`RequestConcurrencyQueue`）与按上游 `providerKey` 分组的 429 共享冷却退避闸（`ProviderCooldownGate`）抽离为独立可组合适配器中间件，在 CLI 组合根统一包裹默认与插件自定义适配器，并通过单点 `setMaxConcurrent()` 热更新并发上限。
 
+内置适配器按每次 HTTP 尝试占用全局槽：429 先登记共享冷却，再释放槽；退避期间不占槽，重试重新通过冷却闸和同一 FIFO 队列，取槽后复查冷却。不同上游可在退避期间继续发请求。普通插件未暴露尝试边界，仍按整次 `complete()` 限流。
+
 `ModelRequest.beforeDispatch?()` 在最内层并发槽取得后、首次序列化前同步调用一次，允许 Runner 就地刷新本次 `messages` 数组，例如补入排队期间的新信；插件适配器由并发装饰器代调。钩子抛错或取消时不发请求，传输重试复用首次序列化的请求体，不再次领取消息。
 
 ### 1.1 四大原生协议与配置规则

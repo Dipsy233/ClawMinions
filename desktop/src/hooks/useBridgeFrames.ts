@@ -224,7 +224,7 @@ export function useBridgeFrames(opts: UseBridgeFramesOptions) {
         setRunningSessionKeys((prev) => prev.filter((sk) => sk !== frameMsg.sessionKey));
       }
       if (
-        shouldResetOnRunDeleted(
+        sameWorkspace && shouldResetOnRunDeleted(
           activeRunIdRef.current,
           frameMsg.runId,
           activeSessionKeyRef.current,

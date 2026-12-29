@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { type MemberStatus, type RunView, rootId } from '@claw-view';
+import { type MemberStatus, type RunView, getTouchedFileOwners, rootId } from '@claw-view';
 import { resolveMemberVisual } from '@claw-web/lib/avatars';
 import {
   buildRoomFeed,
@@ -368,7 +368,7 @@ export function ChatScreen({
 
   const allMembers = view.order.map(id => view.members[id]).filter((m): m is NonNullable<typeof m> => Boolean(m && m.status !== 'retired'));
   const workingMembers = allMembers.filter(m => m.status === 'running' || m.status === 'retry');
-  const touchedFileCount = new Set(allMembers.flatMap(m => m.touchedFiles)).size;
+  const touchedFileCount = getTouchedFileOwners(view).size;
 
   const canSubmitNow =
     canSend

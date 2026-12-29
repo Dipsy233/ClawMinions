@@ -36,7 +36,6 @@ export interface RuntimeContext {
   readonly actorUsage: Map<string, Usage>;
   readonly deliveryAttempts: Map<string, number>;
   readonly deadLetters: Array<{ message: Message; reason: string }>;
-  readonly lastTouchedByPair: Map<string, Set<string>>;
   readonly interrupted: Set<string>;
   readonly gatesByOwner: Map<string, AcceptanceGate>;
   readonly askingActors: string[];

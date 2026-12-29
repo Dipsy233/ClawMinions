@@ -108,3 +108,24 @@ test('selecting another file while loading a diff page releases the pager and ig
   await page.evaluate(() => (window as any).__qa.release());
   await expect(page.locator('#work')).not.toContainText('one.ts part 1');
 });
+
+test('a delayed Git refresh cannot overwrite a newer bridge push', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: '历史会话与工作区', exact: true }).waitFor();
+  await page.evaluate(() => {
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      if (cmd !== 'bridge_send' || args.message.method !== 'listGitChangedFiles') return invoke(cmd, args);
+      w.__qa.release = () => w.__qa.frame({ type: 'response', id: args.message.id, ok: true, result: [{ path: 'stale.ts', op: 'M' }] });
+    };
+  });
+  await activateMockRun(page);
+  await page.waitForFunction(() => Boolean((window as any).__qa.release));
+  await emitFrame(page, { type: 'git_updated', gitFiles: [{ path: 'latest.ts', op: 'M' }] });
+  await page.evaluate(() => (window as any).__qa.release());
+  await page.keyboard.press('Control+k');
+  await page.getByRole('textbox', { name: '命令面板' }).fill('#');
+  await expect(page.getByRole('option')).toHaveText([/latest\.ts/]);
+});

@@ -22,7 +22,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 - **长期 Host 与工作区运行时解耦**：Rust 宿主（`desktop/src-tauri/src/lib.rs`）启动一次 `desktop/bridge/server.mjs` 并长期保活；普通切换工作区通过 Host RPC `selectWorkspace` 完成，**绝不重启 Node Host**，因此 LAN 网关（端口、配对码、已配对 Token、移动端 SSE 流）和其它工作区后台运行的会话均保持存活。仅在首次启动、进程异常退出重连（`forceRestart: true`）或关闭应用时启停 Host。
 - **Opaque `workspaceKey` / `sessionKey` 与服务端注册表**：[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 维护服务端 `WorkspaceRegistry`，为每个已登记工作区生成确定性不透明 `workspaceKey`（`ws_<sha256[:16]>`）及完整会话身份 `sessionKey`（`${workspaceKey}__${runId}`）。桌面前端启动后通过 `registerWorkspaces` / `listWorkspacesRuns` 同步已知工作区，使待机态手机即可查询全部历史；空闲工作区只读列表/快照/删除优先直读磁盘，仅在需要运行态交互时按需拉起 [`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs)，且绝不抢占 PC 当前聚焦工作区。
-- **项目历史**：`listWorkspacesRuns(workspaces, limits?)` 按工作区路径指定独立读取上限，默认 12 条，多读一条判断 `WorkspaceRunGroup.hasMore`。活动工作区经 Worker 读索引，冷工作区直读；不改变 LAN 列表。`SessionRail` 按项目最近更新时间降序、项目内置顶优先，再按会话更新时间降序。初始及每次展开 5 条，已加载的置顶、当前、后台运行项额外保留。
+- **项目历史**：`listWorkspacesRuns(workspaces, limits?)` 按工作区路径指定独立读取上限，默认 12 条，多读一条判断 `WorkspaceRunGroup.hasMore`。活动工作区经 Worker 读索引，冷工作区直读；不改变 LAN 列表。`SessionRail` 按项目最近更新时间降序、项目内置顶优先，再按会话更新时间降序。初始及每次展开 5 条，已加载的置顶、当前、后台运行项额外保留。分组读取失败标记 `historyError: true`，界面按工作区保留上次成功的会话及 `hasMore`，可按原深度重试；成功的空页仍清空。项目匹配优先比较双方的 `workspaceKey`，缺键时才比较路径（Windows 盘符和 UNC 路径忽略大小写，POSIX 路径区分大小写）。
 - `sendFromUser`（运行中）与 `continueRun`（续跑）均支持单选 `targetId` 或多选 `targetIds: string[]`，二者互斥。多选用一次 RPC 提交非空列表，保序去重并整体校验，任一目标无效则全部不投递；不在前端循环调用续跑。附件与会话路由沿用单选契约，回答待答问题仍经 `replyQuestion`。
 - `continueRun`、`replyQuestion` 分别经 `submitContinuation`、`submitAnswer` 等待运行时受理，不等待整轮模型执行结束。提交回答前复核渲染时的 `questionKey` 和运行 ID，避免把旧草稿发送给新问题。桌面和移动端消息引用头写原作者的成员句柄，缺失或含换行、右方括号时回退到 ID；引用用户写 `user`，不写皮肤别名。收件人独立使用目标 ID。受理前拒绝走 RPC 错误，保留草稿并释放本次答题占用；后续执行失败通过 `bridge_error` 帧报告，账本写入失败另发临时 `runtime.persistence_error`。多人同时提问时显示完整提问者列表，任一提问者房间均可统一回答。桥接按各端实际显示的题文比对（LAN 使用脱敏文本），同一会话和提问事件共用一个答题占用。
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
@@ -94,9 +94,9 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 工作台布局状态收口在 `hooks/useWorkbenchLayout.ts`（响应式侧栏、产物抽屉、会话列表、命令面板与焦点恢复）；当前运行/工作区身份与快照代际由 `hooks/WorkspaceSessionContext.tsx` 管理，并向工作台子树提供上下文。消息行通过 `FeedEntry` 的局部错误边界隔离异常。聊天历史按页挂载，保留锚点与搜索索引。
 - `lib/chatModel.ts` 按 `RunView` 缓存房间投影与未读数；流式 tick 只检查新增项和仍在执行的记录，工具原地完成、历史删除/快照替换会使缓存失效。`ChatPane` 以冻结前缀与活动尾部分开渲染；前缀身份、筛选/展示配置或可见窗口变化时才重新生成历史块，仍不宣称任意事件形状下都是 O(1) 的完整增量投影。
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
-- `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
+- `hooks/useWorkspaceFiles.ts` 对请求做代际失效。Git 清单刷新核对工作区标识，较新的刷新、工作区载入或实时推送会使旧请求失效。切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
-- `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索，「聊天记录」将当前查询带入房间搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
+- `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索，会话或全局搜索可保留查询并一次为各未读完的项目追加 10 条，失败可单独重试。「聊天记录」将当前查询带入房间搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
 - `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 会话栏改为浮层，成员栏保持横向滚动；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
 
 ### 产物与真实证据

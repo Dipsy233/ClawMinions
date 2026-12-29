@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { RunView } from '@claw-view';
+import { getTouchedFileOwners, type RunView } from '@claw-view';
 import { actorLabel } from '@claw-web/lib/format';
 import type { ArtifactDiffPayload, ArtifactPreview } from '../types/lan';
 import { Icon } from './Icons';
@@ -61,8 +61,8 @@ export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFile
     return () => window.removeEventListener('android-back', onBackEvent, true);
   }, [selectedPath]);
 
-  const touched = [...new Set(Object.values(view.members).flatMap(m => m.touchedFiles.map(f => f.replace(/\\/g, '/'))))];
-  const files = [...new Set([...touched, ...Object.keys(gitStats)])];
+  const ownersByFile = getTouchedFileOwners(view);
+  const files = [...new Set([...ownersByFile.keys(), ...Object.keys(gitStats)])];
 
   async function open(path: string) {
     const token = ++reqId.current;
@@ -129,10 +129,7 @@ export function ArtifactsPanel({ view, initialPath, readFile, readDiff, listFile
                   const slash = file.lastIndexOf('/');
                   const name = slash >= 0 ? file.slice(slash + 1) : file;
                   const dir = slash >= 0 ? file.slice(0, slash + 1) : '';
-                  const owners = Object.values(view.members)
-                    .filter(m => m.touchedFiles.some(tf => tf.replace(/\\/g, '/') === file))
-                    .map(m => actorLabel(view, m.id))
-                    .join('、');
+                  const owners = ownersByFile.get(file)?.map(id => actorLabel(view, id)).join('、');
                   const stat = gitStats[file];
                   const op = stat?.op || 'M';
                   return (

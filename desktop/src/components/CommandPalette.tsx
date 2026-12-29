@@ -1,6 +1,7 @@
 import React, { useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TouchedFileEntry } from '../lib/format';
 import { DESKTOP_SLASH_COMMANDS } from '../lib/slashCommands';
+import { workspaceId, type WorkspaceRef } from '../lib/workspaceIdentity';
 import type { WorkspaceRunGroup } from '../types/bridge';
 import { Dialog } from './Dialog';
 
@@ -26,7 +27,8 @@ export interface CommandPaletteProps {
   files?: TouchedFileEntry[];
   onClose: () => void;
   onCommand: (value: string) => void;
-  onSelect: (workspace: string, id: string, sessionKey?: string) => void;
+  onLoadMore: (targets: WorkspaceRunGroup[]) => Promise<boolean>;
+  onSelect: (workspace: WorkspaceRef, id: string, sessionKey?: string) => void;
   onSelectRoom?: (room: string) => void;
   onSearchChat: (query: string) => void;
   onSelectFile?: (path: string) => void;
@@ -51,10 +53,12 @@ export function CommandPalette({
   onClose,
   onCommand,
   onSelect,
+  onLoadMore,
   onSelectRoom,
   onSelectFile,
   onSearchChat,
 }: CommandPaletteProps) {
+  const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<CommandPaletteCategory>(() => (sessions ? 'sessions' : 'commands'));
   const [index, setIndex] = useState(0);
@@ -138,9 +142,9 @@ export function CommandPalette({
           badge: '会话',
           title: run.goal || run.runId,
           detail: `${group.name} · ${run.runId}`,
-          key: `run:${run.sessionKey || `${group.workspace}/${run.runId}`}`,
+          key: `run:${run.sessionKey || `${workspaceId(group)}/${run.runId}`}`,
           searchText: `${run.goal} ${group.name} ${run.runId} ${group.workspace}`.toLowerCase(),
-          run: () => onSelect(group.workspace, run.runId, run.sessionKey),
+          run: () => onSelect(group, run.runId, run.sessionKey),
         })),
       ),
     [groups, onSelect],
@@ -165,6 +169,18 @@ export function CommandPalette({
     () => (needle ? candidateRows.filter((row) => row.searchText.includes(needle)) : candidateRows),
     [candidateRows, needle],
   );
+
+  const failed = groups.filter((group) => group.historyError);
+  const remaining = groups.filter((group) => group.hasMore || group.historyError);
+  async function loadOlderSessions(targets: WorkspaceRunGroup[]) {
+    input.current?.focus({ preventScroll: true });
+    setLoading(true);
+    try {
+      await onLoadMore(targets);
+    } finally {
+      setLoading(false);
+    }
+  }
 
   const active = results.length > 0 ? Math.max(0, Math.min(index, results.length - 1)) : 0;
 
@@ -306,6 +322,16 @@ export function CommandPalette({
         ))}
       </div>
       {!results.length && <p>{emptyMessage}</p>}
+      {(effectiveScope === 'sessions' || effectiveScope === 'all') && remaining.length > 0 && (
+        <div className="cp-tabs">
+          {failed.length > 0 && <button type="button" className="pill-btn" disabled={loading} onClick={() => void loadOlderSessions(failed)}>
+            会话加载失败，重试
+          </button>}
+          {remaining.length > failed.length && <button type="button" className="pill-btn" disabled={loading} onClick={() => void loadOlderSessions(remaining)}>
+            {loading ? '加载中…' : '继续搜索更多会话'}
+          </button>}
+        </div>
+      )}
     </Dialog>
   );
 }

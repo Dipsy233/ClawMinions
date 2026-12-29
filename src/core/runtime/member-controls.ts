@@ -224,9 +224,7 @@ export function resetMemberHistory(rt: RuntimeContext, actorRef: string, targetI
   delete target.minion.compact;
   for (const m of target.uncheckpointed ?? []) rt.deliveryAttempts.delete(m.id);
   target.uncheckpointed = undefined;
-  for (const key of rt.lastTouchedByPair.keys()) {
-    if (key.startsWith(`${resolvedId}->`)) rt.lastTouchedByPair.delete(key);
-  }
+  target.reportedFiles = undefined;
   for (const message of rt.mail.drain(resolvedId)) rt.deadLetter(message, 'discarded by history reset');
   target.controller?.abort('history reset');
   rt.enqueue('system', resolvedId, `History reset after restore. Lesson: ${lesson}`);

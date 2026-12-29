@@ -24,7 +24,15 @@ export async function runPool<T>(items: readonly T[], concurrency: number, fn: (
       await fn(items[current]!);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
+  const workers = Array.from({ length: Math.min(concurrency, items.length) }, () => worker());
+  try {
+    await Promise.all(workers);
+  } catch (error) {
+    // Drain in-flight reads before another snapshot operation can prune their files.
+    idx = items.length;
+    await Promise.allSettled(workers);
+    throw error;
+  }
 }
 
 export function normalizeSegment(name: string): string {

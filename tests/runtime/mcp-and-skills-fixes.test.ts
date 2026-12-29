@@ -79,6 +79,68 @@ test('MCP reads matching multiline SSE without EOF and cancels pending requests 
   }
 });
 
+async function toolPages(t: TestContext, pages: Record<string, string[][]>) {
+  const closed: string[] = [];
+  const url = await endpoint(t, async (req, res) => {
+    if (req.method === 'DELETE') {
+      closed.push(String(req.headers['mcp-session-id']));
+      res.writeHead(204).end();
+      return;
+    }
+    const server = req.url!.split('/').at(-1)!;
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const { method, id, params } = JSON.parse(raw);
+    if (method === 'initialize') res.setHeader('Mcp-Session-Id', server);
+    if (method === 'tools/list') {
+      const index = Number(params?.cursor ?? 0);
+      const tools = pages[server]![index]!.map(name => ({ name }));
+      const nextCursor = pages[server]![index + 1] ? String(index + 1) : undefined;
+      res.end(JSON.stringify({ id, result: { tools, nextCursor } }));
+    } else {
+      res.end(JSON.stringify({ id, result: {} }));
+    }
+  });
+  const servers = Object.fromEntries(Object.keys(pages).map(name => [name, { url: `${url}/${name}`, deferred: false }]));
+  return { servers, closed };
+}
+
+test('MCP tolerant discovery closes a server with a same-page name collision without publishing any of its tools', async t => {
+  const { servers, closed } = await toolPages(t, { bad: [['other', 'a.b', 'a_b']], good: [['a.b']] });
+  const session = await connectMcpCapabilities(servers, { tolerant: true });
+  try {
+    assert.deepEqual(closed, ['bad']);
+    assert.equal(session.statuses[0]?.connected, false);
+    assert.equal(session.statuses[0]?.toolCount, 0);
+    assert.match(session.statuses[0]?.error ?? '', /bad.*a\.b.*a_b.*mcp__bad__a_b/);
+    assert.equal(session.statuses[1]?.connected, true);
+    assert.deepEqual(session.capabilities.map(c => c.name), ['mcp__good__a_b']);
+    assert.deepEqual([...session.immediateNames], ['mcp__good__a_b']);
+  } finally {
+    await session.close();
+  }
+  assert.deepEqual(closed, ['bad', 'good']);
+});
+
+test('MCP strict discovery rejects cross-page name collisions and closes every connection', async t => {
+  const { servers, closed } = await toolPages(t, { good: [['a_b']], bad: [['a.b'], ['a_b']] });
+  await assert.rejects(connectMcpCapabilities(servers), /bad.*a\.b.*a_b.*mcp__bad__a_b/);
+  assert.deepEqual(closed.sort(), ['bad', 'good']);
+});
+
+test('MCP resolves ambiguous double-underscore prefixes in configuration order, not connection order', async t => {
+  const { servers, closed } = await toolPages(t, { one: [['first'], ['two__get']], one__two: [['extra', 'get']] });
+  const session = await connectMcpCapabilities(servers, { tolerant: true });
+  try {
+    assert.deepEqual(closed, ['one__two']);
+    assert.match(session.statuses[1]?.error ?? '', /mcp__one__two__get/);
+    assert.deepEqual(session.capabilities.map(c => c.name), ['mcp__one__first', 'mcp__one__two__get']);
+    assert.deepEqual([...session.immediateNames], session.capabilities.map(c => c.name));
+  } finally {
+    await session.close();
+  }
+});
+
 test('MCP rejects a different JSON response id and observes abort during initialized notification', async t => {
   const controller = new AbortController();
   let wrongId = true;

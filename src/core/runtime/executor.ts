@@ -167,10 +167,10 @@ export async function executeActorWake(rt: RuntimeContext, actor: Actor): Promis
         return rt.validModels ? [...rt.validModels] : undefined;
       },
       get modelHints() {
-        return rt.modelHints;
+        return rt.modelHints ? { ...rt.modelHints } : undefined;
       },
       get availableSkills() {
-        return rt.availableSkills;
+        return rt.availableSkills?.map(skill => ({ ...skill }));
       },
       get deferredBundles() {
         const bundles = rt.registry.deferredBundles(actor.minion.capabilities);

@@ -1,4 +1,4 @@
-import { initialView, syncPricingView, type Prices, type RawEvent, type RunView } from '@claw-view';
+import { initialView, strList, syncPricingView, type Prices, type RawEvent, type RunView } from '@claw-view';
 import { MOBILE_APP_VERSION } from './version';
 import { projectEvent } from './projectEvent';
 import { hydrateRuntimeSnapshot } from './runtimeSnapshot';
@@ -166,17 +166,7 @@ export function applyRunSnapshotToState(ctx: StreamProjectionContext, snap: LanR
   if (snap.state) {
     hydrateRuntimeSnapshot(view, snap.state);
   }
-  if (Array.isArray(snap.touchedFiles) && snap.touchedFiles.length > 0) {
-    const rootMemberId = view.order[0];
-    const rootMember = rootMemberId ? view.members[rootMemberId] : undefined;
-    if (rootMember) {
-      const merged = new Set(rootMember.touchedFiles);
-      for (const f of snap.touchedFiles) {
-        if (typeof f === 'string' && f) merged.add(f);
-      }
-      rootMember.touchedFiles = [...merged];
-    }
-  }
+  view.sessionTouchedFiles = [...new Set(strList(snap.touchedFiles).map(path => path.replace(/\\/g, '/')))];
   if (typeof snap.sequence === 'number' && Number.isSafeInteger(snap.sequence) && snap.sequence >= 0) {
     ctx.sequence = snap.sequence;
   }

@@ -2,6 +2,28 @@ import { isHireTool, phrase } from './view-model.js';
 import type { ReduceContext } from './reduce-context.js';
 import { friendlyActivity, str, strList, summarizeToolArgs } from './reduce-utils.js';
 
+/** Do not parse the human-readable tool target: paths can contain spaces, colons and numeric suffixes. */
+function workspaceWritePath(data: Record<string, unknown>): string | undefined {
+  if (typeof data.artifactPath === 'string' && data.artifactPath.trim()) return data.artifactPath;
+  const args = data.args ?? data.arguments ?? data.argsPreview;
+  if (typeof args === 'object' && args) {
+    return 'path' in args && typeof args.path === 'string' ? args.path : undefined;
+  }
+  if (typeof args !== 'string') return;
+  // Older LAN gateways sent only a validated path as the write/edit preview.
+  if (!args.trimStart().startsWith('{')) return args === data.argsPreview ? args : undefined;
+  try {
+    const parsed = JSON.parse(args);
+    return typeof parsed.path === 'string' ? parsed.path : undefined;
+  } catch {
+    // The runner clips long arguments. Only recover a complete leading path string.
+    const path = args.match(/^\s*\{\s*"path"\s*:\s*("(?:[^"\\]|\\.)*")\s*,/)?.[1];
+    if (path) {
+      try { return JSON.parse(path); } catch { /* malformed preview */ }
+    }
+  }
+}
+
 export function handleToolStart(ctx: ReduceContext): void {
   const { at, d, id, m, push, findCallItem } = ctx;
   if (!m) return;
@@ -38,7 +60,7 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
   const startMs = Math.max(0, relEnd - dur);
   const toolName = str(d.name);
   const summary = summarizeToolArgs(toolName, d);
-  const failed = e.type === 'tool.error';
+  const failed = e.type === 'tool.error' || d.ok === false;
   const callId = typeof d.toolCallId === 'string' && d.toolCallId ? d.toolCallId : undefined;
   const argsText = typeof d.arguments === 'string' ? d.arguments : undefined;
   const resultPreview = typeof d.resultPreview === 'string' ? d.resultPreview : undefined;
@@ -84,12 +106,9 @@ export function handleToolCompleteToolError(ctx: ReduceContext): void {
       say('warn', phrase('evt.toolFail', { tool: toolLabel, msg: errMsg.slice(0, 180) }), { from: id });
     }
   } else {
-    const explicitFile = typeof d.artifactPath === 'string' && d.artifactPath.trim()
-      ? d.artifactPath.trim()
-      : undefined;
-    if ((toolName === 'write' || toolName === 'edit' || toolName === 'workspace.write' || toolName === 'workspace.edit')) {
-      const cleanPath = explicitFile ?? (summary && !summary.includes(' ') ? summary.split(':')[0]! : '');
-      if (cleanPath && !m.touchedFiles.includes(cleanPath)) m.touchedFiles.push(cleanPath);
+    if (/^(?:workspace\.)?(?:write|edit)$/.test(toolName)) {
+      const path = workspaceWritePath(d);
+      if (path?.trim() && !m.touchedFiles.includes(path)) m.touchedFiles.push(path);
     }
     if (isHireTool(toolName) && /stepBack/.test(summary)) {
       m.stepBack = true;

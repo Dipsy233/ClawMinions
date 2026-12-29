@@ -33,8 +33,6 @@ export async function snapshotProtectedDigests(
   return digests;
 }
 
-export const gitRootCache = new Map<string, string | null>();
-
 export async function execGitQuick(workspace: string, args: string[], signal?: AbortSignal, timeoutMs = 10_000): Promise<string | null> {
   if (signal?.aborted) return null;
   return new Promise(resolve => {
@@ -64,19 +62,11 @@ export async function execGitQuick(workspace: string, args: string[], signal?: A
   });
 }
 
-export async function resolveGitRoot(workspace: string, signal?: AbortSignal): Promise<string | null> {
-  const root = await realpath(workspace).catch(() => path.resolve(workspace));
-  const cached = gitRootCache.get(root);
-  if (cached !== undefined) return cached;
+// Probe each baseline independently: git init and transient failures can change the answer.
+async function isGitRoot(root: string, signal?: AbortSignal): Promise<boolean> {
   const top = await execGitQuick(root, ['rev-parse', '--show-toplevel'], signal, 3_000);
-  if (!top?.trim()) {
-    gitRootCache.set(root, null);
-    return null;
-  }
-  const resolvedTop = await realpath(path.resolve(root, top.trim())).catch(() => null);
-  const match = resolvedTop === root ? resolvedTop : null;
-  gitRootCache.set(root, match);
-  return match;
+  if (!top?.trim()) return false;
+  return await realpath(path.resolve(root, top.trim())).catch(() => null) === root;
 }
 
 /**
@@ -84,11 +74,9 @@ export async function resolveGitRoot(workspace: string, signal?: AbortSignal): P
  * queries `git status --porcelain=v1 -z -uall` and stats ONLY dirty/untracked files instead of walking 5,000+ files.
  */
 async function snapshotGitDirtyStats(
-  workspace: string,
+  gitRoot: string,
   signal: AbortSignal,
 ): Promise<Map<string, FileStat | null> | null> {
-  const gitRoot = await resolveGitRoot(workspace, signal);
-  if (!gitRoot) return null;
   const raw = await execGitQuick(gitRoot, ['status', '--porcelain=v1', '-z', '-uall'], signal);
   if (raw === null) return null;
   const entries = raw.split('\0');
@@ -136,7 +124,7 @@ async function walkShellFiles(root: string, signal: AbortSignal) {
 export async function snapshotShellFiles(workspace: string, signal: AbortSignal): Promise<ShellSnapshot | null> {
   const root = await realpath(workspace).catch(() => null);
   if (!root) return null;
-  const dirty = await snapshotGitDirtyStats(root, signal).catch(() => null);
+  const dirty = await isGitRoot(root, signal) ? await snapshotGitDirtyStats(root, signal).catch(() => null) : null;
   const files = dirty ?? await walkShellFiles(root, signal);
   return files && { root, git: !!dirty, files };
 }
@@ -215,9 +203,8 @@ export async function buildWorkspaceOverview(workspace: string, signal?: AbortSi
   const more = total > entries.length ? ` (+${total - entries.length} more)` : '';
   const layout = entries.length ? entries.join(', ') + more : '(empty)';
   const parts = [`Workspace layout: ${layout}`];
-  const gitRoot = await resolveGitRoot(root, signal);
-  if (gitRoot) {
-    const branch = (await execGitQuick(gitRoot, ['branch', '--show-current'], signal, 2_000))?.trim();
+  if (await isGitRoot(root, signal)) {
+    const branch = (await execGitQuick(root, ['branch', '--show-current'], signal, 2_000))?.trim();
     if (branch) parts.push(`Git branch: ${branch}`);
   }
   return parts.join('\n').slice(0, 900);
