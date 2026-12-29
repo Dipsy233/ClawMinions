@@ -1,7 +1,7 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **510 项**根单测（71 个文件）+ **91 项**桌面桥接与组件回归（21 个文件）+ **49 项**移动端单测（11 个文件）+ **74 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
-测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
+当前自动化测试共 **524 项**根单测（73 个文件）+ **93 项**桌面桥接与组件回归（21 个文件）+ **50 项**移动端单测（11 个文件）+ **78 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`、`tests/shared/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
 
@@ -51,13 +51,13 @@ try {
 | :--- | ---: | :--- |
 | [`tests/runtime/ai-ergonomics-regressions.test.ts`](../../tests/runtime/ai-ergonomics-regressions.test.ts) | 4 | 验收门稳定前缀、延迟能力激活提示、只读工具并行策略；显式 `readOnly:false` 优先于工具名称推断 |
 | [`tests/runtime/batch-a-reliability.test.ts`](../../tests/runtime/batch-a-reliability.test.ts) | 5 | `OpenAIAdapter` 退避封顶与 `Retry-After`、摘要禁用深度思考、软预算下压缩及步数热更新、模型同步和别名迁移、等待结算不泄露长篇私有文本 |
-| [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 17 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、自动压缩不吞噬业务 `maxSteps` 配额、增量摘要、跨进程校验与四协议限额、排队与手动压缩预算复核、异常/取消计费去重、供应商暂停不覆盖旧摘要；四协议摘要输出受规划与模型上限共同约束 |
+| [`tests/runtime/compact.test.ts`](../../tests/runtime/compact.test.ts) | 18 | `compact.json` 覆盖、窗口/次数触发、256K 文本与文件读取压缩、自动压缩不吞噬业务 `maxSteps` 配额、增量摘要、跨进程校验与四协议限额、排队与手动压缩预算复核、异常/取消计费去重、供应商暂停不覆盖旧摘要；四协议摘要输出受规划与模型上限共同约束；窗口触发前计入保留正文 |
 | [`tests/runtime/compact-and-runner-fixes.test.ts`](../../tests/runtime/compact-and-runner-fixes.test.ts) | 3 | 非相邻重复读取仍执行、整批相邻调用停滞判断与新邮件重置、折叠写入参数只描述输入大小而非执行成功 |
 | [`tests/runtime/composition.test.ts`](../../tests/runtime/composition.test.ts) | 22 | `FileTelemetry` 账本/缓存折扣/单价、`loadConfig` 校验、MCP 桥接、`bundle` 延迟激活与完整转授、`writablePaths` 拦截、`seedFiles`、`trace`、`WorkspaceTracker.recordDelete` 与 `scope:"target"` 局部恢复、`DEFAULT_PRIME_PROMPT` 一致性 |
-| [`tests/runtime/concurrency-adapter.test.ts`](../../tests/runtime/concurrency-adapter.test.ts) | 6 | `ConcurrencyModelAdapter` FIFO 并发、`ProviderCooldownGate` 429 共享退避闸、`AbortSignal` 与热更新、排队通知异常回收 |
+| [`tests/runtime/concurrency-adapter.test.ts`](../../tests/runtime/concurrency-adapter.test.ts) | 8 | `ConcurrencyModelAdapter` FIFO 并发、`ProviderCooldownGate` 429 共享退避闸、`AbortSignal` 与热更新、排队通知异常回收；重试释放并重新申请并发槽 |
 | [`tests/runtime/error-routing-and-handles.test.ts`](../../tests/runtime/error-routing-and-handles.test.ts) | 4 | L1/L2/L3 三层错误分流与熔断去重、`rosterText` 防泄露、活成员重名校验与 Handle-First 去 ID 化 |
 | [`tests/runtime/image-tool.test.ts`](../../tests/runtime/image-tool.test.ts) | 3 | `read` 持久化惰性 `image_ref` 与四协议临场水合、用户/队友惰性 `[Attachments]` 信封（事件与 `state.json` 零 base64）及缺失图片降级、`compactWireHistory` 媒体窗口折叠与 `planCompact` 压缩 |
-| [`tests/runtime/mcp-and-skills-fixes.test.ts`](../../tests/runtime/mcp-and-skills-fixes.test.ts) | 6 | MCP 多行 SSE、响应 ID 校验、取消与关闭、stdio 分帧与长度限制；仅手动技能隔离、插件脚手架并发创建、资源重载与关闭串行化 |
+| [`tests/runtime/mcp-and-skills-fixes.test.ts`](../../tests/runtime/mcp-and-skills-fixes.test.ts) | 9 | MCP 多行 SSE、响应 ID 校验、取消与关闭、stdio 分帧与长度限制；仅手动技能隔离、插件脚手架并发创建、资源重载与关闭串行化；同页、跨页与跨服务的工具名冲突 |
 | [`tests/runtime/member-controls.test.ts`](../../tests/runtime/member-controls.test.ts) | 4 | `stopMinion` 单成员中止、`retryMinion` 零污染原地重试、`continueRun({ onlyTarget })` 与 `compactMinion` 手动压缩/续跑 |
 | [`tests/runtime/model-boundary.test.ts`](../../tests/runtime/model-boundary.test.ts) | 4 | 供应商续写与不一致的工具终态、异常终帧不执行 `sleep`、媒体降级、推理重放不跨 wake、Anthropic 纯文本后续请求 |
 | [`tests/runtime/model-message.test.ts`](../../tests/runtime/model-message.test.ts) | 2 | 私有文本与显式用户消息分离；不推断交付成员 |
@@ -87,8 +87,8 @@ try {
 | [`tests/core/architecture-boundaries.test.ts`](../../tests/core/architecture-boundaries.test.ts) | 2 | 静态源码扫描与 SDK、前端别名、TSX 负例：`src/backend/` 与 `src/debug/` 不依赖 CLI/TUI，`src/core/` 零外部与跨层依赖、`src/shared/view/` 零跨层与零内置包依赖、全仓跨模块严格经由公开 `index.ts` barrel 或 `src/shared/*` 导入 |
 | [`tests/core/collaboration-invariants.test.ts`](../../tests/core/collaboration-invariants.test.ts) | 20 | 旧组织授权迁移、场景 B 的等待与 FIFO 投递、运行阶段、收敛、发送原子性、等待拓扑、内部 ID 和增量转授。默认 `sleep` 和 `send` 的递归建队、授权替换、旧档恢复与自定义宿主边界，默认发信的转授和联系权隔离；用户文件增量不丢路径、成员摘要延后未展示项 |
 | [`tests/core/failure-control.test.ts`](../../tests/core/failure-control.test.ts) | 9 | 异常或停止后仅交还未持久化的消息、重试不绕过等待、软预算提示不重复触发回复 |
-| [`tests/core/hydrate-and-limits-atomicity.test.ts`](../../tests/core/hydrate-and-limits-atomicity.test.ts) | 4 | `hydrate` 校验 ID 与管理链并支持乱序团队、`updateConfig` 原子校验与持久化、提高并发上限立即调度、`onCreated` 抛错时回滚整批招募 |
-| [`tests/core/hydrate.test.ts`](../../tests/core/hydrate.test.ts) | 9 | 重启后恢复排队重试、定向续跑隔离、部分等待进度、旧快照迁移、死信去重 |
+| [`tests/core/hydrate-and-limits-atomicity.test.ts`](../../tests/core/hydrate-and-limits-atomicity.test.ts) | 5 | `hydrate` 校验 ID 与管理链并支持乱序团队、`updateConfig` 原子校验与持久化、提高并发上限立即调度、`onCreated` 抛错时回滚整批招募；热更新副本隔离 |
+| [`tests/core/hydrate.test.ts`](../../tests/core/hydrate.test.ts) | 10 | 重启后恢复排队重试、定向续跑隔离、部分等待进度、旧快照迁移、死信去重；按收件人恢复文件增量 |
 | [`tests/core/runtime-audit-regressions.test.ts`](../../tests/core/runtime-audit-regressions.test.ts) | 5 | 事件缓冲写入、管理者故障通知、压缩期间暂停/重置/裁撤保护 |
 | [`tests/core/runtime.test.ts`](../../tests/core/runtime.test.ts) | 24 | 按名委派、等待结算去重与环检测原子性、动态递归委派、默认 `0` 上限、多级 `AcceptanceGate` 叠加、`delegable` 鉴权、邮箱并发、等待环检测、增量 `configure` 与 `manager` 移交、严格 Schema 占位容错、卡死原因诊断分类、`continueRun` 自定义 `warnTokens` 保真与门禁重置 `gate.updated` 事件 |
 | [`tests/core/scheduling.test.ts`](../../tests/core/scheduling.test.ts) | 9 | 预算与睡眠竞态、无授权 `sleep` 不完成、停止后的用户消息隔离、过期上下文失效、同毫秒投递 FIFO |
@@ -113,13 +113,15 @@ try {
 | [`tests/cli/session-observer-isolation.test.ts`](../../tests/cli/session-observer-isolation.test.ts) | 1 | 插件与 UI 观察者隔离，回放、续跑与索引不受回调写入影响 |
 | [`tests/cli/session-reload-and-fast-ready.test.ts`](../../tests/cli/session-reload-and-fast-ready.test.ts) | 3 | 多会话 `reloadResources`/`toggleResource` 同步、`exportTraceReport(runId)` 与 `deferMcp` 异步就绪；启动预算在重载与无关配置保存后仍生效 |
 | [`tests/cli/update.test.ts`](../../tests/cli/update.test.ts) | 4 | SemVer 比较与资产匹配、GitHub Releases 404/最新/有更新/错误处理、`clawminions update` 下载解压安装、TUI 启动提醒与 `/update` 命令 |
-| [`tests/capabilities/edit-and-shell-attribution.test.ts`](../../tests/capabilities/edit-and-shell-attribution.test.ts) | 6 | `findClosestLines` 多特征锚点与忽略短标点行、`edit` 失败 ±4 行上下文与唯一缩进回退、`read` 反转区间自动交换、`shell` `!prev` 归因修复 |
+| [`tests/capabilities/snapshot-concurrency.test.ts`](../../tests/capabilities/snapshot-concurrency.test.ts) | 2 | 工作区别名共享队列、快照采集与恢复串行化、失败后继续调度 |
+| [`tests/capabilities/edit-and-shell-attribution.test.ts`](../../tests/capabilities/edit-and-shell-attribution.test.ts) | 7 | `findClosestLines` 多特征锚点与忽略短标点行、`edit` 失败 ±4 行上下文与唯一缩进回退、`read` 反转区间自动交换、`shell` `!prev` 归因修复；Git 初始化后重新探测归因基线 |
 | [`tests/capabilities/ergonomic-tools.test.ts`](../../tests/capabilities/ergonomic-tools.test.ts) | 5 | 无点号短名与旧别名兼容、`edit` 模糊匹配与 `"N\| "` 误粘检测、`hire` 省略 `capabilities`、`send({ to })` 与未授权自纠提示 |
 | [`tests/capabilities/workspace.test.ts`](../../tests/capabilities/workspace.test.ts) | 20 | 原子写、行号/模糊编辑、`Delta Read`、CRLF 归一、`search` 并发与忽略目录、`shell` ANSI 清洗与 Git 快速追踪、`git-shadow` 零拷贝快照/GC、CAS 冲突检测、PNG/JPEG/GIF/WebP 尺寸解析与内容寻址暂存及 `attachment://` 受控去重读取、真实路径写域与 CAS、模糊编辑保真、跨块 CRLF |
 | [`tests/capabilities/workspace-mutations.test.ts`](../../tests/capabilities/workspace-mutations.test.ts) | 4 | Windows `rename` 有界重试与失败/取消清理、`edit` 严格 UTF-8 校验与首行 BOM 保留、仅 `ENOENT` 视为缺失及重建 CAS、`shell` 写入图片不算已读 |
 | [`tests/capabilities/org/communication.test.ts`](../../tests/capabilities/org/communication.test.ts) | 5 | `send` 默认仅入箱，`sleep` 显式结束，`wait` 空列表等待直接子成员，`configure.addContacts` 双向连通与授权边界，`restore` 拒绝空 `paths`/已退役目标并保留路径空白拼写 |
 | [`tests/capabilities/org/grants.test.ts`](../../tests/capabilities/org/grants.test.ts) | 2 | `hire` 预载前拒绝无 `waitFor` 的 `standby` 成员个体 `seedFiles` 与非法授权字段，`configure.addCapabilities` 去重合并并保留 `bundle:` 展开与既有 `delegable` |
 | [`tests/capabilities/org/restore.test.ts`](../../tests/capabilities/org/restore.test.ts) | 2 | `restore` 副作用前对全量/显式 `paths`/`scope:"target"` 预检调用者 `writablePaths` 与 `AcceptanceGate.protectedPaths`、校验符号链接真实目标并按真实身份失效 CAS（保留队友过期读冲突检测） |
+| [`tests/shared/touched-files.test.ts`](../../tests/shared/touched-files.test.ts) | 3 | 写入证据、失败事件过滤、区分会话文件与成员归属 |
 | [`desktop/bridge/attachments.test.mjs`](../../desktop/bridge/attachments.test.mjs) | 5 | PNG/JPEG/GIF/WebP 二进制头与宽高解析、内容寻址暂存与工作区零拷贝引用、LAN `POST /v1/attachments` 二进制上传与 `GET /v1/attachments/:id` 鉴权/`ETag` 304 缓存及路径穿越拦截；按内容暂存无后缀和后缀不符的工作区图片 |
 | [`desktop/bridge/audit-projector.test.mjs`](../../desktop/bridge/audit-projector.test.mjs) | 1 | LAN 恢复与验收门事件投影 |
 | [`desktop/bridge/context-display.test.mjs`](../../desktop/bridge/context-display.test.mjs) | 5 | 真实事件与组件上下文占用显示、有窗口占比、缺窗口显示 token、模型窗口隔离；跨工作区和会话草稿隔离、预览订阅与重连 |
@@ -140,13 +142,14 @@ try {
 | [`desktop/bridge/settings-scope-ui.test.mjs`](../../desktop/bridge/settings-scope-ui.test.mjs) | 3 | 作用域默认值、可用性与继承 RPC 参数 |
 | [`desktop/bridge/settings-scope.test.mjs`](../../desktop/bridge/settings-scope.test.mjs) | 1 | 多工作区真实 SDK：预算、压缩、模型、资源分层写入与继承；清空预算后恢复继承、保留显式禁用警戒 |
 | [`desktop/bridge/web-finalization.test.mjs`](../../desktop/bridge/web-finalization.test.mjs) | 10 | 活动与等待、合并问题、增量投影和快照缓存失效、桌面/移动共用安全 GFM、完整流式草稿、桌面二进制媒体通道、完整 Diff 分页、多端问题回答 claim 并发门禁及模型配置合并 |
+| [`desktop/bridge/workspace-history.test.mjs`](../../desktop/bridge/workspace-history.test.mjs) | 3 | 分组分页、工作区标识与历史读取失败重试 |
 | [`mobile/src/lib/chatControls.test.ts`](../../mobile/src/lib/chatControls.test.ts) | 4 | 收件人、上传期间问题身份校验、草稿隔离及已读位置 |
 | [`mobile/src/lib/connection-ui.test.ts`](../../mobile/src/lib/connection-ui.test.ts) | 1 | 移动连接状态与提示 |
 | [`mobile/src/lib/connection.test.ts`](../../mobile/src/lib/connection.test.ts) | 15 | 重开复用已保存授权与撤销后停止重试、SSE 断档重同步、过期回调隔离、授权失败与切换失败后恢复订阅；`disconnect` 取消待执行的重试并重置退避；LAN 回放与快照重叠的事件去重，保留临时帧和无序号帧，切换会话时重置去重游标；绑定工作区设置与切换后迟到结果隔离 |
 | [`mobile/src/lib/finalization.test.ts`](../../mobile/src/lib/finalization.test.ts) | 3 | 真实 LAN 配置投影→表单→保存合并的高级参数保真；共享/TUI 等待链 DAG 与真环；跨电脑/工作区的完整草稿隔离与 Blob URL 释放 |
 | [`mobile/src/lib/mentions.test.ts`](../../mobile/src/lib/mentions.test.ts) | 2 | 移动端群发合并（团队/成员房间收件人收敛）与 `@` 提及别名分词 |
 | [`mobile/src/lib/modelDraft.test.ts`](../../mobile/src/lib/modelDraft.test.ts) | 4 | 模型草稿编辑与持久层边界 |
-| [`mobile/src/lib/projectEvent.test.ts`](../../mobile/src/lib/projectEvent.test.ts) | 2 | 移动端事件投影 |
+| [`mobile/src/lib/projectEvent.test.ts`](../../mobile/src/lib/projectEvent.test.ts) | 3 | 移动端事件投影；重连与切换会话时的文件归属 |
 | [`mobile/src/lib/room-history.test.ts`](../../mobile/src/lib/room-history.test.ts) | 3 | 历史恢复、私有文本与显式用户收件区分 |
 | [`mobile/src/lib/runtimeSnapshot.test.ts`](../../mobile/src/lib/runtimeSnapshot.test.ts) | 6 | 运行状态快照与消息投影 |
 | [`mobile/src/lib/settings.test.ts`](../../mobile/src/lib/settings.test.ts) | 1 | 移动设置读写 |
@@ -155,19 +158,19 @@ try {
 | [`desktop/tests/dialogs.spec.ts`](../../desktop/tests/dialogs.spec.ts) | 2 | 嵌套弹窗焦点、模型草稿和版本入口 |
 | [`desktop/tests/diff-layout.spec.ts`](../../desktop/tests/diff-layout.spec.ts) | 4 | 单次操作预览与 Git 差异隔离、失败编辑与清单外文件、深浅主题下消息内和抽屉内 Diff 行高、高亮及长行横滚、预览与变更专注时保留阅读位置 |
 | [`desktop/tests/finalization.spec.ts`](../../desktop/tests/finalization.spec.ts) | 3 | Chromium 桌面 GFM/引用/图片预览；大横图/竖图在聊天容器带 transform/contain 时仍覆盖窗口，调整窗口后等比完整显示、缩放复位；真实 LAN 网页配对、移动房间草稿保持、图片上传/内容引用发送/鉴权拉取；切房前后和发送后均断言图片解码成功，发送后草稿 Blob URL 释放；移动横竖屏及四边安全区下的多图预览适配。生成截图交由人工视觉确认，不以 DOM 通过替代观感验收 |
-| [`desktop/tests/history.spec.ts`](../../desktop/tests/history.spec.ts) | 2 | 旧页定位与返回原滚动位置、搜索期间未读保持 |
+| [`desktop/tests/history.spec.ts`](../../desktop/tests/history.spec.ts) | 6 | 旧页定位与返回原滚动位置、搜索期间未读保持；分组排序、分页重试、跨页搜索与工作区隔离 |
 | [`desktop/tests/lan-access.spec.ts`](../../desktop/tests/lan-access.spec.ts) | 1 | 临时端口提示、停用后保留入口、离线撤销 |
-| [`desktop/tests/layout.spec.ts`](../../desktop/tests/layout.spec.ts) | 2 | 外观与配色持久化、尺寸回归 |
+| [`desktop/tests/layout.spec.ts`](../../desktop/tests/layout.spec.ts) | 3 | 外观与配色持久化、尺寸回归；会话栏宽度持久化 |
 | [`desktop/tests/model-extensions.spec.ts`](../../desktop/tests/model-extensions.spec.ts) | 2 | 模型组摘要、连接测试与高级选项、扩展草稿及窄窗错误诊断 |
-| [`desktop/tests/palette.spec.ts`](../../desktop/tests/palette.spec.ts) | 2 | 命令面板选中项、输入法与焦点，切换文件时差异续页竞态 |
+| [`desktop/tests/palette.spec.ts`](../../desktop/tests/palette.spec.ts) | 5 | 命令面板选中项、输入法与焦点，切换文件时差异续页竞态；统一搜索与 Git 实时推送优先 |
 | [`desktop/tests/process.spec.ts`](../../desktop/tests/process.spec.ts) | 3 | 非零退出码、多成员工具分组、搜索与消息边界 |
-| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 6 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
+| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 7 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
 | [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 9 | 恢复会话、重连与新建会话的发送状态 |
 | [`desktop/tests/replay.spec.ts`](../../desktop/tests/replay.spec.ts) | 1 | 交错工具调用和成员生命周期事件回放 |
 | [`desktop/tests/send.spec.ts`](../../desktop/tests/send.spec.ts) | 6 | 用户消息发送流程、按问题隔离回答草稿、旧题拦截与引用作者 ID 隔离 |
 | [`desktop/tests/settings-scope.spec.ts`](../../desktop/tests/settings-scope.spec.ts) | 7 | 外观键盘操作、保存路径与偏好重载、预算与压缩继承、模型同名覆盖、插件密钥与资源开关分层；清空项目级预算与重试上限发送 `unset` |
 | [`desktop/tests/team-sidebar.spec.ts`](../../desktop/tests/team-sidebar.spec.ts) | 6 | 活动与失败、联合提问、团队树布局与双轴拖拽、资料切换、授权与最初指令、窄屏和异常层级 |
-| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 8 | 紧凑成员栏与焦点恢复、工作区搜索与筛选、多尺寸布局、产物专注阅读与快捷键 |
+| [`desktop/tests/workbench.spec.ts`](../../desktop/tests/workbench.spec.ts) | 10 | 紧凑成员栏与焦点恢复、工作区搜索与筛选、多尺寸布局、产物专注阅读与快捷键 |
 
 ---
 
