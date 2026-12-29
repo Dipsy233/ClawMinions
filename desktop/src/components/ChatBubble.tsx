@@ -27,6 +27,19 @@ export interface BubbleRecipient {
   onClick?: () => void;
 }
 
+// Recipient presence can change while the message itself stays frozen.
+export const RecipientActivity = React.createContext<ReadonlyMap<string, string>>(new Map());
+const RecipientTag = React.memo(IdentityTag);
+
+function RecipientChip({ recipient, identity }: { recipient: BubbleRecipient; identity: MemberIdentity }) {
+  const activity = React.useContext(RecipientActivity).get(identity.id);
+  const title = [
+    activity && `${recipient.name} · 当前状态：${activity}`,
+    recipient.onClick && `进入 ${recipient.name} 私聊`,
+  ].filter(Boolean).join('\n');
+  return <RecipientTag identity={identity} className="chat-msg-recipient" onClick={recipient.onClick} title={title || undefined} />;
+}
+
 export interface ChatBubbleProps {
   /** 'user' aligns right; 'agent' aligns left */
   role: 'user' | 'agent';
@@ -300,12 +313,10 @@ const ChatBubbleImpl = function ChatBubble({
                       ?? findIdentityByName(mentions, recipient.name)
                       ?? makeIdentity(recipient.id ?? recipient.name, recipient.name, recipient.color);
                     return (
-                      <IdentityTag
+                      <RecipientChip
                         key={recipient.id ?? `${recipient.name}_${index}`}
                         identity={identity}
-                        className="chat-msg-recipient"
-                        onClick={recipient.onClick}
-                        title={recipient.onClick ? `进入 ${recipient.name} 私聊` : undefined}
+                        recipient={recipient}
                       />
                     );
                   })}

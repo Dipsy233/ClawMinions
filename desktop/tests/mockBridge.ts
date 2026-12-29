@@ -67,7 +67,8 @@ export async function mockBridge(page: Page, initial: { readyOverrides?: Record<
   }, initial);
 }
 export async function activateMockRun(page: Page) {
-  await page.locator('.nav-dock').getByRole('button', { name: '历史会话与工作区', exact: true }).click();
+  const toggle = page.getByRole('button', { name: '历史会话与工作区', exact: true });
+  if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
   const runs = page.getByRole('complementary', { name: '历史会话', exact: true });
   await runs.locator('.ws-run').filter({ hasText: '离线验收任务' }).click();
   await page.getByRole('banner').getByText('离线验收任务').waitFor({ state: 'visible' });

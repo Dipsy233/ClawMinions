@@ -16,6 +16,15 @@ export function sameWorkspace(a, b) {
   return process.platform === 'win32' ? na.toLowerCase() === nb.toLowerCase() : na === nb;
 }
 
+// Only the desktop workspace history requests a lookahead; recent-runs feeds keep their own defaults.
+export async function readWorkspaceRunPage(workspace, limits, read) {
+  const requested = limits?.[workspace] ?? Object.entries(limits ?? {})
+    .find(([path]) => path.trim() && sameWorkspace(path.trim(), workspace))?.[1];
+  const limit = Number.isSafeInteger(requested) && requested > 0 ? requested : 12;
+  const runs = await read(limit + 1);
+  return { runs: runs.slice(0, limit), hasMore: runs.length > limit };
+}
+
 export function safeResolveWorkspacePath(workspace, relPath) {
   const base = resolve(workspace);
   const target = resolve(base, relPath);

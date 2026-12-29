@@ -3,8 +3,9 @@ import { activateMockRun, calls, emitFrame, mockBridge } from './mockBridge';
 
 test('demo tree branches down without pushing the feed; profiles switch and open the correct chat', async ({ page }) => {
   await page.goto('/');
-  const rail = page.locator('.left-rail');
-  await expect(rail.locator('.ledger-link')).toBeVisible();
+  const rail = page.locator('.left-rail.team-bar');
+  await expect(rail).toBeVisible();
+  await expect(page.locator('.foot-bar .ledger-link')).toBeVisible();
   await expect(rail).not.toContainText(/文件变更|Changed Files/);
   const feed = page.locator('#feed');
   const before = await feed.boundingBox();
@@ -30,7 +31,8 @@ test('demo tree branches down without pushing the feed; profiles switch and open
   await expect(dialog).toContainText('src/components/Nav.tsx');
   await dialog.getByRole('button', { name: '进入聊天' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('#chat .chat-title .name')).toHaveText('nav');
+  await expect(page.locator('#chat')).toHaveAttribute('aria-label', 'nav');
+  await expect(rail.locator('[aria-current="page"] .nm')).toHaveText('nav');
   const trigger = page.getByTitle('成员资料', { exact: true });
   await trigger.click();
   await expect(dialog.getByRole('heading', { name: 'nav' })).toBeVisible();
@@ -125,6 +127,19 @@ test('narrow directory scrolls in two axes and retains nested, orphaned and cycl
   await expect(tree.getByRole('button', { name: /nested-6/ })).toBeInViewport();
   await page.mouse.click(10, 160);
   await expect(tree).toHaveCount(0);
+
+  const strip = page.getByRole('navigation', { name: '聊天列表' });
+  const distant = strip.locator('[data-room="member:orphan"]');
+  await expect(distant).not.toBeInViewport();
+  await page.keyboard.press('Control+k');
+  const query = page.getByRole('textbox', { name: '命令面板' });
+  await query.fill('@orphan');
+  await query.press('Enter');
+  await expect(distant).toHaveAttribute('aria-current', 'page');
+  await expect(distant).toBeInViewport({ ratio: 0.95 });
+  expect(await strip.evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+  await page.keyboard.press('Alt+1');
+  await expect(strip.locator('[data-room="dm"]')).toBeInViewport({ ratio: 0.95 });
 });
 
 test('room rows and the directory distinguish actions, peer waits, unknown waits and failures', async ({ page }) => {
@@ -138,6 +153,8 @@ test('room rows and the directory distinguish actions, peer waits, unknown waits
     minions: [
       { id: 'root', name: '验收领队', status: 'waiting', parentId: null },
       { id: 'unknown', name: '未知', status: 'waiting', parentId: 'root' },
+      { id: 'queued', name: '排队者', status: 'queued', parentId: 'root' },
+      { id: 'retrying', name: '重试者', status: 'running', parentId: 'root' },
       { id: 'a', name: '甲', status: 'running', parentId: 'root' },
       { id: 'b', name: '乙', status: 'failed', parentId: 'root', retryable: false },
       { id: 'c', name: '丙', status: 'failed', parentId: 'b', retryable: true },
@@ -149,17 +166,42 @@ test('room rows and the directory distinguish actions, peer waits, unknown waits
   await emitFrame(page, { type: 'event', event: { type: 'tool.start', runId, minionId: 'a', data: {
     name: 'workspace.read', toolCallId: 'read-1', arguments: '{"path":"private-argument"}',
   } } });
-  const rail = page.locator('.left-rail');
+  const rail = page.locator('.left-rail.team-bar');
   await expect(rail.locator('[data-room="root"] .pv')).toContainText(/等待协同.*甲.*待取 3 条/);
   await expect(rail.locator('[data-room="root"] .unread')).toHaveCount(0);
-  await expect(rail.locator('[data-room="member:unknown"] .pv')).toHaveText('等待中');
-  await expect(rail.locator('[data-room="member:a"] .pv')).toHaveText('读文件');
+  await expect(rail.locator('[data-room="member:unknown"] .pv')).toHaveText('当前状态：等待中');
+  await expect(rail.locator('[data-room="member:a"] .pv')).toHaveText('当前状态：读文件');
+  await emitFrame(page, { type: 'event', event: { type: 'model.retry', runId, minionId: 'retrying', data: { attempt: 1, maxRetries: 2 } } });
+  const dots = rail.locator('.status-ring');
+  await expect(dots).toHaveCount(7);
+  await expect(rail.locator('.status-ring.tone-retry')).toHaveCount(1);
+  await expect(rail.locator('.status-ring.tone-queued')).toHaveCount(1);
+  for (const dot of await dots.all()) {
+    await expect(dot).toHaveCSS('border-radius', '50%');
+    const solid = await dot.evaluate(el => getComputedStyle(el).color === getComputedStyle(el).backgroundColor);
+    const active = await dot.evaluate(el => el.matches('.tone-running, .tone-retry'));
+    expect(solid).toBe(!active);
+    expect(await dot.evaluate(el => getComputedStyle(el, '::after').animationName)).toBe(active ? 'member-orbit' : 'none');
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await rail.locator('.status-ring.tone-retry').evaluate(el => getComputedStyle(el, '::after').animationName)).toBe('none');
   await expect(rail).not.toContainText('private-argument');
   await expect(rail.getByRole('button', { name: '原地重试 乙' })).toHaveCount(0);
-  await expect(rail.getByRole('button', { name: '原地重试 丙' })).toBeVisible();
-  await rail.getByRole('searchbox').fill('读文件');
-  await expect(rail.locator('[data-room]')).toHaveCount(1);
-  await rail.getByRole('searchbox').press('Escape');
+  const retry = rail.getByRole('button', { name: '原地重试 丙' });
+  await rail.locator('[data-room="member:c"]').focus();
+  await page.keyboard.press('Tab');
+  await expect(retry).toBeFocused();
+  await expect(retry).toHaveCSS('opacity', '1');
+  const reader = rail.locator('[data-room="member:a"]');
+  await reader.hover();
+  await expect(reader.getByRole('tooltip')).toContainText('当前状态：读文件');
+  await page.keyboard.press('Control+k');
+  const palette = page.getByRole('dialog', { name: '命令面板' });
+  await palette.getByRole('textbox').fill('@读文件');
+  await expect(palette.getByRole('option')).toHaveCount(1);
+  await expect(palette.getByRole('option')).toContainText('甲');
+  await page.keyboard.press('Escape');
+  await expect(palette).toHaveCount(0);
   await page.getByRole('button', { name: '团队，2 位成员执行失败' }).click();
   const tree = page.getByRole('region', { name: '团队成员树' });
   await expect(tree).toContainText('读文件');

@@ -137,6 +137,14 @@ export function PreferencesModal({
             <div className="grow">头像风格{source('avatarPreset')}</div>
             <Choices label="头像风格" options={AVATAR_PRESETS} value={preferences.avatarPreset} onChange={avatarPreset => onUpdate({ avatarPreset })} />
           </div>
+          <div className="modal-row">
+            <div className="grow">成员栏样式{source('crewStyle')}</div>
+            <Choices label="成员栏样式" options={[
+              { id: 'stack', label: '图文', hint: '名字在头像下方' },
+              { id: 'inline', label: '并排', hint: '名字在头像右侧' },
+              { id: 'compact', label: '精简', hint: '仅显示当前名字' },
+            ] as const} value={preferences.crewStyle} onChange={crewStyle => onUpdate({ crewStyle })} />
+          </div>
           {toggle('autoFollowDmTarget', '默认回复最近发信的成员', '在「我的消息」中生效。没有合适的成员时发给领队。')}
           {toggle('resetDirectedTargetAfterSend', '发送后恢复默认收件人', '关闭后，继续发给上次手选的成员。')}
           {toggle('dmSoundEnabled', '消息提示音', '收到成员私信或提问时播放。')}

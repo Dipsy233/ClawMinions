@@ -6,7 +6,7 @@
 :root {
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-snap: cubic-bezier(0.25, 1, 0.5, 1);
-  --t-press: 85ms;
+  --t-press: 65ms;
   --t-fast: 120ms;
   --t-ui: 165ms;
 }
@@ -15,7 +15,6 @@
 .dock-btn,
 .icon-btn,
 .pane-tool-btn,
-.back-btn,
 .team-chip,
 .team-chip-dm,
 .slash-btn,
@@ -27,8 +26,6 @@
 .tab,
 .sr-action,
 .sr-new-btn,
-.rail-list .li,
-.rail-foot button,
 .ws-run-row,
 .choice,
 .send-pill,
@@ -36,14 +33,11 @@
 .stop-pill,
 .scroll-bottom-pill,
 .corner-attention-pill,
-.focus-action,
-.focus-file-chip,
 .mention-reset-btn,
 .process-summary,
 .command-trigger,
-.standby-tile,
+.standby-actions button,
 .stat-pill,
-.ask-banner,
 .chat-bubble-act,
 .chat-bubble-corner-hint,
 .chat-av-btn,
@@ -58,7 +52,6 @@
 .scope-btn,
 .mini-tab,
 .pcard,
-.rail-search,
 .inbar {
   transition:
     background-color var(--t-fast) var(--ease-snap),
@@ -73,7 +66,6 @@
   .dock-btn,
   .icon-btn,
   .pane-tool-btn,
-  .back-btn,
   .team-chip,
   .slash-btn,
   .mention-pill,
@@ -87,8 +79,6 @@
   .stop-pill,
   .scroll-bottom-pill,
   .corner-attention-pill,
-  .focus-action,
-  .focus-file-chip,
   .mention-reset-btn,
   .command-trigger,
   .fetch-btn,
@@ -97,17 +87,12 @@
   transform: scale(0.97);
 }
 
-:is(.rail-list .li, .choice, .standby-tile):active:not(:disabled) {
+:is(.choice, .standby-actions button):active:not(:disabled) {
   transform: scale(0.988);
 }
 
-.standby-tile:hover {
-  transform: translateY(-1px);
-}
-
-/* Active edge indicator pills (NavDock + LeftRail). */
-.dock-btn::before,
-.rail-list .li::before {
+/* Active dock indicator. */
+.dock-btn::before {
   transition:
     transform var(--t-ui) var(--ease-out),
     opacity var(--t-fast) ease;
@@ -122,14 +107,6 @@
 
 [data-tip]:not([aria-expanded="true"]):is(:hover, :focus-visible)::after {
   transition-delay: 80ms;
-}
-
-/* Sliding workspace history drawer (open & close without layout reflow). */
-aside.session-rail {
-  transition:
-    transform var(--t-ui) var(--ease-out),
-    opacity var(--t-fast) ease,
-    visibility var(--t-ui) linear;
 }
 
 /* Divider grip feedback. */
@@ -171,30 +148,20 @@ body.resizing * {
 
 /* Directional entrances (GPU-composited only, short durations). */
 @keyframes roomIn {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
-
-@keyframes focusFadeSlide {
-  from {
-    opacity: 0;
-    transform: translateY(-4px);
-  }
+  from { opacity: .65; }
 }
 
 @keyframes msgInLeft {
   from {
-    opacity: 0;
-    transform: translate(-6px, 4px);
+    opacity: .4;
+    transform: translate(-3px, 5px);
   }
 }
 
 @keyframes msgInRight {
   from {
-    opacity: 0;
-    transform: translate(6px, 4px);
+    opacity: .4;
+    transform: translate(3px, 5px);
   }
 }
 
@@ -274,15 +241,7 @@ body.resizing * {
 
 /* Apply entrances. */
 .feed-col {
-  animation: roomIn 160ms var(--ease-out);
-}
-
-.focus-strip {
-  animation: focusFadeSlide 160ms var(--ease-out);
-  transition:
-    background-color var(--t-ui) var(--ease-out),
-    border-color var(--t-ui) var(--ease-out),
-    color var(--t-fast) var(--ease-snap);
+  animation: roomIn var(--t-fast) var(--ease-out);
 }
 
 .chat-msg.is-agent.is-pop {
@@ -292,6 +251,28 @@ body.resizing * {
 .chat-msg.is-user.is-pop {
   animation: msgInRight var(--t-ui) var(--ease-out);
 }
+
+/* Move the overlay, never the workspace grid or the scroll position. */
+@keyframes historyIn {
+  from { opacity: .55; transform: translateX(-12px); }
+}
+
+@media (max-width: 1099px) {
+  .app-shell.with-sessions .session-rail { animation: historyIn var(--t-ui) var(--ease-out); }
+  .pane-shade { animation: modalBackdropIn var(--t-fast) ease-out; }
+}
+
+.ws-group-toggle .ws-chevron { transition: transform var(--t-fast) var(--ease-out); }
+.ws-group-toggle[aria-expanded="true"] .ws-chevron { transform: rotate(90deg); }
+.ws-run-row:is(:hover, :focus-within) .ws-run-actions {
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+
+/* Only newly revealed rows fade in. Keep row hit targets fixed during pagination. */
+@keyframes historyRowIn {
+  from { opacity: .45; }
+}
+.ws-run-row { animation: historyRowIn var(--t-fast) var(--ease-out); }
 
 .app-shell.with-panel #work {
   animation: drawerIn 180ms var(--ease-out);
@@ -309,6 +290,7 @@ body.resizing * {
 
 .dd-menu,
 .trace-body,
+.team-members-strip,
 .chat-search-bar {
   animation: popDown 150ms var(--ease-out);
 }
@@ -425,24 +407,17 @@ body.resizing * {
   }
 }
 
-.rail-line .unread,
 .dock-badge {
   animation: badgePop 180ms var(--ease-out);
 }
 
 /* Calm, high-signal live status pulses. */
 .stat-pill.run::before,
-.li .status-ring.running,
-.li .status-ring.tone-running,
-.focus-strip.working .focus-dot,
-.team-chip-dot.working,
-.ws-dot.running {
+.team-chip-dot.working {
   animation: livePulse 2s ease-out infinite;
 }
 
 .stat-pill.ask,
-.li .status-ring.tone-asking,
-.focus-strip.waiting .focus-dot,
 .dock-dot {
   animation: askBeacon 2.4s ease-in-out infinite;
 }

@@ -22,6 +22,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 - **长期 Host 与工作区运行时解耦**：Rust 宿主（`desktop/src-tauri/src/lib.rs`）启动一次 `desktop/bridge/server.mjs` 并长期保活；普通切换工作区通过 Host RPC `selectWorkspace` 完成，**绝不重启 Node Host**，因此 LAN 网关（端口、配对码、已配对 Token、移动端 SSE 流）和其它工作区后台运行的会话均保持存活。仅在首次启动、进程异常退出重连（`forceRestart: true`）或关闭应用时启停 Host。
 - **Opaque `workspaceKey` / `sessionKey` 与服务端注册表**：[`workspace-host.mjs`](../../desktop/bridge/workspace-host.mjs) 维护服务端 `WorkspaceRegistry`，为每个已登记工作区生成确定性不透明 `workspaceKey`（`ws_<sha256[:16]>`）及完整会话身份 `sessionKey`（`${workspaceKey}__${runId}`）。桌面前端启动后通过 `registerWorkspaces` / `listWorkspacesRuns` 同步已知工作区，使待机态手机即可查询全部历史；空闲工作区只读列表/快照/删除优先直读磁盘，仅在需要运行态交互时按需拉起 [`workspace-worker.mjs`](../../desktop/bridge/workspace-worker.mjs)，且绝不抢占 PC 当前聚焦工作区。
+- **项目历史**：`listWorkspacesRuns(workspaces, limits?)` 按工作区路径指定独立读取上限，默认 12 条，多读一条判断 `WorkspaceRunGroup.hasMore`。活动工作区经 Worker 读索引，冷工作区直读；不改变 LAN 列表。`SessionRail` 按项目最近更新时间降序、项目内置顶优先，再按会话更新时间降序。初始及每次展开 5 条，已加载的置顶、当前、后台运行项额外保留。
 - `sendFromUser`（运行中）与 `continueRun`（续跑）均支持单选 `targetId` 或多选 `targetIds: string[]`，二者互斥。多选用一次 RPC 提交非空列表，保序去重并整体校验，任一目标无效则全部不投递；不在前端循环调用续跑。附件与会话路由沿用单选契约，回答待答问题仍经 `replyQuestion`。
 - `continueRun`、`replyQuestion` 分别经 `submitContinuation`、`submitAnswer` 等待运行时受理，不等待整轮模型执行结束。提交回答前复核渲染时的 `questionKey` 和运行 ID，避免把旧草稿发送给新问题。桌面和移动端消息引用头写原作者的成员句柄，缺失或含换行、右方括号时回退到 ID；引用用户写 `user`，不写皮肤别名。收件人独立使用目标 ID。受理前拒绝走 RPC 错误，保留草稿并释放本次答题占用；后续执行失败通过 `bridge_error` 帧报告，账本写入失败另发临时 `runtime.persistence_error`。多人同时提问时显示完整提问者列表，任一提问者房间均可统一回答。桥接按各端实际显示的题文比对（LAN 使用脱敏文本），同一会话和提问事件共用一个答题占用。
 - **stdout 专用于 NDJSON**。`server.mjs` 与 `workspace-worker.mjs` 顶部均将 `console.log` 重定向到 stderr，避免污染协议帧；`WorkspaceWorker` 通过串行 `lineQueue` 保证 RPC 响应与后续事件的严格顺序。
@@ -49,8 +50,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 | 分组 | 组件 |
 | :--- | :--- |
-| 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`LeftRail`、`FooterBar` |
-| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`，收件人/`@提及`/引用作者用圆角矩形迷你头像 + 成员色身份胶囊，群发合并后并排展示全部收件人；输入区 `@` 定向选择、发给行与引用条同样使用身份胶囊）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
+| 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`SessionRail`（工作区与会话）、`LeftRail`（顶部成员栏）、`FooterBar`（用量与账本入口） |
+| 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`，收件人/`@提及`/引用作者用圆角矩形迷你头像 + 成员色圆角矩形标签，群发合并后并排展示全部收件人；输入区 `@` 定向选择、发给行与引用条同样使用身份胶囊）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
 | 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`ExtensionsModal` + `extensions/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
 | 通用原子 | `Avatar`、`BrandLogo`、`Icons`、`MarkdownText` |
@@ -63,7 +64,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | :--- | :--- |
 | [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
 | [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
-| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 房间骨架：头部、团队和资料入口、成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
+| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 房间骨架：将团队和资料入口挂载到顶部成员栏，管理成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
 | [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 离线演示数据 → `Conversation` 的纯投影 |
 | [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 实时 `RunView` → `Conversation` 的纯投影 |
 | [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
@@ -74,13 +75,15 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **等待与重试**：等待进度使用共享视图的 `formatWaitProgress`，按目标本轮正常结束结算，不按消息数、成员当前是否空闲或退役推断。停止和失败优先于尚未结算的协同等待展示。成员栏、错误气泡、暂停提示和 `/retry` 使用 `Member.retryable` 筛选，最终由运行时校验。`retryMinion` 在 Worker 和 Host 两层均等待运行时受理，返回真实 `minionId`，拒绝直接返回 RPC 错误，不等整轮执行完成。
 
-**收件人**：`ChatComposer` 选择整行或 Enter 单选收起，点击勾选框、右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。输入或粘贴 `@` 前缀后即时展示目标，手选优先，不在提交时二次解析。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。用户发信可以建立直接联系，但不会解除成员对同伴的等待。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
+**收件人**：气泡标签通过 `RecipientActivity` 读取当前 `memberActivity`，历史气泡不需重新构建。`ChatComposer` 选择整行或 Enter 单选收起，点击勾选框、右键或 Space 连续切换（输入 `@` 时用 Ctrl+Space），Esc 收起。输入或粘贴 `@` 前缀后即时展示目标，手选优先，不在提交时二次解析。默认对象已勾选；收件人随草稿保留，空选或含退役对象时需重选。用户发信可以建立直接联系，但不会解除成员对同伴的等待。提交拒绝不清空草稿，提交成功按定向归位偏好处理。聚焦输入时仅显示 `.inbar` 外框。
 
 **未读**：实时房间只在窗口可见、连接就绪、未筛选且跟随底部时推进已读位置。上翻或查找历史期间收到的消息，切换房间后仍保留未读；跳到底部与成员栏使用同一来信计数。
 
 **团队与资料**：[`TeamSidebar`](../../desktop/src/components/chat/TeamSidebar.tsx) 从 `parentId` 构建自上而下的组织树。团队和成员资料共用右侧滑出面板，不改变消息流高度。团队树用原生双轴滚动区，支持从空白处或卡片拖动平移，拖动结束不会误入资料；点击卡片看头像、名称、最初提示词、工具授权与写入边界，再切到成员聊天。`MemberPrompt` 优先读取 `Member.initialInstructions`，缺失时才经本机 `getMemberProfile` 按工作区、会话和成员查找首条 `minion.spawn`。[`member-profile.mjs`](../../desktop/bridge/member-profile.mjs) 区分原文、旧版预览、仅存当前值和未记录；LAN 不开放该 RPC，也不投影新增的完整初始指令。
 
-**上下文占用**：左侧成员列表使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
+**状态与用量**：成员角标仅 `running`、`retry` 为空心旋转高光环，减少动态效果时不旋转；完成、等待、排队等用实心点。底栏使用自绘 SVG：闪电表示 `getTeamThroughput` 的输出速率，入库图标旁显示累计缓存命中率，最近一次留在悬停提示中。
+
+**上下文占用**：顶部成员栏通过 `styles/crew.css` 和 `crewStyle` 偏好切换 `stack`（默认）、`inline`、`compact` 三种布局。头像圆环及悬停/聚焦详情使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
 **连接状态机与重连契约**：`lib/bridgeSession.ts` 通过显式 `BridgePhase`（`booting` / `ready` / `switching_workspace` / `reconnecting` / `error`）区分连接加载态与业务空配置态，未到 `ready` 时绝不触发“缺模型配置 / 0 条历史”的空态引导，避免冷启动闪屏。断连或切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后通过 `getRunSnapshot` + `subscribeRun(runId, lastSeq)` 恢复原会话并补齐增量事件，严格按 `activeRunId` 隔离后台会话帧（空画布绝不被后台 `state`/`events_batch` 强切焦点）。失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
 
@@ -93,8 +96,8 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `hooks/useClock.ts` 只在活动指示器挂载时订阅，后台页和减少动态效果时暂停周期刷新；主题样式也尊重减少动态效果，隐藏页暂停装饰动画。
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效，切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
-- `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
-- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 自动收成员；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
+- `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索，「聊天记录」将当前查询带入房间搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
+- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 会话栏改为浮层，成员栏保持横向滚动；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
 
 ### 产物与真实证据
 

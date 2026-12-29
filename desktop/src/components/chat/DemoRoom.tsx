@@ -1,5 +1,4 @@
 import React from 'react';
-import { Avatar } from '../Avatar';
 import { ChatBubble } from '../ChatBubble';
 import { makeIdentity } from '../../lib/mentions';
 import { CollapsibleTrace } from '../CollapsibleTrace';
@@ -69,7 +68,6 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
   const planText = DEMO_PLAN;
   const askText = DEMO_QUESTION;
   const navUpdate = DEMO_UPDATES[demoOpted]!;
-  const workers = [0, 1, 2, 3].filter((i) => isDemoWorking(demoStep, i));
   const demoDockTraces = getDemoLiveDockTraces(demoStep);
   const needle = searchQuery.trim().toLowerCase();
 
@@ -754,16 +752,8 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
     : [];
   return {
     name: demoMemberObj?.name ?? (inbox ? '我的消息' : '团队群聊'),
-    subtitle: demoMemberObj
-      ? `${demoMemberObj.model} · ${DEMO_STATES[demoMemberObj.id]?.[demoStep]}`
-      : inbox ? (pending ? `${pending} 等你回复` : '你与成员之间的消息')
-        : `${members.length} 名成员 · ${workers.length} 人工作中`,
-    avatar: demoMemberObj
-      ? <Avatar face={demoMemberObj.face} cls={demoMemberObj.cls} />
-      : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,
     pending,
-    answering,
     count: demoNodes.length,
     keys: demoNodes.map(n => n.key),
     renderPage: (start, end) => {

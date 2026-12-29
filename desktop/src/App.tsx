@@ -73,9 +73,9 @@ export function App() {
   // Live vs Demo mode: start Live inside Tauri, Demo in standalone browser preview
   const [mode, setMode] = useState<AppMode>(tauriAvailable ? 'live' : 'demo');
 
-  const { narrow, miniRail, railVisible, railOverlay, expandRail, panelOpen, setPanelOpen,
+  const { narrow, sessionsOverlay, closeSessionsOverlay, panelOpen, setPanelOpen,
     sessionsOpen, setSessionsOpen, drawerTab, setDrawerTab, palette, setPalette,
-    reading, toggleReading, exitReading, revealChat, rememberPaneTrigger, closePanes, toggleRail } = useWorkbenchLayout();
+    reading, toggleReading, exitReading, revealChat, rememberPaneTrigger, closePanes } = useWorkbenchLayout();
   const [onboarding, setOnboarding] = useState(() => {
     try { return localStorage.getItem(ONBOARDING_KEY) !== 'true'; } catch { return true; }
   });
@@ -83,7 +83,8 @@ export function App() {
     setOnboarding(false);
     try { localStorage.setItem(ONBOARDING_KEY, 'true'); } catch { /* storage unavailable */ }
   };
-  const [fileSearch, setFileSearch] = useState<{ path: string } | null>(null);
+  const [chatSearch, setChatSearch] = useState<{ query?: string } | null>(null);
+  const [roomActionsHost, setRoomActionsHost] = useState<HTMLDivElement | null>(null);
   const [room, setRoomState] = useState<string>('dm');
   const setRoom = useCallback((next: React.SetStateAction<string>) => {
     if (next === 'ledger') { setDrawerTab('trace'); setPanelOpen(true); return; }
@@ -95,12 +96,12 @@ export function App() {
   const setModal = useCallback((next: ModalKind) => {
     if (next === 'runs') { setSessionsOpen(true); return; }
     setModalState(next);
-  }, []);
+  }, [setSessionsOpen]);
   const [extensionsTab, setExtensionsTab] = useState<ExtensionsTab>('plugins');
   const openExtensions = useCallback((nextTab: ExtensionsTab = 'plugins') => {
     setExtensionsTab(nextTab);
     setModal('resources');
-  }, []);
+  }, [setModal]);
   const { toast, showToast } = useToast();
 
   const [taskError, setTaskError] = useState('');
@@ -237,7 +238,7 @@ export function App() {
       clearView();
       setSeenSeqByRoom({});
       setTaskError('');
-      setFileSearch(null);
+      setChatSearch(null);
       clearFiles();
       if (snap.workspaceKey) {
         setFocusedWorkspaceKey(snap.workspaceKey);
@@ -322,7 +323,7 @@ export function App() {
     setSeenSeqByRoom({});
     setReplayFloorSeq(-1);
     setTaskError('');
-    setFileSearch(null);
+    setChatSearch(null);
     clearFiles();
   }, [clearFiles, clearView, setFocusedSession]);
 
@@ -472,7 +473,7 @@ export function App() {
     return viewRef.current;
   }, [viewTick]);
 
-  const chatCovered = reading || (narrow && panelOpen);
+  const chatCovered = reading || sessionsOverlay || (narrow && panelOpen);
   const markRoomRead = useCallback((id: string, seq: number) => {
     if (chatCovered) return;
     setSeenSeqByRoom(prev => (prev[id] ?? -1) >= seq ? prev : { ...prev, [id]: seq });
@@ -544,9 +545,14 @@ export function App() {
     return items;
   }, [mode, demoStep, view, viewTick, preferences.wordStyle, preferences.language]);
 
-  function selectWorkbenchRoom(id: string) {
-    if (railOverlay) closePanes();
-    setRoom(id);
+  const focusCrew = useCallback(() => {
+    revealChat();
+    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('.crew-room[aria-current]')?.focus());
+  }, [revealChat]);
+
+  function searchChat(query?: string) {
+    revealChat();
+    setChatSearch({ query });
   }
 
   useKeyboardShortcuts((e) => {
@@ -555,10 +561,11 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const key = e.key.toLowerCase();
         if (key === 'k' || (key === 'f' && e.shiftKey)) {
-          setSessionsOpen(false);
+          closeSessionsOverlay();
           if (key === 'f') void refreshWorkspaceGroups();
           setPalette(key === 'k' ? 'commands' : 'sessions');
-        } else if (key === 'b') toggleRail();
+        } else if (key === 'f' && !reading) searchChat();
+        else if (key === 'b') handleToggleSessions();
         else if (key === 'j') togglePanel();
         else if (key === ',') setModal('budget');
         else if (key === 'l') {
@@ -570,8 +577,8 @@ export function App() {
         e.preventDefault();
         return;
       }
-      if (sessionsOpen) {
-        if (e.key === 'Escape') setSessionsOpen(false);
+      if (sessionsOverlay) {
+        if (e.key === 'Escape') closeSessionsOverlay();
         return;
       }
 
@@ -580,26 +587,26 @@ export function App() {
         const num = Number(e.key);
         if (num === 1) {
           e.preventDefault();
-          selectWorkbenchRoom('dm');
+          setRoom('dm');
           return;
         }
         if (num === 2) {
           if (mode === 'demo' ? demoStep >= 1 : viewRef.current.order.length > 1) {
             e.preventDefault();
-            selectWorkbenchRoom('team');
+            setRoom('team');
           }
           return;
         }
         if (num === 3) {
           e.preventDefault();
-          selectWorkbenchRoom('root');
+          setRoom('root');
           return;
         }
         const peerIdx = num - 4;
         if (mode === 'demo') {
           if (demoStep >= 1 && peerIdx >= 0 && peerIdx < 3) {
             e.preventDefault();
-            selectWorkbenchRoom(String(peerIdx + 1));
+            setRoom(String(peerIdx + 1));
           }
           return;
         }
@@ -608,7 +615,7 @@ export function App() {
         const targetId = peers[peerIdx];
         if (targetId) {
           e.preventDefault();
-          selectWorkbenchRoom(`member:${targetId}`);
+          setRoom(`member:${targetId}`);
         }
         return;
       }
@@ -624,7 +631,6 @@ export function App() {
           document.querySelector<HTMLButtonElement>('#work .reading-toggle')?.focus({ preventScroll: true });
           return;
         }
-        if (railOverlay) { closePanes(); return; }
         if (isInput) {
           target.blur();
           return;
@@ -660,8 +666,8 @@ export function App() {
 
   const handleToggleSessions = useCallback(() => {
     if (!sessionsOpen && tauriAvailable) void refreshWorkspaceGroups();
-    setSessionsOpen((prev) => !prev);
-  }, [sessionsOpen, tauriAvailable, refreshWorkspaceGroups]);
+    setSessionsOpen(!sessionsOpen);
+  }, [sessionsOpen, tauriAvailable, refreshWorkspaceGroups, setSessionsOpen]);
 
   const handleSwitchMode = useCallback((nextMode: AppMode) => {
     if (nextMode !== 'demo') setDemoPlaying(false);
@@ -705,7 +711,7 @@ export function App() {
     handleResumeRun,
     handlePickWorkspace,
     handleToggleSessions,
-    toggleRail,
+    focusCrew,
     handleSwitchMode,
     loadLiveFileDiff,
     autoPickLivePreviewFile,
@@ -759,32 +765,27 @@ export function App() {
     setPanelOpen(true);
   }
   const hasFiles = mode === 'demo' ? demoStep >= 2 : touchedFiles.length > 0;
-  const unreadTotal = Object.values(unreadByRoom).reduce((sum, n) => sum + n, 0);
-  const hasPendingAsk = mode === 'demo' ? demoStep === 3 : view.status === 'waiting' && Boolean(view.question);
 
   return (
     <WorkspaceSessionContext.Provider value={session}>
     <div
-      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${railVisible ? '' : 'slim'} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
+      data-crew={preferences.crewStyle}
+      className={`app-shell ${sessionsOpen ? 'with-sessions' : ''} ${panelOpen ? 'with-panel' : ''} ${tauriAvailable && !windowMaximized ? 'frameless-bordered' : ''}`}
       onPointerDownCapture={(event) => {
-        if (sessionsOpen && !(event.target as Element).closest('.session-rail, .session-toggle')) {
-          setSessionsOpen(false);
+        if (sessionsOverlay && !(event.target as Element).closest('.session-rail, .session-toggle, .pane-shade')) {
+          closeSessionsOverlay();
         }
       }}
     >
       <NavDock
         mode={mode}
         tauriAvailable={tauriAvailable}
-        railOpen={railVisible && !reading}
         sessionsOpen={sessionsOpen}
-        unreadTotal={unreadTotal}
-        hasPendingAsk={hasPendingAsk}
         preferencesOpen={modal === 'preferences'}
         appVersion={appVersion}
         hasUpdate={Boolean(updateInfo?.updateAvailable)}
         latestVersion={updateInfo?.latestVersion}
         aboutOpen={modal === 'about'}
-        onToggleRail={toggleRail}
         onToggleSessions={handleToggleSessions}
         onOpenModal={(k) => setModal(k)}
         onSwitchMode={handleSwitchMode}
@@ -806,12 +807,8 @@ export function App() {
         onTogglePanel={togglePanel}
         onCommands={() => setPalette('commands')}
         onPickWorkspace={() => void handlePickWorkspace()}
-        onNewSession={() => void handleNewSession()}
         onOpenLan={() => { setLanStatus(null); setLanDialogOpen(true); void runLanRpc('getLanStatus').catch(() => {}); }}
-        onJumpToAsker={() => {
-          setSessionsOpen(false);
-          selectWorkbenchRoom('dm');
-        }}
+        onJumpToAsker={() => setRoom('dm')}
         onMaximizedChange={setWindowMaximized}
       />
 
@@ -828,9 +825,10 @@ export function App() {
         {tauriAvailable && <button onClick={() => void handlePickWorkspace()}>选择工作区</button>}
         <button onClick={dismissOnboarding} aria-label="关闭首次使用引导">知道了</button>
       </div>}
-      <main className={`workspace-grid ${reading ? 'is-reading' : ''} ${miniRail && railVisible ? 'with-avatar-track' : ''}`}>
-        {(railOverlay || (narrow && panelOpen)) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
+      <main className={`workspace-grid ${reading ? 'is-reading' : ''}`}>
+        {(sessionsOverlay || (narrow && panelOpen)) && <button className="pane-shade" aria-label="收起面板" onClick={closePanes} />}
         <SessionRail
+          overlay={sessionsOverlay}
           mode={mode}
           view={view}
           activeWorkspace={workspacePath}
@@ -839,13 +837,13 @@ export function App() {
           runningRunIds={runningRunIds}
           runningSessionKeys={runningSessionKeys}
           tauriAvailable={tauriAvailable}
-          onClose={() => setSessionsOpen(false)}
+          onClose={closeSessionsOverlay}
           onNewSessionInWorkspace={(ws) => {
-            setSessionsOpen(false);
+            closeSessionsOverlay();
             void handleNewSessionInWorkspace(ws);
           }}
           onSelectSession={(ws, runIdOrDir, runId, sessionKey) => {
-            setSessionsOpen(false);
+            closeSessionsOverlay();
             void handleSelectSessionInWorkspace(ws, runIdOrDir, runId, sessionKey);
           }}
           onDeleteSession={(ws, runId, dir, sessionKey) => void handleDeleteSession(ws, runId, dir, sessionKey)}
@@ -854,104 +852,102 @@ export function App() {
           onAddWorkspace={() => void handlePickWorkspace()}
           onRemoveWorkspace={handleRemoveWorkspace}
           onRefreshGroups={() => void refreshWorkspaceGroups()}
+          onLoadMore={sessionMgr.loadMoreHistory}
         />
 
-        <LeftRail
-          compact={miniRail}
-          overlay={railOverlay}
-          onToggleOverlay={railOverlay ? closePanes : expandRail}
-          key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
-          demoFollowUps={demoFollowUps}
-          mode={mode}
-          view={view}
-          profiles={profiles}
-          room={room}
-          unreadByRoom={unreadByRoom}
-          roomDrafts={roomDrafts}
-          demoStep={demoStep}
-          demoAnswerText={demoAnswerText}
-          demoOpted={demoOpted}
-          active={active}
-          onSelectRoom={selectWorkbenchRoom}
-          onStopMinion={canControlMembers ? handleStopMinion : undefined}
-          onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
-        />
+        {sessionsOpen && !narrow && <PaneGrip side="rail" />}
+        <div className="chat-lane">
+          <LeftRail
+            actions={<div className="pane-head-actions" ref={setRoomActionsHost} />}
+            key={`${mode}:${activeSessionKey || activeWorkspaceKey || ''}:${activeRunId || view.runId || ''}`}
+            demoFollowUps={demoFollowUps}
+            mode={mode}
+            view={view}
+            profiles={profiles}
+            room={room}
+            unreadByRoom={unreadByRoom}
+            roomDrafts={roomDrafts}
+            demoStep={demoStep}
+            demoAnswerText={demoAnswerText}
+            demoOpted={demoOpted}
+            onSelectRoom={setRoom}
+            onStopMinion={canControlMembers ? handleStopMinion : undefined}
+            onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
+          />
 
-        {railVisible && !narrow && <PaneGrip side="rail" />}
-        <ScopedErrorBoundary scope="对话面板">
-        <ChatPane
-          roomDrafts={roomDrafts}
-          mode={mode}
-          view={view}
-          revision={viewTick}
-          room={room}
-          seenSeq={Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1)}
-          onRead={markRoomRead}
-          touchedFiles={touchedFiles}
-          disconnected={disconnected}
-          bridgePhase={bridgePhase}
-          bridgeError={bridgeError}
-          switchingSession={switchingSession}
-          autoFollowDmTarget={preferences.autoFollowDmTarget}
-          resetDirectedTargetAfterSend={preferences.resetDirectedTargetAfterSend}
-          fileSearch={fileSearch}
-          onFileSearchHandled={() => setFileSearch(null)}
-          workspacePath={workspacePath}
-          activeSessionKey={activeSessionKey}
-          activeWorkspaceKey={activeWorkspaceKey}
-          onErrorToast={(msg) => showToast(msg, true)}
-          profiles={profiles}
-          recentRuns={recentRuns}
-          limits={limits}
-          resources={resources}
-          pluginCommands={pluginCommands}
-          tauriAvailable={tauriAvailable}
-          demoStep={demoStep}
-          demoOption={demoOption}
-          demoOpted={demoOpted}
-          demoDraft={demoDraft}
-          demoAnswerText={demoAnswerText}
-          demoFollowUps={demoFollowUps}
-          onSelectRoom={setRoom}
-          onOpenLiveFile={handleOpenLiveFile}
-          onOpenDemoFile={handleOpenDemoFile}
-          onOpenPreview={() => {
-            if (!panelOpen) rememberPaneTrigger();
-            setDrawerTab('preview');
-            setPanelOpen(true);
-            setDemoMenu(demoStep === 3 && Boolean(demoOption));
-            setDemoOld(false);
-            setDemoWide(false);
-          }}
-          onSelectDemoOption={(idx) => {
-            selectDemoOption(idx, () => {
-              if (panelOpen) setDrawerTab('preview');
-            });
-          }}
-          onChangeDemoDraft={setDemoDraft}
-          onSubmitDemoAnswer={submitDemoAnswer}
-          onSubmitDemoFollowUp={submitDemoFollowUp}
-          onSubmitLiveInput={handleSubmitLiveInput}
-          onRunSlashCommand={handleRunSlashCommand}
-          onReplyLiveQuestion={handleReplyLiveQuestion}
-          onStopLiveRun={handleStopLiveRun}
-          onStopMinion={canControlMembers ? handleStopMinion : undefined}
-          onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
-          onCompactMinion={canControlMembers ? handleCompactMinion : undefined}
-          onResumeRun={handleResumeRun}
-          onOpenModal={(k) => setModal(k)}
-          onSwitchMode={handleSwitchMode}
-        />
-        </ScopedErrorBoundary>
+          <ScopedErrorBoundary scope="对话面板">
+          <ChatPane
+            actionsHost={roomActionsHost}
+            roomDrafts={roomDrafts}
+            mode={mode}
+            view={view}
+            revision={viewTick}
+            room={room}
+            seenSeq={Math.max(replayFloorSeq, seenSeqByRoom[room] ?? -1)}
+            onRead={markRoomRead}
+            touchedFiles={touchedFiles}
+            disconnected={disconnected}
+            bridgePhase={bridgePhase}
+            bridgeError={bridgeError}
+            switchingSession={switchingSession}
+            autoFollowDmTarget={preferences.autoFollowDmTarget}
+            resetDirectedTargetAfterSend={preferences.resetDirectedTargetAfterSend}
+            chatSearch={chatSearch}
+            onChatSearchHandled={() => setChatSearch(null)}
+            workspacePath={workspacePath}
+            activeSessionKey={activeSessionKey}
+            activeWorkspaceKey={activeWorkspaceKey}
+            onErrorToast={(msg) => showToast(msg, true)}
+            profiles={profiles}
+            recentRuns={recentRuns}
+            limits={limits}
+            resources={resources}
+            pluginCommands={pluginCommands}
+            tauriAvailable={tauriAvailable}
+            demoStep={demoStep}
+            demoOption={demoOption}
+            demoOpted={demoOpted}
+            demoDraft={demoDraft}
+            demoAnswerText={demoAnswerText}
+            demoFollowUps={demoFollowUps}
+            onSelectRoom={setRoom}
+            onOpenLiveFile={handleOpenLiveFile}
+            onOpenDemoFile={handleOpenDemoFile}
+            onOpenPreview={() => {
+              if (!panelOpen) rememberPaneTrigger();
+              setDrawerTab('preview');
+              setPanelOpen(true);
+              setDemoMenu(demoStep === 3 && Boolean(demoOption));
+              setDemoOld(false);
+              setDemoWide(false);
+            }}
+            onSelectDemoOption={(idx) => {
+              selectDemoOption(idx, () => {
+                if (panelOpen) setDrawerTab('preview');
+              });
+            }}
+            onChangeDemoDraft={setDemoDraft}
+            onSubmitDemoAnswer={submitDemoAnswer}
+            onSubmitDemoFollowUp={submitDemoFollowUp}
+            onSubmitLiveInput={handleSubmitLiveInput}
+            onRunSlashCommand={handleRunSlashCommand}
+            onReplyLiveQuestion={handleReplyLiveQuestion}
+            onStopLiveRun={handleStopLiveRun}
+            onRetryMinion={canControlMembers ? handleRetryMinion : undefined}
+            onOpenModal={(k) => setModal(k)}
+            onSwitchMode={handleSwitchMode}
+          />
+          </ScopedErrorBoundary>
+        </div>
 
         {panelOpen && <ScopedErrorBoundary scope="工作区抽屉"><WorkDrawer
           key={workspacePath}
           reading={reading}
           onToggleReading={toggleReading}
-          onFindMessages={path => { selectWorkbenchRoom('team'); setFileSearch({ path }); }}
+          onFindMessages={path => { setRoom('team'); setChatSearch({ query: path }); }}
           onSelectMemberRoom={memberId => {
             const rId = rootId(view);
-            selectWorkbenchRoom(memberToRoomId(memberId, rId) ?? 'dm');
+            setRoom(memberToRoomId(memberId, rId) ?? 'dm');
           }}
           mode={mode}
           view={view}
@@ -1030,19 +1026,8 @@ export function App() {
         demoPlaying={demoPlaying}
         onSelectDemoStep={(s) => goDemoStep(s)}
         onToggleDemoPlay={toggleDemoPlay}
-        onOpenModal={(k) => {
-          if (k === 'runs' && tauriAvailable) {
-            void transport
-              .listRecentRuns({ workspaceKey: activeWorkspaceKeyRef.current || undefined })
-              .then((r) => setRecentRuns(r))
-              .catch(() => {});
-          }
-          if (k === 'resources') {
-            openExtensions('plugins');
-            return;
-          }
-          setModal(k);
-        }}
+        onOpenLedger={() => { rememberPaneTrigger(); setRoom('ledger'); }}
+        onOpenModal={setModal}
         onSwitchMode={handleSwitchMode}
       />
 
@@ -1138,8 +1123,9 @@ export function App() {
         members={paletteMembers}
         files={touchedFiles}
         onClose={() => setPalette(null)}
+        onSearchChat={searchChat}
         onCommand={handleRunSlashCommand}
-        onSelectRoom={selectWorkbenchRoom}
+        onSelectRoom={setRoom}
         onSelectFile={(filePath) => handleOpenLiveFile(filePath)}
         onSelect={(ws, id, sessionKey) => { handleSwitchMode('live'); void handleSelectSessionInWorkspace(ws, id, id, sessionKey); }} />}
       {toast && <div role="status" className={`toast ${toast.err ? 'err' : ''}`}>{toast.text}</div>}

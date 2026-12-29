@@ -113,7 +113,7 @@ export function fmtRunCost(view: RunView): string {
   return fmtCost(view.cost, isRunCostKnown(view));
 }
 
-export function fmtCacheHit(view: RunView): string {
+export function cacheHitPercentages(view: RunView): { overall: number; latest?: number } | undefined {
   let totalIn = 0;
   let totalCached = 0;
   let anyReported = false;
@@ -122,13 +122,19 @@ export function fmtCacheHit(view: RunView): string {
     totalCached += m.usage.cached;
     if (m.usage.cacheReported) anyReported = true;
   }
-  if (!anyReported || totalIn <= 0) return '-';
+  if (!anyReported || totalIn <= 0) return undefined;
   const overall = Math.round((Math.min(totalCached, totalIn) / totalIn) * 100);
   if (view.lastCacheHit && view.lastCacheHit.input > 0) {
     const latest = Math.round((Math.min(view.lastCacheHit.cached, view.lastCacheHit.input) / view.lastCacheHit.input) * 100);
-    return `${latest}% / ${overall}%`;
+    return { latest, overall };
   }
-  return `${overall}%`;
+  return { overall };
+}
+
+export function fmtCacheHit(view: RunView): string {
+  const hit = cacheHitPercentages(view);
+  if (!hit) return '-';
+  return hit.latest === undefined ? `${hit.overall}%` : `${hit.latest}% / ${hit.overall}%`;
 }
 
 export function actorLabel(view: RunView, id: string | undefined): string {

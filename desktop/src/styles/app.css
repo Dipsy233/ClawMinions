@@ -47,8 +47,7 @@
   --text-md: calc(var(--ui-font-size) + 1px);
   --text-lg: calc(var(--ui-font-size) + 3px);
   --dock: 60px;
-  --rail: 282px;
-  --chat-head: 64px;
+  --ui-radius: 8px;
 }
 
 /* Accent families mirror the TUI theme names. Status colors only shift where they would collide. */
@@ -168,7 +167,7 @@ code {
   font-size: 11px;
   color: var(--mute);
   border: 1px solid var(--line2);
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   padding: 0 5px;
 }
 /* Frameless titlebar */
@@ -208,7 +207,7 @@ header.top-bar {
   letter-spacing: .06em;
   font-weight: 700;
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   line-height: 1.45;
 }
 
@@ -231,7 +230,7 @@ header.top-bar {
   max-width: max(100px, 44%);
   flex-shrink: 0;
   padding: 4px 7px;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
 }
 
 .crumb .proj-btn[data-tauri-drag-region] > * {
@@ -261,11 +260,17 @@ header.top-bar {
   font-weight: 550;
   color: var(--mute);
   padding: 3px 10px;
-  border-radius: 999px;
+  border-radius: var(--ui-radius);
   border: 1px solid var(--line2);
   background: var(--bar);
   flex: none;
   max-width: 20vw;
+}
+
+.stat-pill > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .stat-pill:not(.ask)::before {
@@ -360,7 +365,7 @@ header.top-bar {
   gap: 6px;
   height: 28px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   font-size: 12.5px;
   color: var(--mute);
   border: 1px solid transparent;
@@ -389,7 +394,7 @@ header.top-bar {
 }
 
 /* Keep the work drawer and its grip aligned when resizing or toggling the rail. */
-.app-shell.slim .workspace-grid { --rail-width: 0px; }
+.app-shell:not(.with-sessions) .workspace-grid { --rail-width: 0px; }
 
 main.workspace-grid {
   grid-column: 2;
@@ -404,31 +409,23 @@ main.workspace-grid {
 }
 
 aside.session-rail {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: max(282px, var(--rail));
-  z-index: 36;
+  display: flex;
+  flex: none;
+  width: var(--rail);
+  min-height: 0;
+  flex-direction: column;
   background: var(--bar);
   border-right: 1px solid var(--line2);
-  box-shadow: 14px 0 42px #00000099;
+  user-select: none;
+}
+
+.app-shell:not(.with-sessions) aside.session-rail { display: none; }
+
+.chat-lane {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  min-height: 0;
-  user-select: none;
-  transform: translateX(0);
-  opacity: 1;
-  visibility: visible;
-}
-
-.app-shell:not(.with-sessions) aside.session-rail {
-  transform: translateX(-16px);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-}
-
-.app-shell.slim aside.left-rail {
-  display: none;
 }
 
 .app-shell:not(.with-panel) #work,
@@ -451,7 +448,7 @@ aside.session-rail {
   padding: 13px 15px;
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .kpi-tag {
@@ -483,7 +480,7 @@ aside.session-rail {
   padding: 14px 15px;
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .lane-row {
@@ -591,7 +588,7 @@ aside.session-rail {
 .pill-btn {
   font-size: 12px;
   padding: 3px 9px;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   color: var(--mute);
   border: 1px solid transparent;
   display: inline-flex;
@@ -619,7 +616,7 @@ aside.session-rail {
   color: var(--fg);
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   padding: 3px 8px;
 }
 
@@ -677,7 +674,7 @@ aside.session-rail {
   background: var(--paper);
   border: 1px solid var(--line);
   padding: 12px 0;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   margin: 12px 0 16px;
 }
 
@@ -815,7 +812,7 @@ body.resizing {
   height: 30px;
   display: grid;
   place-items: center;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   flex-shrink: 0;
 }
 
@@ -960,10 +957,21 @@ footer.foot-bar {
   gap: 3px;
 }
 
+/* Extra controls scroll independently; usage and the ledger stay in view. */
+.foot-bar :is(.ctl-steps, .ft-plugin-slots) {
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.foot-bar :is(.ctl-steps, .ft-plugin-slots) button:focus-visible {
+  outline-offset: -2px;
+}
+
 .step-pill,
 .play-btn {
   padding: 2px 8px;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   color: var(--mute);
   border: 1px solid transparent;
   display: inline-flex;
@@ -990,7 +998,7 @@ footer.foot-bar {
   padding-inline: 10px;
   color: var(--fg);
   border: 1px solid var(--line2);
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   font-size: 13px;
 }
 
@@ -1005,34 +1013,40 @@ footer.foot-bar {
 }
 
 .ft-model {
-  min-width: 0;
+  flex: none;
   max-width: 24vw;
 }
 
 .ft-right {
+  flex: none;
   margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 12px;
   font: 11.5px var(--mono);
   font-variant-numeric: tabular-nums;
-  color: var(--dim);
-  padding-right: 4px;
 }
 
-.ft-rate {
-  color: var(--dim);
-  font-weight: 550;
+.ft-rate, .ft-cache,
+.ft-elapsed,
+.foot-bar .ledger-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
-.ft-rate.on {
+.foot-bar .ledger-link {
+  padding: 0 6px;
+  min-height: 24px;
+  border-radius: var(--ui-radius);
+  color: var(--fg);
+}
+
+.foot-bar .ledger-link:is(:hover, :focus-visible) {
+  background: var(--elev);
   color: var(--accent);
-  font-weight: 650;
 }
 
-.ft-sep {
-  color: var(--ghost);
-}
 /* ------------------------------------------------ Lightweight Overlay Sheet / Popover */
 .modal-backdrop {
   position: fixed;
@@ -1050,7 +1064,7 @@ footer.foot-bar {
   max-height: min(76vh, 620px);
   background: var(--paper);
   border: 1px solid var(--line2);
-  border-radius: 16px;
+  border-radius: var(--ui-radius);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1087,7 +1101,7 @@ footer.foot-bar {
   padding: 10px 12px;
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   width: 100%;
   text-align: left;
   transition: border-color 0.12s, background-color 0.12s;
@@ -1112,7 +1126,7 @@ footer.foot-bar {
   appearance: none;
   width: 36px;
   height: 20px;
-  border-radius: 12px;
+  border-radius: var(--ui-radius);
   background: var(--ghost);
   cursor: pointer;
   flex: none;
@@ -1164,7 +1178,7 @@ footer.foot-bar {
   border: 1px solid var(--accent-line);
   color: var(--fg);
   padding: 8px 14px;
-  border-radius: 9px;
+  border-radius: var(--ui-radius);
   font-size: 12.5px;
   box-shadow: 0 12px 32px #000b;
   max-width: 420px;
@@ -1284,7 +1298,7 @@ footer.foot-bar {
 .scope-switch {
   display: inline-flex;
   padding: 2px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--paper);
   border: 1px solid var(--line2);
 }
@@ -1292,7 +1306,7 @@ footer.foot-bar {
 .scope-btn {
   font-size: 12px;
   padding: 3px 9px;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   color: var(--mute);
 }
 
@@ -1304,7 +1318,7 @@ footer.foot-bar {
 
 .form-err {
   padding: 9px 12px;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: #241414;
   border: 1px solid #592826;
   color: #ffc5be;
@@ -1319,7 +1333,7 @@ footer.foot-bar {
   padding: 13px 14px;
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .fsec-head {
@@ -1378,7 +1392,7 @@ footer.foot-bar {
   width: 100%;
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   padding: 6px 10px;
   font-size: 13px;
   line-height: 1.45;
@@ -1419,7 +1433,7 @@ footer.foot-bar {
 .mini-tab {
   font-size: 11.5px;
   padding: 1px 7px;
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   color: var(--dim);
 }
 
@@ -1468,7 +1482,7 @@ footer.foot-bar {
   display: grid;
   place-items: center;
   color: var(--mute);
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
 }
 
 .key-icon:hover {
@@ -1500,7 +1514,7 @@ footer.foot-bar {
   gap: 5px;
   font-size: 12px;
   padding: 2px 8px;
-  border-radius: 5px;
+  border-radius: var(--ui-radius);
   color: var(--dim);
   border: 1px solid transparent;
 }
@@ -1571,7 +1585,7 @@ footer.foot-bar {
   width: 100%;
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   display: flex;
   align-items: center;
   transition: border-color 0.12s;
@@ -1645,7 +1659,7 @@ footer.foot-bar {
   z-index: 80;
   background: var(--elev);
   border: 1px solid var(--line2);
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   box-shadow: 0 14px 36px #000b;
   max-height: 240px;
   overflow-y: auto;
@@ -1658,7 +1672,7 @@ footer.foot-bar {
 .dd-item {
   width: 100%;
   padding: 6px 9px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   display: flex;
   align-items: center;
   gap: 8px;
@@ -1704,7 +1718,7 @@ footer.foot-bar {
   color: var(--mute);
   background: var(--paper);
   border: 1px solid var(--line2);
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   padding: 0 5px;
   flex-shrink: 0;
 }
@@ -1733,7 +1747,7 @@ footer.foot-bar {
   padding: 0 10px;
   background: var(--paper);
   border: 1px solid var(--line2);
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
 }
 
 .picker-search:focus-within {
@@ -1958,7 +1972,7 @@ footer.foot-bar {
   max-width: 100%;
   margin: 3px 0;
   border: 1px solid var(--line2);
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: color-mix(in srgb, var(--bg) 42%, var(--paper));
 }
 
@@ -2026,7 +2040,7 @@ footer.foot-bar {
   font-size: calc(var(--code-font-size) - 0.5px);
   background: var(--paper);
   border: 1px solid var(--line2);
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   padding: 0 5px;
   color: var(--y2);
 }
@@ -2036,7 +2050,7 @@ footer.foot-bar {
   padding: 10px 12px;
   background: var(--bg);
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   overflow-x: auto;
   font: var(--code-font-size)/1.65 var(--mono);
   color: var(--fg);
@@ -2059,12 +2073,10 @@ footer.foot-bar {
 }
 
 @media (max-width: 1120px) {
-  :root { --rail: 254px; }
   .hd-actions .icon-btn:not(:last-child) span { display: none; }
 }
 
 @media (max-width: 1024px), (max-height: 660px) {
-  :root { --chat-head: 54px; }
   .app-shell { grid-template-rows: 40px minmax(0, 1fr) 30px; }
   header.top-bar { gap: 6px; }
   .win-btn { width: 38px; }
@@ -2075,12 +2087,19 @@ footer.foot-bar {
   .win-btn { width: 34px; }
   .top-bar .icon-btn { padding: 0 7px; }
   .ft-model { max-width: 18vw; }
+  .demo-back span { display: none; }
 }
 
 @media (max-width: 760px) {
   .brand { width: auto; }
-  .brand b, .ft-right { display: none; }
-  footer.foot-bar { overflow-x: auto; }
+  .brand b, .demo-play span { display: none; }
+  footer.foot-bar { padding-inline: 4px; }
+  .ft-right { gap: 6px; }
+}
+
+@media (max-width: 560px) {
+  .ft-model span, .ft-model .ico-xs { display: none; }
+  .ft-right { gap: 4px; font-size: 11px; }
 }
 
 /* Version info & update modal */
@@ -2093,7 +2112,7 @@ footer.foot-bar {
   align-items: center;
   gap: 14px;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
   background: var(--bg2);
   border: 1px solid var(--line);
 }
@@ -2101,7 +2120,7 @@ footer.foot-bar {
 .about-brand-icon {
   width: 44px;
   height: 44px;
-  border-radius: 11px;
+  border-radius: var(--ui-radius);
   background: var(--accent-soft);
   border: 1px solid var(--accent-line);
   color: var(--accent);
@@ -2161,7 +2180,7 @@ footer.foot-bar {
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: var(--elev);
   border: 1px solid var(--line);
   font-size: 12.5px;
@@ -2200,7 +2219,7 @@ footer.foot-bar {
   max-height: 160px;
   overflow-y: auto;
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   background: var(--bg2);
   border: 1px solid var(--line);
   font-size: 12px;
@@ -2221,7 +2240,7 @@ footer.foot-bar {
   justify-content: space-between;
   gap: 10px;
   padding: 7px 10px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--elev);
   border: 1px solid var(--line);
 }
@@ -2284,7 +2303,7 @@ footer.foot-bar {
   gap: 7px;
   padding: 5px 9px;
   border: 1px solid var(--line2);
-  border-radius: 999px;
+  border-radius: var(--ui-radius);
   color: var(--mute);
   font-size: 12px;
   white-space: nowrap;
@@ -2347,7 +2366,7 @@ footer.foot-bar {
 .lan-devices-section {
   background: var(--paper);
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
 }
 
 .lan-intro-card {
@@ -2441,7 +2460,7 @@ footer.foot-bar {
   gap: 7px;
   min-height: 42px;
   border: 1px dashed var(--line2);
-  border-radius: 9px;
+  border-radius: var(--ui-radius);
   color: var(--accent);
   font-size: 12px;
 }
@@ -2474,7 +2493,7 @@ footer.foot-bar {
   gap: 8px;
   min-width: 0;
   padding: 6px 8px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   background: var(--elev);
 }
 
@@ -2525,7 +2544,7 @@ footer.foot-bar {
 .lan-section-title > span {
   min-width: 22px;
   padding: 1px 7px;
-  border-radius: 999px;
+  border-radius: var(--ui-radius);
   background: var(--accent-soft);
   color: var(--accent);
   font: 11px var(--mono);
@@ -2555,7 +2574,7 @@ footer.foot-bar {
   display: inline-grid;
   place-items: center;
   padding: 10px;
-  border-radius: 11px;
+  border-radius: var(--ui-radius);
   background: #ffffff;
   color: #09090b;
   border: 1px solid color-mix(in srgb, var(--line2) 70%, #d4d4d8);
@@ -2615,7 +2634,7 @@ footer.foot-bar {
   flex-direction: column;
   gap: 12px;
   padding: 20px 22px;
-  border-radius: 13px;
+  border-radius: var(--ui-radius);
   background: var(--elev);
   border: 1px solid color-mix(in srgb, var(--r) 42%, var(--line2));
   box-shadow: 0 22px 54px rgba(0, 0, 0, 0.45);
@@ -2649,7 +2668,7 @@ footer.foot-bar {
   padding: 10px 12px;
   max-height: 180px;
   overflow: auto;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: var(--bg);
   border: 1px solid var(--line);
   color: var(--r);
@@ -2669,7 +2688,7 @@ footer.foot-bar {
 .scoped-err-card {
   margin: 12px;
   padding: 12px 14px;
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
   background: color-mix(in srgb, var(--r) 7%, var(--paper));
   border: 1px solid color-mix(in srgb, var(--r) 38%, var(--line2));
   display: flex;
@@ -2699,7 +2718,7 @@ footer.foot-bar {
 /* Clickable member swimlanes in LedgerView */
 .lane-row.is-clickable {
   cursor: pointer;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   padding-inline: 6px;
   margin-inline: -6px;
 }

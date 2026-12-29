@@ -1,21 +1,21 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from '../Icons';
 import type { MessageFilter } from '../../lib/chatModel';
 import type { Conversation } from './types';
 import { TeamSidebar } from './TeamSidebar';
+import { RecipientActivity } from '../ChatBubble';
 
 export interface RoomShellProps {
   data: Conversation;
   inbox: boolean;
   group: boolean;
-  status: string;
-  hasActivity: boolean;
+  actionsHost: HTMLDivElement | null;
   disconnected: boolean;
   searchOpen: boolean;
   searchQuery: string;
   onSearchQuery: (value: string) => void;
   onCloseSearch: () => void;
-  onOpenSearch: () => void;
   searchInputRef: React.RefObject<HTMLInputElement | null>;
   tracesEnabled: boolean;
   onToggleTraces: () => void;
@@ -48,15 +48,17 @@ export interface RoomShellProps {
 
 export function RoomShell(props: RoomShellProps) {
   const {
-    data, inbox, group, status, hasActivity, disconnected,
-    searchOpen, searchQuery, onSearchQuery, onCloseSearch, onOpenSearch, searchInputRef,
+    data, inbox, group, actionsHost, disconnected,
+    searchOpen, searchQuery, onSearchQuery, onCloseSearch, searchInputRef,
     tracesEnabled, onToggleTraces, systemEnabled, onToggleSystem, activeRoom,
     typeFilter, onTypeFilter, teamMemberFilter, onTeamMemberFilter,
     pairFilter, pairFilterLabel, onClearPairFilter,
     onSelectRoom, feedRef, onScroll, scrollToBottom, away, unread,
     start, end, onLoadOlder, onLoadNewer, match, onNavigate, onJumpToEntry, onReturnFromJump, canReturnFromJump,
   } = props;
-  const { members, milestones, name, pending, answering } = data;
+  const { members, milestones, name, pending } = data;
+  const recipientActivity = React.useMemo(() => new Map(members.map(m => [m.id, m.activity])), [members]);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const filtered = members.find((m) => m.id === teamMemberFilter);
   const content = useRef<HTMLDivElement>(null);
   const searching = Boolean(searchQuery.trim());
@@ -142,15 +144,6 @@ export function RoomShell(props: RoomShellProps) {
     else onJumpToEntry(attentionKey);
   }
 
-  const focusTitle = data.statusBadge ?? (
-    data.statusTone === 'working' ? '工作中'
-      : data.statusTone === 'waiting' ? '需你参与'
-        : data.statusTone === 'peer-wait' ? '协同等待'
-          : data.statusTone === 'done' ? '已完成'
-            : data.statusTone === 'stopped' ? '已停止'
-              : '待命'
-  );
-
   const visibleKeysSet = new Set(data.keys.slice(start, end));
   const showTurnNavigator = Boolean(
     !searching &&
@@ -161,53 +154,27 @@ export function RoomShell(props: RoomShellProps) {
 
   return (
     <section id="chat" aria-label={name}>
-      <div className="pane-head">
-        {!inbox && <button className="back-btn" title="返回我的消息" onClick={() => onSelectRoom('dm')}><Icon name="back" /></button>}
-        {data.avatar}
-        <div className="chat-title">
-          <strong className="name" title={name}>{name}</strong>
-          {hasActivity ? (
-            <button type="button" className="team-activity-bar" title={`${status}，点击查看`} onClick={() => onSelectRoom(members.length > 1 ? 'team' : 'root')}>
-              <span className="team-chip-dot working" /><span className="meta">{status}</span><Icon name="right" className="ico-xs" />
-            </button>
-          ) : (
-            <span className="meta" title={status}>{status}</span>
-          )}
-        </div>
-        <div className="pane-head-actions">
-          {data.headerActions}
-          {members.length > 0 && (
-            <TeamSidebar members={members} activeRoom={activeRoom} disconnected={disconnected} onSelectRoom={onSelectRoom} />
-          )}
-          {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} title="显示或隐藏思考、工具调用与个人房私有草稿" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /><span>过程</span></button>}
-          <button type="button" className={`pane-tool-btn ${!systemEnabled ? 'on' : ''}`} title={systemEnabled ? '屏蔽错误与警告' : '显示错误与警告'} aria-pressed={!systemEnabled} onClick={onToggleSystem}><Icon name={systemEnabled ? 'volume' : 'volumeOff'} /><span>{systemEnabled ? '警告' : '已屏蔽'}</span></button>
-          <button type="button" className={`pane-tool-btn ${searchOpen ? 'on' : ''}`} title="搜索聊天记录 (Ctrl+F)" aria-expanded={searchOpen} onClick={() => (searchOpen ? onCloseSearch() : onOpenSearch())}><Icon name="search" /></button>
-        </div>
-      </div>
+      {actionsHost && createPortal(<>
+        {members.length > 0 && (
+          <TeamSidebar members={members} activeRoom={activeRoom} disconnected={disconnected} onSelectRoom={onSelectRoom} />
+        )}
+        {group && members.length > 0 && (
+          <button type="button" className={`pane-tool-btn ${filtersOpen || filtered || pairFilter ? 'on' : ''}`}
+            aria-label="按成员筛选消息" title="按成员筛选消息" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(v => !v)}>
+            <Icon name="sliders" />
+          </button>
+        )}
+        {!inbox && <button type="button" className={`pane-tool-btn ${tracesEnabled ? 'on' : ''}`} aria-label="过程" title="显示或隐藏思考、工具调用与个人房私有草稿" aria-pressed={tracesEnabled} onClick={onToggleTraces}><Icon name="terminal" /></button>}
+        <button type="button" className={`pane-tool-btn ${!systemEnabled ? 'on' : ''}`} aria-label={systemEnabled ? '警告' : '已屏蔽'} title={systemEnabled ? '屏蔽错误与警告' : '显示错误与警告'} aria-pressed={!systemEnabled} onClick={onToggleSystem}><Icon name={systemEnabled ? 'alert' : 'alertOff'} /></button>
+      </>, actionsHost)}
 
-      {data.statusDetail && (
-        <div className={`focus-strip ${data.statusTone ?? 'idle'}`} role="status">
-          <span className="focus-dot" aria-hidden="true" />
-          <strong className="focus-badge">{focusTitle}</strong>
-          <span className="focus-detail" title={data.statusDetail}>{data.statusDetail}</span>
-          {(data.touchedFileCount ?? 0) > 0 && data.onOpenFirstFile && (
-            <button type="button" className="focus-file-chip" onClick={data.onOpenFirstFile} title="查看工作区文件差异">
-              <Icon name="file" className="ico-xs" />
-              <span>{data.touchedFileCount} 个变更文件</span>
-            </button>
-          )}
-          {data.statusAction}
-          {data.statusTone === 'peer-wait' && !group && <button type="button" className="focus-action" onClick={() => onSelectRoom('team')}>查看群聊</button>}
-          {data.statusTone === 'done' && !inbox && <button type="button" className="focus-action" onClick={() => onSelectRoom('dm')}>查看收件箱</button>}
-        </div>
-      )}
-
-      {group && members.length > 0 && (
+      {group && filtersOpen && members.length > 0 && (
         <div className="team-members-strip" aria-label="按成员筛选消息">
           <button
             className={`team-chip ${!filtered && !pairFilter ? 'on' : ''}`}
             aria-pressed={!filtered && !pairFilter}
             onClick={() => {
+              setFiltersOpen(false);
               onTeamMemberFilter('');
               onClearPairFilter?.();
             }}
@@ -220,7 +187,7 @@ export function RoomShell(props: RoomShellProps) {
               aria-pressed={filtered === m}
               className={`team-chip ${filtered === m ? 'on' : ''} ${m.retired ? 'gone' : ''}`}
               title={`筛选 ${m.name} 的消息${disconnected ? '' : ` · ${m.activity}`}`}
-              onClick={() => onTeamMemberFilter(filtered === m ? '' : m.id)}
+              onClick={() => { setFiltersOpen(false); onTeamMemberFilter(filtered === m ? '' : m.id); }}
             >
               <span className={`team-chip-dot ${!disconnected && m.working ? 'working' : ''}`} />{m.name}
             </button>
@@ -257,7 +224,7 @@ export function RoomShell(props: RoomShellProps) {
             <option value="trace">执行过程</option>
             <option value="system">系统与错误</option>
           </select>
-          {members.length > 1 && !group && (
+          {members.length > 1 && (
             <select aria-label="按成员筛选" value={teamMemberFilter} onChange={(e) => onTeamMemberFilter(e.target.value)}>
               <option value="">全部成员</option>
               {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
@@ -294,12 +261,6 @@ export function RoomShell(props: RoomShellProps) {
         </div>
       )}
 
-      {pending && !answering && !data.statusDetail && (
-        <button type="button" className="ask-banner" onClick={() => onSelectRoom('dm')}>
-          <Icon name="reply" /><span>{pending} 等你回复</span><Icon name="right" className="ico-xs" />
-        </button>
-      )}
-
       <div className="feed-wrap">
         <div className="scroll" id="feed" ref={feedRef} onScroll={onScroll}>
           <div className="feed-col" ref={content}>
@@ -308,8 +269,10 @@ export function RoomShell(props: RoomShellProps) {
                 ↑ 加载更早的 {Math.min(60, start)} 条消息
               </button>
             )}
-            {data.content}
-            {data.renderPage?.(start, end)}
+            <RecipientActivity.Provider value={recipientActivity}>
+              {data.content}
+              {data.renderPage?.(start, end)}
+            </RecipientActivity.Provider>
             {!searching && end < data.count && <button className="load-history" onClick={onLoadNewer}>加载较新的消息 ↓</button>}
             {end >= data.count && data.feedback}
             {!data.count && !data.content && !data.feedback && (

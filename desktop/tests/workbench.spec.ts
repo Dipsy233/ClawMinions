@@ -8,7 +8,7 @@ test('onboarding dismiss persists and command palette restores focus', async ({ 
   await page.getByRole('button', { name: '关闭首次使用引导', exact: true }).click();
   await page.reload();
   await expect(page.locator('.onboarding-bar')).toHaveCount(0);
-  const trigger = page.getByTitle('命令面板 (Ctrl+K)');
+  const trigger = page.getByRole('banner').getByRole('button', { name: '搜索与命令面板' });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: '命令面板', exact: true });
   await expect(dialog).toBeVisible();
@@ -20,9 +20,32 @@ test('onboarding dismiss persists and command palette restores focus', async ({ 
   expect(errors).toEqual([]);
 });
 
+test('member feedback keeps hit targets stable and respects reduced motion', async ({ page }) => {
+  await page.goto('/');
+  const team = page.locator('[data-room="team"]');
+  const avatar = team.locator('.avw');
+  const tip = team.getByRole('tooltip');
+  const before = await team.boundingBox();
+  await team.hover();
+  await expect(tip).toHaveCSS('animation-name', 'popDown');
+  await page.mouse.down();
+  await expect(avatar).not.toHaveCSS('transform', 'none');
+  expect(await team.boundingBox()).toEqual(before);
+  await page.mouse.up();
+  await expect(team).toHaveAttribute('aria-current', 'page');
+  await expect(tip).toBeHidden();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const inbox = page.locator('[data-room="dm"]');
+  await inbox.hover();
+  await expect(inbox.getByRole('tooltip')).toHaveCSS('animation-name', 'none');
+  await expect(inbox.locator('.avw')).toHaveCSS('transition-duration', '0s');
+  await inbox.click();
+  await expect(inbox).toHaveAttribute('aria-current', 'page');
+});
+
 test('search counts navigates highlights and restores full conversation', async ({ page }) => {
   await page.goto('/');
-  await page.getByTitle('团队群聊', { exact: true }).click();
+  await page.locator('[data-room="team"]').click();
   const before = await page.locator('[data-entry]').count();
   await page.keyboard.press('Control+f');
   const search = page.getByRole('searchbox', { name: '搜索聊天记录' });
@@ -38,10 +61,17 @@ test('search counts navigates highlights and restores full conversation', async 
   await expect(page.locator('[data-entry]')).toHaveCount(before);
   expect(await page.evaluate(() => (CSS as any).highlights.has('message-search'))).toBe(false);
 
+  const toggle = page.getByRole('button', { name: '按成员筛选消息' });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
   const memberFilter = page.locator('.team-members-strip .team-chip').nth(1);
-  await memberFilter.click();
-  const filteredCount = await page.locator('[data-entry]').count();
   const chipLabel = (await memberFilter.textContent())!.trim();
+  await memberFilter.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(memberFilter).toBeHidden();
+  await expect(page.locator('.chat-filter-tags')).toContainText(chipLabel);
+  const filteredCount = await page.locator('[data-entry]').count();
+  expect(filteredCount).toBeLessThan(before);
   await page.keyboard.press('Control+f');
   const filteredSearch = page.getByRole('searchbox', { name: '搜索聊天记录' });
   await page.locator('.chat-search-bar select[aria-label="按消息类型筛选"]').selectOption('deliver');
@@ -54,41 +84,43 @@ test('search counts navigates highlights and restores full conversation', async 
   await expect(page.locator('.chat-filter-tags')).toHaveCount(0);
 });
 
-test('the compact rail opens over chat, restores keyboard focus and leaves the wide layout preference alone', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 900 });
+test('sessions stay beside chat on wide screens and open as a dismissible overlay on narrow screens', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 800 });
   await page.goto('/');
-  const rail = page.getByRole('complementary', { name: '会话与成员' });
-  const search = rail.getByRole('searchbox');
-  const expand = rail.getByRole('button', { name: '展开完整成员栏' });
-  await expect(search).toBeVisible();
-  await page.setViewportSize({ width: 820, height: 560 });
-  await expect(expand).toBeVisible();
+  const rail = page.getByRole('complementary', { name: '历史会话' });
+  const run = rail.locator('.ws-run');
+  const expand = page.getByRole('button', { name: '历史会话与工作区', exact: true });
   const feed = page.locator('#feed');
-  const before = await feed.boundingBox();
-  const collapsed = await rail.boundingBox();
-  expect(before!.x).toBeGreaterThanOrEqual(collapsed!.x + collapsed!.width);
+  await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await expect(run).toBeVisible();
+  const docked = await rail.boundingBox();
+  expect((await feed.boundingBox())!.x).toBeGreaterThanOrEqual(docked!.x + docked!.width);
+  await page.locator('[data-room="team"]').click();
+  await expect(run).toBeVisible();
+  await page.keyboard.press('Control+b');
+  await expect(rail).toBeHidden();
   await expand.click();
-  await expect(search).toBeFocused();
+  await expect(run).toBeVisible();
+
+  await page.setViewportSize({ width: 820, height: 560 });
+  await expect(expand).toHaveAttribute('aria-expanded', 'false');
+  await expect(rail).toBeHidden();
+  const before = await feed.boundingBox();
+  await expand.click();
+  await expect(rail.getByRole('button', { name: '关闭历史会话' })).toBeFocused();
   expect(await feed.boundingBox()).toEqual(before);
-  await search.fill('nav');
-  await search.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
-  await expect(search).toBeFocused();
-  await search.press('Escape');
-  await expect(search).toHaveValue('');
-  await search.press('Escape');
+  await page.keyboard.press('Escape');
+  await expect(rail).toBeHidden();
   await expect(expand).toBeFocused();
   await expand.click();
-  await search.fill('NAV');
-  await search.press('Enter');
-  await expect(page.locator('#chat .chat-title .name')).toHaveText('nav');
-  await expect(expand).toBeVisible();
+  await run.press('Enter');
+  await expect(rail).toBeHidden();
   await expand.click();
-  await expect(search).toHaveValue('');
   await page.getByRole('button', { name: '收起面板' }).click({ position: { x: 600, y: 80 } });
+  await expect(rail).toBeHidden();
   await expect(expand).toBeFocused();
   await page.setViewportSize({ width: 1600, height: 900 });
-  await expect(search).toBeVisible();
-  expect(await page.evaluate(() => localStorage.getItem('clawminions.desktop.miniRail.v1'))).toBeNull();
+  await expect(run).toBeVisible();
 });
 
 for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
@@ -97,6 +129,11 @@ for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
     await page.goto('/');
     await expect(page.locator('#chat')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    await page.locator('.foot-bar .ledger-link').click();
+    await expect(page.locator('#work').getByRole('button', { name: '追溯', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#work .ledger-wrap')).toBeVisible();
+    await page.keyboard.press('Control+j');
+    await expect(page.locator('#work')).toHaveCount(0);
     await page.getByRole('button', { name: '产物', exact: true }).click();
     await expect(page.locator('#work')).toBeVisible();
     for (const name of ['预览', '变更', '追溯']) {
@@ -107,6 +144,53 @@ for (const [width, height] of [[820,560], [1200,800], [1600,1000]]) {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   });
 }
+
+test('live footer links to the ledger and distinguishes unknown cache usage from a reported zero', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await activateMockRun(page);
+  await page.keyboard.press('Control+b');
+  await expect(page.locator('.session-rail')).toBeHidden();
+  await expect(page.getByRole('banner').getByRole('button', { name: '新会话' })).toHaveCount(0);
+  const alerts = page.getByTitle('屏蔽错误与警告', { exact: true });
+  await alerts.click();
+  const muted = page.getByTitle('显示错误与警告', { exact: true });
+  await expect(muted).toHaveAttribute('aria-pressed', 'true');
+  await muted.click();
+  await expect(alerts).toHaveAttribute('aria-pressed', 'false');
+  const footer = page.locator('.foot-bar');
+  const ledger = footer.getByRole('button', { name: /查看统计账本/ });
+  await expect(footer.locator('.ft-rate')).toContainText('tok/s');
+  await expect(footer.locator('.ft-elapsed')).toBeVisible();
+  await expect(footer.locator('.ft-cache')).toHaveCount(0);
+  await emitFrame(page, { type: 'state', state: {
+    runId: 'qa-original-run', rootId: 'root', status: 'stopped',
+    minions: [{ id: 'root', name: '验收领队', parentId: null, status: 'idle' }],
+    usageByMinion: { root: { inputTokens: 80, outputTokens: 20, totalTokens: 100, cachedInputTokens: 0 } },
+  } });
+  await expect(ledger).toHaveText('100 tokens');
+  const cache = footer.locator('.ft-cache');
+  await expect(cache).toHaveText('0%');
+  await expect(cache).toHaveAttribute('title', /累计输入缓存命中率 0%/);
+  await expect(cache.locator('svg path')).toBeVisible();
+  const runId = 'qa-original-run';
+  await emitFrame(page, { type: 'event', event: { type: 'model.complete', runId, minionId: 'root',
+    usage: { inputTokens: 80, outputTokens: 20, totalTokens: 100, cachedInputTokens: 64 }, data: {},
+  } });
+  await expect(cache).toHaveText('40%');
+  await expect(cache).toHaveAttribute('title', /累计输入缓存命中率 40% · 最近一次 80%/);
+  await emitFrame(page, { type: 'state', state: { runId, status: 'running' } });
+  await emitFrame(page, { type: 'event', event: { type: 'model.delta', runId, minionId: 'root', data: { kind: 'text', delta: '输出' } } });
+  const speedIcon = footer.locator('.ft-rate svg path');
+  await expect(speedIcon).toBeVisible();
+  const bolt = await speedIcon.getAttribute('d');
+  await emitFrame(page, { type: 'state', state: { runId, status: 'stopped' } });
+  await expect(speedIcon).toHaveAttribute('d', bolt!);
+  await ledger.click();
+  await expect(page.locator('#work .ledger-wrap')).toBeVisible();
+  await page.keyboard.press('Control+j');
+  await expect(ledger).toBeFocused();
+});
 
 test('reading expands in place; palette, restore, and closing the drawer each have separate shortcuts', async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 820 });

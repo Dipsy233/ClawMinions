@@ -98,6 +98,8 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
 
   const [knownWorkspaces, setKnownWorkspaces] = useState<string[]>(() => readKnownWorkspaces());
   const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceRunGroup[]>([]);
+  const historyLimits = useRef<Record<string, number>>({});
+  const historyRequest = useRef(0);
   const knownWsRef = useRef<string[]>(knownWorkspaces);
   knownWsRef.current = knownWorkspaces;
   const workspaceSwitchSeqRef = useRef(0);
@@ -118,15 +120,22 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
   const refreshWorkspaceGroups = useCallback(
     async (wsListOverride?: string[]) => {
       if (!tauriAvailable) return;
+      const request = ++historyRequest.current;
       try {
-        const groups = await transport.listWorkspacesRuns(wsListOverride ?? knownWsRef.current);
-        setWorkspaceGroups(groups);
+        const groups = await transport.listWorkspacesRuns(wsListOverride ?? knownWsRef.current, historyLimits.current);
+        // A delayed refresh must not replace a deeper page or restore a removed project.
+        if (request === historyRequest.current) setWorkspaceGroups(groups);
       } catch {
         /* ignore if bridge restarting */
       }
     },
     [tauriAvailable],
   );
+
+  const loadMoreHistory = useCallback(async (workspace: string, limit: number) => {
+    historyLimits.current[workspace] = limit;
+    await refreshWorkspaceGroups();
+  }, [refreshWorkspaceGroups]);
 
   const handleReconnectBridge = useCallback(
     async (fresh = false) => {
@@ -423,6 +432,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
       knownWsRef.current = next;
       setKnownWorkspaces(next);
       writeKnownWorkspaces(next);
+      delete historyLimits.current[targetWs];
       if (tauriAvailable && bridgeConnected) {
         void transport.unregisterWorkspace(targetWs).catch(() => {});
       }
@@ -487,6 +497,7 @@ export function useSessionManager(opts: UseSessionManagerOptions) {
 
   return {
     workspaceGroups,
+    loadMoreHistory,
     rememberWorkspace,
     refreshWorkspaceGroups,
     handleReconnectBridge,

@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **510 项**根单测（71 个文件）+ **90 项**桌面桥接与组件回归（20 个文件）+ **49 项**移动端单测（11 个文件）+ **67 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **510 项**根单测（71 个文件）+ **91 项**桌面桥接与组件回归（21 个文件）+ **49 项**移动端单测（11 个文件）+ **74 项**Playwright E2E 回归（17 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---

@@ -2,7 +2,7 @@ import React from 'react';
 import { useClock } from '../hooks/useClock';
 import { getTeamThroughput, type RunView } from '@claw-view';
 import { Icon } from './Icons';
-import { fmtCacheHit, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
+import { cacheHitPercentages, fmtElapsed, fmtTokens, fmtTps, TEAM_AVERAGE_TPS_HINT, TEAM_REALTIME_TPS_HINT, totalViewTokens } from '../lib/format';
 import { DEMO_PHASES, DEMO_TIMES, DEMO_TOKENS, DEMO_TPS } from '../lib/demoData';
 import type { BridgePhase } from '../lib/bridgeSession';
 import type { AppMode, ModalKind, ModelProfileInfo } from '../types/bridge';
@@ -11,6 +11,7 @@ export interface FooterBarProps {
   mode: AppMode;
   view: RunView;
   active: boolean;
+  onOpenLedger: () => void;
   profiles: ModelProfileInfo[];
   tauriAvailable: boolean;
   bridgePhase?: BridgePhase;
@@ -27,10 +28,24 @@ export interface FooterBarProps {
   onSwitchMode: (mode: AppMode) => void;
 }
 
+function liveUsage(view: RunView, nowMs: number) {
+  const { realtimeTps, averageTps } = getTeamThroughput(view, nowMs);
+  const showAverage = averageTps !== undefined && (view.status !== 'running' || realtimeTps === undefined);
+  const end = view.status === 'running' ? nowMs : view.lastAt || nowMs;
+  return {
+    rate: showAverage ? fmtTps(averageTps) : fmtTps(realtimeTps, true),
+    rateHint: showAverage ? `平均速率 · ${TEAM_AVERAGE_TPS_HINT}` : `实时速率 · ${TEAM_REALTIME_TPS_HINT}`,
+    elapsed: fmtElapsed(view.status === 'idle' ? 0 : end - view.startedAt),
+    tokens: fmtTokens(totalViewTokens(view)),
+    cacheHit: cacheHitPercentages(view),
+  };
+}
+
 export function FooterBar({
   mode,
   view,
   active,
+  onOpenLedger,
   profiles,
   tauriAvailable,
   bridgePhase,
@@ -45,12 +60,55 @@ export function FooterBar({
   onSwitchMode,
 }: FooterBarProps) {
   const nowMs = useClock(active);
+  const { rate, rateHint, elapsed, tokens, cacheHit } = mode === 'demo'
+    ? {
+        rate: demoStep > 0 ? DEMO_TPS[demoStep] : fmtTps(undefined),
+        rateHint: '团队输出速率（演示）',
+        elapsed: DEMO_TIMES[demoStep],
+        tokens: DEMO_TOKENS[demoStep],
+        cacheHit: undefined,
+      }
+    : liveUsage(view, nowMs);
+  const cacheHint = cacheHit && [
+    `累计输入缓存命中率 ${cacheHit.overall}%`,
+    cacheHit.latest !== undefined && `最近一次 ${cacheHit.latest}%`,
+  ].filter(Boolean).join(' · ');
+  const usage = (
+    <div className="ft-right">
+      <span className="ft-rate" title={rateHint} role="img" aria-label={`${rateHint.split(' · ')[0]} ${rate}`}>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+          <path d="M9.5 1.5 2.75 9h4.5l-.75 5.5L13.25 7h-4.5z" />
+        </svg>
+        {rate}
+      </span>
+      <span className="ft-elapsed" title="总用时"><Icon name="clock" className="ico-xs" />{elapsed}</span>
+      <button
+        type="button"
+        className="ledger-link"
+        title="查看统计账本"
+        aria-label={`${tokens} tokens，查看统计账本`}
+        onClick={onOpenLedger}
+      >
+        <Icon name="chart" className="ico-xs" />{tokens} tokens
+      </button>
+      {cacheHit && (
+        <span className="ft-cache" title={cacheHint} role="img" aria-label={cacheHint}>
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M8 1.75v7m-3-3 3 3 3-3M2 9v3.5A1.5 1.5 0 0 0 3.5 14h9a1.5 1.5 0 0 0 1.5-1.5V9" />
+          </svg>
+          {cacheHit.overall}%
+        </span>
+      )}
+    </div>
+  );
+
   if (mode === 'demo') {
+    const playLabel = demoPlaying ? '暂停演示' : '自动演示';
     return (
       <footer className="foot-bar">
-        <button className="play-btn demo-play" onClick={onToggleDemoPlay}>
+        <button className="play-btn demo-play" title={playLabel} onClick={onToggleDemoPlay}>
           <Icon name={demoPlaying ? 'pause' : 'play'} />
-          {demoPlaying ? '暂停演示' : '自动演示'}
+          <span>{playLabel}</span>
         </button>
         <div className="ctl-steps" role="group" aria-label="演示阶段" title="← → 切换阶段">
           {DEMO_PHASES.map((p, i) => (
@@ -65,31 +123,17 @@ export function FooterBar({
           ))}
         </div>
         {tauriAvailable && (
-          <button className="play-btn" onClick={() => onSwitchMode('live')}>
-            <Icon name="back" /> 返回工作区
+          <button className="play-btn demo-back" title="返回工作区" onClick={() => onSwitchMode('live')}>
+            <Icon name="back" /><span>返回工作区</span>
           </button>
         )}
-        <div className="ft-right" title="← → 切换阶段 · Alt+1~9 切换对话 · Ctrl+F 搜索">
-          <span className={`ft-rate ${demoStep > 0 ? 'on' : ''}`}>{DEMO_TPS[demoStep]}</span>
-          <span className="ft-sep">·</span>
-          <Icon name="clock" className="ico-xs" />
-          {DEMO_TIMES[demoStep]} · {DEMO_TOKENS[demoStep]} tok
-        </div>
+        {usage}
       </footer>
     );
   }
 
   const activeProfile = profiles.find((p) => p.active) ?? profiles[0];
   const loadingConfig = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';
-  const elapsedMs =
-    view.status === 'idle'
-      ? 0
-      : view.status === 'running'
-        ? Math.max(0, nowMs - view.startedAt)
-        : Math.max(0, (view.lastAt || nowMs) - view.startedAt);
-  const tokTotal = totalViewTokens(view);
-  const cacheHit = fmtCacheHit(view);
-  const rates = getTeamThroughput(view, nowMs);
 
   return (
     <footer className="foot-bar">
@@ -102,10 +146,6 @@ export function FooterBar({
         <Icon name="model" />
         <span>{loadingConfig ? '载入配置…' : activeProfile ? activeProfile.id : '配置模型'}</span>
         <Icon name="up" className="ico-xs" />
-      </button>
-      <button className="play-btn" onClick={() => onOpenModal('runs')} title="恢复历史运行 (/resume)">
-        <Icon name="history" />
-        <span>恢复运行</span>
       </button>
       {pluginSlots.length > 0 && onRunPluginCommand && (
         <div className="ft-plugin-slots">
@@ -146,18 +186,7 @@ export function FooterBar({
           })}
         </div>
       )}
-      <div className="ft-right">
-        <span className={`ft-rate ${(rates.realtimeTps ?? 0) > 0 ? 'on' : ''}`} title={TEAM_REALTIME_TPS_HINT}>
-          实时 {fmtTps(rates.realtimeTps, true)}
-        </span>
-        <span className="ft-rate" title={TEAM_AVERAGE_TPS_HINT}>
-          平均 {fmtTps(rates.averageTps)}
-        </span>
-        <span className="ft-sep">·</span>
-        <Icon name="clock" className="ico-xs" />
-        {fmtElapsed(elapsedMs)} · {fmtTokens(tokTotal)} tok
-        {cacheHit !== '-' ? ` · KV ${cacheHit}` : ''}
-      </div>
+      {usage}
     </footer>
   );
 }

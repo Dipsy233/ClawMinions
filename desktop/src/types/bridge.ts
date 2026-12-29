@@ -59,6 +59,7 @@ export interface WorkspaceRunGroup {
   workspaceKey?: string;
   name: string;
   runs: RecentRunSummary[];
+  hasMore?: boolean;
 }
 
 export type PluginConfigFieldType =

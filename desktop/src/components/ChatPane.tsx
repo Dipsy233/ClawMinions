@@ -39,7 +39,7 @@ function ChatRoom(
   },
 ) {
   const {
-    mode, view, room, revision, disconnected, bridgeError, switchingSession, resetDirectedTargetAfterSend = true,
+    mode, view, room, revision, disconnected, switchingSession, resetDirectedTargetAfterSend = true,
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     profiles = [], recentRuns = [], limits = {}, resources = null, pluginCommands = [], touchedFiles = [],
     tauriAvailable, demoStep, onSelectRoom, onSubmitDemoFollowUp, onSubmitLiveInput, onRunSlashCommand,
@@ -309,30 +309,11 @@ function ChatRoom(
   }
 
   useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (
-        !e.shiftKey &&
-        !e.altKey &&
-        !e.isComposing &&
-        !e.defaultPrevented &&
-        (e.ctrlKey || e.metaKey) &&
-        e.key.toLowerCase() === 'f' &&
-        !document.querySelector('.modal-backdrop, .workspace-grid.is-reading')
-      ) {
-        e.preventDefault();
-        openSearch();
-      }
-    }
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, []);
-
-  useEffect(() => {
-    if (!props.fileSearch) return;
-    changeSearch(props.fileSearch.path);
+    if (!props.chatSearch) return;
+    if (props.chatSearch.query !== undefined) changeSearch(props.chatSearch.query);
     openSearch();
-    props.onFileSearchHandled();
-  }, [props.fileSearch]);
+    props.onChatSearchHandled();
+  }, [props.chatSearch]);
 
   useLayoutEffect(() => {
     Object.assign(saved, {
@@ -346,15 +327,6 @@ function ChatRoom(
     });
   }, [saved, tracesEnabled, expandedTraces, teamMemberFilter, searchQuery, searchOpen, typeFilter]);
 
-  const workers = conversation.members.filter((m) => m.working);
-  const hasActivity = !disconnected && inbox && workers.length > 0 && !conversation.pending;
-  const status =
-    disconnected && bridgeError
-      ? '后台服务异常 · 草稿可继续编辑'
-      : hasActivity
-        ? conversation.statusDetail ? '查看协作过程' : `${workers.map((m) => m.name).join('、')} 正在工作`
-        : conversation.subtitle;
-
   const pairFilterLabel = pairFilter
     ? `${actorLabel(view, pairFilter[0])} ↔ ${actorLabel(view, pairFilter[1])}`
     : undefined;
@@ -362,15 +334,13 @@ function ChatRoom(
   return (
     <RoomShell
       data={conversation}
-      status={status}
-      hasActivity={hasActivity}
+      actionsHost={props.actionsHost}
       inbox={inbox}
       group={group}
       searchOpen={searchOpen}
       searchQuery={searchQuery}
       onSearchQuery={changeSearch}
       onCloseSearch={closeSearch}
-      onOpenSearch={openSearch}
       searchInputRef={searchInputRef}
       tracesEnabled={tracesEnabled}
       onToggleTraces={() => setTracesEnabled((v) => !v)}

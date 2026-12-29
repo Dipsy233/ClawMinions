@@ -8,7 +8,7 @@ import {mockBridge,activateMockRun,emitFrame} from './mockBridge';
 test('real interleaved tools model completion and member lifecycle replay stays grouped',async({page})=>{
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page,{type:'state',state:{runId:'qa-original-run',rootId:'minion-0',goal:'离线验收任务',status:'stopped',minions:Array.from({length:7},(_,i)=>({id:`minion-${i}`,name:`回放成员${i}`,parentId:i?'minion-0':null,status:'idle'}))}});
-  await page.getByTitle('团队群聊',{exact:true}).click();
+  await page.locator('[data-room="team"]').click();
   await page.evaluate(events=>events.forEach(event=>(window as any).__qa.frame({type:'event',event})),events);
   const groups=page.locator('.process-group');
   await expect.poll(()=>groups.count()).toBeGreaterThan(0);

@@ -57,7 +57,7 @@ export interface UseChatActionsOptions {
   handleResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   handlePickWorkspace: () => Promise<void>;
   handleToggleSessions: () => void;
-  toggleRail: () => void;
+  focusCrew: () => void;
   handleSwitchMode: (nextMode: AppMode) => void;
   loadLiveFileDiff: (path: string) => Promise<void>;
   autoPickLivePreviewFile: () => void;
@@ -105,7 +105,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
     handleResumeRun,
     handlePickWorkspace,
     handleToggleSessions,
-    toggleRail,
+    focusCrew,
     handleSwitchMode,
     loadLiveFileDiff,
     autoPickLivePreviewFile,
@@ -590,7 +590,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
             handleToggleSessions();
             return;
           case 'crew':
-            toggleRail();
+            focusCrew();
             return;
           case 'group':
             setRoom('team');
@@ -717,7 +717,7 @@ export function useChatActions(opts: UseChatActionsOptions) {
       showToast,
       snapshotLoadSeqRef,
       tauriAvailable,
-      toggleRail,
+      focusCrew,
       touchedFiles,
       viewRef,
     ],

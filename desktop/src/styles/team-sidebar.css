@@ -67,7 +67,7 @@
 .directory-failures button { display: flex; align-items: center; gap: 4px; padding: 5px 10px; max-width: 100%; }
 .directory-failures button:hover { background: color-mix(in srgb, var(--r) 22%, transparent); }
 .directory-footer { border-top: 1px solid var(--line); padding-block: 14px; justify-content: center; }
-.directory-footer button { width: 100%; height: 38px; border-radius: var(--radius-md); background: var(--accent); color: var(--accent-ink); font-size: var(--text-base); }
+.directory-footer button { width: 100%; height: 38px; border-radius: var(--ui-radius); background: var(--accent); color: var(--accent-ink); font-size: var(--text-base); }
 .directory-footer button:hover { background: var(--accent-hover); }
 
 /* A sibling row reserves exactly the width of its subtrees. Each edge has two stems
@@ -120,7 +120,7 @@
   gap: 3px;
   padding: 11px 8px 9px;
   border: 1px solid var(--line2);
-  border-radius: var(--radius-md);
+  border-radius: var(--ui-radius);
   background: var(--paper);
   transition: border-color var(--t-fast), background var(--t-fast);
 }
@@ -130,19 +130,11 @@
 .org-card strong, .org-card small, .directory-failures button span, .directory-switch button span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .org-card strong { margin-top: 3px; font-size: var(--text-sm); }
 .directory-status { display: inline-flex; gap: 5px; align-items: center; color: var(--mute); font-size: var(--text-xs); white-space: nowrap; }
-.directory-status::before { content: ''; flex: none; width: 6px; height: 6px; background: var(--dim); border-radius: 50%; }
 .org-card .directory-status { max-width: 100%; white-space: normal; overflow-wrap: anywhere; justify-content: center; }
-.directory-status.running::before { background: var(--g); }
-.directory-status.done::before { background: var(--b2); }
-.directory-status.peer-wait::before { background: var(--p); }
-.directory-status.queued::before { background: var(--c); }
-.directory-status.retry::before { background: var(--o); }
 .directory-status.failed { color: var(--r); }
-.directory-status.asking { color: var(--y); }
-.directory-status:is(.asking, .failed)::before { background: currentColor; }
 
 .directory-switch { gap: 6px; overflow-x: auto; padding-block: 12px; background: var(--bar); border-bottom: 1px solid var(--line); }
-.directory-switch button { flex: none; max-width: 148px; padding: 4px 10px 4px 4px; font-size: var(--text-xs); border-radius: 12px; border: 1px solid transparent; }
+.directory-switch button { flex: none; max-width: 148px; padding: 4px 10px 4px 4px; font-size: var(--text-xs); border-radius: var(--ui-radius); border: 1px solid transparent; }
 .directory-switch button:hover { color: var(--fg); background: var(--sel); }
 .directory-switch button[aria-current="true"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
 .directory-profile {
@@ -175,13 +167,13 @@
   white-space: pre-wrap;
   line-height: 1.8;
   background: var(--bar);
-  border-radius: var(--radius-md);
+  border-radius: var(--ui-radius);
   color: var(--fg);
 }
 .directory-profile dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px 18px; }
 .directory-profile dt { color: var(--mute); }
 .directory-profile dd { margin: 0; }
 .directory-grants { display: flex; flex-wrap: wrap; gap: 6px; }
-.directory-grants > span { border: 1px solid var(--line2); border-radius: 6px; padding: 3px 7px; background: var(--bar); font: var(--text-xs)/1.6 var(--mono); }
+.directory-grants > span { border: 1px solid var(--line2); border-radius: var(--ui-radius); padding: 3px 7px; background: var(--bar); font: var(--text-xs)/1.6 var(--mono); }
 .directory-grants small { margin-left: 6px; font-family: var(--sans); color: var(--accent); }
 .directory-profile .profile-files { align-items: start; flex-direction: column; }

@@ -9,6 +9,7 @@ import './styles/workbench.css';
 import './styles/extensions.css';
 import './styles/settings-scope.css';
 import '@claw-web/finishing.css';
+import './styles/crew.css';
 import { App } from './App';
 import { AppErrorBoundary } from './components/ErrorBoundary';
 import { applyTypographyPreferences, getUserPreferences } from './lib/preferences';

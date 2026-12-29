@@ -485,8 +485,8 @@ class DesktopTransport {
     return this.rpc<RecentRunSummary[]>('listRecentRuns', routingParams({ workspaceKey: options?.workspaceKey }));
   }
 
-  listWorkspacesRuns(workspaces: string[]) {
-    return this.rpc<WorkspaceRunGroup[]>('listWorkspacesRuns', { workspaces });
+  listWorkspacesRuns(workspaces: string[], limits?: Record<string, number>) {
+    return this.rpc<WorkspaceRunGroup[]>('listWorkspacesRuns', { workspaces, limits });
   }
 
   switchSessionToRun(runIdOrDir: string, options?: SessionRoutingOptions) {

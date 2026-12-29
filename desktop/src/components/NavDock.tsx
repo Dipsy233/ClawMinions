@@ -5,16 +5,12 @@ import type { AppMode, ModalKind } from '../types/bridge';
 export interface NavDockProps {
   mode: AppMode;
   tauriAvailable: boolean;
-  railOpen: boolean;
   sessionsOpen: boolean;
-  unreadTotal: number;
-  hasPendingAsk: boolean;
   preferencesOpen?: boolean;
   appVersion: string;
   hasUpdate: boolean;
   latestVersion?: string;
   aboutOpen?: boolean;
-  onToggleRail: () => void;
   onToggleSessions: () => void;
   onOpenModal: (kind: Exclude<ModalKind, null>) => void;
   onSwitchMode: (mode: AppMode) => void;
@@ -25,7 +21,6 @@ interface DockButtonProps {
   active?: boolean;
   className?: string;
   expanded?: boolean;
-  badge?: number;
   attention?: boolean;
   onClick: () => void;
 }
@@ -36,7 +31,6 @@ function DockButton({
   active = false,
   className = '',
   expanded,
-  badge = 0,
   attention = false,
   onClick,
 }: DockButtonProps) {
@@ -51,31 +45,21 @@ function DockButton({
       onClick={onClick}
     >
       <Icon name={icon} />
-      {badge > 0 ? (
-        <span className="dock-badge" aria-hidden="true">
-          {badge > 99 ? '99+' : badge}
-        </span>
-      ) : attention ? (
-        <span className="dock-dot" aria-hidden="true" />
-      ) : null}
+      {attention && <span className="dock-dot" aria-hidden="true" />}
     </button>
   );
 }
 
-/** Far-left vertical navigation dock (IM app rail): room list, workspace history and settings. */
+/** Far-left vertical navigation dock (IM app rail): workspace history and settings. */
 export function NavDock({
   mode,
   tauriAvailable,
-  railOpen,
   sessionsOpen,
-  unreadTotal,
-  hasPendingAsk,
   preferencesOpen = false,
   appVersion,
   hasUpdate,
   latestVersion,
   aboutOpen = false,
-  onToggleRail,
   onToggleSessions,
   onOpenModal,
   onSwitchMode,
@@ -88,14 +72,6 @@ export function NavDock({
       </div>
 
       <div className="dock-group">
-        <DockButton
-          icon="chat"
-          label={railOpen ? '收起对话列表' : '展开对话列表'}
-          active={railOpen && !sessionsOpen}
-          badge={!railOpen ? unreadTotal : 0}
-          attention={!railOpen && hasPendingAsk}
-          onClick={onToggleRail}
-        />
         <DockButton
           icon="history"
           label="历史会话与工作区"

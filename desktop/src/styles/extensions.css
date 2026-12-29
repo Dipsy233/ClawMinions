@@ -21,7 +21,7 @@
   align-items: center;
   gap: 2px;
   padding: 3px;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   background: var(--bar);
 }
 
@@ -31,7 +31,7 @@
   justify-content: center;
   gap: 6px;
   padding: 5px 11px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   font-size: 13px;
   color: var(--mute);
   white-space: nowrap;
@@ -109,7 +109,7 @@
   gap: 7px;
   padding: 0 10px;
   height: 32px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--paper);
   border: 1px solid var(--line2);
   color: var(--dim);
@@ -137,7 +137,7 @@
   align-items: center;
   justify-content: center;
   padding: 2px;
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   color: var(--dim);
 }
 
@@ -174,7 +174,7 @@
 .ext-select-mini {
   height: 29px;
   padding: 0 24px 0 9px;
-  border-radius: 6px;
+  border-radius: var(--ui-radius);
   font-size: 12px;
   color: var(--mute);
   background-color: var(--paper);
@@ -183,7 +183,7 @@
 .ext-select {
   height: 34px;
   padding: 0 28px 0 10px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   font-size: 13px;
 }
 
@@ -215,7 +215,7 @@
   flex: none;
   gap: 4px;
   padding: 10px 12px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   cursor: pointer;
   text-align: left;
 }
@@ -280,7 +280,7 @@
   appearance: none;
   width: 34px;
   height: 19px;
-  border-radius: 12px;
+  border-radius: var(--ui-radius);
   background: var(--ghost);
   cursor: pointer;
   flex: none;
@@ -325,7 +325,7 @@
   justify-content: space-between;
   height: 34px;
   padding: 0 11px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--elev);
   border: 1px solid var(--line2);
 }
@@ -371,7 +371,7 @@
   text-align: center;
   gap: 10px;
   padding: 28px 16px;
-  border-radius: 10px;
+  border-radius: var(--ui-radius);
   border: 1px dashed var(--line2);
   color: var(--dim);
 }
@@ -560,7 +560,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   font-size: 12px;
   background: var(--bar);
   border: 1px solid var(--line);
@@ -582,7 +582,7 @@
   flex: none;
   font: 600 10.5px/1.4 var(--mono);
   padding: 1px 6px;
-  border-radius: 4px;
+  border-radius: var(--ui-radius);
   background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
@@ -612,7 +612,7 @@
   flex-direction: column;
   gap: 9px;
   padding: 12px 14px;
-  border-radius: 9px;
+  border-radius: var(--ui-radius);
   background: var(--bar);
   border: 1px solid var(--line2);
 }
@@ -961,7 +961,7 @@
 .ext-cmd-output {
   margin: 0;
   padding: 9px 11px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--bg);
   border: 1px solid var(--line);
   font: 11.5px/1.55 var(--mono);
@@ -1017,7 +1017,7 @@
   align-items: center;
   gap: 8px;
   padding: 8px 10px;
-  border-radius: 7px;
+  border-radius: var(--ui-radius);
   background: var(--bar);
   border: 1px solid var(--line);
 }
@@ -1051,7 +1051,7 @@
   flex-direction: column;
   gap: 5px;
   padding: 10px 11px;
-  border-radius: 8px;
+  border-radius: var(--ui-radius);
   text-align: left;
   background: var(--elev);
   border: 1px solid var(--line2);

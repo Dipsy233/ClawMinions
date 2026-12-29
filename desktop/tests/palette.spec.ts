@@ -27,6 +27,52 @@ test('palette keeps the keyboard choice visible, respects IME and restores focus
   await expect(field).not.toHaveAttribute('aria-activedescendant');
 });
 
+test('unified search switches rooms and passes a query into the current chat', async ({ page }) => {
+  await page.goto('/');
+  const dialog = page.getByRole('dialog', { name: '命令面板' });
+  const field = dialog.getByRole('textbox');
+  const chat = page.locator('#chat');
+  await expect(chat).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await field.fill('@NAV');
+  await field.dispatchEvent('keydown', { key: 'Escape', isComposing: true });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('@NAV');
+  await field.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(chat).toHaveAttribute('aria-label', 'nav');
+  await page.locator('[data-room="team"]').click();
+  await page.keyboard.press('Control+k');
+  await expect(field).toHaveValue('');
+  await field.fill('导航');
+  await dialog.getByRole('button', { name: /聊天记录/ }).click();
+  await expect(dialog).toHaveCount(0);
+  const search = page.getByRole('searchbox', { name: '搜索聊天记录' });
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('导航');
+  await expect(chat.locator('[data-entry][aria-current]')).toHaveCount(1);
+  await search.press('Escape');
+  await expect(search).toHaveCount(0);
+});
+
+test('session search finds a historical run by workspace or run ID and opens it', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await expect(page.locator('.session-rail .ws-run')).toBeVisible();
+  await page.keyboard.press('Control+Shift+f');
+  const dialog = page.getByRole('dialog', { name: '搜索工作区会话' });
+  const field = dialog.getByRole('textbox');
+  await field.fill('missing project');
+  await expect(dialog).toContainText('没有匹配的会话');
+  await field.fill('QA-WORKSPACE');
+  await expect(dialog.getByRole('option')).toContainText('离线验收任务');
+  await field.fill('qa-original-run');
+  await field.press('Enter');
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole('banner')).toContainText('离线验收任务');
+  await expect(page.locator('.session-rail .ws-run')).toHaveAttribute('aria-current', 'page');
+});
+
 test('selecting another file while loading a diff page releases the pager and ignores the old response', async ({ page }) => {
   await mockBridge(page);
   await page.goto('/');

@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises
 import { basename, dirname, join, resolve } from 'node:path';
 import {
   sameWorkspace,
+  readWorkspaceRunPage,
   safeResolveRunDir,
   getFileDiff,
   readWorkspaceFile,
@@ -688,6 +689,11 @@ export function createBridgeRpcHandler({
           break;
         }
         case 'listRecentRuns': {
+          // Run the paged index query inside the owning worker, serialized with its index writes.
+          if (isWorker && params.limit !== undefined && typeof claw.listRecentRuns === 'function') {
+            result = await claw.listRecentRuns(bridge.workspace, params.limit);
+            break;
+          }
           const wsKey = typeof params.workspaceKey === 'string' && params.workspaceKey.trim() ? params.workspaceKey.trim() : undefined;
           result = bridge.listRecentRuns ? await bridge.listRecentRuns(wsKey) : [];
           break;
@@ -696,7 +702,7 @@ export function createBridgeRpcHandler({
         case 'listWorkspaceRuns': {
           const rawList = Array.isArray(params.workspaces) ? params.workspaces : [];
           if (isHostMode && typeof bridge.listWorkspaceRuns === 'function') {
-            const { groups, newlyAdded } = await bridge.listWorkspaceRuns(rawList);
+            const { groups, newlyAdded } = await bridge.listWorkspaceRuns(rawList, params.limits);
             if (newlyAdded > 0) {
               void refreshLanRecentRuns(true).catch(() => {});
             }
@@ -715,12 +721,12 @@ export function createBridgeRpcHandler({
           }
           result = await Promise.all(
             unique.map(async (wsPath) => {
-              const runs = typeof claw.listRecentRuns === 'function'
-                ? await claw.listRecentRuns(wsPath).catch(() => [])
-                : wsPath === bridge.workspace && bridge.listRecentRuns
-                  ? await bridge.listRecentRuns().catch(() => [])
-                  : [];
-              return { workspace: wsPath, name: basename(wsPath) || wsPath, runs };
+              const page = await readWorkspaceRunPage(wsPath, params.limits, limit => {
+                if (typeof claw.listRecentRuns === 'function') return claw.listRecentRuns(wsPath, limit).catch(() => []);
+                if (wsPath === bridge.workspace && bridge.listRecentRuns) return bridge.listRecentRuns(limit).catch(() => []);
+                return [];
+              });
+              return { workspace: wsPath, name: basename(wsPath) || wsPath, ...page };
             }),
           );
           break;

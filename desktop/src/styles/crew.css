@@ -1,0 +1,249 @@
+/* One room strip for all three arrangements. Only the room list scrolls. */
+.team-bar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  height: 80px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+  user-select: none;
+}
+
+.team-bar-actions { flex: none; }
+.team-bar .rail-list {
+  min-width: 0;
+  flex: 1;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scroll-padding-inline: 8px;
+  scrollbar-width: none;
+}
+
+.crew-strip {
+  display: flex;
+  width: max-content;
+  gap: 2px;
+  padding: 4px 8px;
+}
+
+.rail-entry { position: relative; }
+.crew-room {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 70px;
+  padding: 4px;
+  gap: 6px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  color: var(--mute);
+  transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast);
+}
+
+.crew-room:hover { background: var(--elev); color: var(--fg); }
+.crew-room.on {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--fg);
+}
+.crew-room:focus-visible { outline-color: var(--accent); outline-offset: 1px; }
+.crew-room .nm {
+  max-width: 100%;
+  color: inherit;
+  font-size: max(11px, calc(var(--ui-font-size) - 3px));
+  line-height: 1.3;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crew-room.on .nm { font-weight: 600; }
+.crew-room .avw { position: relative; flex: none; display: flex; }
+.crew-room .av { --avatar-size: 36px; border-radius: var(--ui-radius); }
+
+/* Keep hit targets fixed while inspecting another room in compact mode. */
+.app-shell:is([data-crew="inline"], [data-crew="compact"]) .team-bar { height: 64px; }
+.app-shell:is([data-crew="inline"], [data-crew="compact"]) .crew-room {
+  flex-direction: row;
+  width: auto;
+  height: 54px;
+  gap: 11px;
+  padding: 0 12px 0 10px;
+}
+.app-shell:is([data-crew="inline"], [data-crew="compact"]) .crew-room .nm {
+  max-width: 9em;
+  font-size: var(--text-sm);
+}
+.app-shell[data-crew="compact"] .crew-room:not(.on) { padding-inline: 9px; }
+.app-shell[data-crew="compact"] .crew-room:not(.on) .nm { display: none; }
+
+/* Context tracks follow the avatar outline rather than taking up a line of text. */
+.crew-room .ctx-ring {
+  position: absolute;
+  inset: -3px;
+  width: 42px;
+  height: 42px;
+  fill: none;
+  stroke-width: 2;
+  stroke: var(--g);
+  pointer-events: none;
+}
+.crew-room .ctx-ring-track { stroke: var(--line2); }
+.crew-room .ctx-ring.is-warn { stroke: var(--o); }
+.crew-room .ctx-ring.is-high { stroke: var(--r); }
+
+.crew-room .unread {
+  position: absolute;
+  top: -5px;
+  right: -8px;
+  display: grid;
+  place-items: center;
+  min-width: 16px;
+  width: max-content;
+  aspect-ratio: 1;
+  padding: 0 3px;
+  border-radius: 50%;
+  background: var(--unread);
+  color: white;
+  font: 700 10px/1 var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.crew-draft {
+  position: absolute;
+  bottom: -3px;
+  left: -4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--o);
+  border: 1px solid var(--bar);
+}
+
+/* The strip and team directory use the same solid dots and open rings. */
+.member-dot {
+  position: relative;
+  flex: none;
+  box-sizing: border-box;
+  width: 9px;
+  height: 9px;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  background: currentColor;
+}
+.member-dot:is(.tone-running, .tone-retry) {
+  background: var(--dot-base, transparent);
+}
+.member-dot:is(.tone-running, .tone-retry)::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border: 2px solid transparent;
+  border-top-color: color-mix(in srgb, currentColor 15%, white);
+  border-right-color: color-mix(in srgb, currentColor 60%, white);
+  border-radius: inherit;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .member-dot:is(.tone-running, .tone-retry)::after { animation: member-orbit 1.2s linear infinite; }
+}
+@keyframes member-orbit { to { transform: rotate(1turn); } }
+:is(.member-dot, .crew-tip strong):is(.tone-running, .tone-done) { color: var(--g); }
+:is(.member-dot, .crew-tip strong).tone-failed { color: var(--r); }
+:is(.member-dot, .crew-tip strong):is(.tone-waiting, .tone-peer-wait, .tone-asking) { color: var(--p); }
+:is(.member-dot, .crew-tip strong).tone-queued { color: var(--b2); }
+:is(.member-dot, .crew-tip strong).tone-retry, .crew-tip .draft-tag { color: var(--o); }
+:is(.member-dot, .crew-tip strong):is(.tone-idle, .tone-retired) { color: var(--dim); }
+.crew-room .status-ring {
+  position: absolute;
+  bottom: -2px;
+  right: -2px;
+  width: 11px;
+  height: 11px;
+  --dot-base: var(--bar);
+  box-shadow: 0 0 0 2px var(--bar);
+}
+
+/* The independent button never takes over the center of the room target. */
+.rail-quick-act {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  border: 1px solid var(--line2);
+  border-radius: var(--ui-radius);
+  background: var(--paper);
+  color: var(--fg);
+  opacity: 0;
+  pointer-events: none;
+}
+.rail-entry:is(:hover, :focus-within) .rail-quick-act {
+  opacity: 1;
+  pointer-events: auto;
+}
+.rail-quick-act.danger { color: var(--r); }
+.rail-quick-act:is(:hover, :focus-visible) { background: var(--sel); border-color: currentColor; }
+
+/* A fixed hint can extend below the scrolling viewport without widening the strip. */
+.crew-tip {
+  --tip-width: min(264px, 100vw - 16px);
+  position: fixed;
+  z-index: 10;
+  width: var(--tip-width);
+  padding: 10px 12px;
+  border: 1px solid var(--line2);
+  border-radius: var(--ui-radius);
+  background: var(--elev);
+  box-shadow: 0 5px 20px #0003;
+  color: var(--mute);
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: left;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.crew-tip-name,
+.crew-tip-meta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.crew-tip-name { color: var(--fg); font-size: 13px; font-weight: 600; }
+.crew-tip-name time { color: var(--mute); font: 11px var(--mono); flex: none; }
+.crew-tip .pv { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.crew-tip .pv strong { margin-right: 6px; font-weight: 600; }
+.crew-tip-meta { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line2); font-size: 11px; }
+.crew-tip-meta [aria-label] { flex: none; margin-left: auto; }
+.crew-tip-meta .ctx-ring-pct { font-family: var(--mono); }
+
+/* Move only the avatar: the hit target and fixed tooltip stay anchored. */
+.crew-room .avw { transition: transform var(--t-ui) var(--ease-out); }
+@media (hover: hover) {
+  .crew-room:hover .avw { transform: translateY(-1px); }
+}
+.crew-room:active .avw {
+  transform: scale(.94);
+  transition-duration: var(--t-press);
+}
+.crew-room .ctx-ring { transition: stroke var(--t-fast) ease-out; }
+.crew-room .ctx-ring-fill { transition: stroke-dashoffset var(--t-ui) var(--ease-out); }
+.crew-room .unread,
+.crew-draft { animation: badgePop var(--t-ui) var(--ease-out); }
+.rail-entry:is(:hover, :focus-within) .rail-quick-act {
+  transition: opacity var(--t-fast) var(--ease-out);
+}
+.crew-tip:not([hidden]) { animation: popDown var(--t-fast) var(--ease-out); }
+/* Skip fleeting pointer passes without delaying keyboard focus. */
+.crew-room:not(:focus-visible) .crew-tip:not([hidden]) {
+  animation-delay: 80ms;
+  animation-fill-mode: backwards;
+}
+.app-shell[data-crew="compact"] .crew-room.on .nm {
+  animation: roomIn var(--t-fast) var(--ease-out);
+}

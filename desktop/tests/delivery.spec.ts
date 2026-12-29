@@ -38,7 +38,7 @@ test('a private draft does not produce synthetic team traces, mailbox messages o
   await emitFrame(page, { type: 'event', event: { runId, minionId: 'root', type: 'model.message', data: { content: draft } } });
   await expect(page.getByRole('textbox', { name: '输入消息', exact: true })).toBeVisible();
   await expect(page.locator('#feed')).not.toContainText(draft);
-  await page.getByTitle('团队群聊', { exact: true }).click();
+  await page.locator('[data-room="team"]').click();
   await expect(page.locator('#feed')).not.toContainText(draft);
   await expect(page.locator('.trace-card')).toHaveCount(0);
   await page.keyboard.press('Alt+3');

@@ -6,7 +6,7 @@ import { Dialog } from './Dialog';
 
 const keys: Record<string, string> = {
   new: 'Ctrl+N',
-  crew: 'Ctrl+B',
+  sessions: 'Ctrl+B',
   budget: 'Ctrl+,',
 };
 
@@ -28,6 +28,7 @@ export interface CommandPaletteProps {
   onCommand: (value: string) => void;
   onSelect: (workspace: string, id: string, sessionKey?: string) => void;
   onSelectRoom?: (room: string) => void;
+  onSearchChat: (query: string) => void;
   onSelectFile?: (path: string) => void;
 }
 
@@ -52,6 +53,7 @@ export function CommandPalette({
   onSelect,
   onSelectRoom,
   onSelectFile,
+  onSearchChat,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<CommandPaletteCategory>(() => (sessions ? 'sessions' : 'commands'));
@@ -240,6 +242,8 @@ export function CommandPalette({
             )}
           </button>
         ))}
+        <button type="button" className="cp-tab pill-btn" title="在当前对话中搜索 (Ctrl+F)"
+          onClick={() => { onClose(); onSearchChat(trimmed); }}>聊天记录</button>
       </div>
 
       <input

@@ -39,8 +39,9 @@ export interface ChatPaneProps {
   switchingSession?: boolean;
   autoFollowDmTarget?: boolean;
   resetDirectedTargetAfterSend?: boolean;
-  fileSearch: { path: string } | null;
-  onFileSearchHandled: () => void;
+  actionsHost: HTMLDivElement | null;
+  chatSearch: { query?: string } | null;
+  onChatSearchHandled: () => void;
   workspacePath: string;
   activeSessionKey?: string;
   activeWorkspaceKey?: string;
@@ -72,10 +73,7 @@ export interface ChatPaneProps {
   onRunSlashCommand: (cmdLine: string) => Promise<void>;
   onReplyLiveQuestion: (answer: string, renderedQuestion: string, attachments?: AttachmentRef[]) => Promise<boolean>;
   onStopLiveRun: () => Promise<void>;
-  onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
-  onCompactMinion?: (targetId: string, resumeAfter?: boolean) => Promise<void>;
-  onResumeRun: (runIdOrDir: string, sessionKey?: string) => Promise<void>;
   onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
   onSwitchMode: (mode: AppMode) => void;
 }
@@ -117,25 +115,12 @@ export interface TurnMilestone {
 /** Layout-agnostic description of one conversation surface. */
 export interface Conversation {
   name: string;
-  subtitle: string;
-  /** Short explanation of the current work state, shown above the history. */
-  statusDetail?: string;
-  statusTone?: 'working' | 'waiting' | 'peer-wait' | 'done' | 'idle' | 'stopped';
-  statusBadge?: string;
-  /** Optional quick action rendered on the right of the focus/status strip (e.g. retry failed member). */
-  statusAction?: React.ReactNode;
-  /** Optional action buttons rendered inside the room header toolbar (e.g. compact/stop/retry member). */
-  headerActions?: React.ReactNode;
-  touchedFileCount?: number;
-  onOpenFirstFile?: () => void;
   attentionEntryKey?: string;
   attentionLabel?: string;
   attentionDismissible?: boolean;
   members: RoomMember[];
   milestones?: TurnMilestone[];
-  avatar: React.ReactNode;
   pending?: string;
-  answering: boolean;
   count: number;
   content?: React.ReactNode;
   keys: string[];

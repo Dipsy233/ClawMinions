@@ -11,12 +11,12 @@ export function PaneGrip({ side }: { side: 'rail' | 'drawer' }) {
 
   function bounds(element: HTMLElement) {
     const container = element.parentElement!;
-    const other = container.querySelector<HTMLElement>(left ? '#work' : '.left-rail');
+    const other = container.querySelector<HTMLElement>(left ? '#work' : '.session-rail');
     const otherWidth = other && getComputedStyle(other).display !== 'none' && getComputedStyle(other).position !== 'absolute' ? other.clientWidth : 0;
     return Math.max(min, Math.min(left ? (innerWidth < 1400 ? 300 : 380) : 960, container.clientWidth - otherWidth - 420));
   }
   function measure(element: HTMLElement) {
-    const pane = element.parentElement!.querySelector<HTMLElement>(left ? '.left-rail' : '#work');
+    const pane = element.parentElement!.querySelector<HTMLElement>(left ? '.session-rail' : '#work');
     setWidth(Math.round(pane?.getBoundingClientRect().width ?? min));
     setMax(bounds(element));
   }
@@ -43,7 +43,7 @@ export function PaneGrip({ side }: { side: 'rail' | 'drawer' }) {
   }, [side]);
 
   return <div id={left ? 'rail-divider' : 'divider'} className="pane-grip" role="separator" aria-orientation="vertical"
-    aria-label={left ? '调整成员栏宽度' : '调整工作区宽度'} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
+    aria-label={left ? '调整会话栏宽度' : '调整工作区宽度'} aria-valuemin={min} aria-valuemax={max} aria-valuenow={width}
     tabIndex={0} title="拖动或方向键调整宽度 · Home/End 最小/最大 · 双击还原"
     onPointerDown={e => {
       if (e.button !== 0) return;

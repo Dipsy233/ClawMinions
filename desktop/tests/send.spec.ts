@@ -46,7 +46,7 @@ test('a retired locked recipient requires an explicit new selection',async({page
 test('successful send trace with mailbox evidence is omitted while unmatched and failed sends remain',async({page})=>{
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
   await emitFrame(page,{type:'state',state:{runId:'qa-original-run',rootId:'root',goal:'离线验收任务',status:'stopped',minions:[{id:'root',name:'领队甲',status:'idle',parentId:null},{id:'bob',name:'成员乙',status:'idle',parentId:'root'}]}});
-  await page.getByTitle('团队群聊',{exact:true}).click();
+  await page.locator('[data-room="team"]').click();
   const event=async(type:string,data:any)=>emitFrame(page,{type:'event',event:{type,runId:'qa-original-run',minionId:'root',data}});
   const send={name:'send',toolCallId:'sent',arguments:JSON.stringify({to:'bob',content:'真实消息正文验收'}),target:'bob'};
   // Real run ordering: tool.start -> mailbox.send -> tool.complete (user target additionally emits user.message).

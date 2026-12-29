@@ -8,7 +8,7 @@ test('attention jump loads the old page, confirms visibility, and returns to the
     {id:'alice',name:'成员甲',status:'failed',parentId:'root'},
     {id:'bob',name:'成员乙',status:'idle',parentId:'root'},
   ]}});
-  await page.getByTitle('团队群聊',{exact:true}).click();
+  await page.locator('[data-room="team"]').click();
   const event=(type:string,minionId:string,data:any)=>emitFrame(page,{type:'event',event:{type,runId:'qa-original-run',minionId,data}});
   await event('minion.error','alice',{error:'QA最早异常'});
   await page.evaluate(() => {
@@ -53,4 +53,59 @@ test('a message hidden by chat search stays unread across room changes until ret
   await expect(page.locator('#feed')).toContainText('新来的验收消息');
   await leader.click();
   await expect(dm.locator('.unread')).toHaveCount(0);
+});
+
+test('project history sorts independently of pins and paginates past the first bridge batch', async ({ page }) => {
+  const workspace = 'C:/qa-workspace';
+  const runs = Array.from({ length: 16 }, (_, i) => ({
+    runId: i === 0 ? 'qa-original-run' : `run-${i + 1}`, directory: `run-${i + 1}`,
+    goal: i === 0 ? '离线验收任务' : `会话 ${i + 1}`, status: 'completed',
+    updatedAt: new Date(Date.UTC(2026, 0, i + 1)).toISOString(),
+  }));
+  const groups = [
+    { workspace: 'C:/empty', name: 'empty', runs: [] },
+    { workspace: 'C:/older', name: 'older', runs: [runs[2]] },
+    { workspace, name: 'qa-workspace', runs: runs.slice(-12), hasMore: true },
+  ];
+  await mockBridge(page, { rpcResults: { listWorkspacesRuns: groups } });
+  await page.goto('/');
+  const rail = page.locator('.session-rail');
+  const project = rail.locator('.ws-group').first();
+  const titles = project.locator('.ws-run-title');
+  const more = project.getByRole('button', { name: '显示更多' });
+  await expect(rail.locator('.ws-group-name')).toHaveText(['qa-workspace', 'older', 'empty']);
+  await expect(titles).toHaveText(['会话 16', '会话 15', '会话 14', '会话 13', '会话 12']);
+  await more.click();
+  await expect(titles).toHaveCount(10);
+  await page.evaluate(({ workspace, runs }) => {
+    const results = (window as any).__qa.rpcResults;
+    results.listWorkspacesRuns = results.listWorkspacesRuns.map((g: any) =>
+      g.workspace === workspace ? { ...g, runs, hasMore: false } : g);
+  }, { workspace, runs });
+  await more.click();
+  await expect(titles).toHaveCount(15);
+  const limit = await page.evaluate(ws => (window as any).__qa.calls.filter((c: any) => c.method === 'listWorkspacesRuns').at(-1).params.limits[ws], workspace);
+  expect(limit).toBeGreaterThan(12);
+  await more.click();
+  await expect(titles).toHaveCount(16);
+  await expect(more).toHaveCount(0);
+  const old = project.locator(".ws-run-row").filter({ has: page.getByText("会话 3", { exact: true }) });
+  await old.hover();
+  await old.getByRole('button', { name: '置顶此会话' }).click();
+  await expect(titles.first()).toHaveText('会话 3');
+  await activateMockRun(page);
+  await project.getByRole('button', { name: '收起', exact: true }).click();
+  await expect(titles).toHaveCount(6);
+  await expect(project.locator('[aria-current="page"]')).toContainText('离线验收任务');
+  await project.locator('.ws-group-toggle').click();
+  await expect(titles).toHaveCount(0);
+  await project.locator('.ws-group-toggle').click();
+  await expect(titles).toHaveCount(6);
+  await emitFrame(page, { type: 'background_runs', runningRunIds: ['run-6'] });
+  await expect(project.locator('.ws-run-row').filter({ hasText: '后台运行' })).toContainText('会话 6');
+  await expect(titles).toHaveCount(7);
+  await more.click();
+  await expect(titles).toHaveCount(12);
+  await project.getByRole('button', { name: '收起', exact: true }).click();
+  await expect(titles).toHaveCount(7);
 });

@@ -50,6 +50,7 @@ export interface UserPreferences {
   language: UiLanguage;
   /** Avatar visual preset: kaomoji (default), claw, or minimal. */
   avatarPreset: AvatarPreset;
+  crewStyle: 'stack' | 'inline' | 'compact';
   /** Independent UI text font scale (never mutates html root font-size). */
   uiFontScale: UiFontScale;
   /** Independent monospace / code / diff font scale. */
@@ -66,6 +67,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   wordStyle: 'plain',
   language: 'zh',
   avatarPreset: 'kaomoji',
+  crewStyle: 'stack',
   uiFontScale: 'standard',
   codeFontScale: 'standard',
 };
@@ -134,6 +136,8 @@ export function normalizeUserPreferences(
     wordStyle,
     language,
     avatarPreset,
+    crewStyle: input.crewStyle === 'stack' || input.crewStyle === 'inline' || input.crewStyle === 'compact'
+      ? input.crewStyle : fallback.crewStyle,
     uiFontScale,
     codeFontScale,
   };

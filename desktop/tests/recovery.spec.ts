@@ -101,6 +101,8 @@ test('recovery pending disables send and IME Enter does not submit', async ({ pa
 
 test('returning from demo restores workspace connection and draft', async ({ page }) => {
   await mockBridge(page); await page.goto('/'); await activateMockRun(page);
+  await expect(page.locator('#chat')).not.toContainText('离线验收任务');
+  await expect(page.locator('#chat')).not.toContainText('最近会话');
   await page.getByRole('textbox', { name: '输入消息', exact: true }).fill('返回后继续');
   await page.locator('#chat').getByRole('button', { name: /体验演示/ }).click();
   await expect(page.locator('body')).toContainText('DEMO');
@@ -114,8 +116,7 @@ test('new session cancels an outstanding history load without locking the compos
   await mockBridge(page);
   await page.goto('/');
   await page.evaluate(() => (window as any).__qa.holdRestore = true);
-  await page.locator('.nav-dock').getByRole('button', { name: '历史会话与工作区' }).click();
-  await page.locator('.ws-run').filter({ hasText: '离线验收任务' }).click();
+  await page.locator('.session-rail .ws-run').filter({ hasText: '离线验收任务' }).click();
   await expect.poll(() => page.evaluate(() => !!(window as any).__qa.release)).toBe(true);
   await page.keyboard.press('Control+n');
   await expect(page.getByText('已开启干净的新会话')).toBeVisible();

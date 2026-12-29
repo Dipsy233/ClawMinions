@@ -15,7 +15,7 @@ async function openRoom(page: Page) {
   await page.goto('/');
   await activateMockRun(page);
   await emitFrame(page, { type: 'state', state });
-  await expect(page.getByTitle('团队群聊', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-room="team"]')).toBeVisible();
   const menu = page.getByRole('listbox', { name: '选择发送对象' });
   const member = (label: string) => menu.getByRole('option').filter({ hasText: label });
   return {
@@ -25,6 +25,23 @@ async function openRoom(page: Page) {
 }
 
 const sends = async (page: Page) => (await calls(page)).filter(c => ['continueRun', 'sendFromUser'].includes(c.method));
+
+test('sent recipient shows current activity and keeps its room shortcut', async ({ page }) => {
+  await openRoom(page);
+  await emitFrame(page, { type: 'event', event: {
+    type: 'mailbox.send', runId, minionId: 'user', data: { to: 'alice', content: '请核对' },
+  } });
+  const chip = page.locator('.chat-msg').filter({ hasText: '请核对' }).locator('.chat-msg-recipient');
+  await chip.hover();
+  await expect(chip).toHaveCSS('border-radius', '5px');
+  await expect(chip).toHaveAttribute('title', /成员甲 · 当前状态：.+\n进入 成员甲 私聊/);
+  await emitFrame(page, { type: 'state', state: {
+    ...state, status: 'running', minions: state.minions.map(m => m.id === 'alice' ? { ...m, status: 'running' } : m),
+  } });
+  await expect(chip).toHaveAttribute('title', /当前状态：工作中/);
+  await chip.click();
+  await expect(page.locator('[data-room="member:alice"]')).toHaveAttribute('aria-current', 'page');
+});
 
 test('right clicks toggle in place; one resume routes the restored draft to exactly the selected members', async ({ page }) => {
   const { menu, member, input, picker, send } = await openRoom(page);
@@ -45,9 +62,9 @@ test('right clicks toggle in place; one resume routes the restored draft to exac
   await expect(menu.getByRole('option', { selected: true })).toHaveCount(2);
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
-  await page.getByTitle('团队群聊', { exact: true }).click();
+  await page.locator('[data-room="team"]').click();
   await expect(input).toHaveValue('');
-  await page.getByTitle('我的消息', { exact: true }).click();
+  await page.locator('[data-room="dm"]').click();
   await expect(input).toHaveValue('检查草稿');
   await expect(picker).toContainText(/2 人.*成员甲.*成员乙/);
   await send.click();

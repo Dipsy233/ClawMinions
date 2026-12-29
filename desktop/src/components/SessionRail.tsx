@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { RunView } from '@claw-view';
 import { Icon } from './Icons';
-import { RailSearch } from './LeftRail';
-import { fmtTokens } from '../lib/format';
 import type { AppMode, RecentRunSummary, WorkspaceRunGroup } from '../types/bridge';
 
+const PAGE_SIZE = 5;
 const PINNED_SESSIONS_STORAGE_KEY = 'clawminions.desktop.pinnedSessions.v1';
 
 function loadPinnedSessions(): Record<string, true> {
@@ -73,6 +72,7 @@ export interface SessionRailProps {
   runningRunIds: string[];
   runningSessionKeys?: string[];
   tauriAvailable: boolean;
+  overlay: boolean;
   onClose: () => void;
   onNewSessionInWorkspace: (workspace: string) => void;
   onSelectSession: (workspace: string, runIdOrDir: string, runId?: string, sessionKey?: string) => void;
@@ -82,6 +82,7 @@ export interface SessionRailProps {
   onAddWorkspace: () => void;
   onRemoveWorkspace: (workspace: string) => void;
   onRefreshGroups: () => void;
+  onLoadMore: (workspace: string, limit: number) => Promise<void>;
 }
 
 const DEMO_GROUP: WorkspaceRunGroup = {
@@ -100,21 +101,25 @@ const STATUS_LABELS: Record<string, string> = {
   stopped: '已停止',
 };
 
+function SessionDot({ status }: { status: string }) {
+  const tone = status === 'completed' || status === 'demo' ? 'done' : status === 'stopped' ? 'idle' : status;
+  return <span className={`member-dot tone-${tone}`} role="img" aria-label={STATUS_LABELS[status] ?? status} />;
+}
+
 export function SessionRail({
-  mode, view, activeWorkspace, activeSessionKey, groups, runningRunIds, runningSessionKeys = [], tauriAvailable, onClose,
+  mode, view, activeWorkspace, activeSessionKey, groups, runningRunIds, runningSessionKeys = [], tauriAvailable, overlay, onClose,
   onNewSessionInWorkspace, onSelectSession, onDeleteSession, onExportSession, onImportSession,
-  onAddWorkspace, onRemoveWorkspace, onRefreshGroups,
+  onAddWorkspace, onRemoveWorkspace, onRefreshGroups, onLoadMore,
 }: SessionRailProps) {
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const [loading, setLoading] = useState<Record<string, boolean>>({});
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [pinnedMap, setPinnedMap] = useState<Record<string, true>>(() => loadPinnedSessions());
-  const [query, setQuery] = useState('');
   const demo = mode === 'demo';
   const canManage = !demo && tauriAvailable;
-  const currentStatus = view.status === 'waiting' && view.question ? '待回复' : STATUS_LABELS[view.status];
   const runningSet = new Set(runningRunIds);
   const runningSessionSet = new Set(runningSessionKeys);
-  const needle = query.trim().toLowerCase();
 
   useEffect(() => {
     if (!confirmDeleteKey) return;
@@ -135,36 +140,45 @@ export function SessionRail({
     });
   };
 
-  // Include a just-started run even before the first persisted summary arrives.
-  const visibleGroups = (demo ? [DEMO_GROUP] : groups).flatMap((group) => {
-    const current = demo || samePath(group.workspace, activeWorkspace);
-    const pending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
-    const workspaceMatch = !needle || group.name.toLowerCase().includes(needle) || group.workspace.toLowerCase().includes(needle);
-    const filteredRuns = workspaceMatch ? group.runs : group.runs.filter((r) =>
-      r.goal.toLowerCase().includes(needle) || r.runId.toLowerCase().includes(needle));
-    // Stable sort: pinned sessions float to the top of this workspace while preserving chronological order within each bucket.
-    const sortedRuns = [...filteredRuns].sort((a, b) => {
-      const aPinned = Boolean(pinnedMap[buildPinKey(group.workspace, a)]);
-      const bPinned = Boolean(pinnedMap[buildPinKey(group.workspace, b)]);
-      if (aPinned === bPinned) return 0;
-      return aPinned ? -1 : 1;
-    });
-    const showPending = pending && (workspaceMatch || view.goal.toLowerCase().includes(needle));
-    if (!workspaceMatch && !sortedRuns.length && !showPending) return [];
-    return [{ ...group, current, runs: sortedRuns, showPending }];
-  });
+  // Pinning changes a row's position, never the recency of its project.
+  const visibleGroups = useMemo(() => {
+    const source = demo ? [DEMO_GROUP] : groups;
+    const names = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const { name } of source) {
+      if (names.has(name)) duplicates.add(name);
+      names.add(name);
+    }
+    return source.map((group) => {
+      const current = demo || samePath(group.workspace, activeWorkspace);
+      const showPending = current && !demo && view.status !== 'idle' && !group.runs.some((r) => r.runId === view.runId);
+      let latest = showPending ? Infinity : 0;
+      const rows = group.runs.map((run) => {
+        const time = Date.parse(run.updatedAt) || 0;
+        latest = Math.max(latest, time);
+        const pinKey = buildPinKey(group.workspace, run);
+        return { run, pinKey, pinned: !!pinnedMap[pinKey], time };
+      });
+      rows.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.time - a.time);
+      return { ...group, rows, current, showPending, latest, showPath: duplicates.has(group.name) };
+    }).sort((a, b) => b.latest - a.latest || a.workspace.localeCompare(b.workspace));
+  }, [demo, groups, pinnedMap, activeWorkspace, view.status, view.runId]);
+
+  async function showMore(workspace: string, next: number, loaded: number, needsPage: boolean) {
+    if (needsPage) {
+      setLoading((prev) => ({ ...prev, [workspace]: true }));
+      try {
+        await onLoadMore(workspace, loaded + PAGE_SIZE * 2);
+      } finally {
+        setLoading((prev) => ({ ...prev, [workspace]: false }));
+      }
+    }
+    setLimits((prev) => ({ ...prev, [workspace]: next }));
+  }
 
   function select(workspace: string, run: RecentRunSummary) {
     if (demo) onClose();
     else onSelectSession(workspace, run.directory || run.runId, run.runId, run.sessionKey);
-  }
-
-  function openFirst() {
-    for (const group of visibleGroups) {
-      if (collapsed[group.workspace]) continue;
-      if (group.showPending) return onClose();
-      if (group.runs[0]) return select(group.workspace, group.runs[0]);
-    }
   }
 
   return (
@@ -186,31 +200,33 @@ export function SessionRail({
             </button>
           </>
         )}
-        <button type="button" className="sr-action" onClick={onClose} title="关闭历史会话" aria-label="关闭历史会话">
+        {overlay && <button type="button" autoFocus className="sr-action" onClick={onClose} title="关闭历史会话" aria-label="关闭历史会话">
           <Icon name="x" />
-        </button>
-      </div>
-      <div className="sr-search">
-        <RailSearch
-          label="搜索项目或历史会话"
-          query={query}
-          onChange={(value) => {
-            setQuery(value);
-            setConfirmDeleteKey(null);
-            if (value.trim()) setCollapsed({});
-          }}
-          onEnter={openFirst}
-        />
+        </button>}
       </div>
       <div className="sr-body">
         {!visibleGroups.length && (
           <div role="status" className="rail-empty">
-            {needle ? '没有匹配的项目或会话' : canManage ? '点击上方文件夹图标添加工作区' : '暂无历史会话'}
+            {canManage ? '点击上方文件夹图标添加工作区' : '暂无历史会话'}
           </div>
         )}
-        {visibleGroups.map(({ name, workspace, runs, current, showPending }) => {
+        {visibleGroups.map(({ name, workspace, rows, current, showPending, showPath, hasMore = false }) => {
           const isClosed = !!collapsed[workspace];
-          const count = runs.length + Number(showPending);
+          const count = rows.length + Number(showPending);
+          const limit = Math.min(limits[workspace] ?? PAGE_SIZE, rows.length);
+          const entries = rows.map(({ run, ...row }) => {
+            const active = demo || (activeSessionKey && run.sessionKey
+              ? activeSessionKey === run.sessionKey : current && view.runId === run.runId);
+            const background = !active && ((!!run.sessionKey && runningSessionSet.has(run.sessionKey))
+              || (current && runningSet.has(run.runId)));
+            return { ...row, run, active, background };
+          });
+          // Keep the initial five and protected rows. Each click reveals five more ordinary rows.
+          let ordinary = 0;
+          const visible = entries.filter(({ pinned, active, background }, i) =>
+            i < PAGE_SIZE || pinned || active || background || ++ordinary <= limit - PAGE_SIZE);
+          const more = visible.length < rows.length || hasMore;
+          const less = limit > PAGE_SIZE && ordinary > 0;
           return (
             <div className="ws-group" key={workspace}>
               <div className={`ws-group-head ${current ? 'current' : ''}`}>
@@ -221,10 +237,10 @@ export function SessionRail({
                   onClick={() => setCollapsed((prev) => ({ ...prev, [workspace]: !prev[workspace] }))}
                   title={workspace}
                 >
-                  <Icon name={isClosed ? 'right' : 'down'} className="ico-xs" />
+                  <Icon name="right" className="ico-xs ws-chevron" />
                   <Icon name="folder" />
                   <span className="ws-group-name">{name}</span>
-                  <span className="ws-group-count">{count}</span>
+                  <span className="ws-group-count">{count}{hasMore && '+'}</span>
                 </button>
                 {canManage && (
                   <button
@@ -251,40 +267,27 @@ export function SessionRail({
               </div>
               {!isClosed && (
                 <>
-                  <div className="ws-group-path" title={workspace}><bdi dir="ltr">{workspace}</bdi></div>
+                  {showPath && <div className="ws-group-path" title={workspace}><bdi dir="ltr">{workspace}</bdi></div>}
                   {count === 0 && <div className="ws-empty">暂无历史会话</div>}
                   {showPending && (
                     <div className="ws-run-row on">
                       <button type="button" className="ws-run" aria-current="page" onClick={onClose}>
                         <span className="ws-run-top">
-                          <span className={`ws-dot ${view.status}`} />
+                          <SessionDot status={view.status} />
                           <span className="ws-run-title">{view.goal || '当前会话'}</span>
                         </span>
-                        <span className="ws-run-meta">{currentStatus} · {view.order.length} 成员</span>
                       </button>
                     </div>
                   )}
-                  {runs.map((r) => {
+                  {visible.map(({ run: r, pinKey, pinned, active, background }) => {
                     const key = r.sessionKey || `${workspace}::${r.runId}`;
-                    const pinKey = buildPinKey(workspace, r);
-                    const pinned = Boolean(pinnedMap[pinKey]);
-                    const active = demo || (
-                      activeSessionKey && r.sessionKey
-                        ? activeSessionKey === r.sessionKey
-                        : current && view.runId === r.runId
-                    );
-                    const isRunningElsewhere = r.sessionKey
-                      ? runningSessionSet.has(r.sessionKey) || (current && runningSet.has(r.runId))
-                      : current && runningSet.has(r.runId);
-                    const background = !active && isRunningElsewhere;
                     const status = background ? 'running' : active && !demo ? view.status : r.status;
                     const title = (r.goal || r.runId).replace(/\s+/g, ' ');
                     const confirming = confirmDeleteKey === key;
                     const meta = [
-                      background ? '后台运行中' : active && !demo ? currentStatus : STATUS_LABELS[status],
+                      background ? '后台运行中' : STATUS_LABELS[status],
                       formatRelativeDate(r.updatedAt),
                       r.minions && `${r.minions} 成员`,
-                      r.totalTokens && `${fmtTokens(r.totalTokens)} tok`,
                     ].filter(Boolean).join(' · ');
                     return (
                       <div key={key} className={`ws-run-row ${active ? 'on' : ''} ${pinned ? 'is-pinned' : ''} ${confirming ? 'is-confirming' : ''}`}>
@@ -292,16 +295,16 @@ export function SessionRail({
                           type="button"
                           className="ws-run"
                           aria-current={active ? 'page' : undefined}
-                          title={title}
+                          title={[title, meta].filter(Boolean).join(" · ")}
                           onClick={() => select(workspace, r)}
                         >
                           <span className="ws-run-top">
-                            <span className={`ws-dot ${status}`} />
+                            <SessionDot status={status} />
                             {pinned && <Icon name="star" className="ico-xs ws-pin-mark" />}
                             <span className="ws-run-title">{title}</span>
-                            {background && <span className="ws-bg-badge">后台运行中</span>}
+                            {background ? <span className="ws-bg-badge">后台运行</span>
+                              : r.updatedAt && <time className="ws-run-meta" dateTime={r.updatedAt}>{formatRelativeDate(r.updatedAt)}</time>}
                           </span>
-                          <span className="ws-run-meta" title={meta}>{meta}</span>
                         </button>
                         {!confirming && (
                           <div className="ws-run-actions">
@@ -382,6 +385,18 @@ export function SessionRail({
                       </div>
                     );
                   })}
+                  {(more || less) && (
+                    <div className="ws-pages">
+                      {more && <button type="button" disabled={loading[workspace]}
+                        onClick={() => void showMore(workspace, limit + PAGE_SIZE, rows.length, hasMore && visible.length + PAGE_SIZE > rows.length)}>
+                        <Icon name="down" className="ico-xs" />{loading[workspace] ? '加载中…' : '显示更多'}
+                      </button>}
+                      {less && <button type="button" disabled={loading[workspace]}
+                        onClick={() => setLimits((prev) => ({ ...prev, [workspace]: PAGE_SIZE }))}>
+                        <Icon name="up" className="ico-xs" />收起
+                      </button>}
+                    </div>
+                  )}
                 </>
               )}
             </div>
@@ -389,7 +404,7 @@ export function SessionRail({
         })}
       </div>
       {canManage && (
-        <button type="button" className="sr-new-btn" onClick={() => onNewSessionInWorkspace(activeWorkspace)}>
+        <button type="button" className="sr-new-btn" title="新建会话 (Ctrl+N · /new)" onClick={() => onNewSessionInWorkspace(activeWorkspace)}>
           <Icon name="plus" />新建会话
         </button>
       )}

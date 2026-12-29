@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useCallback, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { type ConvItem, type MemberStatus, type RunView, rootId } from '@claw-view';
 import { Avatar, type AvatarProps } from './Avatar';
 import type { DemoFollowUp } from './ChatPane';
@@ -12,12 +12,9 @@ import {
 } from '../lib/chatModel';
 import { formatDraftPreview, type RoomDrafts } from './chat/roomDrafts';
 import {
-  fmtElapsed,
-  fmtRunCost,
   fmtTokens,
   getActiveWordConfig,
   memberActivity,
-  totalViewTokens,
   uiTerm,
   type SemanticMemberTone,
 } from '../lib/format';
@@ -32,16 +29,13 @@ import {
   DEMO_STATES,
   DEMO_UPDATES,
   DEMO_TIMES,
-  DEMO_TOKENS,
   getDemoMessages,
   isDemoWorking,
 } from '../lib/demoData';
 import type { AppMode, ModelProfileInfo } from '../types/bridge';
 
 export interface LeftRailProps {
-  compact: boolean;
-  overlay: boolean;
-  onToggleOverlay: () => void;
+  actions?: ReactNode;
   mode: AppMode;
   view: RunView;
   profiles: ModelProfileInfo[];
@@ -52,14 +46,12 @@ export interface LeftRailProps {
   demoAnswerText: string;
   demoOpted: number;
   demoFollowUps: DemoFollowUp[];
-  active: boolean;
   onSelectRoom: (room: string) => void;
   onStopMinion?: (targetId: string) => Promise<void>;
   onRetryMinion?: (targetId: string) => Promise<void>;
 }
 
 const clock = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-const MINI_RAIL_STORAGE_KEY = 'clawminions.desktop.miniRail.v1';
 
 interface MemberContextInfo {
   label: string;
@@ -77,17 +69,12 @@ interface RoomRow {
   time?: string;
   status?: MemberStatus;
   tone?: SemanticMemberTone;
-  liveIntent?: boolean;
   stateBadge?: string;
   activity?: string;
   asking?: boolean;
   model?: string;
-  aliases?: string;
   context?: MemberContextInfo;
 }
-
-const CTX_RING_R = 6.5;
-const CTX_RING_C = 2 * Math.PI * CTX_RING_R;
 
 function resolveMemberContext(
   lastInput: number,
@@ -119,26 +106,17 @@ function resolveMemberContext(
 }
 
 function ContextRing({ context }: { context: MemberContextInfo }) {
-  const { percent, known, tooltip } = context;
-  const level = !known || percent === 0 ? 'is-idle' : percent >= 85 ? 'is-high' : percent >= 60 ? 'is-warn' : 'is-ok';
-  const offset = CTX_RING_C * (1 - (known ? percent : 0) / 100);
+  const { percent, known } = context;
+  if (!known) return null;
+  const level = percent >= 85 ? 'is-high' : percent >= 60 ? 'is-warn' : 'is-ok';
   return (
-    <span className={`ctx-ring ${level}`} title={tooltip} aria-label={tooltip}>
-      <svg className="ctx-ring-svg" viewBox="0 0 18 18" aria-hidden="true">
-        <circle className="ctx-ring-track" cx="9" cy="9" r={CTX_RING_R} />
-        {known && percent > 0 && (
-          <circle
-            className="ctx-ring-fill"
-            cx="9"
-            cy="9"
-            r={CTX_RING_R}
-            strokeDasharray={CTX_RING_C}
-            strokeDashoffset={offset}
-          />
-        )}
-      </svg>
-      <span className="ctx-ring-pct">{context.label}</span>
-    </span>
+    <svg className={`ctx-ring ${level}`} viewBox="0 0 42 42" aria-hidden="true">
+      <rect className="ctx-ring-track" x="1" y="1" width="40" height="40" rx="10" />
+      {percent > 0 && (
+        <rect className="ctx-ring-fill" x="1" y="1" width="40" height="40" rx="10"
+          pathLength={100} strokeDasharray={100} strokeDashoffset={100 - percent} />
+      )}
+    </svg>
   );
 }
 
@@ -163,7 +141,6 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
   const rows: RoomRow[] = [{
     id: 'dm',
     name: inboxLabel,
-    aliases: '私聊 收件箱 给我 我的消息 inbox dm',
     avatar: { kind: 'dm' },
     ...latest('dm', isEn ? 'Send a message to start' : '发一条消息，开始协作'),
     asking: Boolean(question),
@@ -176,7 +153,6 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
     rows.push({
       id: 'team',
       name: groupLabel,
-      aliases: '团队群聊 甲板群聊 team group',
       avatar: { kind: 'group' },
       ...latest('team', isEn ? 'Members joined chat' : '成员已加入群聊'),
     });
@@ -200,12 +176,10 @@ function liveRooms(view: RunView, items: ConvItem[], profiles: ModelProfileInfo[
       id: room,
       memberId: id ?? undefined,
       name: isRoot ? rootLabel : member!.name,
-      aliases: [isRoot ? '领队 大副 orchestrator 总包' : '', id, member?.name, member?.brief].join(' '),
       avatar: { face: visual.face, cls: visual.cls, dim: visual.dimmed },
       model: member?.model,
       status: asking ? 'waiting' : member?.status ?? 'idle',
       tone,
-      liveIntent,
       stateBadge: current?.badge ?? activity,
       asking,
       activity,
@@ -239,7 +213,6 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
   const rows: RoomRow[] = [{
     id: 'dm',
     name: inboxLabel,
-    aliases: '私聊 收件箱 给我 我的消息',
     avatar: { kind: 'dm' },
     ...dm,
     asking: step === 3,
@@ -249,7 +222,6 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
     rows.push({
       id: 'team',
       name: groupLabel,
-      aliases: '团队群聊 甲板群聊',
       avatar: { kind: 'group' },
       preview: step === 3 || step === 5
         ? `${rootLabel} → ${youLabel}：${step === 3 ? ask : delivery}`
@@ -285,14 +257,15 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
     rows.push({
       id: m.root ? 'root' : String(m.id),
       name: m.root ? rootLabel : m.name,
-      aliases: m.root ? '领队 大副 orchestrator 总包' : undefined,
       avatar: { face: vis.face, cls: m.cls },
       model: m.model,
       activity,
       asking,
-      preview,
+      preview: preview === activity ? '' : preview,
       time,
       status,
+      tone: asking ? 'asking' : status,
+      stateBadge: activity,
       context: {
         label: `${demoPct}%`,
         percent: demoPct,
@@ -313,261 +286,154 @@ function demoRooms(step: number, answer: string, opted: number, followUps: DemoF
   return rows;
 }
 
-export function RailSearch({ label, query, onChange, onEnter, autoFocus }: {
-  label: string;
-  autoFocus?: boolean;
-  query: string;
-  onChange: (query: string) => void;
-  onEnter?: () => void;
+interface RoomHint {
+  id: string;
+  left: number;
+  top: number;
+}
+
+function RoomEntry({ row, rail, hint, onHint }: {
+  row: RoomRow;
+  rail: LeftRailProps;
+  hint?: RoomHint;
+  onHint: (hint?: RoomHint) => void;
 }) {
-  const input = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    if (autoFocus) input.current?.focus({ preventScroll: true });
-  }, [autoFocus]);
+  const selected = rail.room === row.id;
+  const isEn = getActiveWordConfig().language === 'en';
+  // Subscribe only to inactive drafts. Typing in the current room should not redraw the bar.
+  const drafts = selected ? undefined : rail.roomDrafts;
+  const subscribe = useCallback((notify: () => void) =>
+    drafts?.subscribe(row.id, notify) ?? (() => {}), [drafts, row.id]);
+  const preview = () => formatDraftPreview(drafts?.get(row.id), isEn);
+  const draft = useSyncExternalStore(subscribe, preview, preview);
+  const draftTag = isEn ? '[Draft]' : '[草稿]';
+  const unread = rail.unreadByRoom[row.id] ?? 0;
+  const badge = row.stateBadge ?? (row.asking ? (isEn ? 'Awaiting you' : '待你回复') : '');
+  const label = [row.name, row.activity || badge, unread && (isEn ? `${unread} unread` : `${unread} 条未读`), draft && draftTag];
+  const memberId = row.memberId;
+  const stopping = row.status === 'running' || row.status === 'retry' || row.status === 'queued';
+  const action = rail.mode !== 'demo' && memberId && !row.asking && row.status !== 'retired'
+    ? stopping ? rail.onStopMinion : rail.view.members[memberId]?.retryable ? rail.onRetryMinion : undefined
+    : undefined;
+  const actionLabel = `${stopping ? '仅停止' : '原地重试'} ${row.name}`;
+  const tipId = useId();
+  const showHint = (button: HTMLButtonElement) => {
+    const { left, bottom } = button.getBoundingClientRect();
+    onHint({ id: row.id, left, top: bottom + 6 });
+  };
+
   return (
-    <div className="rail-search">
-      <Icon name="search" />
-      <input
-        ref={input}
-        type="search"
-        aria-label={label}
-        placeholder={label}
-        value={query}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
-          if (event.key === 'Escape' && query) {
-            event.stopPropagation();
-            event.preventDefault();
-            onChange('');
-          }
-          if (event.key === 'Enter' && query.trim() && onEnter) {
-            // Focus may return to the expand button before Enter's default click.
-            event.preventDefault();
-            onEnter();
-          }
-        }}
-      />
-      {query && (
-        <button type="button" aria-label="清空搜索" onClick={() => { onChange(''); input.current?.focus(); }}>
-          <Icon name="x" className="ico-xs" />
+    <div className="rail-entry">
+      <button
+        type="button"
+        className={`crew-room ${selected ? 'on' : ''} ${row.status === 'retired' ? 'gone' : ''}`}
+        data-room={row.id}
+        aria-current={selected ? 'page' : undefined}
+        aria-label={label.filter(Boolean).join(' · ')}
+        aria-describedby={hint ? tipId : undefined}
+        onMouseEnter={(e) => showHint(e.currentTarget)}
+        onMouseLeave={() => onHint()}
+        onFocus={(e) => showHint(e.currentTarget)}
+        onBlur={() => onHint()}
+        onKeyDown={(e) => { if (e.key === 'Escape') onHint(); }}
+        onClick={() => { onHint(); rail.onSelectRoom(row.id); }}
+      >
+        <span className="avw">
+          <Avatar {...row.avatar} />
+          {row.context && <ContextRing context={row.context} />}
+          {row.status && <span className={`member-dot status-ring tone-${row.tone}`} aria-hidden="true" />}
+          {draft && <span className="crew-draft" aria-hidden="true" />}
+          {unread > 0 && <span className="unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
+        </span>
+        <span className="nm">{row.name}</span>
+        <span id={tipId} role="tooltip" className="crew-tip" hidden={!hint}
+          style={hint && { top: hint.top, left: `clamp(8px, ${hint.left}px, 100vw - var(--tip-width) - 8px)` }}>
+          <span className="crew-tip-name">{row.name}{row.time && <time>{row.time}</time>}</span>
+          <span className="pv">
+            {badge && <strong className={`tone-${row.tone ?? 'asking'}`}>
+              {row.status && (isEn ? 'Status: ' : '当前状态：')}{badge}
+            </strong>}
+            {draft ? <><strong className="draft-tag">{draftTag}</strong>{draft}</> : row.preview.slice(0, 150)}
+          </span>
+          {(row.model || row.context) && (
+            <span className="crew-tip-meta">
+              {row.model && <span>{row.model}</span>}
+              {row.context && (
+                <span aria-label={row.context.tooltip}>
+                  {isEn ? 'Context ' : '上下文 '}<span className="ctx-ring-pct">{row.context.label}</span>
+                </span>
+              )}
+            </span>
+          )}
+        </span>
+      </button>
+      {action && memberId && (
+        <button
+          type="button"
+          className={`rail-quick-act ${stopping ? 'danger' : ''}`}
+          title={actionLabel}
+          aria-label={actionLabel}
+          onClick={() => void action(memberId)}
+        >
+          <Icon name={stopping ? 'stop' : 'refresh'} className="ico-xs" />
         </button>
       )}
     </div>
   );
 }
 
-// Subscribe only the inactive row. Typing in the current room must not redraw the rail.
-function RoomEntry({ row, drafts, render }: {
-  row: RoomRow;
-  drafts?: RoomDrafts;
-  render: (row: RoomRow, preview: string) => ReactNode;
-}) {
-  const subscribe = useCallback((notify: () => void) =>
-    drafts?.subscribe(row.id, notify) ?? (() => {}), [drafts, row.id]);
-  const preview = () => formatDraftPreview(drafts?.get(row.id), getActiveWordConfig().language === 'en');
-  return render(row, useSyncExternalStore(subscribe, preview, preview));
+// Keep pointer movement local: opening a hint must not recompute room histories.
+function RoomList({ rows, rail }: { rows: RoomRow[]; rail: LeftRailProps }) {
+  const [hint, setHint] = useState<RoomHint>();
+  const list = useRef<HTMLElement>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const nav = list.current!;
+    const reveal = () => {
+      const current = nav.querySelector('.crew-room[aria-current]');
+      current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    };
+    reveal();
+    // The viewport changes with the drawers; the strip changes with the crew style and names.
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    observer.observe(strip.current!);
+    return () => observer.disconnect();
+  }, [rail.room]);
+
+  return (
+    <nav className="rail-list" ref={list} aria-label="聊天列表"
+      onScroll={() => setHint(undefined)}
+      onWheel={(event) => {
+        if (!event.ctrlKey && !event.shiftKey && !event.deltaX) {
+          event.currentTarget.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
+        }
+      }}>
+      <div className="crew-strip" ref={strip}>
+        {rows.map((row) => (
+          <RoomEntry key={row.id} row={row} rail={rail} hint={hint?.id === row.id ? hint : undefined} onHint={setHint} />
+        ))}
+      </div>
+    </nav>
+  );
 }
 
-export function LeftRail({
-  compact, overlay, onToggleOverlay,
-  mode, view, profiles, room, unreadByRoom, roomDrafts,
-  demoStep, demoAnswerText, demoOpted, demoFollowUps, active: running,
-  onSelectRoom, onStopMinion, onRetryMinion,
-}: LeftRailProps) {
-  // Subscribe to user preferences so switching wordStyle / language / avatarPreset redraws the rail immediately.
-  const { preferences } = useUserPreferences();
-  const isEn = preferences.language === 'en';
-  const crewLabel = uiTerm('crew');
-
-  const [query, setQuery] = useState('');
-  const [manualMini, setIsMini] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(MINI_RAIL_STORAGE_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-  const isMini = !overlay && (compact || manualMini);
-  useEffect(() => { if (isMini) setQuery(''); }, [isMini]);
-  const selected = useRef<HTMLButtonElement>(null);
-
-  const toggleMini = () => {
-    if (compact || overlay) return onToggleOverlay();
-    setIsMini((prev) => {
-      const next = !prev;
-      try {
-        window.localStorage.setItem(MINI_RAIL_STORAGE_KEY, String(next));
-      } catch {
-        /* ignore restricted storage */
-      }
-      return next;
-    });
-  };
-
-  useEffect(() => {
-    const grid = document.querySelector<HTMLElement>('main.workspace-grid');
-    if (grid) {
-      grid.classList.toggle('is-mini-rail', isMini);
-    }
-    return () => {
-      grid?.classList.remove('is-mini-rail');
-    };
-  }, [isMini]);
-
+export function LeftRail(props: LeftRailProps) {
+  // Language, word style and avatar changes can update existing rooms without a new event.
+  useUserPreferences();
+  const { mode, view, profiles, demoStep, demoAnswerText, demoOpted, demoFollowUps, actions } = props;
   const items = useMemo(
     () => (mode === 'live' ? getDedupedViewItems(view) : []),
     [mode, view.items, view.items.length, view.seq],
   );
-  const demo = mode === 'demo';
-  const rows = demo
+  const rows = mode === 'demo'
     ? demoRooms(demoStep, demoAnswerText, demoOpted, demoFollowUps)
     : liveRooms(view, items, profiles);
-  const needle = !isMini ? query.trim().toLowerCase() : '';
-  const matches = rows.filter((row) => !needle || [row.name, row.id, row.model, row.aliases, row.activity]
-    .some((field) => field?.toLowerCase().includes(needle)));
-  const chats = matches.filter((row) => !row.status);
-  const members = matches.filter((row) => row.status);
-  const workingCount = members.filter((row) => row.status === 'running' || row.status === 'retry').length;
-  const elapsedMs = view.status === 'idle' ? 0 : Math.max(0,
-    (running ? Date.now() : view.lastAt) - view.startedAt);
-  const speedup = elapsedMs > 500 ? Math.max(1, view.modelMs / elapsedMs) : 1;
-  const stats = demo
-    ? `用时 ${DEMO_TIMES[demoStep]} · 并行 2.1x · ≈ $0.16`
-    : `用时 ${fmtElapsed(elapsedMs)} · 并行 ${speedup.toFixed(1)}x · ${fmtRunCost(view)}`;
-
-  useEffect(() => {
-    if (!needle) selected.current?.scrollIntoView({ block: 'nearest' });
-  }, [room, needle, isMini]);
-
-  function open(id: string) {
-    setQuery('');
-    onSelectRoom(id);
-  }
-
-  function renderRoom(row: RoomRow) {
-    return <RoomEntry key={row.id} row={row} drafts={row.id === room ? undefined : roomDrafts} render={renderRow} />;
-  }
-
-  function renderRow(row: RoomRow, draftText: string) {
-    const active = room === row.id;
-    const unread = unreadByRoom[row.id] ?? 0;
-    const badge = row.stateBadge ?? (row.asking ? (isEn ? 'Awaiting you' : '待你回复') : '');
-    const hint = [row.name, row.activity || badge, row.model].filter(Boolean).join(' · ');
-    const draftTag = isEn ? '[Draft]' : '[草稿]';
-    const memberId = row.memberId;
-    const stopping = row.status === 'running' || row.status === 'retry' || row.status === 'queued';
-    const action = !demo && !isMini && memberId && !row.asking && row.status !== 'retired'
-      ? stopping ? onStopMinion : view.members[memberId]?.retryable ? onRetryMinion : undefined
-      : undefined;
-    const actionLabel = `${stopping ? '仅停止' : '原地重试'} ${row.name}`;
-
-    return (
-      <div className="rail-entry">
-        <button
-          type="button"
-          ref={active ? selected : undefined}
-          className={`li ${active ? 'on' : ''} ${row.status === 'retired' ? 'gone' : ''}`}
-          data-room={row.id}
-          aria-current={active ? 'page' : undefined}
-          aria-label={isMini ? [hint, unread && `${unread} 条未读`, draftText && draftTag].filter(Boolean).join(' · ') : undefined}
-          title={hint.slice(0, 160)}
-          onClick={() => open(row.id)}
-        >
-          <span className="avw">
-            <span className={(demo || running) && (row.status === 'running' || row.status === 'retry') ? 'avatar-active' : ''}>
-              <Avatar {...row.avatar} />
-            </span>
-            {row.status && <span className={`status-ring ${row.status} ${row.tone ? `tone-${row.tone}` : ''}`} aria-hidden="true" />}
-            {isMini && unread > 0 && <span className="mini-unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
-          </span>
-          <span className={`rail-line ${action ? 'with-action' : ''}`}>
-            <span className="nm">{row.name}</span>
-            {row.context && row.context.label !== '--' && <ContextRing context={row.context} />}
-            {row.time && !action && <span className="tm">{row.time}</span>}
-          </span>
-          <span className="rail-line">
-            <span className={`pv ${draftText ? 'has-draft' : row.liveIntent ? 'is-live' : ''}`}>
-              {badge && <strong className={`tone-${row.tone ?? 'asking'}`}>{badge}</strong>}
-              {draftText ? <><strong className="draft-tag">{draftTag}</strong>{draftText}</> : row.preview.slice(0, 150)}
-            </span>
-            {unread > 0 && <span className="unread" aria-label={`${unread} 条未读`}>{unread > 99 ? '99+' : unread}</span>}
-          </span>
-        </button>
-        {action && memberId && (
-          <button
-            type="button"
-            className={`rail-quick-act ${stopping ? 'danger' : ''}`}
-            title={actionLabel}
-            aria-label={actionLabel}
-            onClick={() => void action(memberId)}
-          >
-            <Icon name={stopping ? 'stop' : 'refresh'} className="ico-xs" />
-          </button>
-        )}
-      </div>
-    );
-  }
 
   return (
-    <aside className={`left-rail ${isMini ? 'is-mini' : ''} ${overlay ? 'is-rail-overlay' : ''}`} aria-label="会话与成员">
-      <div className="rail-head">
-        {!isMini && (
-          <RailSearch
-            autoFocus={overlay}
-            label="搜索会话、成员或状态"
-            query={query}
-            onChange={setQuery}
-            onEnter={() => { if (matches[0]) open(matches[0].id); }}
-          />
-        )}
-        <button
-          type="button"
-          className="rail-mini-toggle"
-          aria-pressed={isMini}
-          aria-label={isMini ? '展开完整成员栏' : overlay && !compact ? '关闭成员栏' : '折叠为紧凑头像轨'}
-          data-tip={isMini ? '展开完整侧栏' : overlay && !compact ? '关闭成员栏' : '折叠为头像轨'}
-          data-tip-side={isMini ? 'right' : 'bottom'}
-          onClick={toggleMini}
-        >
-          <Icon name="rail" className="ico" />
-        </button>
-      </div>
-      <nav className="rail-list" aria-label="聊天列表">
-        {chats.map(renderRoom)}
-        {members.length > 0 && (
-          isMini ? (
-            <div className="rail-mini-sep" aria-hidden="true" />
-          ) : (
-            <div className="grp">
-              {crewLabel} <span>{members.length}</span>
-              {workingCount > 0 && <em className="grp-live">{workingCount} {isEn ? 'active' : '工作中'}</em>}
-            </div>
-          )
-        )}
-        {members.map(renderRoom)}
-        {!matches.length && !isMini && <div className="rail-empty" role="status">没有匹配的会话或成员</div>}
-      </nav>
-      <div className="rail-foot">
-        <button
-          type="button"
-          className={`li ledger-link ${room === 'ledger' ? 'on' : ''}`}
-          title={stats}
-          data-tip={isMini ? `${isEn ? 'Ledger' : '统计账本'} · ${stats}` : undefined}
-          data-tip-side={isMini ? 'right' : undefined}
-          aria-label={isMini ? '统计账本' : undefined}
-          aria-current={room === 'ledger' ? 'page' : undefined}
-          onClick={() => open('ledger')}
-        >
-          <Icon name="chart" />
-          {!isMini && (
-            <>
-              {' '}{isEn ? 'Stats Ledger' : '统计账本'}
-              <span>{demo ? DEMO_TOKENS[demoStep] : fmtTokens(totalViewTokens(view))} tokens</span>
-            </>
-          )}
-        </button>
-      </div>
+    <aside className="left-rail team-bar" aria-label="会话与成员">
+      <RoomList rows={rows} rail={props} />
+      {actions && <div className="team-bar-actions">{actions}</div>}
     </aside>
   );
 }

@@ -24,7 +24,6 @@ import {
   actorLabel,
   extractQuestionChoices,
   memberActivity,
-  memberStatusText,
   renderPhrase,
   uiTerm,
 } from '../../lib/format';
@@ -112,12 +111,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     tracesEnabled, expandedTraces, toggleTrace, scrollToBottom, messageComposer,
   } = input;
   const {
-    view, profiles, recentRuns,
+    view, profiles,
     workspacePath, activeSessionKey, activeWorkspaceKey, onErrorToast,
     tauriAvailable, disconnected, bridgePhase, autoFollowDmTarget = true,
     onSelectRoom, onOpenLiveFile, onReplyLiveQuestion,
-    onStopMinion, onRetryMinion,
-    onResumeRun, onOpenModal, onSwitchMode,
+    onRetryMinion,
+    onOpenModal, onSwitchMode,
   } = props;
   const attachmentRouting = (activeSessionKey || activeWorkspaceKey)
     ? {
@@ -601,9 +600,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     });
   }
 
-  // The focus strip turns the current run into one sentence: actor + activity or wait reason.
-  const touchedFilesList = [...new Set(allMembers.flatMap((m) => m.touchedFiles))];
-  const touchedCount = touchedFilesList.length;
   const { focus, attention } = computeLiveRoomFocusAndAttention({
     view,
     allMembers,
@@ -616,17 +612,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   });
   const retryTargetId = focus?.retryMemberId;
   const retryByComposer = inbox && view.status === 'stopped' && retryTargetId && onRetryMinion && tauriAvailable && !disconnected;
-  const focusAction = !retryByComposer && retryTargetId && retryTargetId !== member?.id && onRetryMinion && tauriAvailable && !disconnected ? (
-    <button
-      type="button"
-      className="mini-btn"
-      onClick={() => void onRetryMinion(retryTargetId)}
-      title={`不发送“继续”消息，直接从中断处原地重试 ${actorLabel(view, retryTargetId)}`}
-    >
-      <Icon name="refresh" className="ico-xs" /> 原地重试
-    </button>
-  ) : undefined;
-
   // Group traces come from real feed entries, never from a running/retrying badge.
   const feedbackNode = tracesEnabled && isMemberRoom && member && !disconnected && !searchQuery.trim()
     && member.status === 'running' && member.liveDraft?.trim() ? (
@@ -650,109 +635,28 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const showStandby = !searchQuery && (inbox || safeLiveRoom === 'root') && view.items.length === 0;
   const bridgeLoading = tauriAvailable && bridgePhase !== undefined && bridgePhase.kind !== 'ready' && bridgePhase.kind !== 'error';
   const bridgeReady = !tauriAvailable || !bridgePhase || bridgePhase.kind === 'ready';
+  const needsModel = tauriAvailable && bridgeReady && !activeProfile?.ready;
   const standby = showStandby && (
-    bridgeLoading ? (
-      <div className="standby-card standby-booting" role="status" aria-live="polite">
-        <div className="standby-head">
-          <Avatar face={rootVis.face} cls="aroot" />
-          <div>
-            <h2>
-              {bridgePhase?.kind === 'switching_workspace'
-                ? '正在切换工作区…'
-                : bridgePhase?.kind === 'reconnecting'
-                  ? '正在恢复工作台连接…'
-                  : '正在启动工作台…'}
-            </h2>
-            <p>
-              {bridgePhase?.kind === 'switching_workspace'
-                ? `目标工作区：${bridgePhase.targetWorkspace}`
-                : workspacePath
-                  ? `当前工作区：${workspacePath}`
-                  : '正在载入工作区、模型配置与历史会话…'}
-            </p>
+    <div className="standby-card">
+      <Avatar face={rootVis.face} cls="aroot" />
+      {bridgeLoading ? (
+        <h2 role="status">
+          {bridgePhase.kind === 'switching_workspace'
+            ? '正在切换工作区…'
+            : bridgePhase.kind === 'reconnecting' ? '正在恢复工作台连接…' : '正在启动工作台…'}
+        </h2>
+      ) : (
+        <>
+          <h2>{view.runId ? '暂无消息' : '开启新对话'}</h2>
+          {needsModel && <p>配置模型后，即可在下方输入任务。</p>}
+          {!tauriAvailable && <p>运行真实任务请打开桌面端。</p>}
+          <div className="standby-actions">
+            {needsModel && <button onClick={() => onOpenModal('models')}>模型配置</button>}
+            <button onClick={() => onSwitchMode('demo')}>体验演示</button>
           </div>
-        </div>
-
-        <div className="standby-grid" aria-hidden="true">
-          <div className="standby-tile is-skeleton">
-            <strong>模型配置</strong>
-            <span>正在读取本机配置…</span>
-          </div>
-          <div className="standby-tile is-skeleton">
-            <strong>历史运行</strong>
-            <span>正在加载会话索引…</span>
-          </div>
-          <div className="standby-tile is-skeleton">
-            <strong>工作区就绪</strong>
-            <span>初始化协作运行时…</span>
-          </div>
-        </div>
-      </div>
-    ) : (
-      <div className="standby-card">
-        <div className="standby-head">
-          <Avatar face={rootVis.face} cls="aroot" />
-          <div>
-            <h2>开启新对话</h2>
-            <p>
-              {tauriAvailable
-                ? `当前工作区：${workspacePath || '(加载中...)'}`
-                : '浏览器支持交互演示。运行真实任务请打开桌面端。'}
-            </p>
-          </div>
-        </div>
-
-        {bridgeReady && !activeProfile?.ready && tauriAvailable && (
-          <div className="onboarding" aria-label="开始使用">
-            <strong>快速上手</strong>
-            <span>① 工作区 {workspacePath ? '✓ 已就绪' : '· 正在读取'}</span>
-            <span>② 在下方卡片完成模型配置（填写 API Key / 协议）</span>
-            <span>③ 输入任务目标，即可启动多智能体协作</span>
-          </div>
-        )}
-
-        <div className="standby-grid">
-          <button className="standby-tile" onClick={() => onOpenModal('models')}>
-            <strong>模型配置</strong>
-            <span>
-              {activeProfile
-                ? `${activeProfile.name} (${activeProfile.defaultModel})${activeProfile.ready ? '' : ' · 缺 Key'}`
-                : '选择用于协作的模型'}
-            </span>
-          </button>
-          <button className="standby-tile" onClick={() => onOpenModal('runs')}>
-            <strong>历史运行 · {recentRuns.length}</strong>
-            <span>{recentRuns[0] ? `最近：${recentRuns[0].goal || recentRuns[0].runId}` : '暂无历史记录'}</span>
-          </button>
-          <button className="standby-tile" onClick={() => onSwitchMode('demo')}>
-            <strong>体验演示</strong>
-            <span>查看团队协作示例</span>
-          </button>
-        </div>
-
-        {recentRuns.length > 0 && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <div className="d mono" style={{ fontSize: 11.5 }}>最近会话</div>
-            {recentRuns.slice(0, 3).map((r) => (
-              <button
-                key={r.sessionKey || r.runId}
-                className="modal-row"
-                onClick={() => void onResumeRun(r.directory || r.runId, r.sessionKey)}
-              >
-                <div className="grow">
-                  <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
-                  <div className="sub">
-                    {r.runId} · {r.status}
-                    {r.minions ? ` · ${r.minions} 人` : ''}
-                  </div>
-                </div>
-                <span className="acc mono" style={{ fontSize: 12 }}>继续</span>
-              </button>
-            ))}
-          </div>
-        )}
-      </div>
-    )
+        </>
+      )}
+    </div>
   );
 
   const defaultInboxTarget = inbox
@@ -828,37 +732,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
     return messageComposer(defaultInboxTarget, placeholder, pauseNotice);
   }
 
-  const memberHeaderActions = (() => {
-    if (!isMemberRoom || !member || !tauriAvailable || disconnected || member.status === 'retired') return undefined;
-    const isWorking = member.status === 'running' || member.status === 'retry' || member.status === 'queued';
-    const canRetry = member.retryable === true;
-    if (!isWorking && !canRetry) return undefined;
-    return (
-      <>
-        {isWorking && onStopMinion && (
-          <button
-            type="button"
-            className="mini-btn danger"
-            onClick={() => void onStopMinion(member.id)}
-            title={`仅停止 ${actorLabel(view, member.id)}，不影响其他队友`}
-          >
-            <Icon name="stop" className="ico-xs" /> 停止此成员
-          </button>
-        )}
-        {canRetry && onRetryMinion && (
-          <button
-            type="button"
-            className="mini-btn"
-            onClick={() => void onRetryMinion(member.id)}
-            title="不发送“继续”消息，直接从中断处原地重试"
-          >
-            <Icon name="refresh" className="ico-xs" /> 原地重试
-          </button>
-        )}
-      </>
-    );
-  })();
-
   const shouldRenderTurnDivider = (idx: number): string | null => {
     if (idx <= 0 || searchQuery.trim()) return null;
     const curr = liveFeedEntries[idx];
@@ -884,25 +757,12 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
 
   return {
     name: inbox ? uiTerm('inbox') : group ? uiTerm('group') : actorLabel(view, member?.id ?? rId),
-    subtitle: inbox ? (asker ? `${asker} 等你回复` : '你与成员之间的消息')
-      : group ? `${members.length} 名成员 · ${workers.length} 人工作中`
-        : member ? [member.model, memberStatusText(view, member)].filter(Boolean).join(' · ') : '等待任务',
-    statusDetail: retryByComposer ? undefined : focus?.detail,
-    statusTone: focus?.tone,
-    statusBadge: focus?.badge,
-    statusAction: focusAction,
-    headerActions: memberHeaderActions,
-    touchedFileCount: touchedCount,
-    onOpenFirstFile: touchedFilesList[0] ? () => onOpenLiveFile(touchedFilesList[0]!) : undefined,
     attentionEntryKey: attention?.key,
     attentionLabel: attention?.label,
     attentionDismissible: attention?.dismissible,
-    avatar: isMemberRoom ? <Avatar face={visual.face} cls={visual.cls} dim={visual.dimmed} />
-      : <Avatar kind={inbox ? 'dm' : 'group'} />,
     members,
     milestones,
     pending: asker,
-    answering,
     count: liveFeedEntries.length,
     keys: liveFeedEntries.map((entry) => (entry.kind === 'item' ? `it_${entry.item.seq}` : entry.key)),
     content: showStandby ? standby : null,

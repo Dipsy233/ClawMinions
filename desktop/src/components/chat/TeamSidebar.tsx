@@ -23,7 +23,9 @@ const labels: Record<string, string> = {
 };
 
 function MemberStatus({ member }: { member: RoomMember }) {
-  return <span className={`directory-status ${member.activityTone ?? member.state}`}>
+  const tone = member.activityTone ?? member.state;
+  return <span className={`directory-status ${tone}`}>
+    <span className={`member-dot tone-${tone}`} aria-hidden="true" />
     {member.activityBadge ?? (member.zeroTokSleeping ? '休眠待命' : labels[member.state] ?? member.state)}
   </span>;
 }
@@ -192,11 +194,11 @@ export function TeamSidebar({ members, activeRoom, disconnected, onSelectRoom }:
         <button type="button" className="pane-tool-btn" title="团队概览"
           aria-label={failed.length ? `团队，${failed.length} 位成员执行失败` : '团队'}
           aria-haspopup="dialog" aria-expanded={open && panel === 'team'} onClick={() => show('team')}>
-          <Icon name="group" /><span>团队</span>
+          <Icon name="group" />
           {failed.length > 0 && <b className="directory-failure-count">{failed.length}</b>}
         </button>
       )}
-      <button type="button" className="pane-tool-btn" title="成员资料" aria-label="资料" aria-haspopup="dialog" aria-expanded={open && panel === 'profile'} onClick={() => show('profile')}><Icon name="user" /><span>资料</span></button>
+      <button type="button" className="pane-tool-btn" title="成员资料" aria-label="资料" aria-haspopup="dialog" aria-expanded={open && panel === 'profile'} onClick={() => show('profile')}><Icon name="user" /></button>
     </>
   );
   const counts = new Map<string, number>();

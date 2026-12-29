@@ -16,6 +16,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   sameWorkspace,
+  readWorkspaceRunPage,
   safeResolveRunDir,
   readRunEventsFile,
 } from './workspace-files.mjs';
@@ -716,15 +717,13 @@ export function createWorkspaceHost({
     return registry.get(wsKey.trim()) ?? null;
   };
 
-  const listRunsForEntry = async (entry) => {
-    let runs = [];
-    if (entry.worker?.alive) {
-      runs = await entry.worker.request('listRecentRuns').catch(() => []);
-    } else if (typeof claw.listRecentRuns === 'function') {
-      runs = await claw.listRecentRuns(entry.workspace).catch(() => []);
+  const listRunsForEntry = async (entry, limit) => {
+    let runs;
+    if (!entry.worker?.alive && typeof claw.listRecentRuns === 'function') {
+      runs = await claw.listRecentRuns(entry.workspace, limit).catch(() => []);
     } else {
-      const { worker } = await ensureWorkerForEntry(entry, false);
-      runs = await worker.request('listRecentRuns').catch(() => []);
+      const worker = entry.worker?.alive ? entry.worker : (await ensureWorkerForEntry(entry, false)).worker;
+      runs = await worker.request('listRecentRuns', { limit }).catch(() => []);
     }
     return Array.isArray(runs) ? runs.map((r) => tagRunSummary(entry, r)) : [];
   };
@@ -1114,7 +1113,7 @@ export function createWorkspaceHost({
       return { runs: merged, workspaces };
     },
 
-    listWorkspaceRuns: async (workspaces = []) => {
+    listWorkspaceRuns: async (workspaces = [], limits) => {
       const targets = [];
       const seen = new Set();
       let newlyAdded = 0;
@@ -1134,7 +1133,7 @@ export function createWorkspaceHost({
           workspace: entry.workspace,
           workspaceKey: entry.workspaceKey,
           name: entry.name,
-          runs: await listRunsForEntry(entry),
+          ...await readWorkspaceRunPage(entry.workspace, limits, limit => listRunsForEntry(entry, limit)),
         })),
       );
       return { groups, newlyAdded };
