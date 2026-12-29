@@ -50,20 +50,14 @@ export function createWorkspaceCapabilities(options: {
   };
   const positive = { type: 'integer', minimum: 1 };
   return [
-    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Text reads accept optional 1-based startLine/endLine; image reads send the full image. Unchanged repeated reads return a compact notice unless force:true.', {
+    make('read', 'read', 'Read UTF-8 file lines or load a PNG, JPEG, GIF, or WebP image (workspace path or attachment://<sha256>.<ext>) into model context. Optional 1-based startLine/endLine apply only to text; images ignore line ranges. Unchanged repeated reads return a compact notice unless force:true.', {
       path: string,
       startLine: { ...positive, description: '1-based start line (inclusive).' },
       endLine: { ...positive, description: '1-based end line (inclusive).' },
       force: { type: 'boolean', description: 'Return full lines or image even if unchanged since your earlier read.' },
     }, ['path'], async (args, ctx) => {
       const rawPath = textArg(args, 'path');
-      const rawStart = integer(args.startLine, 1, 'startLine');
-      const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
-      const hasLineRange = rawStart !== 1 || rawEnd !== Number.MAX_SAFE_INTEGER;
       if (isAttachmentUri(rawPath)) {
-        if (hasLineRange) {
-          throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
-        }
         const image = await readImageAttachment(ctx.workspace, rawPath, ctx.signal, attachments);
         if (!image) throw new Error(`Attachment not found: ${rawPath}`);
         const trackKey = image.ref.uri;
@@ -87,9 +81,6 @@ export function createWorkspaceCapabilities(options: {
         throw error;
       });
       if (image) {
-        if (hasLineRange) {
-          throw new Error(`Line ranges do not apply to image files: ${rawPath}. Read the image without startLine/endLine.`);
-        }
         if (args.force !== true && tracker.hasSeenDigest(file, ctx.minionId, image.digest)) {
           tracker.recordRead(file, ctx.minionId, image.digest);
           return {
@@ -101,6 +92,8 @@ export function createWorkspaceCapabilities(options: {
         tracker.recordRead(file, ctx.minionId, image.digest);
         return image.result;
       }
+      const rawStart = integer(args.startLine, 1, 'startLine');
+      const rawEnd = integer(args.endLine === 0 ? undefined : args.endLine, Number.MAX_SAFE_INTEGER, 'endLine');
       const rangeSwapped = rawEnd < rawStart;
       const start = rangeSwapped ? rawEnd : rawStart;
       const end = rangeSwapped ? rawStart : rawEnd;

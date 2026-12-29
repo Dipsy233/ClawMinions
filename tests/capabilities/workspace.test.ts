@@ -21,6 +21,8 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const call = (name: string, args: Record<string, unknown>) => tools.find(c => c.name === name)!.execute(args, ctx(dir));
   const written = await call('write', { path: 'note.txt', content: 'one\ntwo\nthree\n' }) as { lines: number };
   assert.equal(written.lines, 3);
+  const first = await call('read', { path: 'note.txt', startLine: 1, endLine: 1, force: false }) as { content: string };
+  assert.equal(first.content, '1| one\n');
   const ranged = await call('read', { path: 'note.txt', startLine: 2, endLine: 2 }) as { content: string; endLine: number };
   assert.equal(ranged.content, '2| two\n');
   assert.equal(ranged.endLine, 2);
@@ -38,7 +40,9 @@ test('file capabilities support exact edit, ranged reads and bounded head-tail o
   const forcedImage = await call('read', { path: 'pixel.png', force: true }) as { kind: string; contentParts: Array<{ type: string }> };
   assert.equal(forcedImage.kind, 'content');
   assert.equal(forcedImage.contentParts[1]?.type, 'image_ref');
-  await assert.rejects(call('read', { path: 'pixel.png', startLine: 2 }), /Line ranges do not apply/);
+  // Line arguments apply only to text. They neither slice an image nor change its cache key.
+  assert.deepEqual(await call('read', { path: 'pixel.png', startLine: 2 }), repeatedImage);
+  assert.deepEqual(await call('read', { path: 'pixel.png', startLine: 2, endLine: 3, force: true }), image);
   await writeFile(join(dir, 'broken.png'), 'not an image');
   await assert.rejects(call('read', { path: 'broken.png' }), /Unsupported or invalid image/);
   for (const [filename, header, mime] of [
@@ -747,6 +751,12 @@ test('attachment store parses image dimensions, stages attachments safely, dedup
   assert.equal(stagedRead.kind, 'content');
   assert.equal(stagedRead.contentParts[1]?.type, 'image_ref');
   assert.equal(stagedRead.contentParts[1]?.ref?.uri, staged.uri);
+
+  for (const [path, expected] of [['chart.png', chartRead], [staged.uri, stagedRead]] as const) {
+    const result = await call('read', { path, startLine: 1, endLine: 1, force: false }, 'reader-2');
+    assert.deepEqual(result, expected);
+    assert.deepEqual(await call('read', { path, startLine: 2, endLine: 3, force: true }, 'reader-2'), expected);
+  }
 
   // Duplicate read of attachment:// URI returns unchanged notice unless force:true
   const dupStaged = await call('read', { path: staged.uri }) as { unchanged?: boolean };
