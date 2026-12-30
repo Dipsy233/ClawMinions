@@ -1,15 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { questionKey } from '@claw-web/lib/chatModel';
-import { submissionKey } from './lib/chatControls';
-import { useLanConnection } from './hooks/useLanConnection';
-import { triggerHaptic, useMobileSettings } from './lib/settings';
-import { ConnectScreen } from './components/ConnectScreen';
+import { submissionKey } from './features/chat/chatControls';
+import { useLanConnection } from './features/connection/useLanConnection';
+import { triggerHaptic, useMobileSettings } from './features/settings/preferences';
+import { ConnectScreen } from './features/connection/ConnectScreen';
 import { HistoryScreen } from './components/HistoryScreen';
 import { MemberListScreen, type ChatRoomId } from './components/MemberListScreen';
-import { ChatScreen } from './components/ChatScreen';
+import { ChatScreen } from './features/chat/ChatScreen';
 import { ArtifactsPanel } from './components/ArtifactsPanel';
-import { ConnectionScreen } from './components/ConnectionScreen';
-import { SettingsScreen } from './components/SettingsScreen';
+import { ConnectionScreen } from './features/connection/ConnectionScreen';
+import { SettingsScreen } from './features/settings/SettingsScreen';
 
 type Screen = 'connect' | 'history' | 'members' | 'chat' | 'artifacts' | 'settings' | 'connection';
 type NavDirection = 'forward' | 'back' | 'none';

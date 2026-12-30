@@ -17,7 +17,7 @@ import {
   totalReworkOrRetries,
   totalViewTokens,
 } from '@claw-web/lib/format';
-import { Icon } from './Icons';
+import { Icon } from '@claw-web/components/Icons';
 
 function useLiveClock(active: boolean): number {
   const [now, setNow] = useState(() => Date.now());

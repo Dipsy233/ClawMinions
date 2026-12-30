@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import type { RunView } from '@claw-view';
 import brandShipUrl from '../assets/brand-ship.png?no-inline';
 import type { ConnectionStatus, LanWorkspaceSummary, RecentRun } from '../types/lan';
-import { Icon } from './Icons';
+import { Icon } from '@claw-web/components/Icons';
 
 export interface HistoryScreenProps {
   projectName: string;

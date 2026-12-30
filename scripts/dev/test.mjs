@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { killProcessTree } from '../../src/platform/index.ts';
 
 // npm's POSIX shell expands ** one level deep; enumerate suites in Node instead.
@@ -24,7 +25,15 @@ const files = paths.flatMap(path => {
 const concurrency = Math.min(12, Math.max(1, Math.floor(availableParallelism() / 2)));
 const child = spawn(process.execPath, [
   '--import', 'tsx', '--test', `--test-concurrency=${concurrency}`, '--test-timeout=30000', ...options, ...files,
-], { stdio: 'inherit', detached: process.platform !== 'win32' });
+], {
+  stdio: 'inherit',
+  detached: process.platform !== 'win32',
+  env: {
+    ...process.env,
+    TSX_TSCONFIG_PATH: process.env.TSX_TSCONFIG_PATH
+      ?? fileURLToPath(new URL('../../tests/tsconfig.json', import.meta.url)),
+  },
+});
 let stopping;
 function stop(code, reason) {
   if (stopping) return;

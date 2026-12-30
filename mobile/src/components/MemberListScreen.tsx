@@ -14,11 +14,11 @@ import {
   uiTerm,
   type SemanticMemberTone,
 } from '@claw-web/lib/format';
-import { buildMobileDraftKey, useMobileDrafts } from '../lib/mobileDrafts';
-import { useMobileSettings } from '../lib/settings';
-import { Avatar, type AvatarProps } from './Avatar';
-import { ConnectionNotice } from './ConnectionNotice';
-import { Icon } from './Icons';
+import { buildMobileDraftKey, useMobileDrafts } from '../features/chat/mobileDrafts';
+import { useMobileSettings } from '../features/settings/preferences';
+import { Avatar, type AvatarProps } from '@claw-web/components/Avatar';
+import { ConnectionNotice } from '../features/connection/ConnectionNotice';
+import { Icon } from '@claw-web/components/Icons';
 import { SessionTelemetryBar } from './SessionTelemetryBar';
 
 export type ChatRoomId = 'dm' | 'team' | 'root' | `member:${string}`;

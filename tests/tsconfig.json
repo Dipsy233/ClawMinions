@@ -1,0 +1,15 @@
+{
+  // tsx runtime resolution only; this is not an additional test typecheck target.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "jsx": "react-jsx",
+    "baseUrl": ".",
+    "paths": {
+      "@claw-view": ["../src/presentation/view/index.ts"],
+      "@claw-web/*": ["../src/presentation/web/*"]
+    }
+  },
+  "include": ["**/*.ts"]
+}

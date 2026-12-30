@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { getTouchedFileOwners, type RunView } from '@claw-view';
 import { actorLabel } from '@claw-web/lib/format';
 import type { ArtifactDiffPayload, ArtifactPreview } from '../types/lan';
-import { Icon } from './Icons';
+import { Icon } from '@claw-web/components/Icons';
 
 export interface ArtifactsPanelProps {
   view: RunView;

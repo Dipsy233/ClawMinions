@@ -1,20 +1,20 @@
 # ClawMinions Mobile (Capacitor + React 19)
 
-ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScript + Vite 6**，通过桌面端 LAN 网关（`desktop/bridge/lan/` + `lan-rpc.mjs`）以 Bearer 配对鉴权与 SSE 事件流远程观察并指挥本机 ClawMinions 团队。视图数据层通过 `@claw-view` 复用 [`src/shared/view/index.ts`](../src/shared/view/index.ts)。
+ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScript + Vite 6**，通过桌面端 LAN 网关（`desktop/bridge/lan/`）以 Bearer 配对鉴权与 SSE 事件流远程观察并指挥本机 ClawMinions 团队。视图数据层通过 `@claw-view` 复用 [`src/presentation/view/index.ts`](../src/presentation/view/index.ts)，通用 Web 展示通过 `@claw-web/*` 复用 [`src/presentation/web/`](../src/presentation/web/)。
 
 ---
 
 ## 1. 模块结构（`mobile/src/`）
 
-| 分层 | 文件 | 职责 |
+| 归属 | 入口与目录 | 职责 |
 | :--- | :--- | :--- |
-| 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx)、[`hooks/useLanConnection.ts`](src/hooks/useLanConnection.ts) | React 挂载、底部页签与会话/连接状态接线 |
-| 协议与连接 | [`types/lan.ts`](src/types/lan.ts)、[`lib/transport.ts`](src/lib/transport.ts)、[`lib/connection.ts`](src/lib/connection.ts)、[`lib/stream-consumer.ts`](src/lib/stream-consumer.ts)、[`lib/connection-rpc.ts`](src/lib/connection-rpc.ts) | LAN 配对/快照/RPC 客户端、SSE 断线重连与游标回放、多工作区 `sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
-| 视图投影与偏好 | [`lib/projectEvent.ts`](src/lib/projectEvent.ts)、[`lib/runtimeSnapshot.ts`](src/lib/runtimeSnapshot.ts)、[`lib/settings.ts`](src/lib/settings.ts) | `@claw-view` 事件归约适配、快照水合与本地偏好存储 |
-| 草稿与投递 | [`lib/mobileDrafts.ts`](src/lib/mobileDrafts.ts)、[`lib/chatControls.ts`](src/lib/chatControls.ts) | 电脑地址、工作区/会话、运行与房间隔离的外部 Store；文字持久化，附件、引用、收件人和准备状态跨页面导航保留 |
-| 聊天界面 | [`components/ChatScreen.tsx`](src/components/ChatScreen.tsx) + [`components/chat/`](src/components/chat/)（`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`） | 房间顶栏、消息与思考/工具流、消息发送与定向回复输入 |
-| 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、多工作区筛选与历史会话列表、按 `sessionKey`/`runId` 隔离的产物预览与吞吐统计 |
-| 配对与通用原子 | [`components/ConnectScreen.tsx`](src/components/ConnectScreen.tsx)、[`components/ConnectionScreen.tsx`](src/components/ConnectionScreen.tsx)、[`components/Avatar.tsx`](src/components/Avatar.tsx)、[`components/Icons.tsx`](src/components/Icons.tsx)、[`components/MarkdownText.tsx`](src/components/MarkdownText.tsx) | 局域网扫码/配对码连接、连接状态页、头像与 Markdown 渲染 |
+| 入口与导航 | [`main.tsx`](src/main.tsx)、[`App.tsx`](src/App.tsx) | React 挂载、原生生命周期、底部页签与功能接线；不持有运行内核 |
+| 连接功能 | [`features/connection/`](src/features/connection/)（`useLanConnection.ts`、`ConnectScreen.tsx`、`ConnectionScreen.tsx`） | 配对与连接界面、LAN 客户端、SSE 重连/游标回放、快照水合与 RPC；`sessionKey`/`workspaceKey` 无状态路由与幂等控制 |
+| 聊天功能 | [`features/chat/`](src/features/chat/)（`ChatScreen.tsx`、`ChatHeader.tsx`、`ChatFeed.tsx`、`ChatComposer.tsx`、`chatControls.ts`、`mobileDrafts.ts`） | 房间消息、思考/工具流、定向回复与提问答复；按电脑、工作区/会话、运行和房间隔离草稿，文字持久化，其他状态跨页面导航保留 |
+| 设置功能 | [`features/settings/`](src/features/settings/)（`SettingsScreen.tsx`、`preferences.ts` 与各设置面板） | 本地外观偏好、模型配置、预算、压缩和资源设置；模型表单转换直接复用 `@claw-web/lib/mobileModelDraft` |
+| 独立页面与面板 | [`components/`](src/components/)（`MemberListScreen.tsx`、`HistoryScreen.tsx`、`ArtifactsPanel.tsx`、`SessionTelemetryBar.tsx`） | 成员控制、多工作区历史筛选、按会话/运行隔离的产物预览与吞吐统计 |
+| LAN 类型与版本 | [`types/lan.ts`](src/types/lan.ts)、[`lib/version.ts`](src/lib/version.ts) | 移动端 LAN 客户端的数据契约；版本常量保留为发布脚本的稳定入口 |
+| 测试 | 各功能内的 `*.test.ts`、[`integration/`](src/integration/) | 功能测试就近放置；`integration/` 保留模型表单/LAN 桥接往返与视图/TUI/草稿的跨层回归。纯展示测试归仓库 [`tests/presentation/web/`](../tests/presentation/web/) |
 
 > Web 连接页与 favicon 使用与桌面端一致的红旗标志（`src/assets/brand-flag.png`、`public/brand-flag.png`），历史页使用船形标志（`src/assets/brand-ship.png`）；Android 启动图标（`android/app/src/main/res/mipmap-*`）同样采用红旗品牌图。品牌图不作为可选皮肤。
 
@@ -38,7 +38,7 @@ LAN 使用同一份瘦快照恢复成员状态、未处理消息数、等待进�
 
 图片预览通过 Portal 挂到 `document.body`，覆盖整个窗口，不受聊天区或页面切换动画的裁剪限制。默认按扣除工具栏、内边距及四边安全区后的空间等比完整显示，旋转屏幕时自动重排，不降低原图分辨率；仍支持缩放、多图切换、关闭按钮、Esc 和 Android 返回键。打开预览时焦点离开输入框，避免软键盘继续遮挡图片。
 
-房间草稿统一由 `mobileDrafts.ts` 管理，隔离键包含电脑地址、`sessionKey`（无会话时使用 `workspaceKey`）、`runId` 和房间；切房或返回成员列表不会丢失图片、引用或收件人。仅文字写入 v2 localStorage，图片字节和 Blob URL 不持久化，刷新/关闭页面后需重新添加图片。删除或发送成功后释放附件 Blob URL；HTML CSP 明确允许 `img-src blob:`，不将附件内容放入运行账本。
+房间草稿统一由 [`features/chat/mobileDrafts.ts`](src/features/chat/mobileDrafts.ts) 管理，隔离键包含电脑地址、`sessionKey`（无会话时使用 `workspaceKey`）、`runId` 和房间；切房或返回成员列表不会丢失图片、引用或收件人。仅文字写入 v2 localStorage，图片字节和 Blob URL 不持久化，刷新/关闭页面后需重新添加图片。删除或发送成功后释放附件 Blob URL；HTML CSP 明确允许 `img-src blob:`，不将附件内容放入运行账本。
 
 ---
 
@@ -51,7 +51,7 @@ LAN 使用同一份瘦快照恢复成员状态、未处理消息数、等待进�
 在仓库根目录或 `mobile/` 目录运行：
 
 ```powershell
-# 安装依赖并运行单元测试 + TypeScript 类型检查（测试数量见 TESTING.md）
+# 安装依赖，递归发现 src/ 下功能与集成测试，再运行 TypeScript 类型检查（测试数量见 TESTING.md）
 npm --prefix mobile install
 npm --prefix mobile test
 npm --prefix mobile run typecheck
@@ -69,4 +69,4 @@ npm --prefix mobile run android:sync
 npm --prefix mobile run android:debug   # 产物：mobile/artifacts/clawminions-debug.apk + .sha256
 ```
 
-桌面端 LAN 网关与共享边界详见 [`docs/reference/DESKTOP.md`](../docs/reference/DESKTOP.md) 与 [`docs/reference/SHARED.md`](../docs/reference/SHARED.md)。
+桌面端 LAN 网关与共享边界详见 [`docs/reference/DESKTOP.md`](../docs/reference/DESKTOP.md) 与 [`docs/reference/PRESENTATION.md`](../docs/reference/PRESENTATION.md)。
