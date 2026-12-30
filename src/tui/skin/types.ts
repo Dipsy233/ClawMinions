@@ -136,15 +136,14 @@ export interface UserSkinConfig {
   colors?: Partial<Omit<ThemePalette, 'name' | 'avatarBadges'>> & {
     avatarBadges?: Array<{ fg: string; bg: string }>;
   };
-  /** Built-in avatar preset ('kaomoji' | 'minimal' | 'none'), custom kaomoji config, or custom AvatarProvider instance. */
+  /** Built-in avatar preset ('kaomoji' | 'none'), custom kaomoji config, or custom AvatarProvider instance. */
   avatar?:
     | 'kaomoji'
-    | 'minimal'
     | 'none'
     | (string & {})
     | AvatarProvider
     | {
-        preset?: 'kaomoji' | 'minimal' | 'none';
+        preset?: 'kaomoji' | 'none';
         pill?: boolean;
         rootFace?: string;
         asciiRootFace?: string;

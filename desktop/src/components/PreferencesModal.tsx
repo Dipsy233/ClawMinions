@@ -7,7 +7,6 @@ import { Icon } from './Icons';
 import { playDmChime } from '../lib/sound';
 import { APPEARANCES, THEMES } from '../lib/theme';
 import type {
-  AvatarPreset,
   CodeFontScale,
   UiFontScale,
   UiLanguage,
@@ -22,11 +21,6 @@ export interface PreferencesModalProps {
 const UI_LANGUAGES: ReadonlyArray<{ id: UiLanguage; label: string }> = [
   { id: 'zh', label: '中文' },
   { id: 'en', label: 'English' },
-];
-
-const AVATAR_PRESETS: ReadonlyArray<{ id: AvatarPreset; label: string; sample: string }> = [
-  { id: 'kaomoji', label: '颜文字', sample: '•ᴗ•' },
-  { id: 'minimal', label: '极简几何', sample: '◆ ●' },
 ];
 
 const UI_FONT_SCALES: ReadonlyArray<{ id: UiFontScale; label: string }> = [
@@ -121,10 +115,6 @@ export function PreferencesModal({
           <div className="modal-row">
             <div className="grow">界面语言{source('language')}<div className="sub">影响角色、状态和系统消息</div></div>
             <Choices label="界面语言" options={UI_LANGUAGES} value={preferences.language} onChange={language => onUpdate({ language })} />
-          </div>
-          <div className="modal-row">
-            <div className="grow">头像风格{source('avatarPreset')}</div>
-            <Choices label="头像风格" options={AVATAR_PRESETS} value={preferences.avatarPreset} onChange={avatarPreset => onUpdate({ avatarPreset })} />
           </div>
           <div className="modal-row">
             <div className="grow">成员栏样式{source('crewStyle')}</div>

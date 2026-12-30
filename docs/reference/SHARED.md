@@ -78,7 +78,9 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 
 **桌面与移动共用展示规则**：
 
-- 词包仅随 `language` 切换；头像可选 `kaomoji` / `minimal`，强调色为 `yellow`（默认）/ `orange` / `pink` / `green`。偏好读取仅保留受支持字段，旧外观字段或已移除枚举值不影响其他设置，非法值回退默认或继承值。
+- 原有船/旗品牌图形继续用于导航、连接页、关于弹窗及应用图标；品牌不属于皮肤，不参与词包、头像或调度。
+
+- 词包仅随 `language` 切换；头像固定使用颜文字（内部偏好 `avatarPreset: 'kaomoji'`），不提供风格切换；强调色为 `yellow`（默认）/ `orange` / `pink` / `green`。偏好读取仅保留受支持字段，已移除的头像值统一回退 `kaomoji` 且不影响其他设置，其他非法值回退默认或继承值。
 
 - `cacheHitPercentages(view)` 返回累计输入缓存命中率 `overall` 和可选的最近一次 `latest`（整数百分比），无上报或无输入时为 `undefined`。`fmtCacheHit` 复用同一计算。
 - [`memberActivity(view, member)`](../../src/shared/web/lib/format.ts) 返回 `tone`、短标签 `badge`、补充 `detail`、独立邮箱计数 `pending` 与合并 `text`；`memberStatusText` 取同一 `text`。依据进行中的工具、模型请求/压缩、最新流式片段**类型**展示动作，不展示片段正文、命令参数、错误或备注。不用运行结束推断某个成员已交付；无明确对象的 `waiting` 不表示待用户回复。模型队列位置仅指入队时的位置，不等同于普通待调度。

@@ -7,9 +7,8 @@ import type {
   AvatarProvider, CharsetMode, GlyphSet, ThemePalette, UiLayout, UiSkin, UserSkinConfig,
 } from './types.js';
 import {
-  ASCII_GLYPHS, createKaomojiAvatarProvider,
-  createMinimalAvatarProvider, DEFAULT_BEHAVIOR, listThemeNames, lookupTheme,
-  NONE_AVATAR_PROVIDER, UNICODE_GLYPHS,
+  ASCII_GLYPHS, createKaomojiAvatarProvider, DEFAULT_BEHAVIOR,
+  listThemeNames, lookupTheme, NONE_AVATAR_PROVIDER, UNICODE_GLYPHS,
 } from './presets.js';
 import { buildWords, parseLanguage } from '../i18n/words.js';
 
@@ -29,13 +28,11 @@ function buildAvatarProvider(spec: UserSkinConfig['avatar']): AvatarProvider {
   if (!spec || spec === 'kaomoji') return createKaomojiAvatarProvider();
   if (isAvatarProvider(spec)) return spec;
   if (typeof spec === 'string') {
-    if (spec === 'minimal') return createMinimalAvatarProvider(false);
     if (spec === 'none') return NONE_AVATAR_PROVIDER;
     return createKaomojiAvatarProvider();
   }
   const preset = spec.preset ?? 'kaomoji';
   if (preset === 'none') return NONE_AVATAR_PROVIDER;
-  if (preset === 'minimal') return createMinimalAvatarProvider(spec.pill ?? false);
   return createKaomojiAvatarProvider({
     pill: spec.pill,
     rootFace: spec.rootFace,

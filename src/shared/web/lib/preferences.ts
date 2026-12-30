@@ -14,7 +14,7 @@ import {
 } from './theme';
 
 export type UiLanguage = 'zh' | 'en';
-export type AvatarPreset = 'kaomoji' | 'minimal';
+export type AvatarPreset = 'kaomoji';
 export type UiFontScale = 'compact' | 'standard' | 'comfortable';
 export type CodeFontScale = 'compact' | 'standard' | 'comfortable';
 
@@ -45,7 +45,7 @@ export interface UserPreferences {
   theme: ThemeId;
   /** UI display language: zh (default) or en. */
   language: UiLanguage;
-  /** Avatar visual preset: kaomoji (default) or minimal. */
+  /** Fixed avatar visual preset; retained for persisted preference compatibility. */
   avatarPreset: AvatarPreset;
   crewStyle: 'stack' | 'inline' | 'compact';
   /** Independent UI text font scale (never mutates html root font-size). */
@@ -98,10 +98,6 @@ export function normalizeUserPreferences(
       : fallback.theme;
   const language: UiLanguage =
     input.language === 'zh' || input.language === 'en' ? input.language : fallback.language;
-  const avatarPreset: AvatarPreset =
-    input.avatarPreset === 'kaomoji' || input.avatarPreset === 'minimal'
-      ? input.avatarPreset
-      : fallback.avatarPreset;
   const uiFontScale: UiFontScale =
     input.uiFontScale === 'compact' || input.uiFontScale === 'standard' || input.uiFontScale === 'comfortable'
       ? input.uiFontScale
@@ -127,7 +123,7 @@ export function normalizeUserPreferences(
     appearance,
     theme,
     language,
-    avatarPreset,
+    avatarPreset: 'kaomoji',
     crewStyle: input.crewStyle === 'stack' || input.crewStyle === 'inline' || input.crewStyle === 'compact'
       ? input.crewStyle : fallback.crewStyle,
     uiFontScale,

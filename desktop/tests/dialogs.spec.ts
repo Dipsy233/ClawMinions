@@ -52,6 +52,9 @@ test('sidebar version button checks for updates on startup and opens AboutModal'
 
   const dialog = page.getByRole('dialog', { name: '版本信息与更新' });
   await expect(dialog).toBeVisible();
+  const brandFlag = dialog.locator('.about-brand-icon .brand-flag-img');
+  await expect(brandFlag).toHaveAttribute('src', /brand-flag[^"\s]*\.png/);
+  await expect.poll(() => brandFlag.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
   await expect(dialog).toContainText(`v${DESKTOP_APP_VERSION}`);
   await expect(dialog).toContainText('发现新版本 v9.9.0');
   await expect(dialog).toContainText('启动自动更新检测');

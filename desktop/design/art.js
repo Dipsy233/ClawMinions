@@ -42,6 +42,6 @@ const art = (() => {
       <g stroke="#18191b" fill="#18191b" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">${expressions[i]}</g>
     </svg>`;
   }
-  const brandMark = '<img class="brandMark" src="../src/assets/brand-mark.svg" alt="" width="32" height="32">';
-  return {icon, brandMark, avatar, mark};
+  const ship = '<img class="ship" src="../src/assets/brand-ship.png" alt="" width="32" height="32">';
+  return {icon, ship, avatar, mark};
 })();

@@ -2,9 +2,6 @@ import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../ui-copy/index';
 import type { Member, RunView } from '@claw-view';
 import { getUserPreferences, type AvatarPreset } from './preferences';
 
-const MINIMAL_ROOT_FACE = '◆';
-const MINIMAL_CREW_FACE = '●';
-
 const MEMBER_CLASSES = ['a0', 'a1', 'a2', 'a3', 'a4', 'a5'] as const;
 const MEMBER_COLORS = [
   'var(--p)',
@@ -71,22 +68,15 @@ export function resolveMemberVisual(
   view: RunView,
   member: Member | undefined,
   isRoot: boolean,
-  presetOverride?: AvatarPreset,
+  _presetOverride?: AvatarPreset,
 ): MemberVisual {
-  const preset = presetOverride ?? getActiveAvatarPreset();
   if (isRoot) {
-    const face = preset === 'minimal' ? MINIMAL_ROOT_FACE : DEFAULT_ROOT_FACE;
-    return { face, cls: 'aroot', color: 'var(--y)', dimmed: false };
+    return { face: DEFAULT_ROOT_FACE, cls: 'aroot', color: 'var(--y)', dimmed: false };
   }
   const orderIdx = member ? Math.max(0, view.order.indexOf(member.id) - 1) : 0;
-  let face: string;
-  if (preset === 'minimal') {
-    face = MINIMAL_CREW_FACE;
-  } else {
-    const pool = shuffledPool(view.runId || 'clawminions', DEFAULT_KAOMOJI_FACES.length);
-    const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
-    face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
-  }
+  const pool = shuffledPool(view.runId || 'clawminions', DEFAULT_KAOMOJI_FACES.length);
+  const faceIdx = pool[orderIdx % pool.length] ?? (orderIdx % DEFAULT_KAOMOJI_FACES.length);
+  const face = DEFAULT_KAOMOJI_FACES[faceIdx] ?? '•ᴗ•';
   const active = member?.status === 'running' || member?.status === 'retry';
   const cls = MEMBER_CLASSES[orderIdx % MEMBER_CLASSES.length]!;
   const color = MEMBER_COLORS[orderIdx % MEMBER_COLORS.length]!;

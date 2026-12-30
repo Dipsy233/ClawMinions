@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   ACCENT_THEMES,
-  AVATAR_PRESET_OPTIONS,
   DEFAULT_MOBILE_SETTINGS,
   applyMobileSettingsToDocument,
   loadMobileSettings,
@@ -22,7 +21,7 @@ const custom = {
   appearance: 'light' as const,
   theme: 'orange' as const,
   language: 'en' as const,
-  avatarPreset: 'minimal' as const,
+  avatarPreset: 'kaomoji' as const,
   defaultShowTraces: true,
   fontScale: 'comfortable' as const,
   codeFontScale: 'compact' as const,
@@ -67,7 +66,13 @@ test('mobile settings retire old accent and avatar values with safe defaults', (
   });
   assert.deepEqual(ACCENT_THEMES.map(theme => theme.id), ['yellow', 'orange', 'pink', 'green']);
   assert.equal(ACCENT_THEMES.find(theme => theme.id === 'orange')?.swatch, '#ff7b5c');
-  assert.deepEqual(AVATAR_PRESET_OPTIONS.map(preset => preset.id), ['kaomoji', 'minimal']);
+  const storage = memoryStorage();
+  const legacy = { ...custom, avatarPreset: 'minimal' as const };
+  storage.setItem('clawminions.mobile.settings.v1', JSON.stringify(legacy));
+  const loaded = loadMobileSettings(storage);
+  assert.deepEqual(loaded, custom);
+  saveMobileSettings(loaded, storage);
+  assert.deepEqual(JSON.parse(storage.getItem('clawminions.mobile.settings.v1')!), custom);
 });
 
 test('mobile settings apply neutral document attributes and keep yellow as the default', () => {

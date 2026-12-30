@@ -67,7 +67,7 @@ export function AboutModal({
       <div className="modal-body">
         <div className="about-hero">
           <div className="about-brand-icon" aria-hidden="true">
-            <BrandLogo />
+            <BrandLogo variant="flag" />
           </div>
           <div className="about-hero-meta">
             <div className="about-title-row">

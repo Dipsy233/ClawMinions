@@ -149,11 +149,17 @@ test('obsolete preference fields and values are ignored without discarding unrel
   const normalized = normalizeUserPreferences(raw);
   assert.deepEqual(normalized, { ...DEFAULT_USER_PREFERENCES, language: 'en',
     dmSoundEnabled: false, resetDirectedTargetAfterSend: false, uiFontScale: 'comfortable' });
-  const store = new Map([['clawminions.desktop.preferences.v1', JSON.stringify(raw)]]);
-  const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-  assert.deepEqual(loadUserPreferences(storage), normalized);
-  saveUserPreferences(normalized, storage);
-  assert.equal('wordStyle' in JSON.parse(store.get('clawminions.desktop.preferences.v1')), false);
+  for (const avatarPreset of ['claw', 'minimal']) {
+    const oldPreferences = { ...raw, avatarPreset };
+    assert.deepEqual(normalizeUserPreferences(oldPreferences), normalized);
+    const store = new Map([['clawminions.desktop.preferences.v1', JSON.stringify(oldPreferences)]]);
+    const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+    assert.deepEqual(loadUserPreferences(storage), normalized);
+    saveUserPreferences(normalized, storage);
+    const saved = JSON.parse(store.get('clawminions.desktop.preferences.v1'));
+    assert.equal(saved.avatarPreset, 'kaomoji');
+    assert.equal('wordStyle' in saved, false);
+  }
   assert.equal(normalizeUserPreferences({ theme: 'orange' }).theme, 'orange');
   assert.equal(normalizeUserPreferences({ theme: 'reef' }, { ...DEFAULT_USER_PREFERENCES, theme: 'pink' }).theme, 'pink');
 });
@@ -161,7 +167,7 @@ test('obsolete preference fields and values are ignored without discarding unrel
 test('project preferences ignore removed fields and typography does not write obsolete DOM attributes', t => {
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
-  const raw = { wordStyle: 'ship', theme: 'reef', avatarPreset: 'claw', codeFontScale: 'comfortable', dmSoundEnabled: false };
+  const raw = { wordStyle: 'ship', theme: 'reef', avatarPreset: 'minimal', codeFontScale: 'comfortable', dmSoundEnabled: false };
   globalThis.window = { localStorage: { getItem: () => JSON.stringify(raw) } };
   t.after(() => { globalThis.document = previousDocument; selectPreferenceProject(''); globalThis.window = previousWindow; });
   selectPreferenceProject('/legacy-ui-settings');

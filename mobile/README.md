@@ -16,9 +16,9 @@ ClawMinions 局域网移动端前端，基于 **Capacitor 7 + React 19 + TypeScr
 | 团队、历史与产物 | [`components/MemberListScreen.tsx`](src/components/MemberListScreen.tsx)、[`components/HistoryScreen.tsx`](src/components/HistoryScreen.tsx)、[`components/ArtifactsPanel.tsx`](src/components/ArtifactsPanel.tsx)、[`components/SessionTelemetryBar.tsx`](src/components/SessionTelemetryBar.tsx) | 成员控制（停止/重试/压缩）、多工作区筛选与历史会话列表、按 `sessionKey`/`runId` 隔离的产物预览与吞吐统计 |
 | 配对与通用原子 | [`components/ConnectScreen.tsx`](src/components/ConnectScreen.tsx)、[`components/ConnectionScreen.tsx`](src/components/ConnectionScreen.tsx)、[`components/Avatar.tsx`](src/components/Avatar.tsx)、[`components/Icons.tsx`](src/components/Icons.tsx)、[`components/MarkdownText.tsx`](src/components/MarkdownText.tsx) | 局域网扫码/配对码连接、连接状态页、头像与 Markdown 渲染 |
 
-> Web 品牌图与 favicon 使用与桌面端一致的中性协作节点 SVG（`src/assets/brand-mark.svg`、`public/brand-mark.svg`）；Android 启动图标（`android/app/src/main/res/mipmap-*`）由同一图形生成。
+> Web 连接页与 favicon 使用与桌面端一致的红旗标志（`src/assets/brand-flag.png`、`public/brand-flag.png`），历史页使用船形标志（`src/assets/brand-ship.png`）；Android 启动图标（`android/app/src/main/res/mipmap-*`）同样采用红旗品牌图。品牌图不作为可选皮肤。
 
-本地偏好支持深浅色外观、强调色、术语语言、成员头像与字号等设置。强调色为 `yellow`（默认）、`orange`、`pink`、`green`；头像为 `kaomoji`（默认）或 `minimal`。读取偏好时忽略已移除的字段，保留其他有效设置；未知强调色和头像值分别回退默认值。
+本地偏好支持深浅色外观、强调色、术语语言与字号等设置。强调色为 `yellow`（默认）、`orange`、`pink`、`green`；成员头像统一使用 `kaomoji` 颜文字，不提供风格切换。读取偏好时忽略已移除的字段，保留其他有效设置；未知强调色回退默认值，旧头像值回退 `kaomoji`。
 
 ---
 

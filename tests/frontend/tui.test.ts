@@ -36,7 +36,7 @@ import { TelemetrySource } from '../../src/tui/source/telemetry-source.js';
 import { MockSource } from '../../src/tui/source/mock-source.js';
 import { BridgeSource } from '../../src/tui/source/bridge-source.js';
 import { buildForest, flattenForest, traceWaitChain } from '../../src/tui/model/tree.js';
-import { renderTopBar } from '../../src/tui/ui/top-bar.js';
+import { brandGlyph, renderTopBar } from '../../src/tui/ui/top-bar.js';
 import { renderSquadStrip } from '../../src/tui/ui/format.js';
 import { filterConvItems, renderChatPanel } from '../../src/tui/ui/chat-panel.js';
 import { renderTreePanel } from '../../src/tui/ui/tree-panel.js';
@@ -299,6 +299,23 @@ test('TUI provides neutral palettes, defaults to yellow/kaomoji, and supports us
   assert.equal(defaultSkin.avatar.id, 'kaomoji');
   assert.equal(defaultSkin.glyphs.mode, 'unicode');
 
+  const idleView = new Store({}, 0).getSnapshot().view;
+  for (const charset of ['unicode', 'ascii'] as const) {
+    const brandSkin = resolveSkin({ charset }, {});
+    const hull = charset === 'unicode' ? '\\_▲_/' : '\\_^_/';
+    assert.equal(brandSkin.glyphs.brandIcon, `~~${hull}~~`, 'original brand boat remains visible without a skin option');
+    assert.equal(brandSkin.glyphs.brandFrames.length, 8);
+    for (const glyph of [brandSkin.glyphs.brandIcon, ...brandSkin.glyphs.brandFrames]) {
+      assert.equal(visWidth(glyph), 9, 'static and animated brand boats keep the same column width');
+      assert.ok(glyph.includes(hull));
+      if (charset === 'ascii') assert.match(glyph, /^[ -~]+$/);
+    }
+    assert.equal(brandGlyph(idleView, brandSkin, 4), brandSkin.glyphs.brandIcon);
+    for (let frame = 0; frame < 16; frame++) {
+      assert.equal(brandGlyph({ ...idleView, status: 'running' }, brandSkin, frame), brandSkin.glyphs.brandFrames[Math.floor(frame / 2)]);
+    }
+  }
+
   const yellowSkin = resolveSkin({ theme: 'yellow' }, { WT_SESSION: '1' });
   assert.equal(yellowSkin.theme.name, 'yellow');
   assert.equal(yellowSkin.theme.brand, '#ffc83b');
@@ -364,7 +381,36 @@ test('TUI provides neutral palettes, defaults to yellow/kaomoji, and supports us
   assert.equal(customSkin.glyphs.seals.writable, '★可写');
   assert.equal(customSkin.behavior.labels.rootName, '大总管');
   assert.equal(customSkin.words.map['role.root'], '大总管', 'label overrides win over the wording pack');
-  assert.equal(customSkin.avatar.id, 'custom-tag');
+  assert.equal(customSkin.avatar, customAvatar, 'custom providers are used without replacing their behavior');
+
+  for (const avatar of ['minimal', { preset: 'minimal', pill: false, asciiRootFace: '^o-' }]) {
+    const legacyConfig = await loadUserSkinConfig({
+      workspace: dir,
+      skinArg: skinFile,
+      inlineConfig: {
+        avatar, language: 'en', layout: 'dashboard', charset: 'ascii',
+        behavior: { bellOnQuestion: false },
+      },
+    });
+    const legacySkin = resolveSkin(legacyConfig, {});
+    assert.equal(legacySkin.avatar.id, 'kaomoji', 'removed string and object presets fall back to kaomoji');
+    assert.equal(legacySkin.theme.name, 'green');
+    assert.equal(legacySkin.theme.waiting, '#abcdef');
+    assert.equal(legacySkin.words.lang, 'en');
+    assert.equal(legacySkin.words.map['role.root'], '大总管');
+    assert.equal(legacySkin.glyphs.mode, 'ascii');
+    assert.equal(legacySkin.glyphs.seals.writable, '★可写');
+    assert.equal(legacySkin.behavior.layout, 'dashboard');
+    assert.equal(legacySkin.behavior.bellOnQuestion, false);
+    if (typeof avatar === 'object') {
+      const rootBadge = legacySkin.avatar.resolve({
+        runId: 'legacy-run', memberId: 'root', memberName: 'root',
+        orderIndex: 0, isRoot: true, status: 'idle', charset: 'ascii',
+      });
+      assert.equal(rootBadge.text, '^o-', 'kaomoji-compatible avatar options survive the fallback');
+      assert.equal(rootBadge.pill, false);
+    }
+  }
 });
 
 test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels maintain exact CJK/ANSI column alignment', () => {
@@ -479,6 +525,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     assert.match(stripAnsi(squad), /领队 待命/);
     const topPlain = stripAnsi(renderTopBar(view, 'chat', skin, styler, 0, cols, 'E:\\work\\demo-app'));
     assert.match(topPlain, /demo-app/);
+    assert.ok(topPlain.includes(skin.glyphs.brandFrames[0]!), 'dashboard top bar displays the original boat animation');
     assert.doesNotMatch(topPlain, /\d(对话|成员|统计|文件)/, 'panel tabs must not advertise number-key shortcuts');
 
     const chatLines = renderChatPanel(view, 'root', 0, 'tree', true, skin, styler, 0, cols, 20).lines;
@@ -494,6 +541,7 @@ test('TUI store, reducer, state hydrator, wait-chain detector, and 4 panels main
     for (const l of statsLines) assert.ok(visWidth(l) <= cols, `stats line overflowed ${cols}: ${visWidth(l)}`);
 
     const receipt = stripAnsi(renderExitReceipt(view, skin, styler, { sourceLabel: 'run-tui-test', hosted: false }));
+    assert.ok(receipt.includes(skin.glyphs.brandIcon), 'exit receipt displays the static brand boat');
     assert.match(receipt, /src\/pay\/gateway\.ts/);
   }
 
@@ -641,6 +689,12 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   await until(() => stdout.data.includes('executed:echo decoupled'));
   await type('/crew\r');
   await until(() => stdout.data.includes('\x1b[?1049h'));
+  const avatarCycleStart = stdout.data.length;
+  await type('a');
+  assert.match(stripAnsi(stdout.data.slice(avatarCycleStart)), /Avatars: none/, 'first avatar shortcut hides kaomoji');
+  await type('a');
+  assert.match(stripAnsi(stdout.data.slice(avatarCycleStart)), /Avatars: kaomoji/, 'second avatar shortcut restores kaomoji');
+  assert.doesNotMatch(stripAnsi(stdout.data.slice(avatarCycleStart)), /Avatars: minimal/);
   await type('\x1b');
   await until(() => stdout.data.includes('\x1b[?1049l'));
   // Fuzzy match + arrow selection: "/gua" only matches /language; Enter opens its picker (current = en),
@@ -654,6 +708,8 @@ test('inline layout: conversation goes to scrollback, slash commands switch lang
   await app;
 
   const plain = stripAnsi(stdout.data);
+  assert.ok(plain.includes(skin.glyphs.brandIcon), 'inline header retains the original brand boat');
+  assert.ok(skin.glyphs.brandFrames.some(glyph => plain.includes(glyph)), 'inline live status retains the original boat animation');
   assert.match(plain, /你 › 给官网加个暗色模式/, 'goal printed into scrollback');
   assert.match(plain, /qa (?:→|->) 你/);
   assert.match(plain, /已完成官网暗色模式与移动端导航修复/);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { calls, mockBridge } from './mockBridge';
+import { activateMockRun, calls, mockBridge } from './mockBridge';
 
 const workspaceKey = 'scope-fixture';
 const files = { globalFile: 'C:/global/settings.json', projectFile: 'C:/qa-workspace/.clawminions/settings.json' };
@@ -18,8 +18,16 @@ test('preferences keep appearance and conversation separate, support keyboard ch
   await mockBridge(page);
   await page.goto('/');
   await expect(page.getByTitle('切换工作区 (C:/qa-workspace)')).toBeVisible();
-  // Vite can inline the SVG as a data URL; CSS must retain its quoted mask source.
-  await expect(page.locator('.nav-dock .brand-mark')).toHaveCSS('mask-image', /^url\(/);
+  // The brand ship is independent of preferences and must remain a loadable PNG mask.
+  const brandShip = page.locator('.nav-dock .brand-ship-mask');
+  await expect(brandShip).toHaveCSS('mask-image', /brand-ship[^"\s]*\.png/);
+  await expect.poll(() => brandShip.evaluate(async element => {
+    const source = getComputedStyle(element).maskImage.match(/^url\("(.*)"\)$/)?.[1];
+    if (!source) return false;
+    const image = new Image();
+    image.src = source;
+    try { await image.decode(); return image.naturalWidth > 0; } catch { return false; }
+  })).toBe(true);
   const prefs = page.getByRole('dialog', { name: '偏好设置' });
   await button(page, '偏好与提示音').click();
   await expect(prefs.getByRole('radio', { name: '深色' })).toBeChecked();
@@ -48,7 +56,7 @@ test('preferences keep appearance and conversation separate, support keyboard ch
 
 test('removed appearance settings are ignored while language, fonts and conversation preferences survive', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('clawminions.desktop.preferences.v1', JSON.stringify({
-    wordStyle: 'ship', theme: 'reef', avatarPreset: 'claw', language: 'en',
+    wordStyle: 'ship', theme: 'reef', avatarPreset: 'minimal', language: 'en',
     uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false,
   })));
   await mockBridge(page);
@@ -63,8 +71,8 @@ test('removed appearance settings are ignored while language, fonts and conversa
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'orange');
   await button(page, '对话与通知').click();
   await expect(prefs.getByRole('radiogroup', { name: '界面风格' })).toHaveCount(0);
-  await expect(prefs.getByRole('radiogroup', { name: '头像风格' }).getByRole('radio')).toHaveCount(2);
-  await expect(prefs.getByRole('radio', { name: '颜文字' })).toBeChecked();
+  await expect(prefs.getByRole('radiogroup', { name: '头像风格' })).toHaveCount(0);
+  await expect(prefs.getByRole('radio', { name: '极简几何' })).toHaveCount(0);
   await expect(prefs.getByRole('radio', { name: 'English', exact: true })).toBeChecked();
   await expect(prefs.getByRole('switch', { name: '发送后恢复默认收件人' })).not.toBeChecked();
   await prefs.getByRole('radio', { name: '中文', exact: true }).click();
@@ -73,6 +81,8 @@ test('removed appearance settings are ignored while language, fonts and conversa
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('clawminions.desktop.preferences.v1')!));
   expect(saved).toMatchObject({ language: 'zh', theme: 'orange', avatarPreset: 'kaomoji', uiFontScale: 'comfortable', resetDirectedTargetAfterSend: false });
   expect(saved).not.toHaveProperty('wordStyle');
+  await activateMockRun(page);
+  await expect(page.locator('.av.aroot .av-kaomoji').first()).toHaveText('◕ᴗ◕');
 });
 
 test('project preferences stay sparse across reload and resetting follows subsequent global edits', async ({ page }) => {

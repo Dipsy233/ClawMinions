@@ -23,7 +23,7 @@ Options (both "--opt value" and "--opt=value" are accepted; "--" ends option par
   --snapshot mode    Workspace rollback mode (default: limits.json or noop)
   --max-tokens N     Override limits.maxTokens for this run (0 = unlimited; >0 sets 80% warnTokens)
   --skin theme|path  TUI theme ('orange' | 'pink' | 'yellow' | 'green') or custom JSON skin file (default: yellow)
-  --avatar preset    TUI avatar preset ('kaomoji' | 'minimal' | 'none'; default: kaomoji)
+  --avatar preset    TUI avatar preset ('kaomoji' | 'none'; default: kaomoji)
   --dashboard        Use the full-screen panel layout instead of the default inline conversation
   --ascii / --unicode Force TUI character set (auto-detected by default)
   --no-bell          Disable terminal bell on clarification/waiting pause

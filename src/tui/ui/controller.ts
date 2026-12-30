@@ -3,8 +3,7 @@ import { getAskerIds, rootId, type RunView, type Store } from '../../shared/view
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
-  createKaomojiAvatarProvider, createMinimalAvatarProvider,
-  listThemeNames, lookupTheme, NONE_AVATAR_PROVIDER,
+  createKaomojiAvatarProvider, listThemeNames, lookupTheme, NONE_AVATAR_PROVIDER,
 } from '../skin/presets.js';
 import { createStyler, type Styler } from '../term/ansi.js';
 import { KeyParser, type KeyEvent } from '../term/keys.js';
@@ -29,7 +28,7 @@ import {
 } from './attachments.js';
 
 const FILTERS: readonly TreeFilter[] = ['all', 'active', 'attention', 'retired'];
-const AVATAR_CYCLE = ['kaomoji', 'minimal', 'none'] as const;
+const AVATAR_CYCLE = ['kaomoji', 'none'] as const;
 /** Single-key shortcuts; any other printable key starts typing a message when input is possible. */
 const SHORTCUT_KEYS = new Set(['i', 'q', 'a', 'T', 'o', 'f', 'g', 'G', 't']);
 
@@ -279,11 +278,7 @@ export async function runTuiApp(options: TuiAppOptions): Promise<UiSkin> {
   const cycleAvatarPreset = () => {
     const idx = AVATAR_CYCLE.indexOf(skin.avatar.id as (typeof AVATAR_CYCLE)[number]);
     const next = AVATAR_CYCLE[(idx + 1) % AVATAR_CYCLE.length]!;
-    const avatar = next === 'kaomoji'
-      ? createKaomojiAvatarProvider()
-      : next === 'minimal'
-        ? createMinimalAvatarProvider(false)
-        : NONE_AVATAR_PROVIDER;
+    const avatar = next === 'kaomoji' ? createKaomojiAvatarProvider() : NONE_AVATAR_PROVIDER;
     skin = { ...skin, avatar };
     showToast(t(skin, 'toast.avatar', { v: next }));
   };

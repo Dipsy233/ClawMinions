@@ -84,26 +84,6 @@ export function createKaomojiAvatarProvider(options: KaomojiOptions = {}): Avata
   };
 }
 
-/** Minimal geometric dot/diamond avatar preset. */
-export function createMinimalAvatarProvider(pill = false): AvatarProvider {
-  return {
-    id: 'minimal',
-    cellWidth: pill ? 4 : 2,
-    resolve(ctx: AvatarContext): AvatarBadge {
-      const tag = ctx.isRoot
-        ? (ctx.charset === 'ascii' ? 'R*' : '◆ ')
-        : (ctx.charset === 'ascii' ? `#${ctx.orderIndex % 10}` : '● ');
-      const dimmed = !ctx.isRoot && (ctx.status === 'idle' || ctx.status === 'done' || ctx.status === 'retired');
-      return {
-        text: pill ? ` ${tag.trim().padEnd(2)} ` : tag,
-        colorIndex: ctx.orderIndex % 7,
-        pill,
-        dimmed,
-      };
-    },
-  };
-}
-
 export const NONE_AVATAR_PROVIDER: AvatarProvider = {
   id: 'none',
   cellWidth: 0,
@@ -263,10 +243,31 @@ export function lookupTheme(name?: string): ThemePalette {
   return BUILTIN_THEMES[builtin];
 }
 
+/** Equal-width brand boat frames keep terminal layouts steady while the boat drifts. */
+function boatFrames(hull: string, waveA: string, waveB: string): { still: string; frames: string[] } {
+  const field = 9;
+  const offsets = [1, 2, 3, 2];
+  const frames: string[] = [];
+  for (let k = 0; k < offsets.length * 2; k++) {
+    const off = offsets[Math.floor(k / 2)]!;
+    let s = '';
+    for (let i = 0; i < field; i++) {
+      if (i >= off && i < off + hull.length) s += hull[i - off];
+      else s += (i + k) % 2 === 0 ? waveA : waveB;
+    }
+    frames.push(s);
+  }
+  const still = waveA.repeat(2) + hull + waveA.repeat(field - 2 - hull.length);
+  return { still, frames };
+}
+
+const UNI_BOAT = boatFrames('\\_▲_/', '~', '≈');
+const ASC_BOAT = boatFrames('\\_^_/', '~', '-');
+
 export const UNICODE_GLYPHS: GlyphSet = {
   mode: 'unicode',
-  brandIcon: '◆',
-  brandFrames: ['◆', '◇', '◈', '◇'],
+  brandIcon: UNI_BOAT.still,
+  brandFrames: UNI_BOAT.frames,
   spin: ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'],
   tee: '├ ',
   elbow: '└ ',
@@ -307,8 +308,8 @@ export const UNICODE_GLYPHS: GlyphSet = {
 
 export const ASCII_GLYPHS: GlyphSet = {
   mode: 'ascii',
-  brandIcon: '*',
-  brandFrames: ['*', '+', 'x', '+'],
+  brandIcon: ASC_BOAT.still,
+  brandFrames: ASC_BOAT.frames,
   spin: ['-', '\\', '|', '/'],
   tee: '|- ',
   elbow: '`- ',

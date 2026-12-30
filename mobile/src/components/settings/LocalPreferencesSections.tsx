@@ -2,7 +2,6 @@ import type { ReactNode } from 'react';
 import {
   ACCENT_THEMES,
   APPEARANCE_MODES,
-  AVATAR_PRESET_OPTIONS,
   LANGUAGE_OPTIONS,
   triggerHaptic,
   type FontScale,
@@ -179,30 +178,6 @@ export function LocalPreferencesSections({ settings, onUpdate }: LocalPreference
                 >
                   <span>{opt.label}</span>
                   <em>{opt.hint}</em>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="settings-divider" />
-
-          <div className="settings-row is-column">
-            <div className="settings-copy">
-              <strong>成员头像风格</strong>
-              <small>实时切换颜文字与极简几何符号</small>
-            </div>
-            <div className="settings-seg" role="radiogroup" aria-label="成员头像风格">
-              {AVATAR_PRESET_OPTIONS.map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={settings.avatarPreset === opt.id}
-                  className={`settings-seg-btn ${settings.avatarPreset === opt.id ? 'is-on' : ''}`}
-                  onClick={() => onUpdate({ avatarPreset: opt.id })}
-                >
-                  <span>{opt.label}</span>
-                  <em>{opt.sample}</em>
                 </button>
               ))}
             </div>

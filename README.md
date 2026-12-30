@@ -1,4 +1,4 @@
-# ClawMinions
+# 🏴‍☠️ ClawMinions
 
 English | [简体中文](README.zh-CN.md)
 
@@ -13,8 +13,6 @@ English | [简体中文](README.zh-CN.md)
 Want to check progress or reply from your phone? Connect both devices to the same trusted local network. In the desktop app, open Phone Connection, enable LAN access, then scan the QR code with your phone.
 
 ![Team collaboration in the ClawMinions desktop app](docs/show3.png)
-
-*Example interaction; the screenshot’s brand mark has been updated.*
 
 ## Command line
 

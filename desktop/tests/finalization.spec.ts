@@ -141,12 +141,12 @@ test('LAN mobile web pairs from QR URL and retains attachment, quote and recipie
     await page.goto(`http://127.0.0.1:${status.port}/?pair=1234`);
     await expect(page.locator('.qr-prefill-strip')).toBeVisible();
     const brandImage = page.locator('.connect-logo-img');
-    await expect(brandImage).toHaveAttribute('src', /^\/assets\/brand-mark-[a-zA-Z0-9_-]+\.svg$/);
+    await expect(brandImage).toHaveAttribute('src', /^\/assets\/brand-flag-[a-zA-Z0-9_-]+\.png$/);
     await expect.poll(() => brandImage.evaluate((image: HTMLImageElement) => image.complete && image.naturalWidth > 0)).toBe(true);
     await page.screenshot({ path: info.outputPath('mobile-qr-pairing.png') });
     await page.locator('button[type="submit"]').click();
     await expect(page.locator('.session-card-main').filter({ hasText: 'Mobile integration' }).first()).toBeVisible();
-    await expect(page.locator('.brand-mark-icon')).toHaveCSS('mask-image', /^url\(/);
+    await expect(page.locator('.brand-ship-icon')).toHaveCSS('mask-image', /^url\(".*\/assets\/brand-ship-[a-zA-Z0-9_-]+\.png"\)$/);
     await page.screenshot({ path: info.outputPath('mobile-history-brand.png') });
     lan.rotatePairing();
     await page.reload();

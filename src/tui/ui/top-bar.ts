@@ -28,11 +28,11 @@ export function shortenPath(path: string, maxWidth: number): string {
   return tail ? `…${sep}${tail}` : truncateAnsi(parts[parts.length - 1] ?? p, maxWidth);
 }
 
-/** Animated geometric mark while running; static mark otherwise. */
+/** Animated brand boat while running; still boat otherwise. */
 export function brandGlyph(v: RunView, skin: UiSkin, frame: number): string {
   const g = skin.glyphs;
   if (v.status !== 'running' || !g.brandFrames.length) return g.brandIcon;
-  // Advance every two spinner ticks (~360ms).
+  // One boat step every two spinner ticks (~360ms) keeps the drift gentle.
   return g.brandFrames[Math.floor(frame / 2) % g.brandFrames.length]!;
 }
 

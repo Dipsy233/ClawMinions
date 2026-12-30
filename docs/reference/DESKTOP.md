@@ -162,7 +162,7 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 
 ### 展示资源
 
-品牌资源使用 [`brand-mark.svg`](../../desktop/src/assets/brand-mark.svg) 中性协作节点图案；导航与关于弹窗均通过 `BrandLogo` 着色显示，Tauri 图标由 [`generate-icons.py`](../../desktop/scripts/generate-icons.py) 从同一 SVG 生成。偏好只包含语言、配色、头像和排版等独立设置；默认强调色为 `yellow`，橙色标识为 `orange`。
+品牌资源保留原有海贼船与旗帜：导航通过 `BrandLogo` 将 [`brand-ship.png`](../../desktop/src/assets/brand-ship.png) 作为随强调色着色的 CSS mask，关于弹窗显示全彩 [`brand-flag.png`](../../desktop/src/assets/brand-flag.png)，Tauri 沿用已提交的原旗帜 PNG/ICO/ICNS 图标资源。品牌图形独立于已删除的航海皮肤，不影响词包或头像。偏好提供语言、配色和排版等独立设置；头像固定为颜文字，不显示头像风格切换，旧头像偏好值读取时回退 `kaomoji` 且保留其他设置。默认强调色为 `yellow`，橙色标识为 `orange`。
 
 ---
 

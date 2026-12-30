@@ -73,7 +73,6 @@ export {
   NONE_AVATAR_PROVIDER,
   UNICODE_GLYPHS,
   createKaomojiAvatarProvider,
-  createMinimalAvatarProvider,
   listThemeNames,
   lookupTheme,
   registerTheme,

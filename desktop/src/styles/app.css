@@ -2129,9 +2129,10 @@ footer.foot-bar {
   flex: none;
 }
 
-.about-brand-icon .brand-mark {
+.about-brand-icon .brand-flag-img {
   width: 34px;
   height: 34px;
+  object-fit: contain;
   display: block;
 }
 

@@ -55,7 +55,7 @@
 
   window.renderTerminal = root => {
     root.innerHTML = `<section class="term-screen" aria-label="ClawMinions 终端">
-      <header><strong><span>●─●─●</span> ClawMinions</strong>
+      <header><strong><span>~~\\_▲_/~~</span> ClawMinions</strong>
         <span><span>~/projects/</span>ridgeline</span><b>● 进行中</b></header>
       <div class="term-history" role="log" aria-label="团队通信"></div>
       <div class="term-inspect" hidden></div>

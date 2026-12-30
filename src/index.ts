@@ -244,7 +244,6 @@ export {
 export {
   BUILTIN_THEMES,
   createKaomojiAvatarProvider,
-  createMinimalAvatarProvider,
   createTuiPlugin,
   launchCliTui,
   listThemeNames,

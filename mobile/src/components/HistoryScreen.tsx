@@ -1,7 +1,7 @@
 import { SwipeRow } from '@claw-web/components/SwipeRow';
 import { useEffect, useState } from 'react';
 import type { RunView } from '@claw-view';
-import brandMarkUrl from '../assets/brand-mark.svg?no-inline';
+import brandShipUrl from '../assets/brand-ship.png?no-inline';
 import type { ConnectionStatus, LanWorkspaceSummary, RecentRun } from '../types/lan';
 import { Icon } from './Icons';
 
@@ -226,8 +226,8 @@ export function HistoryScreen({
       <header className="nav-bar history-nav">
         <div className="brand-pill">
           <span
-            className="brand-mark-icon"
-            style={{ WebkitMaskImage: `url("${brandMarkUrl}")`, maskImage: `url("${brandMarkUrl}")` }}
+            className="brand-ship-icon"
+            style={{ WebkitMaskImage: `url("${brandShipUrl}")`, maskImage: `url("${brandShipUrl}")` }}
             aria-hidden="true"
           />
           <div className="brand-copy">

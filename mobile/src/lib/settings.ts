@@ -26,11 +26,6 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: UiLanguage; label: string; hi
   { id: 'en', label: 'English', hint: 'EN' },
 ];
 
-export const AVATAR_PRESET_OPTIONS: ReadonlyArray<{ id: AvatarPreset; label: string; sample: string }> = [
-  { id: 'kaomoji', label: '颜文字', sample: '•ᴗ•' },
-  { id: 'minimal', label: '极简点', sample: '◆ / ●' },
-];
-
 export interface MobileSettings {
   appearance: AppearanceMode;
   theme: AccentTheme;
@@ -66,7 +61,7 @@ const VALID_FONT_SCALES = new Set<FontScale>(['compact', 'standard', 'comfortabl
 const VALID_APPEARANCES = new Set<AppearanceMode>(['dark', 'light', 'system']);
 const VALID_THEMES = new Set<AccentTheme>(['yellow', 'orange', 'pink', 'green']);
 const VALID_LANGUAGES = new Set<UiLanguage>(['zh', 'en']);
-const VALID_AVATAR_PRESETS = new Set<AvatarPreset>(['kaomoji', 'minimal']);
+const VALID_AVATAR_PRESETS = new Set<AvatarPreset>(['kaomoji']);
 
 export function normalizeMobileSettings(raw: unknown): MobileSettings {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
