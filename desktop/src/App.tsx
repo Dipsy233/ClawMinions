@@ -1,44 +1,44 @@
 import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { hydrateFromState, reduce, rootId, syncPricingView } from '@claw-view';
-import { TopBar } from './components/TopBar';
-import { CommandPalette, type CommandPaletteMemberItem } from './components/CommandPalette';
-import { ScopedErrorBoundary } from './components/ErrorBoundary';
-import { PaneGrip } from './components/PaneGrip';
-import { WorkspaceSessionContext, useWorkspaceSessionState } from './hooks/WorkspaceSessionContext';
-import { useWorkbenchLayout } from './hooks/useWorkbenchLayout';
-import { useWorkspaceFiles } from './hooks/useWorkspaceFiles';
-import { useBridgeFrames } from './hooks/useBridgeFrames';
-import { useSessionManager } from './hooks/useSessionManager';
-import { useChatActions } from './hooks/useChatActions';
-import { NavDock } from './components/NavDock';
-import { SessionRail } from './components/SessionRail';
-import { LeftRail } from './components/LeftRail';
-import { ChatPane } from './components/ChatPane';
-import { createDraftSessions } from './components/chat/roomDrafts';
-import { WorkDrawer } from './components/WorkDrawer';
-import { FooterBar } from './components/FooterBar';
-import { CompactModal } from './components/CompactModal';
-import { AboutModal } from './components/AboutModal';
-import { LanAccessDialog } from './components/LanAccessDialog';
-import { PreferencesModal } from './components/PreferencesModal';
-import { Modals } from './components/Modals';
-import { collectSlotContributions, type ExtensionsTab } from './components/extensions/slots';
+import { TopBar } from './shell/TopBar';
+import { CommandPalette, type CommandPaletteMemberItem } from './shell/CommandPalette';
+import { ScopedErrorBoundary } from '@claw-web/components/ErrorBoundary';
+import { PaneGrip } from './ui/PaneGrip';
+import { WorkspaceSessionContext, useWorkspaceSessionState } from './features/sessions/WorkspaceSessionContext';
+import { useWorkbenchLayout } from './shell/useWorkbenchLayout';
+import { useWorkspaceFiles } from './features/artifacts/useWorkspaceFiles';
+import { useBridgeFrames } from './bridge/useBridgeFrames';
+import { useSessionManager } from './features/sessions/useSessionManager';
+import { useChatActions } from './features/chat/useChatActions';
+import { NavDock } from './shell/NavDock';
+import { SessionRail } from './features/sessions/SessionRail';
+import { LeftRail } from './features/chat/LeftRail';
+import { ChatPane } from './features/chat/ChatPane';
+import { createDraftSessions } from './features/chat/roomDrafts';
+import { WorkDrawer } from './features/artifacts/WorkDrawer';
+import { FooterBar } from './shell/FooterBar';
+import { CompactModal } from './features/settings/CompactModal';
+import { AboutModal } from './features/settings/AboutModal';
+import { LanAccessDialog } from './features/settings/LanAccessDialog';
+import { PreferencesModal } from './features/settings/PreferencesModal';
+import { Modals } from './shell/Modals';
+import { collectSlotContributions, type ExtensionsTab } from './features/extensions/slots';
 const ModelConfigModal = lazy(() =>
-  import('./components/ModelConfigModal').then((module) => ({ default: module.ModelConfigModal })),
+  import('./features/models/ModelConfigModal').then((module) => ({ default: module.ModelConfigModal })),
 );
 const ExtensionsModal = lazy(() =>
-  import('./components/extensions/ExtensionsModal').then((module) => ({ default: module.ExtensionsModal })),
+  import('./features/extensions/ExtensionsModal').then((module) => ({ default: module.ExtensionsModal })),
 );
-import { isTauriRuntime, transport } from './lib/transport';
-import { BridgeSession, isBridgeReady, type BridgePhase } from './lib/bridgeSession';
-import { useBridgeConnection } from './hooks/useBridgeConnection';
-import { useRunView } from './hooks/useRunView';
-import { useToast } from './hooks/useToast';
-import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
-import { selectPreferenceProject, useUserPreferences } from './lib/preferences';
-import { countRoomUnread, getDedupedViewItems, memberToRoomId } from './lib/chatModel';
-import { actorLabel, collectTouchedFiles, memberActivity, uiTerm } from './lib/format';
-import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './lib/updateCheck';
+import { isTauriRuntime, transport } from './bridge/transport';
+import { BridgeSession, isBridgeReady, type BridgePhase } from './bridge/bridgeSession';
+import { useBridgeConnection } from './bridge/useBridgeConnection';
+import { useRunView } from './bridge/useRunView';
+import { useToast } from './shell/useToast';
+import { useKeyboardShortcuts } from './shell/useKeyboardShortcuts';
+import { selectPreferenceProject, useUserPreferences } from '@claw-web/lib/preferences';
+import { countRoomUnread, getDedupedViewItems, memberToRoomId } from '@claw-web/lib/chatModel';
+import { actorLabel, collectTouchedFiles, memberActivity, uiTerm } from '@claw-web/lib/format';
+import { checkDesktopUpdates, DESKTOP_APP_VERSION, GITHUB_REPO_URL } from './features/settings/updateCheck';
 import type {
   BridgeReadyPayload,
   DrawerTab,
@@ -51,7 +51,7 @@ import type {
   ResourceStatusSummary,
   RunSnapshotPayload,
   UpdateCheckResult,
-} from './types/bridge';
+} from './bridge/types';
 
 const ONBOARDING_KEY = 'clawminions.desktop.onboardingDismissed';
 

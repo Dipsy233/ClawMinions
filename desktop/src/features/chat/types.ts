@@ -1,0 +1,170 @@
+import type React from 'react';
+import type { ConvItem, Member, RunView } from '@claw-view';
+import type { SessionRoutingOptions } from '../../bridge/transport';
+import type { FeedEntry } from '@claw-web/lib/chatModel';
+import type { BubbleGroupPos } from './ChatBubble';
+import type { RoomDrafts } from './roomDrafts';
+import type {
+  AttachmentRef,
+  LimitsConfig,
+  ModelProfileInfo,
+  PluginCommandInfo,
+  RecentRunSummary,
+  ResourceStatusSummary,
+} from '../../bridge/types';
+import type { SemanticMemberTone, TouchedFileEntry } from '@claw-web/lib/format';
+
+/** Props accepted by {@link ChatPane}; also the contract every room renderer receives. */
+export interface ChatPaneProps {
+  view: RunView;
+  room: string;
+  roomDrafts: RoomDrafts;
+  touchedFiles: TouchedFileEntry[];
+  revision: number;
+  seenSeq: number;
+  onRead: (room: string, seq: number) => void;
+  disconnected: boolean;
+  bridgePhase?: import('../../bridge/bridgeSession').BridgePhase;
+  bridgeError?: string | null;
+  switchingSession?: boolean;
+  autoFollowDmTarget?: boolean;
+  resetDirectedTargetAfterSend?: boolean;
+  actionsHost: HTMLDivElement | null;
+  chatSearch: { query?: string } | null;
+  onChatSearchHandled: () => void;
+  workspacePath: string;
+  activeSessionKey?: string;
+  activeWorkspaceKey?: string;
+  onErrorToast?: (message: string) => void;
+  profiles: ModelProfileInfo[];
+  recentRuns: RecentRunSummary[];
+  limits: LimitsConfig;
+  resources: ResourceStatusSummary | null;
+  pluginCommands: PluginCommandInfo[];
+  tauriAvailable: boolean;
+  // Handlers
+  onSelectRoom: (room: string) => void;
+  onOpenLiveFile: (path: string) => void;
+  // Live handlers
+  onSubmitLiveInput: (text: string, targetIds?: string[], attachments?: AttachmentRef[]) => Promise<boolean>;
+  onRunSlashCommand: (cmdLine: string) => Promise<void>;
+  onReplyLiveQuestion: (answer: string, renderedQuestion: string, attachments?: AttachmentRef[]) => Promise<boolean>;
+  onStopLiveRun: () => Promise<void>;
+  onRetryMinion?: (targetId: string) => Promise<void>;
+  onOpenModal: (modal: 'models' | 'runs' | 'resources' | 'budget') => void;
+}
+
+/** A member row shown in a room header / team topology overview. */
+export interface RoomMember {
+  id: string;
+  name: string;
+  room: string;
+  working: boolean;
+  retired?: boolean;
+  activity: string;
+  activityBadge?: string;
+  activityDetail?: string;
+  activityTone?: SemanticMemberTone;
+  state: string;
+  lastAt?: number;
+  parentId?: string | null;
+  avatar: () => { face: string; cls: string };
+  profile: () => RoomMemberProfile;
+  zeroTokSleeping?: boolean;
+}
+
+export interface RoomMemberProfile extends Pick<Member, 'name' | 'model' | 'brief' | 'instructions' | 'initialInstructions' | 'capabilities' | 'writablePaths' | 'contacts'> {
+  waitingFor?: string[];
+  touchedFiles?: string[];
+  onOpenFile?: (path: string) => void;
+  lookup?: SessionRoutingOptions & { runId: string };
+}
+
+/** Milestone tick rendered in the minimalist right-edge `.turn-navigator`. */
+export interface TurnMilestone {
+  key: string;
+  kind: 'user' | 'msg';
+  tip: string;
+}
+
+/** Layout-agnostic description of one conversation surface. */
+export interface Conversation {
+  name: string;
+  attentionEntryKey?: string;
+  attentionLabel?: string;
+  attentionDismissible?: boolean;
+  members: RoomMember[];
+  milestones?: TurnMilestone[];
+  pending?: string;
+  count: number;
+  content?: React.ReactNode;
+  keys: string[];
+  renderPage?: (start: number, end: number) => React.ReactNode;
+  feedback?: React.ReactNode;
+  composer: React.ReactNode;
+}
+
+export function isFileEditTool(item: ConvItem): boolean {
+  const n = (item.toolName || '').replace(/^workspace\./, '');
+  if (n === 'write' || n === 'edit') return true;
+  return /^(?:workspace\.)?(?:write|edit)\b/.test(item.text);
+}
+
+export function extractEditedFilePath(item: ConvItem): string | undefined {
+  if (!isFileEditTool(item)) return undefined;
+  if (item.toolArgs) {
+    try {
+      const args = JSON.parse(item.toolArgs) as { path?: unknown };
+      if (typeof args.path === 'string' && args.path.trim()) return args.path.trim();
+    } catch { /* Older events may only contain the display target. */ }
+  }
+  if (item.toolTarget?.trim()) return item.toolTarget.trim().replace(/:\d+(?::\d+)?$/, '');
+  const m = item.text.match(/^(?:workspace\.)?(?:write|edit)\s+(.+)$/);
+  return m?.[1]?.trim();
+}
+
+export const TURN_GAP_MS = 15 * 60 * 1000;
+
+function entryRecipientKey(entry: Extract<FeedEntry, { kind: 'item' }>): string {
+  return entry.mergedTo?.length ? entry.mergedTo.join('\u0000') : (entry.item.to ?? '');
+}
+
+export function canGroupLiveBubbles(prev: FeedEntry | undefined, curr: FeedEntry | undefined): boolean {
+  if (!prev || !curr || prev.kind !== 'item' || curr.kind !== 'item') return false;
+  const p = prev.item;
+  const c = curr.item;
+  if (p.kind !== c.kind) return false;
+  if (c.kind !== 'msg' && c.kind !== 'user' && c.kind !== 'notify') return false;
+  if (p.from !== c.from || entryRecipientKey(prev) !== entryRecipientKey(curr)) return false;
+  return Math.abs(c.at - p.at) <= 120_000;
+}
+
+export function computeLiveBubbleGroupPos(
+  entries: FeedEntry[],
+  idx: number,
+  unreadAnchorIdx = -1,
+): { grouped: boolean; groupPos: BubbleGroupPos } {
+  const entry = entries[idx];
+  if (!entry || entry.kind !== 'item') return { grouped: false, groupPos: 'single' };
+  const prev = idx > 0 ? entries[idx - 1] : undefined;
+  const next = idx + 1 < entries.length ? entries[idx + 1] : undefined;
+  // Break consecutive grouping across an unread divider
+  const groupedPrev = idx !== unreadAnchorIdx && canGroupLiveBubbles(prev, entry);
+  const groupedNext =
+    idx + 1 !== unreadAnchorIdx &&
+    canGroupLiveBubbles(entry, next);
+
+  if (!groupedPrev && !groupedNext) return { grouped: false, groupPos: 'single' };
+  if (!groupedPrev && groupedNext) return { grouped: false, groupPos: 'first' };
+  if (groupedPrev && groupedNext) return { grouped: true, groupPos: 'middle' };
+  return { grouped: true, groupPos: 'last' };
+}
+
+export const clock = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+});
+
+/** Re-exported so room renderers and tests can reach the view model through one entry. */
+export type { RunView, ConvItem, FeedEntry };

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Cache-aware desktop frontend build (tsc --noEmit && vite build).
- * Skips recompilation when desktop/src and shared view sources are unchanged.
+ * Skips recompilation when desktop/src and shared presentation sources are unchanged.
  */
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -23,7 +23,7 @@ const hash = computeInputsHash(repoRoot, [
   'desktop/vite.config.ts',
   'desktop/tsconfig.json',
   'src/shared',
-  'src/tui',
+  'src/presentation',
 ]);
 const required = [join(desktopDir, 'dist', 'index.html')];
 

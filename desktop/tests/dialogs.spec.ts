@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { DESKTOP_APP_VERSION } from '../src/lib/updateCheck';
+import { DESKTOP_APP_VERSION } from '../src/features/settings/updateCheck';
 import { mockBridge } from './mockBridge';
 
 test('model draft survives nested Escape and focus stays in top dialog', async ({ page }) => {

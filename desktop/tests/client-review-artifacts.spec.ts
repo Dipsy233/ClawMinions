@@ -27,7 +27,7 @@ test.beforeAll(async () => {
       contents: `
         import React from 'react';
         import { createRoot } from 'react-dom/client';
-        import { initialView } from './src/shared/view/index.ts';
+        import { initialView } from './src/presentation/view/index.ts';
         import { ArtifactsPanel } from './mobile/src/components/ArtifactsPanel.tsx';
         let view = initialView();
         const requests = [];
@@ -48,8 +48,8 @@ test.beforeAll(async () => {
       `,
     },
     alias: {
-      '@claw-view': resolve(root, 'src/shared/view/index.ts'),
-      '@claw-web': resolve(root, 'src/shared/web'),
+      '@claw-view': resolve(root, 'src/presentation/view/index.ts'),
+      '@claw-web': resolve(root, 'src/presentation/web'),
     },
     bundle: true,
     write: false,

@@ -2,18 +2,18 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import '@claw-web/tokens.css';
 import './styles/app.css';
-import './styles/recipients.css';
+import './features/chat/recipients.css';
 import './styles/dock.css';
 import './styles/motion.css';
 import './styles/workbench.css';
-import './styles/extensions.css';
-import './styles/settings-scope.css';
+import './features/extensions/extensions.css';
+import './features/settings/settings-scope.css';
 import '@claw-web/finishing.css';
-import './styles/crew.css';
+import './features/chat/crew.css';
 import { App } from './App';
-import { AppErrorBoundary } from './components/ErrorBoundary';
-import { applyTypographyPreferences, getUserPreferences } from './lib/preferences';
-import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme, watchDisplayPreferences } from './lib/theme';
+import { AppErrorBoundary } from '@claw-web/components/ErrorBoundary';
+import { applyTypographyPreferences, getUserPreferences } from '@claw-web/lib/preferences';
+import { applyCustomAccent, applyTheme, readStoredCustomAccent, readStoredTheme, watchDisplayPreferences } from '@claw-web/lib/theme';
 
 // Apply saved theme, accent and typography scale before first paint.
 applyTheme(readStoredTheme());
