@@ -77,13 +77,13 @@ button.id-chip:hover,
 .id-chip.chat-msg-recipient { border-radius: var(--r-s); font-size: var(--text-xs); padding: 0 7px 0 2px; }
 .chat-msg-recipient .av.xs { --avatar-size: 17px; border-radius: var(--r-s); }
 
-.chat-reply-quote .reply-quote-chip { align-self: flex-start; font-size: 11px; padding: 0 6px 0 1px; }
+.chat-reply-quote .reply-quote-chip { align-self: flex-start; font-size: var(--text-xs); padding: 0 6px 0 1px; }
 .chat-reply-quote .reply-quote-chip .av.xs { --avatar-size: 16px; }
 
-.md .mention-chip { margin: 0 1px; padding: 0 6px 0 2px; font-size: 0.94em; line-height: 1.4; vertical-align: -0.12em; }
+.md .mention-chip { margin: 0 1px; padding: 0 6px 0 2px; font-size: var(--text-sm); line-height: 1.4; vertical-align: -0.12em; }
 .md .mention-chip .av.xs { --avatar-size: 16px; }
 
-.sys-pill-row .sys-pill-chip { font-size: 11px; padding: 0 6px 0 2px; vertical-align: -0.16em; }
+.sys-pill-row .sys-pill-chip { font-size: var(--text-xs); padding: 0 6px 0 2px; vertical-align: -0.16em; }
 .sys-pill-row .sys-pill-chip .av.xs { --avatar-size: 15px; }
 
 .chat-msg.is-user .chat-bubble .mention-chip,
@@ -110,7 +110,7 @@ button.id-chip:hover,
 .composer-recipient-missing { color: var(--fg); }
 .mention-item .mention-pick-chip { flex: none; padding: 0 6px 0 2px; }
 .mention-item .mention-pick-chip .av.xs { --avatar-size: 16px; }
-.reply-bar-main .reply-bar-chip { flex: none; align-self: flex-start; padding: 0 6px 0 2px; font-size: 11.5px; }
+.reply-bar-main .reply-bar-chip { flex: none; align-self: flex-start; padding: 0 6px 0 2px; font-size: var(--text-xs); }
 .reply-bar-main .reply-bar-chip .av.xs { --avatar-size: 16px; }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -93,7 +93,7 @@ export function AboutModal({
             <strong>更新状态</strong>
             <span style={{ flex: 1 }} />
             {updateInfo?.checkedAt && !checking && (
-              <span className="d mono" style={{ fontSize: 11 }}>
+              <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
                 上次检查 {formatCheckedTime(updateInfo.checkedAt)}
               </span>
             )}
@@ -109,12 +109,12 @@ export function AboutModal({
               <div className="about-status-head">
                 <span className="g">发现新版本 v{updateInfo.latestVersion}</span>
                 {updateInfo.publishedAt && (
-                  <span className="d mono" style={{ fontSize: 11.5 }}>
+                  <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
                     发布于 {formatReleaseDate(updateInfo.publishedAt)}
                   </span>
                 )}
               </div>
-              <div className="d" style={{ fontSize: 12 }}>
+              <div className="d" style={{ fontSize: 'var(--text-xs)' }}>
                 当前版本 v{updateInfo.currentVersion} → 最新版本 v{updateInfo.latestVersion}
               </div>
               {updateInfo.releaseNotes && (
@@ -155,7 +155,7 @@ export function AboutModal({
               <div className="about-status-head">
                 <span>尚未检测到公开 Release 版本</span>
               </div>
-              <div className="d" style={{ fontSize: 12, lineHeight: 1.55 }}>
+              <div className="d" style={{ fontSize: 'var(--text-xs)', lineHeight: 1.55 }}>
                 仓库 <code className="mono">{GITHUB_REPO}</code> 暂未上传或尚未发布 Release。项目发布后，每次启动桌面端与 TUI 将自动检测新版本。
               </div>
             </div>
@@ -164,7 +164,7 @@ export function AboutModal({
               <div className="about-status-head">
                 <span>检查更新失败</span>
               </div>
-              <div className="d mono" style={{ fontSize: 11.5, wordBreak: 'break-word' }}>
+              <div className="d mono" style={{ fontSize: 'var(--text-xs)', wordBreak: 'break-word' }}>
                 {updateInfo.error || '无法连接 GitHub Releases API'}
               </div>
             </div>

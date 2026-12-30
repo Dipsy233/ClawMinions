@@ -499,11 +499,11 @@ export function LanAccessDialog({
                                   color: '#f5f5f2',
                                 }}
                               >
-                                <span style={{ fontSize: 11.5, fontWeight: 600 }}>配对码已过期</span>
+                                <span style={{ fontSize: 'var(--text-xs)', fontWeight: 600 }}>配对码已过期</span>
                                 <button
                                   type="button"
                                   className="send-pill"
-                                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                                  style={{ padding: '4px 10px', fontSize: 'var(--text-xs)' }}
                                   disabled={working}
                                   onClick={() => void run(() => onRotatePairing(endpoint.id))}
                                 >
@@ -513,14 +513,14 @@ export function LanAccessDialog({
                             )}
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <small className="mono d" style={{ fontSize: 10.5 }}>
+                            <small className="mono d">
                               {activeAddress.replace(/^https?:\/\//, '')}
                             </small>
                             {!expired && qrUrl && (
                               <button
                                 type="button"
                                 className="pill-btn"
-                                style={{ padding: '1px 6px', fontSize: 10.5 }}
+                                style={{ padding: '1px 6px' }}
                                 onClick={() => void copy(qrUrl, '已复制一键配对链接')}
                                 data-tip="复制含 ?pair= 配对码的一键连接链接"
                               >

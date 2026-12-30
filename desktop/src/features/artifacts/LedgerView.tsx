@@ -147,11 +147,11 @@ export function LedgerView({
       </div>
 
       <div className="lane-card">
-        <div className="d mono" style={{ fontSize: 12, marginBottom: 8 }}>
+        <div className="d mono" style={{ fontSize: 'var(--text-xs)', marginBottom: 8 }}>
           {en ? 'Activity Swimlanes by Member' : '按成员活动泳道'}
         </div>
         {view.order.length === 0 ? (
-          <div className="d mono" style={{ fontSize: 12 }}>
+          <div className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
             {en
               ? 'No active run yet. Submit a goal to draw live member swimlanes.'
               : '尚未开始运行，发送目标后将实时绘制各成员并行泳道。'}

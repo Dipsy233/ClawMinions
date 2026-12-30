@@ -23,7 +23,7 @@ export function RunsModalBody({
 
   if (recentRuns.length === 0) {
     return (
-      <div className="d mono" style={{ fontSize: 12 }}>
+      <div className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
         当前工作区尚无 .clawminions/runs 历史运行记录。
       </div>
     );
@@ -51,7 +51,7 @@ export function RunsModalBody({
                 }
               }}
             >
-              <div style={{ fontSize: 13 }}>{r.goal || r.runId}</div>
+              <div style={{ fontSize: 'var(--text-sm)' }}>{r.goal || r.runId}</div>
               <div className="sub">
                 {r.runId} · {r.status}
                 {r.minions ? ` · ${r.minions} 成员` : ''}
@@ -85,7 +85,7 @@ export function RunsModalBody({
             <button
               type="button"
               className="b2 mono"
-              style={{ fontSize: 12, flexShrink: 0 }}
+              style={{ fontSize: 'var(--text-xs)', flexShrink: 0 }}
               disabled={busy}
               onClick={async () => {
                 setBusy(true);

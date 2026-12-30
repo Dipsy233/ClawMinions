@@ -7,7 +7,7 @@
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line2);
   color: var(--mute);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 .scope-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .scope-controls > .grow { flex: 1; }
@@ -24,7 +24,7 @@
   gap: 6px;
   align-items: center;
   justify-content: center;
-  font-size: 13px;
+  font-size: var(--text-sm);
   color: var(--mute);
   border-radius: var(--r-m);
   padding: 4px 12px;
@@ -35,13 +35,13 @@
   color: var(--fg);
   background: var(--accent-soft);
 }
-.settings-choices code { font-size: 11px; }
+.settings-choices code { font-size: var(--text-xs); }
 .scope-target, .scope-source { overflow-wrap: anywhere; line-height: 1.5; }
 .scope-source { display: inline-flex; align-items: center; gap: 4px; justify-self: start; }
 .scope-source:hover, .scope-source[aria-expanded=true] { color: var(--fg); }
 .scope-source svg { width: 13px; height: 13px; }
-.scope-target { font-size: 12px; user-select: text; color: var(--fg); }
-.scope-field { font-size: 11px; margin-inline-start: 6px; color: var(--mute); font-weight: normal; }
+.scope-target { font-size: var(--text-xs); user-select: text; color: var(--fg); }
+.scope-field { font-size: var(--text-xs); margin-inline-start: 6px; color: var(--mute); font-weight: normal; }
 button.scope-field { padding: 2px 4px; text-decoration: underline; text-underline-offset: 3px; }
 .model-form-body .settings-scope { margin-bottom: 12px; }
 
@@ -74,8 +74,8 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 }
 .preferences-modal .modal-row { padding-block: 12px; }
 .compact-settings .modal-row + .modal-row { border-top: 1px solid var(--line); }
-.compact-settings .modal-row .sub { font: 12px/1.5 var(--sans); color: var(--mute); }
-.compact-settings small { color: var(--mute); font-size: 11px; }
+.compact-settings .modal-row .sub { font: var(--text-xs)/1.5 var(--sans); color: var(--mute); }
+.compact-settings small { color: var(--mute); }
 .compact-settings label.modal-row { cursor: pointer; }
 .compact-settings .modal-row input[type=number] { background: var(--elev); }
 .compact-manual { padding: 12px 0 18px; border-bottom: 1px solid var(--line2); margin-bottom: 16px; }
@@ -93,19 +93,19 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .budget-advanced summary { padding: 16px 0; cursor: pointer; font-size: var(--text-base); font-weight: 600; }
 .budget-advanced .fsec-head { margin-top: 8px; }
 .settings-card .fsec-head strong { font-size: var(--text-base); font-weight: 600; }
-.settings-card .fsec-head .play-btn { min-height: 0; font-size: 12px; color: var(--mute); border-color: var(--line2); }
+.settings-card .fsec-head .play-btn { min-height: 0; font-size: var(--text-xs); color: var(--mute); border-color: var(--line2); }
 .settings-card .finput-suffix { position: relative; }
-.settings-card .finput-suffix span { position: absolute; right: 10px; font-size: 12px; pointer-events: none; color: var(--mute); }
+.settings-card .finput-suffix span { position: absolute; right: 10px; font-size: var(--text-xs); pointer-events: none; color: var(--mute); }
 .settings-card .finput-suffix:has(span) input { padding-right: 32px; }
-.settings-card .finput { font-size: 14px; height: 36px; }
+.settings-card .finput { font-size: var(--text-base); height: 36px; }
 
 /* Preferences: theme previews are miniature workspaces, not extra explanatory text. */
-.pref-pages { display: flex; margin: 0 auto; gap: 24px; height: 100%; font-size: 13px; color: var(--mute); }
+.pref-pages { display: flex; margin: 0 auto; gap: 24px; height: 100%; font-size: var(--text-sm); color: var(--mute); }
 .pref-pages button:hover { color: var(--fg); }
 .pref-appearance { padding: 22px 0 10px; }
 .pref-appearance > small { display: block; margin-bottom: 8px; }
 .pref-schemes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.pref-schemes button { text-align: center; font-size: 13px; color: var(--mute); border-radius: var(--r-l); }
+.pref-schemes button { text-align: center; font-size: var(--text-sm); color: var(--mute); border-radius: var(--r-l); }
 .pref-schemes button:hover { color: var(--fg); background: var(--sel); }
 .pref-schemes button[aria-checked=true] { color: var(--fg); background: var(--accent-soft); }
 .pref-window {
@@ -127,7 +127,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .pref-colors span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 12px; color: #1a1611; }
 .pref-colors button:hover { background: var(--sel); }
 .pref-colors button[aria-checked=true] { background: var(--accent-soft); }
-.pref-color-name { font-size: 12px; color: var(--mute); }
+.pref-color-name { font-size: var(--text-xs); color: var(--mute); }
 
 @media (max-width: 620px) {
   .preferences-modal .modal-row:has(.settings-choices) { align-items: flex-start; flex-direction: column; }

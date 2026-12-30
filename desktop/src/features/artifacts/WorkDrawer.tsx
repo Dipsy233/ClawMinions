@@ -452,7 +452,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
     if (topologyRows.length === 0) {
       return (
         <div className="topology-tree" style={{ marginBottom: 16 }}>
-          <div className="d mono" style={{ fontSize: 12 }}>
+          <div className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
             尚无活跃成员节点。任务启动后将实时展示自治团队树状拓扑、等待依赖链与写保护边界。
           </div>
         </div>
@@ -462,13 +462,13 @@ export function WorkDrawer(props: WorkDrawerProps) {
     return (
       <div className="topology-tree" style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 18 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)' }}>
+          <span style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: 'var(--mute)' }}>
             自治团队拓扑与等待链 ({view.order.length})
           </span>
           <button
             type="button"
             className={`pill-btn mono ${subtreeTokMode ? 'on' : ''}`}
-            style={{ marginLeft: 'auto', fontSize: 11 }}
+            style={{ marginLeft: 'auto' }}
             onClick={() => setSubtreeTokMode((v) => !v)}
             data-tip="切换显示含子树的累计 Token 或仅成员自身 Token"
           >
@@ -526,7 +526,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
               {/* Row 1: Tree indent, fold toggle, avatar, name, spawner, status & tokens */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 {guide && (
-                  <span className="topo-indent mono d" style={{ fontSize: 11.5, whiteSpace: 'pre' }}>
+                  <span className="topo-indent mono d" style={{ fontSize: 'var(--text-xs)', whiteSpace: 'pre' }}>
                     {guide}
                   </span>
                 )}
@@ -534,7 +534,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   <button
                     type="button"
                     className="pill-btn mono"
-                    style={{ padding: '0 5px', fontSize: 11 }}
+                    style={{ padding: '0 5px' }}
                     onClick={() =>
                       setCollapsedNodes((prev) => {
                         const next = new Set(prev);
@@ -552,17 +552,17 @@ export function WorkDrawer(props: WorkDrawerProps) {
                 {onSelectMemberRoom ? (
                   <button
                     type="button"
-                    style={{ fontWeight: 650, fontSize: 12.5, color: 'var(--fg)' }}
+                    style={{ fontWeight: 650, fontSize: 'var(--text-sm)', color: 'var(--fg)' }}
                     onClick={() => onSelectMemberRoom(m.id)}
                     data-tip={`点击直达 ${actorLabel(view, m.id)} 对话`}
                   >
                     {actorLabel(view, m.id)}
                   </button>
                 ) : (
-                  <strong style={{ fontSize: 12.5, color: 'var(--fg)' }}>{actorLabel(view, m.id)}</strong>
+                  <strong style={{ fontSize: 'var(--text-sm)', color: 'var(--fg)' }}>{actorLabel(view, m.id)}</strong>
                 )}
                 {isRoot && m.name && m.name !== actorLabel(view, m.id) && (
-                  <span className="d mono" style={{ fontSize: 11 }}>({m.name})</span>
+                  <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>({m.name})</span>
                 )}
                 {spawnerLabel && (
                   <span
@@ -594,14 +594,14 @@ export function WorkDrawer(props: WorkDrawerProps) {
                   {activity.badge}
                 </span>
 
-                <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11.5 }}>
+                <span className="d mono" style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)' }}>
                   {m.model || '—'} · <b>{fmtTokens(tokDisplay)}</b>
                   {costDisplay ? ` (${costDisplay})` : ''}
                 </span>
               </div>
 
               {(activity.pending || (activity.detail && !waitInfo)) && (
-                <div className="d" style={{ fontSize: 11.5, lineHeight: 1.45 }}>
+                <div className="d" style={{ fontSize: 'var(--text-xs)', lineHeight: 1.45 }}>
                   {[!waitInfo && activity.detail, activity.pending].filter(Boolean).join(' · ')}
                 </div>
               )}
@@ -617,7 +617,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     gap: 6,
                     padding: '4px 8px',
                     borderRadius: 'var(--r-s)',
-                    fontSize: 11.5,
                     background: hasCycle
                       ? 'color-mix(in srgb, var(--r-fill) 16%, var(--paper))'
                       : 'color-mix(in srgb, var(--p-fill) 12%, var(--paper))',
@@ -639,7 +638,6 @@ export function WorkDrawer(props: WorkDrawerProps) {
                         background: 'var(--r-fill)',
                         padding: '1px 6px',
                         borderRadius: 'var(--r-s)',
-                        fontSize: 11,
                       }}
                     >
                       ! 循环等待告警
@@ -810,12 +808,12 @@ export function WorkDrawer(props: WorkDrawerProps) {
               />
             </div>
 
-            <div style={{ fontWeight: 600, fontSize: 12.5, color: 'var(--mute)', marginBottom: 10 }}>
+            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)', color: 'var(--mute)', marginBottom: 10 }}>
               {en ? 'Key Collaboration Milestones' : '关键协作里程碑'}
             </div>
 
             {liveTraceNodes.length === 0 ? (
-              <div className="d mono" style={{ fontSize: 12 }}>
+              <div className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
                 暂无执行记录
               </div>
             ) : (
@@ -827,7 +825,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                       <b>{n.isUser ? uiTerm('you') : actorLabel(view, n.actorId)}</b>
                       <span className="mu">{n.title}</span>
-                      <span className="d mono" style={{ marginLeft: 'auto', fontSize: 11 }}>
+                      <span className="d mono" style={{ marginLeft: 'auto', fontSize: 'var(--text-xs)' }}>
                         {n.time}
                       </span>
                     </div>

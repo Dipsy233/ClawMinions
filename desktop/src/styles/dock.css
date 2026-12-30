@@ -118,7 +118,7 @@
   background: var(--elev);
   border: 1px solid transparent;
   color: var(--fg);
-  font: 500 12px/1.35 var(--sans);
+  font: 500 var(--text-xs)/1.35 var(--sans);
   white-space: nowrap;
   max-width: 300px;
   overflow: hidden;

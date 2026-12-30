@@ -15,7 +15,7 @@ export function HelpModalBody({
 }: HelpModalBodyProps) {
   return (
     <>
-      <div className="d mono" style={{ fontSize: 11.5 }}>
+      <div className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
         在输入框键入 <code>/</code> 实时弹出候选，支持 ↑↓ 选择、Tab 补全、Enter 执行；点击下方条目可直接执行：
       </div>
       {DESKTOP_SLASH_COMMANDS.map((c) => (
@@ -30,7 +30,7 @@ export function HelpModalBody({
           <div className="grow">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <code className="y">/{c.name}</code>
-              {c.argHint && <span className="d mono" style={{ fontSize: 11.5 }}>{c.argHint}</span>}
+              {c.argHint && <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>{c.argHint}</span>}
               {c.aliases?.length ? (
                 <span className="tagv">{c.aliases.map((a) => `/${a}`).join(', ')}</span>
               ) : null}
@@ -41,7 +41,7 @@ export function HelpModalBody({
       ))}
       {pluginCommands.length > 0 && (
         <>
-          <div className="d mono" style={{ fontSize: 11.5, marginTop: 6 }}>
+          <div className="d mono" style={{ fontSize: 'var(--text-xs)', marginTop: 6 }}>
             插件注册命令 ({pluginCommands.length})
           </div>
           {pluginCommands.map((pc) => (
@@ -56,7 +56,7 @@ export function HelpModalBody({
               <div className="grow">
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                   <code className="b2">/{pc.name}</code>
-                  {pc.argHint && <span className="d mono" style={{ fontSize: 11.5 }}>{pc.argHint}</span>}
+                  {pc.argHint && <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>{pc.argHint}</span>}
                   {pc.group && <span className="tagv">{pc.group}</span>}
                   <span className="tagv">{pc.pluginId ? `plugin:${pc.pluginId}` : 'plugin'}</span>
                 </div>

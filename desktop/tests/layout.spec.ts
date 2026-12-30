@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { activateMockRun, mockBridge } from './mockBridge';
+import { activateMockRun, emitFrame, mockBridge } from './mockBridge';
 
 test('appearance persists and system appearance follows media changes', async ({ page }) => {
   await mockBridge(page);
@@ -17,6 +17,40 @@ test('appearance persists and system appearance follows media changes', async ({
   await page.getByRole('radio', { name: '跟随系统', exact: true }).click();
   await page.emulateMedia({ colorScheme: 'dark' }); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'dark');
   await page.emulateMedia({ colorScheme: 'light' }); await expect(page.locator('html')).toHaveAttribute('data-appearance', 'light');
+});
+
+test('interface size scales four text levels independently of code size', async ({ page }) => {
+  await mockBridge(page);
+  await page.goto('/');
+  await activateMockRun(page);
+  await emitFrame(page, { type: 'event', event: {
+    type: 'mailbox.send', runId: 'qa-original-run', minionId: 'root',
+    data: { to: 'user', content: '消息正文\n\n```js\nconst count = 3;\n```' },
+  } });
+  const message = page.locator('.chat-msg').filter({ hasText: '消息正文' });
+  await expect(message.locator('pre code')).toBeVisible();
+  await page.getByRole('button', { name: '偏好与提示音', exact: true }).click();
+  const prefs = page.getByRole('dialog', { name: '偏好设置' });
+  const ui = prefs.getByRole('radiogroup', { name: '界面字号' });
+  const code = prefs.getByRole('radiogroup', { name: '代码字号' });
+  const expectSizes = async (base: number, monospace: number) => {
+    await expect(message.locator('time')).toHaveCSS('font-size', `${base - 2}px`);
+    await expect(page.locator('.ws-run-title')).toHaveCSS('font-size', `${base - 1}px`);
+    await expect(message.locator('.md p')).toHaveCSS('font-size', `${base}px`);
+    await expect(prefs.locator('.modal-head strong')).toHaveCSS('font-size', `${base + 3}px`);
+    await expect(message.locator('pre code')).toHaveCSS('font-size', `${monospace}px`);
+  };
+  await expectSizes(14, 13);
+  await ui.getByRole('radio', { name: '紧凑 13px' }).click();
+  await expectSizes(13, 13);
+  await code.getByRole('radio', { name: '舒适 14px' }).click();
+  await expectSizes(13, 14);
+  await ui.getByRole('radio', { name: '舒适 15px' }).click();
+  await expectSizes(15, 14);
+  await code.getByRole('radio', { name: '紧凑 12px' }).click();
+  await expectSizes(15, 12);
+  await ui.getByRole('radio', { name: '标准 14px' }).click();
+  await expectSizes(14, 12);
 });
 
 test('removed crew preferences are ignored and the default avatar-over-name strip survives reloads', async ({ page }) => {

@@ -67,7 +67,7 @@
 .crew-room .nm {
   max-width: 100%;
   color: inherit;
-  font-size: max(11px, calc(var(--ui-font-size) - 3px));
+  font-size: var(--text-xs);
   line-height: 1.3;
   font-weight: 500;
   overflow: hidden;
@@ -105,7 +105,7 @@
   border-radius: 2em;
   background: var(--unread);
   color: var(--r-fill-ink);
-  font: 700 10px/1 var(--sans);
+  font: 700 var(--text-xs)/1 var(--sans);
   font-variant-numeric: tabular-nums;
 }
 .crew-draft {
@@ -206,7 +206,7 @@
   background: var(--elev);
   box-shadow: 0 5px 20px #0003;
   color: var(--mute);
-  font-size: 12px;
+  font-size: var(--text-xs);
   line-height: 1.55;
   text-align: left;
   overflow-wrap: anywhere;
@@ -219,11 +219,11 @@
   justify-content: space-between;
   gap: 8px;
 }
-.crew-tip-name { color: var(--fg); font-size: 13px; font-weight: 600; }
-.crew-tip-name time { color: var(--mute); font: 11px var(--mono); flex: none; }
+.crew-tip-name { color: var(--fg); font-size: var(--text-sm); font-weight: 600; }
+.crew-tip-name time { color: var(--mute); font: var(--text-xs) var(--mono); flex: none; }
 .crew-tip .pv { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .crew-tip .pv strong { margin-right: 6px; font-weight: 600; }
-.crew-tip-meta { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line2); font-size: 11px; }
+.crew-tip-meta { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line2); font-size: var(--text-xs); }
 .crew-tip-meta [aria-label] { flex: none; margin-left: auto; }
 .crew-tip-meta .ctx-ring-pct { font-family: var(--mono); }
 
@@ -315,7 +315,7 @@
 .member-sidebar .nm {
   grid-column: 2;
   grid-row: 1;
-  font-size: var(--ui-font-size);
+  font-size: var(--text-base);
 }
 .sidebar-meta {
   grid-column: 3;
@@ -323,7 +323,7 @@
   display: flex;
   gap: 6px;
   color: var(--dim);
-  font: 10px var(--mono);
+  font: var(--text-xs) var(--mono);
   white-space: nowrap;
 }
 .sidebar-line {
@@ -341,7 +341,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--mute);
-  font-size: max(11px, calc(var(--ui-font-size) - 2px));
+  font-size: var(--text-xs);
   line-height: 18px;
 }
 .sidebar-preview strong { margin-right: 5px; font-weight: 500; }

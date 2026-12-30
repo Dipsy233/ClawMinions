@@ -786,7 +786,7 @@ export function ChatComposer({
         <div
           className="composer-vision-hint"
           role="note"
-          style={{ fontSize: 11.5, color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 6 }}
+          style={{ fontSize: 'var(--text-xs)', color: 'var(--fg)', display: 'flex', alignItems: 'center', gap: 6 }}
         >
           <Icon name="info" className="ico-xs" />
           <span>提示：当前目标绑定的模型（{effectiveModelName}）可能为纯文本模型，若不支持多模态图片可切换视觉模型。</span>
@@ -804,7 +804,7 @@ export function ChatComposer({
             borderRadius: 'var(--r-m)',
             border: '1px solid transparent',
             background: 'var(--elev)',
-            fontSize: 11.5,
+            fontSize: 'var(--text-xs)',
             color: 'var(--mute)',
           }}
         >

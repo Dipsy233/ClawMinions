@@ -122,6 +122,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspaces/workspace-host.mjs)
 - `ui/AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索，会话或全局搜索可保留查询并一次为各未读完的项目追加 10 条，失败可单独重试。「聊天记录」将当前查询带入房间搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
 - `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 会话栏改为浮层；窄窗左右面板互斥。顶部成员栏保持横向滚动。`LeftRail` 用 `ResizeObserver` 观察 `.chat-lane`；选择左侧列表时，以扣除会话栏和产物侧栏后的实际可用宽度判断：达到 700px 才显示 282px 宽的左侧列表，不足时临时回到顶部，不改写已保存的偏好。专注阅读时缩窄窗口不会自动关闭产物。
+- 桌面界面从 `@claw-web/tokens.css` 取 `--text-xs`、`--text-sm`、`--text-base`、`--text-lg` 四档字号，分别用于辅助信息、次要文字、正文、标题。标准为 12 / 13 / 14 / 17px；切换到紧凑或舒适时，四档随 `--ui-font-size` 同步减或加 1px。代码、Diff 和命令输出仍由 `--code-font-size` 独立缩放。
 - `styles/app.css` 的 `--accent-fill` / `--accent-fill-ink` / `--accent-fill-hover` 用于主操作、实底控件和强调图形，四主题在深浅模式均保持鲜亮；`--accent` 用于强调文字及焦点，浅色模式另取较深色。深色左坞 Logo、流式游标等使用 fill；浅色 Logo 在原有容器内使用鲜亮 fill 底色与深色 ink 船形。
 - 选中项用 `--accent-soft` 底色，不另加选中描边、侧杠或阴影；内置浅色主题以 `--accent-fill` 混入透明色，避免选中底色被文字色压暗。输入框描边、键盘焦点轮廓与选中态独立。
 - 气泡与卡片靠背景分层。`--paper` 上的普通成员气泡和卡片用 `--card-surface`（深色取 `--elev`，浅色取 `--bg`），用户气泡用 `--accent-fill`；`--bg` 上的普通卡片用 `--elev`。原描边需要占位时保留透明边框。

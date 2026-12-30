@@ -252,7 +252,7 @@ export function CommandPalette({
           >
             <span>{label}</span>
             {count > 0 && (
-              <small className="mono d" style={{ fontSize: 10.5 }}>
+              <small className="mono d">
                 {count}
               </small>
             )}

@@ -160,7 +160,7 @@ export function FetchedModelPickerDialog({
         </div>
 
         <div className="picker-foot">
-          <span className="d mono" style={{ fontSize: 11.5 }}>
+          <span className="d mono" style={{ fontSize: 'var(--text-xs)' }}>
             勾选后自动追加为模型别名，并回填上下文/最大输出参数
           </span>
           <div style={{ display: 'flex', gap: 8 }}>
