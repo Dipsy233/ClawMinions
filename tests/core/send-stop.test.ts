@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import type { Capability, ChatMessage, RuntimeEvent, ToolCall } from '../../src/core/types/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 
 const finish = (content: string, to = 'user'): ToolCall => ({
   id: content, name: 'send', arguments: JSON.stringify({ to, content, sleep: true }),

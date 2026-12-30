@@ -13,7 +13,7 @@ import { Runtime } from '../../src/core/runtime/index.js';
 import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { compactLimits, messageTokens, planCompact, restoreCompact, textTokens } from '../../src/runners/llm-loop/compact.js';
 import type { ChatMessage, JsonObject, ModelRequest, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 

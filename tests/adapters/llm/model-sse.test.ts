@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { OpenAIAdapter, ModelRequestError } from '../../src/adapters/llm/index.js';
-import { readSseResponse, assembleSseText } from '../../src/adapters/llm/transport.js';
+import { OpenAIAdapter, ModelRequestError } from '../../../src/adapters/llm/index.js';
+import { readSseResponse, assembleSseText } from '../../../src/adapters/llm/transport.js';
 
 const frame = (value: unknown): string => `data: ${JSON.stringify(value)}\n\n`;
 const chatDelta = frame({ choices: [{ delta: { content: 'partial' } }] });

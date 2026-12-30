@@ -253,14 +253,14 @@ test('recent-run refresh deduplicates pending requests and resume input explicit
 
 test('WorkDrawer invalidates mutable-view projections on each event revision', async () => {
   const app = await readFile('desktop/src/App.tsx', 'utf8');
-  const drawer = await readFile('desktop/src/components/WorkDrawer.tsx', 'utf8');
+  const drawer = await readFile('desktop/src/features/artifacts/WorkDrawer.tsx', 'utf8');
   assert.match(app, /view=\{view\}\s+revision=\{viewTick\}/);
   assert.match(drawer, /\}, \[view, revision\]\)/);
   assert.match(drawer, /\}, \[view, revision, collapsedNodes\]\)/);
 });
 
 test('elapsed-time clock ticks while visible independent of reduced-motion preference', async () => {
-  const clock = await readFile('desktop/src/hooks/useClock.ts', 'utf8');
+  const clock = await readFile('desktop/src/ui/useClock.ts', 'utf8');
   assert.match(clock, /if \(!document\.hidden\)\s*\{[\s\S]*?timer = window\.setInterval\(tick, 1000\)/);
   assert.doesNotMatch(clock, /if \(!reducedMotion\.matches\)/);
 });

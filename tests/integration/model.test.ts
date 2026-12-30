@@ -19,7 +19,7 @@ import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { validateModelsMap } from '../../src/config/schema.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { LlmRunner, attachStepContext, buildStepContext, buildSystemPrompt, compactWireHistory, repairJsonArguments } from '../../src/runners/llm-loop/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { initialView, reduce } from '../../src/presentation/view/index.js';
 import type { Capability, ChatMessage, ModelAdapter, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 

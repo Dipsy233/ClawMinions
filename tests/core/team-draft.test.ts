@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import type { ChatMessage, RuntimeEvent } from '../../src/core/types/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 
 test('peers can forward a draft and finish quietly before a targeted user follow-up', async () => {
   const draft = 'First line.\n  第二行。';

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { buildSystemPrompt } from '../../src/runners/llm-loop/prompt.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { executeToolBatch } from '../../src/runners/llm-loop/tool-batch.js';
 import type { ChatMessage, RunnerContext, ToolCall } from '../../src/core/types/index.js';
 

@@ -7,7 +7,7 @@ import { Runtime } from '../../src/core/runtime/index.js';
 import { rosterText } from '../../src/core/runtime/notices.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import { createWorkspaceCapabilities, WorkspaceTracker } from '../../src/capabilities/workspace/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { ModelRequestError } from '../../src/adapters/llm/index.js';
 import type { ModelAdapter, RuntimeEvent } from '../../src/core/types/index.js';
 

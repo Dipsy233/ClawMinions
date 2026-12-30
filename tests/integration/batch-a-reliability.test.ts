@@ -6,7 +6,7 @@ import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import type { ChatMessage, JsonObject, ModelAdapter, ModelConfig, ModelRequest, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 function makeChatHistory(pairs: number, body = 'x'.repeat(200)): ChatMessage[] {

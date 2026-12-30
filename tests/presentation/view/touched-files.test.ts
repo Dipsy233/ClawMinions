@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getTouchedFileOwners, hydrateFromState, initialView, reduce } from '../../src/presentation/view/index.js';
+import { getTouchedFileOwners, hydrateFromState, initialView, reduce } from '../../../src/presentation/view/index.js';
 
 test('write evidence preserves paths independently of line ranges, tool summaries and clipped arguments', () => {
   const view = initialView();

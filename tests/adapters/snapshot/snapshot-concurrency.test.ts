@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { createSnapshotAdapter } from '../../src/adapters/snapshot/index.js';
+import { createSnapshotAdapter } from '../../../src/adapters/snapshot/index.js';
 
 async function workspace(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'claw-snapshots-'));

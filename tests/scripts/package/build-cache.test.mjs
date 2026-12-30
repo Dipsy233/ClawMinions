@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { cliBuildCache, isCacheHit, writeCacheStamp } from '../../scripts/package/build-cache.mjs';
+import { cliBuildCache, isCacheHit, writeCacheStamp } from '../../../scripts/package/build-cache.mjs';
 
 test('CLI and release cache require the lockfile fingerprint and complete CLI artifacts', t => {
   const root = mkdtempSync(join(tmpdir(), 'claw-cli-cache-'));

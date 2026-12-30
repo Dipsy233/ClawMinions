@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Runtime } from '../../src/core/runtime/index.js';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { createOrgCapabilities } from '../../src/capabilities/org/index.js';
 import type { JsonObject, Message, MinionSpec, ModelAdapter, Runner, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 

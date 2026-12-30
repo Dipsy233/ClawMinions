@@ -5,9 +5,9 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readReleaseMetadata, resolveReleaseMetadata } from '../../scripts/package/release-metadata.mjs';
+import { readReleaseMetadata, resolveReleaseMetadata } from '../../../scripts/package/release-metadata.mjs';
 
-const root = fileURLToPath(new URL('../..', import.meta.url));
+const root = fileURLToPath(new URL('../../..', import.meta.url));
 
 test('release metadata matches canonical committed versions and isolates prereleases from npm latest', () => {
   assert.deepEqual(resolveReleaseMetadata('v0.4.0', '0.4.0'), {

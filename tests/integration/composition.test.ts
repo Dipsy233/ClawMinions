@@ -16,7 +16,7 @@ import { loadConfig } from '../../src/config/schema.js';
 import { analyzeRun, buildModelHints, DEFAULT_PRIME_PROMPT, renderTraceHtml, renderTraceText } from '../../src/backend/index.js';
 import { loadPrimeInstructions } from '../../src/backend/orchestrator-instructions.js';
 import { Runtime } from '../../src/core/runtime/index.js';
-import { fixtureRunner } from './fixture-runner.js';
+import { fixtureRunner } from '../helpers/fixture-runner.js';
 import { LlmRunner as ProductionRunner } from '../../src/runners/llm-loop/index.js';
 import type { CapabilityContext, ModelAdapter, ModelRequest } from '../../src/core/types/index.js';
 

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { initialView, reduce } from '../../src/presentation/view/index.js';
+import { initialView, reduce } from '../../../src/presentation/view/index.js';
 
 test('runtime.resume restores running lifecycle and queues its retry target without adding chat items', () => {
   const view = initialView();

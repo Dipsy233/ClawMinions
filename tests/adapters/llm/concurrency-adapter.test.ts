@@ -5,8 +5,8 @@ import {
   ModelRequestError,
   OpenAIAdapter,
   ProviderCooldownGate,
-} from '../../src/adapters/llm/index.js';
-import type { ModelAdapter, ModelRequest, ModelResponse } from '../../src/core/types/index.js';
+} from '../../../src/adapters/llm/index.js';
+import type { ModelAdapter, ModelRequest, ModelResponse } from '../../../src/core/types/index.js';
 
 const okResponse = (text = 'ok'): ModelResponse => ({
   message: { role: 'assistant', content: text },

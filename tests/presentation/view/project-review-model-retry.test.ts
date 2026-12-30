@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { OpenAIAdapter } from '../../src/adapters/llm/index.js';
-import type { ChatMessage, RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
-import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import { initialView, reduce } from '../../src/presentation/view/index.js';
+import { OpenAIAdapter } from '../../../src/adapters/llm/index.js';
+import type { ChatMessage, RunnerContext, RuntimeEvent } from '../../../src/core/types/index.js';
+import { LlmRunner } from '../../../src/runners/llm-loop/index.js';
+import { initialView, reduce } from '../../../src/presentation/view/index.js';
 
 const frame = (delta: unknown) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
 const sse = (text: string) => new Response(text, { headers: { 'content-type': 'text/event-stream' } });
