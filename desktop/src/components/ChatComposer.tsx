@@ -25,7 +25,6 @@ export interface Recipient extends MentionCandidate {
   canDirectReply?: boolean;
   waitingForPeers?: boolean;
   isLeader?: boolean;
-  roleBadgeLabel?: string;
   modelName?: string;
 }
 
@@ -671,8 +670,6 @@ export function ChatComposer({
             ))}
             {members.map((m, idx) => {
               const i = commands.length + idx;
-              const badgeLabel = m.roleBadgeLabel ?? (m.isLeader ? '领队' : m.canDirectReply ? '直连' : m.canDirectReply === false ? '内部邮箱' : undefined);
-              const badgeTone = m.isLeader ? 'leader' : m.canDirectReply ? 'direct' : 'internal';
               return (
                 <button
                   type="button" role="option" tabIndex={-1} aria-selected={targets.includes(m.id)} id={`suggestion-${i}`}
@@ -690,9 +687,6 @@ export function ChatComposer({
                     className="mention-pick-chip"
                     title={`@${m.label}`}
                   />
-                  {badgeLabel && (
-                    <span className={`chat-role-badge is-${badgeTone}`}>{badgeLabel}</span>
-                  )}
                   <span className="cmd-desc">{m.desc}</span>
                 </button>
               );

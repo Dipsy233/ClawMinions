@@ -141,40 +141,6 @@ button.chat-msg-name:hover { text-decoration: underline; }
   background: var(--accent-soft);
 }
 
-/* Group-chat autonomy identity micro-badges */
-.chat-role-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 5px;
-  height: 17px;
-  border-radius: var(--ui-radius);
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1;
-  color: var(--mute);
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
-  border: 1px solid var(--line2);
-  white-space: nowrap;
-}
-
-.chat-role-badge.is-leader {
-  color: var(--y);
-  background: color-mix(in srgb, var(--y) 14%, transparent);
-  border-color: color-mix(in srgb, var(--y) 34%, transparent);
-}
-
-.chat-role-badge.is-direct {
-  color: var(--g);
-  background: color-mix(in srgb, var(--g) 13%, transparent);
-  border-color: color-mix(in srgb, var(--g) 32%, transparent);
-}
-
-.chat-role-badge.is-internal {
-  color: var(--dim);
-  background: color-mix(in srgb, var(--fg) 5%, transparent);
-  border-color: var(--line);
-}
-
 .chat-msg-time {
   color: var(--dim);
   font: 11px/18px var(--sans);

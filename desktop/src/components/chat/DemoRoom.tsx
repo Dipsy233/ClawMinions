@@ -544,7 +544,7 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
       list.sort((a, b) => a.t.localeCompare(b.t));
     } else {
       // Unified Member Room (BOTH 领队 `root` AND crew `1`/`2`/`3`!):
-      // User <-> Member + Member <-> Peers (`协作`) + Member's own traces
+      // User <-> Member + Member <-> Peers + Member's own traces
       const id = safeDemoRoom === 'root' ? 0 : Number(safeDemoRoom);
 
       if (id === 0) {
@@ -661,7 +661,6 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
             to: b,
             key: `m-${id}-${idx}`,
             variant: 'peer',
-            badge: '协作',
             clickable: true,
           }),
         });
@@ -742,7 +741,6 @@ export function buildDemoConversation(input: DemoRoomInput): Conversation {
       onOpenFile: (path: string) => onOpenDemoFile(DEMO_FILES.findIndex((file) => file.dir + file.name === path)),
     }),
     zeroTokSleeping: !isDemoWorking(demoStep, m.id) && demoStep < 5,
-    roleBadge: m.id === 0 ? '领队' : m.id === 2 ? '直连' : '内部邮箱',
   }));
   const pending = demoStep === 3 ? DEMO_CREW[0]!.name : undefined;
   const answering = !!pending && (inbox || group || activeRoom === 'root');

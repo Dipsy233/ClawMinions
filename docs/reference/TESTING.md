@@ -1,6 +1,6 @@
 # 测试覆盖与验证边界
 
-当前自动化测试共 **577 项**根单测（81 个文件；Windows 跳过 1 项 npm 符号链接渠道识别）+ **97 项**桌面桥接与组件回归（21 个文件）+ **53 项**移动端单测（11 个文件）+ **87 项**Playwright E2E 回归（20 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
+当前自动化测试共 **577 项**根单测（81 个文件；Windows 跳过 1 项 npm 符号链接渠道识别）+ **99 项**桌面桥接与组件回归（21 个文件）+ **53 项**移动端单测（11 个文件）+ **89 项**Playwright E2E 回归（20 个 spec 文件，含 LAN 移动网页）。验收以退出码 `0` 与完整的零失败汇总为准。全部基于本地文件系统、Shell/Git 或本地假 HTTP 服务运行，**无需真实 API Key**。
 测试目录与源码层一一对应：`tests/core/`、`tests/capabilities/`、`tests/runtime/`、`tests/runners/`、`tests/frontend/`、`tests/cli/`、`tests/debug/`、`tests/config/`、`tests/shared/`。新增测试请放入对应层目录，不要平铺在 `tests/` 根下。
 
 ---
@@ -136,7 +136,7 @@ try {
 | [`desktop/bridge/delivery-evidence.test.mjs`](../../desktop/bridge/delivery-evidence.test.mjs) | 2 | 含问号的用户收件不升格为提问或交付信号 |
 | [`desktop/bridge/directed-messaging.test.mjs`](../../desktop/bridge/directed-messaging.test.mjs) | 3 | 桌面目标解析、完成后成员房间输入/退役只读边界、NDJSON 桥接 `targetId`/`targetIds`/`maxTokens` 透传与批量投递校验 |
 | [`desktop/bridge/frontend-finalization.test.mjs`](../../desktop/bridge/frontend-finalization.test.mjs) | 2 | 流式 tick 缓存命中不扫旧消息、工具原地完成/思考删除与快照替换失效；二维码静态网页白名单、同源配对、未授权 API 与恶意 Origin 拦截 |
-| [`desktop/bridge/group-send-identity.test.mjs`](../../desktop/bridge/group-send-identity.test.mjs) | 5 | 连续多收件人群发合并（用户/成员、批次窗口、成员筛选收敛）、`@` 别名分词（含全角/@邮箱/@词内截断防护）、身份目录稳定性与团队聊天气泡身份胶囊 SSR |
+| [`desktop/bridge/group-send-identity.test.mjs`](../../desktop/bridge/group-send-identity.test.mjs) | 7 | 连续多收件人群发合并（用户/成员、批次窗口、成员筛选收敛）、`@` 别名分词（含全角/@邮箱/@词内截断防护）、身份目录稳定性与团队聊天气泡身份胶囊 SSR；实时/演示气泡移除角色和普通协作徽标，保留姓名、原文、路由及提问、交付、进展、提醒、错误、私有草稿等功能标记 |
 | [`desktop/bridge/host-and-lan-fixes.test.mjs`](../../desktop/bridge/host-and-lan-fixes.test.mjs) | 3 | 工作进程退出前处理尾部响应、崩溃隔离与有界关闭；LAN 快照在异步读取前固定序号、识别 `since=0` 游标断档；桌面与 LAN 使用 SDK `APP_VERSION` |
 | [`desktop/bridge/lan-integration.test.mjs`](../../desktop/bridge/lan-integration.test.mjs) | 6 | 真实 NDJSON 桥接 + LAN 集成、待命态、设置 RPC 脱敏与保密钥、无状态 per-run 隔离与 `subscribeRun` 过滤/间隙补发/产物隔离，以及单成员控制与归档导入导出路由 |
 | [`desktop/bridge/lan-projector.test.mjs`](../../desktop/bridge/lan-projector.test.mjs) | 6 | LAN 仅保留压缩标记，保留 wake、等待、失败与邮箱字段 |
@@ -175,7 +175,7 @@ try {
 | [`desktop/tests/model-extensions.spec.ts`](../../desktop/tests/model-extensions.spec.ts) | 2 | 模型组摘要、连接测试与高级选项、扩展草稿及窄窗错误诊断 |
 | [`desktop/tests/palette.spec.ts`](../../desktop/tests/palette.spec.ts) | 5 | 命令面板选中项、输入法与焦点，切换文件时差异续页竞态；统一搜索与 Git 实时推送优先 |
 | [`desktop/tests/process.spec.ts`](../../desktop/tests/process.spec.ts) | 3 | 非零退出码、多成员工具分组、搜索与消息边界 |
-| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 7 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界 |
+| [`desktop/tests/recipients.spec.ts`](../../desktop/tests/recipients.spec.ts) | 9 | 显式目标与等待提示、单焦点框、鼠标键盘多选、单次提交、草稿、附件与退役边界；实时/演示候选和资料移除角色徽标，保留身份、状态、路由提示、定向发送及资料模型与联系人 |
 | [`desktop/tests/recovery.spec.ts`](../../desktop/tests/recovery.spec.ts) | 9 | 恢复会话、重连与新建会话的发送状态 |
 | [`desktop/tests/replay.spec.ts`](../../desktop/tests/replay.spec.ts) | 1 | 交错工具调用和成员生命周期事件回放 |
 | [`desktop/tests/send.spec.ts`](../../desktop/tests/send.spec.ts) | 6 | 用户消息发送流程、按问题隔离回答草稿、旧题拦截与引用作者 ID 隔离 |

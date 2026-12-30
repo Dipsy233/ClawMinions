@@ -13,12 +13,6 @@ import { findIdentityById, findIdentityByName, makeIdentity } from '../lib/menti
 
 export type BubbleGroupPos = 'single' | 'first' | 'middle' | 'last';
 
-export interface RoleMicroBadge {
-  label: string;
-  tone: 'leader' | 'direct' | 'internal';
-  title?: string;
-}
-
 export interface BubbleRecipient {
   id?: string;
   name: string;
@@ -56,8 +50,6 @@ export interface ChatBubbleProps {
   /** Visual variant for special agent bubbles */
   variant?: 'default' | 'ask' | 'deliver' | 'notify' | 'warn' | 'err' | 'peer' | 'private';
   badge?: string;
-  /** Optional autonomy role micro-badge (Leader / Direct / Internal mailbox) */
-  roleBadge?: RoleMicroBadge;
   /** Raw text used for Markdown rendering (when children not passed) and Copy action */
   text: string;
   /** Optional image attachments carried as lazy metadata refs */
@@ -169,7 +161,6 @@ const ChatBubbleImpl = function ChatBubble({
   time,
   variant = 'default',
   badge,
-  roleBadge,
   text,
   attachments,
   attachmentRouting,
@@ -282,14 +273,6 @@ const ChatBubbleImpl = function ChatBubble({
         {!grouped && (
           <div className="chat-msg-meta">
             <ActorName name={senderName} color={senderColor} onClick={!isUser ? onClickSender : undefined} />
-            {roleBadge && !isUser && (
-              <span
-                className={`chat-role-badge is-${roleBadge.tone}`}
-                title={roleBadge.title ?? roleBadge.label}
-              >
-                {roleBadge.label}
-              </span>
-            )}
             {recipientList.length > 0 && (
               <span className={`chat-msg-to ${pairSpotlightActive ? 'is-spotlight' : ''} ${recipientList.length > 1 ? 'is-multi' : ''}`}>
                 {onTogglePairFilter && singleRecipient ? (
@@ -466,8 +449,6 @@ export const ChatBubble = React.memo(ChatBubbleImpl, (prev, next) => (
   prev.time === next.time &&
   prev.variant === next.variant &&
   prev.badge === next.badge &&
-  prev.roleBadge?.label === next.roleBadge?.label &&
-  prev.roleBadge?.tone === next.roleBadge?.tone &&
   prev.text === next.text &&
   sameAttachments(prev.attachments, next.attachments) &&
   prev.attachmentRouting?.workspaceKey === next.attachmentRouting?.workspaceKey &&

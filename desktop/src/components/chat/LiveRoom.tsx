@@ -1,7 +1,7 @@
 import React from 'react';
 import { type ConvItem, type Member, rootId } from '@claw-view';
 import { Avatar } from '../Avatar';
-import { ChatBubble, type RoleMicroBadge } from '../ChatBubble';
+import { ChatBubble } from '../ChatBubble';
 import { CollapsibleTrace, extractFirstLine, extractLatestLine } from '../CollapsibleTrace';
 import { Icon } from '../Icons';
 import { resolveMemberVisual } from '../../lib/avatars';
@@ -84,18 +84,6 @@ const fullDateTimeFmt = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
   hour12: false,
 });
-
-function resolveMemberRoleBadge(member: Member | undefined, isRoot: boolean): RoleMicroBadge | undefined {
-  if (isRoot) {
-    const label = uiTerm('root');
-    return { label, tone: 'leader', title: `${label} · 负责本次团队协调` };
-  }
-  if (!member) return undefined;
-  if (member.contacts?.includes('user')) {
-    return { label: '直连', tone: 'direct', title: '持有 "user" 联系端点，可直接向你发消息' };
-  }
-  return { label: '内部邮箱', tone: 'internal', title: '当前未直连，发消息后对方可直接回复你' };
-}
 
 function summarizeForQuote(rawText: string, hasAttachments: boolean): string {
   const { body } = parseLeadingReplyQuote(rawText);
@@ -456,12 +444,7 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
               ? (fromId ? actorLabel(view, fromId) : undefined)
               : item.kind === 'warn'
                 ? '提醒'
-                : isPeerInMemberRoom
-                  ? '协作'
-                  : undefined;
-
-    const showRoleMicroBadge = !isErr && (safeLiveRoom === 'team' || safeLiveRoom === 'dm') && allMembers.length > 1;
-    const roleBadge = showRoleMicroBadge ? resolveMemberRoleBadge(sender, isSenderRoot) : undefined;
+                : undefined;
 
     const canClickSender = Boolean(!isErr && senderRoom && senderRoom !== safeLiveRoom);
     const canMention = Boolean(
@@ -507,7 +490,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         avatarDim={vis.dimmed}
         recipients={recipientChips(rcptList)}
         mentions={identities}
-        roleBadge={roleBadge}
         pairSpotlightActive={pairActive}
         onTogglePairFilter={
           group && onTogglePairFilter && fromId && rcptList.length === 1 && rcpt.id
@@ -539,7 +521,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
   const members: RoomMember[] = allMembers.map((m) => {
     const isRoot = m.id === rId;
     const activity = memberActivity(view, m);
-    const rb = resolveMemberRoleBadge(m, isRoot);
     return {
       id: m.id,
       name: actorLabel(view, m.id),
@@ -568,7 +549,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         onOpenFile: onOpenLiveFile,
         lookup: view.runId && tauriAvailable && !disconnected ? { ...attachmentRouting, runId: view.runId } : undefined,
       }),
-      roleBadge: rb?.label,
     };
   });
 
@@ -626,7 +606,6 @@ export function buildLiveConversation(input: LiveRoomInput): Conversation {
         time={clock.format(member.lastAt || Date.now())}
         variant="private"
         badge="私有草稿 · 未发送"
-        roleBadge={allMembers.length > 1 ? resolveMemberRoleBadge(member, member.id === rId) : undefined}
         text={member.liveDraft}
         streamingDraft
       />

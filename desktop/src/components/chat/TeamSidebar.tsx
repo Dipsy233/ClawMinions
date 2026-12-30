@@ -124,7 +124,7 @@ function MemberProfile({ member, parent, onClose }: {
         <Avatar {...member.avatar()} size="lg" />
         <div>
           <h2>{displayName}</h2>
-          <span>{[member.roleBadge, profile.model].filter(Boolean).join(' · ')}</span>
+          <span>{profile.model}</span>
         </div>
         <MemberStatus member={member} />
       </div>

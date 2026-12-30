@@ -153,3 +153,65 @@ test('desktop team chat merges group sends and renders recipient / @mention / qu
   assert.match(html, /class="id-chip[^"]*composer-recipient-chip/);
   assert.match(html, /发给/);
 });
+
+function renderChat(view, room, overrides = {}) {
+  return renderToStaticMarkup(createElement(ChatPane, {
+    mode: 'live', view, room, touchedFiles: [], revision: 0, seenSeq: view.seq,
+    roomDrafts: createDraftSessions()('live', 'workspace', view.runId),
+    workspacePath: 'workspace', profiles: [], recentRuns: [],
+    limits: {}, resources: null, pluginCommands: [], tauriAvailable: true,
+    demoFollowUps: [], demoStep: 0, demoOption: 0, demoOpted: 0,
+    demoDraft: '', demoAnswerText: '收起品牌文字',
+    ...overrides,
+  }));
+}
+
+test('live chat omits role and peer-channel decorations but preserves names, text, routes and message meaning', () => {
+  const view = makeView();
+  Object.assign(view.members['minion-0'], { name: '领队', status: 'running', liveDraft: '正在整理的私有草稿' });
+  view.members['minion-1'].name = '内部邮箱';
+  view.members['minion-1'].contacts = ['user'];
+  const text = '正文仍包含领队、协作、内部邮箱、直连、用户和成员';
+  view.items = [
+    { seq: 1, at: 10_000, kind: 'msg', from: 'minion-0', to: 'user', text },
+    { seq: 2, at: 11_000, kind: 'msg', from: 'minion-1', to: 'user', text: '直连成员发言' },
+    { seq: 3, at: 12_000, kind: 'msg', from: 'minion-2', to: 'minion-0', text: '普通队友往来' },
+    ...['ask', 'deliver', 'notify', 'warn', 'err', 'private'].map((kind, i) => ({
+      seq: i + 4, at: 13_000 + i * 1000, kind, from: 'minion-0', text: `${kind}消息正文`,
+    })),
+  ];
+  view.seq = 9;
+  for (const room of ['dm', 'team', 'root']) {
+    const html = renderChat(view, room);
+    assert.doesNotMatch(html, /chat-role-badge/);
+    assert.doesNotMatch(html, /class="chat-msg-badge">协作<\/span>/);
+    assert.ok(html.includes(text), `${room} preserves the original message text`);
+    assert.match(html, /class="chat-msg-name"[^>]*>领队<\//);
+    assert.match(html, /class="chat-msg-time"/);
+    assert.match(html, /class="av /);
+    if (room !== 'root') assert.match(html, /class="chat-msg-name"[^>]*>内部邮箱<\//);
+  }
+  const team = renderChat(view, 'team');
+  assert.match(team, /chat-msg-arrow/);
+  assert.match(team, /chat-msg-recipient/);
+  const member = renderChat(view, 'root');
+  assert.match(member, /class="chat-msg is-agent peer /);
+  for (const label of ['问你', '交付', '进展', '提醒', '私有草稿 · 未发送']) {
+    assert.ok(member.includes(`class="chat-msg-badge">${label}</span>`), `${label} retains message meaning`);
+  }
+  assert.match(member, /class="chat-msg-name"[^>]*>ERROR<\//);
+  assert.match(member, /is-streaming-draft/);
+  assert.ok(member.includes('正在整理的私有草稿'));
+});
+
+test('demo member chat drops the peer collaboration badge without changing identity, routing or semantic badges', () => {
+  const html = renderChat(makeView(), 'root', { mode: 'demo', demoStep: 5 });
+  assert.match(html, /class="chat-msg is-agent peer /);
+  assert.doesNotMatch(html, /chat-role-badge/);
+  assert.doesNotMatch(html, /class="chat-msg-badge">协作<\/span>/);
+  assert.match(html, /class="chat-msg-name"[^>]*>领队<\//);
+  assert.match(html, /chat-msg-arrow/);
+  assert.match(html, /chat-msg-recipient/);
+  assert.match(html, /class="chat-msg-time"/);
+  for (const label of ['请示', '交付']) assert.ok(html.includes(`class="chat-msg-badge">${label}</span>`));
+});

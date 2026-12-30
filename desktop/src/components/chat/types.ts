@@ -95,7 +95,6 @@ export interface RoomMember {
   avatar: () => { face: string; cls: string };
   profile: () => RoomMemberProfile;
   zeroTokSleeping?: boolean;
-  roleBadge?: string;
 }
 
 export interface RoomMemberProfile extends Pick<Member, 'name' | 'model' | 'brief' | 'instructions' | 'initialInstructions' | 'capabilities' | 'writablePaths' | 'contacts'> {

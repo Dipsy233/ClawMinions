@@ -197,3 +197,70 @@ test('waiting peers receive ordinary mail, with a warning for both direct and mu
   await expect(input).toHaveValue('');
   expect((await sends(page))[0].params).toMatchObject({ targetId: 'alice', followUp: '@bob 只是消息内容' });
 });
+
+test('live recipient choices omit role tags while retaining identity, activity, routing and profile model', async ({ page }) => {
+  const { menu, member, input, picker, send } = await openRoom(page);
+  await emitFrame(page, { type: 'state', state: {
+    ...state, minions: [
+      { ...state.minions[0], name: '领队', model: 'qa-primary', contacts: ['user'] },
+      { ...state.minions[1], model: 'qa-peer', contacts: ['root'] },
+      { ...state.minions[2], model: 'qa-direct', contacts: ['root', 'user'] },
+    ],
+  } });
+  await picker.click();
+  await expect(menu.getByRole('option')).toHaveCount(3);
+  await expect(member('领队').locator('.mention-pick-chip')).toHaveText('@领队');
+  await expect(menu.locator('.chat-role-badge')).toHaveCount(0);
+  await expect(menu.locator('.av')).toHaveCount(3);
+  for (const label of ['领队', '成员甲', '成员乙']) {
+    await expect(member(label).locator('.cmd-desc')).not.toBeEmpty();
+  }
+  await member('成员乙').click();
+  await expect(page.locator('.composer-route-note')).toHaveCount(0);
+  await picker.click();
+  await member('成员甲').click();
+  await expect(page.locator('.composer-route-note')).toHaveText('发送后，对方可直接回复你');
+  await input.fill('正文保留领队、直连、内部邮箱与协作');
+  await send.click();
+  await expect(input).toHaveValue('');
+  expect((await sends(page))[0]).toMatchObject({ method: 'continueRun', params: {
+    runId, targetId: 'alice', followUp: '正文保留领队、直连、内部邮箱与协作',
+  } });
+  await page.locator('[data-room="root"]').click();
+  await page.getByTitle('成员资料', { exact: true }).click();
+  const profile = page.getByRole('dialog', { name: '成员资料' });
+  await expect(profile.getByRole('heading', { name: '领队', exact: true })).toBeVisible();
+  await expect(profile.locator('.directory-identity > div > span')).toHaveText('qa-primary');
+  await expect(profile.getByText('直连对象', { exact: true })).toBeVisible();
+});
+
+test('demo recipient choices and profiles omit role tags without changing directed messages', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('group', { name: '演示阶段' }).getByRole('button', { name: '⑥ 交付' }).click();
+  await page.locator('[data-room="dm"]').click();
+  const picker = page.locator('.composer-recipient');
+  const menu = page.getByRole('listbox', { name: '选择发送对象' });
+  await picker.click();
+  await expect(menu.getByRole('option')).toHaveCount(4);
+  await expect(menu.locator('.chat-role-badge')).toHaveCount(0);
+  await expect(menu.locator('.av')).toHaveCount(4);
+  await expect(menu.locator('.mention-pick-chip').first()).toHaveText('@领队');
+  await menu.getByRole('option').filter({ hasText: 'nav' }).click();
+  await expect(page.locator('.composer-route-note')).toHaveCount(0);
+  await picker.click();
+  const theme = menu.getByRole('option').filter({ hasText: '@theme' });
+  await expect(theme.locator('.cmd-desc')).toHaveText('在 tokens.css 定义亮/暗主题变量并实现切换组件');
+  await theme.click();
+  await expect(page.locator('.composer-route-note')).toHaveText('发送后，对方可直接回复你');
+  const text = '演示正文保留协作、直连和内部邮箱';
+  await page.getByRole('textbox', { name: '输入消息', exact: true }).fill(text);
+  await page.locator('#reply .send-pill').click();
+  const message = page.locator('.chat-msg.is-user').filter({ hasText: text });
+  await expect(message.locator('.chat-bubble')).toHaveText(text);
+  await expect(message.locator('.chat-msg-recipient .id-chip-label')).toHaveText('theme');
+  await page.locator('[data-room="2"]').click();
+  await page.getByTitle('成员资料', { exact: true }).click();
+  const profile = page.getByRole('dialog', { name: '成员资料' });
+  await expect(profile.getByRole('heading', { name: 'nav', exact: true })).toBeVisible();
+  await expect(profile.locator('.directory-identity > div > span')).toHaveText('flash');
+});

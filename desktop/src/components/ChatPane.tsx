@@ -116,7 +116,6 @@ function ChatRoom(
         desc: m.role,
         isLeader: m.id === 0,
         canDirectReply: m.id === 0 || m.id === 2,
-        roleBadgeLabel: m.id === 0 ? leaderTerm : m.id === 2 ? '直连' : '内部邮箱',
         modelName: m.model,
         aliases: m.id === 0 ? [leaderTerm, '领队', 'orchestrator', 'root', '0'] : [m.name, String(m.id)],
       }));
@@ -132,7 +131,6 @@ function ChatRoom(
         desc: '统筹协调与交付',
         isLeader: true,
         canDirectReply: true,
-        roleBadgeLabel: leaderTerm,
         modelName: resolveMemberActualModel('default'),
         aliases: [leaderTerm, '领队', 'root', 'orchestrator'],
       }];
@@ -148,7 +146,6 @@ function ChatRoom(
         waitingForPeers: Boolean(m.waitState?.waitingFor.length),
         isLeader,
         canDirectReply: canDirect,
-        roleBadgeLabel: isLeader ? leaderTerm : canDirect ? '直连' : '内部邮箱',
         modelName: resolveMemberActualModel(m.model),
         aliases: [m.name, m.id, ...(isLeader ? [leaderTerm, '领队', 'root', 'orchestrator'] : [])],
       };
