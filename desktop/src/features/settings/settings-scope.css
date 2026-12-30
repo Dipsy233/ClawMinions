@@ -16,7 +16,7 @@
   flex-wrap: wrap;
   gap: 2px;
   padding: 3px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: color-mix(in srgb, var(--sel) 62%, transparent);
 }
 .settings-choices button {
@@ -26,7 +26,7 @@
   justify-content: center;
   font-size: 13px;
   color: var(--mute);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   padding: 4px 12px;
   min-height: 29px;
 }
@@ -122,7 +122,7 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
   position: relative;
   height: 92px;
   margin-bottom: 8px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   background: linear-gradient(to right, #22232a 28%, #121317 28%);
   box-shadow: inset 0 0 0 1px #8882;
 }
@@ -130,13 +130,13 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
 .pref-window.is-system { background: linear-gradient(119deg, #e1e3e8 30%, #fafbfc 30% 50%, #17181c 50%); }
 .pref-schemes button:hover .pref-window { outline: 1px solid var(--ghost); outline-offset: 2px; }
 .pref-schemes button[aria-checked=true] .pref-window { outline: 2px solid var(--accent); outline-offset: 2px; }
-.pref-window i { position: absolute; border-radius: var(--ui-radius); background: #86899742; }
+.pref-window i { position: absolute; border-radius: var(--r-s); background: #86899742; }
 .pref-window i:first-child { left: 5%; width: 18%; top: 18%; height: 12%; }
 .pref-window i:nth-child(2) { left: 35%; width: 42%; top: 29%; height: 16%; }
 .pref-window i:last-child { right: 8%; width: 30%; bottom: 22%; height: 16%; background: var(--accent); }
 .pref-colors { display: flex; gap: 6px; }
-.pref-colors button { display: grid; place-items: center; border-radius: 50%; width: 34px; height: 34px; }
-.pref-colors span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; color: #1a1611; }
+.pref-colors button { display: grid; place-items: center; border-radius: 17px; width: 34px; height: 34px; }
+.pref-colors span { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 12px; color: #1a1611; }
 .pref-colors button:hover span { outline: 1px solid var(--mute); outline-offset: 2px; }
 .pref-color-name { font-size: 12px; color: var(--mute); }
 
@@ -147,4 +147,11 @@ button.scope-field { padding: 2px 4px; text-decoration: underline; text-underlin
   .settings-choices button { padding-inline: 8px; }
   .settings-choices code { display: none; }
   :is(.compact-settings, .settings-card) > .modal-body, .settings-footer, .preferences-modal .modal-head { padding-inline: 14px; }
+}
+
+@supports (corner-shape: squircle) {
+  .pref-colors button,
+  .pref-colors span {
+    corner-shape: round;
+  }
 }

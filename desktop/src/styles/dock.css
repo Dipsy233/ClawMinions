@@ -71,7 +71,7 @@
   position: relative;
   width: 40px;
   height: 40px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   display: grid;
   place-items: center;
   color: var(--dim);
@@ -130,7 +130,7 @@
   left: 50%;
   transform: translate(-50%, 4px);
   padding: 5px 10px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: var(--elev);
   border: 1px solid var(--line2);
   color: var(--fg);
@@ -202,30 +202,13 @@
   transform: translate(0, -50%);
 }
 
-.dock-badge {
-  position: absolute;
-  top: 3px;
-  right: 2px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--unread);
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  line-height: 16px;
-  text-align: center;
-  box-shadow: 0 0 0 2px var(--bg);
-}
-
 .dock-dot {
   position: absolute;
   top: 6px;
   right: 6px;
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+  border-radius: 4px;
   background: var(--y);
   box-shadow: 0 0 0 2px var(--bg);
 }
@@ -240,5 +223,11 @@
   }
   .dock-btn::before {
     left: -7px;
+  }
+}
+
+@supports (corner-shape: squircle) {
+  .dock-dot {
+    corner-shape: round;
   }
 }

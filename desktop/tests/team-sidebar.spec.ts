@@ -182,7 +182,12 @@ test('room rows and the directory distinguish actions, peer waits, unknown waits
   await expect(rail.locator('.status-ring.tone-retry')).toHaveCount(1);
   await expect(rail.locator('.status-ring.tone-queued')).toHaveCount(1);
   for (const dot of await dots.all()) {
-    await expect(dot).toHaveCSS('border-radius', '50%');
+    await expect(dot).toHaveCSS('width', '11px');
+    await expect(dot).toHaveCSS('height', '11px');
+    await expect(dot).toHaveCSS('border-radius', '5.5px');
+    if (await dot.evaluate(() => CSS.supports('corner-shape', 'squircle'))) {
+      await expect(dot).toHaveCSS('corner-shape', /^(round|superellipse\(1\))$/);
+    }
     const solid = await dot.evaluate(el => getComputedStyle(el).color === getComputedStyle(el).backgroundColor);
     const active = await dot.evaluate(el => el.matches('.tone-running, .tone-retry'));
     expect(solid).toBe(!active);

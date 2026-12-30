@@ -467,7 +467,7 @@ export function LanAccessDialog({
                               width: 140,
                               height: 140,
                               padding: 8,
-                              borderRadius: 10,
+                              borderRadius: 'var(--r-l)',
                               background: '#ffffff',
                               boxShadow: '0 4px 16px #00000033',
                               overflow: 'hidden',

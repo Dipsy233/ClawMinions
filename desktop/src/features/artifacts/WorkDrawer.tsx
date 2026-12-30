@@ -516,7 +516,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
               style={{
                 marginLeft: Math.min(depth * 16, 64),
                 padding: '9px 11px',
-                borderRadius: 8,
+                borderRadius: 'var(--r-l)',
                 border: hasCycle
                   ? '1px solid var(--r)'
                   : m.status === 'running'
@@ -624,7 +624,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                     flexWrap: 'wrap',
                     gap: 6,
                     padding: '4px 8px',
-                    borderRadius: 6,
+                    borderRadius: 'var(--r-s)',
                     fontSize: 11.5,
                     background: hasCycle
                       ? 'color-mix(in srgb, var(--r) 16%, var(--paper))'
@@ -649,7 +649,7 @@ export function WorkDrawer(props: WorkDrawerProps) {
                         color: '#fff',
                         background: 'var(--r)',
                         padding: '1px 6px',
-                        borderRadius: 4,
+                        borderRadius: 'var(--r-s)',
                         fontSize: 11,
                       }}
                     >

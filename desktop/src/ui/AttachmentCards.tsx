@@ -249,7 +249,7 @@ export function AttachmentLightbox({
               onClick={resetZoom}
               title="适应窗口 (0)"
               aria-label="适应窗口"
-              style={{ padding: '0 7px', height: 28, borderRadius: 7, fontSize: 11.5, fontFamily: 'var(--mono)', color: 'var(--mute)' }}
+              style={{ padding: '0 7px', height: 28, borderRadius: 'var(--r-m)', fontSize: 11.5, fontFamily: 'var(--mono)', color: 'var(--mute)' }}
             >
               {scale === 1 ? '适应' : `${Math.round(scale * 100)}%`}
             </button>

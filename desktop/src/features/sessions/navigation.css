@@ -41,7 +41,7 @@
   flex: none;
   height: 27px;
   width: 27px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   color: var(--mute);
 }
 
@@ -53,7 +53,7 @@
   justify-content: center;
   gap: 6px;
   min-height: 36px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: var(--accent);
   color: var(--accent-ink);
   font-size: 13px;
@@ -78,7 +78,7 @@
 .ws-empty { color: var(--dim); font-size: 11.5px; }
 .ws-group-path { padding: 0 12px 5px 25px; direction: rtl; text-align: left; }
 .ws-empty { padding: 5px 25px; }
-.ws-run-row { position: relative; border-radius: var(--ui-radius); padding-right: 4px; border: 1px solid transparent; }
+.ws-run-row { position: relative; border-radius: var(--r-m); padding-right: 4px; border: 1px solid transparent; }
 .ws-run-row.is-pinned:not(.on) {
   background: color-mix(in srgb, var(--accent) 4.5%, transparent);
 }
@@ -90,7 +90,7 @@
   min-width: 0;
   flex: 1;
   padding: 8px 6px 8px 16px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   text-align: left;
 }
 .ws-run-top { min-height: 18px; }
@@ -154,7 +154,7 @@
   align-items: center;
   gap: 2px;
   padding: 2px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: var(--elev);
   border: 1px solid color-mix(in srgb, var(--r) 48%, var(--line2));
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);

@@ -53,7 +53,7 @@
   padding: 4px;
   gap: 6px;
   border: 1px solid transparent;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   color: var(--mute);
   transition: background-color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out), color var(--t-fast);
 }
@@ -77,7 +77,7 @@
 }
 .crew-room.on .nm { font-weight: 600; }
 .crew-room .avw { position: relative; flex: none; display: flex; }
-.crew-room .av { --avatar-size: 36px; border-radius: var(--ui-radius); }
+.crew-room .av { --avatar-size: 36px; border-radius: var(--r-m); }
 
 /* Context tracks follow the avatar outline rather than taking up a line of text. */
 .crew-room .ctx-ring {
@@ -104,7 +104,7 @@
   width: max-content;
   aspect-ratio: 1;
   padding: 0 3px;
-  border-radius: 50%;
+  border-radius: 2em;
   background: var(--unread);
   color: white;
   font: 700 10px/1 var(--sans);
@@ -116,7 +116,7 @@
   left: -4px;
   width: 10px;
   height: 10px;
-  border-radius: 50%;
+  border-radius: 5px;
   background: var(--o);
   border: 1px solid var(--bar);
 }
@@ -129,7 +129,7 @@
   width: 9px;
   height: 9px;
   border: 2px solid currentColor;
-  border-radius: 50%;
+  border-radius: 4.5px;
   background: currentColor;
 }
 .member-dot:is(.tone-running, .tone-retry) {
@@ -161,6 +161,7 @@
   right: -2px;
   width: 11px;
   height: 11px;
+  border-radius: 5.5px;
   --dot-base: var(--bar);
   box-shadow: 0 0 0 2px var(--bar);
 }
@@ -175,7 +176,7 @@
   width: 23px;
   height: 23px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: var(--paper);
   color: var(--fg);
   opacity: 0;
@@ -196,7 +197,7 @@
   width: var(--tip-width);
   padding: 10px 12px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   background: var(--elev);
   box-shadow: 0 5px 20px #0003;
   color: var(--mute);
@@ -346,7 +347,7 @@
   min-width: 17px;
   height: 17px;
   aspect-ratio: auto;
-  border-radius: 9px;
+  border-radius: 8.5px;
 }
 .member-sidebar .rail-quick-act {
   top: 8px;
@@ -354,3 +355,12 @@
   right: 6px;
 }
 .member-sidebar .rail-entry:has(> .rail-quick-act) .sidebar-meta { padding-right: 20px; }
+
+@supports (corner-shape: squircle) {
+  .crew-room .unread,
+  .crew-draft,
+  .member-dot,
+  .member-dot:is(.tone-running, .tone-retry)::after {
+    corner-shape: round;
+  }
+}

@@ -404,10 +404,6 @@ body.resizing * {
   }
 }
 
-.dock-badge {
-  animation: badgePop 180ms var(--ease-out);
-}
-
 /* Calm, high-signal live status pulses. */
 .stat-pill.run::before,
 .team-chip-dot.working {

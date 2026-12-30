@@ -26,14 +26,22 @@ async function openRoom(page: Page) {
 
 const sends = async (page: Page) => (await calls(page)).filter(c => ['continueRun', 'sendFromUser'].includes(c.method));
 
+async function expectRadius(element: Locator, tier: 's' | 'm') {
+  const radius = await element.evaluate((_, size) => {
+    const squircle = CSS.supports('corner-shape', 'squircle');
+    return size === 's' ? (squircle ? '8px' : '6px') : (squircle ? '15px' : '10px');
+  }, tier);
+  await expect(element).toHaveCSS('border-radius', radius);
+}
+
 async function expectRecipientRectangle(chip: Locator, label: string) {
   await expect(chip.locator('.id-chip-label')).toHaveText(label);
-  await expect(chip).toHaveCSS('border-radius', '5px');
+  await expectRadius(chip, 's');
   const avatar = chip.locator('.av.xs');
   await expect(avatar).toHaveCount(1);
   await expect(avatar).toHaveCSS('width', '17px');
   await expect(avatar).toHaveCSS('height', '17px');
-  await expect(avatar).toHaveCSS('border-radius', '3px');
+  await expectRadius(avatar, 's');
 }
 
 test('sent recipient shows current activity and keeps its room shortcut', async ({ page }) => {
@@ -79,16 +87,16 @@ test('sent recipient shows current activity and keeps its room shortcut', async 
         await expectRecipientRectangle(recipient, label);
       }
     }
-    for (const [avatar, size] of [
-      [single.locator('.chat-msg-av .av'), '36px'],
-      [report.locator('.mention-chip .av.xs'), '16px'],
-      [report.locator('.reply-quote-chip .av.xs'), '16px'],
-      [picker.locator('.composer-recipient-chip .av.xs'), '16px'],
+    for (const [avatar, size, tier] of [
+      [single.locator('.chat-msg-av .av'), '36px', 'm'],
+      [report.locator('.mention-chip .av.xs'), '16px', 's'],
+      [report.locator('.reply-quote-chip .av.xs'), '16px', 's'],
+      [picker.locator('.composer-recipient-chip .av.xs'), '16px', 's'],
     ] as const) {
       await expect(avatar).toHaveCount(1);
       await expect(avatar).toHaveCSS('width', size);
       await expect(avatar).toHaveCSS('height', size);
-      await expect(avatar).toHaveCSS('border-radius', '8px');
+      await expectRadius(avatar, tier);
     }
   }
   await picker.click();
@@ -97,7 +105,7 @@ test('sent recipient shows current activity and keeps its room shortcut', async 
   await expect(candidateAvatar).toBeVisible();
   await expect(candidateAvatar).toHaveCSS('width', '26px');
   await expect(candidateAvatar).toHaveCSS('height', '26px');
-  await expect(candidateAvatar).toHaveCSS('border-radius', '8px');
+  await expectRadius(candidateAvatar, 'm');
   await input.press('Escape');
   await chip.hover();
   await expect(chip).toHaveAttribute('title', /成员甲 · 当前状态：.+\n进入 成员甲 私聊/);

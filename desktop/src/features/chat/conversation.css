@@ -65,10 +65,16 @@
   flex-shrink: 0;
   height: 32px;
   padding: 0 9px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   white-space: nowrap;
   color: var(--mute);
   font-size: 13px;
+}
+
+.pane-tool-btn,
+.chat-search-close,
+.slash-btn {
+  border-radius: var(--r-s);
 }
 
 .pane-head-actions .pane-tool-btn {
@@ -141,7 +147,7 @@
   width: 6px;
   height: 6px;
   flex: none;
-  border-radius: 50%;
+  border-radius: 3px;
   background: var(--ghost);
 }
 
@@ -168,7 +174,7 @@
   gap: 5px;
   padding: 3px 8px;
   border: 1px solid var(--accent-line);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   color: var(--accent);
   background: var(--accent-soft);
   font-size: 11px;
@@ -253,7 +259,7 @@
 
 .feed-turn-divider > span {
   padding: 2px 10px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: color-mix(in srgb, var(--bar) 85%, transparent);
   border: 1px solid var(--line);
   font-variant-numeric: tabular-nums;
@@ -271,7 +277,7 @@
 
 .feed-unread-divider > span {
   padding: 2px 10px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: color-mix(in srgb, var(--r) 11%, var(--bar));
   border: 1px solid color-mix(in srgb, var(--r) 36%, var(--line));
 }
@@ -288,7 +294,7 @@
   align-items: center;
   gap: 6px;
   padding: 7px 4px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: color-mix(in srgb, var(--bar) 78%, transparent);
   border: 1px solid color-mix(in srgb, var(--line2) 65%, transparent);
   backdrop-filter: blur(4px);
@@ -297,7 +303,7 @@
 .turn-nav-dot {
   width: 7px;
   height: 7px;
-  border-radius: var(--ui-radius);
+  border-radius: 3.5px;
   background: var(--ghost);
   transition: transform 120ms ease, background-color 120ms ease, height 120ms ease;
 }
@@ -365,7 +371,7 @@
   gap: 7px;
   height: 32px;
   padding-inline: 12px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   font-size: 12.5px;
   font-weight: 650;
   color: var(--y);
@@ -382,7 +388,7 @@
   height: 32px;
   padding-inline: 12px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   color: var(--fg);
   background: var(--elev);
   box-shadow: 0 6px 20px #00000088;
@@ -395,7 +401,7 @@
   place-items: center;
   width: 17px;
   height: 17px;
-  border-radius: 50%;
+  border-radius: 8.5px;
   background: var(--y);
   color: #15120a;
   font: 800 11px/1 var(--mono);
@@ -409,7 +415,7 @@
   background: var(--elev);
   border: 1px solid var(--accent-line);
   box-shadow: 0 6px 20px #00000088;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
 }
 
 .scroll-bottom-pill:hover {
@@ -434,7 +440,7 @@
   background: var(--elev);
   color: var(--mute);
   font-size: var(--text-sm);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
 }
 .standby-actions button:first-child:not(:only-child) { color: var(--accent); background: var(--accent-soft); }
 .standby-actions button:hover { color: var(--fg); background: var(--sel); }
@@ -453,7 +459,7 @@
   flex-direction: column;
   gap: 10px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-xl);
   padding: 13px 14px 10px;
   background: var(--bar);
   box-shadow: 0 4px 18px #00000044;
@@ -489,7 +495,7 @@
   max-width: 240px;
   padding: 4px 6px 4px 4px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: var(--elev);
 }
 
@@ -500,7 +506,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: var(--bg);
   color: var(--mute);
 }
@@ -544,7 +550,7 @@
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   color: var(--mute);
 }
 
@@ -556,7 +562,7 @@
 .inbar-ro.is-pending-guide {
   padding: 11px 14px;
   border: 1px solid color-mix(in srgb, var(--y) 38%, var(--line2));
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   background: color-mix(in srgb, var(--y) 9%, var(--bar));
   color: var(--fg);
 }
@@ -572,7 +578,7 @@
   justify-content: space-between;
   gap: 10px;
   padding: 6px 10px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   border: 1px solid var(--line2);
   border-left: 3px solid var(--reply-bar-color, var(--accent));
   background: color-mix(in srgb, var(--elev) 82%, var(--bg));
@@ -610,7 +616,7 @@
   height: 22px;
   display: grid;
   place-items: center;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   color: var(--mute);
   font-size: 15px;
   line-height: 1;
@@ -636,7 +642,7 @@
   max-width: min(55%, 260px);
   padding: 3px 8px;
   border: 1px solid var(--line2);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   background: var(--elev);
   color: var(--fg);
   font-weight: 600;
@@ -652,7 +658,7 @@
   margin: 0 0 7px;
   padding: 8px 11px;
   border: 1px solid color-mix(in srgb, var(--r) 35%, var(--line));
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   background: color-mix(in srgb, var(--r) 8%, var(--bar));
   color: var(--dim);
   font-size: 12px;
@@ -679,7 +685,7 @@
   place-items: center;
   width: 26px;
   height: 28px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   color: var(--mute);
 }
 
@@ -808,7 +814,7 @@
   text-align: center;
   color: var(--mute);
   background: var(--elev);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   width: 20px;
 }
 
@@ -848,7 +854,7 @@
   left: 0;
   width: min(100%, 540px);
   background: var(--elev);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-l);
   border: 1px solid var(--line2);
   box-shadow: 0 8px 30px #0005;
   overflow: hidden;
@@ -868,7 +874,7 @@
   gap: 10px;
   width: 100%;
   padding: 7px 10px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-m);
   font-size: 13px;
 }
 
@@ -924,4 +930,12 @@
   .choices { max-height: 76px; }
   .choice { min-height: 33px; padding-block: 4px; }
   .cmd-popup-list { max-height: 32vh; }
+}
+
+@supports (corner-shape: squircle) {
+  .team-chip-dot,
+  .turn-nav-dot,
+  .corner-attention-mark {
+    corner-shape: round;
+  }
 }

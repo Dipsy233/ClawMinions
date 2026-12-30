@@ -7,7 +7,7 @@
 .composer-recipient .recipient-count {
   flex: none;
   padding-inline: 5px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: var(--accent-soft);
   color: var(--accent);
   font-size: var(--text-xs);
@@ -20,7 +20,7 @@
   width: 21px;
   height: 21px;
   border: 1px solid var(--dim);
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
 }
 .mention-item[aria-selected="true"] .recipient-check {
   border-color: var(--accent);
@@ -36,7 +36,7 @@
 .recipient-help strong { color: var(--accent); margin-right: 10px; }
 
 /* Identity chips: mini avatar + member-colored name for recipients, @mentions and quote authors. */
-.av.xs { --avatar-size: 18px; border-radius: var(--ui-radius); }
+.av.xs { --avatar-size: 18px; border-radius: var(--r-s); }
 .av.xs .av-kaomoji { font-size: 7px; letter-spacing: -0.04em; }
 .av.xs .av-icon { width: 62%; height: 62%; }
 
@@ -47,7 +47,7 @@
   gap: 4px;
   max-width: 100%;
   padding: 1px 7px 1px 2px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: color-mix(in srgb, var(--id-color) 14%, transparent);
   border: 1px solid color-mix(in srgb, var(--id-color) 32%, transparent);
   color: var(--id-color);
@@ -56,7 +56,7 @@
   white-space: nowrap;
   vertical-align: middle;
 }
-.id-chip > .av { border-radius: var(--ui-radius); }
+.id-chip > .av { border-radius: var(--r-s); }
 .id-chip .id-chip-label { overflow: hidden; text-overflow: ellipsis; }
 button.id-chip { cursor: pointer; }
 button.id-chip:hover,
@@ -67,15 +67,15 @@ button.id-chip:hover,
 
 .chat-msg-name {
   padding: 0 6px;
-  border-radius: var(--ui-radius);
+  border-radius: var(--r-s);
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
 
 .chat-msg-to { flex-wrap: wrap; row-gap: 4px; min-width: 0; max-width: 100%; }
 .chat-msg-to.is-multi { align-items: flex-start; }
 .chat-msg-recipients { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; flex: 1 1 auto; }
-.id-chip.chat-msg-recipient { border-radius: 5px; font-size: var(--text-xs); padding: 0 7px 0 2px; }
-.chat-msg-recipient .av.xs { --avatar-size: 17px; border-radius: 3px; }
+.id-chip.chat-msg-recipient { border-radius: var(--r-s); font-size: var(--text-xs); padding: 0 7px 0 2px; }
+.chat-msg-recipient .av.xs { --avatar-size: 17px; border-radius: var(--r-s); }
 
 .chat-reply-quote .reply-quote-chip { align-self: flex-start; font-size: 11px; padding: 0 6px 0 1px; }
 .chat-reply-quote .reply-quote-chip .av.xs { --avatar-size: 16px; }
