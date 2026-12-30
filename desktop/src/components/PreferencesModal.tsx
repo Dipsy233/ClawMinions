@@ -8,6 +8,7 @@ import { playDmChime } from '../lib/sound';
 import { APPEARANCES, THEMES } from '../lib/theme';
 import type {
   CodeFontScale,
+  MemberListPosition,
   UiFontScale,
   UiLanguage,
   UserPreferences,
@@ -27,6 +28,11 @@ const UI_FONT_SCALES: ReadonlyArray<{ id: UiFontScale; label: string }> = [
   { id: 'compact', label: '紧凑 13px' },
   { id: 'standard', label: '标准 14px' },
   { id: 'comfortable', label: '舒适 15px' },
+];
+
+const MEMBER_LIST_POSITIONS: ReadonlyArray<{ id: MemberListPosition; label: string }> = [
+  { id: 'top', label: '顶部' },
+  { id: 'sidebar', label: '左侧' },
 ];
 
 const CODE_FONT_SCALES: ReadonlyArray<{ id: CodeFontScale; label: string }> = [
@@ -133,6 +139,11 @@ export function PreferencesModal({
             <span className="pref-color-name">{THEMES.find(item => item.id === preferences.theme)?.label}</span>
             <Choices label="强调色主题" variant="pref-colors" options={THEMES} value={preferences.theme} onChange={theme => onUpdate({ theme })}
               render={(item, selected) => <span style={{ background: item.swatch }}>{selected && <Icon name="check" />}</span>} />
+          </div>
+          <div className="modal-row">
+            <div className="grow">成员列表位置{source('memberListPosition')}<div className="sub">聊天区域较窄时显示在顶部</div></div>
+            <Choices label="成员列表位置" options={MEMBER_LIST_POSITIONS} value={preferences.memberListPosition}
+              onChange={memberListPosition => onUpdate({ memberListPosition })} />
           </div>
           <div className="modal-row">
             <div className="grow">界面字号{source('uiFontScale')}</div>

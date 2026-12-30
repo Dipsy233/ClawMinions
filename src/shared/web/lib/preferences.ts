@@ -17,6 +17,7 @@ export type UiLanguage = 'zh' | 'en';
 export type AvatarPreset = 'kaomoji';
 export type UiFontScale = 'compact' | 'standard' | 'comfortable';
 export type CodeFontScale = 'compact' | 'standard' | 'comfortable';
+export type MemberListPosition = 'top' | 'sidebar';
 
 export const UI_FONT_SIZES: Record<UiFontScale, number> = {
   compact: 13,
@@ -51,6 +52,8 @@ export interface UserPreferences {
   uiFontScale: UiFontScale;
   /** Independent monospace / code / diff font scale. */
   codeFontScale: CodeFontScale;
+  /** Desktop member list placement; narrow chat areas temporarily use the top strip. */
+  memberListPosition: MemberListPosition;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -64,6 +67,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   avatarPreset: 'kaomoji',
   uiFontScale: 'standard',
   codeFontScale: 'standard',
+  memberListPosition: 'top',
 };
 
 const STORAGE_KEY = 'clawminions.desktop.preferences.v1';
@@ -124,6 +128,8 @@ export function normalizeUserPreferences(
     avatarPreset: 'kaomoji',
     uiFontScale,
     codeFontScale,
+    memberListPosition: input.memberListPosition === 'top' || input.memberListPosition === 'sidebar'
+      ? input.memberListPosition : fallback.memberListPosition,
   };
 }
 

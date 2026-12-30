@@ -292,9 +292,10 @@ interface RoomHint {
   top: number;
 }
 
-function RoomEntry({ row, rail, hint, onHint }: {
+function RoomEntry({ row, rail, sidebar, hint, onHint }: {
   row: RoomRow;
   rail: LeftRailProps;
+  sidebar: boolean;
   hint?: RoomHint;
   onHint: (hint?: RoomHint) => void;
 }) {
@@ -317,6 +318,12 @@ function RoomEntry({ row, rail, hint, onHint }: {
     : undefined;
   const actionLabel = `${stopping ? '仅停止' : '原地重试'} ${row.name}`;
   const tipId = useId();
+  const tooltip = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    if (!sidebar || !hint) return;
+    const top = Math.max(8, Math.min(hint.top, innerHeight - tooltip.current!.offsetHeight - 8));
+    if (top !== hint.top) onHint({ ...hint, top });
+  }, [sidebar, hint, onHint]);
   const showHint = (button: HTMLButtonElement) => {
     const { left, bottom } = button.getBoundingClientRect();
     onHint({ id: row.id, left, top: bottom + 6 });
@@ -343,10 +350,23 @@ function RoomEntry({ row, rail, hint, onHint }: {
           {row.context && <ContextRing context={row.context} />}
           {row.status && <span className={`member-dot status-ring tone-${row.tone}`} aria-hidden="true" />}
           {draft && <span className="crew-draft" aria-hidden="true" />}
-          {unread > 0 && <span className="unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
+          {!sidebar && unread > 0 && <span className="unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
         </span>
         <span className="nm">{row.name}</span>
-        <span id={tipId} role="tooltip" className="crew-tip" hidden={!hint}
+        {sidebar && <>
+          <span className="sidebar-meta">
+            {row.context && <span title={row.context.tooltip}>{row.context.label}</span>}
+            {row.time && <time>{row.time}</time>}
+          </span>
+          <span className="sidebar-line">
+            <span className="sidebar-preview">
+              {badge && <strong className={`tone-${row.tone ?? 'asking'}`}>{badge}</strong>}
+              {draft ? <><strong className="draft-tag">{draftTag}</strong>{draft}</> : row.preview.slice(0, 150)}
+            </span>
+            {unread > 0 && <span className="unread" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
+          </span>
+        </>}
+        <span ref={tooltip} id={tipId} role="tooltip" className="crew-tip" hidden={!hint}
           style={hint && { top: hint.top, left: `clamp(8px, ${hint.left}px, 100vw - var(--tip-width) - 8px)` }}>
           <span className="crew-tip-name">{row.name}{row.time && <time>{row.time}</time>}</span>
           <span className="pv">
@@ -383,35 +403,36 @@ function RoomEntry({ row, rail, hint, onHint }: {
 }
 
 // Keep pointer movement local: opening a hint must not recompute room histories.
-function RoomList({ rows, rail }: { rows: RoomRow[]; rail: LeftRailProps }) {
+function RoomList({ rows, rail, sidebar }: { rows: RoomRow[]; rail: LeftRailProps; sidebar: boolean }) {
   const [hint, setHint] = useState<RoomHint>();
   const list = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const nav = list.current!;
     const reveal = () => {
+      setHint(undefined);
       const current = nav.querySelector('.crew-room[aria-current]');
       current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     };
     reveal();
-    // The viewport changes with the drawers; the strip changes with the crew style and names.
+    // Both layout changes and room names can resize the scrolling list.
     const observer = new ResizeObserver(reveal);
     observer.observe(nav);
     observer.observe(strip.current!);
     return () => observer.disconnect();
-  }, [rail.room]);
+  }, [rail.room, sidebar]);
 
   return (
     <nav className="rail-list" ref={list} aria-label="聊天列表"
       onScroll={() => setHint(undefined)}
       onWheel={(event) => {
-        if (!event.ctrlKey && !event.shiftKey && !event.deltaX) {
+        if (!sidebar && !event.ctrlKey && !event.shiftKey && !event.deltaX) {
           event.currentTarget.scrollLeft += event.deltaY * (event.deltaMode === 1 ? 16 : 1);
         }
       }}>
       <div className="crew-strip" ref={strip}>
         {rows.map((row) => (
-          <RoomEntry key={row.id} row={row} rail={rail} hint={hint?.id === row.id ? hint : undefined} onHint={setHint} />
+          <RoomEntry key={row.id} row={row} rail={rail} sidebar={sidebar} hint={hint?.id === row.id ? hint : undefined} onHint={setHint} />
         ))}
       </div>
     </nav>
@@ -419,8 +440,19 @@ function RoomList({ rows, rail }: { rows: RoomRow[]; rail: LeftRailProps }) {
 }
 
 export function LeftRail(props: LeftRailProps) {
-  // Language and avatar changes can update existing rooms without a new event.
-  useUserPreferences();
+  const { preferences } = useUserPreferences();
+  const navigation = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    // Observe the whole lane, not the conversation narrowed by this sidebar.
+    const lane = navigation.current!.parentElement!;
+    const measure = () => setWide(lane.clientWidth >= 700);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(lane);
+    return () => observer.disconnect();
+  }, []);
+  const sidebar = preferences.memberListPosition === 'sidebar' && wide;
   const { mode, view, profiles, demoStep, demoAnswerText, demoOpted, demoFollowUps, actions } = props;
   const items = useMemo(
     () => (mode === 'live' ? getDedupedViewItems(view) : []),
@@ -431,9 +463,11 @@ export function LeftRail(props: LeftRailProps) {
     : liveRooms(view, items, profiles);
 
   return (
-    <aside className="left-rail team-bar" aria-label="会话与成员">
-      <RoomList rows={rows} rail={props} />
+    <div className={`room-navigation${sidebar ? ' with-member-sidebar' : ''}`} ref={navigation}>
+      <aside className={`left-rail ${sidebar ? 'member-sidebar' : 'team-bar'}`} aria-label="会话与成员">
+        <RoomList rows={rows} rail={props} sidebar={sidebar} />
+      </aside>
       {actions && <div className="team-bar-actions">{actions}</div>}
-    </aside>
+    </div>
   );
 }

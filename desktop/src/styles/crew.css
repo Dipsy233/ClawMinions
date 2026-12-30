@@ -1,8 +1,24 @@
+/* Both placements keep the room list and the conversation action host mounted. */
+.room-navigation {
+  display: flex;
+  flex: none;
+  min-width: 0;
+  height: 80px;
+}
+.room-navigation > .team-bar-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: 80px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bar);
+}
+
 /* Avatar-over-name room strip. Only the room list scrolls. */
 .team-bar {
   display: flex;
   align-items: center;
-  flex: none;
+  flex: 1;
   min-width: 0;
   height: 80px;
   border-bottom: 1px solid var(--line);
@@ -10,7 +26,6 @@
   user-select: none;
 }
 
-.team-bar-actions { flex: none; }
 .team-bar .rail-list {
   min-width: 0;
   flex: 1;
@@ -134,12 +149,12 @@
   .member-dot:is(.tone-running, .tone-retry)::after { animation: member-orbit 1.2s linear infinite; }
 }
 @keyframes member-orbit { to { transform: rotate(1turn); } }
-:is(.member-dot, .crew-tip strong):is(.tone-running, .tone-done) { color: var(--g); }
-:is(.member-dot, .crew-tip strong).tone-failed { color: var(--r); }
-:is(.member-dot, .crew-tip strong):is(.tone-waiting, .tone-peer-wait, .tone-asking) { color: var(--p); }
-:is(.member-dot, .crew-tip strong).tone-queued { color: var(--b2); }
-:is(.member-dot, .crew-tip strong).tone-retry, .crew-tip .draft-tag { color: var(--o); }
-:is(.member-dot, .crew-tip strong):is(.tone-idle, .tone-retired) { color: var(--dim); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-running, .tone-done) { color: var(--g); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-failed { color: var(--r); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-waiting, .tone-peer-wait, .tone-asking) { color: var(--p); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-queued { color: var(--b2); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong).tone-retry, .crew-tip .draft-tag { color: var(--o); }
+:is(.member-dot, .crew-tip strong, .sidebar-preview strong):is(.tone-idle, .tone-retired) { color: var(--dim); }
 .crew-room .status-ring {
   position: absolute;
   bottom: -2px;
@@ -228,3 +243,114 @@
   animation-delay: 80ms;
   animation-fill-mode: backwards;
 }
+
+/* The lane width already accounts for the session and file panels. LeftRail
+   enables this grid only at >=700px, leaving >=418px for the conversation. */
+.chat-lane:has(> .with-member-sidebar) {
+  display: grid;
+  grid-template-columns: 282px minmax(0, 1fr);
+  grid-template-rows: 40px minmax(0, 1fr);
+}
+.with-member-sidebar { display: contents; }
+.with-member-sidebar > .team-bar-actions {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: flex-end;
+  height: 40px;
+  min-width: 0;
+}
+.chat-lane:has(> .with-member-sidebar) > #chat {
+  grid-column: 2;
+  grid-row: 2;
+}
+.member-sidebar {
+  grid-column: 1;
+  grid-row: 1 / 3;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  border-right: 1px solid var(--line);
+  background: var(--bar);
+  user-select: none;
+}
+.member-sidebar .rail-list {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 8px;
+}
+.member-sidebar .crew-strip {
+  display: flex;
+  flex-direction: column;
+  width: auto;
+  padding: 8px;
+}
+.member-sidebar .rail-entry:has(> [data-room="root"]) { margin-top: 12px; }
+.member-sidebar .rail-entry:has(> [data-room="root"])::before {
+  content: '';
+  position: absolute;
+  inset: -7px 4px auto;
+  border-top: 1px solid var(--line);
+}
+.member-sidebar .crew-room {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  grid-template-rows: 20px 18px;
+  align-items: center;
+  justify-content: normal;
+  width: 100%;
+  height: 62px;
+  padding: 10px;
+  gap: 2px 10px;
+  text-align: left;
+}
+.member-sidebar .avw { grid-column: 1; grid-row: 1 / 3; }
+.member-sidebar .nm {
+  grid-column: 2;
+  grid-row: 1;
+  font-size: var(--ui-font-size);
+}
+.sidebar-meta {
+  grid-column: 3;
+  grid-row: 1;
+  display: flex;
+  gap: 6px;
+  color: var(--dim);
+  font: 10px var(--mono);
+  white-space: nowrap;
+}
+.sidebar-line {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.sidebar-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--mute);
+  font-size: max(11px, calc(var(--ui-font-size) - 2px));
+  line-height: 18px;
+}
+.sidebar-preview strong { margin-right: 5px; font-weight: 500; }
+.sidebar-preview .draft-tag { color: var(--o); }
+.member-sidebar .sidebar-line .unread {
+  position: static;
+  flex: none;
+  min-width: 17px;
+  height: 17px;
+  aspect-ratio: auto;
+  border-radius: 9px;
+}
+.member-sidebar .rail-quick-act {
+  top: 8px;
+  left: auto;
+  right: 6px;
+}
+.member-sidebar .rail-entry:has(> .rail-quick-act) .sidebar-meta { padding-right: 20px; }

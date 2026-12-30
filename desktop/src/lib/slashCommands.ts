@@ -25,7 +25,7 @@ export const DESKTOP_SLASH_COMMANDS: readonly BuiltinSlashCommand[] = [
   { name: 'stop', desc: '合作式停止当前正在执行的任务' },
   { name: 'workspace', aliases: ['ws'], desc: '弹出目录选择器切换本地工作区' },
   { name: 'sessions', desc: '展开 / 收起左侧按目录分组的会话栏' },
-  { name: 'crew', desc: '聚焦顶部成员栏' },
+  { name: 'crew', desc: '聚焦成员列表' },
   { name: 'group', desc: '切换至团队群聊视图' },
   { name: 'stats', desc: '切换至统计（快 · 准 · 省与活动泳道）' },
   { name: 'files', desc: '展开右侧产物抽屉并查看文件变更 Diff' },

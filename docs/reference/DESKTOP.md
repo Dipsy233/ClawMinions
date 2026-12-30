@@ -50,7 +50,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 | 分组 | 组件 |
 | :--- | :--- |
-| 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`SessionRail`（工作区与会话）、`LeftRail`（顶部成员栏）、`FooterBar`（用量与账本入口） |
+| 布局骨架 | `TopBar`、`NavDock`（左侧导航坞）、`SessionRail`（工作区与会话）、`LeftRail`（成员列表，默认顶部、可选左侧）、`FooterBar`（用量与账本入口） |
 | 会话与聊天 | `ChatPane` + `chat/`（见下表）、`ChatBubble`（`React.memo`，收件人/`@提及`/引用作者用圆角矩形迷你头像 + 成员色圆角矩形标签，群发合并后并排展示全部收件人；输入区 `@` 定向选择、发给行与引用条同样使用身份胶囊）、`AttachmentCards`（消息图片缩略卡片与全屏灯箱预览）、`ChatComposer`（文件选择/剪贴板粘贴/DOM+Tauri 拖拽图片暂存）、`SessionRail`、`CollapsibleTrace`（`React.memo`） |
 | 配置面板 | `ModelConfigModal` + `model-form/`（见下表）、`ExtensionsModal` + `extensions/`（见下表）、`FetchedModelPickerDialog`、`CompactModal`、`PreferencesModal`（交互偏好/提示音/外观与主题）、`AboutModal`（版本信息与更新检测）、`Modals`（薄壳）+ `modals/`（`BudgetModalBody`/`RunsModalBody`/`HelpModalBody`）、`FormSelects` |
 | 产物与账本 | `WorkDrawer`、`LedgerView` |
@@ -64,7 +64,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 | :--- | :--- |
 | [`ChatPane.tsx`](../../desktop/src/components/ChatPane.tsx) | **编排层**：房间归一、草稿/搜索/滚动锚点状态、选择渲染器 |
 | [`chat/types.ts`](../../desktop/src/components/chat/types.ts) | `ChatPaneProps`、`Conversation`、`RoomMember` 与纯判定函数 |
-| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 房间骨架：将团队和资料入口挂载到顶部成员栏，管理成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
+| [`chat/RoomShell.tsx`](../../desktop/src/components/chat/RoomShell.tsx) | 房间骨架：将团队和资料入口挂载到成员列表的操作区（左侧列表模式下位于对话上方），管理成员筛选条、搜索条、滚动区、未读浮标与顶部状态横幅 |
 | [`chat/DemoRoom.tsx`](../../desktop/src/components/chat/DemoRoom.tsx) | 离线演示数据 → `Conversation` 的纯投影 |
 | [`chat/LiveRoom.tsx`](../../desktop/src/components/chat/LiveRoom.tsx) | 实时 `RunView` → `Conversation` 的纯投影 |
 | [`chat/liveRoomFocus.ts`](../../desktop/src/components/chat/liveRoomFocus.ts) | 实时房间焦点/重试目标推导（含 `stopped`/失败态 `retryMemberId` 顶部横幅「原地重试」动作） |
@@ -83,7 +83,9 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 
 **状态与用量**：成员角标仅 `running`、`retry` 为空心旋转高光环，减少动态效果时不旋转；完成、等待、排队等用实心点。底栏使用自绘 SVG：闪电表示 `getTeamThroughput` 的输出速率，入库图标旁显示累计缓存命中率，最近一次留在悬停提示中。
 
-**上下文占用**：顶部成员栏通过 `styles/crew.css` 固定使用图文布局，不提供布局样式切换。头像圆环及悬停/聚焦详情使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
+**成员列表**：`LeftRail` 默认使用顶部图文栏，可在「外观与排版 → 成员列表位置」选择「左侧」。左侧列表按会话入口和成员分组，每行显示头像、姓名、时间、状态或消息预览，并保留草稿、未读、上下文及停止/重试入口。两种位置复用当前房间投影、状态判定与 `RoomDrafts` 订阅；`LeftRail` 内的列表与操作区保持同一 DOM 位置，仅通过 CSS grid 切换布局，不重挂 `ChatPane`。不恢复已删除的并排/精简样式。
+
+**上下文占用**：头像圆环及悬停/聚焦详情使用最近一次模型请求的 `inputTokens`（`usage.lastInput`）展示占用。配置成员所用模型别名的 `contextWindowTokens` 后显示百分比；缺少窗口配置时仍直接显示已知输入 token 数，不借用其他默认模型的窗口。没有输入用量且没有窗口时显示 `--`。历史运行依赖事件回放恢复最近输入用量，仅有累计用量快照不能推算当前上下文。回归：`node --test desktop/bridge/context-display.test.mjs`，通过真实 reducer 和 LeftRail SSR 覆盖。
 
 **连接状态机与重连契约**：`lib/bridgeSession.ts` 通过显式 `BridgePhase`（`booting` / `ready` / `switching_workspace` / `reconnecting` / `error`）区分连接加载态与业务空配置态，未到 `ready` 时绝不触发“缺模型配置 / 0 条历史”的空态引导，避免冷启动闪屏。断连或切换工作区时关闭发送门禁；重连前记录当前 runId 并清空旧视图，收到新桥 `ready` 后通过 `getRunSnapshot` + `subscribeRun(runId, lastSeq)` 恢复原会话并补齐增量事件，严格按 `activeRunId` 隔离后台会话帧（空画布绝不被后台 `state`/`events_batch` 强切焦点）。失败时保留待恢复 runId，显示错误并允许再次重连。历史 `running` 快照在 CLI 中作为 `stopped` 展示，下一条输入通过 `continueRun` 恢复执行；没有活动会话时 `sendFromUser` 必须明确失败。发送分流读取当前 `viewRef`，避免 React 批量渲染尚未刷新时误启动新运行。
 
@@ -97,7 +99,7 @@ Node 长期 Host (desktop/bridge/server.mjs + workspace-host.mjs)
 - `hooks/useWorkspaceFiles.ts` 对请求做代际失效。Git 清单刷新核对工作区标识，较新的刷新、工作区载入或实时推送会使旧请求失效。切换文件会重置差异续页状态，切换文件、切换工作区或卸载后均忽略旧差异响应；预览使用有界短期缓存，刷新可绕过缓存，失败显示独立错误而不沿用旧文件内容。
 - `AttachmentCards.tsx` 的预览通过 `createPortal(..., document.body)` 脱离聊天历史的裁剪、变换与绘制包含块，覆盖整个窗口；工具栏和说明区外的剩余空间用于等比适应横图/竖图，随窗口调整自动重排，不修改图片文件分辨率。默认「适应窗口」不等于原图 1:1；放大后保留拖动浏览、缩放及 `0` 复位，打开时移入焦点，关闭后恢复触发控件。
 - `Dialog` 统一 Esc/Tab、背景关闭和焦点恢复；`CommandPalette` 提供 `/` 命令、`@` 成员动态、`#` 变更文件与跨工作区会话搜索，会话或全局搜索可保留查询并一次为各未读完的项目追加 10 条，失败可单独重试。「聊天记录」将当前查询带入房间搜索。切换范围后焦点回到输入框，方向键选择保持可见，选中项通过 `aria-activedescendant` 关联，减少动效时保留静态标记。`PaneGrip` 支持鼠标、方向键、Home/End 与双击复位并记忆宽度。
-- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 会话栏改为浮层，成员栏保持横向滚动；窄窗左右面板互斥。专注阅读时缩窄窗口不会自动关闭产物。
+- `styles/workbench.css` 定义工作台设计变量、深浅与跟随系统外观、响应式和动效。常规布局低于 1400px 自动收产物，低于 1100px 会话栏改为浮层；窄窗左右面板互斥。顶部成员栏保持横向滚动。`LeftRail` 用 `ResizeObserver` 观察 `.chat-lane`；选择左侧列表时，以扣除会话栏和产物侧栏后的实际可用宽度判断：达到 700px 才显示 282px 宽的左侧列表，不足时临时回到顶部，不改写已保存的偏好。专注阅读时缩窄窗口不会自动关闭产物。
 
 ### 产物与真实证据
 

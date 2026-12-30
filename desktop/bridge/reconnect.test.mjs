@@ -39,6 +39,7 @@ const {
   applyTypographyPreferences,
   saveUserPreferences,
   updateUserPreferences,
+  resetUserPreferences,
 } = await import('data:text/javascript;base64,' + Buffer.from(prefResult.outputFiles[0].text).toString('base64'));
 
 test('reconnect blocks sends until restoration completes and retains a failed run for retry', async () => {
@@ -142,6 +143,64 @@ test('desktop user preferences persist cleanly and default autoFollowDmTarget & 
   };
   saveUserPreferences(updated, storage);
   assert.deepEqual(loadUserPreferences(storage), updated);
+});
+
+test('member list position defaults to top and accepts only supported persisted values', () => {
+  assert.equal(DEFAULT_USER_PREFERENCES.memberListPosition, 'top');
+  for (const memberListPosition of ['top', 'sidebar']) {
+    const store = new Map();
+    const storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+    saveUserPreferences({ ...DEFAULT_USER_PREFERENCES, memberListPosition }, storage);
+    assert.equal(loadUserPreferences(storage).memberListPosition, memberListPosition);
+  }
+  for (const memberListPosition of [undefined, null, '', 'left', 'compact', true, 1]) {
+    assert.equal(normalizeUserPreferences({ memberListPosition }).memberListPosition, 'top');
+    assert.equal(normalizeUserPreferences({ memberListPosition }, {
+      ...DEFAULT_USER_PREFERENCES, memberListPosition: 'sidebar',
+    }).memberListPosition, 'sidebar');
+  }
+});
+
+test('member list position follows sparse project overrides, workspace switching and reset', t => {
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  const original = getUserPreferences();
+  const store = new Map();
+  globalThis.window = { localStorage: {
+    getItem: key => store.get(key) ?? null,
+    setItem: (key, value) => store.set(key, value),
+    removeItem: key => store.delete(key),
+  } };
+  globalThis.document = { documentElement: { dataset: {}, style: { setProperty() {}, removeProperty() {} } } };
+  t.after(() => {
+    try {
+      selectPreferenceProject('');
+      updateUserPreferences(original, 'global');
+    } finally {
+      globalThis.document = previousDocument;
+      globalThis.window = previousWindow;
+    }
+  });
+  updateUserPreferences({ memberListPosition: 'sidebar' }, 'global');
+  selectPreferenceProject('/sidebar-one');
+  assert.equal(getUserPreferences().memberListPosition, 'sidebar');
+  updateUserPreferences({ memberListPosition: 'top' }, 'project');
+  assert.deepEqual(JSON.parse(store.get('clawminions.desktop.preferences.v1.project:/sidebar-one')), { memberListPosition: 'top' });
+  selectPreferenceProject('/sidebar-two');
+  assert.equal(getUserPreferences().memberListPosition, 'sidebar');
+  selectPreferenceProject('/sidebar-one');
+  assert.equal(getUserPreferences().memberListPosition, 'top');
+  resetUserPreferences('project');
+  assert.equal(getUserPreferences().memberListPosition, 'sidebar');
+  assert.equal(store.has('clawminions.desktop.preferences.v1.project:/sidebar-one'), false);
+  updateUserPreferences({ memberListPosition: 'top' }, 'global');
+  assert.equal(getUserPreferences().memberListPosition, 'top');
+  store.set('clawminions.desktop.preferences.v1.project:/invalid-position', JSON.stringify({ memberListPosition: 'left', dmSoundEnabled: false }));
+  selectPreferenceProject('/invalid-position');
+  assert.equal(getUserPreferences().memberListPosition, 'top');
+  updateUserPreferences({ autoFollowDmTarget: false }, 'project');
+  assert.deepEqual(JSON.parse(store.get('clawminions.desktop.preferences.v1.project:/invalid-position')),
+    { dmSoundEnabled: false, autoFollowDmTarget: false });
 });
 
 test('obsolete preference fields and values are ignored without discarding unrelated settings', () => {

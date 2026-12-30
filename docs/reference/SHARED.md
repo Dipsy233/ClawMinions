@@ -82,6 +82,8 @@ src/core/ → src/shared/view/ → src/tui/ → src/cli/
 
 - 词包仅随 `language` 切换；头像固定使用颜文字（内部偏好 `avatarPreset: 'kaomoji'`），不提供风格切换；强调色为 `yellow`（默认）/ `orange` / `pink` / `green`。偏好读取仅保留受支持字段；已移除的成员栏样式字段 `crewStyle` 按未知字段忽略，后续保存不再写回该字段，不影响其他设置。已移除的头像值统一回退 `kaomoji`，其他非法值回退默认或继承值。
 
+- `UserPreferences.memberListPosition` 接受 `top`（默认）或 `sidebar`，仅供桌面端选择成员列表位置，沿用全局默认与项目覆盖；移动端不消费此字段。桌面布局与窄空间回退见[桌面端参考](DESKTOP.md#工作台状态与性能边界)。
+
 - `cacheHitPercentages(view)` 返回累计输入缓存命中率 `overall` 和可选的最近一次 `latest`（整数百分比），无上报或无输入时为 `undefined`。`fmtCacheHit` 复用同一计算。
 - [`memberActivity(view, member)`](../../src/shared/web/lib/format.ts) 返回 `tone`、短标签 `badge`、补充 `detail`、独立邮箱计数 `pending` 与合并 `text`；`memberStatusText` 取同一 `text`。依据进行中的工具、模型请求/压缩、最新流式片段**类型**展示动作，不展示片段正文、命令参数、错误或备注。不用运行结束推断某个成员已交付；无明确对象的 `waiting` 不表示待用户回复。模型队列位置仅指入队时的位置，不等同于普通待调度。
 - [`canAnswerInRoom(view, room)`](../../src/shared/web/lib/chatModel.ts) 仅在有待答问题时允许从收件箱、群聊或实际提问成员的房间答复；旧快照缺提问人时回退主成员房间。`questionKey(view)` 结合会话、问题时间、正文与全部提问者作内存中的草稿/提交校验，无待答问题时为空串。
