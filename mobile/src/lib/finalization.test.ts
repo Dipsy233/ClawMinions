@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { initialView, reduce, traceWaitChain } from '../../../src/shared/view/index';
+import { initialView, reduce, traceWaitChain } from '../../../src/presentation/view/index';
 import { traceWaitChain as tuiTraceWaitChain } from '../../../src/tui/index';
 import { fromRawProfile, buildProfilePayload } from '../components/settings/modelDraft';
 import type { RawModelProfilePayload } from '../types/lan';

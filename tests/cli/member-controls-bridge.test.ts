@@ -11,7 +11,7 @@ import type {
   CliRuntimeBridge,
 } from '../../src/backend/contracts.js';
 import type { ModelAdapter, ModelRequest, ModelResponse, RuntimeEvent } from '../../src/core/types/index.js';
-import { initialView, reduce } from '../../src/shared/view/index.js';
+import { initialView, reduce } from '../../src/presentation/view/index.js';
 
 async function createTempEnv(t: test.TestContext): Promise<{ root: string; workspace: string; globalDir: string }> {
   const root = await mkdtemp(join(tmpdir(), 'claw-member-ctrl-'));

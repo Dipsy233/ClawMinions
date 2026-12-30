@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Store } from '../../src/shared/view/index.js';
+import { Store } from '../../src/presentation/view/index.js';
 
 test('member assignments survive configure and hydration; displayed grants follow revocations', () => {
   const store = new Store({}, 0);

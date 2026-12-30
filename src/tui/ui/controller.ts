@@ -1,5 +1,5 @@
 import { PromptDraft } from './prompt-draft.js';
-import { getAskerIds, rootId, type RunView, type Store } from '../../shared/view/index.js';
+import { getAskerIds, rootId, type RunView, type Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import {
@@ -17,7 +17,7 @@ import { renderTreePanel } from './tree-panel.js';
 import { renderStatsPanel } from './stats-panel.js';
 import { DiffCache, renderDiffPanel } from './diff-panel.js';
 import { renderExitReceipt } from './receipt.js';
-import { shouldAutoCheckUpdates } from '../../shared/update.js';
+import { shouldAutoCheckUpdates } from '../../updates/index.js';
 import {
   detectDroppedImagePath,
   formatAttachmentChip,

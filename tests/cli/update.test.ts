@@ -16,7 +16,7 @@ import {
   isNewerVersion,
   selectReleaseAsset,
   shouldAutoCheckUpdates,
-} from '../../src/shared/update.js';
+} from '../../src/updates/index.js';
 import { parseCliArgs } from '../../src/cli/args.js';
 import { runCliUpdate } from '../../src/cli/update.js';
 import { resolveSkin, Store, stripAnsi } from '../../src/tui/index.js';

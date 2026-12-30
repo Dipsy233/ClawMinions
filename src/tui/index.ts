@@ -5,7 +5,7 @@ import type {
   CliRuntimeBridge,
   CliTuiHost,
 } from '../backend/contracts.js';
-import { Store } from '../shared/view/index.js';
+import { Store } from '../presentation/view/index.js';
 import { BridgeSource } from './source/bridge-source.js';
 import { loadOptionalPrices, resolveWatchRunDir, TelemetrySource } from './source/telemetry-source.js';
 import type { RunSource } from './source/types.js';
@@ -104,7 +104,7 @@ export {
   type Prices,
   type RawEvent,
   type RawUsage,
-} from '../shared/view/index.js';
+} from '../presentation/view/index.js';
 export { createStyler, detectColorDepth, Styler } from './term/ansi.js';
 export { joinColumns, padLeft, padRight, stripAnsi, truncateAnsi, visWidth, wrapAnsi } from './term/width.js';
 

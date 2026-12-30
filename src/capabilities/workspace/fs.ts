@@ -4,9 +4,11 @@ import { randomUUID } from 'node:crypto';
 import { lstat, open, rename, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
-import { checkAbort } from '../../shared/fs-safe.js';
+import {
+  checkAbort,
+} from '../../shared/abort.js';
 
-export { localPath, resolveLocalPath } from '../../shared/fs-safe.js';
+export { localPath, resolveLocalPath } from '../../workspace/index.js';
 /** Never fall back to truncating the destination on a sharing violation. */
 export async function atomicWriteUtf8(filePath: string, content: string, signal: AbortSignal): Promise<void> {
   checkAbort(signal);

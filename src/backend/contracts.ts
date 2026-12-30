@@ -7,7 +7,7 @@ import type {
   RecentRunSummary,
 } from '../runs/index.js';
 import type { AttachmentRef, CompactConfig, JsonObject, ModelConfig, RuntimeEvent } from '../core/types/index.js';
-import type { UpdateCheckResult } from '../shared/update.js';
+import type { UpdateCheckResult } from '../updates/index.js';
 import type {
   CreatePluginScaffoldOptions,
   CreatePluginScaffoldResult,

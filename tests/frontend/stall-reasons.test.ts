@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hydrateFromState, initialView, reduce, traceWaitChain } from '../../src/shared/view/index.js';
+import { hydrateFromState, initialView, reduce, traceWaitChain } from '../../src/presentation/view/index.js';
 
 const epoch = Date.parse('2026-01-01T00:00:00Z');
 

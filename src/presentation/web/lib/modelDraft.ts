@@ -3,7 +3,7 @@ import type {
   ModelAliasEntry,
   RawModelProfileDocument,
 } from './modelTypes';
-import { defaultBaseUrl, normalizeModelProtocol } from '../../model-protocol.js';
+import { defaultBaseUrl, normalizeModelProtocol } from '../../../shared/model-protocol.js';
 import {
   readAliasFields, readEndpoint, slugifyId, writeAliasFields, writeEndpoint,
   type AliasFields, type EndpointDraft,

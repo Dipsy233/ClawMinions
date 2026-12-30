@@ -19,8 +19,8 @@
     "noFallthroughCasesInSwitch": true,
     "baseUrl": ".",
     "paths": {
-      "@claw-view": ["../src/shared/view/index.ts"],
-      "@claw-web/*": ["../src/shared/web/*"]
+      "@claw-view": ["../src/presentation/view/index.ts"],
+      "@claw-web/*": ["../src/presentation/web/*"]
     }
   },
   "include": ["src"]

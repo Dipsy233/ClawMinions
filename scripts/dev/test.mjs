@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { readdirSync, statSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { join } from 'node:path';
-import { killProcessTree } from '../../src/shared/process-tree.ts';
+import { killProcessTree } from '../../src/platform/index.ts';
 
 // npm's POSIX shell expands ** one level deep; enumerate suites in Node instead.
 const args = process.argv.slice(2);

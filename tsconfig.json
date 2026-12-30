@@ -15,5 +15,5 @@
     "sourceMap": true
   },
   "include": ["src/**/*.ts"],
-  "exclude": ["src/shared/web"]
+  "exclude": ["src/presentation/web"]
 }

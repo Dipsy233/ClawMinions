@@ -109,7 +109,7 @@ updateTextFile('mobile/android/app/build.gradle', raw => {
 });
 
 // 2. TypeScript source constants
-updateTextFile('src/shared/update.ts', raw =>
+updateTextFile('src/updates/index.ts', raw =>
   raw.replace(/export const APP_VERSION = '[^']+';/, `export const APP_VERSION = '${targetVersion}';`),
 );
 updateTextFile('desktop/src/lib/updateCheck.ts', raw =>

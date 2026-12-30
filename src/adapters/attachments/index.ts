@@ -4,12 +4,14 @@ import path from 'node:path';
 import type { AttachmentRef, AttachmentResolver } from '../../core/types/index.js';
 import {
   checkAbort,
+} from '../../shared/abort.js';
+import {
   isReservedPart,
   localPath,
   notFound,
-} from '../../shared/fs-safe.js';
+} from '../../workspace/index.js';
+import { hasSupportedImageExtension } from '../../platform/index.js';
 import {
-  hasSupportedImageExtension,
   MIME_TO_CANONICAL_EXT,
   SUPPORTED_EXT_TO_MIME,
 } from '../../shared/image-ext.js';

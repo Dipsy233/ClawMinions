@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   deleteModelProfileFile,
-  inspectRunDirectory,
   readModelProfileRaw,
   saveModelProfileFile,
 } from '../../src/config/index.js';
 import {
   buildRunSummaryFromState,
   exportRunArchive,
+  inspectRunDirectory,
   listRecentRuns,
   rebuildRunsIndex,
   removeRunIndexEntry,
@@ -22,7 +22,7 @@ import {
   workspaceRunsIndexFile,
 } from '../../src/workspace/index.js';
 import { SessionManager, type LiveSession } from '../../src/backend/sessions/index.js';
-import { initialView, reduce } from '../../src/shared/view/index.js';
+import { initialView, reduce } from '../../src/presentation/view/index.js';
 
 test('run index and archive preserve cumulative tokens and never reuse an earlier continuation preview', async t => {
   const workspace = await mkdtemp(join(tmpdir(), 'claw-run-metadata-'));

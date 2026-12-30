@@ -1,4 +1,4 @@
-import type { MemberStatus } from '../../shared/view/index.js';
+import type { MemberStatus } from '../../presentation/view/index.js';
 import type { AvatarBadge, ThemePalette, UiSkin } from '../skin/types.js';
 
 export type ColorDepth = 'truecolor' | '256' | '16' | 'none';

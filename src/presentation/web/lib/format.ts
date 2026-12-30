@@ -1,4 +1,4 @@
-import { buildWords, tr, type Language } from '../../ui-copy/index';
+import { buildWords, tr, type Language } from '../../copy/index';
 import {
   getAskerIds,
   isMemberCostKnown,

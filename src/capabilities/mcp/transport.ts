@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 import type { JsonObject } from '../../core/types/index.js';
-import { killProcessTree } from '../../shared/process-tree.js';
+import { killProcessTree } from '../../platform/index.js';
 import { isResponse, readHttpResponse, StdioFramer } from './framing.js';
 import type { McpClient, McpServerConfig } from './types.js';
 

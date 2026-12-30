@@ -1,5 +1,5 @@
 import { DEFAULT_RUNTIME_LIMITS } from '../../core/types/index.js';
-import { hasSupportedImageExtension } from '../../shared/image-ext.js';
+import { hasSupportedImageExtension } from '../../platform/index.js';
 import type { PluginSlashCommand } from '../../plugins/index.js';
 import type {
   RecentRunSummary,

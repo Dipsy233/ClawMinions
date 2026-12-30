@@ -1,21 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 
-export function checkAbort(signal: AbortSignal): void {
-  signal.throwIfAborted();
-}
-
-export const WAIT_HINT =
-  'If another minion is expected to create it, use wait if granted or sleep until a message arrives instead of polling.';
-
-/** ENOENT/EISDIR become actionable guidance; a wake spent re-reading a missing file or directory only burns model requests. */
-export function notFound(error: unknown, input: string): never {
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  if (code === 'ENOENT') throw new Error(`Not found: ${input}. ${WAIT_HINT}`);
-  if (code === 'EISDIR') throw new Error(`Cannot read directory "${input}"; pass a file path or use ls.`);
-  throw error;
-}
-
 /** Ergonomic workspace boundary only; shell is NOT an OS sandbox. */
 export const RESERVED_DIRS = new Set(['.git', '.claw', '.clawminions']);
 

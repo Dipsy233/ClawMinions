@@ -1,7 +1,7 @@
 import {
   getTeamThroughput, isMemberCostKnown, isRunCacheSavedKnown, isRunCostKnown,
   type Member, type RunView, type SpanView,
-} from '../../shared/view/index.js';
+} from '../../presentation/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { padLeft, padRight, truncateAnsi } from '../term/width.js';

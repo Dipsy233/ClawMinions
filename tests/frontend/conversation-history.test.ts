@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getAskerIds, hydrateFromState, initialView, reduce, type RawEvent } from '../../src/shared/view/index.js';
+import { getAskerIds, hydrateFromState, initialView, reduce, type RawEvent } from '../../src/presentation/view/index.js';
 
 test('peer mailbox messages are present in history and visible in team/member rooms, not DM', () => {
   const view = initialView();

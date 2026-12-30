@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { killProcessTree } from '../../shared/process-tree.js';
+import { killProcessTree } from '../../platform/index.js';
 import type { CapabilityContext } from '../../core/types/index.js';
 import { CleanShellBuffer, checkAbort } from './text.js';
 import { resolveShell } from './fs.js';

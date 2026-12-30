@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LlmRunner } from '../../src/runners/llm-loop/index.js';
-import { initialView, reduce } from '../../src/shared/view/index.js';
+import { initialView, reduce } from '../../src/presentation/view/index.js';
 import type { RunnerContext, RuntimeEvent } from '../../src/core/types/index.js';
 
 test('every accepted response exposes full prose, including tool commentary, without claiming delivery', async () => {

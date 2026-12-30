@@ -254,7 +254,7 @@ export {
   type ReleaseAssetInfo,
   type UpdateCheckResult,
   type UpdateCheckStatus,
-} from './shared/update.js';
+} from './updates/index.js';
 export {
   BUILTIN_THEMES,
   createKaomojiAvatarProvider,

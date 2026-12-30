@@ -1,11 +1,11 @@
-import type { RunView } from '../../shared/view/index.js';
-import type { TreeNode, TreeFilter } from '../../shared/view/index.js';
+import type { RunView } from '../../presentation/view/index.js';
+import type { TreeNode, TreeFilter } from '../../presentation/view/index.js';
 import type { GlyphSet } from '../skin/types.js';
 
 export {
   buildForest, subtreeTokens, subtreeCost, subtreeCostKnown, traceWaitChain, memberAuthorityFlags,
   type TreeNode, type TreeFilter, type WaitChainInfo,
-} from '../../shared/view/index.js';
+} from '../../presentation/view/index.js';
 
 export interface FlatTreeRow {
   node: TreeNode;

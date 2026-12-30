@@ -149,14 +149,14 @@ Desktop 原生桥接的图像预览走独立本地二进制 HTTP 通道：NDJSON
 
 ---
 
-## 3. 与终端前端的共享边界
+## 3. 跨界面展示层边界
 
-桌面端**只允许**从仓库内的共享别名导入核心共享代码：
+桌面端通过稳定别名消费 [`src/presentation/`](../../src/presentation/) 的跨界面展示代码；职责与事件投影规则见[展示层参考](PRESENTATION.md)：
 
 | 别名 | 目标 | 允许内容 |
 | :--- | :--- | :--- |
-| `@claw-view` | [`src/shared/view/index.ts`](../../src/shared/view/index.ts) | 视图模型、`reduce`、`hydrateFromState`、`Store` —— **数据层全部从这里来** |
-| `@claw-web` | [`src/shared/web/`](../../src/shared/web/) | Desktop 与 Mobile 共用的纯 Web 组件、Markdown/GFM、图标、头像、聊天投影、模型草稿、偏好工具、图片缩放与错误边界 |
+| `@claw-view` | [`src/presentation/view/index.ts`](../../src/presentation/view/index.ts) | 视图模型、`reduce`、`hydrateFromState`、`Store` —— **数据层全部从这里来** |
+| `@claw-web` | [`src/presentation/web/`](../../src/presentation/web/) | Desktop 与 Mobile 共用的纯 Web 组件、Markdown/GFM、图标、头像、聊天投影、模型草稿、偏好工具、图片缩放与错误边界；沿用组件、工具和 CSS 子路径 |
 
 桌面端不设 `@claw-tui` 别名，不直接导入 `src/tui/`。
 

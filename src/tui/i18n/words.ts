@@ -1,1 +1,1 @@
-export * from '../../shared/ui-copy/index.js';
+export * from '../../presentation/copy/index.js';

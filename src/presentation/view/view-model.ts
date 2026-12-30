@@ -45,7 +45,7 @@ export interface SpanView {
   failed?: boolean;
 }
 
-/** Language-neutral display text; rendered with the active wording pack (`src/shared/ui-copy`). Args named `@x` hold actor ids. */
+/** Language-neutral display text; rendered with the active wording pack (`src/presentation/copy`). Args named `@x` hold actor ids. */
 export interface Phrase {
   k: string;
   a?: Record<string, string | number | Phrase>;

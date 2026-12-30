@@ -17,8 +17,8 @@ import type {
   ResourceStatusSummary,
   ShellCommandResult,
 } from '../../backend/contracts.js';
-import type { UpdateCheckResult } from '../../shared/update.js';
-import type { Prices, RawEvent } from '../../shared/view/index.js';
+import type { UpdateCheckResult } from '../../updates/index.js';
+import type { Prices, RawEvent } from '../../presentation/view/index.js';
 
 export interface RunSource {
   readonly label: string;

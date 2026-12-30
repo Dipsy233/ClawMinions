@@ -21,7 +21,7 @@ const compiled = await build({
     resolveDir: new URL('..', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'),
     sourcefile: 'context-display-entry.ts', loader: 'ts',
   },
-  alias: { '@claw-view': new URL('../../src/shared/view/index.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1') },
+  alias: { '@claw-view': new URL('../../src/presentation/view/index.ts', import.meta.url).pathname.replace(/^\/(\w:)/, '$1') },
   bundle: true, platform: 'node', format: 'cjs', jsx: 'automatic', write: false,
 });
 const bundle = { exports: {} };

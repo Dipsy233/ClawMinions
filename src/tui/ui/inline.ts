@@ -3,7 +3,7 @@ import type {
   RecentRunSummary,
 } from '../../runs/index.js';
 import type { PluginSlashCommand } from '../../plugins/index.js';
-import { rootId, type RunView, type Store } from '../../shared/view/index.js';
+import { rootId, type RunView, type Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { saveUserPreference } from '../skin/loader.js';
@@ -15,7 +15,7 @@ import { actorName, t } from './format.js';
 import type { PanelId } from './top-bar.js';
 import { nextThemeName, runTuiApp, windowTitle } from './controller.js';
 import { renderExitReceipt } from './receipt.js';
-import { shouldAutoCheckUpdates } from '../../shared/update.js';
+import { shouldAutoCheckUpdates } from '../../updates/index.js';
 
 import { findCommand, buildSuggestions, defaultSelection, type SuggestionContext } from './inline-suggestions.js';
 import { runSlashCommand, type InlineCommandHost } from './inline-commands.js';

@@ -1,4 +1,4 @@
-export type { ModelProtocol } from '../../model-protocol.js';
+export type { ModelProtocol } from '../../../shared/model-protocol.js';
 
 export interface ModelAliasEntry {
   model?: string;

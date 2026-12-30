@@ -1,5 +1,5 @@
 import type { Capability, JsonObject } from '../../core/types/index.js';
-import { APP_VERSION } from '../../shared/update.js';
+import { APP_VERSION } from '../../updates/index.js';
 import { HttpMcpClient, StdioMcpClient } from './transport.js';
 import type { McpClient, McpServerConfig, McpServerStatus } from './types.js';
 

@@ -9,7 +9,7 @@ import {
 } from '../../config/index.js';
 import { resolveLatestRunDir } from '../../runs/index.js';
 import { legacyWorkspaceStateDir, workspaceStateDir } from '../../workspace/index.js';
-import type { Prices, RawEvent } from '../../shared/view/index.js';
+import type { Prices, RawEvent } from '../../presentation/view/index.js';
 import type { RunSource } from './types.js';
 
 export class TelemetrySource implements RunSource {

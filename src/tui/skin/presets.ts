@@ -2,7 +2,7 @@ import type {
   AvatarBadge, AvatarContext, AvatarProvider, BuiltinThemeName, GlyphSet, ThemePalette, UiBehaviorConfig,
 } from './types.js';
 
-import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../shared/ui-copy/index.js';
+import { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE } from '../../presentation/copy/index.js';
 export { DEFAULT_KAOMOJI_FACES, DEFAULT_ROOT_FACE };
 
 export const DEFAULT_ASCII_FACES: readonly string[] = [

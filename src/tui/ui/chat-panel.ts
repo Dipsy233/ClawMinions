@@ -1,4 +1,4 @@
-import { getAskerIds, rootId, type AttachmentView, type ConvItem, type Member, type RunView } from '../../shared/view/index.js';
+import { getAskerIds, rootId, type AttachmentView, type ConvItem, type Member, type RunView } from '../../presentation/view/index.js';
 import { buildForest, flattenForest } from '../model/tree.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';

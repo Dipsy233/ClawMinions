@@ -18,8 +18,8 @@ import type {
   PluginScope,
   PluginSlashCommand,
 } from '../../plugins/index.js';
-import type { UpdateCheckResult } from '../../shared/update.js';
-import type { Prices, RawEvent } from '../../shared/view/index.js';
+import type { UpdateCheckResult } from '../../updates/index.js';
+import type { Prices, RawEvent } from '../../presentation/view/index.js';
 import type { RunSource } from './types.js';
 
 export class BridgeSource implements RunSource {

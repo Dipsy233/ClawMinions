@@ -2,7 +2,7 @@ import { DEFAULT_RUNTIME_LIMITS, type AttachmentRef } from '../../core/types/ind
 import type {
   RecentRunSummary,
 } from '../../runs/index.js';
-import type { Store } from '../../shared/view/index.js';
+import type { Store } from '../../presentation/view/index.js';
 import type { RunSource } from '../source/types.js';
 import type { UiSkin } from '../skin/types.js';
 import { listThemeNames, lookupTheme } from '../skin/presets.js';
@@ -16,7 +16,7 @@ import { nextThemeName } from './controller.js';
 import { renderHelp } from './inline-render.js';
 import { findCommand } from './inline-suggestions.js';
 import { formatAttachmentChip, normalizeDroppedImagePath, stageClipboardAttachment } from './attachments.js';
-import { APP_VERSION, GITHUB_REPO_URL, checkForUpdates } from '../../shared/update.js';
+import { APP_VERSION, GITHUB_REPO_URL, checkForUpdates } from '../../updates/index.js';
 
 export interface InlineCommandHost {
   source: RunSource;

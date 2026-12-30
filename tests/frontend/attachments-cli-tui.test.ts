@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseCliArgs } from '../../src/cli/args.js';
 import { main } from '../../src/cli/index.js';
-import { initialView } from '../../src/shared/view/index.js';
+import { initialView } from '../../src/presentation/view/index.js';
 import {
   createStyler,
   detectDroppedImagePath,

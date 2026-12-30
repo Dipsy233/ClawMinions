@@ -12,7 +12,7 @@ import type {
   CliRuntimeBridge,
 } from '../backend/contracts.js';
 import { analyzeRun, openBackend, renderTraceHtml, renderTraceText, resolveRunDirectory } from '../backend/index.js';
-import { APP_VERSION } from '../shared/update.js';
+import { APP_VERSION } from '../updates/index.js';
 import { launchCliTui, loadCliSkinOverrides, watchRunTui } from '../tui/index.js';
 import { hasHelpOrVersion, parseCliArgs } from './args.js';
 import { help } from './help.js';

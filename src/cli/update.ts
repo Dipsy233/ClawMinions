@@ -13,7 +13,7 @@ import {
   mapPlatformTag,
   selectReleaseAsset,
   type ReleaseAssetInfo,
-} from '../shared/update.js';
+} from '../updates/index.js';
 
 const execFileAsync = promisify(execFile);
 

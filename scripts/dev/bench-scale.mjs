@@ -61,7 +61,7 @@ try {
   });
   const { createStyler, resolveSkin } = await load('tui/index.js');
   const { LineEditor } = await load('tui/term/keys.js');
-  const { initialView } = await load('shared/view/index.js');
+  const { initialView } = await load('presentation/view/index.js');
   const { renderLiveRegion } = await load('tui/ui/inline-render.js');
   const skin = resolveSkin({}, { NO_COLOR: '1' });
   const styler = createStyler(skin, { NO_COLOR: '1' });

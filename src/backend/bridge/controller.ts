@@ -13,7 +13,7 @@ import {
   type RecentRunSummary,
 } from '../../runs/index.js';
 import type { CliRuntimeBridge } from '../contracts.js';
-import { APP_VERSION, checkForUpdates } from '../../shared/update.js';
+import { APP_VERSION, checkForUpdates } from '../../updates/index.js';
 import { loadPrimeInstructions } from '../orchestrator-instructions.js';
 import type { ResourceCoordinator } from '../resources/index.js';
 import { loadHydratedState, readEventsFromDisk, notifyObserver, type SessionManager, type BackendTurn, type DeferredSession, type LiveSession, type PreparedRun } from '../sessions/index.js';

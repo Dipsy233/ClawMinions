@@ -1,4 +1,4 @@
-import { displayName, getAskerIds, rootId, type ConvItem, type Member, type MemberStatus, type Phrase, type RunView } from '../../shared/view/index.js';
+import { displayName, getAskerIds, rootId, type ConvItem, type Member, type MemberStatus, type Phrase, type RunView } from '../../presentation/view/index.js';
 import type { UiSkin } from '../skin/types.js';
 import type { Styler } from '../term/ansi.js';
 import { truncateAnsi } from '../term/width.js';

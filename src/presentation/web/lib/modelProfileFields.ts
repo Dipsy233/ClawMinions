@@ -1,4 +1,4 @@
-import { defaultBaseUrl, normalizeModelProtocol, type ModelProtocol } from '../../model-protocol.js';
+import { defaultBaseUrl, normalizeModelProtocol, type ModelProtocol } from '../../../shared/model-protocol.js';
 import type { ModelAliasEntry } from './modelTypes';
 
 export { defaultBaseUrl };

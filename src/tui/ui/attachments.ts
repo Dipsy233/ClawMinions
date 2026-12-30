@@ -5,9 +5,9 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { hasSupportedImageExtension } from '../../shared/image-ext.js';
+import { hasSupportedImageExtension } from '../../platform/index.js';
 import type { AttachmentRef } from '../../core/types/index.js';
-import type { AttachmentView } from '../../shared/view/index.js';
+import type { AttachmentView } from '../../presentation/view/index.js';
 
 const execFileAsync = promisify(execFile);
 

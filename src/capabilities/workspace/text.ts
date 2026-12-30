@@ -1,11 +1,13 @@
 import type { JsonObject } from '../../core/types/index.js';
 import {
   checkAbort,
+} from '../../shared/abort.js';
+import {
   isReservedPart,
   notFound,
   RESERVED_DIRS,
   WAIT_HINT,
-} from '../../shared/fs-safe.js';
+} from '../../workspace/index.js';
 
 export { checkAbort, isReservedPart, notFound, RESERVED_DIRS, WAIT_HINT };
 export class BoundedText {

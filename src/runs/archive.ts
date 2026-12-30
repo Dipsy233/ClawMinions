@@ -4,7 +4,7 @@ import { mkdir, readFile, stat } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import type { LedgerSummary, RunMetaFile } from '../adapters/telemetry/index.js';
 import type { JsonObject, RuntimeEvent } from '../core/types/index.js';
-import { APP_VERSION } from '../shared/update.js';
+import { APP_VERSION } from '../updates/index.js';
 import { writeFileAtomic } from '../platform/index.js';
 import { isRecord } from '../shared/guards.js';
 import { legacyWorkspaceRunsDir, workspaceRunsDir } from '../workspace/index.js';

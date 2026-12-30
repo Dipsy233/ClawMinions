@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ensureMember, initialView } from '../../../src/shared/view/index';
-import { buildRoomFeed } from '../../../src/shared/web/lib/chatModel';
-import { tokenizeMentions, type MemberIdentity } from '../../../src/shared/web/lib/mentions';
+import { ensureMember, initialView } from '../../../src/presentation/view/index';
+import { buildRoomFeed } from '../../../src/presentation/web/lib/chatModel';
+import { tokenizeMentions, type MemberIdentity } from '../../../src/presentation/web/lib/mentions';
 
 function identity(overrides: Partial<MemberIdentity> & Pick<MemberIdentity, 'id' | 'label' | 'aliases'>): MemberIdentity {
   return {
